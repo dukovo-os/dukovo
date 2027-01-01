@@ -419,7 +419,8 @@ impl Component for Shares {
             }
             // A drive with a shared folder may have come or gone.
             SharedCommand::System(SystemEvent::Returned | SystemEvent::Wake) => self.look(cx),
-            SharedCommand::System(_) | SharedCommand::Opened(Ok(())) => {}
+            SharedCommand::System(_) => {}
+            SharedCommand::Opened(Ok(())) => {}
             SharedCommand::Here(here) => self.here = Some(here),
             SharedCommand::Places(places) => self.places = Some(places),
             SharedCommand::Share => {

@@ -49,6 +49,7 @@ use self::strand::Strand;
 use crate::documents::open_file;
 use crate::kept;
 use crate::report::report;
+use crate::sharing::DRIVES;
 use crate::trash::is_clock_set;
 
 /// For how long an app has to be gone until its versions go, in seconds: as
@@ -197,6 +198,14 @@ fn failed(error: &io::Error) -> Refused {
     Refused::Failed(why(error))
 }
 
+/// Reports `why` the versions in `store` cannot be read. That they are too many
+/// it said itself, once.
+fn says(store: &Store, why: &io::Error) {
+    if why.kind() != io::ErrorKind::FileTooLarge {
+        report(&format!("{}: {why}", store.place.store));
+    }
+}
+
 fn not_kept(error: &io::Error) -> Refused {
     Refused::NotKept(NoVersions::Drive(why(error)))
 }
@@ -222,7 +231,8 @@ impl Versions {
     // What apps ask.
 
     /// Keeps the file at `path` as it is now, for `app`. It is on the disk
-    /// once this returns.
+    /// once this returns. Whether the one who asks is `confined` decides, here
+    /// as below, what counts as this file's ([`Named::by_content`]).
     ///
     /// # Errors
     ///
@@ -233,6 +243,7 @@ impl Versions {
         app: &str,
         why: Kept,
         left_out: Option<&fs::File>,
+        confined: bool,
     ) -> Result<(), Refused> {
         let inner = &self.0;
         let versions = inner.settings().versions;
@@ -242,7 +253,7 @@ impl Versions {
         let now = Now::at(path).map_err(|e| failed(&e))?;
         let place = inner.finds.of(&now.folder, true).map_err(|e| not_kept(&e))?;
         let name = place.name_of(path).ok_or(Refused::Failed(Why::Missing))?;
-        let named = Named { name: &name, identity: now.identity };
+        let named = Named { name: &name, identity: now.identity, by_content: !confined };
         let asks = Asks {
             app,
             why,
@@ -260,7 +271,11 @@ impl Versions {
     /// # Errors
     ///
     /// Why they cannot be listed.
-    pub fn list(&self, path: &str) -> Result<(Vec<Row>, Option<NoVersions>), Refused> {
+    pub fn list(
+        &self,
+        path: &str,
+        confined: bool,
+    ) -> Result<(Vec<Row>, Option<NoVersions>), Refused> {
         let inner = &self.0;
         let now = Now::at(path).map_err(|e| failed(&e))?;
         let place = match inner.finds.of(&now.folder, false) {
@@ -269,7 +284,8 @@ impl Versions {
         };
         let name = place.name_of(path).ok_or(Refused::Failed(Why::Missing))?;
         let store = inner.store(place);
-        let rows = store.list(Named { name: &name, identity: now.identity });
+        let named = Named { name: &name, identity: now.identity, by_content: !confined };
+        let rows = store.list(named);
         let rows = rows.map_err(|e| failed(&e))?;
         let versions = inner.settings().versions;
         let none = if versions.keep {
@@ -285,13 +301,13 @@ impl Versions {
     /// # Errors
     ///
     /// Why it cannot be.
-    pub fn open(&self, path: &str, id: &str) -> Result<(Row, fs::File), Refused> {
+    pub fn open(&self, path: &str, id: &str, confined: bool) -> Result<(Row, fs::File), Refused> {
         let missing = || Refused::Failed(Why::Missing);
         let number = id.parse().map_err(|_| missing())?;
         let now = Now::at(path).map_err(|e| failed(&e))?;
         let place = self.0.finds.of(&now.folder, false).map_err(|e| failed(&e))?;
         let name = place.name_of(path).ok_or_else(missing)?;
-        let named = Named { name: &name, identity: now.identity };
+        let named = Named { name: &name, identity: now.identity, by_content: !confined };
         self.0.store(place).open(named, number).map_err(|e| failed(&e))
     }
 
@@ -317,7 +333,7 @@ impl Versions {
             let used = match store.used() {
                 Ok(used) => used,
                 Err(why) => {
-                    report(&format!("{}: {why}", store.place.store));
+                    says(&store, &why);
                     failed = Some(why);
                     continue;
                 }
@@ -325,21 +341,22 @@ impl Versions {
             are_read = true;
             for (app, (bytes, count)) in used {
                 let (all_bytes, all_count) = all.entry(app).or_default();
-                *all_bytes += bytes;
+                *all_bytes = all_bytes.saturating_add(bytes);
                 *all_count += count;
             }
         }
         if let Some(why) = failed.filter(|_| !are_read) {
             return Err(why);
         }
-        let bytes = all.values().map(|(bytes, _)| bytes).sum();
+        let bytes = all.values().fold(0, |all: u64, (bytes, _)| all.saturating_add(*bytes));
         let mut apps: Vec<AppUse> =
             all.into_iter().map(|(app, (bytes, count))| AppUse { app, bytes, count }).collect();
         apps.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.app.cmp(&b.app)));
         Ok(VersionsUse { apps, bytes, most: inner.most() })
     }
 
-    /// Removes all versions that `app` kept on the drives that are here.
+    /// Removes all versions that count for `app` on the drives that are here
+    /// ([`Keeper::app`](file_work::versions::Keeper::app)).
     ///
     /// # Errors
     ///
@@ -403,7 +420,7 @@ impl Versions {
         let percent = inner.settings().versions.percent;
         for store in inner.all() {
             if let Err(why) = store.look(now, percent) {
-                report(&format!("{}: {why}", store.place.store));
+                says(&store, &why);
             }
         }
         if let (Some(installed), Some(now)) = (installed, now)
@@ -417,8 +434,16 @@ impl Versions {
     /// for [`GONE_FOR`].
     fn look_at_apps(&self, installed: &HashSet<String>, now: i64) -> io::Result<()> {
         let inner = &self.0;
-        let text = fs::read(&inner.known).unwrap_or_default();
-        let mut known: Known = serde_json::from_slice(&text).unwrap_or_default();
+        let mut known = Known::default();
+        if let Ok(text) = fs::read(&inner.known) {
+            // Then nobody knows which of those that are gone were an app's and
+            // not a program's of the system. They stay until the person clears
+            // them.
+            known = serde_json::from_slice(&text).unwrap_or_else(|why| {
+                report(&format!("{}: {why}", inner.known.display()));
+                Known::default()
+            });
+        }
         let mut gone = Vec::new();
         for app in self.used()?.apps.into_iter().map(|used| used.app) {
             if installed.contains(&app) {
@@ -542,25 +567,34 @@ impl Inner {
             Follow::Did(moved) => moved.iter().try_for_each(|moved| store.follow(moved, self)),
         };
         if let Err(why) = followed {
-            report(&format!("{}: {why}", store.place.store));
+            says(store, &why);
         }
     }
 }
 
 impl Others for Inner {
     fn store_of(&self, path: &str) -> io::Result<Arc<Store>> {
-        let (folder, _) = split(path).ok_or(io::ErrorKind::InvalidInput)?;
-        let found = self.finds.of(folder, true).or_else(|why| match bin_of(path) {
-            // What is in the Trash may be deleted for good before its move
-            // there is followed. The Trash itself stays, on the same drive.
-            Some(bin) if why.kind() == io::ErrorKind::NotFound => self.finds.of(bin, true),
-            _ => Err(why),
-        });
-        found.map(|place| self.store(place))
+        let mut at = path;
+        loop {
+            let (folder, _) = split(at).ok_or(io::ErrorKind::NotFound)?;
+            match self.finds.of(folder, true) {
+                // It went since, as a folder in the Trash does that is emptied
+                // right away: it was on the drive of the one above it, unless
+                // the drive itself is gone.
+                Err(why) if why.raw_os_error() == Some(libc::ENOENT) && !is_away(folder) => {
+                    at = folder;
+                }
+                found => return found.map(|place| self.store(place)),
+            }
+        }
     }
 
     fn is_on(&self, folder: &str, place: &Place) -> io::Result<bool> {
         self.finds.is_on(folder, place.top.as_deref())
+    }
+
+    fn percent(&self) -> u32 {
+        self.settings().versions.percent
     }
 }
 
@@ -568,14 +602,17 @@ impl Others for Inner {
 /// list: that of another computer.
 const FOLDERS_MAX: usize = 1_000;
 
-/// Whether `path` is in a Trash, by the names of the folders on the way.
-fn is_in_trash(path: &str) -> bool {
-    bin_of(path).is_some()
+/// Whether `folder`, which is not there, can be so since its drive is not: it
+/// is the place of one, or on another machine.
+fn is_away(folder: &str) -> bool {
+    let elsewhere = ["/network/", "/phones/"].iter().any(|top| folder.starts_with(top));
+    elsewhere || split(folder).is_some_and(|(above, _)| above == DRIVES)
 }
 
-/// The Trash that `path` is in, by the names of the folders on the way.
-fn bin_of(path: &str) -> Option<&str> {
-    path.match_indices(&format!("/{}/", trash::FILES)).map(|(at, _)| &path[..at]).find(|bin| {
+/// Whether `path` is in a Trash, by the names of the folders on the way.
+fn is_in_trash(path: &str) -> bool {
+    path.match_indices(&format!("/{}/", trash::FILES)).any(|(at, _)| {
+        let bin = &path[..at];
         let name = bin.rsplit('/').next().unwrap_or_default();
         let number = name.strip_prefix(".Trash-").and_then(|uid| uid.parse::<u32>().ok());
         number.is_some() || bin.ends_with(&format!("/{}", trash::IN_HOME))

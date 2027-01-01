@@ -183,11 +183,10 @@ pub fn start(binary: &Path, directory: &Directory, network: &str) -> Result<(), 
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
-
     use sysapi::signal::{self, Caught};
 
     use super::*;
+    use crate::stand_in;
 
     fn folder(name: &str) -> Directory {
         let path = std::env::temp_dir().join(format!("hull-dns-ctl-{name}-{}", std::process::id()));
@@ -275,17 +274,15 @@ mod tests {
     fn a_server_that_is_started_is_given_the_folder_and_the_network_and_its_failure_is_told() {
         let directory = folder("start");
         let script = directory.path().join("server");
-        fs::write(
+        stand_in::program(
             &script,
             "#!/bin/sh\n[ \"$1\" = --config ] && [ \"$3\" = --network ] || exit 3\n\
              echo \"cannot serve $4 from $2\" >&2\nexit 1\n",
-        )
-        .unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let told = start(&script, &directory, "lab").unwrap_err();
         assert!(told.contains("failed to start: cannot serve lab from "), "{told}");
         assert!(told.contains(&directory.path().display().to_string()), "{told}");
-        fs::write(&script, "#!/bin/sh\nexit 0\n").unwrap();
+        stand_in::program(&script, "#!/bin/sh\nexit 0\n");
         start(&script, &directory, "lab").unwrap();
         let missing = start(&directory.path().join("nothing"), &directory, "lab").unwrap_err();
         assert!(missing.contains("cannot be started"), "{missing}");

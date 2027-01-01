@@ -28,7 +28,10 @@ letter are shown, and search says so.
 *findd*(8) answers from its index, which has the home folder and the folders
 that the person added in *files.json*(5). Another folder that *--in* names is
 looked through then and there, which takes longer; search says so on standard
-error, and that it went by names alone unless *--inside* was given.
+error, and that it went by names alone unless *--inside* was given. It says
+there, too, how many folders could not be read, with the first of them, and for
+words in quotes how many files were not read for them: 500 files are read for
+them at the most.
 
 # WORDS
 
@@ -85,8 +88,11 @@ What only looks like one of these is a word.
 	*size*, when it was *changed* and what it was *found_by*; how many
 	were *found*; the folders *not_indexed*, which were looked through;
 	those that the index knows *names_only* of, though words inside were
-	looked for; how many files are *unread* so far; and whether
-	*names_missing* is true, while the index does not have all names yet.
+	looked for; how many files are *unread* so far; whether
+	*names_missing* is true, while the index does not have all names yet;
+	how many *folders_unread* could not be read, with the path of the
+	*first_folder_unread*; and how many files are *unchecked_for_quotes*,
+	not read for the words in quotes.
 
 *-0*, *--null*
 	Ends each path with a null byte and not with a new line, for

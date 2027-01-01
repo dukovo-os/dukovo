@@ -5,14 +5,14 @@
 //!
 //! The pictures that DukUI and the apps are compared with are files of the
 //! repository, and every version of each stays in its history for good. So
-//! a picture is no larger than [`LARGEST`], but for the few in [`ALLOWED`],
+//! a picture is no larger than [`LARGEST`], but for those in [`ALLOWED`],
 //! and all of them together are no larger than [`BUDGET`]. A test of this
 //! module holds the tree to that.
 //!
 //! A picture that is too large shows a whole window where the part that the
 //! test is about would do. One that says nothing new to a person, as at
 //! another scale or in another direction, is kept as a checksum of its
-//! pixels, which catches as much (`dukui_render::golden::sums`).
+//! pixels, which catches as much (`dukui_render::sums`).
 
 use std::fs;
 use std::path::Path;
@@ -23,17 +23,12 @@ use crate::{Context, Result};
 const LARGEST: u64 = 500_000;
 
 /// The pictures allowed to be larger, below `userspace/programs`, and why.
-const ALLOWED: &[(&str, &str)] = &[
-    ("dukui/dukui/tests/golden/date_fields@1x.png", "fields and an open calendar in 12 looks"),
-    ("dukui/dukui/tests/golden/figures@1x.png", "figures, their tiles and a table in 12 looks"),
-    ("games/meander/tests/golden/full-screen-light-100-ltr.png", "a scene with textures"),
-    ("games/meander/tests/golden/full-screen.png", "a scene with textures"),
-    ("games/suits/tests/golden/home-light-100-ltr.png", "a scene with textures"),
-];
+/// None is now.
+const ALLOWED: &[(&str, &str)] = &[];
 
 /// The most bytes all pictures have together. Raise it with the pull request
 /// that needs it, once what it adds cannot be cut or kept as checksums.
-const BUDGET: u64 = 100_000_000;
+const BUDGET: u64 = 60_000_000;
 
 /// Every picture in a folder `golden` or `pictures` of tests below `folder`,
 /// by its path below `root`, with its size.

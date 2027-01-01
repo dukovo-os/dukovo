@@ -8,12 +8,18 @@
 //! signed with the developer key, since a folder runs only with a signature
 //! of its developer's. Who signed it before is said, and nothing is run
 //! until the person agrees.
+//!
+//! A package that the developer key did not sign runs apart from the
+//! developer's own build of the app (`bundle develop --package`): under
+//! another ID, in another folder, with no data and nothing allowed, each time.
+//! Neither then finds what the other kept, wherever it runs.
 
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
 use app_build::bundle::Kind;
 use app_build::{Context, Error, Result};
+use dkv::develop::FromFolder;
 use dkv::developer::Key;
 use dkv::signed::{self, Checked};
 use manifest::bundle::Manifest;
@@ -23,7 +29,7 @@ use crate::Env;
 use crate::cli::Given;
 use crate::key;
 use crate::packages;
-use crate::run::{App, Options, Where, develop, making};
+use crate::run::{App, Options, Where, apart, develop, making};
 use crate::say::{Tone, printable};
 use crate::times;
 
@@ -41,15 +47,25 @@ pub fn run(env: &Env, given: &Given, file: &Path) -> Result<Option<u8>> {
         return Err(Error::new(format!("{} holds files alone: it has nothing to run", package.id))
             .hint("`bundle install` on a Dukovo installs it."));
     }
-    let shown = format!("{} {}", package.name, package.version);
+    if package.what == FromFolder::Package && options.release_id {
+        return Err(Error::new("--release-id is for a build of your own")
+            .hint("A package that you did not sign runs apart from every other app."));
+    }
+    let shown = format!("{} {} ({})", package.name, package.version, package.id);
     let signer = signer_words(package.signer.as_deref(), &key.public.encoded());
     env.say.news(
         Tone::Notice,
         "package",
-        &format!("{shown} ({}), {signer}", package.id),
+        &format!("{shown}, {signer}"),
         &[("id", json!(package.id)), ("signer", json!(package.signer))],
     );
-    if !env.say.agree(&format!("Run {shown} on {}, signed with your key?", place.name()))? {
+    if package.what == FromFolder::Package {
+        env.say.lines(
+            "It runs apart from your own build of the app, with no data and nothing allowed, and \
+             begins so each time.",
+        );
+    }
+    if !env.say.agree(&format!("Run {shown}, {signer}, on {}?", place.name()))? {
         return Err(Error::new("nothing was run"));
     }
     signed::sign_folder(
@@ -72,6 +88,7 @@ pub fn run(env: &Env, given: &Given, file: &Path) -> Result<Option<u8>> {
         program: None,
         target: package.target,
         asked: None,
+        what: package.what,
     };
     Ok(develop(env, machine.as_ref(), &app, &options, making)?.code)
 }
@@ -111,6 +128,8 @@ struct Package {
     kind: Kind,
     /// The key that signed it, if one did.
     signer: Option<String>,
+    /// Whether that is the developer's own key.
+    what: FromFolder,
 }
 
 impl Package {
@@ -132,11 +151,15 @@ impl Package {
             }
             Err(why) => return Err(refused(why)),
         };
+        let what = match &signer {
+            Some(signer) if *signer == key.public.encoded() => FromFolder::Build,
+            _ => FromFolder::Package,
+        };
         let unpacked = match &signed_file {
             Some(signed) => File::open(signed)
                 .context(|| format!("reading {}", signed.display()))
-                .and_then(|source| unpack_into(env, &source, &runs, &refused)),
-            None => unpack_into(env, &source, &runs, &refused),
+                .and_then(|source| unpack_into(env, &source, &runs, what, &refused)),
+            None => unpack_into(env, &source, &runs, what, &refused),
         };
         if let Some(signed) = signed_file {
             // Left over, it is written again by the next run.
@@ -153,6 +176,7 @@ impl Package {
             version: shown(&manifest.version.0),
             kind: kind_of(&manifest),
             signer,
+            what,
         };
         Ok((making, package))
     }
@@ -167,20 +191,22 @@ fn sign_archive(key: &Key, source: &File, out: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Checks and unpacks `source` into `runs/ID/package`, emptied first, and
-/// gives what holds off other runs of it, `runs/ID` and what the check
-/// found.
+/// Checks and unpacks `source`, which is `what`, into `runs/ID/package`,
+/// emptied first, and gives what holds off other runs of it, `runs/ID` and
+/// what the check found. ID is what tells it apart ([`apart`]).
 fn unpack_into(
     env: &Env,
     source: &File,
     runs: &Path,
+    what: FromFolder,
     refused: &dyn Fn(String) -> Error,
 ) -> Result<(File, PathBuf, Checked)> {
     let checked = signed::check_archive(source).map_err(refused)?;
     // The manifest's check lets an ID have letters, digits, `-` and `.`
     // alone, so it names a folder.
-    let making = making(env, &checked.manifest.id.0)?;
-    let home = runs.join(&checked.manifest.id.0);
+    let id = apart(&checked.manifest.id.0, what);
+    let making = making(env, &id)?;
+    let home = runs.join(&id);
     let folder = home.join("package");
     if folder.exists() {
         fs::remove_dir_all(&folder).context(|| format!("emptying {}", folder.display()))?;

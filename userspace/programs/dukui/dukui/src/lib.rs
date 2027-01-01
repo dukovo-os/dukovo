@@ -257,9 +257,10 @@ pub use controls::{
     font_field,
 };
 pub use controls::{
-    CommandBar, Crumb, InfoBar, InfoKind, IntoBarEntries, KeepVisible, Kept, NavItem, NavPane,
-    Page, Pages, Tab, address_bar, breadcrumb, disclosure, divider, info_bar, job_list, job_view,
-    nav_group, nav_item, nav_pane, nav_pane_within, nav_section, pages, tab, tabs, time_ruler,
+    CommandBar, Crumb, Divider, InfoBar, InfoKind, IntoBarEntries, KeepVisible, Kept, NavItem,
+    NavPane, Page, Pages, Tab, address_bar, breadcrumb, disclosure, divider, info_bar, job_list,
+    job_view, nav_group, nav_item, nav_pane, nav_pane_within, nav_section, pages, tab, tabs,
+    time_ruler,
 };
 pub use controls::{
     Cover, CropFrame, Facts, Figure, FullView, Pager, Plate, Shelf, TextTable, Week, Zoomable,
@@ -281,7 +282,7 @@ pub use document::{
     DocumentWriter, Edit, EditKind, Loaded, Package, PackageWriter, RecentDocument, StartCommand,
     StartPage, SystemFile, TextDocument, ToOpen, doc_changes, doc_states, recent_documents,
 };
-pub use dukui_actions_protocol::{Arguments, Stricter};
+pub use dukui_actions_protocol::{Arguments, ClientApp, Stricter};
 pub use dukui_macros::{
     CommandArg, Commands, QueryValue, Reason, Settings, Stored, allow, library, preview, prompts,
     queries, t, test,
@@ -300,8 +301,8 @@ pub use gesture::{Gesture, LongPress, Pan, Panned, long_press, long_press_at, pa
 pub use icon::icon;
 pub use keys::{Iter as KeysIter, Keys};
 pub use layout::{
-    Adaptive, FieldFit, Inset, Pane, Room, Split, adaptive, col, pane, responsive, row, row_ends,
-    split, stack, wrap,
+    Adaptive, FieldFit, Inset, Pane, Room, Split, adaptive, col, first_fit, pane, responsive, row,
+    row_ends, split, stack, wrap,
 };
 pub use memory::TrimLevel;
 pub use model::{Model, Read, Shared};

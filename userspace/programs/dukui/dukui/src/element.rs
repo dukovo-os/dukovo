@@ -44,7 +44,7 @@ use crate::modifiers::{
 };
 use crate::motion::{Motion, Transition};
 use crate::part::PartNode;
-use crate::style::{Border, ControlSize, DataColor, Elevation, Outline, Scheme};
+use crate::style::{Border, ControlSize, DataColor, Elevation, Ground, Outline, Scheme};
 use crate::widget::{AnyWidget, BuildCx};
 use crate::{Commands, Text, Uses};
 
@@ -296,7 +296,7 @@ impl<C> Element<C> {
             name: None,
             offers: Vec::new(),
             models: Vec::new(),
-            modifiers: Rc::default(),
+            modifiers: Modifiers::none(),
             children: children.into_iter().map(|child| child.node).collect(),
             from_iterator,
             made: MadeAt::here(),
@@ -335,7 +335,7 @@ impl<C> Element<C> {
             name: inner.name.take(),
             offers: std::mem::take(&mut inner.offers),
             models: std::mem::take(&mut inner.models),
-            modifiers: std::mem::take(&mut inner.modifiers),
+            modifiers: std::mem::replace(&mut inner.modifiers, Modifiers::none()),
             children: Vec::new(),
             from_iterator: false,
             made: inner.made,
@@ -395,6 +395,8 @@ impl<C> fmt::Debug for Element<C> {
 }
 
 impl Node {
+    /// Whether it only stands around the element it is about, as a badge and
+    /// a context menu do.
     pub(crate) fn wraps(&self) -> bool {
         matches!(&self.kind, Kind::Widget(kind) if kind.wraps())
     }
@@ -549,7 +551,7 @@ pub trait IntoElement<C>: Sized {
         C: Uses<G>,
     {
         let act = PressOutside(Act::new(Rc::new(command), C::route()));
-        self.into_element().modified(|m| m.press_outside = Some(act))
+        self.into_element().modified(|m| m.press_outside = Some(Box::new(act)))
     }
 
     /// Sends `command` when the person presses Escape while this element
@@ -566,7 +568,7 @@ pub trait IntoElement<C>: Sized {
         C: Uses<G>,
     {
         let act = OnEscape(Act::new(Rc::new(command), C::route()));
-        self.into_element().modified(|m| m.on_escape = Some(act))
+        self.into_element().modified(|m| m.on_escape = Some(Box::new(act)))
     }
 
     /// Sends `command` when the person presses one of the keys they chose for
@@ -843,7 +845,7 @@ pub trait IntoElement<C>: Sized {
         C: Uses<G>,
     {
         let act = OnSettled(Act::new(Rc::new(command), C::route()));
-        self.into_element().modified(|m| m.on_settled = Some(act))
+        self.into_element().modified(|m| m.on_settled = Some(Box::new(act)))
     }
 
     /// Has the motions that a view starts in this element begin one after
@@ -919,6 +921,16 @@ pub trait IntoElement<C>: Sized {
     #[track_caller]
     fn clip(self, outline: Outline) -> Element<C> {
         self.into_element().modified(|m| m.clip = Some(outline))
+    }
+
+    /// Draws the element on a ground of its own, following its clip: a
+    /// `.ground(Ground::Pane)` for the tools beside a picture, or a
+    /// `.ground(Ground::Chosen)` under the chosen one of the rows that a
+    /// `choice(..).drawn(..)` has. The words on it have the color that is
+    /// read there, in high contrast too.
+    #[track_caller]
+    fn ground(self, ground: Ground) -> Element<C> {
+        self.into_element().modified(|m| m.ground = Some(ground))
     }
 
     /// Draws a border token around the element, following its clip.
@@ -1041,6 +1053,7 @@ pub trait IntoElement<C>: Sized {
         C: Uses<G>,
     {
         let popover = crate::popover::Popover::shown(open, make, content);
+        let popover = popover.map(Box::new);
         self.into_element().modified(|m| {
             // One that is closed leaves a hint of the same element.
             let hint = m.popover.take().filter(|before| before.hint.is_some());
@@ -1054,7 +1067,7 @@ pub trait IntoElement<C>: Sized {
     /// `.popover` while that is open.
     #[track_caller]
     fn teaching_tip(self, shown: bool, tip: crate::popover::TeachingTip<C>) -> Element<C> {
-        let popover = if shown { tip.popover() } else { None };
+        let popover = if shown { tip.popover().map(Box::new) } else { None };
         self.into_element().modified(|m| {
             if m.popover.is_none() {
                 m.popover = popover;
@@ -1163,7 +1176,7 @@ pub trait IntoElement<C>: Sized {
     {
         let toggle = Act::new(Rc::new(make(!value)), C::route());
         let full_screen = FullScreen { full: value, toggle };
-        self.into_element().modified(|m| m.full_screen = Some(full_screen))
+        self.into_element().modified(|m| m.full_screen = Some(Box::new(full_screen)))
     }
 
     /// Draws `content` in the window's own region of the title bar, such as

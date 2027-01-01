@@ -147,6 +147,7 @@ fn looks() -> Variants {
     Variants::one(Scheme::Light, 100, Direction::LeftToRight)
         .union(Variants::one(Scheme::HighContrast, 100, Direction::LeftToRight))
         .union(Variants::one(Scheme::Dark, 100, Direction::RightToLeft))
+        .as_checksums()
 }
 
 #[test]
@@ -163,10 +164,10 @@ fn the_page_is_as_the_drawing_has_it() {
     stage.app.snapshot_in("ai-assistants-looks", looks());
     stage.app.resize(600, 860);
     stage.app.settle();
-    stage.app.snapshot("ai-assistants-narrow");
+    stage.app.snapshot_in("ai-assistants-narrow", FURTHER);
     stage.app.resize(1120, 2200);
     stage.app.settle();
-    let large = Variants::one(Scheme::Dark, 200, Direction::LeftToRight);
+    let large = Variants::one(Scheme::Dark, 200, Direction::LeftToRight).as_checksums();
     stage.app.snapshot_in("ai-assistants-large", large);
 }
 
@@ -355,7 +356,7 @@ fn a_client_outside_a_box_has_the_command_for_one_to_copy_and_no_promise() {
     let _ = stage.app.find_containing(Role::Label, "runs outside a box: it can reach all");
     stage.app.click(Role::Button, "Start it in a box...");
     stage.app.settle();
-    stage.app.snapshot("ai-assistants-box");
+    stage.app.snapshot_in("ai-assistants-box", FURTHER);
     stage.app.check_accessibility();
     stage.app.click(Role::Button, "Copy the command");
     stage.app.settle();
@@ -384,7 +385,7 @@ fn without_a_client_the_page_says_how_to_connect_one_and_shows_no_empty_box() {
     stage.app.expect(Role::Heading, "No AI assistant uses your apps");
     stage.app.expect_none(Role::Heading, "Clients");
     stage.app.expect_none(Role::Button, "Stop all AI clients");
-    stage.app.snapshot("ai-assistants-none");
+    stage.app.snapshot_in("ai-assistants-none", FURTHER);
     stage.app.check_accessibility();
     stage.app.click(Role::Button, "How to connect one");
     let opened = stage.app.opened_links().last().unwrap().url().as_str().to_owned();
@@ -399,7 +400,7 @@ fn without_a_client_the_page_says_how_to_connect_one_and_shows_no_empty_box() {
     stage.app.settle();
     // One that is stopped needs no Stop.
     stage.app.expect_none(Role::Button, "Stop all AI clients");
-    stage.app.snapshot("ai-assistants-stopped");
+    stage.app.snapshot_in("ai-assistants-stopped", FURTHER);
 }
 
 #[test]
@@ -416,7 +417,7 @@ fn a_client_with_a_long_name_and_twelve_apps_keeps_its_buttons_in_the_window() {
     stage.app.resize(1040, 860);
     stage.app.settle();
     let _ = stage.app.find_containing(Role::Label, "and 8 more");
-    stage.app.snapshot("ai-assistants-long");
+    stage.app.snapshot_in("ai-assistants-long", FURTHER);
     stage.app.resize(600, 860);
     stage.app.settle();
     let name =

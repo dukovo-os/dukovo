@@ -17,20 +17,24 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use serde_json::Value as Json;
+
 use super::chosen::Chosen;
 use super::contract::Document;
 use super::doc::Doc;
 use super::drafts::Drafts;
 use super::keeper::{Docd, Keep};
-use super::open::Means;
+use super::open::{Means, Saves};
+use super::raw;
 use super::window::{Cmd, DocumentWindow, RecentMenu, SavedDocument, Source};
-use crate::command::AnyCommand;
+use crate::command::{AnyCommand, Commands};
 use crate::component::Component;
 use crate::controls::menu::MenuSource;
 use crate::file::service::Service;
 use crate::host::MadeWindow;
 use crate::ids::InstanceId;
 use crate::keep::Place;
+use crate::recording::kept::Unkept;
 use crate::restore::{SavedWindow, SavedWindows, kind_name};
 use crate::rng::Rng;
 use crate::stored::decode;
@@ -96,6 +100,25 @@ pub(crate) trait AnyDesk {
     /// The command that tells `window`, the root component of one, that the
     /// person pressed its title, which starts at `start` across the window.
     fn title_pressed(&self, window: &dyn Any, start: f64) -> Option<Box<dyn AnyCommand>>;
+
+    /// The app goes on from a part of a recording, and the disk may have more
+    /// than that: the drafts from here on have none of the recording's IDs.
+    fn part_was_played(&self);
+
+    /// What the draft of `window`, the root component of one, holds goes on as
+    /// a draft of its own, unless that is what the window shows.
+    fn set_draft_aside(&self, window: &dyn Any);
+
+    /// The form in a recording of `read`, which a window of a document's got
+    /// of its file.
+    fn keep_read(&self, read: &(dyn Any + Send)) -> Result<Json, Unkept>;
+
+    /// What [`AnyDesk::keep_read`] gave `from` for.
+    fn read_back(&self, from: &Json) -> Option<Box<dyn Any + Send>>;
+
+    /// The command `id` of the app's component, which puts right why a
+    /// document could not be written, with what `kept` says it carries.
+    fn fix_back(&self, id: &str, kept: &Json) -> Option<Box<dyn AnyCommand>>;
 
     /// The document of `window`, the root component of one, if it has one.
     #[cfg(feature = "testing")]
@@ -368,6 +391,36 @@ impl<T: Document, C: Component> AnyDesk for Desk<T, C> {
 
     fn reads(&self) -> Vec<FileKind> {
         T::reads()
+    }
+
+    fn part_was_played(&self) {
+        *self.rng.borrow_mut() = Some(Rng::from_system());
+    }
+
+    fn set_draft_aside(&self, window: &dyn Any) {
+        let window = window.downcast_ref::<DocumentWindow<T, C>>();
+        let Some((doc, folders)) = window.and_then(DocumentWindow::doc).zip(context::folders())
+        else {
+            return;
+        };
+        let open = doc.0.get();
+        let other = Drafts::of(&folders.data).draft(&self.new_draft());
+        if let Some((draft, other)) = open.saves().and_then(Saves::draft).zip(other) {
+            draft.set_aside(open.value(), &other);
+        }
+    }
+
+    fn keep_read(&self, read: &(dyn Any + Send)) -> Result<Json, Unkept> {
+        raw::keep::<T>(read)
+    }
+
+    fn read_back(&self, from: &Json) -> Option<Box<dyn Any + Send>> {
+        raw::back::<T>(from)
+    }
+
+    fn fix_back(&self, id: &str, kept: &Json) -> Option<Box<dyn AnyCommand>> {
+        let command = <C::Command as Commands>::read_down(id, kept).ok()?;
+        Some(Box::new(command))
     }
 
     #[cfg(feature = "testing")]

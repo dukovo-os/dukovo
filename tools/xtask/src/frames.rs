@@ -9,8 +9,8 @@
 //! the calls that happen to go that deep find out. So the kernel is built
 //! with `-Zemit-stack-sizes`, which makes LLVM write every function's
 //! address and frame size into a `.stack_sizes` section, and after linking
-//! `ob` refuses a kernel in which any function has a frame over [`BUDGET`],
-//! but for the few in [`ALLOWED`].
+//! `ob` refuses a kernel in which any function has a frame over [`BUDGET`]
+//! ([`CHECKED_BUDGET`] for a debug kernel), but for the few in [`ALLOWED`].
 
 use crate::elf::{Elf, read_u64};
 use crate::{Result, bail, ksyms};
@@ -18,6 +18,11 @@ use crate::{Result, bail, ksyms};
 /// The largest stack frame a kernel function may have: an eighth of a
 /// kernel thread's stack.
 pub const BUDGET: u64 = 2048;
+
+/// The largest stack frame a function of a debug kernel may have. The
+/// checks keep more values on the stack, which takes a dozen functions past
+/// [`BUDGET`], by up to 40 percent (ADR 1345).
+pub const CHECKED_BUDGET: u64 = BUDGET / 2 * 3;
 
 /// The functions allowed a larger frame, by name, and why. None of them
 /// runs on a kernel thread's 16 KiB stack in a system call.
@@ -182,12 +187,16 @@ fn records(data: &[u8]) -> Option<Vec<(u64, u64)>> {
     Some(out)
 }
 
-/// The functions over the budget and not allowed it, largest first, given
+/// The functions over `budget` and not allowed it, largest first, given
 /// every function's (address, size, name) and the frame records.
-fn over_budget(functions: &[(u64, u64, String)], records: &[(u64, u64)]) -> Vec<(u64, String)> {
+fn over_budget(
+    functions: &[(u64, u64, String)],
+    records: &[(u64, u64)],
+    budget: u64,
+) -> Vec<(u64, String)> {
     let mut over: Vec<(u64, String)> = records
         .iter()
-        .filter(|&&(_, frame)| frame > BUDGET)
+        .filter(|&&(_, frame)| frame > budget)
         .filter_map(|&(address, frame)| {
             let at = functions.partition_point(|f| f.0 <= address).checked_sub(1)?;
             let (start, _, name) = &functions[at];
@@ -199,9 +208,9 @@ fn over_budget(functions: &[(u64, u64, String)], records: &[(u64, u64)]) -> Vec<
     over
 }
 
-/// Checks every function's frame in the linked kernel `bytes`. Returns how
-/// many frames it checked.
-pub fn check(bytes: &[u8]) -> Result<usize> {
+/// Holds every function's frame in the linked kernel `bytes` to `budget`.
+/// Returns how many frames it checked.
+pub fn check(bytes: &[u8], budget: u64) -> Result<usize> {
     let Some(elf) = Elf::parse(bytes) else {
         bail!("the kernel is not a 64-bit little-endian ELF file");
     };
@@ -218,12 +227,12 @@ pub fn check(bytes: &[u8]) -> Result<usize> {
         bail!("the kernel has no .text section");
     };
     let functions = ksyms::functions(&elf, text.addr)?;
-    let over = over_budget(&functions, &records);
+    let over = over_budget(&functions, &records, budget);
     if !over.is_empty() {
         let list: Vec<String> =
             over.iter().map(|(frame, name)| format!("  {frame:>6} bytes  {name}")).collect();
         bail!(
-            "{} kernel function(s) have a stack frame over the budget of {BUDGET} bytes:\n{}\n\
+            "{} kernel function(s) have a stack frame over the budget of {budget} bytes:\n{}\n\
              Put large arrays on the heap, or build them in place a slot at a time (ADR 0058); \
              code that runs only at boot or in a boot test can be listed in ALLOWED in \
              tools/xtask/src/frames.rs instead",
@@ -278,8 +287,12 @@ mod tests {
             (0x10c8, 10 * BUDGET),
         ];
         assert_eq!(
-            over_budget(&functions, &records),
+            over_budget(&functions, &records, BUDGET),
             vec![(3 * BUDGET, "radix::bigger".to_string()), (BUDGET + 8, "radix::big".to_string())]
+        );
+        assert_eq!(
+            over_budget(&functions, &records, CHECKED_BUDGET),
+            vec![(3 * BUDGET, "radix::bigger".to_string())]
         );
     }
 }

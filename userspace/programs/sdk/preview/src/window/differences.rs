@@ -49,7 +49,8 @@ impl Differing {
         self.chosen.retain(|name| names.contains(name));
         let mut before = std::mem::take(&mut self.files);
         for one in &seen.differing {
-            for path in [Some(&one.before), Some(&one.now), one.differs.as_ref()] {
+            let before_it = (!one.is_checksum).then_some(&one.before);
+            for path in [before_it, Some(&one.now), one.differs.as_ref()] {
                 let Some(path) = path else { continue };
                 let file = before.remove(path).unwrap_or_else(|| FileRef::at(path));
                 // To look at it is what finds the change. One that is not
@@ -173,7 +174,8 @@ impl<S: Starts + 'static> Window<S> {
         } else {
             col![words, buttons].align(Align::Start)
         };
-        let before = (!matches!(difference.change, Change::New)).then_some(&difference.before);
+        let has_before = !difference.is_checksum && difference.change != Change::New;
+        let before = has_before.then_some(&difference.before);
         let differs = difference.differs.as_ref();
         let pictures = row![
             before.map(|file| self.picture_in(file, t!("differences-before"))),
@@ -227,6 +229,7 @@ fn look(variant: &str) -> Text {
 fn change(change: &Change) -> Text {
     match change {
         Change::New => t!("differences-new"),
+        Change::Checksum(_) => t!("differences-checksum"),
         Change::Unread(why) => t!("differences-unread", reason = why.as_str()),
         Change::Differs(differs) => {
             let count = differs.places.len();

@@ -92,6 +92,10 @@ impl CpuCounted for Mount {
     }
 }
 
+/// How often an open that makes a file looks again for one that another
+/// made first: past that, its directory refuses a name it does not show.
+const MAX_LOOKS: u32 = 16;
+
 /// The words of a mount's filter of mount points: 128 bits, enough that
 /// the root, with a dozen mounts on it, rarely sends a walk to the table.
 const FILTER_WORDS: usize = 2;
@@ -1007,7 +1011,9 @@ impl Vfs {
     /// target, with a `/` after its last name fails with
     /// [`Error::IsDirectory`], whether or not the name exists, as does
     /// one whose last component is `.` or `..`. One that is there must let `who` do what
-    /// `flags.want` asks, and write it to truncate it; one the open makes
+    /// `flags.want` asks, and write it to truncate it, and if that is
+    /// nothing, be a plain file or a directory ([`Error::Denied`]
+    /// otherwise); one the open makes
     /// is `who`'s whatever its mode, and its directory must let `who`
     /// change it. A writer the open takes ([`Vfs::open_file`]) goes as it
     /// returns: this is for an open that writes nothing after it.
@@ -1039,6 +1045,7 @@ impl Vfs {
             // once a link stood there.
             let mut owned: Option<KVec<u8>> = None;
             let mut links = 0;
+            let mut looks = 0;
             loop {
                 let text = match &owned {
                     Some(bytes) => core::str::from_utf8(bytes).map_err(|_| Error::BadName)?,
@@ -1077,7 +1084,15 @@ impl Vfs {
                         dir.writable()?;
                         who.check(&*dir.node, want::WRITE | want::EXECUTE)?;
                         let made_as = made_with(who, &dir, access, Kind::File)?;
-                        let node = dir.node.create(name, Kind::File, made_as.access)?;
+                        let node = match dir.node.create(name, Kind::File, made_as.access) {
+                            // Another open made it since the look, and the
+                            // next look finds it.
+                            Err(Error::Exists) if !flags.exclusive && looks < MAX_LOOKS => {
+                                looks += 1;
+                                continue;
+                            }
+                            made => made?,
+                        };
                         made_as.finish(&*dir.node, name, &node)?;
                         made = true;
                         break (dir.beneath(node), Some(Kind::File));
@@ -1120,9 +1135,17 @@ impl Vfs {
         if kind == Kind::Socket {
             return Err(Error::NoDevice);
         }
+        // An open that asks for nothing names a file or a directory, whose
+        // every later use has a check of its own. What an open alone does
+        // something to, as it takes an end of a pipe or a terminal's side,
+        // it does not get unasked (ADR 1346).
+        if asked == 0 && !matches!(kind, Kind::File | Kind::Directory) {
+            return Err(Error::Denied);
+        }
         // Its filesystem's say before it is cut, which a refusal leaves
         // as it was.
-        let opened = if at.mount.quiet_opens() { None } else { at.node.open(asked)? };
+        let quiet = asked == 0 || at.mount.quiet_opens();
+        let opened = if quiet { None } else { at.node.open(asked)? };
         if let (Some(node), Some(inside)) = (&opened, &who.inside)
             && node.made_by_open()
             && !inside.is_maker()

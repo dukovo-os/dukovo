@@ -449,6 +449,7 @@ fn stranger(app: &AppKey, name: &str) -> Named {
         // No process has the number 0.
         identity: Identity::Plugin { app: app.clone(), name: name.to_owned(), process: 0 },
         owner: Owner::App(app.clone()),
+        inside: None,
         local: true,
         shown: consent::Client::App {
             app: consent::App { id: app.id.clone(), name: app.id.clone() },

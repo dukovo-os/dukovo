@@ -472,7 +472,7 @@ type Inverses = Vec<(Address, Box<dyn AnyCommand>)>;
 struct Replay {
     redo: bool,
     lead: Option<Box<dyn AnyCommand>>,
-    edit: Option<EditKind>,
+    edit: Option<TextEdit>,
     by: Option<String>,
     /// The ages of the step it ran.
     ages: (ChainAge, ChainAge),
@@ -490,6 +490,14 @@ pub(crate) enum EditBy {
     /// The text control numbered `control` in its window, whose editing
     /// core says where a run of typing ends and what kind of edit it is.
     Text { control: u64, mark: RunMark },
+}
+
+/// The text edit that a step began with.
+#[derive(Clone, Copy, Debug)]
+struct TextEdit {
+    kind: EditKind,
+    /// The number of the control that made it, in its window.
+    control: u64,
 }
 
 /// What names an undo step: the command that began it, the kind of the
@@ -619,7 +627,7 @@ pub(crate) struct UndoStep {
     lead: Option<Box<dyn AnyCommand>>,
     /// The kind of the text edit that began it, which names it when its
     /// command is internal, as an editor's is.
-    edit: Option<EditKind>,
+    edit: Option<TextEdit>,
     /// The client whose call it was, as the person knows it.
     by: Option<String>,
     /// The run of a control's edits it holds, while it may merge.
@@ -1849,10 +1857,18 @@ impl Runtime {
             .rev()
             .filter(move |step| !step.inverses.is_empty() && self.is_in(step, root))
             .filter_map(|step| {
-                let (lead, edit) = (step.lead.as_deref()?, step.edit);
+                let (lead, edit) = (step.lead.as_deref()?, step.edit.map(|edit| edit.kind));
                 Some(StepName { lead, edit, by: step.by.as_deref() })
             })
             .collect()
+    }
+
+    /// What the window's next step to undo (or redo) is: the edit of the text
+    /// control with this number, or something else. None where there is no
+    /// step.
+    pub(crate) fn next_edited(&self, root: InstanceId, redo: bool) -> Option<Option<u64>> {
+        let (_, step) = self.next_in(Some(root), redo)?;
+        Some(step.edit.map(|edit| edit.control))
     }
 
     /// Whether the window's next undo (or redo) can run now: unavailable
@@ -1873,15 +1889,22 @@ impl Runtime {
     }
 
     /// Where the window's next step to undo (or redo) is, with copies of
-    /// its inverses. A step that holds nothing yet, waiting on its tasks,
-    /// is passed over, so a slow job never holds up the history.
+    /// its inverses.
     fn next_step(&self, root: Option<InstanceId>, redo: bool) -> Option<(usize, Inverses)> {
+        let (at, step) = self.next_in(root, redo)?;
+        let inverses =
+            step.inverses.iter().map(|(to, command)| (*to, command.clone_command())).collect();
+        Some((at, inverses))
+    }
+
+    /// The window's next step to undo (or redo), and where it is. A step that
+    /// holds nothing yet, waiting on its tasks, is passed over, so a slow job
+    /// never holds up the history.
+    fn next_in(&self, root: Option<InstanceId>, redo: bool) -> Option<(usize, &UndoStep)> {
         let stack = if redo { &self.redo } else { &self.history };
         let at =
             stack.iter().rposition(|step| !step.inverses.is_empty() && self.is_in(step, root))?;
-        let inverses =
-            stack[at].inverses.iter().map(|(to, command)| (*to, command.clone_command())).collect();
-        Some((at, inverses))
+        Some((at, &stack[at]))
     }
 
     /// Whether `step` is in the history of the window whose root is `root`:
@@ -1912,7 +1935,8 @@ impl Runtime {
             }
             let Some(step) = self.take_step(at, redo) else { return Undone::Nothing };
             let reason = state.reason().cloned().unwrap_or_else(crate::text::no_answer);
-            return Undone::Gone { lead: step.lead, edit: step.edit, reason };
+            let edit = step.edit.map(|edit| edit.kind);
+            return Undone::Gone { lead: step.lead, edit, reason };
         }
         let Some(step) = self.take_step(at, redo) else { return Undone::Nothing };
         // The history changed under any run of edits: the next edit is a
@@ -2359,7 +2383,9 @@ impl Runtime {
             self.recorded.push((window, Some(self.step)));
         }
         let (of, edit) = match edit_by {
-            Some(EditBy::Text { control, mark }) => (RunOf::Text(control), Some(mark.kind)),
+            Some(EditBy::Text { control, mark }) => {
+                (RunOf::Text(control), Some(TextEdit { kind: mark.kind, control }))
+            }
             _ => (RunOf::Value(lead.1.clone_command()), None),
         };
         let run = (merges && !inverses.is_empty()).then(|| Run { to: lead.0, of, at: self.began });
@@ -2497,7 +2523,7 @@ impl Runtime {
         if let Some(reason) = reason {
             let lead = replay.lead.as_ref().map(|lead| lead.clone_command());
             self.fell_short = Some(if left.is_empty() {
-                Undone::Gone { lead, edit: replay.edit, reason }
+                Undone::Gone { lead, edit: replay.edit.map(|edit| edit.kind), reason }
             } else {
                 let rest = UndoStep {
                     id: StepId::new(),

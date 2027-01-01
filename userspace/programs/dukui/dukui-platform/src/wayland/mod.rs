@@ -104,7 +104,7 @@ use crate::{
     Claim, Clipboard, CursorShape, DragOut, DropEffect, Event, Frame, FrameAct, FrameTiming, Hints,
     Interest, Limits, Look, OverFrame, Placement, Platform, PlatformError, Presenter, Scheme,
     Shortcut, Size, Spots, Subpixel, TabAct, TextInputState, VerifyResult, Wait, Why, WindowAnswer,
-    WindowColor, WindowId, WindowOptions,
+    WindowColor, WindowId, WindowOptions, look_among,
 };
 
 /// What `CLOCK_MONOTONIC` is called in `wp_presentation.clock_id`.
@@ -325,6 +325,9 @@ impl Wayland {
         while !link.proceed()? {
             link.queue.blocking_dispatch(&mut link.told).map_err(dispatching)?;
         }
+        // What was told in the meantime has the look in it, for the first
+        // window ([`Platform::look`]).
+        link.gather()?;
         Ok(Wayland { link: Some(link), next_window: 1 })
     }
 
@@ -561,7 +564,11 @@ impl Link {
         self.queue.dispatch_pending(&mut self.told).map_err(dispatching)?;
         self.go_on()?;
         self.gather()?;
-        self.told.repeat_key(Instant::now());
+        let now = Instant::now();
+        self.told.repeat_key(now);
+        if let Some(asked) = self.told.keyboard.asks(now) {
+            self.connection.display().sync(&self.queue.handle(), StillHeld(asked));
+        }
         Ok(())
     }
 }
@@ -722,6 +729,10 @@ impl Platform for Wayland {
     fn events(&mut self) -> Vec<Event> {
         let link = self.link.as_mut().filter(|link| link.is_ready());
         link.map_or_else(Vec::new, |link| link.told.events.drain(..).collect())
+    }
+
+    fn look(&self) -> Option<&Look> {
+        self.link.as_ref().and_then(|link| look_among(&link.told.events))
     }
 
     fn reconnect(&mut self) -> Result<(), PlatformError> {
@@ -1322,6 +1333,26 @@ impl Dispatch<wl_callback::WlCallback, Settles> for Told {
     ) {
         if let wl_callback::Event::Done { .. } = event {
             told.keyboard_settled(callback);
+        }
+    }
+}
+
+/// A round trip that the held key waits for before it is pressed again, by
+/// its number ([`seat::Keyboard::asks`]).
+#[derive(Debug)]
+struct StillHeld(u32);
+
+impl Dispatch<wl_callback::WlCallback, StillHeld> for Told {
+    fn event(
+        told: &mut Told,
+        _callback: &wl_callback::WlCallback,
+        event: wl_callback::Event,
+        StillHeld(asked): &StillHeld,
+        _connection: &Connection,
+        _handle: &QueueHandle<Told>,
+    ) {
+        if let wl_callback::Event::Done { .. } = event {
+            told.keyboard.answered(*asked);
         }
     }
 }

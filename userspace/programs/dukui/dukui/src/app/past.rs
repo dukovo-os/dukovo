@@ -11,7 +11,8 @@
 //!   plays what the last one left and goes on from there. Without the word it
 //!   is not played, since the data may be another's by now. What was left goes
 //!   once the app hears that it is to end, and can leave its own: one that is
-//!   ended before leaves it for the version after.
+//!   ended before leaves it for the version after. What the last version left
+//!   has all that the person typed, and any other start removes it.
 //! - `DUKUI_REPLAY=FILE`: the app begins with what `FILE` recorded, up to
 //!   the command of the number `DUKUI_REPLAY_TO`, if that is set. It goes on
 //!   from there without writing its stored files, whose content the recording
@@ -119,6 +120,11 @@ impl Asked {
         given: impl Fn(&str) -> Option<OsString>,
     ) -> Result<Asked> {
         let for_next = Version::from(given(RECORD).as_deref()).filter(|_| KEPT);
+        let left = data.join(OWN).join(LEFT);
+        if KEPT && for_next != Some(Version::Next) {
+            // There may be none.
+            let _ = fs::remove_file(&left);
+        }
         let records = KEPT && given(RECORD).map_or(inspected, |_| for_next.is_some());
         let plain = Asked { plays: None, records, leaves: None, stands: false };
         if let Some(file) = given("DUKUI_REPLAY") {
@@ -143,12 +149,8 @@ impl Asked {
             return Ok(Asked { plays: Some((recording, to.flatten())), stands, ..plain });
         }
         let Some(version) = for_next else { return Ok(plain) };
-        let left = data.join(OWN).join(LEFT);
         let recording = match version {
-            Version::First => {
-                let _ = fs::remove_file(&left);
-                None
-            }
+            Version::First => None,
             Version::Next if left.exists() => {
                 let read = Recording::of_app(id, &left);
                 read.inspect_err(|why| eprintln!("{SAYS}{}", json!({ "error": why }))).ok()
@@ -319,12 +321,12 @@ mod tests {
     #[test]
     fn an_app_has_a_past_only_where_a_developer_asks() {
         let data = Data::new("none");
-        recording(ID).save(data.left()).unwrap();
         for given in [&[][..], &[("DUKUI_RECORD", "0")]] {
+            recording(ID).save(data.left()).unwrap();
             let asked = data.asks(given).unwrap();
             assert!(asked.plays.is_none() && !asked.records && !asked.leaves(), "{given:?}");
+            assert!(!data.left().exists(), "what was typed stays no longer than it is of use");
         }
-        assert!(data.left().exists(), "it is no file of such an app's");
         // One the inspector may be opened on is written down, and leaves
         // nothing.
         let nothing = |_: &str| None;

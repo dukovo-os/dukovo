@@ -66,28 +66,41 @@ const DIRECTIONS: [(Direction, &str); 2] =
 /// size class, and the window through each of the screen's color filters,
 /// in any subset.
 ///
+/// Each is kept as a picture, or, after [`Variants::as_checksums`], as a
+/// line of text that is another as soon as one pixel is.
+///
 /// The English pseudo-locale `en-XA` is not among them: it waits on the
 /// pseudo-locale (`docs/deferred.md`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Variants(u32);
+pub struct Variants {
+    /// Those that are kept as pictures, a bit each.
+    pictures: u32,
+    /// Those that are kept as checksums. None is in both.
+    checksums: u32,
+}
 
 impl Variants {
     /// The default: dark, 100 percent text, left to right.
-    pub const DEFAULT: Variants = Variants(1);
+    pub const DEFAULT: Variants = Variants::pictures(1);
     /// The three schemes crossed with 100 and 200 percent text and both
     /// directions: twelve images.
-    pub const ALL: Variants = Variants(0x0fff);
+    pub const ALL: Variants = Variants::pictures(0x0fff);
     /// Dark, light and high contrast, at 100 percent text, left to right:
     /// three images.
-    pub const SCHEMES: Variants = Variants(0x0111);
+    pub const SCHEMES: Variants = Variants::pictures(0x0111);
     /// The window at a compact, a regular and an expanded width, in the
     /// default look.
-    pub const SIZE_CLASSES: Variants = Variants(0x7000);
+    pub const SIZE_CLASSES: Variants = Variants::pictures(0x7000);
     /// The window in the default look through the window server's
     /// grayscale, red-green, red-green-weak-red and blue-yellow filters,
     /// each at strength 100, as people who turn them on see it: four
     /// images.
-    pub const COLOR_FILTERS: Variants = Variants(0x78000);
+    pub const COLOR_FILTERS: Variants = Variants::pictures(0x78000);
+
+    /// Those whose bits are in `pictures`, each kept as a picture.
+    const fn pictures(pictures: u32) -> Variants {
+        Variants { pictures, checksums: 0 }
+    }
 
     /// The one variant of `scheme`, `text_size` percent text and
     /// `direction`.
@@ -111,24 +124,53 @@ impl Variants {
             Direction::LeftToRight => 0,
             Direction::RightToLeft => 1,
         };
-        Variants(1 << (scheme * 4 + text * 2 + direction))
+        Variants::pictures(1 << (scheme * 4 + text * 2 + direction))
     }
 
-    /// These variants and `other`'s.
+    /// The same variants, each kept as a checksum of its size and its pixels
+    /// in `tests/golden/<name>.sums` instead of as a picture of its own.
+    ///
+    /// It finds the same: one pixel of another color fails the test, which
+    /// leaves the picture as it is drawn now to look at. What it can't show is
+    /// the picture before. In return it costs the project a line of text,
+    /// where a project's history keeps every picture it ever had. Good for
+    /// the further looks of a window whose usual look is a picture:
+    ///
+    /// ```
+    /// use dukui::testing::Variants;
+    ///
+    /// // For `app.snapshot_in("editor", LOOKS)`.
+    /// const LOOKS: Variants = Variants::DEFAULT.union(Variants::ALL.as_checksums());
+    /// assert_eq!(LOOKS.count(), 12);
+    /// ```
+    #[must_use]
+    pub const fn as_checksums(self) -> Variants {
+        Variants { pictures: 0, checksums: self.pictures | self.checksums }
+    }
+
+    /// These variants and `other`'s. One that is a picture in either stays a
+    /// picture.
     #[must_use]
     pub const fn union(self, other: Variants) -> Variants {
-        Variants(self.0 | other.0)
+        let pictures = self.pictures | other.pictures;
+        Variants { pictures, checksums: (self.checksums | other.checksums) & !pictures }
     }
 
     /// How many images these variants take.
     #[must_use]
     pub const fn count(self) -> u32 {
-        self.0.count_ones()
+        (self.pictures | self.checksums).count_ones()
     }
 
     /// Each variant, in order.
     fn each(self) -> impl Iterator<Item = Variant> {
-        (0..VARIANTS).filter(move |bit| self.0 & (1 << bit) != 0).map(Variant)
+        let all = self.pictures | self.checksums;
+        (0..VARIANTS).filter(move |bit| all & (1 << bit) != 0).map(Variant)
+    }
+
+    /// Whether `variant` is one of these that are kept as a checksum.
+    fn is_checksum(self, variant: Variant) -> bool {
+        self.checksums & (1 << variant.0) != 0
     }
 }
 
@@ -201,14 +243,6 @@ impl Variant {
     }
 }
 
-/// What the project keeps of the images it compares with.
-#[derive(Clone, Copy, Debug)]
-pub(super) enum Keeps {
-    Pictures,
-    /// Their checksums alone.
-    Sums,
-}
-
 /// The folder of the app's golden images of `kind`: `tests/golden/` or
 /// `tests/pictures/` beside the `Cargo.toml` of the crate whose test runs, as
 /// Cargo names it.
@@ -242,41 +276,15 @@ impl TestApp {
     /// `<name>.png` for the default, `<name>-light-200-rtl.png` and the
     /// like for the others, `<name>-compact.png` and the like for the
     /// size classes, and `<name>-grayscale.png` and the like for the
-    /// color filters.
+    /// color filters. Those of [`Variants::as_checksums`] are lines of
+    /// `<name>.sums`, each with the name that its picture would have.
     ///
     /// # Panics
     ///
     /// As [`TestApp::snapshot`], once for every variant that differs.
     pub fn snapshot_in(&mut self, name: &str, variants: Variants) {
         let mut golden = golden(kept::Kind::Golden);
-        self.take(&mut golden, name, variants, None, Keeps::Pictures);
-        golden.finish();
-    }
-
-    /// Compares the window as [`TestApp::snapshot_in`] does, but keeps only
-    /// the checksums of the pictures, a line for each in
-    /// `tests/golden/<name>.sums`: as strict as a picture, and a few bytes in
-    /// your repository at each change. It is for the looks that say nothing
-    /// new to a person, and for a window full of words that change often.
-    ///
-    /// Look at the pictures before you take them. A test that fails leaves
-    /// them as `snapshot` does, and with `DUKUI_PICTURES=all` every test
-    /// leaves all that it draws.
-    ///
-    /// ```no_run
-    /// # use dukui::testing::{TestApp, Variants};
-    /// # fn test(app: &mut TestApp) {
-    /// app.snapshot("start");
-    /// app.snapshot_sums("start-looks", Variants::ALL);
-    /// # }
-    /// ```
-    ///
-    /// # Panics
-    ///
-    /// As [`TestApp::snapshot`], once for every variant that differs.
-    pub fn snapshot_sums(&mut self, name: &str, variants: Variants) {
-        let mut golden = golden(kept::Kind::Golden);
-        self.take(&mut golden, name, variants, None, Keeps::Sums);
+        self.take(&mut golden, name, variants, None);
         golden.finish();
     }
 
@@ -302,7 +310,6 @@ impl TestApp {
         name: &str,
         variants: Variants,
         element: Option<u32>,
-        keeps: Keeps,
     ) {
         self.start();
         // A list's rows are in the picture, where the render thread would
@@ -334,10 +341,11 @@ impl TestApp {
                 }
                 picture
             };
-            let looked = variant.name(name);
-            match keeps {
-                Keeps::Pictures => golden.check_with(&looked, THREADS, draw),
-                Keeps::Sums => golden.check_sum_with(name, &looked, THREADS, draw),
+            let picture = variant.name(name);
+            if variants.is_checksum(variant) {
+                golden.check_sum_with(name, &picture, THREADS, draw);
+            } else {
+                golden.check_with(&picture, THREADS, draw);
             }
         }
         (self.look.scheme, self.look.text_size, self.direction, self.size) = kept;
@@ -534,7 +542,7 @@ impl Found<'_> {
     pub fn snapshot_in(&mut self, name: &str, variants: Variants) {
         let mut golden = golden(kept::Kind::Golden);
         let id = self.id();
-        self.app().take(&mut golden, name, variants, Some(id), Keeps::Pictures);
+        self.app().take(&mut golden, name, variants, Some(id));
         golden.finish();
     }
 }
@@ -606,6 +614,19 @@ mod tests {
     fn whoever_shows_a_kept_picture_knows_the_name_of_each_variant() {
         let every = Variants::ALL | Variants::SIZE_CLASSES | Variants::COLOR_FILTERS;
         assert_eq!(names(every)[1..], kept::VARIANTS.map(|variant| format!("row-{variant}")));
+    }
+
+    #[test]
+    fn a_variant_is_a_picture_or_a_checksum_and_never_both() {
+        let schemes = Variants::SCHEMES.as_checksums();
+        assert_eq!(names(schemes), names(Variants::SCHEMES));
+        assert!(schemes.each().all(|variant| schemes.is_checksum(variant)));
+        for looks in [Variants::DEFAULT | schemes, schemes | Variants::DEFAULT] {
+            assert_eq!(looks.count(), 3);
+            assert!(!looks.is_checksum(Variant(0)));
+            assert_eq!(looks.each().filter(|&variant| looks.is_checksum(variant)).count(), 2);
+        }
+        assert_eq!((Variants::DEFAULT | schemes).as_checksums(), schemes);
     }
 
     #[test]

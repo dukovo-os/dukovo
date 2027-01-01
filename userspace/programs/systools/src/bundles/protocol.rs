@@ -23,6 +23,7 @@ use super::history::Event;
 use super::minisign::PublicKey;
 use super::registry::{Place, Source};
 use crate::admind::store::versions::sha256;
+use dkv::develop::FromFolder;
 use dkv::flaws::Severity;
 use launchers::clear::{self, Clear};
 use launchers::openers::{self, At};
@@ -235,10 +236,11 @@ pub enum Request {
     Allow { number: u64 },
     /// Runs the app in the folder at `path`, which the asker opened and sends
     /// with the request, from that folder (ADR 1244): bundled checks it and
-    /// answers with the ID that runs it ([`Answer::Developed`]). With
-    /// `release_id` it has the ID of its manifest, on a test machine alone;
-    /// with `fresh`, its data is removed first.
-    Develop { path: String, release_id: bool, fresh: bool },
+    /// answers with the ID that runs it ([`Answer::Developed`]). Its ID has
+    /// the ending of `what`; with none it is the one of its manifest, on a
+    /// test machine alone. With `fresh`, its data is removed first. A package
+    /// of somebody else always begins with no data and no permission allowed.
+    Develop { path: String, what: Option<FromFolder>, fresh: bool },
     /// Lists the keys that may sign the folder of an app the asker runs (ADR
     /// 1252): a [`Answer::DevelopKey`] for each.
     DevelopKeys,
@@ -319,7 +321,7 @@ const SOCKET_ID_MOST: usize = 64;
 #[must_use]
 pub fn app_socket(id: &str) -> PathBuf {
     let base = id.split_once('@').map_or(id, |(base, _)| base);
-    let base = base.strip_suffix(dkv::develop::SUFFIX).unwrap_or(base);
+    let base = FromFolder::split(base).map_or(base, |(released, _)| released);
     let name = match base.len() {
         ..=SOCKET_ID_MOST => base.to_owned(),
         _ => sha256(base.as_bytes())[..32].to_owned(),
@@ -648,9 +650,13 @@ impl Request {
                 openers::choose_request(kinds, launcher.as_deref(), *everyone)
             }
             Request::Wish { process } => format!("wish\t{process}\n"),
-            Request::Develop { path, release_id, fresh } => format!(
+            Request::Develop { path, what, fresh } => format!(
                 "develop\t{}\t{}\t{path}\n",
-                if *release_id { "release" } else { "dev" },
+                match what {
+                    None => "release",
+                    Some(FromFolder::Build) => "dev",
+                    Some(FromFolder::Package) => "package",
+                },
                 if *fresh { "fresh" } else { "keep" }
             ),
             Request::DevelopKeys => "develop-keys\n".into(),
@@ -892,10 +898,11 @@ impl Request {
             ["wish", process] => Ok(Request::Wish { process: checked_number(process)? }),
             ["develop", id, data, path] => Ok(Request::Develop {
                 path: checked_developed(path)?,
-                release_id: match *id {
-                    "release" => true,
-                    "dev" => false,
-                    _ => return Err(format!("{id:?} is neither release nor dev")),
+                what: match *id {
+                    "release" => None,
+                    "dev" => Some(FromFolder::Build),
+                    "package" => Some(FromFolder::Package),
+                    _ => return Err(format!("{id:?} is neither release, dev nor package")),
                 },
                 fresh: match *data {
                     "fresh" => true,
@@ -1871,6 +1878,7 @@ mod tests {
         assert_eq!(app_socket("org.example.notes"), named);
         assert_eq!(app_socket("org.example.notes@2"), named);
         assert_eq!(app_socket("org.example.notes.dev"), named);
+        assert_eq!(app_socket("org.example.notes.dev-package@2"), named);
         // As DukUI's `launch::single` names it.
         let long = format!("org.example.{}", "a".repeat(60));
         let named = Path::new("runtime/dukui/b3d5501d1fe6086455ce8b86d4f2daf6.sock");
@@ -2100,10 +2108,11 @@ mod tests {
             Request::Wish { process: 71 },
             Request::Develop {
                 path: "/users/alex/a folder/notes".into(),
-                release_id: false,
+                what: Some(FromFolder::Build),
                 fresh: true,
             },
-            Request::Develop { path: "/n".into(), release_id: true, fresh: false },
+            Request::Develop { path: "/n".into(), what: None, fresh: false },
+            Request::Develop { path: "/n".into(), what: Some(FromFolder::Package), fresh: false },
             Request::DevelopKeys,
             Request::DevelopKeyAdd { key: key(), from: "Alex's laptop".into() },
             Request::DevelopKeyRemove { key: key() },

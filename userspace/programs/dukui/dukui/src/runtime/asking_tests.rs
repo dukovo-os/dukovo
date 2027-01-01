@@ -309,7 +309,7 @@ struct Test {
 }
 
 fn terminal() -> Client {
-    Client { number: 7, name: "Terminal".into(), key: "7f".into() }
+    Client { number: 7, name: "Terminal".into(), app: None, key: "7f".into() }
 }
 
 fn words() -> Words {
@@ -1326,7 +1326,8 @@ fn marks_with_the_longest_texts_are_told_in_messages_that_fit_a_frame() {
     let write = act(id, PLAIN, |desk, cx| {
         cx.send(&desk.notes, NoteCommand::Write((0..300).collect()));
     });
-    let call = test.runtime.client_call(Client { number: 7, name: long, key: "7f".into() }, 1);
+    let call =
+        test.runtime.client_call(Client { number: 7, name: long, app: None, key: "7f".into() }, 1);
     test.run_in(Arc::new(Chain::called(call, &write)), write);
     let said = test.runtime.take_for_service();
     assert!(said.iter().all(|said| dukui_actions_protocol::frame::frame(said).is_ok()));

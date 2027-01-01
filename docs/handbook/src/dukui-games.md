@@ -33,7 +33,7 @@ world holds.
 
 What the person chooses before a game, such as its size or how hard it is, belongs
 to the rules too, though a command carries it. Derive `CommandArg` for it there,
-as [Components and commands](dukui-components.md#commands) says.
+as [Commands and menus](dukui-commands.md) says.
 
 ## The loop
 

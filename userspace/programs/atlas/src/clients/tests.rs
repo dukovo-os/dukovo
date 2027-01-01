@@ -6,7 +6,7 @@
 //! files of a home of the test's own and a docd that works on them.
 
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -15,11 +15,14 @@ use std::time::{Duration, Instant};
 use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::{Answer as Says, CallResult, TestApp, TestCall, json};
+use file_kit::opening::Table;
 use file_kit::places::Where;
 use file_kit::search::Finder;
 use file_kit::work::Docd;
 use file_work::apps;
-use file_work::ask::{Answer, Ask, Doing, End, Row, Say, Saying, State, Trashed, Went, Work};
+use file_work::ask::{
+    Answer, Ask, Client, Doing, End, Refusal, Row, Say, Saying, State, Trashed, Went, Work,
+};
 use file_work::plan::{Act, Item, Moment};
 use file_work::said::{Ended, Group, How, Left as Remains, Progress, Why};
 use file_work::testing::{PATIENCE, Played, done};
@@ -27,6 +30,7 @@ use finding::ask::{Answer as Told, Ask as Asks};
 use finding::lines::Line;
 use finding::order::Why as Found;
 use finding::testing::{done as told, findd, row};
+use launchers::openers::{Opener, Openers, Step};
 
 use super::Files;
 use super::numbers::Numbers;
@@ -185,7 +189,7 @@ fn names(rows: &serde_json::Value) -> Vec<&str> {
 }
 
 /// The work that docd is asked for next, and for whom.
-fn work(docd: &Played) -> (Act, Vec<Item>, Option<String>) {
+fn work(docd: &Played) -> (Act, Vec<Item>, Option<Client>) {
     loop {
         if let Ask::Do(Work { act, items, client, .. }) = docd.asked() {
             return (act, items.items, client);
@@ -265,7 +269,7 @@ mod looks {
         // The link is one of the person's files; what it leads to is not.
         let link = number(&mut app, "documents/system");
         let details = allow(&mut app, "files.details", json!({ "file": link }));
-        assert_eq!(details.structured().unwrap()["leads-to"], json!("/etc"));
+        assert_eq!(details.structured().unwrap()["leads-to"], json!(null));
         symlink("../music", home.path("documents/songs")).unwrap();
         let songs = number(&mut app, "documents/songs");
         let details = allow(&mut app, "files.details", json!({ "file": songs }));
@@ -285,6 +289,37 @@ mod looks {
         let call = app.mcp_call("files.trash", json!({ "files": [77] }));
         assert!(app.card().is_none(), "there is nothing to say yes to");
         assert!(ends(&mut app, &call).text().contains("No file has this number"));
+    }
+
+    #[test]
+    fn a_search_says_when_not_all_was_looked_at() {
+        let home = home();
+        let documents = home.path("documents");
+        findd(home.path(".find"), move |ask| match ask {
+            Asks::Find(_) => {
+                let rows = vec![row(&documents, "plan.txt", Found::Begins)];
+                let half =
+                    Told::Done(finding::ask::Done { found: 1, half: true, ..<_>::default() });
+                vec![(0, Told::Found(rows)), (0, half)]
+            }
+            _ => Vec::new(),
+        });
+        let finder = Finder::at(home.path(".find"), home.path(""));
+        let mut app = atlas(home.common().finding_with(finder));
+        let found = allow(&mut app, "files.search", json!({ "words": "plan" }));
+        let found = found.structured().unwrap();
+        assert_eq!((names(&found["files"]), &found["whole"]), (vec!["plan.txt"], &json!(false)));
+    }
+
+    #[test]
+    fn it_is_said_that_a_search_gives_lines_of_files() {
+        let offered = include_str!("../../actions.toml");
+        let commands = include_str!("../../commands/files.toml");
+        assert!(offered.contains("gives the lines"), "{offered}");
+        assert!(!offered.contains("does not read what is in a file"), "{offered}");
+        assert!(commands.contains("it gives the line"), "{commands}");
+        let title = t!("files-query-search").in_english();
+        assert_eq!(title, "Search for files and read the lines found");
     }
 
     #[test]
@@ -338,7 +373,7 @@ mod changes {
         let made = json!([{ "file": plan, "name": "list.txt" }]);
         assert_eq!(renamed.structured().unwrap()["files"], made, "{}", renamed.text());
         let (act, items, client) = work(&docd);
-        assert_eq!((act, client.as_deref()), (Act::Rename, Some("Test")));
+        assert_eq!((act, client), (Act::Rename, Some(Client { name: "Test".into(), app: None })));
         assert!(items[0].free && items[0].seen.is_some());
 
         let letters = number(&mut app, "documents/letters");
@@ -480,10 +515,16 @@ mod changes {
         let (mut app, docd) = with_docd(&home, works(&home));
         let [plan, folder, file] = ["plan.txt", "invoices", "plan"]
             .map(|name| number(&mut app, &format!("documents/{name}")));
+        let music = number(&mut app, "music");
         for (action, with) in [
             ("files.move", json!({ "files": [plan], "folder": folder })),
             ("files.new-folder", json!({ "folder": folder, "name": "2027" })),
             ("files.open", json!({ "file": file })),
+            ("files.rename", json!({ "file": file, "name": "plans" })),
+            ("files.copy", json!({ "files": [plan, file], "folder": music })),
+            ("files.move", json!({ "files": [folder], "folder": music })),
+            ("files.trash", json!({ "files": [file] })),
+            ("files.compress", json!({ "files": [plan, file], "name": "all" })),
         ] {
             let result = allow(&mut app, action, with);
             assert!(result.text().starts_with("This is a link."), "{action}: {}", result.text());
@@ -553,6 +594,32 @@ mod changes {
         let call = app.mcp_call("files.trash", json!({ "files": [plan] }));
         app.answer_card(Says::Allow);
         let gone = ends(&mut app, &call);
+        assert!(gone.is_error() && gone.text().contains("no longer there"), "{}", gone.text());
+        assert!(was_not_asked(&docd));
+    }
+
+    #[test]
+    fn a_new_file_with_the_name_and_the_place_on_the_drive_of_one_that_is_gone_is_another() {
+        let home = home();
+        let (mut app, docd) = with_docd(&home, works(&home));
+        let path = home.path("documents/plan.txt");
+        let list = number(&mut app, "documents");
+        let was = fs::metadata(&path).unwrap();
+        let rows = allow(&mut app, "files.list", json!({ "folder": list }));
+        let rows = rows.structured().unwrap()["files"].clone();
+        let plan = &rows.as_array().unwrap().iter().find(|row| row["name"] == "plan.txt").unwrap();
+        // Many drives give the number of a file that is gone to the next.
+        fs::remove_file(&path).unwrap();
+        for _ in 0..200 {
+            std::thread::sleep(Duration::from_millis(5));
+            fs::write(&path, "Another").unwrap();
+            if fs::metadata(&path).unwrap().ino() == was.ino() {
+                break;
+            }
+            fs::remove_file(&path).unwrap();
+        }
+        fs::write(&path, "Another").unwrap();
+        let gone = allow(&mut app, "files.trash", json!({ "files": [plan["file"]] }));
         assert!(gone.is_error() && gone.text().contains("no longer there"), "{}", gone.text());
         assert!(was_not_asked(&docd));
     }
@@ -638,6 +705,211 @@ mod changes {
         let denied = allow(&mut app, "files.trash", json!({ "files": [plan] }));
         assert!(denied.is_error());
         assert_eq!(denied.text(), why);
+    }
+}
+
+mod cards {
+    use super::*;
+
+    #[test]
+    fn what_was_left_out_in_a_folder_is_told_by_the_folder_that_the_client_named() {
+        let home = home();
+        home.write("documents/.keys/work", "x");
+        let documents = home.path("documents");
+        let (mut app, _docd) = with_docd(&home, move |ask| match ask {
+            Ask::Do(_) => {
+                let left = |name: &str, why| {
+                    let path = format!("{documents}/{name}");
+                    Remains { path, to: None, why, entry: None }
+                };
+                let Answer::Ended(end) = done(None, vec![documents.clone()]) else {
+                    unreachable!()
+                };
+                let left = vec![
+                    left(".keys/work", Why::Denied),
+                    left(".keys/other", Why::Denied),
+                    left("letters/anna.txt", Why::InUse),
+                ];
+                vec![Answer::Ended(Box::new(End { left, ..*end }))]
+            }
+            _ => vec![Answer::Ok],
+        });
+        let [documents, music] = ["documents", "music"].map(|path| number(&mut app, path));
+        let with = json!({ "files": [documents], "folder": music });
+        let copied = allow(&mut app, "files.copy", with);
+        let left = copied.structured().unwrap()["left"].clone();
+        assert_eq!(names(&left), ["documents", "documents"], "{left}");
+        for (row, why) in left.as_array().unwrap().iter().zip(["administrator", "using"]) {
+            let said = plain(row["why"].as_str().unwrap());
+            assert!(said.starts_with("Something in it: ") && said.contains(why), "{said}");
+        }
+        assert!(!copied.text().contains("keys") && !copied.text().contains("anna"));
+    }
+
+    #[test]
+    fn files_of_many_folders_are_asked_about_on_one_card() {
+        let home = home();
+        for number in 0..70 {
+            home.write(&format!("music/{number:02}/a.flac"), "");
+        }
+        let (mut app, _docd) = with_docd(&home, works(&home));
+        let documents = number(&mut app, "documents");
+        let files: Vec<_> =
+            (0..70).map(|folder| number(&mut app, &format!("music/{folder:02}/a.flac"))).collect();
+        let call = app.mcp_call("files.move", json!({ "files": files, "folder": documents }));
+        let text = plain(&app.card().expect("a card").text);
+        assert!(text.contains("From: ~/music/00\n") && text.contains("From: 50 more folders\n"));
+        assert!(text.lines().count() < 64, "{text}");
+        assert!(text.contains("To: ~/documents"), "{text}");
+        app.answer_card(Says::Allow);
+        assert!(ends(&mut app, &call).is_ok());
+    }
+
+    #[test]
+    fn a_folder_that_apps_look_for_is_renamed_after_a_warning() {
+        let home = home();
+        let (mut app, _docd) = with_docd(&home, works(&home));
+        let documents = number(&mut app, "documents");
+        let card = "Rename Documents to papers\nFrom: ~\nTo know: Apps that write look for your \
+                    documents here, and will not find them under another name";
+        let with = json!({ "file": documents, "name": "papers" });
+        assert!(allowed(&mut app, "files.rename", with, card).is_ok());
+    }
+
+    #[test]
+    fn a_folder_that_other_computers_see_is_named_as_that() {
+        let home = home();
+        home.write(
+            ".others/shares.toml",
+            &format!("[[share]]\nname = \"music\"\nfolder = \"{}\"\n", home.path("music")),
+        );
+        home.folder("music/new");
+        let (mut app, _docd) = with_docd(&home, works(&home));
+        let [plan, new, letters] = ["documents/plan.txt", "music/new", "documents/letters"]
+            .map(|path| number(&mut app, path));
+        let shared = "\nTo know: Other computers on your network can see what is in ~/music";
+        let with = json!({ "files": [plan], "folder": new });
+        let card = format!("Copy plan.txt to new\nFrom: ~/documents\nTo: ~/music/new{shared}");
+        assert!(allowed(&mut app, "files.copy", with, &card).is_ok());
+        let with = json!({ "folder": new, "name": "a" });
+        let card = format!("Make the folder a in new\nTo: ~/music/new{shared}");
+        assert!(allowed(&mut app, "files.new-folder", with, &card).is_ok());
+        let with = json!({ "files": [plan], "folder": letters });
+        let card = "Copy plan.txt to letters\nFrom: ~/documents\nTo: ~/documents/letters";
+        assert!(allowed(&mut app, "files.copy", with, card).is_ok());
+    }
+
+    #[test]
+    fn a_client_s_name_has_room_with_docd_whatever_its_letters_are() {
+        for name in ["\u{1d504}".repeat(60), "Helper".into(), "a".repeat(300)] {
+            let line = super::super::line_of(&name);
+            assert!(line.len() <= Client::NAME_MAX && name.starts_with(&line), "{line}");
+            assert!(!line.is_empty());
+        }
+    }
+}
+
+mod for_an_app {
+    use super::*;
+
+    const AGENT: (&str, &str) = ("org.example.agent", "0a");
+
+    fn agent() -> Option<apps::AppKey> {
+        Some(apps::AppKey { id: AGENT.0.into(), key: AGENT.1.into() })
+    }
+
+    #[test]
+    fn docd_hears_for_which_app_a_client_s_work_is() {
+        let home = home();
+        let taken = home.path("music/plan.txt");
+        let (mut app, docd) = with_docd(&home, move |ask| match ask {
+            Ask::Do(_) => vec![Answer::Refused(Refusal::Handed(taken.clone()))],
+            _ => vec![Answer::Ok],
+        });
+        let [plan, music] = ["documents/plan.txt", "music"].map(|path| number(&mut app, path));
+        app.client_is_app(Some(AGENT));
+        let with = json!({ "files": [plan], "folder": music });
+        let refused = allow(&mut app, "files.copy", with);
+        assert_eq!(work(&docd).2, Some(Client { name: "Test".into(), app: agent() }));
+        let text = plain(refused.text());
+        assert!(refused.is_error() && text.contains("The app that asks has files there"), "{text}");
+    }
+
+    /// A docd that says that `app` opens each file and then hands it over.
+    fn opens_with(home: &Scratch, app: &'static str) -> (TestApp, Played) {
+        let docd = Played::new(home, move |ask| match ask {
+            Ask::Manage(apps::Manage::Openers { .. }) => {
+                let opener = apps::Opener {
+                    with: apps::With { app: app.into(), launcher: Some("main".into()), way: None },
+                    name: "It".into(),
+                    change: true,
+                    terminal: false,
+                    first: true,
+                    confined: true,
+                };
+                let openers = apps::Openers { apps: vec![opener], ..<_>::default() };
+                vec![Answer::App(apps::Answer::Openers(openers))]
+            }
+            Ask::Manage(apps::Manage::Open(open)) => {
+                let left =
+                    apps::NotOpened { file: open.files[0].clone(), why: apps::NotOpenedWhy::Asks };
+                let opens = apps::Opens { starts: Vec::new(), left: vec![left] };
+                vec![Answer::App(apps::Answer::Opens(opens))]
+            }
+            _ => vec![Answer::Ok],
+        });
+        let pages = Opener {
+            launcher: "org.example.pages/main".into(),
+            key: Some("0a".into()),
+            name: "Pages".into(),
+            change: true,
+            terminal: false,
+            step: Some(Step::First),
+            related: Vec::new(),
+        };
+        let texts =
+            Openers { kind: "text/plain".into(), words: String::new(), apps: vec![pages].into() };
+        let common = home.common().served_by(Docd::new(docd.socket.clone()));
+        (atlas(common.with_openers(Table::of(vec![texts], []))), docd)
+    }
+
+    fn opened(docd: &Played) -> Vec<apps::Open> {
+        let asked = std::iter::from_fn(|| docd.asked_yet());
+        let open = |ask| match ask {
+            Ask::Manage(apps::Manage::Open(open)) => Some(open),
+            _ => None,
+        };
+        asked.filter_map(open).collect()
+    }
+
+    #[test]
+    fn a_card_says_which_app_a_file_opens_with() {
+        let home = home();
+        let (mut app, docd) = opens_with(&home, "org.example.pages");
+        let plan = number(&mut app, "documents/plan.txt");
+        app.client_is_app(Some(AGENT));
+        let card = "Open plan.txt\nFrom: ~/documents\nOpens with: Pages";
+        let refused = allowed(&mut app, "files.open", json!({ "file": plan }), card);
+        let opened = opened(&docd);
+        assert_eq!(opened.len(), 1);
+        assert_eq!((opened[0].by.clone(), &opened[0].with), (agent(), &None));
+        let text = refused.text();
+        assert!(text.contains("the app that asks would get this file"), "{text}");
+    }
+
+    #[test]
+    fn a_file_opens_with_no_other_app_than_the_card_said() {
+        let home = home();
+        let (mut app, docd) = opens_with(&home, "org.example.paint");
+        let plan = number(&mut app, "documents/plan.txt");
+        let card = "Open plan.txt\nFrom: ~/documents\nOpens with: Pages";
+        let refused = allowed(&mut app, "files.open", json!({ "file": plan }), card);
+        assert!(refused.text().contains("Ask again"), "{}", refused.text());
+        assert!(opened(&docd).is_empty());
+        // What is in it says that it is something else than its name does.
+        let card = "Open plan.txt\nFrom: ~/documents\nOpens with: It";
+        allowed(&mut app, "files.open", json!({ "file": plan }), card);
+        assert_eq!(opened(&docd).len(), 1);
     }
 }
 
@@ -838,7 +1110,13 @@ mod shown {
         fs::set_permissions(home.path("documents/run.sh"), runs).unwrap();
         home.write("documents/odd.zzz", "");
         let (mut app, docd) = with_docd(&home, |ask| {
-            let Ask::Manage(apps::Manage::Open(open)) = ask else { return vec![Answer::Ok] };
+            let open = match ask {
+                Ask::Manage(apps::Manage::Open(open)) => open,
+                Ask::Manage(apps::Manage::Openers { .. }) => {
+                    return vec![Answer::App(apps::Answer::Openers(<_>::default()))];
+                }
+                _ => return vec![Answer::Ok],
+            };
             let file = open.files[0].clone();
             let why = apps::NotOpenedWhy::NoApp("application/x-odd".into());
             let left = vec![apps::NotOpened { file, why }];

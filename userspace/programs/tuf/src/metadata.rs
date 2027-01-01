@@ -96,9 +96,9 @@ impl<'de> Deserialize<'de> for Hashes {
     }
 }
 
-/// The digest of `data` by `algorithm`, in hex; `None` for an algorithm
-/// ring does not have.
-fn digest_hex(algorithm: &str, data: &[u8]) -> Option<String> {
+/// The digest of what comes, by `algorithm`; `None` for one ring does not
+/// have.
+fn digest_by(algorithm: &str) -> Option<digest::Context> {
     let algorithm = match algorithm {
         "sha256" => &digest::SHA256,
         "sha384" => &digest::SHA384,
@@ -106,10 +106,20 @@ fn digest_hex(algorithm: &str, data: &[u8]) -> Option<String> {
         "sha512_256" => &digest::SHA512_256,
         _ => return None,
     };
-    Some(digest::digest(algorithm, data).as_ref().iter().fold(String::new(), |mut text, b| {
+    Some(digest::Context::new(algorithm))
+}
+
+/// `digest` in hex.
+fn hex(digest: &digest::Digest) -> String {
+    digest.as_ref().iter().fold(String::new(), |mut text, b| {
         let _ = write!(text, "{b:02x}");
         text
-    }))
+    })
+}
+
+/// The SHA-256 of `data`, in hex.
+fn sha256_hex(data: &[u8]) -> String {
+    hex(&digest::digest(&digest::SHA256, data))
 }
 
 /// Checks `data` against `length` and every one of `hashes`.
@@ -119,21 +129,66 @@ fn digest_hex(algorithm: &str, data: &[u8]) -> Option<String> {
 /// [`Error::Mismatch`] if any differs, or a hash's algorithm is not one
 /// this client has.
 pub fn check_file(data: &[u8], length: Option<u64>, hashes: Option<&Hashes>) -> Result<(), Error> {
-    if let Some(length) = length
-        && data.len() as u64 != length
-    {
-        return Err(Error::Mismatch(format!("{} bytes, not the {length} expected", data.len())));
+    let mut check = FileCheck::new(length, hashes);
+    check.take(data);
+    check.end()
+}
+
+/// What [`check_file`] does, of a file whose bytes come one piece after
+/// another, for one too long to hold in memory.
+pub struct FileCheck<'a> {
+    length: Option<u64>,
+    seen: u64,
+    /// Each hash's algorithm, its digest so far, and what it must be.
+    digests: Vec<(&'a str, Option<digest::Context>, &'a str)>,
+}
+
+impl<'a> FileCheck<'a> {
+    /// The check of a file of which nothing has come yet.
+    #[must_use]
+    pub fn new(length: Option<u64>, hashes: Option<&'a Hashes>) -> Self {
+        let digests = hashes
+            .map_or_default(|h| h.0.as_slice())
+            .iter()
+            .map(|(algorithm, expected)| {
+                (algorithm.as_str(), digest_by(algorithm), expected.as_str())
+            })
+            .collect();
+        FileCheck { length, seen: 0, digests }
     }
-    for (algorithm, expected) in hashes.map_or_default(|h| h.0.as_slice()) {
-        match digest_hex(algorithm, data) {
-            Some(seen) if seen == *expected => {}
-            Some(seen) => {
-                return Err(Error::Mismatch(format!("{algorithm} is {seen}, not {expected}")));
+
+    /// Takes the file's next bytes.
+    pub fn take(&mut self, piece: &[u8]) {
+        self.seen += piece.len() as u64;
+        for (_, digest, _) in &mut self.digests {
+            if let Some(digest) = digest {
+                digest.update(piece);
             }
-            None => return Err(Error::Mismatch(format!("{algorithm} is not a hash this has"))),
         }
     }
-    Ok(())
+
+    /// Whether the bytes that came are the whole file.
+    ///
+    /// # Errors
+    ///
+    /// As [`check_file`].
+    pub fn end(self) -> Result<(), Error> {
+        if let Some(length) = self.length
+            && self.seen != length
+        {
+            return Err(Error::Mismatch(format!("{} bytes, not the {length} expected", self.seen)));
+        }
+        for (algorithm, digest, expected) in self.digests {
+            let Some(digest) = digest else {
+                return Err(Error::Mismatch(format!("{algorithm} is not a hash this has")));
+            };
+            let seen = hex(&digest.finish());
+            if seen != expected {
+                return Err(Error::Mismatch(format!("{algorithm} is {seen}, not {expected}")));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// A file a role lists: another role's metadata, in timestamp's and
@@ -304,7 +359,7 @@ impl DelegatedRole {
     #[must_use]
     pub fn delegates(&self, path: &str) -> bool {
         if let Some(prefixes) = &self.path_hash_prefixes {
-            let hash = digest_hex("sha256", path.as_bytes()).unwrap_or_default();
+            let hash = sha256_hex(path.as_bytes());
             return prefixes.iter().any(|prefix| hash.starts_with(prefix.as_str()));
         }
         let Some(patterns) = &self.paths else { return false };
@@ -706,11 +761,15 @@ mod tests {
 
     #[test]
     fn files_are_checked_by_every_hash() {
-        let sha256 = digest_hex("sha256", b"abc").unwrap();
-        let sha512 = digest_hex("sha512", b"abc").unwrap();
+        let sha256 = sha256_hex(b"abc");
+        let sha512 = hex(&digest::digest(&digest::SHA512, b"abc"));
         let both = Hashes(vec![("sha256".into(), sha256.clone()), ("sha512".into(), sha512)]);
         assert_eq!(check_file(b"abc", Some(3), Some(&both)), Ok(()));
         assert!(check_file(b"abd", Some(3), Some(&both)).is_err());
+        let mut in_pieces = FileCheck::new(Some(3), Some(&both));
+        in_pieces.take(b"a");
+        in_pieces.take(b"bc");
+        assert_eq!(in_pieces.end(), Ok(()));
         assert!(check_file(b"abc", Some(4), None).is_err());
         let unknown = Hashes(vec![("md5".into(), "x".into())]);
         assert!(check_file(b"abc", None, Some(&unknown)).is_err());

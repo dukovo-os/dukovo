@@ -30,7 +30,7 @@ use crate::runtime::EditBy;
 use crate::{DateTime, Url};
 
 /// The version of the file's form.
-pub(crate) const FORMAT: u32 = 1;
+pub(crate) const FORMAT: u32 = 2;
 
 /// A word of the app's code, which a recording that is read brings its own
 /// copy of.
@@ -217,6 +217,8 @@ pub(crate) enum Asked {
     SignIn,
     /// The emoji picker of a window.
     Emoji { window: usize },
+    /// The sheet of Print over a window.
+    Print { window: usize },
 }
 
 /// What a window opened with.

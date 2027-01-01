@@ -58,9 +58,10 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 use accounts::request::{Choice, Question};
+use dkv::develop::{FromFolder, is_developed};
 use launchers::permitted::When;
 use manifest::bundle::permissions::{self, Tier};
-use manifest::bundle::{Manifest, Need, OsVersion, Request as Asked, RunsWith};
+use manifest::bundle::{Manifest, Need, OsVersion, Request as Asked, RunsWith, name_by_id};
 use radix_abi::process::LoginKind;
 use spark_api::show;
 
@@ -394,20 +395,21 @@ fn save_grants(grants: &Grants, uid: u32) -> Result<(), String> {
 /// file, with the apps it runs from folders and the keys it added for them:
 /// root's to ask, as authd does as it removes an account (ADR 1252) and as
 /// it erases the guest (ADR 1126), whose next session has another number and
-/// is asked again.
+/// is asked again. It asks once, so what cannot be written keeps nothing else
+/// of the person's.
 fn forget_person(shared: &Shared, asker: u32, uid: u32) -> Result<String, String> {
     if asker != 0 {
         return Err("only authd, which runs as root, has bundled forget an account's grants".into());
     }
-    develop::forget_person(shared, uid)?;
+    let developed = develop::forget_person(shared, uid);
     let mut grants = shared.grants();
     let forgotten = grants.0.remove(&uid).map_or(0, |records| records.len());
-    save_grants(&grants, uid)?;
+    let saved = save_grants(&grants, uid);
     drop(grants);
     shared.uses.forget_person(uid);
     went_out::forget_person(uid);
     at_use::changed(shared, uid, None);
-    shared.openers.forget_person(uid)?;
+    developed.and(saved).and(shared.openers.forget_person(uid))?;
     audit!("forgot the {forgotten} grants of user {uid}, as authd asked");
     Ok(format!("forgot the {forgotten} grants of user {uid}"))
 }
@@ -2718,8 +2720,13 @@ fn installed_manifest(
 }
 
 /// What people call the app `id` that the account `uid` runs, its own
-/// before everyone's, for root's programs that read the registry.
+/// before everyone's, for root's programs that read the registry. One that
+/// runs from a folder has its name from its ID: the folder is the person's,
+/// and root's programs open nothing there for a name.
 pub(crate) fn app_name(uid: u32, id: &str) -> Option<String> {
+    if is_developed(id) {
+        return Some(name_by_id(id, NAME_SHOWN));
+    }
     let mut texts: [String; 12] = Default::default();
     for (text, name) in texts.iter_mut().zip(registry::FILES) {
         *text = read_state(name).ok()?;
@@ -3657,9 +3664,8 @@ fn shown_words(words: &[String]) -> String {
 /// begin with the app's name and ID, as the manifest says them, with the
 /// word behind the name of one that runs from a folder (ADR 1244).
 fn named(manifest: &Manifest) -> String {
-    let developed = dkv::develop::is_developed(&manifest.id.0);
-    let developing = if developed { dkv::develop::DEVELOPING } else { "" };
-    format!("{}{developing} ({})", sheet::shown(&manifest.name.0, NAME_SHOWN), manifest.id)
+    let mark = FromFolder::of(&manifest.id.0).map_or("", FromFolder::mark);
+    format!("{}{mark} ({})", sheet::shown(&manifest.name.0, NAME_SHOWN), manifest.id)
 }
 
 /// `ask`: asks the person whether app `id` may have `permission`, as its
@@ -6238,9 +6244,9 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) -> Option<Lasts> {
             Some(fd) if fds.is_empty() => catalog_add(shared, asker, &name, &url, &File::from(fd)),
             _ => Err("adding a catalog comes with its root, and nothing else".into()),
         },
-        Ok(Request::Develop { path, release_id, fresh }) => match fds.pop() {
+        Ok(Request::Develop { path, what, fresh }) => match fds.pop() {
             Some(fd) if fds.is_empty() => {
-                let ask = develop::Ask { path: &path, release_id, fresh };
+                let ask = develop::Ask { path: &path, what, fresh };
                 develop::develop(shared, &mut connection, asker, &ask, &File::from(fd))
             }
             _ => Err("running an app from a folder comes with the folder, and nothing else".into()),

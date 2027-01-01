@@ -15,13 +15,14 @@
 //! stream learns of it, and of an unlock that changed, from
 //! [`Shared::changes`].
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::net::IpAddr;
 use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use accounts::console::Console;
+use bytes::Bytes;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
@@ -195,6 +196,10 @@ pub struct Shared {
     pub places: Places,
     /// The actions the API offers: [`actions::offered`], or a test's own.
     pub actions: Cell<&'static [&'static dyn Registered]>,
+    /// The API's description ([`openapi::text`]), once someone asked for it.
+    ///
+    /// [`openapi::text`]: super::openapi::text
+    pub description: OnceCell<Bytes>,
     /// The store of the journal and the tasks; none when it would not
     /// open, which the log says.
     pub store: Option<Store>,
@@ -265,6 +270,7 @@ impl Shared {
             ask_wait: Cell::new(super::mcp::tools::ASK_WAIT),
             places: Places::default(),
             actions: Cell::new(actions::offered()),
+            description: OnceCell::new(),
             store,
             journal: Journal::new(Path::new(SETTINGS)),
             tasks: Tasks::new(),

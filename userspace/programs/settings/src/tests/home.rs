@@ -16,7 +16,7 @@ use notifications::{Change, Quiet, Settings, Turned, Why};
 use serde_json::json;
 use settings_file::lately::{Who, note};
 
-use super::{Folder, Stage, notifyd, served};
+use super::{FURTHER, Folder, Stage, notifyd, served};
 use crate::computer::tests::program;
 use crate::key::Key;
 
@@ -166,10 +166,10 @@ fn home_as_it_is_drawn() {
         200,
         Direction::LeftToRight,
     ));
-    stage.app.snapshot_in("home-looks", looks);
+    stage.app.snapshot_in("home-looks", looks.as_checksums());
     stage.app.resize(620, 690);
     stage.app.settle();
-    stage.app.snapshot("home-narrow");
+    stage.app.snapshot_in("home-narrow", FURTHER);
 }
 
 /// Changes of each kind: a client's call of two files, the person's two and
@@ -207,10 +207,10 @@ fn home_with_changes_of_each_kind_is_as_it_is_drawn() {
         .union(Variants::one(Scheme::Light, 100, Direction::RightToLeft))
         .union(Variants::one(Scheme::Dark, 200, Direction::LeftToRight))
         .union(Variants::one(Scheme::HighContrast, 100, Direction::LeftToRight));
-    stage.app.snapshot_in("home-busy-looks", looks);
+    stage.app.snapshot_in("home-busy-looks", looks.as_checksums());
     stage.app.resize(620, 690);
     stage.app.settle();
-    stage.app.snapshot("home-busy-narrow");
+    stage.app.snapshot_in("home-busy-narrow", FURTHER);
 }
 
 #[test]

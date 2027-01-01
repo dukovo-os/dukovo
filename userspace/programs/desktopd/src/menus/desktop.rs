@@ -158,19 +158,19 @@ pub fn icon(chosen: &[Id], apps: &Apps, desktop: &Desktop, rules: Rules) -> Vec<
     let pins = pins.map(|pins| super::pin_line(launcher, pins, desktop));
     let rename = (!fixed(desktop, "items"))
         .then(|| of("rename", t!("rename"), IconsAct::Rename(id.clone())));
-    // An app that runs from its developer's folder has the line that removes
-    // it here too, in place of its details.
+    // An app that runs from its developer's folder has that folder and the
+    // line that removes it here too, in place of its details.
     let last = if app.is_developed() {
-        super::remove_developed(app, rules)
+        [super::folder_line(app), super::remove_developed(app, rules)]
     } else {
-        Some(of("details", t!("app-details"), IconsAct::Details(vec![id.clone()])))
+        [Some(of("details", t!("app-details"), IconsAct::Details(vec![id.clone()]))), None]
     };
     joined([
         [Some(open), administrator_line(app, rules)].into_iter().flatten().collect(),
         tasks(app, rules),
         pins.into_iter().flatten().collect(),
         [rename, remove].into_iter().flatten().collect(),
-        last.into_iter().collect(),
+        last.into_iter().flatten().collect(),
     ])
 }
 
@@ -322,7 +322,7 @@ pub fn ground(
         .map(|(id, words, sort)| of(id, words, IconsAct::Sort(sort)));
     let app = (!fixed(desktop, "items"))
         .then(|| of("new-app", t!("app-or-program"), IconsAct::AddDialog).into());
-    let made = folder.map_or_else(Vec::new, |folder| match folder.news() {
+    let made = folder.and_then(Around::news).map_or_else(Vec::new, |news| match news {
         Part::More { parts, .. } => entries(&parts, &of_chosen),
         part => entries(&[part], &of_chosen),
     });

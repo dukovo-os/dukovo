@@ -37,7 +37,7 @@ use self::known::{
     Hidden, Known, LONG, Lengths, PART, Part, cut, first_touched, moved_by, part_at, parts_in,
 };
 use super::{Block, Changes, Layouts, Source, Splice, signed};
-use crate::{Direction, Laid, Options, Shaper, TextStyle};
+use crate::{Direction, Laid, Options, Shaper, TextStyle, first_strong};
 
 /// How many paragraphs keep their layouts: more than three screens of a
 /// tall window, so the paragraphs in view, those a screen above and below
@@ -403,11 +403,11 @@ impl Stacked {
         whole: bool,
     ) -> Direction {
         let found = if whole {
-            Direction::of(text)
+            first_strong(text)
         } else if self.width.is_none() {
             Some(Direction::LeftToRight)
         } else {
-            Direction::of(&source.slice(paragraph.start..cut(source, paragraph, 1)))
+            first_strong(&source.slice(paragraph.start..cut(source, paragraph, 1)))
         };
         found.unwrap_or(self.options.direction)
     }
@@ -462,10 +462,10 @@ impl Stacked {
                 if head.is_some() { self.splice.shown(&text, range.clone()).0 } else { text };
             let direction = self.direction_of(source, &paragraph, &shown, whole);
             let own;
-            let options = if direction == self.options.direction {
+            let options = if whole && direction == self.options.direction {
                 &self.options
             } else {
-                own = Options { direction, ..self.options.clone() };
+                own = Options { direction, is_part: !whole, ..self.options.clone() };
                 &own
             };
             let laid = self.shaper.layout(&shown, &self.style, options, self.width, self.scale);
@@ -500,7 +500,6 @@ impl Stacked {
             row: beside.then_some(paragraph),
         }
     }
-
     /// Lets go of the layouts asked for longest ago past [`LAID_KEPT`],
     /// and of the heights past [`HEIGHTS_KEPT`], once a quarter more is
     /// held, so the work is done seldom.

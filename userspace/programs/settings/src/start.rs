@@ -11,6 +11,8 @@
 //! nothing else can signal it while an administrator lets its page change the
 //! computer (ADR 1272). What it started itself would run beside it there. So
 //! authd(8) starts it then, where the desktop's programs run ([`Starter`]).
+//! That also lets AI clients use an Atlas that the person opened from here, as
+//! one from the desktop (ADR 1266), also once Settings is closed.
 //!
 //! All of it waits, so none is for the thread that draws.
 

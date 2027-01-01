@@ -7,6 +7,9 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(target_os = "radix")]
+use dukui_shared as _;
+
 mod book;
 mod reader;
 #[cfg(test)]

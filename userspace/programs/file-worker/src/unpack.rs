@@ -73,6 +73,8 @@ fn all(how: &Unpack, given: Given, to: &mut impl Write) -> Result<(), Failed> {
         if is_locked {
             return Err(Failed::Locked);
         }
+        // The first reader goes before the second holds the table again.
+        drop(opened);
         opened = archives::open(again, password)?;
     }
     let names = Names::of(how.names.as_deref(), opened.format == Format::Zip);

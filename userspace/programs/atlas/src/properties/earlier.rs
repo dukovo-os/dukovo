@@ -24,7 +24,6 @@ use super::work::After;
 use super::{Properties, PropertiesCommand, PropertiesPage};
 use crate::look::sized;
 use crate::preview::Preview;
-use crate::programs;
 
 /// How high a row is, how large its icon and how far it is from both ends,
 /// in points.
@@ -189,15 +188,12 @@ impl Properties {
         );
     }
 
-    /// Does `back`, which puts a version back: first the folder that it was
+    /// Does `back`, which puts a version back, with the folder that it was
     /// in, should that be gone.
     pub(super) fn return_version(&mut self, back: Result<Back, Text>, cx: &mut Cx<Properties>) {
         match back {
             Err(why) => self.trouble = Some(t!("atlas-properties-not-done", why = why)),
-            Ok(Back { folders, copies }) if folders.is_empty() => self.copy_back(copies, cx),
-            Ok(Back { folders, copies }) => {
-                self.ask(Act::MakeFolder, folders, After::Return(copies), cx);
-            }
+            Ok(back) => self.copy_back(back.items(), cx),
         }
     }
 
@@ -262,10 +258,5 @@ impl Properties {
         let items = vec![Planned::going(path, to)];
         let after = After::Said(Doing::of(&Act::Copy, &items));
         self.ask(Act::Copy, items, after, cx);
-    }
-
-    /// Opens the settings that say what is copied, and how often.
-    pub(super) fn storage_settings(&mut self) {
-        self.trouble = programs::settings(programs::STORAGE_PAGE).err();
     }
 }

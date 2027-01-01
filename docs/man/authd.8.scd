@@ -943,27 +943,29 @@ number in _/system/live/authd/files/_*uid*_/docd_, and goes on with it.
 # WORK AS AN ADMINISTRATOR
 
 No program with a window runs as root for a person's files. One job does (ADR
-1222), and the prompt for it is in authd's own words. The plan of the job
-comes from docd by a descriptor. authd starts *authd --file-work*, a child
-that is root with the tree alone, in the person's domain. It reads the plan
-and refuses it, whoever asks, when it would move, rename or delete a place
-that belongs to the system (ADR 1235), has more than 10,000 items or 16 MiB,
-or names a path that is not whole. It notes each file's drive, number, times
-and size, and says what the prompt has to say. sessiond then asks for the
+1222), and the prompt for it is in authd's own words. The plan of the job comes
+from docd by a descriptor. authd starts *authd --file-work*, a child that is
+root with the tree alone, in the person's domain. It reads the plan and refuses
+it, whoever asks, when it would move, rename or delete a place that belongs to
+the system (ADR 1235), has more than 10,000 items or 16 MiB, names a path that
+is not whole, takes out of the Trash what lies in none, or gives more kinds of
+rights than the prompt has room to say. It notes each file's drive, number,
+times and size, and says what the prompt has to say. sessiond then asks for the
 person's password, on the screen that the program was started from: for an
 administrator only, and not over SSH. Three wrong ones close the prompt.
 
 On the yes the child becomes */system/commands/file-job* with the same plan. A
-file that is another one by then is left out, and the job says so. What it
-makes belongs to the owner of the folder it is in, and nobody else may write
-to it: a copy takes no access list with it, and no right of a group or of
-everyone to write. Only a folder that is shared gives its own list to what comes
-into it (ADR 1264). What it moves is copied and then deleted where a rename
-would let somebody write in there who may not, and always on the way into
-_/system/settings_ or out of it. A person has at most 4 such jobs at once and
-one prompt. Nothing that is found on the disk makes authd
-refuse a plan: that would tell a program what is in a folder that is closed to
-it. Each job is in the audit log, with the words of its prompt:
+file that is another one by then is left out, and the job says so. On FAT and
+exFAT, which keep no time that only the kernel sets, a file is known by its
+place, size and date alone. What it makes belongs to the owner of the folder it
+is in, and nobody else may write to it: a copy takes no access list with it,
+and no right of a group or of everyone to write. Only a folder that is shared
+gives its own list to what comes into it (ADR 1264). What it moves is copied
+and then deleted where a rename would let somebody write in there who may not,
+and always on the way into _/system/settings_ or out of it. A person has at
+most 4 such jobs at once and one prompt. Nothing that is found on the disk
+makes authd refuse a plan: that would tell a program what is in a folder that
+is closed to it. Each job is in the audit log, with the words of its prompt:
 
 ```
 alice allowed a job with files (password typed): process 812 does "Copy “hosts” into the system's settings?" (hosts, 1 KB; from Downloads to /system/settings; This changes how Dukovo works for everyone here.), for process 640
@@ -1711,6 +1713,13 @@ A command asked for with *elevate*(8) joins the login session of its asker,
 so a window it opens belongs to the screen session it shows in. A service
 and the kernel's own processes have none, and show *login: 0 none*.
 
+As it starts, authd starts one session for *nobody* that runs *true* and
+ends, to see whether a person could sign in, and writes the outcome to
+_/system/live/authd/sign-in-check_: *works*, or which step failed and why.
+It asks for no password, has no terminal and leaves no sign-in record, and
+no request starts it. The health check of *sysupdate*(8) reads the file, so
+that an update that nobody can sign in to goes back (BOOT-109, ADR 1363).
+
 *session-of* _N_ answers who a login session is, for root and *sessiond*:
 the account, the kind, the terminal, the start, and for *ssh* the client's
 address. A service that serves a session tells by a Unix socket's peer
@@ -1725,7 +1734,7 @@ in seconds since the epoch, what happened, and its fields, *-* for
 none:
 
 ```
-1793440000 boot 1.0.0-alpha.1
+1793440000 boot 1.0.0-alpha.2
 1793440100 in alice pts/0 - 61
 1793440200 failed bob pts/1 -
 1793440300 out alice pts/0 - 61

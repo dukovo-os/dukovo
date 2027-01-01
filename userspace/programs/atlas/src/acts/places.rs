@@ -17,9 +17,9 @@ use file_work::split;
 
 use crate::commands::{About, AtlasCommand};
 use crate::common::CommonCommand;
+use crate::held::Held;
 use crate::name_sheet::{NameSheet, Names};
 use crate::pane::{Left, Pane};
-use crate::programs;
 use crate::properties::{Of, Properties};
 use crate::questions::{InTrash, Question};
 use crate::window::{Atlas, Sheet};
@@ -29,7 +29,7 @@ use file_kit::work::Asked;
 /// Atlas's page of the settings.
 const SETTINGS_PAGE: &str = "atlas";
 /// The page of the manual with everything Atlas does.
-const MANUAL: &str = "atlas";
+const MANUAL: &str = "atlas(1)";
 
 impl Atlas {
     fn change(&self, change: Change, cx: &mut Cx<Atlas>) {
@@ -121,6 +121,7 @@ impl Atlas {
                 let items = self.used().chosen_items();
                 (!items.is_empty()).then_some(Of::Items { folder, items })
             }
+            About::These(_) | About::Folder(_) => None,
             About::Place(_) | About::Tab(_) | About::Lately(_) => {
                 self.paths_of(about).into_iter().next().map(|path| Of::Files(vec![path]))
             }
@@ -140,16 +141,12 @@ impl Atlas {
         }
     }
 
-    pub(super) fn edit_menu(&mut self, _cx: &mut Cx<Atlas>) {
-        self.open_settings();
+    pub(super) fn edit_menu(&mut self, cx: &mut Cx<Atlas>) {
+        cx.open_settings(SETTINGS_PAGE);
     }
 
-    pub(super) fn settings(&mut self, _cx: &mut Cx<Atlas>) {
-        self.open_settings();
-    }
-
-    fn open_settings(&mut self) {
-        self.trouble = programs::settings(SETTINGS_PAGE).err();
+    pub(super) fn settings(&mut self, cx: &mut Cx<Atlas>) {
+        cx.open_settings(SETTINGS_PAGE);
     }
 
     /// Opens the window with the work under way, or brings it forward.
@@ -157,8 +154,8 @@ impl Atlas {
         cx.open_window(WorkWindow::by_hand(self.common.clone()));
     }
 
-    pub(super) fn handbook(&mut self, _cx: &mut Cx<Atlas>) {
-        self.trouble = programs::manual(MANUAL).err();
+    pub(super) fn handbook(&mut self, cx: &mut Cx<Atlas>) {
+        cx.open_manual(MANUAL);
     }
 
     /// Asks whether all that is in the Trash is to go for good.
@@ -169,7 +166,7 @@ impl Atlas {
         let has_all = *pane.place() == Where::Trash && pane.sifted().is_empty();
         let rows = pane.rows().filter(|_| has_all);
         let there = rows.or(self.sidebar.trash()).map(InTrash::of);
-        self.question = Some(Question::Empty { drive: None, there });
+        self.asks(Question::Empty { drive: None, there });
     }
 
     /// Takes the files at `paths` off the list of recent files, or all that
@@ -203,18 +200,18 @@ impl Atlas {
         rows.keys().iter().filter(goes).cloned().collect()
     }
 
-    /// Asks which file or folder the link that is chosen is to lead to: a
+    /// Asks which file or folder the link that is `held` is to lead to: a
     /// name with an ending is a file's.
-    pub(crate) fn ask_where_link_leads(&mut self, cx: &mut Cx<Atlas>) {
-        let chosen = self.used().chosen_items();
-        let [item] = &chosen[..] else { return };
+    pub(crate) fn ask_where_link_leads(&mut self, held: &Held, cx: &mut Cx<Atlas>) {
+        let [item] = &held.rows[..] else { return };
         let Some(leads) = item.facts.as_ref().and_then(|facts| facts.leads.as_ref()) else {
             return;
         };
-        let link = item.path(self.used().path().unwrap_or("/"));
+        let Some(link) = held.planned(|_| None).pop() else { return };
         let title = t!("atlas-choose-target", name = format::file_name(&item.name).into_owned());
         let then =
             move |to: Option<FileRef>| AtlasCommand::PointLink(link, to.as_ref().and_then(path_of));
+        self.asks_for_file = true;
         let name = split(&leads.to).map_or(&*leads.to, |(_, name)| name);
         if stem_and_ending(name).1.is_empty() {
             cx.choose_folder(FolderRequest::new().title(title), then);
@@ -223,10 +220,10 @@ impl Atlas {
         }
     }
 
-    /// The link at `path` is to lead to `to`.
-    pub(crate) fn point_link(&mut self, path: String, to: Option<String>, cx: &mut Cx<Atlas>) {
+    /// The link `link` is to lead to `to`.
+    pub(crate) fn point_link(&mut self, link: Planned, to: Option<String>, cx: &mut Cx<Atlas>) {
         if let Some(to) = to {
-            self.ask(&Act::Point(to), vec![Planned::new(path)], cx);
+            self.ask(&Act::Point(to), vec![link], cx);
         }
     }
 }

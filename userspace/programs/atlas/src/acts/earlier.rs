@@ -8,12 +8,11 @@ use dukui::Cx;
 use dukui::prelude::*;
 use file_kit::earlier::{self, Back, Past, Was};
 use file_kit::places::Where;
-use file_kit::work::{Asked, Then, words};
+use file_kit::work::{Asked, words};
 use file_work::plan::{Act, Item as Planned};
 
-use crate::commands::{AtlasCommand, Said};
+use crate::commands::{About, AtlasCommand, Said};
 use crate::pane::{Left, Moments, PaneId};
-use crate::programs;
 use crate::properties::{Of, Properties, PropertiesPage};
 use crate::questions::Question;
 use crate::window::Atlas;
@@ -28,12 +27,12 @@ enum Reads {
 
 impl Atlas {
     /// Shows what there is from before of what is chosen: a file's versions
-    /// in its properties, or the folder as it was last. With nothing chosen
-    /// that is the folder in use.
-    pub(super) fn earlier_versions(&mut self, cx: &mut Cx<Atlas>) {
+    /// in its properties, or the folder as it was last. With nothing chosen,
+    /// or if the folder itself is what it is `about`, that is the one in use.
+    pub(super) fn earlier_versions(&mut self, about: &About, cx: &mut Cx<Atlas>) {
         let pane = self.used();
         let Some(folder) = pane.path().map(str::to_owned) else { return };
-        let items = pane.chosen_items();
+        let items = if *about == About::Chosen { pane.chosen_items() } else { Vec::new() };
         let path = match &items[..] {
             [] => folder,
             [item] if item.is_folder() => item.path(&folder),
@@ -74,7 +73,7 @@ impl Atlas {
         match found {
             Ok(past) => match past.rows.into_iter().next() {
                 Some(was) => self.go(id, Where::Earlier(was), Left::default(), cx),
-                None => self.question = Some(Question::NothingEarlier(past.copies)),
+                None => self.asks(Question::NothingEarlier(past.copies)),
             },
             Err(why) => self.trouble = Some(t!("atlas-earlier-unread", why = why)),
         }
@@ -108,17 +107,12 @@ impl Atlas {
         );
     }
 
-    /// Does `back`, which puts versions back: first the folders that are
-    /// gone, then what was in them.
+    /// Does `back`, which puts versions back, with the folders that are
+    /// gone.
     pub(crate) fn return_versions(&mut self, back: Result<Back, Text>, cx: &mut Cx<Atlas>) {
         match back {
             Err(why) => self.trouble = Some(t!("atlas-earlier-unread", why = why)),
-            Ok(Back { folders, copies }) if folders.is_empty() => self.copy_back(copies, cx),
-            Ok(Back { folders, copies }) => {
-                let place = self.used().place().clone();
-                let asked = Asked::new(&Act::MakeFolder, &folders, place);
-                self.ask_for(asked.followed_by(Then::Return(copies)), folders, cx);
-            }
+            Ok(back) => self.copy_back(back.items(), cx),
         }
     }
 
@@ -130,10 +124,5 @@ impl Atlas {
         let asked = Asked::returning(&copies, self.used().place().clone());
         let told = self.common.get().docd().act(Act::Copy, copies);
         self.follow_work(asked, told, cx);
-    }
-
-    /// Opens the settings where they say what is copied.
-    pub(crate) fn storage_settings(&mut self) {
-        self.trouble = programs::settings(programs::STORAGE_PAGE).err();
     }
 }

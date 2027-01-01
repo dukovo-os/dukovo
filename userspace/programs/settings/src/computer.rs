@@ -13,6 +13,7 @@
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::time::Duration;
 
 use dukui::prelude::Secret;
 use dukui::{Text, t};
@@ -112,6 +113,8 @@ pub struct Computer {
     pub terminal: PathBuf,
     /// The window server's socket.
     pub window_server: PathBuf,
+    /// How long the window server has to answer.
+    pub window_server_patience: Duration,
     /// What is known of the drives.
     pub drives: Source,
     /// The socket of authd(8), which ejects them.
@@ -164,6 +167,7 @@ impl Computer {
             notifyd: notifications::SOCKET.into(),
             terminal: "/system/commands/terminal".into(),
             window_server: window_server_socket(),
+            window_server_patience: Duration::from_secs(2),
             drives: Source::of_the_system(person),
             authd: accounts::SOCKET.into(),
             docd: file_work::allow::socket(person).into(),
@@ -218,6 +222,8 @@ impl Computer {
             notifyd: at("notifyd.sock"),
             terminal: at("terminal"),
             window_server: at("wayland.sock"),
+            // A computer that runs many tests at once is slow at times.
+            window_server_patience: Duration::from_mins(1),
             // The room is always the same, for pictures of the window, but
             // on a drive that has a file "free", which says how much it is.
             drives: Source {

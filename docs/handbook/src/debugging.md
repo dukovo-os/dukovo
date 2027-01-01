@@ -16,7 +16,7 @@ When the kernel panics, the screen turns into a report under a red
 
 ```text
 Radix panic on CPU 0 at 0.327298 s: Page fault (#PF) at 0xffffffffa031416e while writing 0xdead0000: the page is not mapped
-  Radix 1.0.0-alpha.1 on x86_64, boot 1; 1 of 1 other CPUs stopped
+  Radix 1.0.0-alpha.2 on x86_64, boot 1; 1 of 1 other CPUs stopped
 Registers:
      rax 00000000dead0000     rbx 0000000000000000     rcx 00000000f6d8320b     rdx 000000001fcbfbfd
      ...
@@ -210,9 +210,11 @@ gdb -x out/qemu/radix.gdb     # terminal 2
 
 GDB stops at `radix_arch_entry`, the kernel's first Rust function, with the
 kernel's symbols loaded. From there `break`, `next`, `step`, `bt` and
-`print` work as usual; `--debug` builds the kernel without optimisation so
-stepping follows the source. `--gdb` boots the kernel with `nokaslr`, so
-it runs at the addresses its symbols name.
+`print` work as usual. `--debug` turns on the kernel's assertions, overflow
+checks and lock checker. Such a kernel is optimized like the release one, so
+stepping can jump between lines and some variables have no value to print.
+`--gdb` boots the kernel with `nokaslr`, so it runs at the addresses its
+symbols name.
 
 ## Trace points
 

@@ -518,10 +518,11 @@ with its own package manager, and build and run your code there, without
 installing anything into Dukovo.
 
 ```
-$ devbox create work --image fedora
+$ devbox create work --image ubuntu
 $ devbox enter work
-[alice@work ~]$ sudo dnf install gcc
-[alice@work ~]$ gcc hello.c -o hello
+alice@work:~$ sudo apt-get update
+alice@work:~$ sudo apt-get install gcc
+alice@work:~$ gcc hello.c -o hello
 ```
 
 The first start takes a while, as it pulls the image and sets it up. Inside,
@@ -555,12 +556,9 @@ The `docker` command on Dukovo is Podman, and the Docker API starts when a
 connection asks for it and ends after two minutes with no request. The
 containers are yours, in your own store.
 
-The command line of Dev Containers also runs on Dukovo itself, with the
-Node.js bundle. Tell it to use Podman:
-
-```
-$ npx @devcontainers/cli up --workspace-folder DIR --docker-path podman
-```
+The command line of Dev Containers, `@devcontainers/cli`, does not run on
+Dukovo itself: Node.js runs there as a Linux program, in a view that holds no
+Podman.
 
 A dev container that needs Docker inside Docker, or privileged features, does
 not work.
@@ -918,7 +916,8 @@ An image holds the container's whole memory, so it is private to you
 (mode 0700), and you should restore only images you trust. What is
 refused (a debugged process, a process that holds a window or a device,
 raw sockets, a process `podman exec` started, a System V shared memory
-segment no process attaches) is named in the message and listed in
+segment no process attaches, a shared mapping of a file that was removed or
+renamed) is named in the message and listed in
 hull(1). The files in `/dev/shm` and other `tmpfs` mounts are not carried:
 a restore makes those filesystems empty, and a container with a file open
 or mapped there does not restore. The addresses and routes a container's

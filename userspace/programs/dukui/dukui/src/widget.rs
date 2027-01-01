@@ -462,6 +462,14 @@ pub(crate) trait AnyWidget: Any {
     /// then.
     fn take_kept(&mut self, _kept: &Kept) {}
 
+    /// Whether the view says how it is when it opens, such as a field whose
+    /// text is all selected. Then it takes back what it kept only in the
+    /// window's first view, where it was still open as the last run ended,
+    /// and one that the person opens later is as the view says.
+    fn opens_anew(&self) -> bool {
+        false
+    }
+
     /// Writes its node of the accessibility tree. A node left without a
     /// role is not read by itself: the reader reads its children.
     fn accessibility(&self, cx: &AccessCx, node: &mut access::Node);
@@ -486,6 +494,20 @@ pub(crate) trait AnyWidget: Any {
     /// command of the app's, as these are the nearest offers there are.
     fn standards(&self) -> Vec<(Standard, CommandState)> {
         Vec::new()
+    }
+
+    /// Whether the edits of its text go to the app, which may keep them
+    /// among the window's undo steps. The Undo and the Redo that it handles
+    /// then give way to the window's where the next step there is one of its
+    /// edits, where it has none to walk and the next step is an edit of
+    /// another text, and as long as it is not [changed](Self::is_changed).
+    fn sends_edits(&self) -> bool {
+        false
+    }
+
+    /// Whether the person changed its text since the app gave it.
+    fn is_changed(&self) -> bool {
+        false
     }
 
     /// What the menu it shows while it is open waits for from the window:

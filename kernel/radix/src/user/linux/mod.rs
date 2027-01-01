@@ -74,7 +74,7 @@ use radix_mm::{Flags, HEAP, Kmalloc};
 
 pub(crate) use process::VFORK;
 pub use robust::ending;
-pub use seccomp::{exec_filter, exec_filter_permitted, prepare_start};
+pub use seccomp::{deny_in_user_map, exec_filter, exec_filter_permitted, prepare_start};
 pub use state::{LinuxProcess, LinuxThread, starting};
 
 use super::methods::{self, Answer};
@@ -459,6 +459,7 @@ fn dispatch(me: &ThreadRef, user: &UserRef, regs: &SyscallRegs) -> Result<Done> 
         nr::MUNMAP => memory::munmap(me, user, a[0], a[1])?,
         nr::MPROTECT => memory::mprotect(me, user, a[0], a[1], a[2])?,
         nr::MADVISE => memory::madvise(me, user, a[0], a[1], a[2])?,
+        nr::MSYNC => memory::msync(me, user, a[0], a[1], a[2])?,
         nr::BRK => memory::brk(me, user, a[0]),
         nr::MREMAP => memory::mremap(me, user, a)?,
         // System V shared memory and semaphores (ADR 0634).

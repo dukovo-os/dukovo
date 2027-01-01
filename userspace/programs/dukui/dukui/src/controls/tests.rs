@@ -892,13 +892,10 @@ fn a_switch_and_a_toggle_button_have_roles_of_their_own() {
 
 #[test]
 fn a_wrapped_label_takes_the_lines_it_needs_and_the_box_stays_at_the_first() {
-    let long = |wrapped: bool| {
-        let one = toggle(true, Cmd::Pin);
-        if wrapped { one.wrapped() } else { one }.width(Length::Fixed(60.0))
-    };
-    let mut window = shown(&col![long(false), long(true)]);
-    let (cut, whole) = (place(&window, &[0]), place(&window, &[1]));
-    assert!(whole.height() > cut.height(), "{whole:?} {cut:?}");
+    let mut window =
+        shown(&col![toggle(true, Cmd::Pin), toggle(true, Cmd::Pin).width(Length::Fixed(60.0))]);
+    let (roomy, narrow) = (place(&window, &[0]), place(&window, &[1]));
+    assert!(narrow.height() > roomy.height(), "{narrow:?} {roomy:?}");
     // All of it is the label's to press, below the first line too.
     assert_eq!(click(&mut window, &[1]), [Cmd::Pin(false)]);
 }

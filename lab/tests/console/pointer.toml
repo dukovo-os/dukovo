@@ -34,13 +34,14 @@ wait = "3s"
 point = [-1, -1]
 [[step]]
 click = "left"
-# Each record's x and y, at bytes 24 to 31, are at the screen's far edge:
+# The first record's x and y, at bytes 24 to 31, are at the screen's far edge:
 # 65535 under QEMU, and 65535 less a fraction of a pixel through AMT, which
 # scales the last pixel, not the edge past it (65502 and 65474 at 1920 by
 # 1080). sed writes the low byte of each as xx, so the check holds for
-# both. The second record's buttons, at 72, hold the left one.
+# both. The second record holds what changed alone: its buttons, at 72,
+# the left one, and no x and y.
 [[step]]
-screen = ["00000010  00 00 00 00 00 00 00 00  xx ff 00 00 xx ff 00 00", "00000040  xx ff 00 00 xx ff 00 00  01 00 00 00 01 00 00 00", "00000078"]
+screen = ["00000010  00 00 00 00 00 00 00 00  xx ff 00 00 xx ff 00 00", "00000040  00 00 00 00 00 00 00 00  01 00 00 00 00 00 00 00", "00000078"]
 
 # Sign out, which brings the sign-in back for the next test.
 [[step]]

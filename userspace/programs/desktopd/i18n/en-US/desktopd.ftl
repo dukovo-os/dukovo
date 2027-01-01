@@ -132,6 +132,8 @@ kind-in = { $kind } in { $folder }
 # The last line of the files that were found, which opens Atlas's search.
 all-files-with = All files with “{ $words }”
 in-atlas = in Atlas
+# The same where the search did not look at everything that may fit.
+in-atlas-not-all = Not everything was looked at · in Atlas
 # What is said of a file or folder that shows large.
 folder-holds = { $count ->
     [1] { $kind } · 1 item, { $size }
@@ -169,8 +171,9 @@ unpin-from-menu = Unpin from Super menu
 pin-to-taskbar = Pin to the taskbar
 unpin-from-taskbar = Unpin from the taskbar
 uninstall-line = Uninstall...
-# The line of an app that runs from its developer's folder and was never
-# installed.
+# The lines of an app that runs from its developer's folder and was never
+# installed. The first opens that folder in Atlas.
+show-its-folder = Show its folder
 remove-developed-line = Remove it...
 new-window = New window
 forget = Remove from this list

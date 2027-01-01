@@ -24,6 +24,7 @@ pub(super) mod snapshot;
 #[cfg(test)]
 pub(super) mod fixture;
 
+use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io::{self, Write as _};
 use std::path::Path;
@@ -416,6 +417,14 @@ fn parse_set(args: &mut Args) -> Result<Change, Fail> {
         }
         _ => Err(wrong()),
     }
+}
+
+/// Whether `hardware server set` with `words` after it leaves a server.toml
+/// that says `text` as it is: what the web console's check mode tells. None
+/// when the command would fail on either.
+pub(crate) fn keeps(words: &[String], text: &str) -> Option<bool> {
+    let words = words.iter().map(OsString::from).collect();
+    settings::says(text, &parse_set(&mut Args::new("hardware", words)).ok()?)
 }
 
 /// `hardware server set`: root changes server.toml.

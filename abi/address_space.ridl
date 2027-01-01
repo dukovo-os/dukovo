@@ -11,19 +11,25 @@
 //! Since Phase 8 an address space also holds anonymous memory, as POSIX's
 //! `mmap` makes it: zeroed pages the kernel makes when they are first
 //! touched (`map_anonymous`), or filled from a file when they are first
-//! touched (`map_file`). Each page of it is charged to the resource domain of the
-//! process the space belongs to while the space maps it, so a domain's
-//! limit bounds its programs' memory. A forked process (radix-process(2))
+//! touched (`map_file`). Each page of it is charged to the resource domain
+//! of the process the space belongs to while the space maps it, and so are
+//! the space's page tables, so a domain's limit bounds its programs'
+//! memory. A forked process (radix-process(2))
 //! gets the same pages, shared until either side writes to one, which
 //! then gets a copy of its own, unless the mapping is SHARED, when both
 //! keep writing to the same pages, those first touched after the fork
 //! included.
 //!
+//! A SHARED mapping of a file shows the file's pages in the kernel's cache
+//! themselves (ADR 1420): a store is in the file at once, for every
+//! program that reads or maps it, and `sync` makes it durable. These pages
+//! are the cache's, and no process is charged for them.
+//!
 //! Futexes (`futex_wait`, `futex_wake`) are the waiting that a C library's
 //! locks and condition variables are built on, as Linux's: a thread waits
 //! on a 32-bit word of this address space while it holds a value, until a
 //! thread wakes the word's waiters. A word of memory other address spaces
-//! map too (a SHARED mapping, a frame, a ring) is the same word in each,
+//! map too (a SHARED mapping, of a file too, a frame, a ring) is the same word in each,
 //! wherever each maps it, so a wake in one process reaches the waiters in
 //! another.
 
@@ -48,9 +54,15 @@ flags MapFlags: u32 {
     /// is mapped there.
     fixed_no_replace = 1;
     /// Keep the pages shared with processes forked from this one, rather
-    /// than giving each side a copy when it writes: anonymous memory, and
-    /// since Phase 16 the memory files of `/devices/shm` (`map_file`).
+    /// than giving each side a copy when it writes. A file's are the
+    /// file's own (`map_file`).
     shared = 2;
+}
+
+/// How `sync` makes changes durable. (Since version 7, ADR 1421.)
+flags SyncFlags: u32 {
+    /// Return once they are on the disk.
+    wait = 0;
 }
 
 /// How `remap` may place the mapping it changes, as Linux's `mremap`
@@ -95,7 +107,7 @@ flags SaveFlags: u32 {
 }
 
 /// A virtual address space.
-interface address_space = 0x0003 version 6 {
+interface address_space = 0x0003 version 7 {
     kind = address_space;
     /// Whether a page is mapped at `address`, and with which rights.
     method query = 1 (address: addr) -> (mapped: bool, rights: Rights)
@@ -115,15 +127,16 @@ interface address_space = 0x0003 version 6 {
     method map_anonymous = 2 (address: addr, size: u64, rights: Rights, flags: MapFlags)
         -> (address: addr)
         raises [no_such_slot, empty_slot, missing_rights, invalid_argument, no_memory,
-                already_mapped];
-    /// Gives the anonymous memory in the `size` bytes from `address` (a
-    /// page boundary) the access `rights` allows, as `map_anonymous`
-    /// takes them. Every page must be anonymous memory. Write with
+                already_mapped, not_permitted];
+    /// Gives the memory in the `size` bytes from `address` (a page
+    /// boundary) the access `rights` allows, as `map_anonymous` takes
+    /// them. Every page must be anonymous memory or a file's. Write with
     /// execute is missing_rights for a file's pages or shared memory, even
-    /// with memory.jit. Needs the control right.
+    /// with memory.jit; so is write for a shared mapping of a file that
+    /// was not opened to write. Needs the control right.
     method protect = 3 (address: addr, size: u64, rights: Rights) -> ()
         raises [no_such_slot, empty_slot, missing_rights, invalid_argument, no_memory,
-                not_mapped];
+                not_mapped, not_permitted];
     /// Unmaps whatever is mapped in the `size` bytes from `address` (a
     /// page boundary): anonymous memory and frames alike; pages that hold
     /// nothing are passed over. Needs the control right.
@@ -136,19 +149,22 @@ interface address_space = 0x0003 version 6 {
     /// own copy: neither side sees what the other writes later. Needs the
     /// control right, and the read right on the file.
     ///
-    /// With shared, a memory file of `/devices/shm` (radix-directory(2)'s
-    /// `shm`, ADR 0490) is mapped itself: every process that maps it maps
-    /// the same pages, and sees every write to them, and `read` and
-    /// `write` of the file too; a page past the file's end faults
-    /// (SIGBUS). Writing needs the write right on the file too, and
-    /// `protect` never makes a mapping without it writable
-    /// (missing_rights). A shared mapping of another file that may be
-    /// written fails with no_device; one that may only be read is mapped
-    /// as without shared.
+    /// With shared, the file's pages are mapped themselves (since version
+    /// 7 those of every filesystem with a page cache, ADR 1420, and before
+    /// only those of the memory files of `/devices/shm`, ADR 0490): every
+    /// process that maps it maps the same pages, and sees every write to
+    /// them, and `read` and `write` of the file too; a page past the
+    /// file's end faults (SIGBUS). Writing needs the write right on the
+    /// file too, and `protect` never makes a mapping without it writable
+    /// (missing_rights). A store to a page that no program wrote since it
+    /// was last stored takes room on the disk for it first, and faults
+    /// (SIGBUS) where there is none. A file whose filesystem has no page
+    /// cache, as one that another program serves, fails with no_device if
+    /// it may be written, and is mapped as without shared if not.
     method map_file = 5 (address: addr, size: u64, rights: Rights, flags: MapFlags, file: slot,
                          offset: u64) -> (address: addr)
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
-                no_memory, already_mapped, is_directory, no_device, io, corrupt];
+                no_memory, already_mapped, is_directory, no_device, io, corrupt, not_permitted];
     /// Waits while the 32-bit word at `address` (4-byte aligned) holds
     /// `expected`, until `futex_wake` wakes it, for at most `timeout_ns`
     /// nanoseconds (0: no limit). Fails with would_block at once if the
@@ -255,11 +271,14 @@ interface address_space = 0x0003 version 6 {
     /// `new_size` of 0, flags that need may_move without it, keep_old with
     /// sizes that differ or for shared memory, `size` 0 for private
     /// memory, or a `to` that is not a page boundary or meets the old
-    /// mapping. Needs the control right. (Since version 5, ADR 0629.)
+    /// mapping. In a process that confined itself without keep_code
+    /// (radix-process(2)), what is executable neither grows, nor is mapped
+    /// twice, nor moves with keep_old: not_permitted. Needs the control
+    /// right. (Since version 5, ADR 0629.)
     method remap = 14 (address: addr, size: u64, new_size: u64, flags: RemapFlags, to: addr)
         -> (address: addr)
         raises [no_such_slot, empty_slot, missing_rights, invalid_argument, no_memory,
-                not_mapped, wrong_kind];
+                not_mapped, wrong_kind, not_permitted];
     /// Writes a RegionRecord (radix-checkpoint(2)) for each mapping from
     /// the one that holds or follows `from`, as many as fit in `records`,
     /// and answers how many it wrote and where the next one starts (0 after
@@ -359,4 +378,15 @@ interface address_space = 0x0003 version 6 {
     /// (Since version 6, ADR 0955.)
     method track_writes = 21 (on: bool) -> ()
         raises [no_such_slot, empty_slot, missing_rights, invalid_argument, no_memory];
+    /// Makes what programs stored in the files mapped shared in the `size`
+    /// bytes from `address` (a page boundary) durable, as POSIX's `msync`
+    /// does, with whatever else changed in those files: with wait, before
+    /// it returns, as radix-file(2)'s `sync`; without it their filesystems
+    /// write it back in their own time, as they do anyway. Other mappings
+    /// are passed over. A page that nothing maps is not_mapped, once the
+    /// files mapped around it are durable. Needs the control right.
+    /// (Since version 7, ADR 1421.)
+    method sync = 22 (address: addr, size: u64, flags: SyncFlags) -> ()
+        raises [no_such_slot, empty_slot, missing_rights, invalid_argument, not_mapped, io,
+                corrupt];
 }

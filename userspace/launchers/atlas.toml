@@ -24,8 +24,10 @@ tasks = [
 # the questions what becomes of names that are taken and for the password of
 # an archive. The work it asked for, in a window that closes with it. And the
 # files that were used last, a place of the Super menu, and the window that
-# connects to another computer, for Settings.
-pages = ["choose", "names", "password", "following", "recent", "connect"]
+# connects to another computer, for Settings. What the desktop's menus have
+# Atlas do is a link, which is kept under the number after "asked"
+# (file_kit::asked).
+pages = ["choose", "names", "password", "following", "recent", "connect", "asked"]
 links = "atlas"
 # What AI clients know it by (actionsd(8)).
 app = "org.dukovo.atlas"

@@ -54,7 +54,8 @@ pub(super) fn walls(window: &Rubble, is_still: bool) -> Element<AppCommand> {
     let nothing = col![
         text(t!("no-walls")).subheading(),
         text(t!("no-walls-about")).color(Token::Muted).max_lines(4),
-        button(AppCommand::NewWall),
+        // Else the page's own button below starts one.
+        window.book.get().under_way().is_some().then(|| button(AppCommand::NewWall)),
     ];
     let grid = grid_list(Rubble::wall_ids, |window: &Rubble, id: &String| wall_card(window, id))
         .columns(GridColumns::Fill(CARD))

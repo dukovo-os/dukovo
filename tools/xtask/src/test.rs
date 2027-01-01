@@ -2379,7 +2379,7 @@ const PREPARATIONS: [Preparation; 4] = [
     // The catalog's bundles, packed as many at once as the runner has
     // CPUs: Go's, the longest, takes about a minute.
     Preparation { needed: needs_packing, seconds: 90 },
-    Preparation { needed: needs_dukui_programs, seconds: 240 },
+    Preparation { needed: needs_dukui_programs, seconds: 300 },
     Preparation { needed: needs_test_machine, seconds: 240 },
     Preparation { needed: needs_dukovo, seconds: 150 },
 ];
@@ -2446,13 +2446,12 @@ fn shards_of(cases: &[&Case], seconds: &[u32], parts: usize) -> Vec<usize> {
 }
 
 /// `cases`, by their places, as they are shared out between `parts` shards:
-/// those that need one of [`PREPARATIONS`] all together, and every other one
+/// those that need one of [`PREPARATIONS`] together, and every other one
 /// alone. Shared out one by one, such tests would be split as soon as one of
 /// them ended sooner in a shard that makes the preparation once more than in
 /// the one that has it, by a time that is a few seconds longer. Where they
-/// take more than an even share of all the tests they are not kept together,
-/// as no other shard would then be as long as theirs. What the preparation
-/// itself takes does not count: split, they pay for it once more.
+/// take more than an even share of all the tests they are in as few groups as
+/// keep each within one, and where no number of groups does, each is alone.
 fn together(cases: &[&Case], seconds: &[u32], parts: usize) -> Vec<Vec<usize>> {
     let share = seconds.iter().sum::<u32>() / parts as u32;
     let mut alone: Vec<usize> = (0..cases.len()).collect();
@@ -2461,13 +2460,30 @@ fn together(cases: &[&Case], seconds: &[u32], parts: usize) -> Vec<Vec<usize>> {
         let (need, others): (Vec<usize>, Vec<usize>) =
             alone.iter().partition(|&&i| (preparation.needed)(cases[i]));
         let long: u32 = need.iter().map(|&i| seconds[i]).sum();
-        if !need.is_empty() && long <= share {
-            shared_out.push(need);
+        let fits = |&groups: &u32| long + groups * preparation.seconds <= groups * share;
+        if !need.is_empty()
+            && let Some(groups) = (1..=parts as u32).find(fits)
+        {
+            shared_out.extend(evenly(need, seconds, groups as usize));
             alone = others;
         }
     }
     shared_out.extend(alone.into_iter().map(|i| vec![i]));
     shared_out
+}
+
+/// `tests`, by their places, in `groups` that take about as long as each
+/// other: the longest first, each to the group with the least so far.
+fn evenly(mut tests: Vec<usize>, seconds: &[u32], groups: usize) -> Vec<Vec<usize>> {
+    tests.sort_by_key(|&i| std::cmp::Reverse(seconds[i]));
+    let mut shared_out = vec![(0u32, Vec::new()); groups];
+    for i in tests {
+        if let Some((long, group)) = shared_out.iter_mut().min_by_key(|(long, _)| *long) {
+            *long += seconds[i];
+            group.push(i);
+        }
+    }
+    shared_out.into_iter().map(|(_, group)| group).collect()
 }
 
 /// The boot tests, in the order they run. New ones of a phase built in
@@ -3832,7 +3848,7 @@ pub const CASES: &[Case] = &[
     },
     Case {
         name: "btrfs-raid",
-        about: "Spark mounts a Btrfs RAID1 of two disks Linux's mkfs.btrfs made once, from the first, and the storage test writes it; with the second pulled out it mounts from the first alone, warns, and reads every byte back, then turns simple quotas on, puts a third disk in the place of the second, adds a fourth, balances, and takes the first out, reading it all again after each: Linux's btrfs check passes after each boot, from every disk alone too, and counts every quota group again",
+        about: "Spark mounts a Btrfs RAID1 of two disks Linux's mkfs.btrfs made once, from the first, and the storage test writes it; with the second pulled out it mounts from the first alone, warns, and reads every byte back, then turns simple quotas on, writes 128 MiB more than its chunks have room for, puts a third disk in the place of the second, adds a fourth, balances, and takes the first out, reading it all again after each: Linux's btrfs check passes after each boot, from every disk alone too, and counts every quota group again",
         firmware: Firmware::Uefi,
         media: Media::Usb,
         cmdline: "lockdep -- /system/tests/storage write",
@@ -3845,8 +3861,8 @@ pub const CASES: &[Case] = &[
         script: raid_write,
         disks: RAID_DISKS,
         second: Some(SecondBoot {
-            cmdline: "lockdep -- /system/tests/storage check --no-host-file --quota --replace 2 \
-                      vdc --add vdd --balance --remove 1",
+            cmdline: "lockdep -- /system/tests/storage check --no-host-file --quota --more 128 \
+                      --replace 2 vdc --add vdd --balance --remove 1",
             before: raid_pull,
             script: raid_check,
         }),
@@ -3936,7 +3952,7 @@ pub const CASES: &[Case] = &[
         about: "C programs on mlibc, a Rust std one and the ported utilities: fork, exec, signals, pipes, terminals, files, threads",
         firmware: Firmware::Uefi,
         media: Media::Usb,
-        cmdline: "lockdep -- --posix --network /system/tests/posix/run",
+        cmdline: "lockdep -- --posix --network --jit /system/tests/posix/run",
         cpus: 4,
         memory: "1G",
         reboot: false,
@@ -4910,7 +4926,7 @@ pub fn lab_updates(ctx: &Ctx, profile: crate::config::Profile) -> Result<PathBuf
     step("Building the test updates, for the lab's update tests");
     let built = Built {
         kernel: kernel::build(ctx, profile)?,
-        programs: userspace::build_for(ctx, profile, true)?,
+        programs: userspace::build_for(ctx, profile, userspace::For::Lab)?,
     };
     let dir = ctx.out.join("lab");
     process::create_dir(&dir)?;
@@ -7716,6 +7732,8 @@ fn mtools_image(disk: &DiskImage) -> String {
 struct Watchdog {
     /// Set when the case finishes in time, so the thread kills nothing.
     disarmed: Arc<AtomicBool>,
+    /// When it kills QEMU.
+    fire: Arc<Mutex<Instant>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -7726,9 +7744,11 @@ impl Watchdog {
     fn arm(pid: u32, fire: Instant) -> Watchdog {
         let disarmed = Arc::new(AtomicBool::new(false));
         let watched = Arc::clone(&disarmed);
+        let fire = Arc::new(Mutex::new(fire));
+        let when = Arc::clone(&fire);
         let thread = std::thread::spawn(move || {
             while !watched.load(Ordering::Relaxed) {
-                if Instant::now() >= fire {
+                if Instant::now() >= *when.lock().unwrap() {
                     // `kill(1)`, not `Child::kill`: the main thread owns the
                     // child and may be blocked, so this thread ends it by id.
                     let _ = std::process::Command::new("kill")
@@ -7739,7 +7759,12 @@ impl Watchdog {
                 std::thread::sleep(Duration::from_millis(200));
             }
         });
-        Watchdog { disarmed, thread: Some(thread) }
+        Watchdog { disarmed, fire, thread: Some(thread) }
+    }
+
+    /// Kills QEMU `time` later than it would have.
+    fn put_off(&self, time: Duration) {
+        *self.fire.lock().unwrap() += time;
     }
 
     /// Stops watching: the case ended in time. Joins the thread first, so
@@ -8136,22 +8161,65 @@ impl Vm {
     /// Presses keys on the PS/2 keyboard through QMP's `send-key`: each
     /// of `combos` is QEMU key codes held together, joined by `-`, such as
     /// `alt-f2` or `shift-a`.
+    ///
+    /// Each waits until the machine has read the ones before
+    /// ([`Vm::keyboard_is_read`]).
     pub fn press(&mut self, combos: &[&str]) -> Result<(), String> {
         let socket = self.qmp.clone().ok_or("no QMP socket")?;
         let mut qmp = Qmp::connect(&socket)?;
+        // What QEMU still takes for the combination before, which it holds
+        // for [`KEY_TAKES`] a key.
+        let mut rest = Duration::ZERO;
+        let mut reads = true;
         for combo in combos {
+            std::thread::sleep(rest);
+            reads = self.keyboard_is_read(&mut qmp, reads)?;
             let keys: Vec<String> = combo
                 .split('-')
                 .map(|key| format!(r#"{{"type":"qcode","data":"{key}"}}"#))
                 .collect();
             qmp.execute(&format!(
-                r#"{{"execute":"send-key","arguments":{{"keys":[{}],"hold-time":20}}}}"#,
-                keys.join(",")
+                r#"{{"execute":"send-key","arguments":{{"keys":[{}],"hold-time":{}}}}}"#,
+                keys.join(","),
+                KEY_TAKES.as_millis() / 2
             ))?;
             // The next key after this one's release, as a typist would.
-            std::thread::sleep(Duration::from_millis(40));
+            std::thread::sleep(KEY_TAKES);
+            rest = KEY_TAKES * (keys.len() as u32 - 1);
         }
         Ok(())
+    }
+
+    /// Waits until the PS/2 controller has no byte left that the machine has
+    /// not read: for up to [`READS_KEYS`] if `reads`, and else not at all.
+    /// Returns whether it has none.
+    ///
+    /// QEMU keeps 16 bytes for a machine that reads none, eight letters, and
+    /// drops the keys after them. A host that is short of memory can hold a
+    /// virtual CPU up for longer than those take to type. A keyboard on a
+    /// desk loses nothing there, as the machine it is plugged in to stops
+    /// for no host. A wait that is long is told, since a kernel that keeps
+    /// its interrupts masked looks the same.
+    fn keyboard_is_read(&self, qmp: &mut Qmp, reads: bool) -> Result<bool, String> {
+        const STATUS: &str =
+            r#"{"execute":"human-monitor-command","arguments":{"command-line":"i /b 0x64"}}"#;
+        let since = Instant::now();
+        let read = loop {
+            if !byte_waits(&qmp.execute_reply(STATUS)?) {
+                break true;
+            }
+            if !reads || since.elapsed() >= READS_KEYS {
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        let waited = since.elapsed();
+        if waited >= KEYS_WAIT_LONG {
+            let log = self.stderr_log.file_name().unwrap_or_default().to_string_lossy();
+            let name = log.trim_start_matches("boot-").trim_end_matches(".qemu.log");
+            eprintln!("    HELD  {name:<15} it read no key for {} ms", waited.as_millis());
+        }
+        Ok(read)
     }
 
     /// Sends QEMU input events (QMP's InputEvent, as JSON) to the devices
@@ -8229,6 +8297,17 @@ impl Vm {
     pub fn press_power_button(&mut self) -> Result<(), String> {
         let socket = self.qmp.clone().ok_or("no QMP socket")?;
         Qmp::connect(&socket)?.execute(r#"{"execute":"system_powerdown"}"#)
+    }
+
+    /// Leaves the machine to itself for `time`, which does not count
+    /// towards what the case may take: for a wait whose length the case
+    /// draws or is told, which its line in test/times.txt cannot know.
+    pub fn leave_for(&mut self, time: Duration) {
+        self.deadline += time;
+        if let Some(watchdog) = &self.watchdog {
+            watchdog.put_off(time);
+        }
+        std::thread::sleep(time);
     }
 
     /// Runs a command of QEMU's human monitor. QEMU prints nothing for
@@ -8516,6 +8595,26 @@ fn returned_string(reply: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// How long QEMU takes for a key of a combination: half of it from its press
+/// to the next one's, and half after its release.
+const KEY_TAKES: Duration = Duration::from_millis(40);
+
+/// How long a key waits for the machine to read the ones before it. Later
+/// ones go to a machine that reads none.
+const READS_KEYS: Duration = Duration::from_secs(2);
+
+/// A wait of the keyboard that the run's output names.
+const KEYS_WAIT_LONG: Duration = Duration::from_millis(200);
+
+/// Whether a byte waits in the PS/2 controller, by `reply`, QEMU's to a read
+/// of its status port: `portb[0x0064] = 0x1c`. A machine without the
+/// controller reads 0xff.
+fn byte_waits(reply: &str) -> bool {
+    let status =
+        reply.split_once("= 0x").and_then(|(_, rest)| u8::from_str_radix(rest.get(..2)?, 16).ok());
+    status.is_some_and(|status| status != 0xff && status & 1 != 0)
 }
 
 /// The QEMU key codes (`send-key`'s qcodes) that type `c` on a US
@@ -10861,7 +10960,8 @@ fn storage_boot(vm: &mut Vm, case: &Case) -> Result<(), String> {
 }
 
 /// The disks found, and Spark mounting each one's filesystem at
-/// `/volumes/<name>`.
+/// `/volumes/<name>`, in the order the kernel found them, which is not the
+/// case's where their drivers differ.
 fn volumes_mounted(vm: &mut Vm, case: &Case) -> Result<(), String> {
     disks_found(vm, case)?;
     // Spark mounts the disks while it builds the hierarchy, to find
@@ -10869,10 +10969,12 @@ fn volumes_mounted(vm: &mut Vm, case: &Case) -> Result<(), String> {
     for (disk, name) in case.disks.iter().zip(volume_names(case.disks)) {
         let label = disk.label;
         let (kind, said) = disk.kind();
-        vm.expect(&format!(
+        vm.expect_ahead(&format!(
             "Files: mounted {kind} from {name} on /volumes/{name}, labelled {label}"
         ))?;
-        vm.expect(&format!("spark: mounted the {said} filesystem of {name} at /volumes/{name}"))?;
+        vm.expect_ahead(&format!(
+            "spark: mounted the {said} filesystem of {name} at /volumes/{name}"
+        ))?;
     }
     vm.expect("spark: built the hierarchy of 9 directories and mounted 10 filesystems")
 }
@@ -12494,7 +12596,8 @@ fn raid_boot(vm: &mut Vm, case: &Case, pulled: bool, behind: bool) -> Result<(),
     let (first, second) = (&names[0], &names[1]);
     if pulled {
         vm.expect(&format!(
-            "Btrfs: {first}: 1 of its 2 disks missing; mounted from the copies on the others"
+            "Btrfs: {first}: 1 of its 2 disks missing; mounted from the copies on the others. \
+             Replace the missing (device ID 2), or a disk more lost may lose data"
         ))?;
     }
     if behind {
@@ -12534,11 +12637,12 @@ fn raid_write(vm: &mut Vm, case: &Case) -> Result<(), String> {
 }
 
 /// The `btrfs-raid` test's second boot, with the second disk pulled out:
-/// the program reads every file back from the first, puts the third disk
-/// in the place of the second (device 2), which the kernel rebuilds from
-/// the first's copies, adds the fourth (device 3), moves every chunk,
-/// and takes the first out (device 1), its chunks moved to the others,
-/// reading every file back after each.
+/// the program reads every file back from the first, writes more than the
+/// chunks there have room for (ADR 1344), puts the third disk in the place
+/// of the second (device 2), which the kernel rebuilds from the first's
+/// copies, adds the fourth (device 3), moves every chunk, and takes the
+/// first out (device 1), its chunks moved to the others, reading every file
+/// back after each.
 fn raid_check(vm: &mut Vm, case: &Case) -> Result<(), String> {
     raid_boot(vm, case, true, false)?;
     let names = disk_names(case.disks);
@@ -12549,6 +12653,7 @@ fn raid_check(vm: &mut Vm, case: &Case) -> Result<(), String> {
     };
     read_back(vm)?;
     vm.expect(&format!("storage: /volumes/{first}: simple quotas on"))?;
+    vm.expect(&format!("storage: /volumes/{first}: {} bytes more written", 128 << 20))?;
     vm.expect(&format!(
         "Btrfs: disk 2 replaced by {third}, and rebuilt from the other disks' copies; 0 errors \
          no copy mends"
@@ -12563,6 +12668,7 @@ fn raid_check(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.expect(&format!("storage: /volumes/{first}: disk 1 removed"))?;
     read_back(vm)?;
     vm.expect(&format!("storage: /volumes/{first}: quota group 0/5 counts "))?;
+    vm.expect(&format!("storage: /volumes/{first}: {} bytes more read back", 128 << 20))?;
     storage_end(vm, "check")
 }
 
@@ -13956,6 +14062,12 @@ mod tests {
         let mut watchdog = Watchdog::arm(spared.id(), Instant::now() + Duration::from_secs(30));
         watchdog.disarm();
         assert!(spared.try_wait().unwrap().is_none(), "a disarmed watchdog spares the process");
+
+        // Put off, it lets the process run as much longer.
+        let mut watchdog = Watchdog::arm(spared.id(), Instant::now() + Duration::from_millis(50));
+        watchdog.put_off(Duration::from_secs(60));
+        assert!(!exits_within(&mut spared, Duration::from_millis(500)), "a watchdog put off waits");
+        watchdog.disarm();
         let _ = spared.kill();
         let _ = spared.wait();
     }
@@ -14065,6 +14177,16 @@ mod tests {
         assert_eq!(key_combo('-').unwrap(), "minus");
         assert_eq!(key_combo('\n').unwrap(), "ret");
         assert!(key_combo('é').is_err());
+    }
+
+    #[test]
+    fn a_byte_waits_while_the_controller_says_so() {
+        let reply = |status: &str| format!("{{\"return\": \"portb[0x0064] = {status}\\r\\n\"}}\n");
+        assert!(byte_waits(&reply("0x1d")));
+        assert!(byte_waits(&reply("0x3d")), "a mouse's byte is one too");
+        assert!(!byte_waits(&reply("0x1c")));
+        assert!(!byte_waits(&reply("0xff")), "a machine without the controller");
+        assert!(!byte_waits("{\"return\": \"\"}\n"));
     }
 
     #[test]
@@ -14287,16 +14409,29 @@ mod tests {
         }
     }
 
+    /// The fewest of [`affected::MOST_PARTS`] shards that hold the tests that
+    /// build DukUI's programs, each with its own build of them, when `cases`
+    /// take `seconds` and no shard has more than an even share of that.
+    fn fewest_shards(cases: &[&Case], seconds: &[u32]) -> usize {
+        let share = seconds.iter().sum::<u32>() / affected::MOST_PARTS as u32;
+        let building = cases.iter().zip(seconds).filter(|(case, _)| needs_dukui_programs(case));
+        let tests: u32 = building.map(|(_, long)| long).sum();
+        let text = cases.iter().copied().find(|case| case.name == "dukui-text").unwrap();
+        let build = cases_seconds(&[text]) - case_seconds(text);
+        tests.div_ceil(share - build) as usize
+    }
+
     #[test]
-    fn tests_that_build_the_same_programs_share_a_shard() {
+    fn tests_that_build_the_same_programs_share_as_few_shards_as_hold_them() {
         let cases: Vec<&Case> = all_cases().collect();
+        let seconds: Vec<u32> = cases.iter().map(|case| case_seconds(case)).collect();
         let building = (1..=affected::MOST_PARTS)
             .filter(|&part| {
                 let shard = in_shard(cases.clone(), part, affected::MOST_PARTS);
                 shard.iter().any(|case| needs_dukui_programs(case))
             })
             .count();
-        assert_eq!(building, 1);
+        assert_eq!(building, fewest_shards(&cases, &seconds));
     }
 
     /// A test that packs the programs and is left out has its shard build
@@ -14317,7 +14452,7 @@ mod tests {
     }
 
     #[test]
-    fn tests_that_build_the_same_programs_share_a_shard_whatever_one_of_them_takes() {
+    fn tests_that_build_the_same_programs_stay_together_whatever_one_of_them_takes() {
         let cases: Vec<&Case> = all_cases().collect();
         let mut seconds: Vec<u32> = cases.iter().map(|case| case_seconds(case)).collect();
         let place = cases.iter().position(|case| case.name == "desktop-yours").unwrap();
@@ -14329,7 +14464,12 @@ mod tests {
             let builds = |&(case, _): &(&&Case, usize)| needs_dukui_programs(case);
             let building: std::collections::BTreeSet<usize> =
                 cases.iter().zip(shard_of).filter(builds).map(|(_, shard)| shard).collect();
-            assert_eq!(building.len(), 1, "at {measured} s they are in the shards {building:?}");
+            let fewest = fewest_shards(&cases, &seconds);
+            assert_eq!(
+                building.len(),
+                fewest,
+                "at {measured} s they are in the shards {building:?}"
+            );
         }
     }
 

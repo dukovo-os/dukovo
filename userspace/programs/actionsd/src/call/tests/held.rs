@@ -25,14 +25,22 @@ fn chain(name: &str) -> (World, ClientNumber, Link, CallNumber, Asker) {
 }
 
 fn reached(client: ClientNumber, call: CallNumber, action: &str, says: &str) -> Held {
-    let client =
-        Client { number: client, name: "Whatever the app says".into(), key: String::new() };
+    let client = Client {
+        number: client,
+        name: "Whatever the app says".into(),
+        app: None,
+        key: String::new(),
+    };
     Held::Command { client, call, action: action.into(), shown: words(says) }
 }
 
 fn opens(client: ClientNumber, call: CallNumber, address: &str) -> Held {
-    let client =
-        Client { number: client, name: "Whatever the app says".into(), key: String::new() };
+    let client = Client {
+        number: client,
+        name: "Whatever the app says".into(),
+        app: None,
+        key: String::new(),
+    };
     Held::Link { client, call, address: address.into() }
 }
 

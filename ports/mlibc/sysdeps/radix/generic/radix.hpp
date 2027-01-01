@@ -10,6 +10,7 @@
 #pragma once
 
 #include <abi-bits/clockid_t.h>
+#include <abi-bits/fcntl.h>
 #include <abi-bits/pid_t.h>
 #include <errno.h>
 #include <stddef.h>
@@ -310,17 +311,35 @@ struct Path {
 // Resolves `path`, relative to the directory `dirfd` (AT_FDCWD for the
 // working directory): an absolute path, or one relative to the working
 // directory, becomes a path beneath the root, whose `.`, `..` and
-// symbolic links the kernel works out. A path with a `..` in it,
+// symbolic links the kernel works out. A path that starts with `..`,
 // relative to a directory descriptor whose path is known, becomes one
-// beneath the root too. Returns 0 or an errno. `out` may point into
-// `path`, which then has to last as long as `out` is used.
+// beneath the root too. An absolute path that goes on from a name of a
+// descriptor (`/devices/fd/5/file`) is one relative to that directory.
+// Returns 0 or an errno. `out` may point into `path`, which then has to
+// last as long as `out` is used.
 int resolve(int dirfd, const char *path, Path *out);
+
+// The descriptor that the `len` bytes of `path`, beneath the root, name or
+// start with (ADR 0084): fd/N for descriptor N, and stdin, stdout and
+// stderr for 0, 1 and 2, as Linux and the BSDs have them in /dev, where
+// scripts and the shell's process substitution (`diff <(a) <(b)`) find
+// them. /dev is a link to /devices (ADR 0113), and the names are the same
+// in both. No filesystem holds a process's descriptors, so the C library
+// gives these names itself. The name ends at `end`: with the path, or at a
+// `/`, which only a name with a number can have after it. Returns -1 for
+// any other path.
+int named_descriptor(const char *path, size_t len, size_t *end);
 
 // Makes `out` the `len` bytes of `path`, which is beneath the directory
 // `dirfd`, as a path beneath the root, by the directory's path (below).
 // Returns 0, ENAMETOOLONG if the whole does not fit, or EXDEV if the C
 // library does not know the directory's path.
 int from_root(int dirfd, const char *path, size_t len, Path *out);
+
+// As above, for a path beneath a directory descriptor as resolve gave it,
+// in its place, if the directory's path still leads to it: ENOENT if it
+// leads to another. It leads where it did if this fails.
+int from_root(Path *path);
 
 // The paths of directory descriptors (ADR 0089). The kernel resolves a
 // path beneath a directory capability and never above it, so the C
@@ -372,6 +391,14 @@ void note_socket_kind(int fd, SocketKind kind);
 // its length: 0 if it has none.
 size_t dir_path(int fd, char *out);
 
+// The errno of a call that failed with `e` at `path`, which is relative to
+// `dirfd` and was resolved to `resolved`: EBADF only for a `dirfd` that is
+// not open. A process that has let go of its root finds nothing by a path
+// from there, nor does any by the name of a descriptor that is not open
+// (ENOENT). What is beneath a descriptor of no directory fails with
+// ENOTDIR.
+int path_errno(int e, int dirfd, const char *path, const Path &resolved);
+
 // Resolves `path` as resolve does and has `call`, which takes the
 // resolved Path and returns an errno, act on it.
 //
@@ -381,8 +408,6 @@ size_t dir_path(int fd, char *out);
 // fails with EXDEV for a path beneath `dirfd`, it is made again with the
 // path from the root, by the directory's path (ADR 0089), if the C
 // library knows it, and the kernel then follows the link from the root.
-// An EXDEV that has another reason (a rename or a link across mounts)
-// comes again, which costs one more kernel call on an error path.
 template<typename Call>
 int at(int dirfd, const char *path, Call call) {
 	Path resolved;
@@ -390,14 +415,19 @@ int at(int dirfd, const char *path, Call call) {
 		return e;
 	int e = call(resolved);
 	if(e != EXDEV || resolved.dir == SLOT_ROOT)
+		return path_errno(e, dirfd, path, resolved);
+	if(from_root(&resolved))
 		return e;
-	if(from_root(dirfd, path, strlen(path), &resolved))
-		return e;
-	return call(resolved);
+	int again = call(resolved);
+	// Without a root the path leads out of what the process has.
+	return again == EBADF ? e : again;
 }
 
-// at for the calls with two paths, `call` taking both resolved Paths:
-// each that was beneath a directory descriptor is made from the root.
+// at for the calls with two paths, `call` taking both resolved Paths and
+// returning the kernel's status: each path that was beneath a directory
+// descriptor is made from the root. Not for paths on two filesystems,
+// which is EXDEV too: the path from the root is only noted, and may lead
+// to another directory by now, with other files to act on.
 template<typename Call>
 int at2(int old_dirfd, const char *old_path, int new_dirfd, const char *new_path, Call call) {
 	Path from;
@@ -406,15 +436,20 @@ int at2(int old_dirfd, const char *old_path, int new_dirfd, const char *new_path
 	Path to;
 	if(int e = resolve(new_dirfd, new_path, &to); e)
 		return e;
-	int e = call(from, to);
-	if(e != EXDEV)
-		return e;
+	uint64_t status = call(from, to);
+	int e = to_errno(status);
+	if(RADIX_STATUS_DOMAIN(status) != RADIX_FILE_ERROR_DOMAIN
+			|| RADIX_STATUS_CODE(status) != RADIX_FILE_OUTSIDE)
+		return path_errno(path_errno(e, old_dirfd, old_path, from), new_dirfd, new_path, to);
 	bool again = false;
-	if(from.dir != SLOT_ROOT && !from_root(old_dirfd, old_path, strlen(old_path), &from))
+	if(from.dir != SLOT_ROOT && !from_root(&from))
 		again = true;
-	if(to.dir != SLOT_ROOT && !from_root(new_dirfd, new_path, strlen(new_path), &to))
+	if(to.dir != SLOT_ROOT && !from_root(&to))
 		again = true;
-	return again ? call(from, to) : e;
+	if(!again)
+		return e;
+	int retried = to_errno(call(from, to));
+	return retried == EBADF ? e : retried;
 }
 
 // The working directory, absolute, as the program knows it.

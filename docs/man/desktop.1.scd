@@ -635,7 +635,8 @@ An app that runs from its developer's folder (*bundle*(1), DEVELOPING)
 stands beside the installed one of its name, and the desktop marks it
 wherever it shows: a wrench on its icon, *(developing)* behind its name and
 in the titles of its windows, and in the Super menu its folder as the
-second line. The ID that *bundled*(8) gave it says what it is, so no app
+second line. A package that somebody else made has *(package)* in the place
+of that word. The ID that *bundled*(8) gave it says what it is, so no app
 leaves the mark out or takes it. *System*, *For developers* in
 *settings*(1) lists these apps.
 

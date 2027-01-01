@@ -348,6 +348,7 @@ pub fn why(why: &Why) -> Text {
         Why::Full => t!("file-kit-why-full"),
         Why::ReadOnly => t!("file-kit-why-read-only"),
         Why::Name => t!("file-kit-why-name"),
+        Why::Unnamed => t!("file-kit-why-unnamed"),
         Why::TooLarge => t!("file-kit-why-too-large"),
         Why::InUse => t!("file-kit-why-in-use"),
         Why::Changed => t!("file-kit-why-changed"),
@@ -363,6 +364,7 @@ pub fn why(why: &Why) -> Text {
         Why::ServerGone => t!("file-kit-why-server-gone"),
         Why::Kept(keeper) => kept(*keeper),
         Why::Archive(trouble) => archive(*trouble),
+        Why::NotBack => t!("file-kit-why-not-back"),
         Why::Other(words) => t!("file-kit-why-other", words = words.clone()),
     }
 }
@@ -375,6 +377,7 @@ fn archive(trouble: Trouble) -> Text {
         Trouble::Method => t!("file-kit-archive-method"),
         Trouble::Outside => t!("file-kit-archive-outside"),
         Trouble::Swells => t!("file-kit-archive-swells"),
+        Trouble::TooMany => t!("file-kit-archive-too-many"),
     }
 }
 
@@ -392,6 +395,7 @@ pub fn refused(failure: &Failure, places: &Places) -> Text {
             // It is the folder it was to go to that somebody looks after.
             None => t!("file-kit-kept-system"),
         },
+        Refusal::Handed(_) => t!("file-kit-refused-handed"),
         Refusal::NotLast => t!("file-kit-refused-not-last"),
         Refusal::NotAllowed(refused) => not_allowed(refused),
         Refusal::NoJob => t!("file-kit-refused-no-job"),
@@ -442,6 +446,7 @@ pub fn kept(keeper: Keeper) -> Text {
         Keeper::App => t!("file-kit-kept-app"),
         Keeper::Home => t!("file-kit-kept-home"),
         Keeper::HomeFolder => t!("file-kit-kept-home-folder"),
+        Keeper::Device => t!("file-kit-kept-device"),
     }
 }
 

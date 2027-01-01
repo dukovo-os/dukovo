@@ -77,6 +77,7 @@ use radix_hal::UserMode;
 use radix_klog::info;
 use radix_mm::{Flags, HEAP, Kmalloc, PAGE_SIZE};
 use radix_posix::clocks::ClockOffsets;
+use radix_posix::confine::Confinement;
 use radix_sched::Split;
 use radix_sync::{Mutex, SpinLock};
 
@@ -271,6 +272,10 @@ pub struct ProcessObject {
     /// memory.jit and was refused, which `/processes/<n>/status` and
     /// radix-jit(2)'s `state` tell, so that a launcher can say why.
     jit_refused: AtomicBool,
+    /// How it confined itself (`confine`, ADR 1400), as
+    /// [`Confinement::bits`]: it is read at each call, and only ever gets
+    /// stricter.
+    confinement: AtomicU32,
     /// Its Linux side: whether its program is a Linux program, which each
     /// of its system calls looks at as it looks at `traced`, and that
     /// program's break (ADR 0611).
@@ -325,8 +330,8 @@ fn kmalloc() -> Kmalloc {
 
 /// The kernel memory a process with `slots` slots takes, which `create`
 /// charges: the object, its two capability spaces, and its address space
-/// with the top page table. (The lower page tables, made as it maps, are
-/// not charged yet; docs/design/processes.md lists that limit.)
+/// with the top page table. The space charges the lower ones to its domain
+/// as it makes them (`SpaceObject::charge`).
 pub fn bytes_of(slots: u32) -> u64 {
     let spaces = (slots as usize + KEEP_SLOTS as usize + 1) * SLOT_BYTES;
     (size_of::<ProcessObject>() + size_of::<SpaceObject>() + spaces) as u64 + PAGE_SIZE as u64
@@ -499,6 +504,7 @@ fn object(
         traced: AtomicBool::new(false),
         jit: AtomicBool::new(false),
         jit_refused: AtomicBool::new(false),
+        confinement: AtomicU32::new(Confinement::NONE.bits()),
         linux: super::linux::LinuxProcess::new(),
         local: AtomicU32::new(0),
         login: AtomicU64::new(0),
@@ -888,6 +894,7 @@ impl ProcessObject {
             traced: _,
             jit,
             jit_refused,
+            confinement,
             linux: _,
             local: _,
             login: _,
@@ -898,6 +905,10 @@ impl ProcessObject {
         }
         let jit = [jit.load(Ordering::Acquire), jit_refused.load(Ordering::Acquire)];
         writer.words(tags::process::JIT, &jit.map(u64::from));
+        let confinement = confinement.load(Ordering::Acquire);
+        if confinement != Confinement::NONE.bits() {
+            writer.u32(tags::process::CONFINEMENT, confinement);
+        }
         let (class, level) = self.io_priority();
         writer.words(tags::process::IO_PRIORITY, &[u64::from(class), u64::from(level)]);
     }
@@ -930,6 +941,8 @@ impl ProcessObject {
             self.refuse_jit();
         }
         self.set_io_priority(class, level);
+        // Last, as what a confined process may do is less.
+        self.tighten(record.confinement);
         Ok(())
     }
 
@@ -1254,6 +1267,51 @@ impl ProcessObject {
         true
     }
 
+    /// How it confined itself (ADR 1400).
+    pub fn confinement(&self) -> Confinement {
+        // Nothing sets bits that say no confinement.
+        Confinement::from_bits(self.confinement.load(Ordering::Acquire))
+            .unwrap_or(Confinement::new(false, false))
+    }
+
+    /// Adds `more` to how it is confined.
+    pub fn tighten(&self, more: Confinement) {
+        let mut was = self.confinement.load(Ordering::Acquire);
+        loop {
+            let old = Confinement::from_bits(was).unwrap_or(Confinement::new(false, false));
+            match self.confinement.compare_exchange(
+                was,
+                old.and(more).bits(),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return,
+                Err(now) => was = now,
+            }
+        }
+    }
+
+    /// Confines it for good (`confine`, ADR 1400), but for what the two
+    /// flags keep.
+    ///
+    /// # Errors
+    ///
+    /// As [`SpaceObject::deny_new_code`]'s without `keep_code`, with
+    /// nothing changed.
+    pub fn confine(&self, keep_code: bool, keep_sockets: bool) -> Result<()> {
+        if !keep_code && let Some(space) = self.space() {
+            space.deny_new_code()?;
+        }
+        self.tighten(Confinement::new(keep_code, keep_sockets));
+        Ok(())
+    }
+
+    /// Fails with not_permitted if it confined itself without `keep_code`,
+    /// for a call that would make memory of its executable.
+    pub fn check_makes_code(&self) -> Result<()> {
+        if self.confinement().makes_code() { Ok(()) } else { Err(error(Kernel::NotPermitted)) }
+    }
+
     /// Whether it has memory.jit (ADR 0624).
     #[inline]
     pub fn jit(&self) -> bool {
@@ -1375,6 +1433,7 @@ impl ProcessObject {
         writeln!(out, "threads: {threads}")?;
         if let Some(space) = self.space() {
             writeln!(out, "anonymous_memory: {} pages", space.anon_pages())?;
+            writeln!(out, "page_tables: {} pages", space.page_tables())?;
         }
         out.write_str("domain: ")?;
         self.account.domain().write_path(out)?;
@@ -1467,6 +1526,11 @@ impl ProcessObject {
             return Err(error(Kernel::Gone));
         }
         let space = process.space().ok_or(error(Kernel::Gone))?;
+        // A process restored as confined, and a child of one that confined
+        // itself while it forked, whose memory was mapped before.
+        if !process.confinement().makes_code() && !space.denies_new_code() {
+            space.deny_new_code()?;
+        }
         let signals = ThreadSignals::new(mask).ok_or(error(Kernel::NoMemory))?;
         let scheduling = posix::priority::inherited();
         let policy = scheduling.policy();
@@ -1584,7 +1648,7 @@ impl ProcessObject {
         // What waits for the first thread of the program the process has
         // just begun to run.
         let restores = restored.is_some();
-        let exec_filter = super::linux::prepare_start(process, &user.linux.seccomp, restores);
+        let exec_filter = super::linux::prepare_start(process, restores);
         if to != NO_SLOT {
             install(
                 SlotRef::new(process.cspace, to),
@@ -1616,6 +1680,7 @@ impl ProcessObject {
             {
                 user.linux.seccomp.inherit(&starter.linux.seccomp);
             }
+            super::linux::deny_in_user_map(process, &user.linux.seccomp);
             if let Some(filter) = &exec_filter {
                 filter.install(&user.linux.seccomp);
             }
@@ -1990,6 +2055,12 @@ pub fn method(
 ) -> Result<Answer> {
     let reads = label == process::INFO || label == process::IDENTITY;
     let target = target(user, found, if reads { Rights::READ } else { Rights::CONTROL })?;
+    let confinement = user.process.confinement();
+    if confinement.confined()
+        && !(confinement.allows(label) && ProcessRef::ptr_eq(target, &user.process))
+    {
+        return Err(error(Kernel::NotPermitted));
+    }
     let at = |slot| SlotRef::new(user.cspace, slot);
     match label {
         process::CREATE => {

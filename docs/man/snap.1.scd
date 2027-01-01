@@ -72,6 +72,9 @@ the disk is free. Then the ones kept for their hour alone are removed too,
 the oldest first, until 5 percent is free or none is left; the log names
 each.
 
+A snapshot that cannot be made, as on a full disk, holds back neither the
+pruning nor that removal. It is tried once more after them.
+
 The service holds only what its file gives it (*service.toml*(5), ADR
 0473): the places of the default *snap.toml*, which it reads and
 snapshots, _/snapshots_, and *@snapshots* alone at the top of the root,

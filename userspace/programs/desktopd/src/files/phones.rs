@@ -274,7 +274,7 @@ pub async fn count(phones: Phones, phone: Phone, home: &Path) -> Option<Counted>
                 counted.before += photos.len() - new;
             }
             Look::Done => return Some(counted),
-            Look::Failed(_) => return None,
+            Look::AllBut(_) | Look::Failed(_) => return None,
         }
     }
 }

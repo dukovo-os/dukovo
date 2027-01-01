@@ -41,7 +41,9 @@ networks it names.
 *list*, or no command, says whether sharing is on and lists the shares:
 each one's name, folder, whether it is read-write or read-only, and
 comment, and the networks it is served to over NFS; and whether NFS is
-on.
+on. It says of a share when the folder that was shared is not there any
+more, as after it was renamed or moved: nothing is served in its place
+then, whatever has its name, until the folder is back or shared again.
 
 *here* writes the names of the shares that computers on the network this
 one is on now can open, a line each. At another network than where

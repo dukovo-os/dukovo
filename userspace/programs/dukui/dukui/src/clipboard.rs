@@ -448,6 +448,22 @@ impl ClipboardData {
     }
 }
 
+/// `offer`, which holds what a program copied, with a ticket of `service`
+/// for the files that it names by their paths alone: an app in its sandbox
+/// is told of files only by a ticket.
+pub(crate) fn with_ticket(offer: Arc<Offer>, service: Option<&Arc<Service>>) -> Arc<Offer> {
+    let holds = |mime: &str| offer.contents.iter().find(|content| content.mime == mime);
+    let (Some(service), Some(list), None) = (service, holds(URIS), holds(FILES_KIND)) else {
+        return offer;
+    };
+    let list = ClipboardData::from_mime(URIS, list.bytes.get().to_vec());
+    let Some(files) = list.ok().and_then(|list| list.as_files()) else { return offer };
+    let ticket = ticket_of(service, &files.into(), false);
+    let mut contents = vec![Content { mime: FILES_KIND.to_owned(), bytes: ticket }];
+    contents.extend(offer.contents.iter().cloned());
+    Arc::new(Offer { contents, sensitive: offer.sensitive })
+}
+
 /// A ticket for `files`, made by `service` for each program that reads it.
 fn ticket_of(service: &Arc<Service>, files: &Arc<[FileRef]>, change: bool) -> Bytes {
     let (service, files) = (Arc::clone(service), Arc::clone(files));

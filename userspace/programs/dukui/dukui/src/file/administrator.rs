@@ -26,7 +26,7 @@ use sha2::{Digest, Sha256};
 use super::job::on_pool;
 use super::service::{self, NotDone, OpenLink, sealed};
 use super::{FileError, FileRef};
-use crate::recording::kept::{own_record, own_variants};
+use crate::recording::kept::{own_lists, own_record, own_variants};
 use crate::{Reason, Text, log};
 
 /// How the text of a file can be saved that the app may change
@@ -154,6 +154,7 @@ own_variants!(NotSaved {
 });
 own_record!(SavedAsAdministrator { file, act });
 own_record!(FileMistake { line, column, words });
+own_lists!(FileMistake);
 own_variants!(NotChecked { Busy, Failed });
 
 impl From<Never> for NeverSaved {
@@ -163,7 +164,8 @@ impl From<Never> for NeverSaved {
             Never::Kept(Keeper::App) => NeverSaved::OfApp,
             Never::Link(leads) => NeverSaved::Link(leads),
             Never::Names => NeverSaved::Names,
-            Never::Special => NeverSaved::Special,
+            // A place on another computer or a phone is a folder.
+            Never::Special | Never::Kept(Keeper::Device) => NeverSaved::Special,
             Never::TooLarge => NeverSaved::TooLarge,
         }
     }

@@ -130,7 +130,7 @@ dependencies = [
 
 [[package]]
 name = "accounts"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "argon2 0.5.3",
  "base64ct",
@@ -142,7 +142,7 @@ dependencies = [
 
 [[package]]
 name = "acl"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "libc",
  "sysapi",
@@ -150,7 +150,7 @@ dependencies = [
 
 [[package]]
 name = "actions"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "libc",
  "mcp",
@@ -161,7 +161,7 @@ dependencies = [
 
 [[package]]
 name = "actionsd"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "actions",
  "consent",
@@ -346,7 +346,7 @@ dependencies = [
 
 [[package]]
 name = "aids"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-abi",
  "toml 0.9.12+spec-1.1.0",
@@ -412,12 +412,13 @@ dependencies = [
 
 [[package]]
 name = "app-build"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "dkv",
  "fluent-syntax 0.12.0",
  "manifest",
  "proc-macro2",
+ "sdk-index",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -427,7 +428,7 @@ dependencies = [
 
 [[package]]
 name = "app-icon"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "dukui",
  "launchers",
@@ -438,7 +439,7 @@ dependencies = [
 
 [[package]]
 name = "app-watch"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "app-build",
  "dukui-host",
@@ -734,11 +735,12 @@ dependencies = [
 
 [[package]]
 name = "atlas"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accounts",
  "acl",
  "dukui",
+ "dukui-shared",
  "file-kit",
  "file-types",
  "file-versions",
@@ -806,7 +808,7 @@ dependencies = [
 
 [[package]]
 name = "audio"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "md-5",
  "serde",
@@ -815,7 +817,7 @@ dependencies = [
 
 [[package]]
 name = "authenticode"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "ring",
  "startup-image",
@@ -1072,7 +1074,7 @@ checksum = "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649"
 
 [[package]]
 name = "bundle-feed"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "dkv",
  "manifest",
@@ -1249,7 +1251,7 @@ dependencies = [
 
 [[package]]
 name = "catalog-repo"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "bundle-feed",
  "dkv",
@@ -1450,7 +1452,7 @@ checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
 name = "code-parser"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "coded",
  "dukui",
@@ -1474,15 +1476,16 @@ dependencies = [
 
 [[package]]
 name = "code-test"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "dukui",
  "dukui-code",
+ "dukui-shared",
 ]
 
 [[package]]
 name = "coded"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "dukui-code-protocol",
  "libc",
@@ -1535,7 +1538,7 @@ dependencies = [
 
 [[package]]
 name = "consent"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "manifest",
  "serde",
@@ -1544,7 +1547,7 @@ dependencies = [
 
 [[package]]
 name = "consoled"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accounts",
  "aids",
@@ -2185,14 +2188,14 @@ dependencies = [
 
 [[package]]
 name = "desktop-keys"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "window-protocols",
 ]
 
 [[package]]
 name = "desktop-reader"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "display",
  "libc",
@@ -2205,7 +2208,7 @@ dependencies = [
 
 [[package]]
 name = "desktopd"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accounts",
  "app-icon",
@@ -2213,6 +2216,7 @@ dependencies = [
  "desktop-keys",
  "dukui",
  "dukui-render",
+ "dukui-shared",
  "file-kit",
  "file-work",
  "finding",
@@ -2238,7 +2242,7 @@ dependencies = [
 
 [[package]]
 name = "dev-pages"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "serde_json",
 ]
@@ -2287,7 +2291,7 @@ dependencies = [
 
 [[package]]
 name = "disk"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-block",
  "radix-btrfs",
@@ -2318,7 +2322,7 @@ dependencies = [
 
 [[package]]
 name = "display"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-abi",
  "radix-display",
@@ -2326,11 +2330,11 @@ dependencies = [
 
 [[package]]
 name = "display-pattern"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "display-test"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "display",
  "display-pattern",
@@ -2353,7 +2357,7 @@ dependencies = [
 
 [[package]]
 name = "dkv"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "blake2 0.10.6",
  "ed25519-compact",
@@ -2381,7 +2385,7 @@ dependencies = [
 
 [[package]]
 name = "docd"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accounts",
  "acl",
@@ -2435,7 +2439,7 @@ checksum = "edf234dd1594d6dd434a8fb8cada51ddbbc593e40e4a01556a0b31c62da2775b"
 
 [[package]]
 name = "dukovo"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "app-build",
  "app-watch",
@@ -2479,7 +2483,7 @@ dependencies = [
 
 [[package]]
 name = "dukovo-install"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accounts",
  "disk",
@@ -2501,7 +2505,7 @@ dependencies = [
 
 [[package]]
 name = "dukovo-preview"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accesskit",
  "app-build",
@@ -2516,7 +2520,7 @@ dependencies = [
 
 [[package]]
 name = "dukovo-trace"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "app-build",
  "dkv",
@@ -2527,7 +2531,7 @@ dependencies = [
 
 [[package]]
 name = "dukui"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accesskit",
  "consent",
@@ -2584,7 +2588,7 @@ dependencies = [
 
 [[package]]
 name = "dukui-actions-protocol"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "consent",
  "serde",
@@ -2594,7 +2598,7 @@ dependencies = [
 
 [[package]]
 name = "dukui-code"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "dukui",
  "dukui-code-protocol",
@@ -2604,14 +2608,14 @@ dependencies = [
 
 [[package]]
 name = "dukui-code-protocol"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "sysapi",
 ]
 
 [[package]]
 name = "dukui-driver"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "input",
  "serde_json",
@@ -2622,7 +2626,7 @@ dependencies = [
 
 [[package]]
 name = "dukui-examples"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "dukui",
  "reqwest",
@@ -2632,14 +2636,14 @@ dependencies = [
 
 [[package]]
 name = "dukui-gallery"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "dukui",
 ]
 
 [[package]]
 name = "dukui-host"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -2661,7 +2665,7 @@ dependencies = [
 
 [[package]]
 name = "dukui-macros"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "fluent-syntax 0.12.0",
  "heck",
@@ -2674,7 +2678,7 @@ dependencies = [
 
 [[package]]
 name = "dukui-notes"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "dukui",
  "tokio",
@@ -2683,7 +2687,7 @@ dependencies = [
 
 [[package]]
 name = "dukui-pdf"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "dukui-pdf",
  "dukui-render",
@@ -2695,7 +2699,7 @@ dependencies = [
 
 [[package]]
 name = "dukui-platform"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accesskit",
  "dukui-platform",
@@ -2712,7 +2716,7 @@ dependencies = [
 
 [[package]]
 name = "dukui-render"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "arrayvec",
  "dukui-render",
@@ -2736,8 +2740,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dukui-shared"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "dukui",
+]
+
+[[package]]
 name = "dukui-speed"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accounts",
  "app-icon",
@@ -2749,6 +2760,7 @@ dependencies = [
  "dukui-actions-protocol",
  "dukui-driver",
  "dukui-notes",
+ "dukui-shared",
  "file-inside",
  "file-kit",
  "file-work",
@@ -2767,7 +2779,7 @@ dependencies = [
 
 [[package]]
 name = "dukui-test"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accesskit",
  "dukui",
@@ -2779,7 +2791,7 @@ dependencies = [
 
 [[package]]
 name = "dukui-text"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "dukui-render",
  "font-index",
@@ -2791,14 +2803,14 @@ dependencies = [
 
 [[package]]
 name = "dukui-tokens"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "toml 0.9.12+spec-1.1.0",
 ]
 
 [[package]]
 name = "dukui-tool"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "app-build",
  "toml 0.9.12+spec-1.1.0",
@@ -3149,7 +3161,7 @@ checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
 
 [[package]]
 name = "file-inside"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "file-work",
  "libc",
@@ -3161,7 +3173,7 @@ dependencies = [
 
 [[package]]
 name = "file-job"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "acl",
  "aes 0.9.3",
@@ -3185,7 +3197,7 @@ dependencies = [
 
 [[package]]
 name = "file-kit"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accounts",
  "acl",
@@ -3211,7 +3223,7 @@ dependencies = [
 
 [[package]]
 name = "file-types"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "libc",
  "serde",
@@ -3221,7 +3233,7 @@ dependencies = [
 
 [[package]]
 name = "file-versions"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "file-job",
  "file-work",
@@ -3233,7 +3245,7 @@ dependencies = [
 
 [[package]]
 name = "file-work"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -3242,7 +3254,7 @@ dependencies = [
 
 [[package]]
 name = "file-worker"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "aes 0.9.3",
  "bzip2",
@@ -3303,7 +3315,7 @@ checksum = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
 
 [[package]]
 name = "findd"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accounts",
  "file-inside",
@@ -3321,7 +3333,7 @@ dependencies = [
 
 [[package]]
 name = "finding"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "file-work",
  "icu_casemap",
@@ -3407,8 +3419,6 @@ dependencies = [
 [[package]]
 name = "fluent-bundle"
 version = "0.16.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "01203cb8918f5711e73891b347816d932046f95f54207710bda99beaeb423bf4"
 dependencies = [
  "fluent-langneg",
  "fluent-syntax 0.12.0",
@@ -3441,8 +3451,6 @@ dependencies = [
 [[package]]
 name = "fluent-syntax"
 version = "0.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "54f0d287c53ffd184d04d8677f590f4ac5379785529e5e08b1c8083acdd5c198"
 dependencies = [
  "memchr",
  "thiserror 2.0.21",
@@ -3465,7 +3473,7 @@ checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
 
 [[package]]
 name = "folder-server"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "fuser",
  "libc",
@@ -3486,7 +3494,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "font-index"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "read-fonts 0.47.0",
 ]
@@ -3574,14 +3582,14 @@ dependencies = [
 
 [[package]]
 name = "function-names"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "zstd",
 ]
 
 [[package]]
 name = "fuse-test"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "fuser",
  "libc",
@@ -3796,7 +3804,7 @@ dependencies = [
 
 [[package]]
 name = "git-https-test"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "rustls",
 ]
@@ -3987,16 +3995,17 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "help"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "dukui",
+ "dukui-shared",
  "help-pack",
  "serde_json",
 ]
 
 [[package]]
 name = "help-pack"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "miniz_oxide 0.9.1",
  "serde",
@@ -4678,8 +4687,6 @@ dependencies = [
 [[package]]
 name = "image-webp"
 version = "0.2.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7c8d2831f3eb9706eeac62164959a288f12c047a3c53b353c6c00d5d60eb5c7f"
 dependencies = [
  "byteorder-lite",
  "quick-error",
@@ -4770,7 +4777,7 @@ dependencies = [
 
 [[package]]
 name = "input"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-abi",
  "radix-input",
@@ -4778,7 +4785,7 @@ dependencies = [
 
 [[package]]
 name = "inputd"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accounts",
  "input",
@@ -5116,7 +5123,7 @@ dependencies = [
 
 [[package]]
 name = "kerberos"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "aes 0.9.3",
  "hmac 0.13.0",
@@ -5128,7 +5135,7 @@ dependencies = [
 
 [[package]]
 name = "keymap"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-abi",
 ]
@@ -5193,7 +5200,7 @@ dependencies = [
 
 [[package]]
 name = "launchers"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "libc",
  "manifest",
@@ -5286,7 +5293,7 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "linuxd"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "fuser",
  "libc",
@@ -5390,7 +5397,7 @@ checksum = "0ca88d725a0a943b096803bd34e73a4437208b6077654cc4ecb2947a5f91618d"
 
 [[package]]
 name = "manifest"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-abi",
  "schemars 1.2.3",
@@ -5401,7 +5408,7 @@ dependencies = [
 
 [[package]]
 name = "mcp"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "base64 0.22.1",
  "ring",
@@ -5561,9 +5568,10 @@ dependencies = [
 
 [[package]]
 name = "monitor"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "dukui",
+ "dukui-shared",
  "launchers",
  "libc",
  "processes",
@@ -5573,7 +5581,7 @@ dependencies = [
 
 [[package]]
 name = "monitoring-test"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "rustls",
 ]
@@ -5636,14 +5644,14 @@ dependencies = [
 
 [[package]]
 name = "netproto"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "aes-siv",
 ]
 
 [[package]]
 name = "netservices-test"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "netproto",
  "ring",
@@ -5652,7 +5660,7 @@ dependencies = [
 
 [[package]]
 name = "nfs"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accounts",
  "folder-server",
@@ -5665,7 +5673,7 @@ dependencies = [
 
 [[package]]
 name = "nfsd"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accounts",
  "kerberos",
@@ -5715,7 +5723,7 @@ dependencies = [
 
 [[package]]
 name = "notifications"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "consent",
  "libc",
@@ -5765,7 +5773,7 @@ dependencies = [
 
 [[package]]
 name = "nukesh"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "crossterm",
  "indexmap 2.14.2",
@@ -6409,8 +6417,6 @@ checksum = "d4dcf6494b3c3efb17296ea83ed6b0040d857785b2806e66d61ef3f73f5e03ef"
 [[package]]
 name = "parley"
 version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "61c998861be0826caf644770d2c2471af7c8167d39094dc863fa02e46de7ae73"
 dependencies = [
  "fontique",
  "hashbrown 0.17.1",
@@ -6622,7 +6628,7 @@ dependencies = [
 
 [[package]]
 name = "phone-files"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "file-work",
  "folder-server",
@@ -6930,7 +6936,7 @@ dependencies = [
 
 [[package]]
 name = "processes"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-abi",
  "sysapi",
@@ -7028,14 +7034,14 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
 name = "radix-abi"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "ridlc",
 ]
 
 [[package]]
 name = "radix-bitlocker"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "aes 0.8.4",
  "ccm 0.5.0",
@@ -7045,7 +7051,7 @@ dependencies = [
 
 [[package]]
 name = "radix-block"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-hw",
  "radix-mm",
@@ -7054,15 +7060,15 @@ dependencies = [
 
 [[package]]
 name = "radix-bootfs"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "radix-bpf"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "radix-btrfs"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-block",
  "radix-hw",
@@ -7072,7 +7078,7 @@ dependencies = [
 
 [[package]]
 name = "radix-checkpoint"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-abi",
  "radix-posix",
@@ -7080,18 +7086,18 @@ dependencies = [
 
 [[package]]
 name = "radix-display"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-abi",
 ]
 
 [[package]]
 name = "radix-elf"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "radix-fat"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-block",
  "radix-hw",
@@ -7101,7 +7107,7 @@ dependencies = [
 
 [[package]]
 name = "radix-fbcon"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-hal",
  "radix-klog",
@@ -7110,7 +7116,7 @@ dependencies = [
 
 [[package]]
 name = "radix-hal"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-hw",
  "radix-pstate",
@@ -7120,18 +7126,18 @@ dependencies = [
 
 [[package]]
 name = "radix-hw"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "radix-input"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-abi",
 ]
 
 [[package]]
 name = "radix-intel-net"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-hw",
  "radix-nic",
@@ -7139,7 +7145,7 @@ dependencies = [
 
 [[package]]
 name = "radix-iso9660"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-block",
  "radix-hw",
@@ -7149,32 +7155,32 @@ dependencies = [
 
 [[package]]
 name = "radix-klog"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-sync",
 ]
 
 [[package]]
 name = "radix-linux"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-abi",
 ]
 
 [[package]]
 name = "radix-look"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "radix-mm"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-sync",
 ]
 
 [[package]]
 name = "radix-nic"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-hw",
  "radix-packet",
@@ -7182,7 +7188,7 @@ dependencies = [
 
 [[package]]
 name = "radix-ntfs"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-block",
  "radix-hw",
@@ -7192,11 +7198,11 @@ dependencies = [
 
 [[package]]
 name = "radix-packet"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "radix-posix"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-abi",
  "radix-sync",
@@ -7204,30 +7210,30 @@ dependencies = [
 
 [[package]]
 name = "radix-pstate"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "radix-sensors"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-hw",
 ]
 
 [[package]]
 name = "radix-smbios"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "radix-spd"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "radix-sync"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "radix-udf"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-block",
  "radix-hw",
@@ -7237,7 +7243,7 @@ dependencies = [
 
 [[package]]
 name = "radix-vfs"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-block",
  "radix-bootfs",
@@ -7247,7 +7253,7 @@ dependencies = [
 
 [[package]]
 name = "radix-vmware"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "rand"
@@ -7492,7 +7498,7 @@ dependencies = [
 
 [[package]]
 name = "reading"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-abi",
  "serde",
@@ -7539,8 +7545,6 @@ dependencies = [
 [[package]]
 name = "reedline"
 version = "0.52.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cc0282eb061a7d039435f10075f22988e0dd7468901ee247a803021786afc662"
 dependencies = [
  "chrono",
  "crossterm",
@@ -7604,7 +7608,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "remote-files"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "file-work",
  "folder-server",
@@ -7624,7 +7628,7 @@ dependencies = [
 
 [[package]]
 name = "report-test"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "serde_json",
  "sysapi",
@@ -7700,7 +7704,7 @@ dependencies = [
 
 [[package]]
 name = "ridlc"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "ring"
@@ -8223,7 +8227,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "screen-check"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "keymap",
  "radix-abi",
@@ -8237,11 +8241,11 @@ dependencies = [
 
 [[package]]
 name = "screen-colors"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "screen-loan"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "display",
  "radix-abi",
@@ -8286,7 +8290,7 @@ dependencies = [
 
 [[package]]
 name = "sdk-index"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -8502,7 +8506,7 @@ dependencies = [
 
 [[package]]
 name = "session-screens"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accounts",
  "png",
@@ -8512,7 +8516,7 @@ dependencies = [
 
 [[package]]
 name = "sessiond"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accounts",
  "aids",
@@ -8540,7 +8544,7 @@ dependencies = [
 
 [[package]]
 name = "settings"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accounts",
  "acl",
@@ -8549,6 +8553,7 @@ dependencies = [
  "consent",
  "desktop-keys",
  "dukui",
+ "dukui-shared",
  "file-kit",
  "file-types",
  "file-versions",
@@ -8574,7 +8579,7 @@ dependencies = [
 
 [[package]]
 name = "settings-file"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "desktop-keys",
  "jiff",
@@ -8604,7 +8609,7 @@ dependencies = [
 
 [[package]]
 name = "sftp"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "folder-server",
  "libc",
@@ -8814,7 +8819,7 @@ dependencies = [
 
 [[package]]
 name = "slots"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "smallvec"
@@ -8824,7 +8829,7 @@ checksum = "5b3dc8af474f516a851ff4bd12db780f948b9250ad37211e4eec0bccea54e01b"
 
 [[package]]
 name = "smb"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "folder-server",
  "libc",
@@ -8838,8 +8843,6 @@ dependencies = [
 [[package]]
 name = "smb2"
 version = "0.39.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fdf2efe6ebfe83abf0813ef2de818ed1095cb36a19e7b2f6d44b3226238b202f"
 dependencies = [
  "aes 0.9.3",
  "aes-gcm",
@@ -8865,7 +8868,7 @@ dependencies = [
 
 [[package]]
 name = "smbd"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accounts",
  "acl",
@@ -9017,7 +9020,7 @@ dependencies = [
 
 [[package]]
 name = "spark-api"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -9050,7 +9053,7 @@ checksum = "3a0219bd7d979d58245a4f41f695e1ac9f8befdffadd7f61f1bae9e39abc6620"
 
 [[package]]
 name = "sqlite-test"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "rusqlite",
 ]
@@ -9114,7 +9117,7 @@ dependencies = [
 
 [[package]]
 name = "sshd"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accounts",
  "libc",
@@ -9131,7 +9134,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "startup-image"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "sha2 0.10.9",
 ]
@@ -9144,7 +9147,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "std-test"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "libc",
  "mio",
@@ -9229,7 +9232,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "supplies"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "consent",
  "serde",
@@ -9321,7 +9324,7 @@ dependencies = [
 
 [[package]]
 name = "sysapi"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "getrandom 0.4.3",
  "libc",
@@ -9334,7 +9337,7 @@ dependencies = [
 
 [[package]]
 name = "system-release"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "authenticode",
  "base64 0.22.1",
@@ -9353,7 +9356,7 @@ dependencies = [
 
 [[package]]
 name = "systools"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accounts",
  "acl",
@@ -9487,7 +9490,7 @@ dependencies = [
 
 [[package]]
 name = "test-machine"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accounts",
  "manifest",
@@ -9497,7 +9500,7 @@ dependencies = [
 
 [[package]]
 name = "text-checks"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "fluent-bundle 0.16.0",
  "manifest",
@@ -9512,10 +9515,11 @@ dependencies = [
 
 [[package]]
 name = "text-editor"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "dukui",
  "dukui-code",
+ "dukui-shared",
  "file-kit",
  "serde_json",
  "text-checks",
@@ -9688,7 +9692,7 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "tls-test"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "ring",
  "rustls",
@@ -9836,7 +9840,7 @@ checksum = "06bdbd8cfc056b8d2e2e85f29b56a3bdbecb527cef81eb39e3e7b98af4652770"
 
 [[package]]
 name = "touchpad"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-abi",
 ]
@@ -9888,7 +9892,7 @@ checksum = "8df9b6e13f2d32c91b9bd719c00d1958837bc7dec474d94952798cc8e69eeec3"
 
 [[package]]
 name = "trace-model"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "dkv",
  "serde",
@@ -9897,7 +9901,7 @@ dependencies = [
 
 [[package]]
 name = "trace-told"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "dkv",
  "trace-model",
@@ -10091,7 +10095,7 @@ dependencies = [
 
 [[package]]
 name = "tuf"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "base64 0.22.1",
  "ring",
@@ -10213,7 +10217,7 @@ checksum = "ebc1c04c71510c7f702b52b7c350734c9ff1295c464a03335b00bb84fc54f853"
 
 [[package]]
 name = "uninstall"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "dukui",
  "serde_json",
@@ -10600,7 +10604,7 @@ dependencies = [
 
 [[package]]
 name = "web-picture"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "netproto",
  "sysapi",
@@ -10675,7 +10679,7 @@ checksum = "712e227841d057c1ee1cd2fb22fa7e5a5461ae8e48fa2ca79ec42cfc1931183f"
 
 [[package]]
 name = "window-frame"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "cosmic-text",
  "dukui-tokens",
@@ -10688,7 +10692,7 @@ dependencies = [
 
 [[package]]
 name = "window-parts"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "app-watch",
  "dukui",
@@ -10696,7 +10700,7 @@ dependencies = [
 
 [[package]]
 name = "window-pointers"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "resvg",
  "serde",
@@ -10705,7 +10709,7 @@ dependencies = [
 
 [[package]]
 name = "window-protocols"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "quick-xml",
  "serde",
@@ -10715,7 +10719,7 @@ dependencies = [
 
 [[package]]
 name = "window-test"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "consent",
  "display",
@@ -10733,7 +10737,7 @@ dependencies = [
 
 [[package]]
 name = "windowd"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accounts",
  "aids",
@@ -11059,7 +11063,7 @@ dependencies = [
 
 [[package]]
 name = "wire-times"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "libc",
  "sysapi",

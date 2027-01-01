@@ -408,11 +408,20 @@ impl AnyWidget for PictureWidget {
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
-        match self.look.get() {
+        let look = self.look.get();
+        // An element of the view's own says that the picture is not there.
+        let has_failed_child = self.failure.get().is_some() && self.kind.failed;
+        if look != Look::Picture && !has_failed_child {
+            cx.walk.env.pictures.is_missing(&self.kind.source);
+        }
+        match look {
             Look::Empty => {}
             Look::Child(index) => cx.paint_child(index, painter),
             Look::Picture => {
                 let drawn = self.paint_picture(cx, painter);
+                if !drawn {
+                    cx.walk.env.pictures.is_missing(&self.kind.source);
+                }
                 if !drawn && self.kind.placeholder {
                     cx.paint_child(0, painter);
                 }

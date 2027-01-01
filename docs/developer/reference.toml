@@ -19,7 +19,7 @@ unwritten = [
     "ParallelIterator", "ParallelSlice", "ParallelSliceMut", "RangeIter",
     "SliceIter", "WithMinLen", "Zip",
     # app
-    "Noting", "Recipient", "Sending", "library",
+    "ClientApp", "Noting", "Recipient", "Sending", "library",
     # commands
     "ModelCommands",
     # ai-clients
@@ -96,6 +96,7 @@ date_range_field = ["date range picker"]
 dialog = ["modal", "alert", "message box", "popup"]
 disclosure = ["accordion", "expander", "collapsible"]
 file_field = ["file picker", "browse button", "path box"]
+first_fit = ["view that fits", "overflow"]
 folder_field = ["folder picker", "directory picker"]
 font_field = ["font picker", "typeface"]
 full_view = ["lightbox", "photo viewer"]
@@ -162,13 +163,13 @@ from = [
     "dukui/dukui/src/stored/",
     "dukui/dukui/src/app/",
 ]
-also = ["Stored", "Settings", "library", "allow"]
+also = ["Stored", "Settings", "library", "allow", "ClientApp"]
 
 [[group.topic]]
 title = "Starting an app"
 names = [
     "App", "part!", "Part", "Declare", "DUKUI", "Opened", "Origin", "Version", "ClientName",
-    "library!", "can_show_windows",
+    "ClientApp", "library!", "can_show_windows",
 ]
 
 [[group.topic]]
@@ -406,7 +407,7 @@ names = ["split!", "pane", "scroll", "ScrollPosition", "layout::Edge", "Snap"]
 
 [[group.topic]]
 title = "Layouts that follow the room"
-names = ["adaptive", "responsive", "Room"]
+names = ["adaptive", "responsive", "first_fit", "Room"]
 
 [[group.topic]]
 title = "A layout of your own"
@@ -543,7 +544,7 @@ names = ["Color", "DataColor", "ColorSpace", "Gradient", "ColorError"]
 
 [[group.topic]]
 title = "The look of an element"
-names = ["Border", "Corner", "Elevation", "Outline", "ControlSize"]
+names = ["Border", "Ground", "Corner", "Elevation", "Outline", "ControlSize"]
 
 [[group]]
 title = "Pictures and drawing"

@@ -38,7 +38,7 @@ use dukui::prelude::*;
 use dukui::{Attributes, ModelCommands, Sender};
 use launchers::adds::Adds;
 use launchers::own::{self, Own};
-use launchers::{DEVELOPING, Launcher};
+use launchers::{Launcher, mark_of};
 use serde_json::{Value, json};
 use settings_file::desktop::{AreaIcon, Desktop, Whose};
 use settings_file::lately::{self, Lately, Who};
@@ -91,6 +91,8 @@ pub struct App {
     pub said: String,
     /// What the menus call it.
     pub name: String,
+    /// The file of its icon, as its launcher has it: empty when it has none.
+    pub icon: String,
     /// The other ways to start it.
     pub tasks: Vec<launchers::Task>,
     /// Whether it is one of the person's own.
@@ -105,6 +107,10 @@ impl App {
         !self.own && launchers::is_developed(&self.id)
     }
 }
+
+/// The pixels across that the icon of an app is drawn at: a row's on a screen
+/// of three pixels to the point.
+const ICON_PIXELS: u16 = 84;
 
 /// The most apps listed: more than any person installs.
 const APPS_MOST: usize = 1024;
@@ -737,6 +743,7 @@ impl Store {
             id: launcher.id.clone(),
             said: launcher.said_id(),
             name: launcher.name.clone(),
+            icon: launcher.icon.clone(),
             tasks: launcher.tasks.clone(),
             own,
         };
@@ -745,7 +752,7 @@ impl Store {
         let bundles = self.bundles.iter().filter(|l| l.listed).map(|l| {
             let mut app = app(l, false);
             if app.is_developed() {
-                app.name += DEVELOPING;
+                app.name += mark_of(&app.id);
             }
             app
         });
@@ -1113,6 +1120,21 @@ pub(crate) fn listed(
     asked.write_all(launchers::request(uid, false).as_bytes())?;
     let list = launchers::read(&mut BufReader::new(asked))?;
     list.ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))
+}
+
+/// The icon `file` of the launcher `id`, both as the lists have them, if it is
+/// one that can be drawn: a program of the system's names a file, and what a
+/// bundle has is asked of bundled at `socket`. It waits, so it is not for the
+/// thread that draws.
+pub(crate) fn icon(socket: &std::path::Path, id: &str, file: &str) -> Option<Image> {
+    let bytes = if file.is_empty() {
+        return None;
+    } else if id.contains('/') {
+        app_icon::fetch(socket, id, file)
+    } else {
+        app_icon::read(file.as_ref())
+    };
+    Image::decode_within(&bytes.ok()?, ICON_PIXELS, ICON_PIXELS).ok()
 }
 
 /// Has the store look each time that something of the files is to be looked

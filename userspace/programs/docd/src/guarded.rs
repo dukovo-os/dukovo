@@ -15,12 +15,21 @@
 //! person chose itself is the app's to change: a person may edit their
 //! settings.
 //!
+//! What is guarded is so by whatever name it is reached. Capitals do not count,
+//! since a drive with FAT finds a file whatever they are; on any other the app
+//! changes no name that differs in them alone. On a drive other than that of the
+//! home, which has one name for a file, it counts which file it is.
+//!
 //! This is found when an app starts. A place that the person moves while it
 //! runs is found with the next one.
 
+use std::collections::BTreeSet;
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
+use file_job::files;
+use file_job::system::System;
 use file_work::{is_in, join, split};
 use launchers::own::NAMES_MAX;
 use launchers::trusted;
@@ -29,9 +38,18 @@ use settings_file::{locked_by, written_in};
 
 use crate::way::{Way, way};
 
-/// The real paths that apps leave alone, and what is in them.
+/// Something that apps leave alone, with what is in it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Kept {
+    /// Its real path.
+    path: String,
+    /// Whether its drive has one name alone for a file.
+    is_exact: bool,
+}
+
+/// All that apps leave alone.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Guarded(Vec<String>);
+pub struct Guarded(Vec<Kept>);
 
 impl Guarded {
     /// Those of the person with this `home`, whose docd has `state`.
@@ -71,25 +89,52 @@ impl Guarded {
         }
         kept.sort_unstable();
         kept.dedup();
-        Guarded(kept)
+        let home = way(home, |_| false).unwrap_or_default().end;
+        let with_home = |path: String| Kept { is_exact: is_with(&home, &path), path };
+        Guarded(kept.into_iter().map(with_home).collect())
     }
 
-    /// Those that count for an app that has the file or folder at `chosen`.
-    fn from(&self, chosen: &str) -> impl Iterator<Item = &String> {
-        self.0.iter().filter(move |kept| !is_in(chosen, kept))
+    /// Those that what is at `path`, in what was handed over at `chosen`, is or
+    /// is in, and those that are in it. One that `chosen` is or is in does not
+    /// count. None if a drive does not say.
+    fn met(&self, chosen: &str, path: &str) -> Option<[BTreeSet<&str>; 2]> {
+        let met = |path| {
+            let all = self.0.iter().map(|kept| (kept.path.as_str(), kept.is_exact));
+            files::met(&System, path, all).ok()
+        };
+        let mut found = met(path)?;
+        if found.iter().any(|found| !found.is_empty()) {
+            let [chosen, _] = met(chosen)?;
+            found.iter_mut().for_each(|found| found.retain(|kept| !chosen.contains(kept)));
+        }
+        Some(found)
     }
 
     /// Whether what is at `path`, in what was handed over at `chosen`, stays
     /// as it is.
     #[must_use]
     pub fn keeps(&self, chosen: &str, path: &str) -> bool {
-        self.from(chosen).any(|kept| is_in(path, kept))
+        self.met(chosen, path).is_none_or(|[within, _]| !within.is_empty())
     }
 
     /// Whether what is at `path` keeps its name and its place: it is one of
     /// them, or a folder on the way to one.
     #[must_use]
     pub fn holds(&self, chosen: &str, path: &str) -> bool {
-        self.keeps(chosen, path) || self.from(chosen).any(|kept| is_in(kept, path))
+        self.met(chosen, path).is_none_or(|met| met.iter().any(|kept| !kept.is_empty()))
     }
+}
+
+/// Whether what is at `path`, there or not, is in the `home` and on its drive,
+/// which has one name for each file, as drives do that keep whose a file is.
+fn is_with(home: &str, path: &str) -> bool {
+    let number = |path: &str| fs::metadata(path).map(|facts| facts.dev()).ok();
+    let mut at = path;
+    while let Some((folder, _)) = split(at) {
+        if let Some(drive) = number(folder) {
+            return is_in(folder, home) && Some(drive) == number(home);
+        }
+        at = folder;
+    }
+    false
 }

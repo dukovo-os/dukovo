@@ -141,6 +141,18 @@ fn what_is_broken_is_no_picture_and_goes() {
 }
 
 #[test]
+fn a_file_with_other_contents_of_the_same_size_and_time_is_another() {
+    let scratch = Scratch::new("same-time");
+    let (path, key) = scratch.file("picture", "one");
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    // The kernel gives the time of a change by the tick.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(&path, "two").unwrap();
+    fs::File::options().write(true).open(&path).unwrap().set_modified(modified).unwrap();
+    assert_ne!(Key::of(&fs::metadata(&path).unwrap()), key);
+}
+
+#[test]
 fn pictures_of_what_is_gone_or_other_go() {
     let scratch = Scratch::new("sweep");
     let kept = scratch.kept();

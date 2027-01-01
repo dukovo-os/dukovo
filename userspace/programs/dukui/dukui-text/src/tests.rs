@@ -864,6 +864,44 @@ fn a_page_keeps_the_letters_each_glyph_stands_for() {
 }
 
 #[test]
+fn a_sentence_keeps_its_signs_in_a_window_that_reads_the_other_way() {
+    let right_to_left = Options { direction: Direction::RightToLeft, ..Options::default() };
+    let body = TextStyle::body();
+    // Its lines start at the right, and it reads as it does anywhere.
+    let text = "Page 1 of 2.";
+    let laid = lay(text, &body, &right_to_left, Some(300.0));
+    let dot = laid.range_rects(11..12)[0];
+    assert_close(dot.origin.x + dot.size.width, 300.0);
+    assert!(left(&laid, 0..1) < left(&laid, 5..6) && left(&laid, 5..6) < left(&laid, 10..11));
+    assert!(!laid.right_to_left());
+    // A space that hangs is past the line's end, which is its right.
+    let laid = lay("Page ", &body, &right_to_left, Some(300.0));
+    let last = laid.range_rects(3..4)[0];
+    assert_close(last.origin.x + last.size.width, 300.0);
+    // Too long for its line, it is trimmed at its own end: only the room that
+    // is left over is before it, and that is less than a letter.
+    let options = Options { max_lines: Some(1), ..right_to_left.clone() };
+    let laid = lay(text, &body, &options, Some(40.0));
+    assert!(laid.truncated());
+    assert!(left(&laid, 0..1) < laid.range_rects(0..1)[0].size.width);
+    // Hebrew does the same in an English window.
+    let laid = lay("שלום.", &body, &Options::default(), Some(300.0));
+    assert!(laid.right_to_left());
+    assert_close(laid.range_rects(8..9)[0].origin.x, 0.0);
+    // Digits have no direction, and read as the window does.
+    assert!(lay("1,137", &body, &right_to_left, None).right_to_left());
+}
+
+#[test]
+fn a_paragraph_of_a_document_starts_where_its_letters_do() {
+    let options = Options { direction: Direction::RightToLeft, ..Options::default() };
+    let text = "Lake trip.";
+    let laid = lay(text, &TextStyle::body(), &options.for_paragraph(text), Some(300.0));
+    assert_close(left(&laid, 0..1), 0.0);
+    assert_eq!(*options.for_paragraph("3."), options);
+}
+
+#[test]
 fn code_in_a_sentence_is_in_the_fixed_width_family_with_room_beside_it() {
     let text = "Type ls now";
     let plain = lay(text, &TextStyle::body(), &Options::default(), None);

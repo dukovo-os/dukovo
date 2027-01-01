@@ -14,7 +14,6 @@ use crate::window_tree::env::Direction;
 
 use super::super::entries::Entry;
 use super::super::input::Step;
-use super::super::source::Gesture;
 use super::super::widget::ListWidget;
 use super::{Across, Grid, GridFlow};
 
@@ -195,8 +194,7 @@ impl ListWidget {
         let Some(entry) = self.put_cursor(item) else { return Handled::No };
         self.bring_into_sight(entry);
         if !held.control {
-            let gesture = if held.shift { Gesture::Extend(item) } else { Gesture::Only(item) };
-            self.select(cx, gesture);
+            self.lands_on(cx, item, held.shift);
         }
         cx.relayout();
         Handled::Yes

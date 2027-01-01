@@ -7,7 +7,7 @@
 //!
 //! Every field shares `input`: the editing core, the layouts and the
 //! translation of the window's events into intents. `frame` draws the
-//! sunken box and the notes under it.
+//! sunken box and the notes under it, and `steps` is what Undo takes back.
 
 mod draft;
 mod editor;
@@ -16,6 +16,7 @@ mod input;
 mod line;
 mod number;
 mod pattern;
+mod steps;
 mod suggestions;
 mod token_field;
 

@@ -5,7 +5,7 @@
 //! power cut, for want of room, or because it is pulled out. Whatever
 //! happens, a version that was promised is there whole.
 
-mod faulty;
+pub(crate) mod faulty;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -94,7 +94,10 @@ impl World {
         let store = self.store_of(&path).unwrap();
         let identity = identity_at(&path);
         assert!(identity.is_some(), "the drive of this test does not say when {name} was made");
-        does(&store, Named { name: &store.place.name_of(&path).unwrap(), identity })
+        does(
+            &store,
+            Named { name: &store.place.name_of(&path).unwrap(), identity, by_content: true },
+        )
     }
 
     fn keeps_for(&self, app: &str, name: &str) -> Result<(), Refused> {
@@ -189,6 +192,10 @@ impl Others for World {
 
     fn is_on(&self, folder: &str, place: &Place) -> io::Result<bool> {
         Ok(self.store_of(folder)?.place == *place)
+    }
+
+    fn percent(&self) -> u32 {
+        self.percent
     }
 }
 
@@ -374,6 +381,10 @@ fn whenever_those_of_a_deleted_file_stop_going_none_is_broken() {
         },
         |world, (), is_stopped| {
             assert_eq!(world.texts("home/b"), ["three"]);
+            // Once some of them are gone the rest goes too.
+            world.starts();
+            let left = all_in(&world.home);
+            assert!(left == ["one", "three", "two"] || left == ["three"], "{left:?}");
             world.saves("home/a", "new");
             let texts = world.texts("home/a");
             assert!(is_stopped || texts.is_empty(), "{texts:?}");
@@ -428,6 +439,259 @@ fn whenever_a_move_to_another_drive_stops_each_version_is_on_one_of_them() {
             assert_eq!(world.texts("stick/b")[0], "four");
         },
     );
+}
+
+#[test]
+fn whenever_versions_of_the_same_numbers_stop_coming_each_is_on_one_of_the_drives() {
+    let all = ["four", "one", "three", "two"];
+    stopped(
+        "numbers",
+        |world| {
+            // Without a clock both begin at the first.
+            world.is_set = false;
+            world.has("home/a", &["one", "two"]);
+            world.moves("home/a", "stick/b");
+            world.has("stick/b", &["three", "four"]);
+        },
+        |world| {
+            let [from, to] = ["home/a", "stick/b"].map(|name| world.path(name));
+            let _ = world.home.follow(&Moved { from, to, joins: false }, world);
+        },
+        |world, (), is_stopped| {
+            let [here, there] = [&world.home, &world.stick].map(|store| texts_in(store, false));
+            for text in all {
+                let is_there = |texts: &[String]| texts.iter().any(|one| one == text);
+                assert!(is_there(&here) || is_there(&there), "{text}: {here:?} {there:?}");
+            }
+            assert!(is_stopped || here.is_empty() && there == all, "{here:?} {there:?}");
+            let texts = world.texts("stick/b");
+            assert_eq!(texts, ["four", "three", "two", "one"][..texts.len()]);
+            // It goes on where it stopped, and nothing is there twice.
+            let [from, to] = ["home/a", "stick/b"].map(|name| world.path(name));
+            world.home.follow(&Moved { from, to, joins: false }, world).unwrap();
+            assert_eq!(world.texts("stick/b"), ["four", "three", "two", "one"]);
+        },
+    );
+}
+
+#[test]
+fn a_document_that_lost_its_list_keeps_its_versions() {
+    let mut world = World::new("lost-list");
+    world.has("home/a", &["one", "two"]);
+    let id = fs::read_dir(&world.home.place.store).unwrap().next().unwrap().unwrap().path();
+    let list = fs::read(id.join(INDEX)).unwrap();
+    // A drive that was pulled out as one list took the place of another has
+    // the new one still by the name it was written under, half of it, or
+    // neither.
+    for new in [Some(&list[..]), Some(&list[..list.len() / 2]), None] {
+        fs::remove_file(id.join(INDEX)).unwrap();
+        if let Some(new) = new {
+            fs::write(id.join(NEW), new).unwrap();
+        }
+        world.starts();
+        assert_eq!(all_in(&world.home), ["one", "two"]);
+        assert_eq!(world.texts("home/a"), ["two", "one"]);
+        world.keeps("home/a").unwrap();
+        world.starts();
+        assert_eq!(world.texts("home/a"), ["two", "one"]);
+    }
+    world.has("home/a", &["three"]);
+    assert_eq!(world.texts("home/a"), ["three", "two", "one"]);
+    // Those of a file that holds something else are there and nobody's.
+    fs::remove_file(id.join(INDEX)).unwrap();
+    world.starts();
+    world.saves("home/a", "another");
+    assert!(world.rows("home/a").is_empty());
+    world.has("home/a", &["another"]);
+    assert_eq!(all_in(&world.home), ["another", "one", "three", "two"]);
+}
+
+/// The folder of the only document in `store`.
+fn only(store: &Store) -> PathBuf {
+    fs::read_dir(&store.place.store).unwrap().next().unwrap().unwrap().path()
+}
+
+#[test]
+fn a_list_that_cannot_be_written_again_costs_no_version() {
+    // docd runs on, or starts again meanwhile.
+    for starts in [false, true] {
+        let mut world = World::new("unwritten");
+        world.has("stick/a", &["one", "two"]);
+        fs::remove_file(only(&world.stick).join(INDEX)).unwrap();
+        if starts {
+            world.starts();
+        }
+        // The stick is full, or can only be read.
+        world.disk.stops_after(0, libc::ENOSPC);
+        for _ in 0..2 {
+            assert_eq!(world.texts("stick/a"), ["two", "one"]);
+            world.stick.look(Some(world.now), 5).unwrap();
+        }
+        assert!(world.keeps("stick/a").is_err(), "nothing is promised that is not written");
+        world.disk.works();
+        world.has("stick/a", &["two", "three"]);
+        for _ in 0..2 {
+            world.stick.look(Some(world.now), 5).unwrap();
+            assert_eq!(world.texts("stick/a"), ["three", "two", "one"]);
+            assert_eq!(all_in(&world.stick), ["one", "three", "two"]);
+            world.starts();
+        }
+    }
+}
+
+#[test]
+fn a_list_beside_the_old_one_is_kept_while_it_cannot_take_its_place() {
+    let mut world = World::new("beside");
+    world.has("stick/a", &["one", "two"]);
+    let id = only(&world.stick);
+    fs::rename(id.join(INDEX), id.join(NEW)).unwrap();
+    world.starts();
+    world.disk.fails_after(1, libc::EIO);
+    assert_eq!(world.texts("stick/a"), ["two", "one"]);
+    assert!(world.disk.works());
+    world.saves("stick/a", "three");
+    world.starts();
+    // It says who kept them and of which file they are.
+    let by = |rows: Vec<Row>| rows.into_iter().map(|row| row.by).collect::<Vec<_>>();
+    assert_eq!(by(world.rows("stick/a")), vec![Keeper::App("org.one".into()); 2]);
+}
+
+#[test]
+fn versions_go_from_a_full_drive_though_their_list_cannot_be_written() {
+    let mut world = World::new("full-lost");
+    world.has("stick/a", &["one", "two"]);
+    fs::remove_file(only(&world.stick).join(INDEX)).unwrap();
+    world.starts();
+    world.disk.hook({
+        let disk = Arc::downgrade(&world.disk);
+        // There is no room for what is written.
+        move |what| {
+            if let (Some(disk), "write") = (disk.upgrade(), what) {
+                disk.fails_after(0, libc::ENOSPC);
+            }
+        }
+    });
+    let found = world.stick.used().unwrap();
+    assert_eq!(found, [(String::new(), (6, 2))].into(), "they are counted apart");
+    world.stick.clear("").unwrap();
+    assert!(world.is_empty());
+}
+
+#[test]
+fn a_lost_list_costs_no_version_while_another_computer_may_be_at_work() {
+    let mut world = World::new("lost-remote");
+    world.has("home/a", &["one", "two"]);
+    let place = Place { remote: true, ..world.home.place.clone() };
+    let disk = world.disk.clone();
+    let starts = || Arc::new(Store::new(place.clone(), disk.clone()));
+    let id = only(&world.home);
+    world.home = starts();
+    world.home.used().unwrap();
+    fs::remove_file(id.join(INDEX)).unwrap();
+    // A docd that ran meanwhile knows that this is no first list.
+    assert_eq!(world.texts("home/a"), ["two", "one"]);
+    fs::remove_file(id.join(INDEX)).unwrap();
+    let numbers = || {
+        let names = fs::read_dir(&id).unwrap().map(|entry| entry.unwrap().file_name());
+        let numbers = names.filter_map(|name| name.into_string().ok()?.parse().ok());
+        numbers.collect::<BTreeSet<u64>>()
+    };
+    let there = numbers();
+    let ages = |number: &u64| {
+        let version = File::open(id.join(number.to_string())).unwrap();
+        let then = std::time::SystemTime::now() - Duration::from_secs(2 * DAY as u64);
+        version.set_modified(then).unwrap();
+    };
+    ages(there.first().unwrap());
+    world.home = starts();
+    world.home.look(Some(world.now), 5).unwrap();
+    assert_eq!(numbers(), there);
+    assert!(!id.join(INDEX).exists(), "the other computer has it written soon");
+    ages(there.last().unwrap());
+    world.home = starts();
+    assert_eq!(world.texts("home/a"), ["two", "one"]);
+    assert_eq!(all_in(&world.home), ["one", "two"]);
+}
+
+#[test]
+fn only_who_may_read_every_file_has_versions_by_their_content() {
+    let mut world = World::new("by-content");
+    let confined = |world: &World, name: &str| {
+        let rows = world
+            .with(name, |store, named| store.list(Named { by_content: false, ..named }).unwrap());
+        rows.len()
+    };
+    let lost = |world: &World, versions: usize| {
+        let ids = fs::read_dir(&world.stick.place.store).unwrap().map(|id| id.unwrap().path());
+        let is_it = |id: &PathBuf| fs::read_dir(id).unwrap().count() == versions + 1;
+        fs::remove_file(ids.into_iter().find(is_it).unwrap().join(INDEX)).unwrap();
+    };
+    world.has("stick/letter", &["one", "two"]);
+    // docd remembers of which file they are as long as it runs.
+    lost(&world, 2);
+    assert_eq!(confined(&world, "stick/letter"), 2);
+    lost(&world, 2);
+    world.starts();
+    world.saves("stick/copy", "two");
+    assert_eq!((confined(&world, "stick/copy"), confined(&world, "stick/letter")), (0, 0));
+    assert_eq!(world.texts("stick/copy"), ["two", "one"]);
+    // The app's versions of the copy are a document of their own.
+    let file = File::open(world.path("stick/copy")).unwrap();
+    let now = Moment(world.now, 0);
+    let (why, is_set, percent, is_apart) = (Kept::Opened, true, 5, false);
+    let asks = Asks { app: "org.two", why, now, is_set, percent, is_apart };
+    let kept = world.with("stick/copy", |store, named| {
+        store.keep(Named { by_content: false, ..named }, &file, &asks)
+    });
+    assert_eq!((kept, confined(&world, "stick/copy")), (Ok(()), 1));
+    assert_eq!(world.texts("stick/letter"), ["two", "one"]);
+}
+
+#[test]
+fn a_store_is_read_once_whatever_lies_in_it() {
+    let mut world = World::new("strange");
+    world.has("home/a", &["one"]);
+    let store = &world.folders()[0];
+    fs::write(store.join("0123456789abcdef"), "a file").unwrap();
+    std::os::unix::fs::symlink("/", store.join("a".repeat(16))).unwrap();
+    let lists = [("b", INDEX_MAX + 1, false), ("c", 0, true)];
+    for (id, size, is_folder) in lists {
+        let list = store.join(id.repeat(16)).join(INDEX);
+        fs::create_dir_all(if is_folder { &list } else { list.parent().unwrap() }).unwrap();
+        if !is_folder {
+            File::create(&list).unwrap().set_len(size).unwrap();
+        }
+    }
+    world.starts();
+    assert_eq!(world.home.used().unwrap(), [("org.one".into(), (3, 1))].into());
+    assert!(world.home.table().tag.is_some(), "it is read again for each question");
+    assert_eq!(world.texts("home/a"), ["one"]);
+}
+
+#[test]
+fn a_store_without_measure_is_not_read_and_takes_no_memory() {
+    let world = World::new("without-measure");
+    let store = &world.folders()[1];
+    let id = |number: u32| format!("{number:016x}");
+    for number in 0..3 {
+        let path = "x".repeat(usize::try_from(ALL_MAX / 2).unwrap());
+        puts(store, &id(number), &Index::new(path, None));
+    }
+    let is_refused = || {
+        let used = world.stick.used().map(|_| ()).map_err(|why| why.kind());
+        let table = world.stick.table();
+        assert!(table.documents.is_empty() && table.turns.is_empty());
+        used == Err(io::ErrorKind::FileTooLarge)
+    };
+    assert!(is_refused());
+    // It is not read a second time as long as nothing is made or removed
+    // there.
+    for number in 0..3 {
+        fs::write(store.join(id(number)).join(INDEX), "").unwrap();
+    }
+    assert!(is_refused());
+    fs::remove_dir_all(store.join(id(0))).unwrap();
+    assert_eq!(world.stick.used().unwrap(), BTreeMap::new());
 }
 
 #[test]
@@ -561,7 +825,7 @@ fn a_file_that_nobody_touched_is_not_read_again() {
     // What says so is that another version is taken for the same.
     let id = fs::read_dir(&world.home.place.store).unwrap().next().unwrap().unwrap().path();
     let version = id.join(world.rows("home/a")[0].number.to_string());
-    fs::write(version, "eno").unwrap();
+    replaces(&version, b"eno");
     world.keeps("home/a").unwrap();
     assert_eq!(world.texts("home/a"), ["eno"]);
     // It was touched, and is another file at the same place.
@@ -677,6 +941,12 @@ fn a_long_copy_keeps_nobody_waiting_but_those_of_the_same_file() {
         assert_eq!(is_kept.recv(), Ok(Ok(())));
     });
     assert_eq!(world.texts("home/long"), ["long"]);
+}
+
+/// Puts `text` in the place of a file of a store, which may be read only.
+fn replaces(path: &Path, text: &[u8]) {
+    fs::remove_file(path).unwrap();
+    fs::write(path, text).unwrap();
 }
 
 /// Has a document in a store that somebody else put there.
@@ -900,6 +1170,55 @@ fn an_app_has_its_share_of_the_drive_and_the_oldest_go_first() {
 }
 
 #[test]
+fn versions_that_come_from_another_drive_have_no_more_room_than_any() {
+    let mut world = World::new("room-there");
+    world.has("stick/a", &["123456789012", "123456789013", "123456789014"]);
+    // 30 bytes for an app.
+    world.disk.set_room(1 << 40, 600);
+    world.moved("stick/a", "home/a");
+    assert_eq!(world.texts("home/a"), ["123456789014", "123456789013"]);
+    // Nor has one document, whoever kept them.
+    world.disk.set_room(1 << 40, 1 << 40);
+    let (count, size) = (thin::TIMES + 2, thin::LEAST);
+    let by = |number| match number % 2 {
+        0 => Keeper::Computer,
+        _ => Keeper::App("org.one".into()),
+    };
+    let rows = (1..=count).map(|number| Row { by: by(number), ..row(number, NOW, size) });
+    world.saves("stick/b", "b");
+    let identity = identity_at(&world.path("stick/b"));
+    let index = Index { last: count, rows: rows.collect(), ..Index::new("b".into(), identity) };
+    puts(&world.folders()[1], &"b".repeat(16), &index);
+    world.moved("stick/b", "home/b");
+    let there: Vec<u64> = world.rows("home/b").iter().map(|row| row.number).collect();
+    assert_eq!(there, (3..=count).rev().collect::<Vec<_>>());
+    assert!(all_in(&world.stick).is_empty());
+}
+
+#[test]
+fn versions_that_the_computer_made_have_a_share_of_the_drive_too() {
+    let world = World::new("computer");
+    let rows = (1..=4).map(|number| Row { by: Keeper::Computer, ..row(number, NOW, 10) });
+    let index = Index::new(world.path("home/a"), None);
+    puts(&world.folders()[0], &"a".repeat(16), &Index { last: 4, rows: rows.collect(), ..index });
+    world.saves("home/a", "a");
+    world.disk.set_room(1 << 40, 600);
+    world.home.look(Some(NOW), 5).unwrap();
+    assert_eq!(world.rows("home/a").len(), 3);
+}
+
+#[test]
+fn a_list_that_says_any_size_is_added_up_all_the_same() {
+    let world = World::new("sizes");
+    let rows = [row(1, NOW, u64::MAX), row(2, NOW, u64::MAX)].to_vec();
+    let index = Index { last: 2, rows, ..Index::new(world.path("home/a"), None) };
+    let folder = world.folders()[0].join("a".repeat(16));
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join(INDEX), serde_json::to_vec(&index).unwrap()).unwrap();
+    assert_eq!(world.home.used().unwrap(), [("org.one".into(), (u64::MAX, 2))].into());
+}
+
+#[test]
 fn what_docd_did_not_write_is_left_alone() {
     let mut world = World::new("odd");
     world.has("home/a", &["one"]);
@@ -944,7 +1263,7 @@ fn what_another_computer_may_be_at_work_on_is_left_for_a_day() {
     let mut index = Index::read(&fs::read(id.join(INDEX)).unwrap()).unwrap();
     index.last = 9_999_999_999;
     index.rows.push(row(index.last, NOW, 6));
-    fs::write(id.join(INDEX), serde_json::to_vec(&index).unwrap()).unwrap();
+    replaces(&id.join(INDEX), &serde_json::to_vec(&index).unwrap());
     let theirs = Index::new(world.path("home/b"), None);
     let theirs = Index { last: 1, rows: vec![row(1, NOW, 4)], ..theirs };
     puts(&world.folders()[0], &"b".repeat(16), &theirs);

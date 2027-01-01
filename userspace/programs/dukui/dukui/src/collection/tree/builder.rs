@@ -118,6 +118,7 @@ where
         letters_act: false,
         on_activate: None,
         on_middle: None,
+        on_walk: None,
         sections: None,
         reorder: None,
         on_visible: None,

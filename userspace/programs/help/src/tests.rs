@@ -180,11 +180,12 @@ fn the_window_as_drawn() {
 /// twice as large, wide and as small as the window gets.
 #[test]
 fn the_window_in_every_look() {
-    pictured_at(Some("get-a-deleted-file-back")).snapshot_sums("answer-looks", Variants::ALL);
-    pictured_at(None).snapshot_sums("start-looks", Variants::ALL);
+    pictured_at(Some("get-a-deleted-file-back"))
+        .snapshot_in("answer-looks", Variants::ALL.as_checksums());
+    pictured_at(None).snapshot_in("start-looks", Variants::ALL.as_checksums());
     let mut app = pictured_at(Some("free-room-on-a-disk"));
     app.resize(480, 360);
-    app.snapshot_sums("narrow-looks", Variants::ALL);
+    app.snapshot_in("narrow-looks", Variants::ALL.as_checksums());
 }
 
 #[test]
@@ -244,7 +245,10 @@ fn a_file_of_pages_that_is_cut_short_or_missing_is_said_in_the_window() {
         assert!(read.as_ref().is_err_and(|told| told.contains(why)));
         let mut app = TestApp::new(app(read, None));
         app.expect(Role::Heading, "Help's pages cannot be read");
-        app.snapshot_sums(&format!("unreadable-{}", why[..2].to_lowercase()), Variants::SCHEMES);
+        app.snapshot_in(
+            &format!("unreadable-{}", why[..2].to_lowercase()),
+            Variants::SCHEMES.as_checksums(),
+        );
     }
     std::fs::remove_dir_all(&folder).unwrap();
 }
@@ -320,7 +324,7 @@ fn the_first_picture_and_what_the_window_takes_of_the_memory() {
     };
     // The kit's own fonts and icons are there before either count.
     let mut other = TestApp::new(app(super::pages(Path::new("/none")), None));
-    other.snapshot_sums("unreadable-no", Variants::DEFAULT);
+    other.snapshot_in("unreadable-no", Variants::DEFAULT.as_checksums());
     drop(other);
     let file = std::env::temp_dir().join(format!("pages-{}.help", std::process::id()));
     std::fs::write(&file, packed()).expect("the pages");

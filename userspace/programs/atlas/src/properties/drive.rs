@@ -178,12 +178,24 @@ impl Properties {
     /// The question about the drive, or about the name of a folder, was
     /// answered.
     pub(super) fn replied(&mut self, reply: &Reply, cx: &mut Cx<Properties>) {
-        if let Some(Front::Asks(Question::RenamePlace { item, .. })) = self.front.take() {
-            match reply {
-                Reply::Rename => self.give_name(item, cx),
-                _ => self.typed = None,
+        let question = match self.front.take() {
+            Some(Front::Asks(question)) => Some(question),
+            _ => None,
+        };
+        match (reply, question) {
+            (Reply::Rename, Some(Question::RenamePlace { items, .. })) => {
+                items.into_iter().for_each(|item| self.ask_to_give_name(item, cx));
+                return;
             }
-            return;
+            (Reply::Continue, Some(Question::SharesEnd { items, .. })) => {
+                items.into_iter().for_each(|item| self.give_name(item, cx));
+                return;
+            }
+            (_, Some(Question::RenamePlace { .. } | Question::SharesEnd { .. })) => {
+                self.typed = None;
+                return;
+            }
+            _ => {}
         }
         match reply {
             Reply::Eject => self.eject_at(At::UnderWay, cx),

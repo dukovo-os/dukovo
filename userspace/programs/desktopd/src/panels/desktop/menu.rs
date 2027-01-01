@@ -57,6 +57,7 @@ impl Desktop {
         } else {
             vec![id.clone()]
         };
+        let act = |line| DesktopCommand::ActOn(chosen.clone(), line);
         let items: Option<Vec<Arc<Item>>> =
             chosen.iter().map(|id| self.item(id.file()?).cloned()).collect();
         if let Some(items) = items {
@@ -68,16 +69,16 @@ impl Desktop {
             let (row, below) = menus::desktop::of_files(&files.settings().edited(menu), &of_chosen);
             return Menu::untitled(|menu| {
                 if !row.is_empty() {
-                    menu.push(menu::icon_row(row.into_iter().map(DesktopCommand::Act)));
+                    menu.push(menu::icon_row(row.into_iter().map(act)));
                 }
-                lines::fill(menu, &desk, menus::keyed(below, desk.keys()), DesktopCommand::Act);
+                lines::fill(menu, &desk, menus::keyed(below, desk.keys()), act);
             });
         }
         let entries = match &chosen[..] {
             [Id::Drive(device)] => files.drive(device).map_or_default(menus::desktop::drive),
             chosen => menus::desktop::icon(chosen, desk.apps(), desk.settings(), desk.rules()),
         };
-        lines::menu(&desk, entries, DesktopCommand::Act)
+        lines::menu(&desk, entries, act)
     }
 
     /// The menu of the ground between the icons.

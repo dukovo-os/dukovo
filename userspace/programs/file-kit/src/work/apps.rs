@@ -158,13 +158,15 @@ impl Docd {
         }
     }
 
-    /// Has the app with the ID `app` delete its draft `id`.
+    /// Has the app whose draft `drafted` is delete it.
     ///
     /// # Errors
     ///
     /// Why docd did not take it.
-    pub async fn drop_draft(&self, app: String, id: String) -> Result<(), Failure> {
-        self.0.manage(Manage::DropDraft { app, id }).await.and_then(|answer| done(&answer))
+    pub async fn drop_draft(&self, drafted: Drafted) -> Result<(), Failure> {
+        let Drafted { app, key, draft } = drafted;
+        let drop = Manage::DropDraft { app, key: Some(key), id: draft.id };
+        self.0.manage(drop).await.and_then(|answer| done(&answer))
     }
 
     /// What goes along with the files at `paths` if they are chosen in the

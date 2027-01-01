@@ -11,14 +11,15 @@
 //!
 //! That is its name, its width and height in pixels and the checksum of
 //! [`Picture::checksum`]. The pixels are compared to the last bit in either
-//! form, so a checksum lets nothing pass that a picture would not. A test
-//! reads the files (`golden`) and `dukovo test --accept` writes them.
+//! form, so a checksum lets nothing pass that a picture would not.
+//!
+//! The tests compare and write the lines (`golden`), and so does whoever takes
+//! an image as it is drawn now.
 
+use std::fs::{self, File};
+use std::io::{self, Read as _, Seek as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::{fs, io};
 
-#[cfg(feature = "testing")]
-use crate::kept::{ALL, PICTURES};
 use crate::picture::Picture;
 
 impl Picture {
@@ -39,14 +40,19 @@ fn fnv(bytes: impl Iterator<Item = u8>) -> u128 {
     bytes.fold(START, |sum, byte| (sum ^ u128::from(byte)).wrapping_mul(PRIME))
 }
 
+/// What the name of such a file ends in.
+pub const SUMS: &str = ".sums";
+
 /// The line of `picture`, named `name`.
 fn line(name: &str, picture: &Picture) -> String {
     format!("{name} {}x{} {:032x}", picture.width, picture.height, picture.checksum())
 }
 
-/// The file of `folder` that `file` names without its ending.
-fn path(folder: &Path, file: &str) -> PathBuf {
-    folder.join(format!("{file}.sums"))
+/// The file `file` of the folder of images `folder`: its name there without the
+/// ending.
+#[must_use]
+pub fn at(folder: &Path, file: &str) -> PathBuf {
+    folder.join(format!("{file}{SUMS}"))
 }
 
 /// Whether `line` is that of the image `name`.
@@ -54,84 +60,79 @@ fn is_of(line: &str, name: &str) -> bool {
     line.split(' ').next() == Some(name)
 }
 
-/// Whether `line` is that of some image, and not what a merge left between
-/// two sides that differ.
-fn is_sum(line: &str) -> bool {
-    let words: Vec<&str> = line.split(' ').collect();
-    matches!(words[..], [_, size, sum] if size.contains('x') && sum.len() == 32)
-}
-
-/// Whether the file `file` (without its ending) of `folder` has a line for
-/// the image `name`.
-#[must_use]
-pub fn is_kept(folder: &Path, file: &str, name: &str) -> bool {
-    let sums = fs::read_to_string(path(folder, file)).unwrap_or_default();
-    sums.lines().any(|line| is_sum(line) && is_of(line, name))
-}
-
-/// How many images `text`, a file of checksums, holds.
-#[must_use]
-pub fn count(text: &str) -> usize {
-    text.lines().filter(|line| is_sum(line)).count()
-}
-
-/// Writes the line of `picture`, named `name`, into the file `file` (without
-/// its ending) of `folder`, in place of the one it had. The other lines stay,
-/// but for those of no image.
+/// Writes the line of `picture`, named `name`, into the file `path`, in place
+/// of the one it had. The other lines stay, also those that tests beside this
+/// one write at the same time.
 ///
 /// # Errors
 ///
 /// When the file cannot be read or written.
-pub fn write_sum(folder: &Path, file: &str, name: &str, picture: &Picture) -> io::Result<()> {
-    let path = path(folder, file);
-    let before = match fs::read_to_string(&path) {
-        Ok(before) => before,
-        Err(why) if why.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(why) => return Err(why),
-    };
-    let mut lines: Vec<String> = before
-        .lines()
-        .filter(|line| is_sum(line) && !is_of(line, name))
-        .map(str::to_owned)
-        .collect();
+pub fn write(path: &Path, name: &str, picture: &Picture) -> io::Result<()> {
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    let mut file =
+        File::options().read(true).write(true).create(true).truncate(false).open(path)?;
+    match file.lock() {
+        // Where files have no locks, whoever runs the tests is alone at it.
+        Err(why) if why.kind() != io::ErrorKind::Unsupported => return Err(why),
+        _ => {}
+    }
+    let mut before = String::new();
+    file.read_to_string(&mut before)?;
+    let mut lines: Vec<String> =
+        before.lines().filter(|line| !is_of(line, name)).map(str::to_owned).collect();
     lines.push(line(name, picture));
     lines.sort_unstable();
-    fs::create_dir_all(folder)?;
-    fs::write(&path, lines.join("\n") + "\n")
+    let now = lines.join("\n") + "\n";
+    file.rewind()?;
+    file.write_all(now.as_bytes())?;
+    file.set_len(now.len() as u64)
 }
 
-/// Compares `drawn` with the line `name` of the file `file` of `folder`, and
-/// says what is wrong if it is not that one.
-#[cfg(feature = "testing")]
-pub(crate) fn compared(folder: &Path, file: &str, name: &str, drawn: &Picture) -> Option<String> {
-    let path = path(folder, file);
-    let sums = match fs::read_to_string(&path) {
+/// How many images the file `path` has a line for.
+///
+/// # Errors
+///
+/// When it cannot be read.
+pub fn count(path: &Path) -> io::Result<usize> {
+    Ok(fs::read_to_string(path)?.lines().count())
+}
+
+/// What is wrong with an image of which a checksum is kept.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Wrong {
+    /// There is no line of it.
+    New,
+    /// The file with its line cannot be read, for this reason.
+    Unread(String),
+    /// It is another, as these words say.
+    Other(String),
+}
+
+/// Compares `drawn` with the line `name` of the file `path`, and says what is
+/// wrong if it is not that one.
+#[must_use]
+pub fn compared(path: &Path, name: &str, drawn: &Picture) -> Option<Wrong> {
+    let sums = match fs::read_to_string(path) {
         Ok(sums) => sums,
-        Err(why) if why.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(why) => return Some(format!("{} does not read: {why}", path.display())),
+        Err(why) if why.kind() == io::ErrorKind::NotFound => return Some(Wrong::New),
+        Err(why) => return Some(Wrong::Unread(why.to_string())),
     };
-    if let Some(line) = sums.lines().find(|line| !is_sum(line)) {
-        return Some(format!("{} has a line that is no checksum: {line:?}", path.display()));
-    }
     let Some(before) = sums.lines().find(|line| is_of(line, name)) else {
-        return Some("there is no checksum of it yet".to_owned());
+        return Some(Wrong::New);
     };
     if before == line(name, drawn) {
         return None;
     }
     let size = format!("{}x{}", drawn.width, drawn.height);
-    let what = match before.split(' ').nth(1) {
+    Some(Wrong::Other(match before.split(' ').nth(1) {
         Some(was) if was != size => format!("it was {was} pixels and is {size}"),
         _ => format!("some of its {} by {} pixels are others", drawn.width, drawn.height),
-    };
-    Some(format!(
-        "{what}\n  before   only its checksum is kept, in {}. For the picture, run this test \
-         with {PICTURES}={ALL} on the commit before the change: it is left where this one is.",
-        path.display()
-    ))
+    }))
 }
 
-#[cfg(all(test, feature = "testing"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -157,45 +158,58 @@ mod tests {
         assert_ne!(one_bit.checksum(), sum);
     }
 
+    /// A folder of a test's own.
+    fn folder(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("dukui-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        folder
+    }
+
     #[test]
     fn a_file_has_a_line_for_each_picture_in_the_order_of_their_names() {
-        let folder = std::env::temp_dir().join(format!("dukui-sums-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&folder);
+        let folder = folder("sums");
+        let path = at(&folder, "views/row");
+        assert_eq!(path, folder.join("views/row.sums"));
+        assert_eq!(compared(&path, "row@2x", &picture(2, 1, 3)), Some(Wrong::New));
         for (name, shade) in [("row@2x", 1), ("row@1.5x", 2), ("row@2x", 3)] {
-            write_sum(&folder, "row", name, &picture(2, 1, shade)).unwrap();
+            write(&path, name, &picture(2, 1, shade)).unwrap();
         }
-        let kept = fs::read_to_string(folder.join("row.sums")).unwrap();
+        let kept = fs::read_to_string(&path).unwrap();
         let expected = [line("row@1.5x", &picture(2, 1, 2)), line("row@2x", &picture(2, 1, 3))];
         assert_eq!(kept.lines().collect::<Vec<_>>(), expected);
-        assert_eq!(compared(&folder, "row", "row@2x", &picture(2, 1, 3)), None);
-        let said = compared(&folder, "row", "row@2x", &picture(4, 1, 3)).unwrap();
-        assert!(said.starts_with("it was 2x1 pixels and is 4x1\n"), "{said}");
+        assert_eq!(count(&path).unwrap(), 2);
+
+        assert_eq!(compared(&path, "row@2x", &picture(2, 1, 3)), None);
+        let other = |words: &str| Some(Wrong::Other(words.to_owned()));
+        let wider = compared(&path, "row@2x", &picture(4, 1, 3));
+        assert_eq!(wider, other("it was 2x1 pixels and is 4x1"));
+        let lighter = compared(&path, "row@2x", &picture(2, 1, 4));
+        assert_eq!(lighter, other("some of its 2 by 1 pixels are others"));
         // A name is the whole word, not its beginning.
-        let said = compared(&folder, "row", "row", &picture(2, 1, 3)).unwrap();
-        assert_eq!(said, "there is no checksum of it yet");
+        assert_eq!(compared(&path, "row", &picture(2, 1, 3)), Some(Wrong::New));
+        fs::write(&path, [0xff]).unwrap();
+        assert!(matches!(compared(&path, "row", &picture(2, 1, 3)), Some(Wrong::Unread(_))));
         fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
-    fn what_a_merge_left_fails_until_the_file_is_written_again() {
-        let folder = std::env::temp_dir().join(format!("dukui-merged-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&folder);
-        fs::create_dir_all(&folder).unwrap();
-        let [ours, theirs] = [1, 2].map(|shade| picture(2, 1, shade));
-        let sides = [
-            "<<<<<<< HEAD",
-            &line("row@2x", &ours),
-            "=======",
-            &line("row@2x", &theirs),
-            ">>>>>>> other",
-        ]
-        .join("\n");
-        fs::write(folder.join("row.sums"), sides + "\n").unwrap();
-        let said = compared(&folder, "row", "row@2x", &ours).unwrap();
-        assert!(said.ends_with("has a line that is no checksum: \"<<<<<<< HEAD\""), "{said}");
-        write_sum(&folder, "row", "row@2x", &theirs).unwrap();
-        let kept = fs::read_to_string(folder.join("row.sums")).unwrap();
-        assert_eq!(kept, line("row@2x", &theirs) + "\n");
+    fn tests_that_run_side_by_side_keep_each_others_lines() {
+        let folder = folder("sums-beside");
+        let path = at(&folder, "home");
+        std::thread::scope(|scope| {
+            for name in 0..8 {
+                let path = &path;
+                scope.spawn(move || {
+                    for shade in 0..20 {
+                        write(path, &format!("home-{name}"), &picture(1, 1, shade)).unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(count(&path).unwrap(), 8);
+        for name in 0..8 {
+            assert_eq!(compared(&path, &format!("home-{name}"), &picture(1, 1, 19)), None);
+        }
         fs::remove_dir_all(&folder).unwrap();
     }
 }

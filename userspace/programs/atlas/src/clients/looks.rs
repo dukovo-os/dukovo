@@ -134,7 +134,8 @@ pub struct ClientDetails {
     pub may_change: bool,
     /// The site that it was downloaded from.
     pub came_from: Option<Quoted>,
-    /// The path that it leads to, if it is a link.
+    /// The path that it leads to, if it is a link and an AI client reaches
+    /// that place.
     pub leads_to: Option<Quoted>,
 }
 
@@ -162,7 +163,8 @@ pub struct ClientMatch {
 pub struct ClientMatches {
     /// The files, the best first, 100 at the most.
     pub files: Vec<ClientMatch>,
-    /// Whether there was the time to look everywhere.
+    /// Whether all was looked at: there was the time, and what is in the files
+    /// is known.
     pub whole: bool,
 }
 
@@ -257,6 +259,12 @@ pub fn seen(item: &Item) -> Option<Seen> {
     item.facts.as_ref()?.seen
 }
 
+/// The file at `path`, which is `item`, as its number has it.
+pub fn known(path: String, item: Option<&Item>) -> Known {
+    let made = item.and_then(|item| item.facts.as_ref()?.made);
+    Known { made, ..Known::at(path, item.and_then(seen)) }
+}
+
 impl Desk {
     /// The numbers, for as long as one answer takes them.
     pub fn numbers(&self) -> MutexGuard<'_, Numbers> {
@@ -265,7 +273,7 @@ impl Desk {
 
     /// The number of `item`, which is at `path`.
     pub fn give(&self, path: String, item: &Item) -> FileId {
-        self.numbers().give(Known::at(path, seen(item)))
+        self.numbers().give(known(path, Some(item)))
     }
 
     /// The file with the number `id` as it is now.
@@ -274,15 +282,11 @@ impl Desk {
     ///
     /// Why it cannot be used.
     pub fn find(&self, id: FileId) -> Result<(String, Item), Text> {
-        let known = self.known(id)?;
-        let path = self.reach.file(&known.path).map_err(|why| beyond(&why))?;
+        let was = self.known(id)?;
+        let path = self.reach.file(&was.path).map_err(|why| beyond(&why))?;
         // Else a folder on the way became a link to another.
-        let item = (path == known.path).then(|| in_full(&path)).flatten();
-        let same = |item: &Item| match (known.seen, seen(item)) {
-            (Some(was), Some(is)) => was.same_file(&is),
-            _ => false,
-        };
-        match item.filter(same) {
+        let item = (path == was.path).then(|| in_full(&path)).flatten();
+        match item.filter(|item| was.is(&known(path.clone(), Some(item)))) {
             Some(item) => Ok((path, item)),
             None => Err(t!("atlas-client-changed")),
         }
@@ -392,6 +396,8 @@ impl Desk {
         let facts = item.facts.as_ref();
         let leads = facts.and_then(|facts| facts.leads.as_ref()).map(|leads| &*leads.to);
         let leads = leads.map(|to| if to.starts_with('/') { to.into() } else { join(folder, to) });
+        // What is anywhere else is not told, nor that there is something.
+        let leads = leads.and_then(|to| self.reach.file(&to).ok());
         let may = item.access().unwrap_or_default().may;
         let mark = |name| sysapi::fs::xattr(path.as_ref(), name, Link::Itself).ok();
         let (url, zone) = (mark(marks::URL), mark(marks::ZONE));
@@ -432,6 +438,7 @@ impl Desk {
         let files = found.rows.iter().filter_map(|item| {
             // The index may have what a folder began to hide just now.
             let path = self.reach.file(&item.key).ok()?;
+            let now = in_full(&path)?;
             let line = item.found.as_ref().and_then(|found| found.line.as_ref());
             Some(ClientMatch {
                 name: quoted(&item.name),
@@ -440,7 +447,7 @@ impl Desk {
                 size: size(item),
                 changed: changed(item),
                 line: line.map(|line| quoted(&line.text)),
-                file: self.give(path, item),
+                file: self.give(path, &now),
             })
         });
         Ok(ClientMatches { files: files.collect(), whole: found.whole })
@@ -459,8 +466,8 @@ impl Desk {
             let from = trashed.from.unwrap_or_default();
             let folder = split(&from).map_or("/", |(folder, _)| folder);
             let folder = quoted(folder);
-            let seen = in_full(&trashed.at).as_ref().and_then(seen);
-            let known = Known { path: trashed.at, seen, thrown: Some(Thrown { from }) };
+            let item = in_full(&trashed.at);
+            let known = Known { thrown: Some(Thrown { from }), ..known(trashed.at, item.as_ref()) };
             ClientTrashed {
                 name: quoted(known.name()),
                 from: folder,

@@ -51,7 +51,9 @@ else than they hold, and *dukovo pack* and *dukovo publish* before they make
 the bundle, so an app never leaves without a command that its code offers.
 What a setting is at first no derive sees, so an app with pages in Settings has
 its folder compared again for each new program that is packed.
-With *CI* set they write nothing, and refuse a folder that differs.
+With *CI* set they write nothing, and refuse a folder that differs. The
+commands of another crate than the app's own, such as a library of its
+workspace, are offered to no script or AI client, and *dukovo check* says so.
 
 Where a type is written depends on the other files (see *TYPES*), and
 each group's test reads them as it finds them. So when two new groups use

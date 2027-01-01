@@ -288,7 +288,7 @@ fn today(window: &Suits, width: f64) -> Element<AppCommand> {
     let play = button(AppCommand::PlayToday).content(text(kind.label()));
     let week = week(today).marked(won);
     if width >= DECK {
-        row![title, week, spacer(), play].spacing(12.0).align(Align::Center)
+        row![title, week, spacer(), play.shrink_priority(1)].spacing(12.0).align(Align::Center)
     } else {
         wrap![title, week, play].spacing(12.0)
     }

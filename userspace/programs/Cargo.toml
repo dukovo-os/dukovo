@@ -14,11 +14,11 @@ resolver = "3"
 # members of the workspace. The SDK's samples are projects of their own,
 # which `dukovo new --from` copies.
 exclude = ["patched", "sdk/samples"]
-members = ["accounts", "acl", "actions", "actionsd", "aids", "app-icon", "atlas", "audio", "authenticode", "bundle-feed", "catalog-repo", "code-parser", "code-test", "coded", "consent", "consoled", "desktop-keys", "desktop-reader", "desktopd", "disk", "display", "display-pattern", "display-test", "dkv", "docd", "dukui/dukui", "dukui/dukui-actions-protocol", "dukui/dukui-code", "dukui/dukui-code-protocol", "dukui/dukui-driver", "dukui/dukui-gallery", "dukui/dukui-host", "dukui/dukui-macros", "dukui/dukui-notes", "dukui/dukui-pdf", "dukui/dukui-platform", "dukui/dukui-render", "dukui/dukui-speed", "dukui/dukui-test", "dukui/dukui-text", "dukui/dukui-tokens", "dukui/dukui-tool", "dukui/wire-times", "file-inside", "file-job", "file-kit", "file-types", "file-versions", "file-work", "file-worker", "findd", "finding", "folder-server", "font-index", "function-names", "fuse-test", "git-https-test", "help", "help-pack", "input", "inputd", "installer", "kerberos", "keymap", "launchers", "linuxd", "manifest", "mcp", "monitor", "monitoring-test", "netproto", "netservices-test", "nfs", "nfsd", "notifications", "nukesh", "phone-files", "processes", "reading", "remote-files", "report-test", "screen-check", "screen-colors", "screen-loan", "sdk/app-build", "sdk/app-watch", "sdk/dev-pages", "sdk/dukovo", "sdk/examples", "sdk/preview", "sdk/sdk-index", "sdk/test-machine", "sdk/trace-model", "sdk/trace-told", "sdk/trace-view", "sdk/window-parts", "session-screens", "sessiond", "settings", "settings-file", "sftp", "slots", "smb", "smbd", "spark-api", "sqlite-test", "sshd", "std-test", "supplies", "sysapi", "system-release", "systools", "terminal", "text/app", "text/checks", "tls-test", "touchpad", "tuf", "uninstall", "web-picture", "window-frame", "window-pointers", "window-protocols", "window-test", "windowd"]
+members = ["accounts", "acl", "actions", "actionsd", "aids", "app-icon", "atlas", "audio", "authenticode", "bundle-feed", "catalog-repo", "code-parser", "code-test", "coded", "consent", "consoled", "desktop-keys", "desktop-reader", "desktopd", "disk", "display", "display-pattern", "display-test", "dkv", "docd", "dukui/dukui", "dukui/dukui-actions-protocol", "dukui/dukui-code", "dukui/dukui-code-protocol", "dukui/dukui-driver", "dukui/dukui-gallery", "dukui/dukui-host", "dukui/dukui-macros", "dukui/dukui-notes", "dukui/dukui-pdf", "dukui/dukui-platform", "dukui/dukui-render", "dukui/dukui-shared", "dukui/dukui-speed", "dukui/dukui-test", "dukui/dukui-text", "dukui/dukui-tokens", "dukui/dukui-tool", "dukui/wire-times", "file-inside", "file-job", "file-kit", "file-types", "file-versions", "file-work", "file-worker", "findd", "finding", "folder-server", "font-index", "function-names", "fuse-test", "git-https-test", "help", "help-pack", "input", "inputd", "installer", "kerberos", "keymap", "launchers", "linuxd", "manifest", "mcp", "monitor", "monitoring-test", "netproto", "netservices-test", "nfs", "nfsd", "notifications", "nukesh", "phone-files", "processes", "reading", "remote-files", "report-test", "screen-check", "screen-colors", "screen-loan", "sdk/app-build", "sdk/app-watch", "sdk/dev-pages", "sdk/dukovo", "sdk/examples", "sdk/preview", "sdk/sdk-index", "sdk/test-machine", "sdk/trace-model", "sdk/trace-told", "sdk/trace-view", "sdk/window-parts", "session-screens", "sessiond", "settings", "settings-file", "sftp", "slots", "smb", "smbd", "spark-api", "sqlite-test", "sshd", "std-test", "supplies", "sysapi", "system-release", "systools", "terminal", "text/app", "text/checks", "tls-test", "touchpad", "tuf", "uninstall", "web-picture", "window-frame", "window-pointers", "window-protocols", "window-test", "windowd"]
 
 [workspace.package]
 # Keep in step with the root Cargo.toml (a unit test of ob checks it).
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 edition = "2024"
 # The release that /rust-toolchain.toml pins. DukUI's crates name it, so that
 # an app built with an older Rust is told so before anything is compiled.
@@ -88,9 +88,15 @@ used_underscore_binding = "warn"
 # patch there, before any Cargo command it runs on the programs; run
 # `./ob crates` before Cargo commands of your own.
 [patch.crates-io]
+fluent-bundle = { path = "patched/fluent-bundle-0.16.0" }
+fluent-syntax = { path = "patched/fluent-syntax-0.12.0" }
+image-webp = { path = "patched/image-webp-0.2.5" }
 krilla = { path = "patched/krilla-0.8.2" }
+parley = { path = "patched/parley-0.14.0" }
+reedline = { path = "patched/reedline-0.52.1" }
 resvg = { path = "patched/resvg-0.50.0" }
 simplecss = { path = "patched/simplecss-0.2.2" }
+smb2 = { path = "patched/smb2-0.39.0" }
 smithay = { path = "patched/smithay-0.7.0" }
 tiny-skia = { path = "patched/tiny-skia-0.12.0" }
 usvg = { path = "patched/usvg-0.50.0" }
@@ -120,4 +126,9 @@ strip = "debuginfo"
 # Each crate is compiled as one unit: of what several units would each have a
 # copy, there is one, which is an eighth of a large program (ADR 1359).
 codegen-units = 1
+
+# Not this one: most of the commands are in it, and compiled as one unit it alone
+# keeps the build waiting for minutes, for 0.5% of the boot archive.
+[profile.release.package.systools]
+codegen-units = 16
 

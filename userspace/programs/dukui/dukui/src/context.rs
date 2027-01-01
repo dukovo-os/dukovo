@@ -147,7 +147,10 @@ impl Reads {
 
     /// Adds that all of `model` was read.
     fn add_model(&mut self, model: ModelId) {
-        self.glances.retain(|glance| glance.model != model);
+        // A search reads the same models once for each of a million names.
+        if !self.glances.is_empty() {
+            self.glances.retain(|glance| glance.model != model);
+        }
         if !self.models.contains(&model) {
             self.models.push(model);
         }

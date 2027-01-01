@@ -81,9 +81,7 @@ consequences left epoll answering ENOSYS until this step.
 
 - One mechanism serves kqueue, epoll and `poll`; a fix to how a change
   reaches a waiter reaches all three.
-- An epoll instance cannot watch another epoll instance, which Linux
-  allows: EINVAL, as the queue refuses to watch a queue
-  (docs/deferred.md).
+- An epoll instance watches another since ADR 1402.
 - Ports' configure scripts find epoll now; each is told it is missing
   until a boot test runs its path over it (`ports/*/build.sh`).
 - The `posix` boot test runs `epoll.c` natively, and `linux-programs` runs

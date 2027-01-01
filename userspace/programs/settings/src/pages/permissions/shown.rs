@@ -234,7 +234,7 @@ impl Permissions {
 
     /// Whether what an app was allowed is taken back when nobody opens it.
     fn idle(permitted: &Permitted) -> Element<PermissionsCommand> {
-        toggle(permitted.takes_back_idle, PermissionsCommand::Idle).wrapped().into_element()
+        toggle(permitted.takes_back_idle, PermissionsCommand::Idle).into_element()
     }
 
     /// What `kind` lets an app do, and the apps that ask for it. In a narrow

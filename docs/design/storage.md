@@ -213,6 +213,34 @@ dirty.
 One mutex guards a file's pages and size, and is held while the disk
 works: a file has one request in flight at a time.
 
+### Pages that programs map
+
+A program that maps a file shared sees the pages of its `FileCache`
+themselves (ADR 1420), so there is no second copy to keep the same. A
+filesystem lets its files be mapped by giving their cache to
+`Node::map_file`. The cache has a list of the file's windows
+(`cache/windows.rs`), a window being a run of addresses in one space that
+shows a run of the file's pages, and calls them, always with its own lock
+held:
+
+- **A fault** has `MapFile::map` read the page if it is not there, and make
+  the entry, with those of pages around it that are.
+- **The first store to a clean page** faults, since no entry of a clean page
+  allows writing. It does what a `write` does before it changes a page: it
+  takes room (`Backing::reserve_pages`), and marks the page dirty (ADR 1421).
+- **`sync`** has every window take write access from a run of pages before it
+  reads them, so what a checksum was made of is what the disk gets. The next
+  store to one faults, and waits for the cache's lock.
+- **A cut** has every window take its entries of the pages past the end away
+  before it drops them, and `sync` zeroes what a program stored past the end
+  in the last page.
+- **`shrink`** takes pages that programs have mapped only when the others were
+  not enough, those that no CPU used since the last look first (ADR 1422).
+
+A window's walk returns when no CPU can use what it took away, and an entry
+is made only under the cache's lock. So a page that leaves the cache has no
+entry, and no count of entries is kept. `tla/Mapped.tla` checks these rules.
+
 Copies between the caller's memory and a page are the only copies: the
 disk reads and writes the page itself by DMA, so data moves once between
 a program and the disk. Pages come from the frame allocator, owned by
@@ -514,7 +542,9 @@ through them (ADR 0130); 10c.1c makes chunks as it fills and reserves
 room before a change (ADR 0131), and the kernel mounts it writable;
 10c.2b compresses what it writes with zstd on the mounts that ask
 (ADR 0134). 10e.1 spreads it across several disks, and mounts it with a
-disk missing while the others hold a copy of all of it (ADR 0153).
+disk missing while the others hold a copy of all of it (ADR 0153). With
+too few disks left for the profile, a new chunk's place on the missing
+disk is kept for the one that replaces it (ADR 1344).
 
 - `csum` has the four checksums, each the crate's own code: CRC-32C by
   slicing eight bytes at a time, xxHash64, SHA-256 (`sha256`) and
@@ -670,10 +700,11 @@ disk missing while the others hold a copy of all of it (ADR 0153).
   extended attributes, its extents in the ranges the transaction changed
   (holes as hole items) and the checksums of the data the transaction
   wrote, for every file fsynced since the commit, as a log tree per
-  subvolume under a log root tree, in new blocks no tree counts; the
+  subvolume under a log root tree, in blocks no tree counts; the
   disk's cache is flushed and the primary superblock, naming the log, is
-  written through. The log before is free again then, and the commit
-  drops the log. Anything else (a new or renamed file, a directory, a
+  written through. The next log takes the blocks of the one before that,
+  so a transaction's logs take turns in two places (ADR 1347), and the
+  commit drops them. Anything else (a new or renamed file, a directory, a
   log past four leaves) commits.
 - `space::Space` reads every block group and its free ranges from the
   free-space tree at the first write, kept as extents or bitmaps; the
@@ -742,8 +773,11 @@ disk missing while the others hold a copy of all of it (ADR 0153).
   64 new extent items, making chunks or committing for it, or fails the
   change whole with `NoSpace`; removing and cutting files need only the
   commit's half. Data takes its room when a page becomes dirty
-  (`Backing::reserve_pages`), so a full disk fails the `write`, never a
-  sync; `statfs` reports data's room less what dirty pages hold.
+  (`Backing::reserve_pages`), in block groups that are there, for which a
+  chunk is made if it must be (ADR 1343), so a full disk fails the
+  `write`, never a sync; `statfs` reports that room and what new chunks
+  could hold, less what dirty pages hold. Compressed chunks that find no
+  free range long enough are written as they are, in pieces.
 - Metadata keeps room for what was accepted (ADR 1262): an eighth of the
   bytes of dirty pages for their items, and the paths of one write-back
   beside those of the change that asks. Before a metadata chunk is made,
@@ -812,8 +846,8 @@ allocation. It is a thread of its own so that a write-back, which takes
 seconds on a slow disk, never holds it up, and it passes over a cache
 whose lock is held rather than wait for it (ADR 0547).
 
-Dirty pages cannot be dropped, so writers are held to a limit of them
-(ADR 0547). Each file's cache adds the pages of a file on a disk that it
+Dirty pages cannot be dropped, so writers, and programs that store into
+mapped files, are held to a limit of them (ADR 0547). Each file's cache adds the pages of a file on a disk that it
 makes dirty to one count, `radix_vfs::cache::dirty_pages`, and takes them
 out as they are written or go. A filesystem counts what it holds for changes
 beside them, as a Btrfs does the tree blocks of its running transaction and
@@ -871,10 +905,12 @@ From outermost to innermost:
 4. a file's write lock, held by a write or a change of size for the
    whole call;
 5. an address space's regions, held by a page fault, which fills a page
-   of a mapped file by reading it;
+   of a private mapping of a file by reading it, but which holds none while
+   it waits for a page of a shared one, until its last try;
 6. a file's page cache, under which a copy to or from a program's memory
    never waits for a page: it stops, the lock is let go while the pages
-   are made, and it goes on (ADR 0082);
+   are made, and it goes on (ADR 0082); under it the file's list of windows,
+   and under that a space's page tables;
 7. a FAT node's `meta` (one at a time);
 8. a FAT volume's `space`;
 9. the block cache;

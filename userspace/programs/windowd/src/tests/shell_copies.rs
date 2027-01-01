@@ -28,6 +28,10 @@ const KEY_PASTE: u32 = 135;
 /// The launcher of a program of a bundle that [`app`] starts.
 const NOTES: &str = "org.example.notes/main";
 
+/// The kinds that a copy can be read as, and one that is none of them.
+const ALL_KINDS: &[&str] =
+    &["text/plain", "text/html", "image/png", "text/uri-list", "x-other/private"];
+
 fn held(number: u32, app: &str, kinds: u32) -> ShellCopy {
     ShellCopy { state: CopyState::Held, number, app: app.to_owned(), kinds }
 }
@@ -142,12 +146,28 @@ fn a_copy_is_told_with_its_app_and_what_it_can_be_read_as_and_is_read_by_its_num
     assert_eq!(copies(&mut world, &desktopd), [held(1, NOTES, copied::TEXT)]);
     assert_eq!(reads(&mut world, &desktopd, &notes, 1), "tea at four");
     // The kinds that are none of these are not told of.
-    let kinds = &["text/plain", "text/html", "image/png", "text/uri-list", "x-other/private"];
-    copies_as(&mut world, &notes, kinds, "rich");
-    assert_eq!(copies(&mut world, &desktopd), [held(2, NOTES, 15)]);
-    assert_eq!(reads(&mut world, &desktopd, &notes, 2), "rich");
-    assert!(reads_nothing(&mut world, &desktopd, &notes, 1), "another copy took its place");
-    assert!(reads_nothing(&mut world, &desktopd, &notes, 3), "there is none");
+    let own = world.window_of(Kind::Own, 8);
+    copies_as(&mut world, &own, ALL_KINDS, "rich");
+    assert_eq!(copies(&mut world, &desktopd), [held(2, "", 15)]);
+    assert_eq!(reads(&mut world, &desktopd, &own, 2), "rich");
+    assert!(reads_nothing(&mut world, &desktopd, &own, 1), "another copy took its place");
+    assert!(reads_nothing(&mut world, &desktopd, &own, 3), "there is none");
+}
+
+#[test]
+fn a_list_of_files_from_an_app_in_its_sandbox_is_told_to_nobody() {
+    let mut world = World::one_screen();
+    let desktopd = Desktopd::on(&mut world);
+    let notes = world.window_of(app(false), 7);
+    copies_as(&mut world, &notes, ALL_KINDS, "rich");
+    let kinds = copied::TEXT | copied::RICH | copied::PICTURE;
+    assert_eq!(copies(&mut world, &desktopd), [held(1, NOTES, kinds)]);
+    let mut files = asks(&mut world, &desktopd, 1, copied::FILES);
+    world.ask(&notes, |client| client.caught_up().unwrap());
+    assert!(wait_readable(&files, PATIENCE).unwrap(), "the pipe is still open");
+    let mut bytes = Vec::new();
+    assert_eq!(files.read_to_end(&mut bytes).unwrap(), 0);
+    assert_eq!(reads(&mut world, &desktopd, &notes, 1), "rich");
 }
 
 #[test]

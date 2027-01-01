@@ -275,6 +275,12 @@ pub(crate) trait ListSource {
         None
     }
 
+    /// The command `.on_walk` makes for the item `index`, where the keyboard
+    /// goes from item to item with nothing selected.
+    fn walk(&self, _snapshot: &Snapshot, _index: usize) -> Option<Act> {
+        None
+    }
+
     /// The command `.on_zoom` makes for so many `steps` of the wheel; none
     /// where the wheel scrolls with Ctrl held too.
     fn zoom(&self, _steps: i32) -> Option<Act> {
@@ -774,6 +780,7 @@ pub(crate) struct Source<T, C, I, K, S> {
     pub(crate) letters_act: bool,
     pub(crate) on_activate: Option<Activation<T, K, C>>,
     pub(crate) on_middle: Option<Make<K, Option<C>>>,
+    pub(crate) on_walk: Option<Make<K, C>>,
     pub(crate) sections: Option<SectionsSource<T, C, S>>,
     pub(crate) reorder: Option<Reordering<K, S, C>>,
     pub(crate) on_visible: Option<Make<Visible<K>, C>>,
@@ -1281,6 +1288,12 @@ where
         let make = self.on_middle.as_ref()?;
         let item = self.live(Self::held(snapshot)?, index)?;
         make((self.key_of)(item)).map(Self::act)
+    }
+
+    fn walk(&self, snapshot: &Snapshot, index: usize) -> Option<Act> {
+        let make = self.on_walk.as_ref()?;
+        let item = Self::held(snapshot)?.items.get(index)?;
+        Some(Self::act(make((self.key_of)(item))))
     }
 
     fn zoom(&self, steps: i32) -> Option<Act> {

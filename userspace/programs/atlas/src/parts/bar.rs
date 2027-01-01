@@ -7,7 +7,7 @@
 use dukui::menu;
 use dukui::prelude::*;
 use file_kit::menus::{Around, Does, Line, Part};
-use file_kit::places::Where;
+use file_kit::places::{self, Where};
 use file_kit::views::POINTS;
 
 use super::address::{choices, first_places};
@@ -38,9 +38,12 @@ pub fn bar(atlas: &Atlas, sidebar_is_away: bool, side: Option<Does>) -> Element<
     let lines: Vec<_> = around.bar().iter().map(|part| entry(&in_words(part), &about)).collect();
     let has_files = matches!(pane.place(), Where::Folder(_) | Where::Search(_));
     let pictures = has_files.then_some(PICTURES);
+    // The shares on a computer's page can be copied from, and that is all.
+    let is_computers = pane.path().is_some_and(|path| places::computer_of(path).is_some());
     let pictures = pictures
         .into_iter()
         .flatten()
+        .filter(|does| !is_computers || *does == Does::Copy)
         .map(|does| entry(&Part::Line(around.line(does)), &about).icon_only());
     let pictures: Vec<_> = pictures.collect();
     // What is said of a search stands where the details would.

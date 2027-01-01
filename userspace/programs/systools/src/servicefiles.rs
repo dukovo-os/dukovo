@@ -44,7 +44,7 @@ pub(crate) const DEFAULTS: &str = "/system/resources/default-settings/spark/serv
 /// Where Spark keeps the last copy of each service's file, and of its
 /// override beneath `settings.d`, that it read: the copy a service that
 /// runs runs.
-pub(crate) const GOOD: &str = "/system/state/spark/good";
+pub(crate) const GOOD: &str = "/system/state/spark/last-good";
 
 /// Takes away the copies Spark keeps of service `name`'s file and of its
 /// override in [`GOOD`], when the service's file itself is taken away, as

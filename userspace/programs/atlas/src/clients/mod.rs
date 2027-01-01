@@ -12,8 +12,9 @@
 //! ask for.
 //!
 //! What is not here cannot be done: to empty the Trash or delete for good,
-//! to change who may use a file, to share, to eject or unlock a drive, and
-//! to look into a file, which the app that opens it may offer.
+//! to change who may use a file, to share, and to eject or unlock a drive.
+//! Of what is in a file a client gets the lines that a search finds, and no
+//! more; the app that opens it may offer the rest.
 
 mod looks;
 mod numbers;
@@ -26,13 +27,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use dukui::prelude::*;
-use dukui::{ActsOn, Origin};
+use dukui::{ActsOn, ClientApp, Origin};
 use file_kit::drives::Drive;
+use file_kit::kinds;
+use file_kit::list::What;
 use file_kit::names::Name;
-use file_kit::places::Where;
+use file_kit::places::{Place, Where};
 use file_kit::reach::Reach;
 use file_kit::work::{Failure, wait_for};
-use file_work::apps::{NotOpenedWhy, Open, Opens};
+use file_work::apps::{AppKey, NotOpenedWhy, Open, Opens, With};
+use file_work::ask::Client;
 use file_work::names::Names as Rules;
 use file_work::{is_in, split};
 
@@ -59,6 +63,12 @@ const LOOKS: usize = 4;
 const SHOWN: usize = 10;
 /// The most characters of a client's name that go with its work.
 const NAME: usize = 60;
+/// How many folders a card names at the most that files come from or go back
+/// to, and how many that are shared. A card has room for 64 lines.
+const FOLDERS: usize = 20;
+/// How many files at the most it is known of that something else opens them
+/// than their names say.
+const TOLD_APART: usize = 1000;
 
 /// The number of a file that is only looked at. The card for a look is one
 /// sentence, in which it reads as its path and not as its name.
@@ -70,6 +80,9 @@ impl From<LookedAt> for FileId {
         FileId(looked_at.0)
     }
 }
+
+/// An app that opens a file, and what it is called.
+type Opener = (With, String);
 
 /// So many of something at once: each holds a place until it is dropped.
 struct Room {
@@ -99,6 +112,9 @@ pub struct Files {
     looks: Room,
     /// The windows that show something for a client.
     shown: Room,
+    /// What opens these files by what is in them, where that is not what
+    /// their names say.
+    openers: BTreeMap<FileId, Opener>,
 }
 
 /// What a client can do with files.
@@ -185,9 +201,10 @@ pub enum FilesCommand {
     /// folder itself.
     #[command(internal)]
     Found(Result<(String, Option<Name>), Text>),
-    /// The file is one that can be opened, at this path.
+    /// The file is one that can be opened, at this path. With it is the app
+    /// that opens it, if the card said another.
     #[command(internal)]
-    Opens(Result<String, Text>),
+    Opens(FileId, Result<(String, Option<Opener>), Text>),
 }
 
 impl Files {
@@ -208,6 +225,7 @@ impl Files {
             last: 0,
             looks: Room::of(LOOKS),
             shown: Room::of(SHOWN),
+            openers: BTreeMap::new(),
         }
     }
 
@@ -276,6 +294,44 @@ impl Files {
             .map_or(Rules::Any, |path| self.common.get().names_at(&path))
     }
 
+    /// The app that opens the file `id`, as far as that is known without a look
+    /// at what is in it.
+    fn opener(&self, id: FileId) -> Option<Opener> {
+        if let Some(opener) = self.openers.get(&id) {
+            return Some(opener.clone());
+        }
+        let is_folder = |known: &Known| known.seen.is_some_and(|seen| seen.folder);
+        let name = self.of(id, |known| (!is_folder(known)).then(|| known.name().to_owned()))??;
+        let common = self.common.get();
+        let apps = common.openers().of_kind(kinds::of(&name, What::File, None));
+        let first = apps.first().filter(|app| app.step.is_some())?;
+        Some((With::of(&first.launcher), first.name.clone()))
+    }
+
+    /// Keeps that `opener` opens the file `id`.
+    fn is_opened_by(&mut self, id: FileId, opener: Opener) {
+        self.openers.insert(id, opener);
+        if self.openers.len() > TOLD_APART {
+            self.openers.pop_first();
+        }
+    }
+
+    /// The paths of the folders in which something new comes to be when
+    /// `command` is done, where `folders` are those that its files are in or
+    /// were in.
+    fn comes_to(&self, command: &FilesCommand, folders: &[String]) -> Vec<String> {
+        match command {
+            FilesCommand::NewFolder { folder, .. }
+            | FilesCommand::Copy { folder, .. }
+            | FilesCommand::Move { folder, .. } => {
+                self.of(*folder, |known| known.path.clone()).into_iter().collect()
+            }
+            FilesCommand::PutBack { .. } => folders.to_vec(),
+            FilesCommand::Compress { .. } => folders.first().cloned().into_iter().collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// Has docd do `errand` for whoever `cx` is about, with names that `names`
     /// allows.
     fn begin(&mut self, errand: Errand, names: Rules, cx: &mut ModelCx<Files>) {
@@ -287,7 +343,10 @@ impl Files {
         let (number, common) = (self.last, self.common.get());
         self.under_way.insert(number, false);
         let client = match cx.origin() {
-            Origin::Client(client) => Some(line_of(client.name())),
+            Origin::Client(client) => {
+                let app = cx.client_app().map(key_of);
+                Some(Client { name: line_of(client.name()), app })
+            }
             _ => None,
         };
         let job = Arc::new(AtomicU64::new(0));
@@ -320,14 +379,22 @@ fn start(opens: &Opens, cx: &mut ModelCx<Files>) {
         cx.fail(match &left.why {
             NotOpenedWhy::Acts(_) => t!("atlas-client-acts"),
             NotOpenedWhy::NoApp(_) => t!("atlas-client-no-app"),
+            NotOpenedWhy::Asks => t!("atlas-client-asks"),
             NotOpenedWhy::Failed(why) => why_left(why),
         });
     }
 }
 
-/// The name of a client as it stands in a line of a menu.
+/// The app that a client is, as docd knows it.
+fn key_of(app: &ClientApp) -> AppKey {
+    AppKey { id: app.id.clone(), key: app.key.clone() }
+}
+
+/// The name of a client as it stands in a line of a menu, and no longer than
+/// docd takes it.
 fn line_of(name: &str) -> String {
-    let plain = name.chars().filter(|c| !c.is_control()).take(NAME).collect::<String>();
+    let mut plain = name.chars().filter(|c| !c.is_control()).take(NAME).collect::<String>();
+    plain.truncate(plain.floor_char_boundary(Client::NAME_MAX));
     if plain.trim().is_empty() { t!("atlas-client-nameless").in_english() } else { plain }
 }
 
@@ -374,7 +441,8 @@ impl Model for Files {
         }
     }
 
-    /// The folders that files leave and come to, in full.
+    /// The folders that files leave and come to, in full, the app that gets
+    /// one, and what a person would want to know before.
     fn acts_on(&self, command: &FilesCommand, on: &mut ActsOn) {
         let (files, into): (&[FileId], _) = match command {
             FilesCommand::Open { file } | FilesCommand::Rename { file, .. } => {
@@ -396,10 +464,13 @@ impl Model for Files {
             }
         }
         let goes_back = matches!(command, FilesCommand::PutBack { .. });
-        for folder in folders {
-            let label =
-                if goes_back { t!("atlas-client-card-to") } else { t!("atlas-client-card-from") };
-            on.text(label, self.shown(&folder));
+        let label =
+            || if goes_back { t!("atlas-client-card-to") } else { t!("atlas-client-card-from") };
+        for folder in folders.iter().take(FOLDERS) {
+            on.text(label(), self.shown(folder));
+        }
+        if let Some(more @ 1..) = folders.len().checked_sub(FOLDERS) {
+            on.text(label(), t!("atlas-client-card-more-folders", more = more));
         }
         if let Some(into) = into.and_then(|&into| self.of(into, |known| known.path.clone())) {
             on.text(t!("atlas-client-card-to"), self.shown(&into));
@@ -413,6 +484,31 @@ impl Model for Files {
         );
         if takes_all && files.iter().any(|&file| self.of(file, is_folder) == Some(true)) {
             on.text(t!("atlas-client-card-hidden"), t!("atlas-client-card-goes-too"));
+        }
+        let common = self.common.get();
+        match command {
+            FilesCommand::Open { file } => {
+                if let Some((_, app)) = self.opener(*file) {
+                    on.text(
+                        t!("atlas-client-card-opens-with"),
+                        Text::data(&format::file_name(&app)),
+                    );
+                }
+            }
+            FilesCommand::Rename { file, .. } => {
+                let place = self.of(*file, |known| common.places().place(&known.path)).flatten();
+                if let Some(warning) = place.and_then(Place::before_renaming) {
+                    on.text(t!("atlas-client-card-know"), warning);
+                }
+            }
+            _ => {}
+        }
+        let comes_to = self.comes_to(command, &folders);
+        let shares = common.household().served.keys();
+        let shares = shares.filter(|share| comes_to.iter().any(|folder| is_in(folder, share)));
+        for share in shares.take(FOLDERS) {
+            let folder = self.shown(share);
+            on.text(t!("atlas-client-card-know"), t!("atlas-client-card-served", folder = folder));
         }
     }
 
@@ -441,6 +537,11 @@ impl Model for Files {
                 cx.open_window(Atlas::at(Where::Folder(folder), left).holding(place).window());
             }
             FilesCommand::Open { file } => {
+                // What the card said, if there was one.
+                let said = self.opener(file);
+                let common = self.common.get();
+                let (docd, places) = (common.docd().clone(), common.places().clone());
+                drop(common);
                 let look = self.looking(move |desk| {
                     let (path, item) = desk.itself(file)?;
                     if item.is_folder() {
@@ -449,16 +550,31 @@ impl Model for Files {
                     if item.runs() || item.installs() {
                         return Err(t!("atlas-client-acts"));
                     }
-                    Ok(path)
+                    let openers = wait_for(docd.openers(path.clone()), PATIENCE);
+                    let openers = openers.unwrap_or(Err(Failure::NoService));
+                    let openers = openers.map_err(|why| refused(&why, &places))?;
+                    // Where nothing opens it, docd says why.
+                    let first = openers.apps.into_iter().find(|app| app.first);
+                    let first = first.map(|app| (app.with, app.name));
+                    let other = first
+                        .filter(|(with, _)| said.as_ref().is_none_or(|(said, _)| said != with));
+                    Ok((path, other))
                 });
                 match look {
-                    Ok(look) => drop(cx.spawn_blocking(look, FilesCommand::Opens)),
+                    Ok(look) => {
+                        cx.spawn_blocking(look, move |opens| FilesCommand::Opens(file, opens));
+                    }
                     Err(busy) => cx.fail(busy),
                 }
             }
-            FilesCommand::Opens(Ok(path)) => {
+            FilesCommand::Opens(file, Ok((_, Some(other)))) => {
+                self.is_opened_by(file, other);
+                cx.fail(t!("atlas-client-other-app"));
+            }
+            FilesCommand::Opens(_, Ok((path, None))) => {
                 let docd = self.common.get().docd().clone();
-                let open = Open { files: vec![path], with: None, read_only: false };
+                let by = cx.client_app().map(key_of);
+                let open = Open { files: vec![path], with: None, read_only: false, by };
                 cx.spawn(async move { docd.open(open).await }, FilesCommand::Opened);
             }
             FilesCommand::Opened(Ok(opens)) => start(&opens, cx),
@@ -466,7 +582,7 @@ impl Model for Files {
                 let why = refused(&why, self.common.get().places());
                 cx.fail(why);
             }
-            FilesCommand::Found(Err(why)) | FilesCommand::Opens(Err(why)) => cx.fail(why),
+            FilesCommand::Found(Err(why)) | FilesCommand::Opens(_, Err(why)) => cx.fail(why),
             FilesCommand::NewFolder { folder, name } => {
                 let rules = self.rules(folder);
                 self.begin(Errand::NewFolder { folder, name }, rules, cx);
@@ -572,7 +688,8 @@ impl Files {
     }
 
     /// The files in a folder, however deep, or in the whole home, whose name
-    /// or content has some words.
+    /// or content has some words. Of a file that has them inside it gives the
+    /// line.
     #[query(sensitive, local)]
     fn search(
         &self,

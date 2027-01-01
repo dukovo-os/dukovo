@@ -1078,11 +1078,24 @@ mod tests {
         }
         let apt = libraries.packages.apt.unwrap();
         for (file, text) in [
-            ("ci.yml", include_str!("../../../.github/workflows/ci.yml")),
             ("Containerfile", include_str!("../../container/Containerfile")),
             ("python's build.sh", include_str!("../../../ports/python/build.sh")),
         ] {
             assert!(text.contains(apt), "{file} lacks {apt}");
+        }
+        // `ob setup` ends with `ob doctor`, so a job that runs it installs them.
+        for (file, text) in [
+            ("ci.yml", include_str!("../../../.github/workflows/ci.yml")),
+            ("update-matrix.yml", include_str!("../../../.github/workflows/update-matrix.yml")),
+        ] {
+            let with_setup: Vec<&str> = text
+                .split("\n    runs-on:")
+                .filter(|job| job.contains("run: ./ob setup"))
+                .collect();
+            assert!(!with_setup.is_empty(), "no job of {file} runs ob setup");
+            for job in with_setup {
+                assert!(job.contains(apt), "a job of {file} that runs ob setup lacks {apt}");
+            }
         }
     }
 

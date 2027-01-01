@@ -18,7 +18,7 @@ use toml_edit::{DocumentMut, InlineTable, Item, Table, value};
 
 use super::new::git;
 use super::templates::{self, Words};
-use super::{EDITOR, Extras, GITHUB, ID, KIND, Kind, SDK, below, id_of, sdk_number};
+use super::{EDITOR, Extras, GITHUB, ID, KIND, Kind, SDK, below, free_command, id_of, sdk_number};
 use crate::Env;
 use crate::cli::{Command, Given, Group};
 use crate::outside;
@@ -52,6 +52,8 @@ struct Change {
     /// they stand under.
     diff: Vec<String>,
     text: String,
+    /// The file as it was when the change was made of it.
+    old: String,
 }
 
 /// What `init` is to do in a project.
@@ -231,6 +233,7 @@ fn write_bundle(
         Some(id) => id_of(name, Some(id))?,
         None => id_in_code(&plan.folder).map_or_else(|| id_from_package(name), Ok)?,
     };
+    free_command(&id)?;
     // The bundle's name is the package's, which may hold `_`.
     let words = Words { name: name.to_string(), id, sdk: plan.sdk.clone() };
     plan.new.push((bundle::FILE.to_string(), templates::bundle(plan.kind, &words)));
@@ -296,7 +299,7 @@ fn toolchain(plan: &mut Plan) -> Result<()> {
     table.remove("path");
     table.insert("channel", value(&name));
     let text = with_line_ends_of(&old, document.to_string());
-    plan.changes.push(Change { file: TOOLCHAIN, diff, text });
+    plan.changes.push(Change { file: TOOLCHAIN, diff, text, old });
     Ok(())
 }
 
@@ -316,8 +319,8 @@ fn dukui(cargo: &DocumentMut, text: &str) -> Result<Option<Change>> {
     if diff.is_empty() {
         return Ok(None);
     }
-    let text = with_line_ends_of(text, changed.to_string());
-    Ok(Some(Change { file: CARGO, diff, text }))
+    let new = with_line_ends_of(text, changed.to_string());
+    Ok(Some(Change { file: CARGO, diff, text: new, old: text.to_string() }))
 }
 
 /// The dependency `depended` with the testing feature, or that of this
@@ -355,7 +358,7 @@ fn add(cargo: &mut DocumentMut, table: &str, spec: Item, diff: &mut Vec<String>)
 }
 
 /// `new` with the line ends `old` has.
-fn with_line_ends_of(old: &str, new: String) -> String {
+pub(crate) fn with_line_ends_of(old: &str, new: String) -> String {
     if old.contains("\r\n") { new.replace("\r\n", "\n").replace('\n', "\r\n") } else { new }
 }
 
@@ -389,7 +392,14 @@ fn apply(say: Say, plan: &Plan, agreed: &[&str]) -> Result<()> {
     }
     for change in &plan.changes {
         if agreed.contains(&change.file) {
-            outside::replace(&plan.folder.join(change.file), change.text.as_bytes())?;
+            let path = plan.folder.join(change.file);
+            // What was saved while the SDK came and the question waited is
+            // the person's, and the text made of the older file has none.
+            if read(&path)? != change.old {
+                return Err(Error::new(format!("{} changed meanwhile", change.file))
+                    .hint("Type `dukovo init` again."));
+            }
+            outside::replace(&path, change.text.as_bytes())?;
             told("changed", Tone::Good, change.file);
         } else {
             told("kept", Tone::Notice, change.file);
@@ -645,5 +655,20 @@ mod tests {
     fn an_id_is_made_of_the_packages_name() {
         assert_eq!(id_from_package("My_App").unwrap(), "org.example.my-app");
         assert!(id_from_package("___").is_err());
+    }
+
+    #[test]
+    fn a_file_saved_while_init_asked_stays_as_saved() {
+        let cargo = format!("{LOAN}dukui = \"1\"\n");
+        let folder = package("saved", &[("Cargo.toml", &cargo), ("src/main.rs", MAIN)]);
+        let plan = plan(&folder, &line("init"), &own()).unwrap();
+        assert!(!plan.changes.is_empty());
+        let saved = format!("{cargo}# saved meanwhile\n");
+        std::fs::write(folder.join("Cargo.toml"), &saved).unwrap();
+        let why = apply(Say::new(Form::Quiet, true), &plan, &[CARGO]).unwrap_err();
+        let now = read_of(&folder, "Cargo.toml");
+        let _ = fs::remove_dir_all(&folder);
+        assert_eq!(why.message, "Cargo.toml changed meanwhile");
+        assert_eq!(now, saved);
     }
 }

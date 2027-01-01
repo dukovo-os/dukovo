@@ -34,6 +34,7 @@ macro_rules! measure {
 }
 
 mod cache;
+mod direction;
 pub mod edit;
 mod fonts;
 mod laid;
@@ -47,6 +48,7 @@ mod trim;
 #[cfg(feature = "testing")]
 mod words;
 
+pub use direction::first_strong;
 pub use fonts::{Family, Fonts, IndexProblem, LeftOut, scripts};
 pub use laid::{Laid, Line};
 pub use shaper::{Request, Shaper};

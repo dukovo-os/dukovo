@@ -67,7 +67,7 @@ port = 9090
 host = "sh {here}/day-ssh.sh finish {work}"
 expect = "failures: 0"
 expect_not = "failed in round"
-# A minute for what the closed browsers left to be given back.
+# Both people signed out: a minute for what their sessions held to be given back.
 [[step]]
 wait = "60s"
 

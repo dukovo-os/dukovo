@@ -190,6 +190,8 @@ dukui-shortcuts-group-code = Code
 dukui-shortcuts-group-media = Media
 # The clipboard (section 16.5).
 dukui-clipboard-nothing-to-paste = There is nothing on the clipboard that can be pasted here.
+# A key that does nothing while the focus is in a text (section 9.6).
+dukui-keys-while-typing = That key does nothing here while you type.
 # Undo and redo (section 9.10).
 dukui-undo-nothing-to-undo = There is nothing to undo.
 dukui-undo-nothing-to-redo = There is nothing to redo.
@@ -1366,11 +1368,19 @@ dukui-print-words = The words stay words: it can be searched and read aloud.
 dukui-print-words-and-size = The words stay words: it can be searched and read aloud. About { $size }.
 dukui-print-smaller = It is wider than the paper, so it is printed at { $size } of its size.
 dukui-print-nothing = There is nothing to print.
+dukui-print-no-room-for-numbers = With no margins there is no room for page numbers.
+dukui-print-past-end =
+    { $pages ->
+        [one] The document has { $pages } page.
+       *[other] The document has { $pages } pages.
+    }
 dukui-print-saving = Writing page { $page } of { $all }
 dukui-print-save-progress = Saving
+dukui-print-stopping = Stopping. Stop once more closes this at once.
 dukui-print-stopped = Stopped. Nothing was saved.
 dukui-print-busy = The file is being written.
 dukui-pdf-failed = The PDF could not be made.
+dukui-pdf-picture = { $picture } could not be read, so no PDF was made.
 
 # The file and folder choosers (section 20.6).
 dukui-chooser-open-title = Open a file
@@ -1400,6 +1410,7 @@ dukui-chooser-empty = This folder is empty.
 dukui-chooser-no-type = No files of this type here.
 dukui-chooser-choose-first = Choose a file first.
 dukui-chooser-bad-name = A name cannot be empty, “.” or “..”, or hold “/”.
+dukui-chooser-lost = What is saved here is gone once the app closes. Choose another folder.
 dukui-chooser-exists = “{ $name }” is already here. Replace it?
 dukui-chooser-cut = Only the first { $count } entries of this folder are listed.
 dukui-chooser-all-kinds = All supported files
@@ -1853,9 +1864,12 @@ dukui-document-draft-unread = What was not saved of it could not be read.
 dukui-document-kept-in-memory = Your changes are kept in memory.
 dukui-document-kept-until-back = Your changes are kept on this computer until it is back.
 dukui-document-kept-here = Your changes are kept on this computer.
+dukui-document-as-it-was = What you have open is as it was.
 dukui-document-save-own = Save as…
 dukui-document-lossy = Some of it could not be read.
 dukui-document-lossy-rest = It is saved only when you press Save.
+dukui-document-respelled = The file has an old encoding, which cannot spell all of this.
+dukui-document-respelled-rest = It gets another one only when you press Save.
 dukui-document-unfit = A { $kind } file cannot hold all of this.
 dukui-document-unfit-rest = Nothing is left out unless you say so.
 dukui-document-flatten = Keep { $kind }
@@ -1920,9 +1934,9 @@ dukui-versions-kept-saved = kept when you pressed Save
 dukui-versions-kept-resumed = kept before you went on with it
 dukui-versions-kept-left-out = what was left out
 dukui-versions-kept-by-computer = the computer's hourly copy
+dukui-versions-kept-found = found again on the drive
 dukui-versions-by-app = Saved in this app
 dukui-versions-by-computer = The computer's hourly copy
-dukui-versions-in-atlas = Atlas shows the same list under Previous versions
 dukui-versions-none-yet = No earlier version
 dukui-versions-none-yet-rest = Earlier versions show up here as you work.
 dukui-versions-none = Earlier versions cannot be reached now.
@@ -1939,7 +1953,7 @@ dukui-versions-nothing-chosen = There is no version to take.
 
 # Where a document is, in the list of those opened last.
 
-dukui-place-in = { $outer } ▸ { $inner }
+dukui-place-in = { $outer } › { $inner }
 dukui-place-main-disk = Main disk
 dukui-place-applications = Applications
 dukui-place-desktop = Desktop

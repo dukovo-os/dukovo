@@ -22,7 +22,7 @@ use file_work::allow::{ITEMS_MAX, PLAN_MAX, Refused};
 use file_work::plan::{
     self, Act, Item, May, Moment, Plan, Rights, Seen, Step, VERSION, Whom, Word, can_lead,
 };
-use file_work::{is_in, is_plain, lines, places, split};
+use file_work::{is_in, is_plain, lines, places, split, trash};
 
 use super::words::Thing;
 
@@ -192,6 +192,10 @@ fn is_item(act: &Act, item: &Item) -> Result<(), Refused> {
     // The top has no name: it can only be looked into.
     if *act != Act::Look && !item.path.is_empty() && split(&item.path).is_none() {
         return Err(unclear("it is about the top folder"));
+    }
+    // What is said to come out of the Trash is in one.
+    if *act == Act::PutBack && !trash::holds(&item.path) {
+        return Err(unclear("it takes out of the Trash what is in none"));
     }
     match &item.to {
         // For the Trash too: the note there that says where a file was is
@@ -454,6 +458,7 @@ fn thing(act: &Rc<Act>, item: &Item, there: Option<(Facts, bool)>, taken: bool) 
         size: there.map_or(0, |(facts, _)| facts.seen.size),
         closed: there.is_some_and(|(_, open)| !open),
         taken,
+        group: there.map(|(facts, _)| facts.owner.1),
     }
 }
 

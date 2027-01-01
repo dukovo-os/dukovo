@@ -26,7 +26,8 @@
 # own account of what is in use apart from the page cache, which a day of
 # reading files fills and which is given back when it is wanted. When it grew,
 # after says where: each kind of memory that changed by more than 1000 KiB, and
-# the five programs whose resident memory grew most.
+# the five programs whose resident memory grew most. The same for the open
+# files: the five programs that hold the most more.
 set -u
 
 home=/users/lab
@@ -53,6 +54,11 @@ resident_by_program() {
 	ps -eo rss,comm | awk 'NR > 1 { kib[$2] += $1 } END { for (name in kib) print name, kib[name] }' | sort
 }
 
+# The open files of each program, one `name count` line each.
+files_by_program() {
+	lsof | awk 'NR > 1 { count[$1] += 1 } END { for (name in count) print name, count[name] }' | sort
+}
+
 services_up() {
 	service --status-all | grep '\[ + \]' | sed 's/.*\]  //' | grep -v '^sysupdate$' | sort
 }
@@ -69,6 +75,7 @@ before)
 	services_up > "$home/journey-services-before"
 	grep -v '^total:' /processes/meminfo | tr -d ':' > "$home/journey-meminfo-before"
 	resident_by_program > "$home/journey-resident-before"
+	files_by_program > "$home/journey-files-by-program-before"
 	date '+%Y-%m-%d %H:%M:%S' > "$home/journey-started"
 	echo "before: $(cat "$home/journey-memory-before") KiB in use, $(cat "$home/journey-files-before") files open, $(cat "$home/journey-disk-before") KiB used, $(wc -l < "$home/journey-services-before") services up"
 	;;
@@ -90,6 +97,9 @@ after)
 	awk 'NR == FNR { before[$1] = $2; next } { change = $2 - before[$1]; if (change > 1000 || change < -1000) printf "  %s %+d KiB\n", $1, change }' "$home/journey-meminfo-before" "$home/journey-meminfo-after"
 	echo "programs whose resident memory grew most:"
 	awk 'NR == FNR { before[$1] = $2; next } { printf "%d %s\n", $2 - before[$1], $1 }' "$home/journey-resident-before" "$home/journey-resident-after" | sort -rn | head -n 5 | sed 's/^/  /'
+
+	echo "programs whose open files grew most:"
+	files_by_program | awk 'NR == FNR { before[$1] = $2; next } { printf "%d %s\n", $2 - before[$1], $1 }' "$home/journey-files-by-program-before" - | sort -rn | head -n 5 | sed 's/^/  /'
 
 	disk_before=$(cat "$home/journey-disk-before")
 	disk_after=$(disk_used)

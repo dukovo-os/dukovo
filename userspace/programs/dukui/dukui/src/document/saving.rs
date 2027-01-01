@@ -237,6 +237,15 @@ impl Saving {
         }
     }
 
+    /// Whether the document holds all that was in its file.
+    pub(super) fn is_whole(&mut self, is_whole: bool) {
+        if is_whole {
+            self.holds.remove(&Hold::Lossy);
+        } else {
+            self.holds.insert(Hold::Lossy);
+        }
+    }
+
     /// The person said that the file may lose what its kind cannot hold.
     pub(super) fn flattens(&mut self) {
         self.flattens = true;
@@ -335,6 +344,12 @@ impl Saving {
 
     /// Begins what is to be written at `now`, if anything is.
     pub(super) fn due(&mut self, now: DateTime) -> Option<To> {
+        if self.last.is_some_and(|last| now < last) {
+            // The clock was set back, and what waits does so from now on.
+            self.last = Some(now);
+            self.since = self.since.map(|since| since.min(now));
+            self.again = self.again.map(|again| again.min(now + AGAIN));
+        }
         if self.next().is_none_or(|next| next > now) {
             return None;
         }

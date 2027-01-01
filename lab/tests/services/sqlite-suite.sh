@@ -39,22 +39,27 @@ cd "$suite/sqlite-tests" || exit 1
 TCL_LIBRARY="$PWD/tcl9.1"
 export TCL_LIBRARY
 
-# Two lines of the test runner are its own to change for Radix, and no test
-# is. It picks its commands by the operating system Tcl names, from a list
-# that has no "Dukovo": the case of the BSDs, which run their scripts with
-# sh, takes it in. It also keeps its job list in a database it opens in WAL
-# mode, which only its own process opens. Radix maps no file shared but
-# those in /dev/shm, so the WAL index of a database between connections is
-# not there yet (docs/deferred.md): exclusive locking mode, set before WAL,
-# keeps the index in memory, which is all one connection needs.
-sed -e 's/\*openbsd\* {/*openbsd* - *dukovo* {/' \
-	-e 's/PRAGMA journal_mode=WAL;/PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=WAL;/' \
-	test/testrunner.tcl >test/testrunner-radix.tcl
-if ! grep -q '\*dukovo\*' test/testrunner-radix.tcl ||
-	! grep -q 'locking_mode=EXCLUSIVE' test/testrunner-radix.tcl; then
-	echo "sqlite-suite: the test runner's lines to change for Radix are not where they were"
+# One line of the test runner is changed for Radix. It picks its commands by
+# the operating system Tcl names, from a list that has no "Dukovo": the case
+# of the BSDs, which run their scripts with sh, takes it in.
+sed -e 's/\*openbsd\* {/*openbsd* - *dukovo* {/' test/testrunner.tcl >test/testrunner-radix.tcl
+if ! grep -q '\*dukovo\*' test/testrunner-radix.tcl; then
+	echo "sqlite-suite: the test runner's line to change for Radix is not where it was"
 	exit 1
 fi
+
+# Two tests hold an error's text as it was before the fix that the port
+# takes from SQLite's own source (0002-fts5-functions-take-a-cursor-as-a-
+# pointer.patch), which came without its tests: the text named the cursor's
+# number, and there is none any more.
+for file in fts5aux fts5misc; do
+	file="ext/fts5/test/$file.test"
+	if ! grep -q 'no such cursor: [0-9]' "$file"; then
+		echo "sqlite-suite: $file expects the new text by itself: its change here can go"
+		exit 1
+	fi
+	sed 's/no such cursor: [0-9]*/no such cursor/' "$file" >"$file.new" && mv "$file.new" "$file"
+done
 
 # The watchdog ends the processes of test files that have run too long: the
 # test program started by the runner by its full name, as the runner itself

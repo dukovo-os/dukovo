@@ -136,21 +136,32 @@ fn explained(toggle: impl IntoElement<SettingsCommand>, about: Text) -> Element<
         .spacing(1.0)
 }
 
-/// The two keys of each way to turn.
+/// The two keys of each way to turn, beside its name, or under it where
+/// long words or large ones leave no room for that.
 fn keys(preferences: &Preferences) -> Element<SettingsCommand> {
+    let key = Length::Fixed(KEY);
+    first_fit([
+        keys_in(preferences, &[Length::Shrink, key, key]),
+        keys_in(preferences, &[key, key]),
+    ])
+}
+
+/// The keys in these `columns`. In two of them a name has a line of its own.
+fn keys_in(preferences: &Preferences, columns: &[Length]) -> Element<SettingsCommand> {
+    let name = |name: Element<SettingsCommand>| name.span(4 - columns.len(), 1);
     let title = |words: Text| text(words).caption().into_element();
-    let head = [Element::empty(), title(t!("keys-first")), title(t!("keys-second"))];
+    let head = [name(Element::empty()), title(t!("keys-first")), title(t!("keys-second"))];
     let head = head.map(|cell| cell.cell_align(Align::Center));
     let rows = Steer::ALL.into_iter().map(|way| {
         let [first, second] = preferences.keys.places(way);
         let row = [
-            text(way.label()).into_element(),
+            name(text(way.label()).into_element()),
             field(preferences, way, false, first),
             field(preferences, way, true, second),
         ];
         row.map(|cell| cell.cell_align(Align::Baseline))
     });
-    grid([Length::Shrink, Length::Fixed(KEY), Length::Fixed(KEY)])
+    grid(columns.iter().copied())
         .rows(std::iter::once(head).chain(rows))
         .spacing(Space::Unrelated)
         .line_spacing(Space::Tight)

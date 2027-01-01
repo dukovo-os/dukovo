@@ -45,7 +45,7 @@ use crate::controls::look::{Shown, Touch, from_start, in_the_middle, paint_icon,
 use crate::element::{Element, ElementKind, IntoElement, Kind, Node};
 use crate::i18n::Translations;
 use crate::i18n::pieces::starts_with;
-use crate::keymap::{self, Shortcut};
+use crate::keymap;
 use crate::render::Painter;
 use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Edge, Event, EventCx, Focus, Handled, KeyPhase,
@@ -559,7 +559,7 @@ struct ItemWidget {
     text: Option<Arc<Laid>>,
     /// The keys that the view gave the item, or the first shortcut of its
     /// command.
-    keys: Option<Vec<Shortcut>>,
+    keys: Option<keymap::Keys>,
     /// A game's key as the person's keyboard prints it.
     cap: Option<String>,
     hint: Option<Arc<Laid>>,
@@ -591,10 +591,12 @@ impl ItemWidget {
             _ => Shown { available: true, reason: None },
         };
         self.keys = match &self.kind.spec {
-            Spec::Command { beside: Some(Beside::Keys(keys)), .. } => keymap::read(keys),
+            Spec::Command { beside: Some(Beside::Keys(keys)), .. } => keymap::Keys::read(keys),
             Spec::Command { beside: Some(Beside::Key(_) | Beside::Words(_)), .. } => None,
-            Spec::Command { act, .. } => env.keymap.first(&*act.command),
-            Spec::Standard { standard, .. } => env.keymap.first(standard),
+            Spec::Command { act, .. } => env.keymap.first(&*act.command).map(keymap::Keys::Pressed),
+            Spec::Standard { standard, .. } => {
+                env.keymap.first(standard).map(keymap::Keys::Pressed)
+            }
             _ => None,
         };
         self.cap = match &self.kind.spec {
@@ -726,7 +728,7 @@ impl AnyWidget for ItemWidget {
         }
         let beside = match &self.kind.spec {
             Spec::Command { beside: Some(Beside::Words(words)), .. } => Some(cx.env().text(words)),
-            _ => self.keys.as_deref().map(keymap::spelled).or_else(|| self.cap.clone()),
+            _ => self.keys.as_ref().map(keymap::Keys::spelled).or_else(|| self.cap.clone()),
         };
         self.hint = beside.map(|beside| {
             let hint = cx.line(&beside, &TextStyle::caption(), Some(MOST));
@@ -1054,7 +1056,7 @@ impl AnyWidget for ItemWidget {
             return;
         }
         if let Some(keys) = &self.keys {
-            node.set_shortcut(keymap::spoken(keys));
+            node.set_shortcut(keys.spoken());
         } else if let Some(cap) = &self.cap {
             node.set_shortcut(cap.clone());
         }

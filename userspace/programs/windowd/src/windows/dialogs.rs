@@ -154,7 +154,7 @@ impl Windows {
 
     /// The shape of `window` as its program has drawn it, with a parent
     /// for `has_parent`: a modal dialog with a parent is attached.
-    pub(super) fn shape_of(window: &Window, has_parent: bool) -> Shape {
+    pub fn shape_of(window: &Window, has_parent: bool) -> Shape {
         if has_parent && modal(window) { Shape::Attached } else { Framed::drawn_shape(window) }
     }
 
@@ -181,7 +181,7 @@ impl Windows {
     /// to, and so on, or the tab in front of the frame that is in: the
     /// window that comes forward, moves and minimizes for it. A window that
     /// is not attached and alone in its frame is its own.
-    pub(super) fn holder(&self, window: &Window) -> Window {
+    pub fn holder(&self, window: &Window) -> Window {
         let mut holder = window.clone();
         while let Some(framed) = self.framed(&holder).filter(|framed| framed.attached()) {
             let Some(parent) = framed.parent.clone() else { break };

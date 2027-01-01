@@ -4,6 +4,7 @@
 //! Apps, clients and folders for the tests of the parts.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use consent::Client;
@@ -24,7 +25,11 @@ pub struct Scratch {
 
 impl Scratch {
     pub fn new(name: &str) -> Scratch {
-        let path = std::env::temp_dir().join(format!("actionsd-{}-{name}", std::process::id()));
+        // A number too, as two tests can give the same name.
+        static MADE: AtomicU32 = AtomicU32::new(0);
+        let number = MADE.fetch_add(1, Ordering::Relaxed);
+        let folder = format!("actionsd-{}-{number}-{name}", std::process::id());
+        let path = std::env::temp_dir().join(folder);
         // It is there only after a run that was stopped.
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
@@ -133,6 +138,7 @@ pub fn program(process: u64) -> Named {
     Named {
         identity: Identity::Process { process },
         owner: Owner::Terminal,
+        inside: None,
         local: true,
         shown: Client::Program {
             owner: terminal,

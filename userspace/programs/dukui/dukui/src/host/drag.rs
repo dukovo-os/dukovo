@@ -528,7 +528,14 @@ impl WindowHost {
                 if button == session.button =>
             {
                 self.drag_moved(app, at, event.modifiers);
-                self.drop_here(app);
+                let window = self.window_size();
+                let outside =
+                    at.x < 0.0 || at.y < 0.0 || at.x > window.width || at.y > window.height;
+                if outside && let Some(session) = self.take_dragging(app) {
+                    self.let_go_outside(app, session);
+                } else {
+                    self.drop_here(app);
+                }
                 true
             }
             (State::Dragging(_), PointerKind::Leave) => {
@@ -1011,11 +1018,34 @@ impl WindowHost {
 
     /// Cancels the drag under way, if one is.
     pub(super) fn cancel_drag<P: Platform>(&mut self, app: &mut Common<P>) {
-        let State::Dragging(session) = mem::take(&mut self.drag.state) else { return };
+        if let Some(session) = self.take_dragging(app) {
+            self.end_drag(app, *session);
+        }
+    }
+
+    /// Takes the drag under way, if one is, and what it shows.
+    fn take_dragging<P: Platform>(&mut self, app: &mut Common<P>) -> Option<Box<Session>> {
+        let State::Dragging(session) = mem::take(&mut self.drag.state) else { return None };
         self.tree.set_drop_highlight(None);
         self.tree.clear_drag_preview();
         self.set_cursor(app, CursorShape::Default);
+        Some(session)
+    }
+
+    /// Ends `session`, which was let go off the app's windows where nothing
+    /// takes it, and tells its source so.
+    pub(in crate::host) fn let_go_outside<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        mut session: Box<Session>,
+    ) {
+        let outside = session.data.take_outside();
+        let (root, view) = (session.root, Rc::clone(&session.view));
+        let source = session.source.clone();
         self.end_drag(app, *session);
+        if let Some(command) = outside {
+            self.send_source(app, command, (root, &view, &source));
+        }
     }
 
     /// Ends the drag for a modal dialog that opened over the window, or
@@ -1071,8 +1101,20 @@ impl WindowHost {
         {
             app.drag_told = Some(operation);
         }
-        let Some(done) = data.take_done(operation) else { return };
-        let told = Act::new(Rc::from(done), Route::Own);
+        if let Some(done) = data.take_done(operation) {
+            self.send_source(app, done, (root, view, source));
+        }
+    }
+
+    /// Sends `command` to the component of the element at `source` of the
+    /// view of the window whose root is `root`, and runs what that sends.
+    fn send_source<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        command: Box<dyn crate::command::AnyCommand>,
+        (root, view, source): (InstanceId, &Rc<Node>, &[usize]),
+    ) {
+        let told = Act::new(Rc::from(command), Route::Own);
         if root == self.root {
             self.send_in(app, view, &[(source.to_vec(), told)]);
             return;

@@ -108,6 +108,13 @@ jobs:
       - name: ./ob lint
         run: ./ob lint
 
+      # The default settings of the releases that kept no record of them are
+      # in the image (ADR 1362).
+      - name: ./ob earlier-settings --check
+        run: |
+          git fetch --depth 1 origin 'refs/tags/v*:refs/tags/v*'
+          ./ob earlier-settings --check
+
   build:
     name: Build, docs and image
     needs: [scope, ports]
@@ -297,6 +304,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The tests' programs and the apps of the developer site take more than
+      # the runner's disk has free, so programs of the runner that no test
+      # uses go first.
+      - name: Make room on the disk
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift \
+            /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+
       - name: Allow QEMU to use KVM
         run: |
           if [ -e /dev/kvm ]; then
@@ -315,6 +331,7 @@ jobs:
             udftools udfclient genisoimage
             sbsigntool osslsigncode efitools python3-cryptography
             clang-20 lld-20 llvm-20 libclang-rt-20-dev meson ninja-build cmake bison pkgconf autoconf libsqlite3-dev libpixman-1-dev libxkbcommon-dev xkb-data
+            zlib1g-dev libssl-dev libffi-dev libbz2-dev liblzma-dev
 
       # The tests of the web console's scripts run on Node.
       - uses: actions/setup-node@v4
@@ -743,7 +760,7 @@ jobs:
 
   # A pull request runs the boot tests its changes reach (ADR 0421), on
   # as many machines as they need; main and the nightly run run them all
-  # on thirty-two. --shard gives each the same amount of work by the
+  # on thirty-six. --shard gives each the same amount of work by the
   # times in tools/xtask/src/test/times.txt.
   boot:
     name: Boot tests (${{ matrix.shard }}/${{ needs.scope.outputs.boot-parts }})
@@ -1389,7 +1406,7 @@ jobs:
       # A pull request's boot tests are those its changes reach, compared
       # with main's commit under the merge commit, and the number of
       # machines they need; ob lists each changed file and what it adds.
-      # Everything else runs all of them on thirty-two (MOST_PARTS in
+      # Everything else runs all of them on thirty-six (MOST_PARTS in
       # test/affected.rs, whose unit test reads the number here), and a
       # pull request of documentation alone runs none.
       - name: Choose the boot tests
@@ -1402,7 +1419,7 @@ jobs:
           elif [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             ./ob test boot --affected HEAD^1 --plan | tee -a "$GITHUB_OUTPUT"
           else
-            printf 'parts=32\nshards=[%s]\n' "$(seq -s, 1 32)" | tee -a "$GITHUB_OUTPUT"
+            printf 'parts=36\nshards=[%s]\n' "$(seq -s, 1 36)" | tee -a "$GITHUB_OUTPUT"
           fi
 
       # A pull request runs the benchmarks when its changes reach what
@@ -1819,7 +1836,10 @@ jobs:
           - name: Windows
             os: windows-2025
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    # Windows takes about an hour and a half: DukUI is built for each
+    # profile, for Dukovo and for the host, and once more with the Action's
+    # own SDK.
+    timeout-minutes: 150
     defaults:
       run:
         shell: bash
@@ -1903,12 +1923,14 @@ jobs:
       - name: Take the developer key
         run: dukovo key use "$RUNNER_TEMP/sdk/developer.key"
 
+      # On macOS only the reproducible one is the other hosts' (ADR 1241).
       - name: The counter, packed
         run: |
           mkdir "$RUNNER_TEMP/apps" "$RUNNER_TEMP/dkv"
           cd "$RUNNER_TEMP/apps"
           dukovo new counter --from counter
           cd counter
+          dukovo pack --reproducible --out "$RUNNER_TEMP/dkv/reproducible.dkv"
           dukovo pack --out "$RUNNER_TEMP/dkv/counter.dkv"
 
       # Neither opens a window, which these computers may have no screen for.
@@ -1963,7 +1985,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: sdk-counter-${{ matrix.name }}
-          path: ${{ runner.temp }}/dkv/counter.dkv
+          path: ${{ runner.temp }}/dkv
           retention-days: 3
 
       # From here on this is the job of an app's repository, as `dukovo new
@@ -2038,9 +2060,11 @@ jobs:
 
       - name: Compare the counter of the three hosts
         run: |
-          sha256sum counters/*/counter.dkv
-          cmp counters/sdk-counter-Linux/counter.dkv counters/sdk-counter-macOS/counter.dkv
-          cmp counters/sdk-counter-Linux/counter.dkv counters/sdk-counter-Windows/counter.dkv
+          sha256sum counters/*/*.dkv
+          cd counters
+          cmp sdk-counter-Linux/reproducible.dkv sdk-counter-macOS/reproducible.dkv
+          cmp sdk-counter-Linux/reproducible.dkv sdk-counter-Windows/reproducible.dkv
+          cmp sdk-counter-Linux/counter.dkv sdk-counter-Windows/counter.dkv
 
   # The one check main's ruleset requires: it passes when every job above
   # passed, or was skipped on purpose, so that a job can be added, renamed

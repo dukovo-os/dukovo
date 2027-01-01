@@ -42,9 +42,12 @@
 //! Let go over a window whose offer took a kind and an action, the drag is
 //! dropped there: the window hears `drop`, the source `dnd_drop_performed`,
 //! and `dnd_finished` once the window finishes with the offer. The window
-//! has the keyboard from then on, for what it may ask. Let go anywhere else,
-//! or when Escape is pressed, or the window the drag started from, what it
-//! drags with or the program goes, the source hears `cancelled`. A drag
+//! has the keyboard from then on, for what it may ask. Let go off the
+//! program's own windows where nothing takes it, the source hears
+//! `dnd_drop_performed` and then `cancelled`. Let go on one of its windows
+//! that does not take it, or when Escape is pressed, or the window the drag
+//! started from, what it drags with or the program goes, the source hears
+//! `cancelled` alone. A drag
 //! asked for while one runs, or with no press of the program's holding the
 //! pointer, is canceled at once, and the desktop's log says why
 //! (`clipboard: ... may not drag: ...`).
@@ -424,9 +427,18 @@ impl Clipboard {
         let Some(drag) = self.drag.take() else { return };
         drag.unhook();
         let Drag { source, over, held, .. } = drag;
-        let Some(over) = over else { return source.cancelled() };
+        // A program that drags between its own windows cannot tell from a
+        // cancel alone whether what it dragged was let go off them or given
+        // up: for the first, it hears first that a drop was made.
+        let Some(over) = over else {
+            said_dropped(&source);
+            return source.cancelled();
+        };
         let version = over.offers.first().map_or(3, |(_, offer)| offer.version());
         if !over.taking.with(|took| took.takes(version)) {
+            if over.across {
+                said_dropped(&source);
+            }
             over.leave();
             return source.cancelled();
         }
@@ -441,9 +453,7 @@ impl Clipboard {
             self.inputs.brought(&program.id(), monotonic_ns());
         }
         self.dropped_on = Some(over.surface);
-        if source.version() >= 3 {
-            source.dnd_drop_performed();
-        }
+        said_dropped(&source);
     }
 
     /// Ends the drag with nothing dropped: the window it is over hears
@@ -455,6 +465,13 @@ impl Clipboard {
             over.leave();
         }
         drag.source.cancelled();
+    }
+}
+
+/// Tells `source` that a drop was made, if its version has the word for it.
+fn said_dropped(source: &WlDataSource) {
+    if source.version() >= 3 {
+        source.dnd_drop_performed();
     }
 }
 

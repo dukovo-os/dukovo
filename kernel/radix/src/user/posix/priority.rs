@@ -319,6 +319,9 @@ pub(super) fn thread_named(user: &UserRef, number: u64) -> Result<Named> {
     if let Some((thread, target)) = find_thread(me, number) {
         return Ok((thread, target, true));
     }
+    if me.confinement().confined() {
+        return Err(error(Kernel::NoSuchProcess));
+    }
     let process = with_tree(|tree| -> Result<Option<(ProcessRef, bool)>> {
         join(tree, me)?;
         let permitted = may_reach(tree, me.number(), number, Reach::Schedule);
@@ -340,6 +343,9 @@ pub(super) fn thread_named(user: &UserRef, number: u64) -> Result<Named> {
 /// `priority` says, and whether the caller may change each.
 fn threads_named(user: &UserRef, which: PriorityWhich, who: u64) -> Result<Vec<Named, Kmalloc>> {
     let mut threads = Vec::new_in(kmalloc());
+    if which != PriorityWhich::Process && user.process.confinement().confined() {
+        return Err(error(Kernel::NoSuchProcess));
+    }
     if which == PriorityWhich::Process {
         threads.try_reserve(1).map_err(|_| error(Kernel::NoMemory))?;
         let _ = threads.push_within_capacity(thread_named(user, who)?);

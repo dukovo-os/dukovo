@@ -23,7 +23,7 @@ use super::asked::{Handed, Ready, Told};
 use super::contract::{Autosave, Document, DocumentError, Loaded};
 use super::disk::{self, Done, FileNow, Found, Job, Moved, NotInFile, NotWritten, Target, Turns};
 use super::doc::{DocChange, DocState};
-use super::drafts::{About, Draft, Drafts, Tells};
+use super::drafts::{About, Draft, Drafts, Tells, own_kind};
 use super::keeper::{self, Keep};
 use super::saving::{Hold, Rules, Save, Saving, To};
 use super::system_file::SystemFile;
@@ -31,10 +31,11 @@ use crate::command::{AnyCommand, Attributes};
 use crate::component::Declare;
 use crate::cx::ModelCx;
 use crate::file::Stamp;
+use crate::recording::kept::{Own, Unkept, own_commands, own_record, own_variants};
 use crate::subscription::{Subscriptions, at};
 use crate::{
     Carried, Commands, DateTime, FileErrorKind, FileKind, FileMistake, FileRef, FileSaving, Model,
-    ModelCommands, NotChecked, NotSaved, SavedAsAdministrator, Text, log,
+    ModelCommands, NotChecked, NotSaved, SavedAsAdministrator, Text, log, system,
 };
 
 /// How long a copy of a document may take on the thread that draws the
@@ -60,7 +61,14 @@ pub(super) enum Touched {
 pub(crate) struct Held<T> {
     value: T,
     number: u64,
+    /// What of the file could not be read, for a document that DukUI put
+    /// another in the place of. An edit leaves that as it is.
+    lossy: Option<Lossy>,
 }
+
+/// What of its file a document does not hold, if it does not hold all.
+#[derive(Clone)]
+struct Lossy(Option<Text>);
 
 impl<T> Held<T> {
     pub(super) fn into_value(self) -> T {
@@ -69,19 +77,31 @@ impl<T> Held<T> {
 
     pub(super) fn new(value: T) -> Held<T> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        Held { value, number: NEXT.fetch_add(1, Ordering::Relaxed) }
+        Held { value, number: NEXT.fetch_add(1, Ordering::Relaxed), lossy: None }
     }
 }
 
 impl<T: Clone> Clone for Held<T> {
     fn clone(&self) -> Held<T> {
-        Held { value: self.value.clone(), number: self.number }
+        Held { value: self.value.clone(), number: self.number, lossy: self.lossy.clone() }
     }
 }
 
 impl<T> PartialEq for Held<T> {
     fn eq(&self, other: &Held<T>) -> bool {
         self.number == other.number
+    }
+}
+
+/// None: a command of the app's own has it, which a recording that is played
+/// makes again.
+impl<T> Own for Held<T> {
+    fn keep(&self) -> Result<serde_json::Value, Unkept> {
+        Err(Unkept::of::<Held<T>>())
+    }
+
+    fn back(_: &serde_json::Value) -> Option<Held<T>> {
+        None
     }
 }
 
@@ -173,6 +193,8 @@ pub(crate) enum Looked<T> {
     Unread(DocumentError),
 }
 
+own_variants!(Looked<T: Document> { Same; Changed(found), Gone { in_trash }, Unread(error) });
+
 impl<T: Document> Looked<T> {
     /// Looks at `file`, which was `stamp`. One that changed is as it was
     /// unless it `reads` it again.
@@ -199,6 +221,8 @@ pub(crate) enum NotTaken {
     Unread(DocumentError),
 }
 
+own_variants!(NotTaken {; NotKept(why), Unread(error) });
+
 /// Why the document did not go on with the file that the person chose, or
 /// with what its own held before.
 #[derive(Clone, Debug, PartialEq)]
@@ -219,6 +243,8 @@ pub(crate) struct Manner {
     /// window.
     pub(crate) on_leaving: bool,
 }
+
+own_record!(Manner { in_place, on_leaving });
 
 impl Default for Manner {
     fn default() -> Manner {
@@ -307,6 +333,14 @@ pub(super) struct Saves {
     /// For a save that waits for the write under way, whether nobody but a
     /// client or a web page asked for it: that write is not theirs.
     pub(super) wished_outside: Option<bool>,
+    /// What the file was as they were asked whose changes to keep.
+    asked_of: Option<Stamp>,
+    /// Whether the document came back from a draft that spells it in another
+    /// encoding than its file, which cannot spell all of it.
+    pub(super) is_respelled: bool,
+    /// Whether the file has what was written last, but the disk did not say
+    /// that it is there after a power cut.
+    may_not_last: bool,
 }
 
 impl Saves {
@@ -330,7 +364,7 @@ impl Saves {
             stamp: None,
             moved: None,
             moved_meanwhile: false,
-            draft: means.drafts.as_ref().map(|drafts| drafts.draft(&means.id)),
+            draft: means.drafts.as_ref().and_then(|drafts| drafts.draft(&means.id)),
             means,
             begun: false,
             writes_as: None,
@@ -338,12 +372,40 @@ impl Saves {
             look_again: false,
             over: false,
             wished_outside: None,
+            asked_of: None,
+            is_respelled: false,
+            may_not_last: false,
         }
+    }
+
+    /// Whether Save asks where to: also for a file that is gone and is not to
+    /// be made again where it was, since the person threw it away or the
+    /// document may not or cannot be written to it.
+    pub(super) fn asks_where(&self) -> bool {
+        let may_change = self.file.as_ref().is_some_and(FileRef::may_change);
+        let may_be_written = may_change && self.why_only_read().is_none();
+        let may_be_made = !self.in_trash && may_be_written && self.kind.is_some();
+        self.saving.asks_where() || self.saving.is_held_by(Hold::Gone) && !may_be_made
+    }
+
+    /// Has the next write go over whatever is there of the file, as the
+    /// person asked at `now`.
+    fn writes_over(&mut self, now: DateTime) {
+        self.over = true;
+        // Of a file that is gone they saw nothing.
+        self.asked_of = self.asked_of.filter(|_| !self.saving.is_held_by(Hold::Gone));
+        self.saving.is_free(now);
+        self.check_file();
+    }
+
+    /// Its draft, if it may have one.
+    pub(super) fn draft(&self) -> Option<&Draft> {
+        self.draft.as_ref()
     }
 
     /// The ID of its draft, for the window that comes back.
     pub(super) fn draft_id(&self) -> Option<&str> {
-        self.draft.as_ref().map(Draft::id)
+        self.draft().map(Draft::id)
     }
 
     fn state(&self) -> DocState {
@@ -373,17 +435,20 @@ impl Saves {
             after_rest.then_some(Kept::Resumed)
         };
         let file = self.file.clone()?;
-        let stamp = self.stamp.filter(|_| !self.over);
+        let previous = self.stamp.filter(|_| !self.over);
         Some(Target {
-            previous: stamp.map(|stamp| (file.clone(), stamp)),
+            previous: previous.map(|stamp| (file.clone(), stamp)),
             file,
             kind: self.kind?,
-            stamp,
+            // What the person saw of the other program's is written over, and
+            // nothing that it wrote later, as while the disk was full.
+            stamp: if self.over { self.asked_of } else { self.stamp },
             moves: Some(self.turns.moves()),
             keeper: self.means.keeper.clone().filter(|_| versions),
             before,
             must_keep: self.over && self.unkept(versions).is_none(),
             by_person,
+            may_not_last: self.may_not_last,
             spares: None,
         })
     }
@@ -402,6 +467,7 @@ impl Saves {
             before: Some(Kept::LeftOut),
             must_keep: false,
             by_person: true,
+            may_not_last: false,
             spares: self.file.clone().zip(self.only_read.clone()),
         }
     }
@@ -438,6 +504,8 @@ impl Saves {
             stamp: self.stamp.map(Stamp::keep),
             detail: detail.map_or_else(String::new, &words),
             lossy: self.lossy.as_ref().filter(|_| self.saving.is_held_by(Hold::Lossy)).map(&words),
+            respelled: self.is_respelled,
+            may_not_last: self.may_not_last,
             ..About::default()
         };
         Some((draft, about))
@@ -451,6 +519,9 @@ impl Saves {
     /// The file holds the document: it was read from it just now, as `found`.
     fn is_as_found(&mut self, found: &Found<()>) {
         (self.stamp, self.written) = (Some(found.stamp), found.written);
+        // What it holds is another program's, and becomes a version before
+        // the document's own is written over it, as after Undo.
+        self.begun = false;
         self.saving_by = found.saving.clone();
         self.is_read_as(found.loaded.lossy.clone(), found.loaded.only_read.clone());
     }
@@ -473,7 +544,9 @@ impl Saves {
 
     /// The file holds what the document held, whatever was said of it.
     fn is_settled(&mut self) {
-        (self.trouble, self.theirs, self.unkept, self.over) = (None, None, None, false);
+        (self.trouble, self.theirs, self.unkept) = (None, None, None);
+        (self.over, self.asked_of) = (false, None);
+        (self.is_respelled, self.may_not_last) = (false, false);
     }
 
     /// Holds a file that may not be written, or that the document has no way
@@ -505,6 +578,9 @@ pub(crate) struct Open<T> {
     /// Whether a new document had nothing in it at a revision, since looking
     /// takes a while.
     was_blank: Cell<Option<(u64, bool)>>,
+    /// Whether there was something to print at a revision, for the same
+    /// reason.
+    had_job: Cell<Option<(u64, bool)>>,
 }
 
 impl<T: Document> Open<T> {
@@ -518,6 +594,7 @@ impl<T: Document> Open<T> {
             reads_again: true,
             is_asked: false,
             was_blank: Cell::default(),
+            had_job: Cell::default(),
         }
     }
 
@@ -580,15 +657,23 @@ impl<T: Document> Open<T> {
             saves.stamp = now.filter(|_| as_it_was);
             match now {
                 None => saves.saving.held(Hold::Gone),
-                Some(_) if !as_it_was => saves.saving.held(Hold::Conflict),
+                Some(_) if !as_it_was => {
+                    saves.saving.held(Hold::Conflict);
+                    saves.asked_of = now;
+                }
                 Some(_) => saves.check_file(),
             }
+            saves.may_not_last = about.may_not_last;
             if let Some(what) = &about.lossy {
                 saves.lossy = Some(Text::data(what));
                 saves.saving.held(Hold::Lossy);
             }
             if !fits(&value, saves.kind) {
                 saves.saving.held(Hold::Unfit);
+            }
+            if about.respelled {
+                saves.is_respelled = true;
+                saves.saving.held(Hold::Refused);
             }
         }
         saves.saving.is_as_in_draft();
@@ -658,11 +743,25 @@ impl<T: Document> Open<T> {
         if let Some((_, was)) = self.was_blank.get().filter(|(looked, _)| *looked == revision) {
             return was;
         }
-        let kind = T::writes().into_iter().find(|kind| !kind.is_package());
+        // Another kind may leave out all there is. A package is not made to
+        // see it: one that was changed is taken for something.
+        let kind = own_kind::<T>().ok().filter(|kind| !kind.is_package());
         let bytes = |value: &T| disk::bytes(value, kind?).ok();
         let is = bytes(&self.value).is_some_and(|now| Some(now) == bytes(&T::default()));
         self.was_blank.set(Some((revision, is)));
         is
+    }
+
+    /// Whether Print has something to print.
+    pub(super) fn prints(&self) -> bool {
+        let Some(saves) = &self.saves else { return self.value.print_job().is_some() };
+        let revision = saves.saving.revision();
+        if let Some((_, had)) = self.had_job.get().filter(|(looked, _)| *looked == revision) {
+            return had;
+        }
+        let has = self.value.print_job().is_some();
+        self.had_job.set(Some((revision, has)));
+        has
     }
 
     /// Why what the person leaves out of the file would not be a version of
@@ -718,7 +817,12 @@ impl<T: Document> Open<T> {
         let before = std::mem::replace(&mut self.value, value);
         // One of before it had this name, or that place, does not know.
         self.is_placed();
-        cx.undo(Act::Put(Held::new(before)));
+        let lossy = self
+            .saves
+            .as_ref()
+            .and_then(|saves| saves.lossy.clone().filter(|_| saves.saving.is_held_by(Hold::Lossy)));
+        cx.undo(Act::Put(Held { lossy: Some(Lossy(lossy)), ..Held::new(before) }));
+        self.had_job.set(None);
         cx.touched(Touched::Replaced(change));
     }
 
@@ -752,6 +856,7 @@ impl<T: Document> Open<T> {
             None => (None, None),
         };
         self.told = Told::default();
+        self.had_job.set(None);
         self.is_placed();
         Loaded { document, lossy: before.0, only_read: before.1 }
     }
@@ -823,6 +928,11 @@ impl<T: Document> Open<T> {
     /// The person saves it over its file.
     pub(super) fn save(&mut self, cx: &mut ModelCx<Open<T>>) {
         self.finish(cx);
+        if let Some(saves) = &mut self.saves
+            && saves.saving.is_held_by(Hold::Gone)
+        {
+            saves.writes_over(cx.now());
+        }
         self.write_by_person(cx);
     }
 
@@ -981,8 +1091,10 @@ impl<T: Document> Open<T> {
         let is_asked = std::mem::take(&mut self.is_asked);
         match looked {
             Looked::Same => {
-                // It was away and is there again.
-                if [Hold::Failed, Hold::Gone].iter().any(|&hold| saves.saving.is_held_by(hold)) {
+                // It was away and is there again. One that may not last was
+                // there all along, and is written again after a while.
+                let has_failed = saves.saving.is_held_by(Hold::Failed) && !saves.may_not_last;
+                if has_failed || saves.saving.is_held_by(Hold::Gone) {
                     saves.trouble = None;
                     saves.saving.is_free(cx.now());
                     saves.check_file();
@@ -991,6 +1103,7 @@ impl<T: Document> Open<T> {
             Looked::Changed(found) if saves.saving.is_edited() => {
                 saves.saving.held(Hold::Conflict);
                 (saves.trouble, saves.theirs) = (None, found.written);
+                saves.asked_of = Some(found.stamp);
             }
             Looked::Changed(found) => {
                 let change = if is_asked { DocChange::Reread } else { DocChange::Reloaded };
@@ -1004,6 +1117,7 @@ impl<T: Document> Open<T> {
                 let in_draft = saves.saving.is_in_draft();
                 let hold = if error.file.is_some() { Hold::Failed } else { Hold::Conflict };
                 saves.saving.held(hold);
+                saves.asked_of = None;
                 saves.trouble = Some(Trouble::of(error, in_draft));
             }
         }
@@ -1046,7 +1160,7 @@ impl<T: Document> Open<T> {
     fn drop_draft(&mut self, cx: &mut ModelCx<Open<T>>) {
         let Some(saves) = &mut self.saves else { return };
         let (id, tells) = (Drafts::id(cx.random()), saves.means.tells());
-        let next = saves.means.drafts.as_ref().map(|drafts| drafts.draft(&id));
+        let next = saves.means.drafts.as_ref().and_then(|drafts| drafts.draft(&id));
         if let Some(draft) = std::mem::replace(&mut saves.draft, next) {
             let end = move || {
                 if draft.end() {
@@ -1148,13 +1262,17 @@ impl Saves {
     /// did not just move.
     fn not_written(&mut self, why: NotInFile, in_draft: bool) -> Option<Hold> {
         let NotInFile { why, stamp } = why;
+        self.may_not_last |= stamp.is_some();
         if let Some(stamp) = stamp {
             // What is there is the document's own.
             self.takes_stamp(stamp);
             self.over = false;
         }
         let (hold, error) = match why {
-            NotWritten::Changed => (Hold::Conflict, None),
+            NotWritten::Changed => {
+                (self.over, self.asked_of) = (false, None);
+                (Hold::Conflict, None)
+            }
             NotWritten::Gone if self.moved_meanwhile => return None,
             NotWritten::Gone => (Hold::Gone, None),
             NotWritten::NotKept(why) => {
@@ -1209,8 +1327,12 @@ impl<T: Document> Model for Open<T> {
                 self.changed(now);
                 cx.touched(Touched::Content);
             }
-            Act::Put(value) => {
-                self.put(value.value, DocChange::Reverted, cx);
+            Act::Put(held) => {
+                self.put(held.value, DocChange::Reverted, cx);
+                if let Some((saves, Lossy(lossy))) = self.saves.as_mut().zip(held.lossy) {
+                    saves.saving.is_whole(lossy.is_none());
+                    saves.lossy = lossy;
+                }
                 self.changed(now);
             }
             Act::Restore(value, lossy) => {
@@ -1270,7 +1392,7 @@ impl<T: Document> Model for Open<T> {
                 if let Some(saves) = &mut self.saves {
                     // One in the Trash is the document's no more, which is
                     // written where it was if the person says so.
-                    if file_work::trash::is_in_one(&file.path().to_string_lossy()) {
+                    if file_work::trash::holds(&file.place().to_string_lossy()) {
                         saves.saving.held(Hold::Gone);
                         (saves.trouble, saves.in_trash) = (None, true);
                     } else {
@@ -1289,9 +1411,7 @@ impl<T: Document> Model for Open<T> {
             }
             Act::KeepMine => {
                 if let Some(saves) = &mut self.saves {
-                    saves.over = true;
-                    saves.saving.is_free(now);
-                    saves.check_file();
+                    saves.writes_over(now);
                 }
                 self.write_by_person(cx);
                 cx.touched(Touched::Status);
@@ -1326,7 +1446,11 @@ impl<T: Document> Model for Open<T> {
 
     fn subscriptions(&self) -> Subscriptions<Act<T>> {
         let next = self.saves.as_ref().and_then(|saves| saves.saving.next());
-        Subscriptions::none().add(next.map(|next| at(next, |_| Act::Due).in_background()))
+        // With the clock set back, `next` may be a long time off, which a
+        // look at what is due makes good.
+        Subscriptions::none()
+            .add(next.map(|next| at(next, |_| Act::Due).in_background()))
+            .add(next.map(|_| system::events(|_| Act::Due)))
     }
 
     fn declare(d: &mut Declare<Open<T>>) {
@@ -1339,42 +1463,40 @@ impl<T: Document> ModelCommands for Act<T> {
 }
 
 impl<T: Document> Commands for Act<T> {
-    fn id(&self) -> &'static str {
-        match self {
-            Act::Edited => "dukui-document.edited",
-            Act::Put(_) => "dukui-document.put",
-            Act::Restore(..) => "dukui-document.restore",
-            Act::Due => "dukui-document.due",
-            Act::Keep => "dukui-document.keep",
-            Act::Left => "dukui-document.left",
-            Act::Save => "dukui-document.save",
-            Act::SaveAs(..) => "dukui-document.save-as",
-            Act::Went(_) => "dukui-document.went",
-            Act::Bytes(_) => "dukui-document.bytes",
-            Act::Judged(_) => "dukui-document.judged",
-            Act::Answered(_) => "dukui-document.answered",
-            Act::ToMistake => "dukui-document.to-mistake",
-            Act::ByAdministrator(_) => "dukui-document.by-administrator",
-            Act::ReadSaved => "dukui-document.read-saved",
-            Act::Unsave => "dukui-document.unsave",
-            Act::Unsaved(_) => "dukui-document.unsaved",
-            Act::TookBack(_) => "dukui-document.took-back",
-            Act::ToLine(_) => "dukui-document.to-line",
-            Act::ReadsAgain(_) => "dukui-document.reads-again",
-            Act::Reread(_) => "dukui-document.reread",
-            Act::Unread(_) => "dukui-document.unread",
-            Act::Look => "dukui-document.look",
-            Act::Looked(..) => "dukui-document.looked",
-            Act::Moved(_) => "dukui-document.moved",
-            Act::KeepMine => "dukui-document.keep-mine",
-            Act::UseTheirs => "dukui-document.use-theirs",
-            Act::Took(_) => "dukui-document.took",
-            Act::Flatten => "dukui-document.flatten",
-            Act::LeaveOut => "dukui-document.leave-out",
-            Act::LeftOut(_) => "dukui-document.left-out",
-            Act::Done => "dukui-document.done",
-            Act::Manner(_) => "dukui-document.manner",
-        }
+    own_commands! {
+        "dukui-document.edited" => Edited,
+        "dukui-document.put" => Put(value),
+        "dukui-document.restore" => Restore(value, lossy),
+        "dukui-document.due" => Due,
+        "dukui-document.keep" => Keep,
+        "dukui-document.left" => Left,
+        "dukui-document.save" => Save,
+        "dukui-document.save-as" => SaveAs(file, flattens),
+        "dukui-document.went" => Went(done),
+        "dukui-document.bytes" => Bytes(ready),
+        "dukui-document.judged" => Judged(found),
+        "dukui-document.answered" => Answered(is_yes),
+        "dukui-document.to-mistake" => ToMistake,
+        "dukui-document.by-administrator" => ByAdministrator(went),
+        "dukui-document.read-saved" => ReadSaved,
+        "dukui-document.unsave" => Unsave,
+        "dukui-document.unsaved" => Unsaved(went),
+        "dukui-document.took-back" => TookBack(took),
+        "dukui-document.to-line" => ToLine(line),
+        "dukui-document.reads-again" => ReadsAgain(does),
+        "dukui-document.reread" => Reread(loaded),
+        "dukui-document.unread" => Unread(loaded),
+        "dukui-document.look" => Look,
+        "dukui-document.looked" => Looked(stamp, looked),
+        "dukui-document.moved" => Moved(moved),
+        "dukui-document.keep-mine" => KeepMine,
+        "dukui-document.use-theirs" => UseTheirs,
+        "dukui-document.took" => Took(took),
+        "dukui-document.flatten" => Flatten,
+        "dukui-document.leave-out" => LeaveOut,
+        "dukui-document.left-out" => LeftOut(kept),
+        "dukui-document.done" => Done,
+        "dukui-document.manner" => Manner(manner),
     }
 
     fn attributes(&self) -> Attributes {

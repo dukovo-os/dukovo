@@ -21,22 +21,6 @@ test_multiprocessing_spawn
 # (EOPNOTSUPP); ftplib's abort() sends ABOR that way.
 test.test_ftplib.TestFTPClass.test_abort
 
-# mmap(2) of a file in /tmp, which is tmpfs: Radix maps files of disk
-# filesystems only, and says ENODEV (deferred work).
-test.test_mmap.MmapTests.test_access_parameter
-test.test_mmap.MmapTests.test_basic
-test.test_mmap.MmapTests.test_entire_file
-test.test_mmap.MmapTests.test_find_end
-test.test_mmap.MmapTests.test_flush_parameters
-test.test_mmap.MmapTests.test_io_methods
-test.test_mmap.MmapTests.test_mmap_closed_by_int_scenarios
-test.test_mmap.MmapTests.test_move
-test.test_mmap.MmapTests.test_offset
-test.test_mmap.MmapTests.test_repr
-test.test_mmap.MmapTests.test_rfind
-test.test_mmap.MmapTests.test_tougher_find
-test.test_mmap.MmapTests.test_trackfd_parameter
-
 # RFC 3542's IPv6 ancillary data (IPV6_RECVHOPLIMIT, IPV6_RECVTCLASS):
 # smoltcp does not give a datagram's hop limit or traffic class to its
 # socket, so Radix does not have the options (ENOPROTOOPT).
@@ -111,125 +95,6 @@ test.test_sysconfig.MakefileTests.test_get_makefile_filename
 test.test_sysconfig.TestSysConfig.test_get_config_h_filename
 test.test_sysconfig.TestSysConfig.test_srcdir
 
-# dbm.sqlite3 opens its database in WAL mode, whose index SQLite's unix
-# VFS keeps in a shared writable mapping of the -shm file: Radix maps a
-# file writable and shared in /dev/shm only (ADR 0511), so every write
-# fails with "disk I/O error" (deferred work: shared writable mappings of
-# files). dbm tries dbm.sqlite3 first, and the bundle has no gdbm or
-# ndbm, so the tests of dbm and shelve that open a database use it; the
-# classes of test_dbm_sqlite3 are listed whole, as each of their tests
-# writes.
-test.test_dbm_sqlite3.CorruptDatabase.*
-test.test_dbm_sqlite3.DataTypes.*
-test.test_dbm_sqlite3.Misuse.*
-test.test_dbm_sqlite3.ReadOnly.*
-test.test_dbm_sqlite3.ReadOnlyFilesystem.*
-test.test_dbm_sqlite3.ReadWrite.*
-test.test_dbm.TestCase_sqlite3.test_anydbm_access
-test.test_dbm.TestCase_sqlite3.test_anydbm_creation
-test.test_dbm.TestCase_sqlite3.test_anydbm_creation_n_file_exists_with_invalid_contents
-test.test_dbm.TestCase_sqlite3.test_anydbm_keys
-test.test_dbm.TestCase_sqlite3.test_anydbm_modification
-test.test_dbm.TestCase_sqlite3.test_anydbm_read
-test.test_dbm.TestCase_sqlite3.test_anydbm_readonly_reorganize
-test.test_dbm.TestCase_sqlite3.test_anydbm_reorganize_decreased_size
-test.test_dbm.TestCase_sqlite3.test_anydbm_reorganize_not_changed_content
-test.test_dbm.TestCase_sqlite3.test_clear
-test.test_dbm.TestCase_sqlite3.test_empty_value
-test.test_dbm.TestCase_sqlite3.test_keys
-test.test_dbm.TestCase_sqlite3.test_open_with_bytes
-test.test_dbm.TestCase_sqlite3.test_open_with_pathlib_path
-test.test_dbm.TestCase_sqlite3.test_open_with_pathlib_path_bytes
-test.test_dbm.WhichDBTestCase.test_whichdb
-test.test_dbm.WhichDBTestCase.test_whichdb_sqlite3
-test.test_shelve.TestCase.test_ascii_file_shelf
-test.test_shelve.TestCase.test_binary_file_shelf
-test.test_shelve.TestCase.test_bytes_path_file_shelf
-test.test_shelve.TestCase.test_custom_incomplete_deserializer
-test.test_shelve.TestCase.test_custom_serializer_and_deserializer
-test.test_shelve.TestCase.test_open_template
-test.test_shelve.TestCase.test_pathlib_bytes_path_file_shelf
-test.test_shelve.TestCase.test_pathlib_path_file_shelf
-test.test_shelve.TestCase.test_proto2_file_shelf
-test.test_shelve.TestProto0File_sqlite3Shelve.test_bool
-test.test_shelve.TestProto0File_sqlite3Shelve.test_constructor
-test.test_shelve.TestProto0File_sqlite3Shelve.test_get
-test.test_shelve.TestProto0File_sqlite3Shelve.test_items
-test.test_shelve.TestProto0File_sqlite3Shelve.test_keys
-test.test_shelve.TestProto0File_sqlite3Shelve.test_len
-test.test_shelve.TestProto0File_sqlite3Shelve.test_pop
-test.test_shelve.TestProto0File_sqlite3Shelve.test_popitem
-test.test_shelve.TestProto0File_sqlite3Shelve.test_read
-test.test_shelve.TestProto0File_sqlite3Shelve.test_setdefault
-test.test_shelve.TestProto0File_sqlite3Shelve.test_update
-test.test_shelve.TestProto0File_sqlite3Shelve.test_values
-test.test_shelve.TestProto0File_sqlite3Shelve.test_write
-test.test_shelve.TestProto1File_sqlite3Shelve.test_bool
-test.test_shelve.TestProto1File_sqlite3Shelve.test_constructor
-test.test_shelve.TestProto1File_sqlite3Shelve.test_get
-test.test_shelve.TestProto1File_sqlite3Shelve.test_items
-test.test_shelve.TestProto1File_sqlite3Shelve.test_keys
-test.test_shelve.TestProto1File_sqlite3Shelve.test_len
-test.test_shelve.TestProto1File_sqlite3Shelve.test_pop
-test.test_shelve.TestProto1File_sqlite3Shelve.test_popitem
-test.test_shelve.TestProto1File_sqlite3Shelve.test_read
-test.test_shelve.TestProto1File_sqlite3Shelve.test_setdefault
-test.test_shelve.TestProto1File_sqlite3Shelve.test_update
-test.test_shelve.TestProto1File_sqlite3Shelve.test_values
-test.test_shelve.TestProto1File_sqlite3Shelve.test_write
-test.test_shelve.TestProto2File_sqlite3Shelve.test_bool
-test.test_shelve.TestProto2File_sqlite3Shelve.test_constructor
-test.test_shelve.TestProto2File_sqlite3Shelve.test_get
-test.test_shelve.TestProto2File_sqlite3Shelve.test_items
-test.test_shelve.TestProto2File_sqlite3Shelve.test_keys
-test.test_shelve.TestProto2File_sqlite3Shelve.test_len
-test.test_shelve.TestProto2File_sqlite3Shelve.test_pop
-test.test_shelve.TestProto2File_sqlite3Shelve.test_popitem
-test.test_shelve.TestProto2File_sqlite3Shelve.test_read
-test.test_shelve.TestProto2File_sqlite3Shelve.test_setdefault
-test.test_shelve.TestProto2File_sqlite3Shelve.test_update
-test.test_shelve.TestProto2File_sqlite3Shelve.test_values
-test.test_shelve.TestProto2File_sqlite3Shelve.test_write
-test.test_shelve.TestProto3File_sqlite3Shelve.test_bool
-test.test_shelve.TestProto3File_sqlite3Shelve.test_constructor
-test.test_shelve.TestProto3File_sqlite3Shelve.test_get
-test.test_shelve.TestProto3File_sqlite3Shelve.test_items
-test.test_shelve.TestProto3File_sqlite3Shelve.test_keys
-test.test_shelve.TestProto3File_sqlite3Shelve.test_len
-test.test_shelve.TestProto3File_sqlite3Shelve.test_pop
-test.test_shelve.TestProto3File_sqlite3Shelve.test_popitem
-test.test_shelve.TestProto3File_sqlite3Shelve.test_read
-test.test_shelve.TestProto3File_sqlite3Shelve.test_setdefault
-test.test_shelve.TestProto3File_sqlite3Shelve.test_update
-test.test_shelve.TestProto3File_sqlite3Shelve.test_values
-test.test_shelve.TestProto3File_sqlite3Shelve.test_write
-test.test_shelve.TestProto4File_sqlite3Shelve.test_bool
-test.test_shelve.TestProto4File_sqlite3Shelve.test_constructor
-test.test_shelve.TestProto4File_sqlite3Shelve.test_get
-test.test_shelve.TestProto4File_sqlite3Shelve.test_items
-test.test_shelve.TestProto4File_sqlite3Shelve.test_keys
-test.test_shelve.TestProto4File_sqlite3Shelve.test_len
-test.test_shelve.TestProto4File_sqlite3Shelve.test_pop
-test.test_shelve.TestProto4File_sqlite3Shelve.test_popitem
-test.test_shelve.TestProto4File_sqlite3Shelve.test_read
-test.test_shelve.TestProto4File_sqlite3Shelve.test_setdefault
-test.test_shelve.TestProto4File_sqlite3Shelve.test_update
-test.test_shelve.TestProto4File_sqlite3Shelve.test_values
-test.test_shelve.TestProto4File_sqlite3Shelve.test_write
-test.test_shelve.TestProto5File_sqlite3Shelve.test_bool
-test.test_shelve.TestProto5File_sqlite3Shelve.test_constructor
-test.test_shelve.TestProto5File_sqlite3Shelve.test_get
-test.test_shelve.TestProto5File_sqlite3Shelve.test_items
-test.test_shelve.TestProto5File_sqlite3Shelve.test_keys
-test.test_shelve.TestProto5File_sqlite3Shelve.test_len
-test.test_shelve.TestProto5File_sqlite3Shelve.test_pop
-test.test_shelve.TestProto5File_sqlite3Shelve.test_popitem
-test.test_shelve.TestProto5File_sqlite3Shelve.test_read
-test.test_shelve.TestProto5File_sqlite3Shelve.test_setdefault
-test.test_shelve.TestProto5File_sqlite3Shelve.test_update
-test.test_shelve.TestProto5File_sqlite3Shelve.test_values
-test.test_shelve.TestProto5File_sqlite3Shelve.test_write
-
 # Other gaps of Radix's that these tests find, each in deferred work:
 # scandir's attributes (the file number d_ino), TLS shut down on a slow
 # socket, and subinterpreters' checks of types.
@@ -243,3 +108,11 @@ test.test_os.test_os.TestScandir.test_attributes
 test.test_audit.AuditTest.test_builtin__import__
 test.test_audit.AuditTest.test_import_module
 test.test_audit.AuditTest.test_import_statement
+
+# A race that TCP allows and the test does not expect. It makes the socket
+# buffers 4 KiB, which cannot be set on Dukovo (docs/deferred.md), so that the
+# sender is always waiting when the other end closes. With 64 KiB the end may
+# be read before the reset; asyncio then drops what is left to send, and
+# sendfile() ends as if it had gone. Linux does the same with buffers of that
+# size once the reset comes 20 ms after the end.
+test.test_asyncio.test_sendfile.*.test_sendfile_ssl_close_peer_in_the_middle_closes_transport

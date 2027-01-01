@@ -303,6 +303,13 @@ BSDs, so the copy shares its offset, never has more access than it
 (EACCES), and *O_TRUNC* does nothing. A descriptor not open has no name
 (ENOENT). _/devices/fd_ itself cannot be listed.
 
+An absolute path goes on from the name of a directory's descriptor, for
+every call that takes a path: _/devices/fd/5/data_ is what
+*openat*(5, "data") finds. A process that has let go of its root
+(*confine*, radix-process(2)) gives such a path to a library that opens
+files by name; it finds nothing by any other (ENOENT). *realpath* gives
+the path back by the same name (ADR 1403).
+
 *statvfs* and *fstatvfs* say the filesystem's block size and blocks,
 and how many files and directories it can hold: a tmpfs one for every
 two pages of memory, as on Linux, and the boot filesystem the ones it
@@ -357,7 +364,9 @@ peer or itself.
 Linux's, on the kernel's event queue: an epoll descriptor is a queue, and
 each registration its *poll* watch of a descriptor (ADR 0612). *EPOLLET*,
 *EPOLLONESHOT* and *EPOLLEXCLUSIVE* work as on Linux; an epoll descriptor
-cannot watch another (EINVAL), nor a file or directory (EPERM).
+can watch another, up to five deep (ELOOP past that, and for a loop, ADR
+1402), but not a file or directory (EPERM). At most 32 watch the same one, or 4
+if that one watches another itself (EINVAL).
 
 The kernel's own files are Linux's too, each a descriptor that *read*,
 *poll* and *epoll* take (ADR 0613): *eventfd* (_<sys/eventfd.h>_), a
@@ -408,8 +417,11 @@ wait, however many there are. Radix differs from the BSDs in these ways:
   ENOENT when the queue holds no such watch, and when the description
   has gone.
 - A file or a directory, which is always ready, cannot be watched:
-  *EV_ADD* fails with EPERM, as Linux's *epoll_ctl* does. Nor can another
-  event queue (EINVAL).
+  *EV_ADD* fails with EPERM, as Linux's *epoll_ctl* does. Another event
+  queue can, for reading alone: it can be read while *kevent* on it would
+  return an event. At most five queues stand one above the other, and none
+  watches itself through others (ELOOP, ADR 1402). At most 32 watch the same
+  one, or 4 if that one watches another itself (EINVAL).
 - *fork* shares the queue, as it shares an *epoll* descriptor on Linux;
   the BSDs do not inherit a kqueue. *kqueue* sets no close-on-exec flag:
   *fcntl* does.
@@ -822,11 +834,9 @@ waiting for each other's locks fails with EDEADLK instead.
 the first time the program touches them, and charged to its process's
 resource domain. After a *fork* private pages are shared copy-on-write
 and *MAP_SHARED* ones stay shared, including those first touched after
-the *fork*. *mmap* of a file gives the process its
-own copy of the file's pages, filled as they are touched; a shared
-writable mapping of a file fails with ENODEV, and a read-only one cannot
-be made writable (EACCES). *mprotect* and *munmap*
-work as on Linux, *msync* has nothing to write back, and
+the *fork*. A private *mmap* of a file gives the process its own copy of
+the file's pages, filled as they are touched; a shared one is described
+below. *mprotect* and *munmap* work as on Linux, and
 *posix_madvise* takes advice. Linux's *madvise* takes Linux's: with
 *MADV_DONTNEED* or *MADV_FREE* the pages go, and a page of private
 anonymous memory reads as zeros when touched again (*radix-address-space*(2)'s
@@ -842,6 +852,32 @@ does not give their memory back at once. There are no huge pages, and
 <sys/mman.h> has no *MAP_HUGETLB*; *mmap* given Linux's number for it
 fails with ENOMEM, or EINVAL for a file, as on Linux when none is
 reserved.
+
+## SHARED MAPPINGS OF FILES
+
+A *MAP_SHARED* mapping of a file is the file's own pages in memory, which
+*read*, *write* and every other shared mapping of the file, in any
+process, use too: each sees at once what another stored. Writing needs a
+descriptor open for writing, and *mprotect* cannot add it later (EACCES).
+What a program stores goes to the disk by itself within seconds, in no
+order between pages, and is safe from a power failure once *msync* with
+*MS_SYNC*, or *fsync* of the file, has returned 0; *MS_ASYNC* and
+*MS_INVALIDATE* have nothing to do, as on Linux. If a page could not be
+written, it is kept, and each *msync* and *fsync* fails until it could.
+
+The first store to a page since the page was last written to the disk
+sets the file's modification time and takes the room the page needs, as
+*write* does, so a store can get SIGBUS where *write* would fail with
+ENOSPC, EDQUOT or EROFS. A page past the file's end gets SIGBUS too, and
+the rest of its last page reads as zeros and never reaches the disk. A
+mapping keeps the file, and its filesystem mounted, after the descriptor
+is closed and the name removed. Its pages are not charged to the
+process's resource domain, as they can go from memory at any time and
+come back from the file.
+
+A file of a filesystem that a program serves (FUSE) has no such pages: a
+shared mapping that may be written fails with ENODEV, and another is a
+private copy.
 
 ## SHARED MEMORY
 
@@ -1142,8 +1178,13 @@ passed*; the boot test fails on any failure.
 - An ICMP error keeps at most 128 bytes of what it quotes. TCP sockets
   do not hear ICMP errors yet, and redirects and source quenches are
   the stack's, never a socket's.
-- A shared writable mapping of a file fails with ENODEV, but for one in
-  */dev/shm*.
+- A shared writable mapping of a file that a program serves (FUSE) fails
+  with ENODEV.
+- On NTFS a store into a hole of a sparse or compressed file takes no room
+  for the page at once, so a full disk shows at the next *msync* or *fsync*
+  (ENOSPC). On a full ext4 disk a store to a page that is written back
+  already fails (SIGBUS), and a *write* over it (ENOSPC), also where the
+  file has its blocks.
 - A *poll* waits for a change anywhere, so many pollers on a busy system
   wake for each other's changes. An event queue does not: a change
   reaches only the queues that watch it.
@@ -1155,8 +1196,9 @@ passed*; the boot test fails on any failure.
 - CPU time is split between user mode and the kernel by the timer's
   samples, 100 a second, as on Linux, so a program that runs for less
   than a tick may show all its time as one or the other.
-- Rust's standard library cannot catch a stack overflow yet (it needs
-  *pthread_getattr_np*); the program ends with SIGSEGV instead.
+- Rust's standard library cannot catch a stack overflow yet (it does not
+  ask *pthread_getattr_np* where the stack is); the program ends with
+  SIGSEGV instead.
 - Calls mlibc leaves "not implemented" end the program with a message
   in the kernel log. _docs/design/posix.md_ keeps the list.
 

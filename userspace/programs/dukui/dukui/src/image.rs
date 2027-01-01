@@ -55,6 +55,9 @@ pub(crate) trait Load: fmt::Debug {
     /// What the source names, which equal sources share.
     fn key(&self) -> &str;
 
+    /// What the person knows the picture as.
+    fn name(&self) -> String;
+
     /// Reads the picture's file, on a pool thread.
     fn reader(&self) -> Box<dyn FnOnce() -> Result<Vec<u8>, Failure> + Send>;
 }
@@ -161,6 +164,10 @@ impl FilePicture {
 impl Load for FilePicture {
     fn key(&self) -> &str {
         &self.key
+    }
+
+    fn name(&self) -> String {
+        self.file.name()
     }
 
     fn reader(&self) -> Box<dyn FnOnce() -> Result<Vec<u8>, Failure> + Send> {

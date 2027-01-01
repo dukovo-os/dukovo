@@ -65,11 +65,33 @@ use core::any::Any;
 use core::fmt;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-pub use radix_block::Wanted;
 pub use radix_block::mem::{self, KArc, KVec, NoMemory};
+pub use radix_block::{Reach, Wanted};
 
 /// The longest name in a directory, in bytes of UTF-8.
 pub const NAME_MAX: usize = 255;
+
+/// A name as a folder's listing gives it, of the bytes `raw` that a disk or
+/// another computer has for it. Names are UTF-8 here: where one is not, U+FFFD
+/// stands for what cannot be read, and nothing is found by that. So whoever
+/// lists the folder hears of the file, though it cannot be opened. `room` is
+/// for such a name, which ends where it would be longer than [`NAME_MAX`].
+pub fn listed_name<'a>(raw: &'a [u8], room: &'a mut [u8; NAME_MAX]) -> &'a str {
+    if let Ok(name) = core::str::from_utf8(raw) {
+        return name;
+    }
+    let mut len = 0;
+    let unread = |chunk: &core::str::Utf8Chunk<'_>| {
+        (!chunk.invalid().is_empty()).then_some(char::REPLACEMENT_CHARACTER)
+    };
+    let letters = raw.utf8_chunks().flat_map(|chunk| chunk.valid().chars().chain(unread(&chunk)));
+    for letter in letters {
+        let Some(to) = room.get_mut(len..len + letter.len_utf8()) else { break };
+        letter.encode_utf8(to);
+        len += letter.len_utf8();
+    }
+    core::str::from_utf8(&room[..len]).unwrap_or_default()
+}
 
 /// The longest path a call takes, in bytes.
 pub const PATH_MAX: usize = 4096;
@@ -653,6 +675,11 @@ pub trait Out {
     fn put_frames(&mut self, _at: usize, _phys: u64, _len: usize) -> Option<Result<()>> {
         None
     }
+    /// Copies as [`Out::put_frames`] does, without waiting for a page, as
+    /// [`Out::put_now`] does.
+    fn put_frames_now(&mut self, _at: usize, _phys: u64, _len: usize) -> Option<Result<bool>> {
+        None
+    }
     /// Lends its memory to a device to write into, if it can, as
     /// [`radix_block::BlockDevice::read_frames`] takes it: as much of the
     /// `len` bytes from `at` as [`radix_block::MAX_FRAMES`] parts of pages
@@ -698,6 +725,11 @@ pub trait In {
     /// [`Out::put_frames`] does the other way: `None` has the caller call
     /// [`In::get`] into a buffer and write the RAM from it.
     fn get_frames(&self, _at: usize, _phys: u64, _len: usize) -> Option<Result<()>> {
+        None
+    }
+    /// Copies as [`In::get_frames`] does, without waiting for a page, as
+    /// [`Out::put_now`] does.
+    fn get_frames_now(&self, _at: usize, _phys: u64, _len: usize) -> Option<Result<bool>> {
         None
     }
     /// Lends its memory to a device to read from, as [`Out::lend`] does.
@@ -756,6 +788,21 @@ pub type ListFn<'a> = &'a mut dyn FnMut(u64, &str, Kind) -> bool;
 pub trait Node: Send + Sync + Any {
     /// What it is.
     fn stat(&self) -> Stat;
+
+    /// Has [`Node::stat_kept`] up to date for a program that wants to know
+    /// what it is, through a file it holds open if `is_open`: a filesystem
+    /// that a program serves asks that program then each time, by what it
+    /// opened, as another computer may have changed the file. By default
+    /// there is nobody to ask. The status is not the answer itself: carried in
+    /// a `Result` it cost every `fstatat` some 100 instructions.
+    ///
+    /// # Errors
+    ///
+    /// Where [`Node::stat`] can only give what was last known: what the
+    /// file is cannot be read, or who serves it has gone.
+    fn ask(&self, _is_open: bool) -> Result<()> {
+        Ok(())
+    }
 
     /// What it is, as its filesystem knows it without asking anyone: a
     /// filesystem that a program serves gives what the program last said,
@@ -1126,6 +1173,12 @@ pub trait Node: Send + Sync + Any {
     /// pipe's end, a socket's, a terminal's side. `None` for every other
     /// node, which the caller looks at in its own way.
     fn poll_events(&self) -> Option<u16> {
+        None
+    }
+
+    /// What a shared mapping of it needs, if it is a file whose data is in
+    /// a page cache ([`cache::MapFile`]).
+    fn map_file(&self) -> Option<cache::MapFile<'_>> {
         None
     }
 
@@ -1597,8 +1650,9 @@ pub fn set_dirtied(tell: fn(u64)) {
     let _ = DIRTIED.set(tell);
 }
 
-/// Tells of `pages` a write left dirty ([`set_dirtied`]).
-pub(crate) fn dirtied(pages: u64) {
+/// Tells of `pages` that a write, or a store to a mapped file, left dirty
+/// ([`set_dirtied`]).
+pub fn dirtied(pages: u64) {
     if pages > 0
         && let Some(tell) = DIRTIED.get()
     {

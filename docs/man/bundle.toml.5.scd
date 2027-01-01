@@ -53,8 +53,9 @@ for an app built in the tree.
 
 *sdk* = _"1.0"_
 	The SDK the app is built with, which is the release of Dukovo it
-	belongs to. It becomes the manifest's *requires_os*, so that
-	*bundle*(1) refuses to install the app on an older release.
+	belongs to, or a beta of one: _"1.1-beta.1"_. The release becomes the
+	manifest's *requires_os*, so that *bundle*(1) refuses to install the
+	app on an older one.
 	Required, except for an app that *ob app* builds in the tree.
 
 *kind* = _"app"_ | _"command"_ | _"service"_ | _"files"_
@@ -144,6 +145,8 @@ terminal = true
 	The commands a *kind* = _"command"_ adds, each name with how it runs:
 	_"sandbox"_ or _"your-access"_, or a table with *runs_with*. Without
 	it, one command named after the ID's last part runs in the sandbox.
+	No name may be that of a command of the system's own, such as _tar_: a
+	Dukovo would not install the app.
 
 *service* = _table_
 	How a *kind* = _"service"_ runs: the settings *manifest.json*(5)

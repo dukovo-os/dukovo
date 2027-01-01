@@ -178,7 +178,7 @@ fn no_card_is_about_a_mark_or_a_call_that_the_service_does_not_know() {
     app.hear_app(FromApp::Marks { left: vec![mark(1)], ended: Vec::new() });
     app.hear_app(ask(1, None, vec![1, 2]));
     app.hear_app(ask(2, None, Vec::new()));
-    let client = |number| Client { number, name: "Test".to_owned(), key: "7f".into() };
+    let client = |number| Client { number, name: "Test".to_owned(), app: None, key: "7f".into() };
     let link = |ask, client, call| {
         let held = Held::Link { client, call, address: "https://example.org/".to_owned() };
         FromApp::Ask(Ask { ask, follows: None, held })
@@ -409,6 +409,48 @@ fn a_random_run_asks_queries_by_their_ids_and_answers_their_cards() {
     let asks = |step: &Step| matches!(step, Step::Query { id, .. } if id == "outbox.all");
     assert!(steps.iter().any(asks), "{steps:?}");
     assert!(steps.iter().any(|step| matches!(step, Step::Answer(_))), "{steps:?}");
+}
+
+/// Says which app it is called for, after work of its own.
+struct Guests;
+
+#[derive(Commands)]
+#[commands(model = Guests, prefix = "guest")]
+enum GuestCommand {
+    /// Says which app the caller is.
+    #[command(view, returns = String)]
+    Ask,
+    /// The work is done.
+    #[command(internal)]
+    Worked(u32),
+}
+
+impl Model for Guests {
+    type Command = GuestCommand;
+
+    fn run(&mut self, command: GuestCommand, cx: &mut ModelCx<Guests>) {
+        match command {
+            GuestCommand::Ask => drop(cx.spawn(async { 1_u32 }, GuestCommand::Worked)),
+            GuestCommand::Worked(_) => {
+                let app = cx.client_app().map(|app| format!("{} by {}", app.id, app.key));
+                cx.reply(app.unwrap_or_default());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_command_knows_which_app_the_client_is_however_many_steps_away() {
+    let app = App::new("org.example.guests").model(Guests);
+    let mut app = TestApp::new(app.window(|| crate::window::Window::new(Window)));
+    let mut said = |of: Option<(&str, &str)>| {
+        app.client_is_app(of);
+        let call = app.mcp_call("guest.ask", json!({}));
+        app.settle();
+        call.result().structured().cloned()
+    };
+    assert_eq!(said(None), Some(json!("")));
+    assert_eq!(said(Some(("org.example.agent", "K"))), Some(json!("org.example.agent by K")));
 }
 
 /// Values that need a question each time are asked about each time, also after

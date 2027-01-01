@@ -34,6 +34,8 @@ struct Trial {
     rules: Rules,
     shared: Arc<Shared>,
     reads: Arc<AtomicBool>,
+    /// Over how large an index no file is read.
+    largest: u64,
     keeps: Option<(Tells<Word>, JoinHandle<()>)>,
 }
 
@@ -52,7 +54,7 @@ impl Trial {
             Box::new(Sometimes(reads.clone())),
             Box::new(Vec::new),
         );
-        Trial { top, rules, shared: Arc::new(shared), reads, keeps: None }
+        Trial { top, rules, shared: Arc::new(shared), reads, largest: u64::MAX, keeps: None }
     }
 
     fn start(&mut self) {
@@ -71,9 +73,11 @@ impl Trial {
             unwatched: Duration::from_millis(100),
             lost: Duration::from_millis(10),
             rests: 0,
-            again: Duration::from_millis(50),
+            // A test sees what waits for this long, on a busy machine too.
+            again: Duration::from_millis(500),
         };
-        let keeper = Keeper::new(self.shared.clone(), told, Power::new(places), times);
+        let mut keeper = Keeper::new(self.shared.clone(), told, Power::new(places), times);
+        keeper.largest = self.largest;
         self.keeps = Some((tells, std::thread::spawn(|| keeper.run())));
     }
 
@@ -120,6 +124,12 @@ impl Trial {
         }
     }
 
+    /// Waits until the files with these names, and no others, have `word`
+    /// inside. One that is written now may be read first while it is empty.
+    fn wait_to_find(&self, word: &str, names: &[&str]) {
+        self.wait_until(&format!("{word} in {names:?}"), |_, _| self.with(word) == names);
+    }
+
     /// The index as it is, for a test that failed.
     fn now(&self) -> String {
         let store = Store::open_to_read(&self.shared.file);
@@ -131,7 +141,10 @@ impl Trial {
     fn wait_for(&self, names: &[&str]) {
         let expected: BTreeSet<String> = names.iter().map(|name| (*name).to_owned()).collect();
         self.wait_until(&format!("{names:?}"), |status, store| {
-            status.does == Does::Keeps && self.names(store) == expected
+            // The status is said a moment after the index is written down.
+            let waits = |thing: &Thing| thing.inside == Inside::Waits;
+            let is_read = !self.shared.rules().inside || !things(store).iter().any(waits);
+            status.does == Does::Keeps && is_read && self.names(store) == expected
         });
     }
 
@@ -182,21 +195,37 @@ fn all_is_in_the_index_and_so_is_each_change() {
     trial.write("b/deep/new.txt", "wages");
     trial.wait_for(&["a", "a/tax.txt", "b", "b/deep", "b/deep/new.txt"]);
     trial.write("a/tax.txt", "the deductions");
-    trial.wait_until("read again", |_, _| trial.with("deductions") == ["tax.txt"]);
+    trial.wait_to_find("deductions", &["tax.txt"]);
     assert_eq!(trial.with("income"), [""; 0]);
 
     fs::rename(trial.path("b/deep"), trial.path("a/deeper")).unwrap();
     trial.wait_for(&["a", "a/deeper", "a/deeper/new.txt", "a/tax.txt", "b"]);
-    assert_eq!(trial.with("wages"), ["new.txt"]);
+    trial.wait_to_find("wages", &["new.txt"]);
     // What is in a folder that was moved is still watched.
     trial.write("a/deeper/more.txt", "wages");
-    trial.wait_until("found", |_, _| trial.with("wages") == ["more.txt", "new.txt"]);
+    trial.wait_to_find("wages", &["more.txt", "new.txt"]);
 
     fs::remove_dir_all(trial.path("a")).unwrap();
     trial.wait_for(&["b"]);
     assert_eq!(trial.with("wages"), [""; 0]);
-    let status = trial.shared.status();
-    assert_eq!((status.names, status.read, status.unread), (2, 0, 0));
+    trial.wait_until("said", |status, _| (status.names, status.read, status.unread) == (2, 0, 0));
+}
+
+#[test]
+fn a_file_that_changes_in_a_full_index_is_not_found_by_its_old_words() {
+    let mut trial = Trial::new("full");
+    trial.write("letter.txt", "apples");
+    trial.start();
+    trial.wait_for(&["letter.txt"]);
+    assert_eq!(trial.with("apples"), ["letter.txt"]);
+
+    trial.stop();
+    trial.largest = 0;
+    trial.write("letter.txt", "bananas and pears");
+    trial.start();
+    trial
+        .wait_until("forgotten", |status, _| status.unread == 1 && trial.with("apples").is_empty());
+    assert_eq!(trial.with("bananas"), [""; 0]);
 }
 
 #[test]
@@ -249,7 +278,7 @@ fn the_index_goes_by_what_the_person_wants() {
     trial.wait_for(&["a", "a/one.txt", "b", "b/two.txt"]);
     trial.wait_until("no words", |_, _| trial.with("tax").is_empty());
     trial.tell(Word::Rules(trial.rules.clone()));
-    trial.wait_until("words", |_, _| trial.with("tax") == ["one.txt", "two.txt"]);
+    trial.wait_to_find("tax", &["one.txt", "two.txt"]);
 
     trial.tell(Word::Rules(Rules { on: false, ..trial.rules.clone() }));
     let since = Instant::now();
@@ -302,7 +331,7 @@ fn a_folder_is_taken_again_and_only_one_that_is_in_the_index() {
     // Each has a number that none had before, and is watched by it.
     assert!(id("a") == before[0] && id("a/b") > before[2]);
     trial.write("a/b/more.txt", "wages");
-    trial.wait_until("found", |_, _| trial.with("wages") == ["more.txt", "new.txt"]);
+    trial.wait_to_find("wages", &["more.txt", "new.txt"]);
 
     assert!(!trial.again(Some("no such")) && !trial.again(Some("a/tax.txt")));
     trial.tell(Word::Rules(Rules { on: false, ..trial.rules.clone() }));
@@ -329,6 +358,41 @@ fn a_file_is_read_again_when_its_rights_change() {
     trial.wait_until("seen", |_, _| touched() > before);
     trial.wait_for(&["a.txt"]);
     assert_eq!(trial.with("tax"), ["a.txt"]);
+}
+
+#[test]
+fn a_link_to_a_folder_is_a_name_of_its_own_with_nothing_in_it() {
+    let mut trial = Trial::new("links");
+    trial.write("documents/work/tax.txt", "tax");
+    trial.write(".secret/key.txt", "tax");
+    let link = |to: &str, name: &str| std::os::unix::fs::symlink(to, trial.path(name)).unwrap();
+    link("documents/work", "work");
+    link(".secret", "secret");
+    link("..", "documents/home");
+    let names = [
+        ".secret",
+        "documents",
+        "documents/home",
+        "documents/work",
+        "documents/work/tax.txt",
+        "secret",
+        "work",
+    ];
+    trial.start();
+    trial.wait_for(&names);
+    trial.stop();
+    // At the next start every folder of the index is looked at once more.
+    trial.start();
+    trial.write("documents/work/new.txt", "wages");
+    let mut names = names.to_vec();
+    names.insert(4, "documents/work/new.txt");
+    trial.wait_for(&names);
+    std::thread::sleep(Duration::from_millis(300));
+    trial.wait_for(&names);
+    trial.write("documents/work/later.txt", "wages");
+    names.insert(4, "documents/work/later.txt");
+    trial.wait_for(&names);
+    trial.wait_to_find("wages", &["later.txt", "new.txt"]);
 }
 
 /// Changes at random by another thread leave the index as the folders are.

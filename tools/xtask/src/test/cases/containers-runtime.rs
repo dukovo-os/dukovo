@@ -48,18 +48,21 @@
 //!
 //! linux-core, the program of `linux-programs`, runs the cases that need a
 //! container: in alpine, with a network of its own, its credentials, two of
-//! its users kept apart, and its host name; under the seccomp filter of
-//! the first container, that filter; and in a container like the first,
-//! whose 64 MiB it fills, what linuxd still answers (ADR 0953).
+//! its users kept apart, the programs they may run and not read (ADR 1346),
+//! and its host name; under the seccomp filter of the first container, that
+//! filter; and in a container like the first, whose 64 MiB it fills, what
+//! linuxd still answers (ADR 0953). A user of alpine's runs a dynamic
+//! program that they may not read.
 //!
 //! The steps on what a container is given and what ends it (ADR 0635): a
 //! device named by its number, to read alone; `/dev/shm` read-only; a mask
 //! over a folder with a bind beneath it; the file mode mask and the
 //! flag `no_new_privs` without a profile; and `/tmp` and `/` bound, with Hull's
-//! state hidden in both. `hull exec` goes past a pipe in `PATH`. A container
-//! ends at a signal that comes before its start, and when its keeper is
-//! killed, and `delete --force` then leaves nothing of it: one alone, and one
-//! that joined the number space of another, which lives on.
+//! state hidden in both. `hull exec` goes past a pipe in `PATH`, and runs a
+//! program there that its user may not read. A container ends at a signal
+//! that comes before its start, and when its keeper is killed, and forced
+//! deletion then leaves nothing of it: one alone, and one that joined the
+//! number space of another, which lives on.
 //!
 //! Each wait is bounded by 30 seconds. The script says a line for each
 //! step that failed and then that every step passed or how many did not;
@@ -87,6 +90,7 @@ const NS_SANDBOX_FILE: &str = "ns-sandbox.sh";
 const HOLD_FILE: &str = "hold.sh";
 const JOIN_FILE: &str = "join.sh";
 const GIVEN_FILE: &str = "given.sh";
+const UNREAD_FILE: &str = "unread.sh";
 
 /// The C program the namespace steps use for what the shells of Dukovo
 /// cannot do: it makes a process in a user and a network namespace of its
@@ -280,6 +284,14 @@ hull run --bundle "$c" core > "$out/core.log" 2>&1 < /dev/null
 for about in credentials users uts; do
 	check "core-$about" "^linux-core: $about ok\$" "$out/core.log"
 done
+# A dynamic program that a user of the container may run and not read, as a
+# distribution's sudo is.
+u=$bundles/unread
+mkdir -p "$u"
+sed -e 's|"/probe/linux-core", "credentials", "users", "uts"|"sh", "/probe/unread.sh"|' "$c/config.json" > "$u/config.json"
+hull run --bundle "$u" unread > "$out/unread.log" 2>&1 < /dev/null
+check unread-runs '^unread: ran$' "$out/unread.log"
+check unread-read 'Permission denied' "$out/unread.log"
 step core-filter-spec bundle core-filter '"-c", "exec /probe/linux-core --no-files exec_filter"'
 hull run --bundle "$bundles/core-filter" core-filter > "$out/core-filter.log" 2>&1 < /dev/null
 check core-filter '^linux-core: exec_filter ok$' "$out/core-filter.log"
@@ -417,6 +429,12 @@ step pipe hull exec hold mkfifo -m 755 /work/true
 step exec-past-pipe timeout 30 hull exec --env PATH=/work:/usr/bin:/bin hold true
 timeout 30 hull exec hold /work/true > "$out/exec-pipe.log" 2>&1
 check exec-pipe-refused 'permission denied' "$out/exec-pipe.log"
+
+# A program that Hull, which has no capability in the container, finds and
+# may run and not read. (The container's one user, its root, has them all.)
+step run-only hull exec hold sh -c 'cp /bin/busybox /work/echo && chmod 111 /work/echo'
+hull exec --env PATH=/work hold echo "echo: ran" > "$out/run-only.log" 2>&1
+check exec-run-only '^echo: ran$' "$out/run-only.log"
 step hold-kill hull kill hold TERM
 if status hold stopped; then pass hold-stopped; else fail hold-stopped "hull state hold says not stopped"; fi
 step hold-delete hull delete hold
@@ -663,6 +681,13 @@ for n in net pid mnt user; do
 done
 "#;
 
+/// What the container runs that has a program its users may run and not
+/// read: alpine's busybox, which is dynamic, as one of them.
+const UNREAD: &str = r#"#!/bin/sh
+cp /bin/busybox /work/echo && chmod 111 /work/echo
+su -s /bin/sh nobody -c '/work/echo "unread: ran"; cat /work/echo'
+"#;
+
 /// What the container whose namespaces others join runs: its links, a
 /// System V segment, and then it waits for TERM.
 const HOLD: &str = r#"#!/bin/sh
@@ -824,7 +849,7 @@ const DISKS: &[Disk] = &[
 /// The test.
 pub const CASE: Case = Case {
     name: "containers-runtime",
-    about: "Hull, Dukovo's container runtime (ADR 0635), runs OCI containers as alice: hull image unpack makes busybox's and alpine's layers snapshots in her Btrfs home; hull spec --rootless, edited with sed, gives the host name box, 64 MiB, 32 threads and a seccomp filter; create, state, list, start, kill TERM and delete; inside, id, the host name, /proc/self/status, ps, memory.max, mount, System V and the filter say what the container is; a memory hog fails its allocation and memory.events counts it; alpine's apk runs without a network, an owner set inside is alice's outside, and a user namespace its root makes sees the files by its own ids (ADR 0639); from a writable snapshot, alpine makes a file and a folder at the top of its root and a file in /dev, and the file is there when it runs again (ADR 0640); in a container with /etc/shadow masked, unshare -m gives its root a copy of the mounts to bind, mount, unmount, chroot and pivot_root in, with the container's view unchanged, the mask cannot be detached or left out of a copy, a mask its root made is locked after unshare -Urm, a sandbox of unshare -Urmnpf --mount-proc has its own process 1, lo and links, and nsenter into a sibling sandbox's network is refused; alpine's unshare -r gives root 0, a map written once and several lines within the container's ids; containers join another's ipc and cgroup by /proc/PID/ns path and see its links and System V segment, and one joins the network namespace of a process of alice's, while a mount namespace path is refused (ADRs 0638 and 0639); linux-core's cases for a container pass in one: its credentials, two of its users who reach no process of each other's and see nothing of it in /proc but what everyone does, set-user-ID programs and scripts, its host name and its seccomp filter (ADRs 0632 and 0634), and /proc and netlink sockets that linuxd still answers once the container's memory is full (ADR 0953); hull exec goes past a pipe in PATH, a container has a file mode mask of 022, no_new_privs without a profile, urandom by its number to read alone, a read-only /dev/shm and an empty folder over a masked one with a bind in it, a bind of /tmp or of / shows no state of Hull's, and a container whose keeper is killed ends and is deleted, one that joined another's number space too, while the other lives on (ADR 0635)",
+    about: "Hull, Dukovo's container runtime (ADR 0635), runs OCI containers as alice: hull image unpack makes busybox's and alpine's layers snapshots in her Btrfs home; hull spec --rootless, edited with sed, gives the host name box, 64 MiB, 32 threads and a seccomp filter; create, state, list, start, kill TERM and delete; inside, id, the host name, /proc/self/status, ps, memory.max, mount, System V and the filter say what the container is; a memory hog fails its allocation and memory.events counts it; alpine's apk runs without a network, an owner set inside is alice's outside, and a user namespace its root makes sees the files by its own ids (ADR 0639); from a writable snapshot, alpine makes a file and a folder at the top of its root and a file in /dev, and the file is there when it runs again (ADR 0640); in a container with /etc/shadow masked, unshare -m gives its root a copy of the mounts to bind, mount, unmount, chroot and pivot_root in, with the container's view unchanged, the mask cannot be detached or left out of a copy, a mask its root made is locked after unshare -Urm, a sandbox of unshare -Urmnpf --mount-proc has its own process 1, lo and links, and nsenter into a sibling sandbox's network is refused; alpine's unshare -r gives root 0, a map written once and several lines within the container's ids; containers join another's ipc and cgroup by /proc/PID/ns path and see its links and System V segment, and one joins the network namespace of a process of alice's, while a mount namespace path is refused (ADRs 0638 and 0639); linux-core's cases for a container pass in one: its credentials, two of its users who reach no process of each other's and see nothing of it in /proc but what everyone does, set-user-ID programs and scripts, programs that they may run and not read (ADR 1346), its host name and its seccomp filter (ADRs 0632 and 0634), and /proc and netlink sockets that linuxd still answers once the container's memory is full (ADR 0953); hull exec goes past a pipe in PATH and runs a program its user may not read, a container has a file mode mask of 022, no_new_privs without a profile, urandom by its number to read alone, a read-only /dev/shm and an empty folder over a masked one with a bind in it, a bind of /tmp or of / shows no state of Hull's, and a container whose keeper is killed ends and is deleted, one that joined another's number space too, while the other lives on (ADR 0635)",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "",
@@ -867,6 +892,7 @@ pub fn make_disk(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> {
         (HOLD_FILE, HOLD),
         (JOIN_FILE, JOIN),
         (GIVEN_FILE, GIVEN),
+        (UNREAD_FILE, UNREAD),
         (super::containers_monitor::SCRIPT_FILE, super::containers_monitor::SCRIPT),
         (super::containers_monitor::TALK_FILE, super::containers_monitor::TALK),
     ];

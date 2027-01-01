@@ -38,14 +38,21 @@ the files, except for:
 - the words inside files over 16 MB, pictures, videos and archives. Of a very
   long text the first 2 MiB count, and at most 50,000 different words.
 
+A link to a folder is there by its name, and nothing behind it is: what it
+leads to is found where it is, if that is in the index. A search in the link
+itself looks through it then and there.
+
 The folders of *search.add* in *files.json*(5) are in it as the home is, if the
 person may read them, and those of *search.skip* are not. Drives that can be
 taken out, other computers and phones are never in it: _/volumes_, _/network_
 and _/phones_ are looked through at each question about them.
 
 The index has names, dates, sizes, and for each word the files it is in. It has
-no text that could be read. It grows to 400 MB at the most, and after that no
-more files are read. It is the person's own, stays on this computer, is in no
+no text that could be read. So for words in quotes the files that have all of
+them are read at the question, 500 of them at the most, the best first, and the
+answer says how many were not. It grows to 400 MB at the most, and after that no
+more files are read: one that changes then is not found by the words it
+had, and is counted as not read. It is the person's own, stays on this computer, is in no
 snapshot and no backup, and goes with the account. A guest has none.
 
 # KEEPING IT

@@ -203,6 +203,11 @@ fn folder_at<P: Pipe>(phone: &mut Phone<P>, number: u64) -> Result<Folder, Errno
 fn find<P: Pipe>(phone: &mut Phone<P>, folder: Folder, name: &OsStr) -> Result<Option<u32>, Errno> {
     // The names of a phone are all text.
     let Some(name) = name.to_str() else { return Ok(None) };
+    if let Some(&found) = phone.names(folder).map_err(errno)?.get(name) {
+        return Ok(Some(found));
+    }
+    // It may be one that the phone did not describe before.
+    phone.look_at(folder).map_err(errno)?;
     Ok(phone.names(folder).map_err(errno)?.get(name).copied())
 }
 
@@ -237,6 +242,7 @@ fn errno(error: Error) -> Errno {
         Error::TimedOut => libc::ETIMEDOUT,
         Error::Broken => libc::EIO,
         Error::Unplugged => libc::ENODEV,
+        Error::NotEmpty => libc::ENOTEMPTY,
     }
 }
 
@@ -334,11 +340,6 @@ impl<P: Pipe + Send + 'static> Files for Served<P> {
         }
         if phone.access(folder.storage) < Access::Delete {
             return Err(libc::EROFS);
-        }
-        // The phone would delete all that is in it.
-        let itself = Folder { handle, ..folder };
-        if is_folder && !phone.names(itself).map_err(errno)?.is_empty() {
-            return Err(libc::ENOTEMPTY);
         }
         phone.delete(handle).map_err(errno)
     }
@@ -488,6 +489,7 @@ impl<P: Pipe + Send + 'static> Files for Served<P> {
             return Ok(listed.collect());
         }
         let folder = within(phone, node)?;
+        phone.look_at(folder).map_err(errno)?;
         let names: Vec<(String, u32)> =
             phone.names(folder).map_err(errno)?.iter().map(|(n, &h)| (n.clone(), h)).collect();
         let is_folder = |handle: u32| phone.object(handle).is_some_and(|object| object.is_folder);
@@ -535,7 +537,7 @@ fn put_aside<P: Pipe>(
         (false, true) => return Err(libc::EISDIR),
         (true, true) => {
             let itself = Folder { handle: taken, ..folder };
-            if !phone.names(itself).map_err(errno)?.is_empty() {
+            if !phone.is_empty(itself).map_err(errno)? {
                 return Err(libc::ENOTEMPTY);
             }
         }

@@ -26,7 +26,6 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -39,6 +38,7 @@ use sysapi::{net, numbered, poll, terminal};
 use super::args::{Invocation, parse};
 use super::run;
 use crate::hull::exec;
+use crate::stand_in;
 
 /// Names the arguments of the monitor, joined by [`SEPARATOR`], for the
 /// process that is to run it.
@@ -56,7 +56,10 @@ static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 /// the container `fail`, and for a create, a restore or an exec starts
 /// `$FAKE_CONTAINER` in the background with the runtime's own input and
 /// output, and writes its process number to the pid file. The container
-/// outlives the script, which the subreaper takes over.
+/// outlives the script, and the subreaper takes it over: it waits at a fifo
+/// that the script holds open for as long as it runs. A shell takes any
+/// child that has ended out of the process table after each command, so the
+/// monitor would never learn of the end of a container that ended sooner.
 const RUNTIME_SCRIPT: &str = r#"#!/bin/sh
 echo "$*" >> "$FAKE_RUNTIME_LOG.argv"
 verb=
@@ -76,7 +79,10 @@ if [ "$id" = fail ]; then
   exit 3
 fi
 exec 3<&0
-sh -c "$FAKE_CONTAINER" <&3 3<&- &
+gate="$pidfile.$$"
+mkfifo "$gate"
+sh -c 'read -r end < "$0"; exec sh -c "$FAKE_CONTAINER"' "$gate" <&3 3<&- &
+exec 4> "$gate"
 echo $! > "$pidfile"
 "#;
 
@@ -146,9 +152,7 @@ impl Fixture {
         for folder in ["bundle", "persist", "exits"] {
             fs::create_dir_all(dir.join(folder)).expect("the test folders are made");
         }
-        let script = dir.join("runtime");
-        fs::write(&script, runtime).expect("the runtime script is written");
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("its mode");
+        stand_in::program(&dir.join("runtime"), runtime);
         Fixture { dir, _lock: lock }
     }
 

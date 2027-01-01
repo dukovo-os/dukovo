@@ -192,7 +192,7 @@ impl<C, G: Commands> PopoverButton<C, G> {
 
 impl<C: Uses<G>, G: Commands> IntoElement<C> for PopoverButton<C, G> {
     fn into_element(self) -> Element<C> {
-        self.toggle.into_element().modified(|m| m.popover = self.popover)
+        self.toggle.into_element().modified(|m| m.popover = self.popover.map(Box::new))
     }
 }
 

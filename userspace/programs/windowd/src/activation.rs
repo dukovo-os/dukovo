@@ -16,8 +16,9 @@
 //! may go to another program, as to one that is started to show a
 //! file, so it stays good for [`LASTS`]. It is good once, and no longer
 //! once the person pressed something in a third program, or went to a
-//! window of one: they are at work there. An event from before they went
-//! is no reason for a new token either.
+//! window of one: they are at work there, and a press in the desktop after
+//! that changes nothing. An event from before they went is no reason for a
+//! new token either.
 //!
 //! Every other token shows its window behind the one the person works
 //! in, and leaves the keyboard where it is: a script's or a timer's
@@ -31,7 +32,7 @@
 //! The first window of a program that desktopd had started, and that names
 //! no token, is held to the start as to a token: it takes the keyboard if
 //! the person's input led to the start and they pressed nothing since but
-//! in that program, and shows behind otherwise.
+//! in that program or the desktop, and shows behind otherwise.
 //!
 //! A program that runs already often takes the place of the one that is
 //! started, which hands it what it was asked for and ends. So a start that the
@@ -84,7 +85,7 @@ use crate::shell_protocol::started::First;
 const LASTS: Duration = Duration::from_secs(30);
 
 /// [`LASTS`] in nanoseconds, as the monotonic clock counts.
-const LASTS_NS: u64 = LASTS.as_secs() * 1_000_000_000;
+pub const LASTS_NS: u64 = LASTS.as_secs() * 1_000_000_000;
 
 /// The most tokens of one program that are kept: a program has a use
 /// for one or two at a time.
@@ -191,10 +192,14 @@ impl Shell {
     /// more, and the person may have pressed something in it since: the window
     /// is theirs then, whatever it was started for.
     fn opens(&self, first: &First, program: &ClientId, now_ns: u64) -> Forward {
+        let inputs = &self.clipboard.inputs;
         let lasts = now_ns.saturating_sub(first.at_ns) <= LASTS_NS;
-        let pressed = self.clipboard.inputs.pressed_since(first.at_ns);
-        let at_work_in_it = pressed == Some(program);
-        if at_work_in_it || first.by_person && lasts && pressed.is_none() {
+        let at_work_in_it = inputs.pressed_since(first.at_ns) == Some(program);
+        // As it is for a token of a start ([`Shell::token_of_start`]).
+        let counts_not =
+            |other: &ClientId| other == program || Some(other) == self.desktopd.program();
+        let at_work_elsewhere = || inputs.worked_elsewhere(first.at_ns, counts_not);
+        if at_work_in_it || first.by_person && lasts && !at_work_elsewhere() {
             Forward::First
         } else {
             Forward::Behind
@@ -205,10 +210,9 @@ impl Shell {
     /// window at `now_ns`.
     fn brings(&self, data: &XdgActivationTokenData, by: Option<&ClientId>, now_ns: u64) -> Forward {
         let Some(made) = data.user_data.get::<Made>() else { return Forward::Behind };
-        let at_work_elsewhere =
-            self.clipboard.inputs.pressed_since(made.at_ns).is_some_and(|program| {
-                Some(program) != data.client_id.as_ref() && Some(program) != by
-            });
+        let at_work_elsewhere = self.clipboard.inputs.worked_elsewhere(made.at_ns, |program| {
+            Some(program) == data.client_id.as_ref() || Some(program) == by
+        });
         if made.answers && made.lasts(now_ns) && !at_work_elsewhere {
             Forward::First
         } else {
@@ -254,20 +258,20 @@ impl Shell {
 
     /// The token by which the launcher `launcher` comes in front, which
     /// desktopd is about to start for the person's input in the desktop at
-    /// `now_ns`.
-    pub fn opens_here(&mut self, launcher: &str, now_ns: u64) -> String {
-        let token = self.token_of_start(now_ns);
-        let first = First { by_person: true, at_ns: now_ns, token: Some(token.clone()) };
+    /// `at_ns`.
+    pub fn opens_here(&mut self, launcher: &str, at_ns: u64) -> String {
+        let token = self.token_of_start(at_ns);
+        let first = First { by_person: true, at_ns, token: Some(token.clone()) };
         self.desktopd.owners.started.expect(launcher, first);
         token
     }
 
-    /// The token of a start that the person's input led to at `now_ns`. It
+    /// The token of a start that the person's input at `at_ns` led to. It
     /// counts as one that desktopd made: what they press there while the
     /// program starts is no work elsewhere.
-    pub fn token_of_start(&mut self, now_ns: u64) -> String {
+    pub fn token_of_start(&mut self, at_ns: u64) -> String {
         let desktopd = self.desktopd.program().cloned();
-        self.make_token(desktopd, Made { at_ns: now_ns, answers: true })
+        self.make_token(desktopd, Made { at_ns, answers: true })
     }
 
     /// A new token, as if the program `of` had `made` it so.
@@ -356,14 +360,20 @@ impl Shell {
 
     /// Brings `window`, which has shown before, where `to` says. The person
     /// goes with it to the desktop that it is on: with the keyboard in it, it
-    /// has to be seen. While a card has the keyboard none takes it from there.
+    /// has to be seen. While a card has the keyboard none takes it from there,
+    /// and a menu of the desktop's that they type in, or just opened, keeps it
+    /// until it is closed.
     fn bring(&mut self, window: &Window, to: Forward) {
         if to == Forward::First && !self.cards.takes_keys() {
             if let Some(framed) = self.windows.framed(window) {
                 let (screen, desk) = (framed.screen().to_owned(), framed.desk());
                 self.show_desk(&screen, desk);
             }
-            self.focus(Some(window));
+            if self.menu_has_keys() || self.menu_is_to_have_keys() {
+                self.work_in(Some(window));
+            } else {
+                self.focus(Some(window));
+            }
         } else if self.active() != Some(window) {
             self.windows.unminimize(window);
             self.windows.comes_up(window);

@@ -160,7 +160,7 @@ impl Laid {
         &self.text
     }
 
-    /// Whether its paragraphs go right to left, as its options said.
+    /// Whether its paragraphs go right to left, by their letters.
     #[must_use]
     pub fn right_to_left(&self) -> bool {
         self.right_to_left

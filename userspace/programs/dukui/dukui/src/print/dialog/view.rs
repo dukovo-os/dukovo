@@ -311,7 +311,11 @@ impl Sheet {
             text(words).caption().muted().into_element().key(name)
         };
         if let Some((done, all)) = self.saving {
-            let words = message("saving").arg("page", done as u64 + 1).arg("all", all as u64);
+            let words = if self.is_stopping() {
+                message("stopping")
+            } else {
+                message("saving").arg("page", done as u64 + 1).arg("all", all as u64)
+            };
             let bar = progress(done as f64 / all.max(1) as f64)
                 .into_element()
                 .accessible_name(message("save-progress"))

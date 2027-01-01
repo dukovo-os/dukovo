@@ -227,6 +227,9 @@ pub fn method(user: &UserRef, label: u32, args: &[u64; 8]) -> Result<Answer> {
     match label {
         process::LIMITS => {
             let a = process::LimitsArgs::decode(args)?;
+            if a.set && process.confinement().confined() {
+                return Err(error(Kernel::NotPermitted));
+            }
             let new = a.set.then_some(Limit::of(a.current, a.max));
             let old = change(process, a.resource, new, 2)?;
             let results = process::LimitsResults { current: old.current, max: old.max };

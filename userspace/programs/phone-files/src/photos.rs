@@ -3,6 +3,8 @@
 
 //! Which files on a phone or camera are its owner's pictures and videos.
 
+use std::collections::HashSet;
+
 use file_work::phones::Photo;
 use file_work::{join, lines};
 
@@ -47,6 +49,8 @@ pub fn is_video(name: &str) -> Option<bool> {
 /// Looks through the phone `shared`, whose folder is `path`, and gives
 /// `found` the photos of one folder after the other, in parts that fit a
 /// line. Others use the phone in between. Stops when `found` says so.
+/// Gives how many files the phone named and did not describe: any of them
+/// may be a photo.
 ///
 /// # Errors
 ///
@@ -56,7 +60,7 @@ pub fn each<P: Pipe>(
     shared: &Shared<P>,
     path: &str,
     mut found: impl FnMut(Vec<Photo>) -> bool,
-) -> Result<(), Error> {
+) -> Result<usize, Error> {
     let used = shared.take();
     let era = used.phone.era();
     let has_a_gallery = used.phone.kind() == Kind::Phone && !used.phone.is_apples();
@@ -67,6 +71,7 @@ pub fn each<P: Pipe>(
     }
     drop(used);
     let mut failed = Ok(());
+    let mut left_out = HashSet::new();
     while let Some((folder, path, depth)) = folders.pop() {
         let mut used = shared.take();
         let phone = &mut used.phone;
@@ -75,7 +80,8 @@ pub fn each<P: Pipe>(
             // The folders that are left have other numbers now.
             return Err(Error::Broken);
         }
-        let names: Vec<(String, u32)> = match phone.names(folder) {
+        let looked = phone.look_at(folder).map(|more| left_out.extend(more));
+        let names: Vec<(String, u32)> = match looked.and_then(|()| phone.names(folder)) {
             Ok(names) => names.iter().map(|(name, &handle)| (name.clone(), handle)).collect(),
             Err(Error::Unplugged) => return Err(Error::Unplugged),
             Err(error) => {
@@ -105,11 +111,11 @@ pub fn each<P: Pipe>(
         drop(used);
         for photos in lines::grouped(photos, Photo::line) {
             if !found(photos) {
-                return Ok(());
+                return Ok(left_out.len());
             }
         }
     }
-    failed
+    failed.map(|()| left_out.len())
 }
 
 /// The object at `parts` of the phone's folder, its storage first.
@@ -152,7 +158,7 @@ mod tests {
         Arc::new(Turns::new(Used::new(phone)))
     }
 
-    fn found(shared: &Shared<Fake>) -> (Vec<String>, Result<(), Error>) {
+    fn found(shared: &Shared<Fake>) -> (Vec<String>, Result<usize, Error>) {
         let mut found = Vec::new();
         let done = each(shared, "/phones/x", |photos| {
             found.extend(photos.into_iter().map(|photo| photo.path));
@@ -190,7 +196,7 @@ mod tests {
         let shared = shared(fake);
         assert_eq!(
             found(&shared),
-            (vec!["5.jpg".into(), "DCIM/Camera/1.jpg".into(), "DCIM/Camera/2.mp4".into()], Ok(()))
+            (vec!["5.jpg".into(), "DCIM/Camera/1.jpg".into(), "DCIM/Camera/2.mp4".into()], Ok(0))
         );
         let parts = ["Internal shared storage", "DCIM", "Camera", "1.jpg"];
         let mut used = shared.take();
@@ -212,6 +218,20 @@ mod tests {
         shared.take().phone.pipe().fails = Some(denied);
         let (first, done) = found(&shared);
         assert_eq!((first.len(), done), (1, Err(Error::Said(response::ACCESS_DENIED))));
-        assert_eq!(found(&shared), (vec!["DCIM/1.jpg".into(), "PRIVATE/C0001.MP4".into()], Ok(())));
+        assert_eq!(found(&shared), (vec!["DCIM/1.jpg".into(), "PRIVATE/C0001.MP4".into()], Ok(0)));
+    }
+
+    #[test]
+    fn a_photo_that_was_not_described_is_counted_and_there_at_the_next_look() {
+        let mut fake = Fake::camera();
+        let dcim = fake.folder(0, "DCIM");
+        fake.file(dcim, "1.jpg", b"1");
+        fake.file(dcim, "2.jpg", b"2");
+        let shared = shared(fake);
+        shared.take().phone.names(Folder { storage: crate::fake::STORAGE, handle: 0 }).unwrap();
+        let busy = (operation::GET_OBJECT_INFO, response::DEVICE_BUSY);
+        shared.take().phone.pipe().fails = Some(busy);
+        assert_eq!(found(&shared), (vec!["DCIM/2.jpg".into()], Ok(1)));
+        assert_eq!(found(&shared), (vec!["DCIM/1.jpg".into(), "DCIM/2.jpg".into()], Ok(0)));
     }
 }

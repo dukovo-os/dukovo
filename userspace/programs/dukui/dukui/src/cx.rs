@@ -668,6 +668,16 @@ macro_rules! shared_calls {
                 self.core.chain.origin()
             }
 
+            /// The app that the client is or runs in whose call began the
+            /// chain, as the system knows it: none for another program, and
+            /// for a chain that no client's call began. Only a program of
+            /// the system is told. What it does for an app beyond its
+            /// sandbox it holds to what that app may do itself.
+            #[must_use]
+            pub fn client_app(&self) -> Option<&crate::ClientApp> {
+                self.core.chain.call()?.client.app.as_ref()
+            }
+
             /// What tells the AI client whose call this command belongs to
             /// from every other for good, for notes of who changed what: the
             /// name in [`origin`](Self::origin) may be another client's too.

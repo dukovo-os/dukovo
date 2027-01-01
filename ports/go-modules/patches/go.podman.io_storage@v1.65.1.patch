@@ -26,7 +26,10 @@ was made with, as archive_linux.go leaves it, since fchmodat with
 AT_SYMLINK_NOFOLLOW fails on one with EOPNOTSUPP: a checkpoint exported
 with --with-previous holds the link checkpoint/parent. The new
 SafeChmod puts the mode in a file's record where it has one and gives
-the file force_mask's mode, 0700 or 0600; elsewhere it is os.Chmod. The
+the file force_mask's mode, 0700 or 0600; elsewhere it is os.Chmod. An
+archive's files get their modes by it too, so a volume that is imported,
+or comes with a container's checkpoint, shows each file's whole mode and
+not what the umask left of it (pkg/archive/archive_bsd.go). The
 new ShownStat gives the owners and mode a container shows for a file:
 its record's, or with none its own mode and the ids the container's user
 map shows for its own (ShownID: 0 for the caller's, 65534 for anyone
@@ -1130,7 +1133,7 @@ diff -ruN a/go.podman.io_storage@v1.65.1/pkg/archive/archive.go b/go.podman.io_s
 diff -ruN a/go.podman.io_storage@v1.65.1/pkg/archive/archive_bsd.go b/go.podman.io_storage@v1.65.1/pkg/archive/archive_bsd.go
 --- a/go.podman.io_storage@v1.65.1/pkg/archive/archive_bsd.go
 +++ b/go.podman.io_storage@v1.65.1/pkg/archive/archive_bsd.go
-@@ -1,10 +1,11 @@
+@@ -1,11 +1,13 @@
 -//go:build netbsd || freebsd || darwin
 +//go:build netbsd || freebsd || darwin || radix
  
@@ -1141,19 +1144,25 @@ diff -ruN a/go.podman.io_storage@v1.65.1/pkg/archive/archive_bsd.go b/go.podman.
  	"os"
 +	"runtime"
  
++	"go.podman.io/storage/pkg/idtools"
  	"golang.org/x/sys/unix"
  )
-@@ -30,5 +31,13 @@
+ 
+@@ -30,5 +32,17 @@
  	if forceMask != nil {
  		permissionsMask = *forceMask
  	}
 +	// On Radix, as on Linux, a symbolic link has no mode of its own:
 +	// fchmodat with AT_SYMLINK_NOFOLLOW fails on one with EOPNOTSUPP, so a
-+	// link is left as it was made, as archive_linux.go leaves it.
++	// link is left as it was made, as archive_linux.go leaves it. A file
++	// that SafeLchown gave a record shows a container the record's mode,
++	// so the mode goes there: the one the file was made with lacks what
++	// the umask takes.
 +	if runtime.GOOS == "radix" {
 +		if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSymlink != 0 {
 +			return nil
 +		}
++		return idtools.SafeChmod(path, permissionsMask)
 +	}
  	return unix.Fchmodat(unix.AT_FDCWD, path, syscallMode(permissionsMask), unix.AT_SYMLINK_NOFOLLOW)
  }
@@ -1527,7 +1536,7 @@ diff -ruN a/go.podman.io_storage@v1.65.1/pkg/idtools/idtools.go b/go.podman.io_s
 +	if err != nil {
 +		return err
 +	}
-+	if info.Mode()&os.ModeSymlink != 0 {
++	if info.Mode()&os.ModeSymlink != 0 || !keepsRecord(info.Mode()) {
 +		return os.Chmod(name, mode)
 +	}
 +	xstat, err := system.Lgetxattr(name, ContainersOverrideXattr)

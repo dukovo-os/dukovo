@@ -56,7 +56,7 @@ impl Caller {
         let told = Arc::clone(&stop);
         let call = Call {
             call: 0,
-            client: Client { number: 1, name: "dukui-speed".into(), key: "7f".into() },
+            client: Client { number: 1, name: "dukui-speed".into(), app: None, key: "7f".into() },
             action: query.into(),
             arguments,
             window: None,
@@ -159,7 +159,10 @@ mod tests {
                         answered += 1;
                         let (call, end) = (call.call, end.clone());
                         let ended = FromApp::Ended { call, end, touched: Vec::new() };
-                        stream.write_all(&frame(&ended).unwrap()).unwrap();
+                        // The caller may have ended meanwhile.
+                        if stream.write_all(&frame(&ended).unwrap()).is_err() {
+                            return heard;
+                        }
                     }
                     heard.push(message);
                 }

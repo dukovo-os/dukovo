@@ -153,6 +153,7 @@ fn a_call_that_waits_for_its_stricter_card_is_none_that_an_app_ran() {
         client: dukui_actions_protocol::Client {
             number: client,
             name: "Terminal's".into(),
+            app: None,
             key: String::new(),
         },
         call,

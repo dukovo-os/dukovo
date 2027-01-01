@@ -444,7 +444,8 @@ with no row.
 	save by themselves or when you press Save, and then also as you go to
 	another window. Under *Earlier versions*, whether new ones are kept, how
 	much of a drive those of one app may take, and what they take now, with
-	a bar and "Clear" for each app. *Never saved* lists what you wrote and
+	a bar and "Clear" for each app. "Unknown app" has those that were found
+	again on a drive whose list was lost. *Never saved* lists what you wrote and
 	gave no name: "Open" starts the app, which shows it again, and "Delete"
 	deletes it after a question. *Paper* is the size that apps print on,
 	your country's until you choose.

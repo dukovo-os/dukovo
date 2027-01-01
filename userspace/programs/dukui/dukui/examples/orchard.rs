@@ -378,12 +378,6 @@ impl Component for OrchardWindow {
                 t!("orchard-apple-right")
             }),
             // ANCHOR_END: asked
-            OrchardCommand::Counted(seen) => {
-                cx.send(&self.kept, UnderWayCommand::Count(seen));
-            }
-            OrchardCommand::Left(world) => {
-                cx.send(&self.kept, UnderWayCommand::Keep(world));
-            }
             // ANCHOR: picture
             OrchardCommand::SavePicture => {
                 cx.picture_of("orchard", OrchardCommand::Pictured);
@@ -404,7 +398,14 @@ impl Component for OrchardWindow {
                 } else {
                     t!("orchard-picture-not-saved")
                 });
-            } // ANCHOR_END: picture
+            }
+            // ANCHOR_END: picture
+            OrchardCommand::Counted(seen) => {
+                cx.send(&self.kept, UnderWayCommand::Count(seen));
+            }
+            OrchardCommand::Left(world) => {
+                cx.send(&self.kept, UnderWayCommand::Keep(world));
+            }
         }
     }
 }

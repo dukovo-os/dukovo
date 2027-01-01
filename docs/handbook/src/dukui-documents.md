@@ -68,7 +68,10 @@ or the computer stopped.
 
 A bar under the menus says what is in the way of saving, and what can be done:
 another program changed the file as well, the file is in the Trash, the drive
-was taken out or is full.
+was taken out or is full. A person who keeps both versions gets a second file
+beside the first. An app in a sandbox has no place beside a file that was handed
+over by itself, so there they are asked where to save it, beginning in the
+folder of the first.
 
 Versions from before are kept as the person works, on the drive that the
 document is on. `keeps_versions` says no for a document that must leave no

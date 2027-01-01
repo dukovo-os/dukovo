@@ -8,7 +8,7 @@
 use crate::element::{Element, IntoElement};
 use crate::layout::{
     Align, Anchor, Children, Constraints, Inset, Layout, Length, Point, Rect, Size, Space, Vector,
-    grid, grid_auto, layout, row_ends, scroll, spacer,
+    first_fit, grid, grid_auto, layout, row_ends, scroll, spacer,
 };
 use crate::log;
 use crate::widget::probe::{probe, reading};
@@ -127,6 +127,28 @@ fn the_ends_of_a_line_go_beneath_each_other_where_it_has_no_room_for_both() {
         line(100.0, right_to_left())[1..],
         [rect(50.0, 5.0, 50.0, 10.0), rect(0.0, 0.0, 30.0, 20.0)]
     );
+}
+
+#[test]
+fn the_first_version_that_has_room_shows_across_the_whole_width() {
+    let tools = |width: f64| {
+        let ends = |start, end| row![probe(start, 10.0), spacer(), probe(end, 10.0)].spacing(0.0);
+        let versions: [E; 3] = [ends(80.0, 70.0), ends(80.0, 20.0), ends(40.0, 20.0)];
+        shown(&col![first_fit(versions)], width, 100.0)
+    };
+    let placed = |window: &WindowTree| {
+        (0..3).filter(|at| window.window_place(&[0, *at]).is_some()).collect::<Vec<_>>()
+    };
+    let whole = tools(150.0);
+    assert_eq!(placed(&whole), [0]);
+    assert_eq!(place(&whole, &[0, 0, 2]), rect(80.0, 0.0, 70.0, 10.0));
+    let shorter = tools(149.0);
+    assert_eq!(placed(&shorter), [1]);
+    assert_eq!(place(&shorter, &[0, 1, 2]), rect(129.0, 0.0, 20.0, 10.0));
+    assert_eq!(placed(&tools(99.0)), [2]);
+    assert_eq!(placed(&tools(30.0)), [2], "the last one has to do");
+    let none: [E; 0] = [];
+    assert_eq!(place(&shown(&col![first_fit(none)], 50.0, 50.0), &[0]).height(), 0.0);
 }
 
 #[test]

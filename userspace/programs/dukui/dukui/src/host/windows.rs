@@ -21,9 +21,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dukui_platform::{
-    Area, Claim, DragEnd, DragEvent, Event, EventLoop, HintKind, Hints, Key, Limits, Look,
-    Modifiers, Named, PicturePlace, Platform, PlatformError, Presenter, VerifyResult, WindowId,
-    WindowOptions,
+    Area, Claim, DragEnd, DragEvent, Event, EventLoop, HintKind, Hints, Key, Limits, Modifiers,
+    Named, PicturePlace, Platform, PlatformError, Presenter, VerifyResult, WindowId, WindowOptions,
 };
 
 use super::clock::ClockWatch;
@@ -163,7 +162,9 @@ impl<P: Platform> AppHost<P> {
         shared.pictures.attach(event_loop.waker());
         runtime.attach_clipboard(platform.clipboard());
         runtime.set_app_name(options.title.clone());
-        let look = Look::default();
+        // Without it the first window would open in the built-in theme, which
+        // takes long to read, and the look would come before it is drawn.
+        let look = platform.look().cloned().unwrap_or_default();
         look::without_windows(&look, &mut shared);
         let app = Common {
             platform,

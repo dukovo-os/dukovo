@@ -17,9 +17,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use dukui::Subscription;
 use dukui::format;
 use dukui::prelude::*;
+use file_kit::work::Asked;
 use file_work::plan::{Act, Item as Planned};
 use uninstall::ELEVATE;
-use uninstall::install::{self, Adds, May, Offer, Question, Trust};
+use uninstall::install::{self, Adds, May, Offer, Question, Refusal, Trust};
 
 use super::OnOpening;
 use crate::commands::AtlasCommand;
@@ -76,7 +77,7 @@ enum Stage {
     /// It is being installed.
     Installs(Box<Offer>),
     /// It cannot be, for this reason.
-    Refused(Text),
+    Refused(Refusal),
     /// The app with this name was not, for this reason.
     Failed(String, Text),
 }
@@ -88,7 +89,7 @@ pub enum OnInstall {
     Looks,
     /// What the file of the sheet with this number is, or why it is nothing
     /// to install.
-    Offered(u64, Result<(Box<Offer>, Option<Question>), Text>),
+    Offered(u64, Result<(Box<Offer>, Option<Question>), Refusal>),
     /// For whom it is to be installed.
     Whose(InstallFor),
     /// Whether the file goes to the Trash afterwards.
@@ -163,19 +164,26 @@ impl Installing {
             }
             Stage::Offers(offer) => Some(self.offers(offer, false)),
             Stage::Installs(offer) => Some(self.offers(offer, true)),
-            Stage::Refused(why) => Some(
-                task_dialog(t!("atlas-install-refused"))
+            Stage::Refused(why) => {
+                let dialog = task_dialog(t!("atlas-install-refused"))
                     .icon("dialog-error")
-                    .content(why.clone())
                     .button(says(OnInstall::Throw))
                     .on_cancel(says(OnInstall::Leave { close: true }))
-                    .cancel_by_default(),
-            ),
+                    .cancel_words(t!("atlas-reply-close"))
+                    .cancel_by_default();
+                Some(match why {
+                    Refusal::Changed(what) => {
+                        dialog.content(t!("atlas-install-refused-changed")).details(what.clone())
+                    }
+                    Refusal::For(why) => dialog.content(why.clone()),
+                })
+            }
             Stage::Failed(name, why) => Some(
                 task_dialog(t!("atlas-install-failed", name = shown(name)))
                     .icon("dialog-error")
                     .content(why.clone())
-                    .on_cancel(says(OnInstall::Leave { close: true })),
+                    .on_cancel(says(OnInstall::Leave { close: true }))
+                    .cancel_words(t!("atlas-reply-close")),
             ),
         }
     }
@@ -358,7 +366,7 @@ impl Atlas {
                 }
                 sheet.question = question;
                 sheet.stage = match &offer.refusal {
-                    Some(why) => Stage::Refused(why.clone()),
+                    Some(why) => Stage::Refused(why.clone().into()),
                     None => Stage::Offers(offer),
                 };
             }
@@ -380,7 +388,7 @@ impl Atlas {
                     (Stage::Installs(offer), Err(why)) => {
                         sheet.stage = Stage::Failed(offer.name.clone(), why);
                     }
-                    (_, Err(why)) => sheet.stage = Stage::Refused(why),
+                    (_, Err(why)) => sheet.stage = Stage::Refused(why.into()),
                     (_, Ok(())) => self.installed(cx),
                 }
             }
@@ -394,11 +402,14 @@ impl Atlas {
         let Some(Sheet::Install(Installing { path, stage, trash, .. })) = self.sheet.take() else {
             return;
         };
-        if let Stage::Installs(offer) = stage {
-            cx.show_note(t!("atlas-install-done", name = shown(&offer.name)));
-        }
+        let Stage::Installs(offer) = stage else { return };
+        let done = t!("atlas-install-done", name = shown(&offer.name));
+        cx.show_note(done.clone());
         if trash {
-            self.ask(&Act::Trash, vec![Planned::new(path)], cx);
+            let file = vec![Planned::new(path)];
+            let asked = Asked::new(&Act::Trash, &file, self.used().place().clone());
+            // That the file went is said in the place of the note.
+            self.ask_for(asked.after(done), file, cx);
         }
     }
 }

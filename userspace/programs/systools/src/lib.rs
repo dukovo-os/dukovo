@@ -287,6 +287,8 @@ mod ss;
 mod ssh_askpass;
 mod ssh_server;
 mod sshkeys;
+#[cfg(test)]
+mod stand_in;
 mod started_by;
 mod startup;
 mod storage;

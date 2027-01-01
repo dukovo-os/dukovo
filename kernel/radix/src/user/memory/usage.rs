@@ -29,8 +29,8 @@ pub struct Usage {
     /// (ADR 0563), however many do now.
     pub program: u64,
     /// Every other page: those shared with a fork's other side until one
-    /// writes them, and those of shared mappings, memory files, frames
-    /// and rings.
+    /// writes them, and those of shared mappings, of files as of memory
+    /// files, frames and rings.
     pub shared: u64,
     /// Pages swapped out, which hold no memory.
     pub swapped: u64,
@@ -55,10 +55,14 @@ impl SpaceObject {
         let regions = self.regions.lock();
         let region = regions.get(first_after(&regions, at))?;
         let (at, end) = (at.max(region.start), region.end());
-        let Backing::Anon(anon) = &region.backing else {
+        let anon = match &region.backing {
+            Backing::Anon(anon) => Some(anon),
+            Backing::File(_) => None,
             // Mapped whole from the start, and kept by its object.
-            usage.shared += (end - at) / PAGE_SIZE;
-            return Some(end);
+            Backing::Frame(_) | Backing::Ring(_) | Backing::Device(_) => {
+                usage.shared += (end - at) / PAGE_SIZE;
+                return Some(end);
+            }
         };
         let mut found = [(0, 0); RUN];
         let (mut seen, mut frames, mut next) = (0, 0, end);
@@ -76,7 +80,7 @@ impl SpaceObject {
             }
             seen < RUN
         });
-        if anon.shared.is_some() {
+        if anon.is_none_or(|anon| anon.shared.is_some()) {
             usage.shared += frames as u64;
             return Some(next);
         }

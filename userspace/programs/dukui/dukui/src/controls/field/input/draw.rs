@@ -53,6 +53,9 @@ pub(in super::super) fn cover(
     range: Range<usize>,
     color: Color,
 ) {
+    if range.is_empty() {
+        return;
+    }
     let first = colors.partition_point(|(one, _)| one.end <= range.start);
     let after = colors.partition_point(|(one, _)| one.start < range.end);
     let mut parts = Vec::with_capacity(3);
@@ -99,10 +102,11 @@ impl Input {
             let inverts = cx.high_contrast() && dress.selection().is_none();
             for block in self.seen() {
                 let corner = corner(block.at);
+                let local = |range: Range<usize>| block.local(range.start)..block.local(range.end);
                 let mut colors: Vec<(Range<usize>, Color)> = dress
                     .colors(block)
                     .into_iter()
-                    .map(|(range, color)| (block.local(range.start)..block.local(range.end), color))
+                    .map(|(range, color)| (local(range), color))
                     .collect();
                 if inverts {
                     self.cover_selected(&mut colors, block, cx.color(Token::OnAccent));
@@ -147,9 +151,7 @@ impl Input {
         for selection in self.editing.selections() {
             let selected = selection.range();
             let range = block.local(selected.start)..block.local(selected.end);
-            if !range.is_empty() {
-                cover(colors, range, ink);
-            }
+            cover(colors, range, ink);
         }
         for (range, color) in hidden {
             cover(colors, range, color);

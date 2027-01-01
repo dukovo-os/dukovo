@@ -11,6 +11,7 @@ use crate::address::beneath::beneath;
 use crate::address::field::{self, Field, Ground};
 use crate::bring_in::PhotosCommand;
 use crate::commands::{About, AtlasCommand, MenuOf, OnAddress, Said};
+use crate::common::CommonCommand;
 use crate::connecting::OnConnecting;
 use crate::history::Along;
 use crate::pane::{Left, Pane, PaneId};
@@ -97,6 +98,7 @@ impl Atlas {
         if let Some(rows) = self.halves_mut().used_mut().rows_mut() {
             rows.read_again();
         }
+        cx.send(&self.common, CommonCommand::Opened(self.used().place().clone()));
     }
 
     /// Turns the address into a field with the path of `about`, or of the

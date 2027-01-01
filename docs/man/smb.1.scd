@@ -19,7 +19,7 @@ smb - mount a share of a Windows network, and list shares and folders
 
 smb is Dukovo's client of SMB 2 and 3, the protocol of Windows' shared
 folders, which Samba and most NAS boxes serve too. It signs in to the
-server, signed or encrypted as the server asks, and:
+server, signed, and encrypted where the server can with SMB 3, and:
 
 *mount* mounts the share, or a folder of it, at _directory_ as a
 filesystem it serves through _/devices/fuse_ (ADR 0226): every program

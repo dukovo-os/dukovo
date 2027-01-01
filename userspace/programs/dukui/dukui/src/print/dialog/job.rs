@@ -164,11 +164,6 @@ impl Setting {
     ) -> Result<Option<Vec<u8>>, Error> {
         pool::compute(|| self.printing.write(&self.job, title, went))
     }
-
-    /// The job's own name, which may be empty.
-    pub(super) fn name(&self) -> Text {
-        self.job.name()
-    }
 }
 
 /// A sheet as the picture the app's cache draws and keeps.

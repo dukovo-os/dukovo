@@ -53,7 +53,14 @@ where
     let editor = editor.width(Length::Fill).height(Length::Fill);
     // The bar at its end stays at the edge.
     let inset = Inset::default().top(5.0).start(8.0);
-    Some(col![editor.padding(inset).height(Length::Fill), end].spacing(0.0))
+    Some(whole(editor.padding(inset), end))
+}
+
+/// What is inside, over the line that says at its `end` that there is more:
+/// it takes all the room that it is given, also without such a line.
+fn whole<C: Commands>(inside: Element<C>, end: Option<Element<C>>) -> Element<C> {
+    let inside = inside.width(Length::Fill).height(Length::Fill);
+    col![inside, end].spacing(0.0).width(Length::Fill).height(Length::Fill)
 }
 
 /// The colors of the parts of `text`.
@@ -103,7 +110,7 @@ pub fn holds<T: Peeks>(peek: &Peek, name: Text, now: DateTime) -> Option<Element
         quiet(t!("atlas-preview-holds-more", count = left))
             .padding(Inset::vertical(4.0).horizontal(12.0))
     });
-    Some(col![rows.accessible_name(name).height(Length::Fill), end].spacing(0.0))
+    Some(whole(rows.accessible_name(name), end))
 }
 
 fn row_of<C: Commands>(shelf: &Shelf, now: DateTime) -> Element<C> {

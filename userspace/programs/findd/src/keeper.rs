@@ -42,7 +42,7 @@ use crate::report::report;
 use crate::rules::{Enters, Rules};
 use crate::shared::Shared;
 use crate::store::{Error, Id, Result, Store, Thing, is_busy, is_damage, is_full, throw_away};
-use crate::take::{Change, Taking};
+use crate::take::{Change, Taking, is_behind_link};
 use crate::watches::{Watches, Watching};
 
 /// How large the database is at the most, in bytes. After that no more
@@ -137,6 +137,9 @@ pub struct Keeper {
     opens_at: Option<Instant>,
     /// When one was found damaged last.
     damaged_at: Option<Instant>,
+    /// Over how many bytes of database no file is read: [`LARGEST`], but in
+    /// a test.
+    largest: u64,
 }
 
 /// When there is something to do next.
@@ -153,6 +156,8 @@ enum Next {
 /// The index, with what is noted beside it while it is open.
 struct Index {
     store: Store,
+    /// [`Keeper::largest`].
+    largest: u64,
     watches: Watches,
     taking: Taking,
     /// The names that folders told of, with the times of the first and the
@@ -228,18 +233,22 @@ impl Keeper {
             databases: 0,
             opens_at: None,
             damaged_at: None,
+            largest: LARGEST,
         }
     }
 
     /// Keeps it until the service ends.
     pub fn run(mut self) {
-        // The kernel gives this thread what nobody else wants.
+        // findd is started by a question, which waits until the index is open.
+        let mut next = self.hear().then(|| self.go_on());
+        self.shared.looked_for();
+        // From here on the kernel gives this thread what nobody else wants.
         if let Err(why) = set_policy(Policy::Idle) {
             report(&format!("the index is kept at the usual priority: {why}"));
         }
-        while self.hear() {
-            let next = self.go_on();
-            self.wait(next);
+        while let Some(due) = next {
+            self.wait(due);
+            next = self.hear().then(|| self.go_on());
         }
         if let Some(mut index) = self.index.take() {
             let _ = index.write_down(&self.shared);
@@ -334,7 +343,7 @@ impl Keeper {
             self.throw_away();
             return Ok(());
         };
-        let mut index = Index::new(store)?;
+        let mut index = Index::new(store, self.largest)?;
         index.follow(&self.shared.rules())?;
         self.index = Some(index);
         self.databases += 1;
@@ -412,8 +421,9 @@ impl Keeper {
 }
 
 impl Index {
-    fn new(store: Store) -> Result<Index> {
+    fn new(store: Store, largest: u64) -> Result<Index> {
         Ok(Index {
+            largest,
             is_whole: store.about(WHOLE)?.is_some(),
             broken: store.about(BROKEN)?,
             store,
@@ -623,7 +633,7 @@ impl Index {
         let (Look::New(id) | Look::Known(id)) = look;
         let Some(folder) = self.store.thing(id)? else { return Ok(()) };
         let Some(path) = self.store.path(&folder)? else { return Ok(()) };
-        if rules.enters(&path) != Enters::Not {
+        if rules.enters(&path) != Enters::Not && !is_behind_link(rules, &path) {
             // Watched before it is looked at: what changes meanwhile is
             // told.
             self.watch(id, &path);
@@ -667,6 +677,7 @@ impl Index {
         if self.unwatched.contains(&folder)
             && let Some(thing) = self.store.thing(folder)?
             && let Some(path) = self.store.path(&thing)?
+            && !is_behind_link(rules, &path)
         {
             // There may be room by now, as when many folders are gone.
             self.watch(folder, &path);
@@ -706,7 +717,9 @@ impl Index {
         if self.waits.is_some() {
             return Ok(Some(Next::WithPower));
         }
-        if self.store.used()? > LARGEST {
+        if self.store.used()? > self.largest {
+            // What a file that waits had in it before is not what it has.
+            self.store.forget_stale_words()?;
             self.waits = Some(Waits::Large);
             return Ok(Some(Next::WhenTold));
         }
@@ -801,7 +814,8 @@ impl Index {
         let does = match self.waits {
             _ if !self.is_whole => Does::Names,
             Some(waits) => Does::Waits(waits),
-            None if unread > 0 => Does::Inside,
+            // What was read last is found once it is written down.
+            None if unread > 0 || self.open_since.is_some() => Does::Inside,
             None => Does::Keeps,
         };
         shared.set_status(&Status {

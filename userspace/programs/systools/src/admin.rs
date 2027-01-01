@@ -156,7 +156,8 @@ fn list_actions(args: &mut Args) -> Result<i32, Fail> {
         }
     }
     if json {
-        println!("{}", actions::listed(REGISTRY));
+        let text = actions::listing(REGISTRY).map_err(|err| fail(err.to_string()))?;
+        println!("{}", String::from_utf8_lossy(&text));
     } else {
         print!("{}", actions_table(REGISTRY));
     }

@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::net::{SocketAddr, TcpListener};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -468,6 +468,44 @@ impl russh::server::Handler for Ssh {
     }
 }
 
+/// An address that leads to one server and then to another, as a computer's
+/// does which was set up anew.
+struct Door {
+    at: SocketAddr,
+    to: Arc<Mutex<SocketAddr>>,
+    streams: Arc<Mutex<Vec<TcpStream>>>,
+}
+
+impl Door {
+    fn to(server: SocketAddr) -> Door {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = listener.local_addr().unwrap();
+        let door = Door { at, to: Arc::new(Mutex::new(server)), streams: Arc::default() };
+        let (to, streams) = (door.to.clone(), door.streams.clone());
+        thread::spawn(move || {
+            for client in listener.incoming().flatten() {
+                let server = TcpStream::connect(*to.lock().unwrap()).unwrap();
+                for (from, to) in [(&client, &server), (&server, &client)] {
+                    let (mut from, mut to) = (from.try_clone().unwrap(), to.try_clone().unwrap());
+                    // The end of one is the other's.
+                    thread::spawn(move || std::io::copy(&mut from, &mut to));
+                }
+                streams.lock().unwrap().extend([client, server]);
+            }
+        });
+        door
+    }
+
+    /// Ends every connection, and leads to `server` from here on.
+    fn leads_to(&self, server: SocketAddr) {
+        *self.to.lock().unwrap() = server;
+        for stream in self.streams.lock().unwrap().drain(..) {
+            // The other end may have gone first.
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+    }
+}
+
 /// Connects to `at` as the person would who says that its key is right.
 fn meet(network: &Network, at: SocketAddr, sign_in: Option<SignIn>) -> Say {
     let connect = Connect { sign_in, ..to_address(&format!("sftp://{at}")) };
@@ -526,6 +564,19 @@ fn a_new_ssh_computer_waits_for_the_persons_word_and_is_known_from_then_on() {
     assert_eq!(network.ask(&Ask::Connect(to.clone())), Say::Failed(changed.clone()));
     let trusted = Connect { host_key: Some(ssh.fingerprint()), ..to };
     assert_eq!(network.ask(&Ask::Connect(trusted)), Say::Failed(changed));
+}
+
+/// A connection that was lost is let go of on the thread of its place, which
+/// is not the one that the runtime's tasks run on.
+#[test]
+fn an_ssh_connection_ends_on_whatever_thread_lets_go_of_it() {
+    let network = Network::new("ends");
+    let at = Ssh { is_open: true, ..Ssh::new(network.home()) }.serve();
+    assert!(matches!(meet(&network, at, None), Say::Connected(_)));
+    let way = network.places.way(&to_address(&format!("sftp://dana@{at}")).to);
+    let mut opened = network.connector.open(&way, &Given::default()).unwrap();
+    assert!(opened.files.list(owner(), ROOT).is_ok());
+    drop(opened);
 }
 
 #[test]
@@ -631,4 +682,39 @@ fn a_place_is_connected_to_at_the_first_look_and_not_tried_at_each() {
     assert_eq!(standing.stands().state, State::Connected);
     assert!(standing.hand(opened()).is_err(), "it has its own");
     later.end();
+}
+
+#[test]
+fn a_place_that_does_not_let_the_person_in_again_says_so_and_is_not_called_connected() {
+    use crate::later::{Later, Standing};
+    use crate::trouble::Trouble;
+
+    let network = Network::new("asks-again");
+    fs::write(network.home().join("a"), "").unwrap();
+    let ssh = |word, host_key| {
+        Ssh { password: Some(word), host_key: key(host_key), ..Ssh::new(network.home()) }.serve()
+    };
+    let first = ssh("horse", 9);
+    let door = Door::to(first);
+    let said = meet(&network, door.at, password("dana", "horse", true));
+    assert!(matches!(said, Say::Connected(_)), "{said:?}");
+
+    let way = network.places.way(&to_address(&format!("sftp://dana@{}", door.at)).to);
+    let opened = network.connector.open(&way, &Given::default()).unwrap();
+    let standing = Standing::new(network.places.followers().clone());
+    assert!(standing.hand(opened).is_ok());
+    let mut later = Later::new(owner(), standing.clone(), Box::new(|| unreachable!()));
+    let mut looks = || (later.list(owner(), ROOT).map(drop), standing.stands().state);
+    assert_eq!(looks(), (Ok(()), State::Connected));
+    // Its password is another by now.
+    door.leads_to(ssh("mule", 9));
+    assert_eq!(looks(), (Err(libc::EACCES), State::AsksWho));
+    // It is let in again as before, and nobody has to do anything.
+    door.leads_to(first);
+    assert_eq!(looks(), (Ok(()), State::Connected));
+    // Its key is another one. Asking to connect tells the person.
+    door.leads_to(ssh("horse", 3));
+    assert_eq!(looks(), (Err(libc::EACCES), State::Unreachable));
+    let said = network.connector.open(&way, &Given::default()).err();
+    assert!(matches!(said, Some(Trouble::Failed(Why::OtherHostKey { .. }))), "{said:?}");
 }

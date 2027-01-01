@@ -34,7 +34,7 @@ use dukui::prelude::*;
 use dukui::subscription::at;
 use dukui::{Attributes, SetsValue};
 use launchers::adds::{Adds, Pressed};
-use launchers::{DEVELOPING, Launcher};
+use launchers::{Launcher, mark_of};
 use manifest::bundle::settings::value::SettingValue;
 use manifest::bundle::settings::{SettingsPage, SettingsRow};
 use notifications::{Change, Group as Sender, Settings as Noticed};
@@ -392,11 +392,7 @@ fn steps(store: &Store, spot: &str) -> Vec<Text> {
 fn called(store: &Store, id: &str) -> String {
     let known = launcher_of(store, id).map(|launcher| launcher.name.clone());
     let added = || store.adds().iter().find(|adds| adds.id == id).map(|adds| adds.name.clone());
-    let mut name = known.or_else(added).unwrap_or_else(|| id.to_owned());
-    if manifest::bundle::is_developed(id) {
-        name += DEVELOPING;
-    }
-    name
+    known.or_else(added).unwrap_or_else(|| id.to_owned()) + mark_of(id)
 }
 
 /// The first launcher of the app `id`, by which the menus know it.

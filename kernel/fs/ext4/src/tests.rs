@@ -21,6 +21,7 @@ use std::{format, vec};
 use proptest::prelude::*;
 use radix_block::ram::RamDisk;
 use radix_block::{BlockDevice, DeviceRef};
+use radix_vfs::cache::fake;
 use radix_vfs::mem::{self, KArc};
 use radix_vfs::{Access, AccessChange, Error, FileSystem, Kind, NodeRef, Slice, SliceMut};
 
@@ -601,6 +602,20 @@ fn linux_journal_files() -> Tree {
     tree.insert(String::from("after.txt"), Thing::File(pattern(9, 3000)));
     tree.insert(String::from("empty dir"), Thing::Dir);
     tree
+}
+
+#[test]
+fn what_a_program_stores_to_a_mapped_file_reaches_the_disk() {
+    let volume = Volume::new(&mkfs(32, &[]));
+    let root = volume.root();
+    let bytes = fake::check_stores(volume.fs(), &root, "mapped.db");
+    fsck(&volume.synced());
+    fake::check_stores_without_a_name(volume.fs(), &root);
+    fake::check_holes_are_read_in_runs(volume.fs(), &root);
+    fsck(&volume.synced());
+    drop(root);
+    let volume = volume.remount();
+    assert!(read_all(&volume.root().lookup("mapped.db").unwrap()) == bytes);
 }
 
 #[test]

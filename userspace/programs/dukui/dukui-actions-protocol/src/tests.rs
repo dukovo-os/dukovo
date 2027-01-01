@@ -13,7 +13,7 @@ use crate::{Call, Client, Digest, Go, Line, Piece, Shown, ToApp};
 fn call(number: u64) -> ToApp {
     ToApp::Call(Call {
         call: number,
-        client: Client { number: 1, name: "Terminal's client".into(), key: "7f".into() },
+        client: Client { number: 1, name: "Terminal's client".into(), app: None, key: "7f".into() },
         action: "note.set-pinned".into(),
         arguments: json!({ "note": "7", "pinned": true }).as_object().unwrap().clone(),
         window: None,

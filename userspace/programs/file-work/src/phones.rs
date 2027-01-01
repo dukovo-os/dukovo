@@ -21,7 +21,8 @@ pub enum Ask {
     /// them: [`Say::Phones`], until the connection ends.
     Phones,
     /// The pictures and videos on the phone at this path, as they are
-    /// found: any number of [`Say::Photos`], then [`Say::Done`].
+    /// found: any number of [`Say::Photos`], then [`Say::Done`] or
+    /// [`Say::AllBut`].
     Photos(String),
     /// The phone's own small picture of the photo at this path:
     /// [`Say::Small`].
@@ -45,6 +46,9 @@ pub enum Say {
     Small(u32),
     /// That is all, and it is done.
     Done,
+    /// That is all but so many files, which the phone named and did not
+    /// describe: any of them may be a photo. Asked again, it may.
+    AllBut(u64),
     /// It was not done.
     Refused(Why),
 }
@@ -117,6 +121,7 @@ mod tests {
             r#"{"photos":[{"path":"/phones/Pixel 9/Internal shared storage/DCIM/a.jpg","size":7,"taken":1}]}"#
         );
         assert_eq!(json(&Say::Done), r#""done""#);
+        assert_eq!(json(&Say::AllBut(3)), r#"{"all-but":3}"#);
         assert_eq!(
             serde_json::from_str::<Ask>(r#"{"disconnect":"/phones/Pixel 9"}"#).unwrap(),
             Ask::Disconnect("/phones/Pixel 9".into())

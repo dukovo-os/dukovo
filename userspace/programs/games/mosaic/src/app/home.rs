@@ -267,7 +267,7 @@ fn today(window: &Mosaic) -> Element<AppCommand> {
         name(t!("today")),
         about_name(words::day(today)),
         spacer(),
-        link(AppCommand::ShowDays),
+        link(AppCommand::ShowDays).shrink_priority(1),
     ]
     .spacing(8.0)
     .align(Align::Baseline);
@@ -295,7 +295,7 @@ fn found(window: &Mosaic, width: f64) -> Element<AppCommand> {
         name(t!("your-pictures")),
         about_name(t!("some-of", count = pictures.len(), of = pictures::COUNT)),
         spacer(),
-        link(AppCommand::ShowPictures).words(t!("all-pictures")),
+        link(AppCommand::ShowPictures).words(t!("all-pictures")).shrink_priority(1),
     ]
     .spacing(8.0)
     .align(Align::Baseline);

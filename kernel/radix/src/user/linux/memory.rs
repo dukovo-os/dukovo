@@ -19,7 +19,7 @@
 use core::cmp::Ordering;
 
 use radix_abi::UserBuffer;
-use radix_abi::address_space::{self as abi, MapFlags, PAGE_SIZE, USER_TOP};
+use radix_abi::address_space::{self as abi, MapFlags, PAGE_SIZE, SyncFlags, USER_TOP};
 use radix_abi::capability::Rights;
 use radix_abi::errors::{File, Kernel};
 use radix_abi::process::{self, MemoryFileArgs};
@@ -272,6 +272,38 @@ pub fn madvise(
         // POPULATE_WRITE; COLLAPSE.
         0..=3 | 10..=17 | 19..=23 | 25 => Ok(0),
         _ => fail(EINVAL),
+    }
+}
+
+/// `msync`'s flags.
+const MS_ASYNC: u64 = 1;
+const MS_INVALIDATE: u64 = 2;
+const MS_SYNC: u64 = 4;
+
+/// `msync(addr, length, flags)`: MS_SYNC makes the files mapped shared
+/// there durable. MS_ASYNC leaves them to their filesystems, as Linux
+/// does, and MS_INVALIDATE has nothing to do, as every mapping shows the
+/// file's own pages.
+pub fn msync(me: &ThreadRef, user: &UserRef, address: u64, length: u64, flags: u64) -> Result<u64> {
+    // An `int`, whose register may hold anything above it.
+    let flags = flags & u64::from(u32::MAX);
+    let both = MS_ASYNC | MS_SYNC;
+    if flags & !(both | MS_INVALIDATE) != 0 || flags & both == both || !aligned(address) {
+        return fail(EINVAL);
+    }
+    if length == 0 {
+        return Ok(0);
+    }
+    if length > USER_TOP {
+        return fail(ENOMEM);
+    }
+    let flags = if flags & MS_SYNC != 0 { SyncFlags::WAIT } else { SyncFlags::NONE };
+    let args = abi::SyncArgs { address, size: length, flags };
+    match results(me, user, SLOT_SPACE, abi::SYNC, args.encode()) {
+        Ok(_) => Ok(0),
+        // A page that is not mapped: ENOMEM, as Linux says it.
+        Err(Error::Native(status)) if is(status, Kernel::NotMapped) => fail(ENOMEM),
+        Err(err) => Err(err),
     }
 }
 

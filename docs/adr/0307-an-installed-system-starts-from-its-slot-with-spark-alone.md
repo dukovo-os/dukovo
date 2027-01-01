@@ -76,7 +76,9 @@ but the slot state. The roadmap mounts the EFI system partition at
 
 - An installed system keeps the startup archive, 863 KiB, where it kept
   the whole system, about 199 MiB now, so it starts with that much more
-  free. On QEMU the idle machine uses 41 MiB, counting the archive,
+  free. Its Spark is there without the names of its functions, a quarter
+  of the file, which nothing reads at the start: the one on the root has
+  them. On QEMU the idle machine uses 41 MiB, counting the archive,
   under Phase 14e's target of about 50.
 - A slot changes its kernel with its programs; Phase 15a's A/B slots
   switch both with the slot state, and Rescue covers the machine whose

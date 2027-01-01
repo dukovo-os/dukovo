@@ -132,7 +132,8 @@ pub fn for_report(pictures: &Pictures) -> Result<(usize, Vec<report::Picture>)> 
     let new = differing.iter().filter(|one| one.change == Change::New).count();
     let count = new + pictures.count().context(|| "counting the golden pictures".to_string())?;
     let differing = differing.into_iter().map(|one| report::Picture {
-        // One that does not read is not shown.
+        is_new: one.change == Change::New,
+        // One that does not read, or has only a checksum, is not shown.
         before: matches!(one.change, Change::Differs(_)).then_some(one.before),
         name: one.name,
         now: one.now,
@@ -167,7 +168,7 @@ fn names(differing: &[Difference]) -> String {
 /// What a program is told of a picture that differs.
 fn fields(one: &Difference) -> Vec<(&'static str, Value)> {
     let mut fields = vec![("name", json!(one.name)), ("now", json!(one.now))];
-    if one.change != Change::New && one.sum.is_none() {
+    if one.change != Change::New {
         fields.push(("before", json!(one.before)));
     }
     if let (Some(path), Change::Differs(differs)) = (&one.differs, &one.change) {

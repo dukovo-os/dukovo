@@ -33,6 +33,7 @@ use app_build::kit::{self, About, Crate};
 use sdk_index::make;
 use serde_json::Value;
 
+use self::index::Signed;
 use crate::process::{self, step};
 use crate::{Args, Context, Ctx, Error, Result, image, patched, ports, userspace};
 
@@ -81,8 +82,8 @@ const DEV_MOST: u64 = 60 * 1000 * 1000;
 /// The folders of a crate that no build of an app reads.
 const NOT_BUILT: [&str; 4] = ["benches", "examples", "target", "tests"];
 
-/// `./ob sdk [--machine | --index --keys DIR [--serial N] | --local FOLDER]
-/// [--channel CHANNEL]`, or `./ob sdk --action FOLDER`.
+/// `./ob sdk [--machine | --index --keys DIR [--serial N] [--first | --renew]
+/// | --local FOLDER | --action FOLDER]`.
 ///
 /// # Errors
 ///
@@ -95,10 +96,16 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
     let action = args.value("--action")?;
     let keys = args.value("--keys")?;
     let serial = args.value("--serial")?;
-    let channel = index::channel(args.value("--channel")?.as_deref())?;
+    let (first, renew) = (args.flag("--first"), args.flag("--renew"));
     args.finish()?;
     let usage = || Error::new("see `./ob help sdk`");
-    let plain = keys.is_none() && serial.is_none() && channel.is_none();
+    let signed = match (first, renew) {
+        (false, false) => Signed::Packed,
+        (true, false) => Signed::First,
+        (false, true) => Signed::Listed,
+        (true, true) => return Err(usage()),
+    };
+    let plain = keys.is_none() && serial.is_none() && signed == Signed::Packed;
     if let Some(folder) = action {
         if !plain || machine || signs || local.is_some() {
             return Err(usage());
@@ -111,13 +118,13 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
         _ if machine => Err(usage()),
         (true, None) => {
             let keys = keys.ok_or_else(usage)?;
-            index::sign(ctx, Path::new(&keys), serial.as_deref(), channel)
+            index::sign(ctx, Path::new(&keys), serial.as_deref(), signed)
         }
-        (false, Some(folder)) if keys.is_none() && serial.is_none() => {
+        (false, Some(folder)) if plain => {
             if !archive(ctx, "rust").is_file() {
                 packages(ctx)?;
             }
-            index::local(ctx, Path::new(&folder), channel)
+            index::local(ctx, Path::new(&folder))
         }
         _ => Err(usage()),
     }
@@ -178,9 +185,9 @@ fn archive(ctx: &Ctx, part: &str) -> PathBuf {
     folder(ctx).join(make::archive_name(part))
 }
 
-/// The number of the SDK of this tree: the release's first two.
+/// The number of the SDK of this tree, whose programs have its version.
 pub(crate) fn number() -> String {
-    crate::VERSION.splitn(3, '.').take(2).collect::<Vec<_>>().join(".")
+    app_build::bundle::sdk_of_this_release()
 }
 
 /// Writes the package a Rust app is built with into `folder`, which is made

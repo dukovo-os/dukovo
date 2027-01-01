@@ -35,6 +35,42 @@ fn an_undo_takes_what_was_typed_back() {
 }
 
 #[test]
+fn a_recording_brings_the_page_back_as_it_was() {
+    let days: String = (1..=80).map(|day| format!("## Day {day}\n\n")).collect();
+    let mut app = TestApp::new(markdown());
+    let file = app.open_document("trip.md", format!("{TRIP}{days}"));
+    app.click(Role::TextField, "Text");
+    app.press("Ctrl+End");
+    app.type_text("- a map");
+    app.advance(Duration::from_secs(3));
+    assert!(file.bytes().ends_with(b"- a map"), "it saved itself");
+    app.type_text(" of the lakes");
+    app.press("Ctrl+Shift+Left");
+    app.scroll(Role::Heading, "Trip", Vector::new(0.0, 600.0));
+    app.settle();
+    let last_day = app.find(Role::Heading, "Day 80").place();
+
+    let recording = app.recording();
+    drop((app, file));
+    let mut app = TestApp::new(markdown());
+    let played = app.replay(&recording);
+    assert!(played.is_whole(), "{played}");
+    assert_eq!(app.window(0).title(), "trip.md");
+    assert_eq!(app.find(Role::Heading, "Day 80").place(), last_day);
+    // The last word is selected, as it was.
+    app.type_text("coast");
+    let written = app.window(0).document_bytes();
+    assert!(written.ends_with(b"- a map of the coast"));
+    while !app.undo_names().is_empty() {
+        app.press("Ctrl+Z");
+    }
+    assert_eq!(
+        app.window(0).document_bytes(),
+        format!("{TRIP}{days}").as_bytes()
+    );
+}
+
+#[test]
 fn a_page_is_known_by_its_first_heading() {
     let page = Page {
         text: "\n## Trip to the coast\nFriday".into(),

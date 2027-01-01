@@ -1143,7 +1143,7 @@ linux-node tools/xtask/src/test/linux-node/ userspace/programs/systools/src/bund
 linux-node userspace/programs/systools/src/linux/ userspace/programs/linuxd/ tools/xtask/src/bundles.rs
 linux-programs kernel/lib/linux/ kernel/radix/src/user/linux/ tools/xtask/src/personality.rs
 linux-programs userspace/linux/ userspace/posix/hello.c userspace/posix/locks.c
-linux-programs userspace/posix/epoll.c kernel/radix/src/user/queue.rs
+linux-programs userspace/posix/epoll.c kernel/radix/src/user/queue.rs userspace/posix/mapped.c
 linux-programs kernel/radix/src/fs/namespace_file.rs
 linux-programs kernel/radix/src/fs/shm/ipc.rs kernel/lib/posix/src/ipc.rs
 linux-programs abi/terminal.ridl kernel/lib/tty/ kernel/radix/src/fs/tty.rs
@@ -1195,6 +1195,9 @@ machine-restore userspace/programs/systools/src/backup.rs userspace/programs/sys
 machine-restore userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles/
 machine-restore userspace/programs/systools/src/snap.rs userspace/programs/systools/src/subvolume/
 machine-restore userspace/spark/src/main.rs
+mapped-files userspace/posix/mapped.c kernel/fs/vfs/src/cache.rs kernel/fs/vfs/src/cache/
+mapped-files kernel/radix/src/user/memory/ kernel/radix/src/fs/writeback.rs
+mapped-files kernel/fs/btrfs/ kernel/fs/ext4/ kernel/fs/fat/
 managed-accounts userspace/programs/accounts/ userspace/programs/systools/src/account.rs
 managed-accounts userspace/programs/systools/src/account/ userspace/programs/systools/src/authd.rs
 managed-accounts userspace/programs/systools/src/authd/ userspace/programs/systools/src/bundled.rs
@@ -1287,7 +1290,7 @@ nfs-kerberos userspace/programs/systools/src/netd.rs userspace/programs/systools
 nfsd kernel/net/ userspace/posix/nfsdtest.c userspace/programs/acl/ userspace/programs/nfsd/
 nfsd userspace/programs/systools/src/dig.rs userspace/programs/systools/src/mount.rs
 nfsd userspace/programs/systools/src/netd.rs userspace/programs/systools/src/share.rs
-nfsd userspace/programs/systools/src/signals.rs
+nfsd userspace/programs/systools/src/signals.rs userspace/programs/systools/src/signin/share_view.rs
 nginx ports/curl/ ports/nginx/ ports/openssl/ tools/xtask/src/bundles.rs tools/xtask/src/licenses.rs
 nginx tools/xtask/src/ports.rs userspace/programs/dkv/ userspace/programs/manifest/
 nginx userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles/
@@ -1400,7 +1403,7 @@ posix userspace/posix/users.c kernel/radix/src/user/users.rs kernel/fs/vfs/src/o
 posix userspace/posix/numbers.c kernel/radix/src/user/numbers.rs
 posix kernel/radix/src/user/memberships.rs kernel/radix/src/user/host.rs
 posix kernel/radix/src/user/linux/seccomp.rs
-posix userspace/posix/shm.c userspace/posix/signal.c userspace/posix/memfd.c userspace/posix/strings.c
+posix userspace/posix/shm.c userspace/posix/mapped.c userspace/posix/signal.c userspace/posix/memfd.c userspace/posix/strings.c userspace/posix/ownmalloc.c
 posix kernel/radix/src/fs/shm/ kernel/radix/src/user/memory/ kernel/radix/src/fs/socket.rs kernel/radix/src/fs/socket/
 posix kernel/radix/src/user/posix/poll.rs kernel/radix/src/user/queue.rs
 posix userspace/posix/epoll.c kernel/lib/linux/src/epoll.rs kernel/radix/src/user/linux/events.rs
@@ -1798,6 +1801,18 @@ update-from-0.15.0-bios tools/xtask/src/test/upgrade.rs userspace/programs/slots
 update-from-0.15.0-bios userspace/programs/system-release/ userspace/programs/systools/src/subvolume.rs
 update-from-0.15.0-bios userspace/programs/systools/src/sysupdate.rs userspace/programs/systools/src/sysupdate/
 update-from-0.15.0-bios userspace/spark/src/main.rs userspace/programs/tuf/
+update-from-1.0.0-alpha.1 image/grub/installed.cfg.in image/grub/menu.cfg kernel/fs/btrfs/
+update-from-1.0.0-alpha.1 tools/xtask/src/fixture/release.rs tools/xtask/src/release.rs
+update-from-1.0.0-alpha.1 tools/xtask/src/test/upgrade.rs userspace/programs/slots/
+update-from-1.0.0-alpha.1 userspace/programs/system-release/ userspace/programs/systools/src/subvolume.rs
+update-from-1.0.0-alpha.1 userspace/programs/systools/src/sysupdate.rs userspace/programs/systools/src/sysupdate/
+update-from-1.0.0-alpha.1 userspace/spark/src/main.rs userspace/programs/tuf/
+update-from-1.0.0-alpha.1-bios image/grub/installed.cfg.in image/grub/menu.cfg kernel/fs/btrfs/
+update-from-1.0.0-alpha.1-bios tools/xtask/src/fixture/release.rs tools/xtask/src/release.rs
+update-from-1.0.0-alpha.1-bios tools/xtask/src/test/upgrade.rs userspace/programs/slots/
+update-from-1.0.0-alpha.1-bios userspace/programs/system-release/ userspace/programs/systools/src/subvolume.rs
+update-from-1.0.0-alpha.1-bios userspace/programs/systools/src/sysupdate.rs userspace/programs/systools/src/sysupdate/
+update-from-1.0.0-alpha.1-bios userspace/spark/src/main.rs userspace/programs/tuf/
 update-hang image/grub/installed.cfg.in image/grub/menu.cfg kernel/drivers/watchdog/
 update-hang image/grub/rescue.cfg
 update-hang userspace/programs/slots/ userspace/programs/systools/src/sysupdate.rs

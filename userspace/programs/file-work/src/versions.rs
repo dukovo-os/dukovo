@@ -32,17 +32,27 @@ pub fn on_drive(uid: u32) -> String {
     format!("{ON_DRIVE}{uid}")
 }
 
+/// Whether `name` is that of a folder of versions at the top of a drive,
+/// whoever's it is. Its capitals do not count: a drive with FAT finds it
+/// whatever they are.
+#[must_use]
+pub fn is_versions(name: &str) -> bool {
+    // As the drive compares them.
+    fn capitals(name: &str) -> impl Iterator<Item = char> {
+        name.chars().flat_map(char::to_uppercase)
+    }
+    let Some((begins, number)) = name.split_once('-').filter(|_| name.starts_with('.')) else {
+        return false;
+    };
+    let is_number = !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit());
+    is_number && capitals(begins).chain(['-']).eq(capitals(ON_DRIVE))
+}
+
 /// Whether `path` is a folder of versions, whoever's it is, or in one.
 /// `home` is the home of the person who asks.
 #[must_use]
 pub fn is_store(path: &str, home: &str) -> bool {
-    let is_one = |name: &str| {
-        let number = name.strip_prefix(ON_DRIVE);
-        number.is_some_and(|number| {
-            !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
-        })
-    };
-    crate::is_in(path, &crate::join(home, IN_HOME)) || path.split('/').any(is_one)
+    crate::is_in(path, &crate::join(home, IN_HOME)) || path.split('/').any(is_versions)
 }
 
 /// When a version was kept.
@@ -64,12 +74,58 @@ pub enum Kept {
 
 /// Who made a version.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(from = "Written", into = "Written")]
 pub enum Keeper {
     /// The app with this ID.
     App(String),
     /// The computer, which copies the person's files from time to time.
     Computer,
+    /// Nobody knows who: the list of the document was lost, and docd found the
+    /// version without it.
+    Found,
+}
+
+/// How a [`Keeper`] is written down. [`Keeper::Found`] is an app without an
+/// ID: a program that does not know of it can read the list all the same, and
+/// counts and clears such versions as those of any app.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Written {
+    App(String),
+    Computer,
+}
+
+impl From<Written> for Keeper {
+    fn from(written: Written) -> Keeper {
+        match written {
+            Written::App(id) if id.is_empty() => Keeper::Found,
+            Written::App(id) => Keeper::App(id),
+            Written::Computer => Keeper::Computer,
+        }
+    }
+}
+
+impl From<Keeper> for Written {
+    fn from(keeper: Keeper) -> Written {
+        match keeper {
+            Keeper::App(id) => Written::App(id),
+            Keeper::Found => Written::App(String::new()),
+            Keeper::Computer => Written::Computer,
+        }
+    }
+}
+
+impl Keeper {
+    /// The app by which its versions are counted and cleared, by its ID, which
+    /// is empty for [`Keeper::Found`]; none for the computer's.
+    #[must_use]
+    pub fn app(&self) -> Option<&str> {
+        match self {
+            Keeper::App(id) => Some(id),
+            Keeper::Found => Some(""),
+            Keeper::Computer => None,
+        }
+    }
 }
 
 /// An earlier version of a file.
@@ -136,6 +192,10 @@ pub struct Draft {
 pub struct Drafted {
     /// The app's ID.
     pub app: String,
+    /// The key of its publisher: two apps can have one ID. None for a program
+    /// outside a sandbox.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub key: String,
     /// The draft.
     #[serde(flatten)]
     pub draft: Draft,
@@ -156,7 +216,7 @@ pub struct VersionsUse {
 /// The room that the versions of one app take.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppUse {
-    /// Its ID.
+    /// Its ID; empty for those of [`Keeper::Found`].
     pub app: String,
     /// The bytes.
     pub bytes: u64,
@@ -179,6 +239,8 @@ mod tests {
             "/users/dana/.local/share/versions/0a/1",
             "/volumes/STICK/.Versions-1000",
             "/volumes/STICK/.Versions-1001/0a/index.json",
+            // A drive with FAT has one name in all capitals.
+            "/volumes/STICK/.VERSIONS-1000/0a",
         ] {
             assert!(is_store(path, home), "{path}");
         }
@@ -212,6 +274,10 @@ mod tests {
         );
         assert_eq!(serde_json::to_string(&versions).unwrap(), said);
         assert_eq!(serde_json::from_str::<Versions>(said).unwrap(), versions);
+        // A program that does not know of those that were found reads them as
+        // an app's.
+        assert_eq!(serde_json::to_string(&Keeper::Found).unwrap(), r#"{"app":""}"#);
+        assert_eq!(serde_json::from_str::<Keeper>(r#"{"app":""}"#).unwrap(), Keeper::Found);
         let bare: Versions = serde_json::from_str(r#"{"rows":[]}"#).unwrap();
         assert_eq!(bare, Versions { rows: Group { rows: vec![], more: false }, none: None });
     }

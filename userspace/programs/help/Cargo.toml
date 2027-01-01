@@ -14,6 +14,9 @@ publish.workspace = true
 dukui = { path = "../dukui/dukui" }
 help-pack = { path = "../help-pack" }
 
+[target.'cfg(target_os = "radix")'.dependencies]
+dukui-shared = { path = "../dukui/dukui-shared" }
+
 [dev-dependencies]
 dukui = { path = "../dukui/dukui", features = ["testing"] }
 serde_json = "1.0.140"

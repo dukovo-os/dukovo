@@ -28,6 +28,7 @@ pub mod common;
 mod connecting;
 mod every_key;
 mod halves;
+mod held;
 pub mod history;
 mod inside;
 #[cfg(test)]
@@ -52,6 +53,7 @@ mod properties;
 mod questions;
 mod recent_row;
 mod rename_many;
+mod saved;
 #[cfg(test)]
 mod scratch;
 mod searching;

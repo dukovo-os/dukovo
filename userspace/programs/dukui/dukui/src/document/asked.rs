@@ -28,8 +28,10 @@ use super::disk::{self, Found, NotInFile, NotWritten};
 use super::doc::DocChange;
 use super::drafts::Tells;
 use super::open::{Act, NotAs, Open, Saves, Touched};
+use super::raw;
 use super::saving::{Save, To};
 use crate::cx::ModelCx;
+use crate::recording::kept::{self, Own, Unkept};
 use crate::{FileMistake, FileSaving, NotChecked, NotSaved, Reason, SavedAsAdministrator, Text};
 
 /// What others said of the document as it was to be saved last.
@@ -72,6 +74,26 @@ pub(super) struct Ready {
     bytes: Vec<u8>,
     /// The hash of what the file held, for an administrator.
     was: Option<Hash>,
+}
+
+/// As of a file that is read (`raw.rs`), a recording holds the bytes of a
+/// small one alone.
+impl Own for Ready {
+    fn keep(&self) -> Result<serde_json::Value, Unkept> {
+        if self.bytes.len() as u64 > raw::MOST {
+            return Err(Unkept("a document of more than 4 MB"));
+        }
+        kept::record([
+            ("bytes", self.bytes.keep()),
+            ("was", self.was.map(|was| was.to_vec()).keep()),
+        ])
+    }
+
+    fn back(from: &serde_json::Value) -> Option<Ready> {
+        let was: Option<Vec<u8>> = Own::back(from.get("was")?)?;
+        let was = was.map(Hash::try_from).transpose().ok()?;
+        Some(Ready { bytes: Own::back(from.get("bytes")?)?, was })
+    }
 }
 
 impl<T> Handed<T> {

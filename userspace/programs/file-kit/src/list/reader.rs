@@ -4,11 +4,13 @@
 //! The thread that reads a folder and stays to watch it.
 //!
 //! It knows the rows as the window has them, and tells only what differs.
-//! It reads the names first and tells them as they come, a small folder in
-//! one piece and with the facts of its first files; then it asks for the
-//! facts of the rows on the screen, and for those of all others if the
-//! order needs them. From then on it sleeps until the folder changes
-//! ([`watching`]) or the window wants something ([`line`]).
+//! It reads the names first and tells them as they come: a small folder in
+//! one piece and with the facts of its first files, and of a large one
+//! first as many of those at the top as the window puts in their places at
+//! once, so that it opens with a full screen. Then it asks for the facts of
+//! the rows on the screen, and for those of all others if the order needs
+//! them. From then on it sleeps until the folder changes ([`watching`]) or
+//! the window wants something ([`line`]).
 //!
 //! It keeps the folder open only while it works: an open folder would keep
 //! its drive from being ejected.
@@ -29,27 +31,31 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use file_job::why::why;
+use file_work::names::is_unread;
 use file_work::said::Why;
 use libc::mode_t;
 use sysapi::dir::Dir;
 
 use super::counting::Counter;
-use super::item::{Item, May, What};
+use super::item::{Item, What};
 use super::line::{Errand, Line, Over};
 use super::looking::{self, At, Eye, HIDDEN, identity, may};
-use super::news::{Change, Told};
+use super::news::{About, Change, Told};
 use super::watching::{Changes, Watching};
-use super::{Phase, Source, by_docd, by_findd};
+use super::{AT_ONCE, Phase, Source, by_docd, by_findd};
 use crate::drives::Room;
 use crate::names::Name;
+use crate::order::{Rank, sort_top};
 
-/// How long a folder is read before the names that were found are shown. One
-/// that is read by then appears in one piece. The window has shown one frame
-/// without them by then, and they are in the next.
+/// How long a folder is read before the names that were found are shown. The
+/// first frame waits longer than this for them (`HOLD`).
 const FIRST: Duration = Duration::from_millis(12);
-/// How long of that the facts of its first files may take. The first frame
-/// waits a little longer than this for the files (`HOLD`).
+/// How long of that the facts of its first files may take, if all names are
+/// read by then.
 const FACTS: Duration = Duration::from_millis(5);
+/// How long the window has to draw the first rows of a large folder, before
+/// it is told of thousands more.
+const DRAWN: Duration = Duration::from_millis(12);
 /// The longest time between two pieces of a large folder.
 const LONGEST: Duration = Duration::from_millis(400);
 /// How long the thread asks for facts before it tells them and looks at
@@ -144,7 +150,7 @@ struct Reader<'a> {
     of: usize,
     /// What the window was told last.
     phase: Option<Phase>,
-    about: Option<(May, Option<Room>)>,
+    about: Option<About>,
     /// When the room is looked at next, if something changed since.
     about_at: Option<Instant>,
     /// Whether the window has rows of a thread before this one.
@@ -398,11 +404,15 @@ impl<'a> Reader<'a> {
             path @ "/" => Room::at(Path::new(path)),
             _ => at.dir.statvfs().ok().map(|stats| Room::of(&stats)),
         };
-        let about = (may(&self.path, What::Folder), room.filter(|room| room.total > 0));
+        let about = About {
+            may: may(&self.path, What::Folder),
+            room: room.filter(|room| room.total > 0),
+            is_far: self.eye.is_on_far(&self.path),
+        };
         if self.about.replace(about) == Some(about) {
             return Ok(());
         }
-        self.errand.tell(Told::About(about.0, about.1))
+        self.errand.tell(Told::About(about))
     }
 
     /// Reads the names, and tells of the rows that are new, others than they
@@ -412,8 +422,8 @@ impl<'a> Reader<'a> {
         self.round = self.round.wrapping_add(1);
         self.hidden = looking::hidden_names(&at.dir);
         let mut names = at.dir.names_iter().map_err(|error| self.failed(&error))?;
-        let mut met = Vec::new();
-        let (mut next, mut step, mut told) = (FIRST, FIRST, false);
+        let (mut met, mut first) = (Vec::new(), None);
+        let (mut next, mut step) = (FIRST, FIRST);
         for count in 1.. {
             let read = names.read_typed().map_err(|error| self.failed(&error))?;
             let Some((name, mode)) = read else { break };
@@ -423,20 +433,23 @@ impl<'a> Reader<'a> {
                 met.push(Name::from(name));
             }
             if count % CLOCK_EVERY == 0 && began.elapsed() >= next {
-                self.tell_rows(turn, std::mem::take(&mut met))?;
+                if first.is_some() {
+                    self.tell_rows(turn, std::mem::take(&mut met))?;
+                } else {
+                    first = Some(self.tell_first(at, far, began, turn, &mut met)?);
+                }
                 step = (step * 2).min(LONGEST);
-                (next, told) = (began.elapsed() + step, true);
+                next = began.elapsed() + step;
             }
         }
-        if !told && !far {
-            self.sort_by_name(&mut met);
-            let asked = self.ask_first(at, &met, began + FACTS);
-            let mut later = met[asked..].to_vec();
-            self.tell_rows(turn, met)?;
-            // What the person scrolls to next has its facts too.
-            later.truncate(self.ask_first(at, &later, began + FIRST));
-            met = later;
-        }
+        let (told, mut first) = match first {
+            Some(first) => first,
+            None => self.tell_first(at, far, began, turn, &mut met)?,
+        };
+        // What the person scrolls to next has its facts too.
+        let until = if met.len() > AT_ONCE { told + DRAWN } else { began + FIRST };
+        first.truncate(self.ask_first(at, &first, until));
+        met.extend(first);
         self.tell_rows(turn, met)?;
         self.leave_out(turn)?;
         self.ask_near();
@@ -476,15 +489,41 @@ impl<'a> Reader<'a> {
         self.eye.item(Arc::clone(name), Arc::clone(name), what, hidden)
     }
 
-    /// Puts the rows `names` in the order of a list by name, if they are too
-    /// many to ask for the facts of all at once.
-    fn sort_by_name(&self, names: &mut [Name]) {
-        if names.len() > CLOCK_EVERY {
-            names.sort_by_cached_key(|name| {
-                let item = self.rows.get(name).map(|row| &row.item);
-                item.map(|item| (item.what != What::Folder, Arc::clone(&item.sort_key)))
-            });
+    /// Tells the window of those of the rows `met` that stand at the top, as
+    /// many as it puts in their places at once, with the facts of the first
+    /// of them unless the folder is `far`. What is still to be told is left
+    /// in `met`. Returns when it told them, and those whose facts are still
+    /// to be asked.
+    fn tell_first(
+        &mut self,
+        at: &At,
+        far: bool,
+        began: Instant,
+        turn: u64,
+        met: &mut Vec<Name>,
+    ) -> Result<(Instant, Vec<Name>), Over> {
+        self.sort_first(met);
+        let rest = met.split_off(met.len().min(AT_ONCE));
+        let first = std::mem::replace(met, rest);
+        let asked = if far { first.len() } else { self.ask_first(at, &first, began + FACTS) };
+        let later = first[asked..].to_vec();
+        self.tell_rows(turn, first)?;
+        Ok((Instant::now(), later))
+    }
+
+    /// Brings those of the rows `names` that stand at the top of the window's
+    /// list to the front, in their order, if they are too many to ask for the
+    /// facts of all at once. Of a large folder no more are sorted than are
+    /// told first.
+    fn sort_first(&self, names: &mut Vec<Name>) {
+        if names.len() <= CLOCK_EVERY {
+            return;
         }
+        let ranking = self.line.ranking();
+        let rank = |name: Name| Some(ranking.rank(&self.rows.get(&name)?.item));
+        let mut ranks: Vec<Rank> = names.drain(..).filter_map(rank).collect();
+        sort_top(&mut ranks, AT_ONCE);
+        names.extend(ranks.into_iter().map(Rank::into_key));
     }
 
     /// Asks for the facts of a few of the rows `names`, and of as many more
@@ -648,6 +687,8 @@ impl<'a> Reader<'a> {
         row.ask = false;
         let (what, mut facts) = match found {
             Ok(Some(found)) => found,
+            // It is there, and all that can be said of it is that.
+            Ok(None) if is_unread(name) => return None,
             Ok(None) => {
                 self.rows.remove(name);
                 self.counter.leave_out(name);

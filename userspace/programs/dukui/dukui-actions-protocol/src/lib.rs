@@ -128,11 +128,27 @@ pub struct Client {
     pub number: u32,
     /// What it is called, such as "Terminal's client".
     pub name: String,
+    /// The app that it is or runs in, if it does: from actionsd alone, which
+    /// has it from the system, and to programs of the system alone, which do
+    /// things for it that no sandbox holds it to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<ClientApp>,
     /// What tells it from every other client for good, also once actionsd
     /// or the computer started again, when a number and a name may be
     /// another's. It says nothing else of the client. Empty from a peer of
     /// version 1, which knows none.
     #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub key: String,
+}
+
+/// The app of a client.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientApp {
+    /// Its bundle's ID.
+    pub id: String,
+    /// The key that signed it, in the text form that bundled(8) gives it:
+    /// another publisher's app of the same ID is another app.
     pub key: String,
 }
 

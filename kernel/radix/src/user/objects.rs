@@ -194,17 +194,12 @@ const READY: usize = 2;
 const FILE: usize = 3;
 /// A notification, at its address.
 const NOTIFICATION: usize = 4;
-/// An event queue, at its address.
-const EVENT_QUEUE: usize = 5;
-/// Any other file, whose look may wait for a lock: no address, as it is
-/// looked at with the space's lock let go.
-const LATER: usize = 6;
+/// An event queue or any other file, whose look may wait for a lock: no
+/// address, as it is looked at with the space's lock let go.
+const LATER: usize = 5;
 
-const _: () = assert!(
-    align_of::<FileObject>() > KIND_BITS
-        && align_of::<Notification>() > KIND_BITS
-        && align_of::<EventQueue>() > KIND_BITS
-);
+const _: () =
+    assert!(align_of::<FileObject>() > KIND_BITS && align_of::<Notification>() > KIND_BITS);
 
 impl Located for Recorded {
     /// Where its object is, with its kind in the low bits ([`KIND_BITS`]).
@@ -213,11 +208,11 @@ impl Located for Recorded {
         match &self.object {
             Object::File(file) if file.polls_now() => at(Arc::as_ptr(file).cast(), FILE),
             Object::File(file) if file.is_special() => ptr::without_provenance(LATER),
+            Object::EventQueue(_) => ptr::without_provenance(LATER),
             Object::File(_) | Object::Directory(_) => ptr::without_provenance(READY),
             Object::Notification(notification) => {
                 at(Arc::as_ptr(notification).cast(), NOTIFICATION)
             }
-            Object::EventQueue(queue) => at(Arc::as_ptr(queue).cast(), EVENT_QUEUE),
             _ => ptr::without_provenance(OTHER),
         }
     }
@@ -236,9 +231,8 @@ pub enum Peeked<'a> {
     File(&'a FileObject),
     /// A notification.
     Notification(&'a Notification),
-    /// An event queue.
-    EventQueue(&'a EventQueue),
-    /// Any other file, whose look may wait for a lock of its own.
+    /// An event queue or any other file, whose look may wait for a lock of its
+    /// own.
     Later,
     /// Any other kernel object.
     Other,
@@ -262,8 +256,6 @@ pub fn peek<'a>(space: &'a caps::Space<'_>, at: SlotRef) -> Peeked<'a> {
         FILE => Peeked::File(unsafe { &*object.cast::<FileObject>() }),
         // SAFETY: as for a file.
         NOTIFICATION => Peeked::Notification(unsafe { &*object.cast::<Notification>() }),
-        // SAFETY: as for a file.
-        EVENT_QUEUE => Peeked::EventQueue(unsafe { &*object.cast::<EventQueue>() }),
         LATER => Peeked::Later,
         // Null: nothing is kept of what the capability names.
         _ => Peeked::Empty,

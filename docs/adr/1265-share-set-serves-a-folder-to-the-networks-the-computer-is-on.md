@@ -46,6 +46,13 @@ hotel's network a week later.
   rules away with it.
 - **A share says whether SMB serves it**, by `smb = false` in shares.toml(5),
   for a folder that is only for Linux and Unix machines.
+- **A share is the very folder that was shared.** share(1) notes the folder's
+  inode number beside its path, and smbd and nfsd serve the share only while
+  the folder at the path has it and no link leads there. A folder that is
+  renamed, moved or thrown away is not served any more, and what gets its
+  name later was not shared by anybody. `share` and the log say so. A share
+  that has no number, as one written by hand, is served by its path alone and
+  gets a number with the next `share set`.
 - **Nobody signs in as a guest.** Windows refuses servers that take guests, and
   smbd knows none. Whoever opens a share has an account here and a sharing
   password, and sees what their own rights let them.
@@ -57,6 +64,12 @@ hotel's network a week later.
   on, so nothing could turn it off.
 - **Rules for each share.** The port is one for all of them, and smbd does not
   know a share before somebody asks for it.
+- **Find the shared folder where it is by now.** Whoever may rename it could
+  then take it anywhere, and the list of the shares would say a place where it
+  is not.
+- **Note the number of the filesystem too.** A drive gets one when it is
+  attached, and may get another each time, so a share could end with any start
+  of the computer.
 - **Follow the computer from network to network.** A share would open itself
   in every place where the computer is used. Someone sets it again there if
   they want that.
@@ -65,10 +78,21 @@ hotel's network a week later.
 
 - The Share sheet asks for an administrator once, and what it says of the
   firewall is what happens.
-- An older Dukovo refuses a shares.toml that has `smb`, as it does every key
-  that it does not know.
+- An older Dukovo refuses a shares.toml that has `smb` or `inode`, as it does
+  every key that it does not know.
+- FAT and exFAT number a folder by its place, and the top of every Btrfs
+  subvolume has the same number, so there another folder can have the number of
+  the one that was shared. Then the path decides alone.
+- smbd lets go of a share within a second. A worker of nfsd's holds the folder
+  itself: until it is started again it goes on serving the one that was shared,
+  under its new name too, and never another one.
 - A rule of the administrator's that comes before the block decides first.
 - A network is known by its addresses. Another one elsewhere with the same
   addresses, as many homes have them, is let in too, and the sheet says so.
   Who opens a share there still needs an account here and its password. Over
   NFS they need neither, which is why the sheet warns of that kind.
+- A network that was let in for one share over SMB stays let in while any
+  share is served over SMB, also once that one is gone.
+- The networks are those of the moment when the folder is shared. An IPv6
+  network that the same card gets later is not among them: computers there
+  reach the share over IPv4 until it is shared again.

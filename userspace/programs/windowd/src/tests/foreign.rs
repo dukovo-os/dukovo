@@ -3,7 +3,7 @@
 
 //! A dialog of another program's window (`xdg_foreign`, ADR 1226), as the
 //! chooser is: who may put one there, and that it takes the keyboard only
-//! from the window it is of.
+//! from the window it is of, and from none where that is not there.
 
 use display_pattern::pattern;
 use window_test::{Client, Open, Surface};
@@ -58,6 +58,22 @@ fn a_chooser_is_a_dialog_of_the_app_s_window_and_has_its_keys() {
     assert_eq!(world.colour(left + 4, top + 150), pattern::colour(7, 4, 150));
 }
 
+/// The app's own dialog is larger than the chooser, and both are fastened to
+/// its window.
+#[test]
+fn a_chooser_is_in_front_of_the_dialog_that_the_person_asked_for_it_in() {
+    let mut world = World::one_screen();
+    let draw = world.window_of(app("org.example.draw"), 7);
+    let name = world.ask(&draw, |client| client.export().unwrap());
+    world.ask(&draw, |client| client.dialog((300, 180), 31, None, true)).unwrap();
+    world.settle();
+    let chooser = chooser(&mut world, name);
+    assert!(has_keys(&mut world, &chooser));
+    let (left, top) = middle(SIZE);
+    let x = left + (SIZE.0 - CHOOSER.0) / 2;
+    assert_eq!(world.colour(x + 30, top + 40), pattern::colour(30, 30, 40));
+}
+
 #[test]
 fn a_chooser_waits_at_its_window_while_the_person_works_in_another() {
     let mut world = World::one_screen();
@@ -88,11 +104,23 @@ fn only_the_person_s_own_programs_put_a_dialog_on_another_s_window() {
 }
 
 #[test]
-fn a_name_nobody_has_makes_a_window_of_its_own() {
-    let mut world = World::one_screen();
-    let draw = world.window_of(app("org.example.draw"), 7);
-    let chooser = chooser(&mut world, "no such window".into());
-    assert_eq!(world.ask(&chooser, |client| client.parents_gone().unwrap()), 1);
-    assert!(has_keys(&mut world, &chooser));
-    assert!(!has_keys(&mut world, &draw));
+fn a_dialog_of_a_window_that_is_not_there_takes_no_key_until_the_person_comes_to_it() {
+    // Nobody has the first name, the window of the second never showed.
+    for is_known in [false, true] {
+        let mut world = World::one_screen();
+        let draw = world.program_as(app("org.example.draw"));
+        let name = world.ask(&draw, |client| {
+            client.open(Open::default()).unwrap();
+            client.export().unwrap()
+        });
+        let notes = world.window_of(app("org.example.notes"), 8);
+        let name = if is_known { name } else { "no such window".into() };
+        let chooser = chooser(&mut world, name);
+        let gone = world.ask(&chooser, |client| client.parents_gone().unwrap());
+        assert_eq!(gone, usize::from(!is_known), "its program is told");
+        assert!(!has_keys(&mut world, &chooser), "{is_known}");
+        assert!(has_keys(&mut world, &notes), "{is_known}");
+        world.switch();
+        assert!(has_keys(&mut world, &chooser), "{is_known}");
+    }
 }

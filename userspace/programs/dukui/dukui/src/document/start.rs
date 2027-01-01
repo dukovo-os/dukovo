@@ -19,6 +19,7 @@ use crate::element::{Element, ElementKind, IntoElement, Kind};
 use crate::format;
 use crate::icon::of_file;
 use crate::layout::{Align, Arrangement, Length, Space, arrange};
+use crate::recording::kept::own_commands;
 use crate::render::Painter;
 use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx,
@@ -117,14 +118,12 @@ pub enum StartCommand {
 }
 
 impl Commands for StartCommand {
-    fn id(&self) -> &'static str {
-        match self {
-            StartCommand::New => "dukui-start.new",
-            StartCommand::Open => "dukui-start.open",
-            StartCommand::Chosen(_) => "dukui-start.chosen",
-            StartCommand::Again(_) => "dukui-start.again",
-            StartCommand::Looked => "dukui-start.looked",
-        }
+    own_commands! {
+        "dukui-start.new" => New,
+        "dukui-start.open" => Open,
+        "dukui-start.chosen" => Chosen(files),
+        "dukui-start.again" => Again(file),
+        "dukui-start.looked" => Looked,
     }
 
     fn attributes(&self) -> Attributes {

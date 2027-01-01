@@ -1,0 +1,9 @@
+m = { NUMBER($n, minimumFractionDigits: 60) ->
+    [one] one
+   *[other] other
+}
+    .a = { 1.0000000000000000000000000 ->
+    [one] one
+   *[other] other
+}
+n=f0.5

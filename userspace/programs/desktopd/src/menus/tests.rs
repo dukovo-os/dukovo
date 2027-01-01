@@ -9,7 +9,7 @@ use file_kit::places::{Places, Where};
 use file_kit::views;
 use file_work::apps::Recent;
 use file_work::plan::Moment;
-use launchers::{Launcher, System, Task};
+use launchers::{Developed, Launcher, System, Task};
 use notifications::ROOT;
 use settings_file::desktop::Whose;
 use settings_file::files::Files;
@@ -143,15 +143,19 @@ fn an_app_that_runs_from_a_folder_is_removed_and_never_uninstalled() {
         name: "Notes".into(),
         listed: true,
         tasks: vec![task],
+        developed: Some(Developed { folder: "/users/alex/notes".into(), build: "0".repeat(64) }),
         ..Launcher::default()
     };
     let apps = Apps::join(&[notes], &[], &[], &Language::new("en"));
     let start = || Some(Action::Start { app: NOTES.into(), task: None, how: How::Person });
     let removes = Some(Action::Uninstall(NOTES.into()));
+    let shows = Some(Action::Files(Opens::Folder("/users/alex/notes".into())));
 
     let menu = app(NOTES, &apps, &Desktop::default(), rules());
-    let own = ["open", "-", "-", "pin-menu", "pin-taskbar", "on-desktop", "-", "uninstall"];
-    assert_eq!(ids(&menu), [&own[..], &["-", "edit-menu"]].concat());
+    let own = ["open", "-", "-", "pin-menu", "pin-taskbar", "on-desktop", "-", "show-folder"];
+    assert_eq!(ids(&menu), [&own[..], &["uninstall", "-", "edit-menu"]].concat());
+    assert_eq!(english(&found(&menu, "show-folder").words), "Show its folder");
+    assert_eq!(found(&menu, "show-folder").action, shows);
     assert_eq!(english(&found(&menu, "uninstall").words), "Remove it...");
     assert_eq!(found(&menu, "uninstall").action, removes);
     // An app's icon with the wrench on it would not be made out in a menu.
@@ -160,12 +164,13 @@ fn an_app_that_runs_from_a_folder_is_removed_and_never_uninstalled() {
     assert!(!ids(&guest).contains(&"uninstall"));
 
     let menu = menu_of(&apps, Some(NOTES), 0);
-    assert_eq!(ids(&menu), ["open", "-", "-", "pin-taskbar", "uninstall", "-", "edit-menu"]);
+    let its = ["show-folder", "-", "pin-taskbar", "uninstall", "-"];
+    assert_eq!(ids(&menu), [&["open", "-", "-"], &its[..], &["edit-menu"]].concat());
     assert_eq!(found(&menu, "open").action, start());
     // While it is open, "Open" shows the window used last.
     let menu = menu_of(&apps, Some(NOTES), 2);
-    let open = ["open", "new-window", "-", "-", "pin-taskbar", "uninstall", "-", "close"];
-    assert_eq!(ids(&menu), [&open[..], &["-", "edit-menu"]].concat());
+    let open = ["open", "new-window", "-", "-"];
+    assert_eq!(ids(&menu), [&open[..], &its, &["close", "-", "edit-menu"]].concat());
     assert_eq!(found(&menu, "open").action, Some(Action::Raise(2)));
     assert_eq!(found(&menu, "new-window").action, start());
     assert_eq!(found(&menu, "uninstall").action, removes);

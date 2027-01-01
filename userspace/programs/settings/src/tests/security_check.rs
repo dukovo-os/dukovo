@@ -138,6 +138,7 @@ pub(super) fn looks() -> Variants {
     Variants::one(Scheme::Light, 100, Direction::LeftToRight)
         .union(Variants::one(Scheme::HighContrast, 100, Direction::LeftToRight))
         .union(Variants::one(Scheme::Dark, 100, Direction::RightToLeft))
+        .as_checksums()
 }
 
 #[test]
@@ -155,10 +156,10 @@ fn every_point_shows_with_what_was_found_and_why_it_matters() {
     stage.app.snapshot_in("security-check-looks", looks());
     stage.app.resize(600, 1240);
     stage.app.settle();
-    stage.app.snapshot("security-check-narrow");
+    stage.app.snapshot_in("security-check-narrow", FURTHER);
     stage.app.resize(1120, 2200);
     stage.app.settle();
-    let large = Variants::one(Scheme::Dark, 200, Direction::LeftToRight);
+    let large = Variants::one(Scheme::Dark, 200, Direction::LeftToRight).as_checksums();
     stage.app.snapshot_in("security-check-large", large);
 }
 
@@ -183,7 +184,7 @@ fn a_point_that_is_kept_is_not_open_until_it_is_taken_up_again() {
     stage.app.settle();
     let _ = stage.app.find_containing(Role::Group, "1 point is open");
     stage.app.expect(Role::Heading, "You keep these as they are");
-    stage.app.snapshot("security-check-kept");
+    stage.app.snapshot_in("security-check-kept", FURTHER);
     // It stays so for the next window, and in the next look with the same find.
     let folder = stage.folder.files();
     let mut app = stage.app.restarted(Ending::Quit, crate::app(folder, false));
@@ -234,7 +235,7 @@ fn checking_again_asks_an_administrator_and_shows_what_was_found() {
     stage.app.click(Role::Button, "Check again");
     stage.until(|app| app.has(Role::Heading, "In order") && !app.has(Role::Heading, "Open"));
     let _ = stage.app.find_containing(Role::Group, "Checked today at 11:59");
-    stage.app.snapshot("security-check-nothing-open");
+    stage.app.snapshot_in("security-check-nothing-open", FURTHER);
     // It could not look: why is said, and what was found before stays.
     program(&elevate, "echo 'dukovo-check: it is locked' >&2; exit 3");
     stage.app.click(Role::Button, "Check again");
@@ -258,7 +259,7 @@ fn a_computer_that_was_never_checked_says_so_and_can_be_checked_now() {
     let mut stage = at_points(Folder::with("", ""));
     let _ = stage.app.find_containing(Role::Group, "This computer was not checked yet");
     stage.app.expect(Role::Button, "Check now");
-    stage.app.snapshot("security-check-never");
+    stage.app.snapshot_in("security-check-never", FURTHER);
     stage.app.check_accessibility();
 }
 
@@ -270,7 +271,7 @@ fn a_result_that_does_not_read_is_no_computer_in_order() {
     let mut stage = at_points(folder);
     let _ = stage.app.find_containing(Role::Group, "What the check found cannot be read");
     stage.app.expect_none(Role::Heading, "In order");
-    stage.app.snapshot("security-check-unread");
+    stage.app.snapshot_in("security-check-unread", FURTHER);
 }
 
 #[test]

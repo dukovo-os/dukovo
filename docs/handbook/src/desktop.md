@@ -300,6 +300,11 @@ pointer pixel by pixel; moved fast, it carries the pointer up to two
 and a half times as far, so that a wide screen is crossed in one
 stroke.
 
+A page that is longer than its window scrolls with the keys, too: Page
+Up, Page Down and Space go a page, the arrows a few lines, and Home and
+End to an end. In a list all but Space move the choice, and in a text
+the cursor.
+
 ## Settings
 
 The **Settings** app, in the Super menu, changes them a page at a

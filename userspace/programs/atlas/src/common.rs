@@ -12,7 +12,7 @@
 //! file holds counts again and [`Common::unwritten`] says so.
 
 use std::cell::{Cell, Ref, RefCell};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -41,6 +41,7 @@ use file_work::drives::{Ask, Refused};
 use file_work::network::{Computer, Place};
 use file_work::phones::Phone;
 use file_work::places::EVERYONE;
+use file_work::plan::{Item as Planned, Seen};
 use file_work::shared::Off;
 use launchers::openers::Opener;
 use settings_file::files::{Files, Look, When};
@@ -85,6 +86,8 @@ pub struct Common {
     templates: Vec<Template>,
     /// The paths that were cut and wait to be pasted.
     cut: HashSet<String>,
+    /// What [`Common::take_up_files`] noted last.
+    taken_up: RefCell<HashMap<String, Seen>>,
     /// What is being dragged, or was last. A window notes it when it says
     /// what a drag carries, which is no command: whoever is asked for the
     /// place under the pointer is only told the kinds of things that come.
@@ -208,6 +211,7 @@ impl Common {
     #[must_use]
     pub fn new(places: Places, uid: u32) -> Common {
         let computer = sysapi::system::host_name().unwrap_or_default();
+        let household_files = household::Files::of(uid);
         Common {
             settings: Settings::read(&places),
             views: Views::read(&places),
@@ -220,8 +224,10 @@ impl Common {
             asking: Asking::default(),
             plugged: Plugged::new(uid),
             others: Others::new(Network::of(uid, places.home(), &computer)),
-            household_files: household::Files::of(uid),
-            household: Arc::default(),
+            // Known from the start, so that a new window is not drawn once
+            // more when it is told.
+            household: Household::read(&household_files).into(),
+            household_files,
             ways: Ways::of(uid, &computer),
             computer,
             language: Language::of_person(),
@@ -231,6 +237,7 @@ impl Common {
             back: Back::default(),
             templates: Template::of_the_system().into(),
             cut: HashSet::new(),
+            taken_up: RefCell::default(),
             dragged: RefCell::new(None),
             work_asked_for: Cell::new(false),
             unwritten: None,
@@ -267,7 +274,7 @@ impl Common {
     /// The same with the people and the shares that `files` tell of.
     #[cfg(test)]
     pub(crate) fn with_household(self, files: household::Files) -> Common {
-        Common { household_files: files, ..self }
+        Common { household: Household::read(&files).into(), household_files: files, ..self }
     }
 
     /// The same with other ways to share folders.
@@ -394,6 +401,12 @@ impl Common {
     #[must_use]
     pub fn others(&self) -> &Others {
         &self.others
+    }
+
+    /// The file that says which folders are shared on the network:
+    /// shares.toml(5).
+    pub(crate) fn shares_file(&self) -> &std::path::Path {
+        &self.household_files.served
     }
 
     /// Who is here, and what they share with each other.
@@ -573,6 +586,19 @@ impl Common {
     #[must_use]
     pub fn is_cut(&self, path: &str) -> bool {
         self.cut.contains(path) && system::clipboard().has(DataKind::Cut)
+    }
+
+    /// Notes what was seen of the files that are taken up, by a cut or a
+    /// drag, in place of what was noted before.
+    pub(crate) fn take_up_files(&self, files: impl IntoIterator<Item = Planned>) {
+        let seen = files.into_iter().filter_map(|file| Some((file.path, file.seen?)));
+        *self.taken_up.borrow_mut() = seen.collect();
+    }
+
+    /// What was seen of the file at `path` when it was taken up, for docd to
+    /// leave alone another file that is there by now.
+    pub(crate) fn seen_of(&self, path: &str) -> Option<Seen> {
+        self.taken_up.borrow().get(path).copied()
     }
 
     /// Notes what a drag that begins carries.
@@ -781,6 +807,9 @@ impl Common {
                     self.write(Write::Folder(write), cx);
                 }
                 self.drives.ask_room();
+                if at == Where::Network {
+                    ask_for_room(self.others.asked(), cx);
+                }
                 return false;
             }
             CommonCommand::LookedFor(typed) => {

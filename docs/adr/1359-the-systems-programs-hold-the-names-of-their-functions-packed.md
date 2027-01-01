@@ -44,6 +44,10 @@ asks for. The names of the functions alone, compressed, take a twentieth.
   loads 29.5 MiB so and 33.7 MiB before, Atlas's 35.3 and 41.3. Joining all
   crates of a program (`lto = "fat"`) saves 4% more and takes minutes for each
   of 80 programs, so it is not done.
+  `systools` stays in 16 units: as one it takes eleven minutes alone, while the
+  other CPUs have nothing left to do. So a computer with 4 CPUs builds the
+  programs in 764 s, instead of 841 s before and 1074 s with `systools` as one
+  unit, and the boot archive is 3 MiB larger for it.
 - **The boot archive has a budget** (`ARCHIVE_BUDGET` in
   `tools/xtask/src/userspace.rs`): a release build whose archive is larger
   fails, and names the largest files. It takes 543 MiB with the names packed and

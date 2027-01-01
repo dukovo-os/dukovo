@@ -90,7 +90,7 @@ fn a_folder_that_is_gone_is_said_to_be_gone_and_one_at_home_is_made_later() {
         assert_eq!(choose.description(), folder, "who hears the page hears it with the button");
         if is_gone {
             stage.app.check_accessibility();
-            stage.app.snapshot("screen-capture-gone");
+            stage.app.snapshot_in("screen-capture-gone", FURTHER);
         }
     }
 }

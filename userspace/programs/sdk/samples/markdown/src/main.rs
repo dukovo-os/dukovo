@@ -87,6 +87,7 @@ impl Component for Editor {
             self.menus(),
             split![
                 text_editor(&page.text, MarkdownCommand::Write)
+                    .mono()
                     .accessible_name(t!("markdown-text"))
                     .width(Length::Fill)
                     .height(Length::Fill),

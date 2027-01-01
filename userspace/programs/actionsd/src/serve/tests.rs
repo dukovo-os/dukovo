@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::io;
 
 use dukui_actions_protocol::{Document, Message, Target, Window};
+use manifest::bundle::actions::pattern;
 use serde_json::{Value, json};
 use window_protocols::consent::{Answer, Rule};
 
@@ -145,7 +146,8 @@ fn desktop() -> App {
     let mut windows = action("desktop.windows", "query", "read", &json!({}));
     windows["name"] = "windows".into();
     windows["output_wrapped"] = true.into();
-    let number = json!({"type": "integer"});
+    // A number of 64 bits goes as its digits, a smaller one as a number.
+    let digits = |pattern: &str| json!({"type": "string", "pattern": pattern});
     let yes_or_no = json!({"type": "boolean"});
     windows["output_schema"] = json!({
         "type": "object",
@@ -154,11 +156,11 @@ fn desktop() -> App {
         "$defs": {"client-window": {
             "type": "object",
             "properties": {
-                "window": number,
+                "window": digits(pattern::U64),
                 "app": {"type": "string", "x-dukovo-quoted": true},
                 "screen": {"type": "string"},
-                "desktop": number,
-                "place": {"type": "array", "items": number},
+                "desktop": {"type": "integer"},
+                "place": {"type": "array", "items": digits(pattern::I64)},
                 "minimized": yes_or_no,
                 "in-front": yes_or_no,
             },
@@ -933,9 +935,11 @@ fn the_answers_that_the_boot_test_s_script_is_tried_with_are_the_service_s_own()
     let mut client = Client::new("recorded");
     client.state.catalog = Catalog::of(vec![desktop()]);
     client.grant(&["desktop"]);
+    // An app writes a number of 64 bits as its digits in quotes.
     let window = |number: u64, app: &str, place: [i64; 4]| {
         json!({
-            "window": number, "app": app, "screen": "Virtual-1", "desktop": 1, "place": place,
+            "window": number.to_string(), "app": app, "screen": "Virtual-1", "desktop": 1,
+            "place": place.map(|edge| edge.to_string()),
             "minimized": false, "in-front": number == 9,
         })
     };

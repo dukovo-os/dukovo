@@ -120,7 +120,7 @@ pub use dates::{
     DateField, DateRangeField, RangeShortcut, TimeField, date_field, date_range_field, time_field,
 };
 pub use disclosure::disclosure;
-pub use divider::divider;
+pub use divider::{Divider, divider};
 pub use facts::{Facts, facts};
 pub(crate) use field::{AboutAsk, Offered, SuggestionsAsk};
 pub use field::{

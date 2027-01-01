@@ -7,6 +7,10 @@
 //! and by nothing else, so that a frame costs the same wherever it is
 //! measured. The rows of games measure it (`rows/game.rs`), in a window and
 //! over the whole screen.
+//!
+//! By the clock it never rests. A counted row has it draw as many frames as
+//! the row asks for: how many a machine draws in a second falls to half once
+//! a frame takes longer than a refresh, and the count of a second with it.
 
 use dukui::gpu::*;
 use dukui::prelude::*;
@@ -29,10 +33,18 @@ const STRUCK: [usize; 6] = [0, 3, 9, 12, 19, 23];
 /// What the view says of itself, which a row looks for.
 pub const FIELD: &str = "A game at its busiest";
 
-/// The app, with the ID `id`, in a window or over the whole screen.
-pub fn app(id: &str, full_screen: bool) -> App {
+/// How many frames a game that draws in rounds draws for each press of
+/// [`ROUND_KEYS`].
+pub const ROUND: u32 = 10;
+
+/// The keys that have it draw a round.
+pub const ROUND_KEYS: &str = "Space";
+
+/// The app, with the ID `id`, in a window or over the whole screen. It draws
+/// frame after frame, or `in_rounds`.
+pub fn app(id: &str, full_screen: bool, in_rounds: bool) -> App {
     App::new(id).window(move || {
-        Window::new(Busy)
+        Window::new(Busy { in_rounds })
             .kind(WindowKind::Game)
             .size(SIZE.width, SIZE.height)
             .full_screen_when(full_screen)
@@ -40,7 +52,9 @@ pub fn app(id: &str, full_screen: bool) -> App {
 }
 
 /// The window, which has the game alone.
-struct Busy;
+struct Busy {
+    in_rounds: bool,
+}
 
 /// The game tells its window nothing.
 #[derive(Commands)]
@@ -50,7 +64,7 @@ impl Component for Busy {
     type Command = BusyCommand;
 
     fn view(&self) -> Element<BusyCommand> {
-        game_canvas::<Battle>(()).describe(t!("busy-field")).initial_focus()
+        game_canvas::<Battle>(self.in_rounds).describe(t!("busy-field")).initial_focus()
     }
 
     fn run(&mut self, command: BusyCommand, _cx: &mut Cx<Self>) {
@@ -59,21 +73,25 @@ impl Component for Busy {
 }
 
 /// The loop.
-#[derive(Default)]
 struct Battle {
+    in_rounds: bool,
+    /// The frames left of the round.
+    left: u32,
+    /// The frames drawn.
     frames: u32,
     kit: Option<((FieldFit, f64), Kit)>,
 }
 
 impl CanvasContent for Battle {
-    type Input = ();
+    type Input = bool;
     type Command = BusyCommand;
 
-    fn new((): &()) -> Battle {
-        Battle::default()
+    fn new(&in_rounds: &bool) -> Battle {
+        Battle { in_rounds, left: 0, frames: 0, kit: None }
     }
 
-    fn update(&mut self, (): &()) -> Redraw {
+    fn update(&mut self, &in_rounds: &bool) -> Redraw {
+        self.in_rounds = in_rounds;
         Redraw::No
     }
 
@@ -83,6 +101,10 @@ impl CanvasContent for Battle {
         if self.kit.as_ref().is_none_or(|(drawn_for, _)| *drawn_for != drawn_at) {
             self.kit = Some((drawn_at, Kit::new(fit.unit(), frame.scale())));
         }
+        if frame.input().events().iter().any(is_space) {
+            self.left += ROUND;
+        }
+        self.left = self.left.saturating_sub(1);
         self.frames += 1;
         let seconds = f64::from(self.frames) / 60.0;
         let size = frame.size();
@@ -90,8 +112,14 @@ impl CanvasContent for Battle {
         if let Some((_, kit)) = &self.kit {
             kit.draw(painter, fit, seconds);
         }
-        Next::Frame
+        if self.in_rounds && self.left == 0 { Next::Idle } else { Next::Frame }
     }
+}
+
+/// Whether `event` is the press of [`ROUND_KEYS`].
+fn is_space(event: &InputEvent) -> bool {
+    let InputEvent::Key(key) = event else { return false };
+    key.phase() == KeyPhase::Down && key.code() == KeyCode::Space
 }
 
 /// Numbers by chance, the same each time.
@@ -284,7 +312,7 @@ mod tests {
     #[test]
     fn it_fills_the_screen_or_has_a_window_and_is_found_by_its_name() {
         for full_screen in [false, true] {
-            let mut app = TestApp::new(app(ID, full_screen));
+            let mut app = TestApp::new(app(ID, full_screen, false));
             app.expect(Role::Image, FIELD);
             assert_eq!(app.window(0).is_full_screen(), full_screen);
         }
@@ -292,11 +320,29 @@ mod tests {
 
     #[test]
     fn it_looks_like_a_game_at_its_busiest_and_never_rests() {
-        let mut game = TestFrame::<Battle>::new(&());
+        let mut game = TestFrame::<Battle>::new(&false);
         // Half the window's size, for a small picture.
         game.resize(SIZE * 0.5);
         let frame = game.frames(30, []);
         assert_eq!(frame.next(), Next::Frame);
         frame.snapshot("game");
+    }
+
+    #[test]
+    fn in_rounds_it_draws_as_many_frames_as_it_is_asked_for() {
+        const REFRESH: Duration = Duration::from_nanos(16_666_667);
+        let mut game = TestFrame::<Battle>::new(&true);
+        game.resize(SIZE * 0.1);
+        assert_eq!(game.frame([], REFRESH).next(), Next::Idle, "the first waits for the keys");
+        for _ in 0..2 {
+            let keys = [InputEvent::key_down(KeyCode::Space), InputEvent::key_up(KeyCode::Space)];
+            let mut drawn = 1;
+            let mut next = game.frame(keys, REFRESH).next();
+            while next == Next::Frame {
+                next = game.frame([], REFRESH).next();
+                drawn += 1;
+            }
+            assert_eq!(drawn, ROUND);
+        }
     }
 }

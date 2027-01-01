@@ -59,10 +59,10 @@ use alloc::vec::Vec;
 use libradix::abi::capability::Rights;
 use libradix::abi::directory::{FileKind, FilesystemKind, OpenFlags};
 use libradix::abi::errors::{File as FileError, Kernel as KernelError};
-use libradix::abi::file::APPEND;
-use libradix::abi::process;
+use libradix::abi::file::{self, APPEND};
+use libradix::abi::process::{self, PipeFlags};
 use libradix::abi::startup::{SLOT_PROCESS, Startup};
-use radix_rt::fs::{Dir, Error};
+use radix_rt::fs::{Dir, Error, File};
 use radix_rt::{SYS, args, entry, println};
 
 entry!(main);
@@ -106,6 +106,11 @@ const ROOT_PLACES: [&str; 5] =
 /// The file `storage root` writes in each of [`ROOT_PLACES`], in a
 /// directory of its own.
 const ROOT_FILE: &str = "storage-root/written.txt";
+
+/// inotify(7)'s bits for a name that was removed from a folder, and for a
+/// folder's name.
+const IN_DELETE: u32 = 0x200;
+const IN_ISDIR: u32 = 0x4000_0000;
 
 /// Failures so far.
 static FAILURES: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
@@ -227,6 +232,25 @@ fn main(_: &Startup) -> u64 {
                     quota_on(&root, name);
                 }
             }
+            // `--more <MiB>` then: so much is written while a disk is
+            // missing, past the chunks that are there (ADR 1344), and read
+            // back at the end, from the disks that are the filesystem's by
+            // then.
+            let more = match rest.iter().position(|&arg| arg == "--more") {
+                None => None,
+                Some(at) => match rest.get(at + 1).and_then(|mib| mib.parse::<usize>().ok()) {
+                    Some(mib) => Some(mib << 20),
+                    None => {
+                        fail("`--more` takes a number of MiB");
+                        return 1;
+                    }
+                },
+            };
+            if let Some(len) = more {
+                for name in &volumes {
+                    write_more(&root, name, len);
+                }
+            }
             if let Some(at) = rest.iter().position(|&arg| arg == "--replace") {
                 let devid = rest.get(at + 1).and_then(|devid| devid.parse().ok());
                 let (Some(devid), Some(disk)) = (devid, rest.get(at + 2)) else {
@@ -271,6 +295,11 @@ fn main(_: &Startup) -> u64 {
             if quota {
                 for name in &volumes {
                     quota_shown(&root, name);
+                }
+            }
+            if let Some(len) = more {
+                for name in &volumes {
+                    check_more(&root, name, len);
                 }
             }
             // And `--scrub`: a disk that missed changes is caught up.
@@ -489,6 +518,32 @@ fn quota_shown(root: &Dir, name: &str) {
     }
 }
 
+/// Writes `more.bin`, of `len` bytes, to `/volumes/<name>`, and has it on
+/// the disks.
+fn write_more(root: &Dir, name: &str, len: usize) {
+    let rw = Rights::READ.union(Rights::WRITE);
+    let written = root.open_dir(&format!("volumes/{name}"), rw).and_then(|dir| {
+        write_pattern(&dir, "more.bin", len, grow_byte)?;
+        dir.sync()
+    });
+    match written {
+        Ok(()) => println!("storage: /volumes/{name}: {len} bytes more written"),
+        Err(err) => fail(&format!("/volumes/{name}: writing {len} bytes more: {err}")),
+    }
+}
+
+/// Reads back what [`write_more`] wrote.
+fn check_more(root: &Dir, name: &str, len: usize) {
+    match root.open_dir(&format!("volumes/{name}"), Rights::READ) {
+        Ok(dir) => {
+            if check_pattern(&dir, name, "more.bin", len, grow_byte) {
+                println!("storage: /volumes/{name}: {len} bytes more read back");
+            }
+        }
+        Err(err) => fail(&format!("/volumes/{name}: {err}")),
+    }
+}
+
 /// Takes the disk of device ID `devid` out of the Btrfs at
 /// `/volumes/<name>`, its chunks moved off it first (ADR 0159).
 fn remove_disk(root: &Dir, name: &str, devid: u64) {
@@ -592,8 +647,9 @@ const SNAPPED: &str = "storage-root/snapped.txt";
 
 /// Snapshots on Dukovo's root (ADR 0138): before the reboot, a read-only
 /// snapshot of `/users` keeps a file as it was while `/users` changes it,
-/// and a new subvolume is filled and removed; after it, the snapshot
-/// still holds the file as it was, and is removed.
+/// a new subvolume is filled and removed, and an empty one is removed
+/// while its folder is watched; after it, the snapshot still holds the
+/// file as it was, and is removed.
 fn check_snapshots(root: &Dir, after: bool) {
     let rw = Rights::READ.union(Rights::WRITE);
     let top = volumes(root).ok().and_then(|names| {
@@ -634,6 +690,7 @@ fn check_snapshots(root: &Dir, after: bool) {
             other => fail(&format!("removing a subvolume with a file in it gave {other:?}")),
         }
         snapshots.remove_subvolume("scratch")?;
+        remove_watched(&snapshots, "scratch")?;
         snapshots.sync()
     };
     match made() {
@@ -641,6 +698,28 @@ fn check_snapshots(root: &Dir, after: bool) {
         Ok(()) => println!("storage: a snapshot of /users keeps its file as /users changes it"),
         Err(err) => fail(&format!("snapshots: {err}")),
     }
+}
+
+/// Makes an empty subvolume `name` in `folder` and removes it as an empty
+/// folder is (`rmdir`), with a watch on `folder` (inotify(7)), which hears
+/// of it.
+fn remove_watched(folder: &Dir, name: &str) -> radix_rt::fs::Result<()> {
+    let slot = radix_rt::slots::take().ok_or(Error::NoSlot)?;
+    process::watch_file(&SYS, SLOT_PROCESS, slot, PipeFlags::NONE)?;
+    let watch = File::own(slot)?;
+    file::watch_add(&SYS, slot, folder.slot(), b".", IN_DELETE)?;
+    folder.make_subvolume(name)?;
+    folder.remove(name)?;
+    // Linux's `struct inotify_event`: the watch, the events, the cookie and
+    // the length of the name, which follows with zeros after it.
+    let mut event = [0u8; 64];
+    let len = watch.read_at(0, &mut event)?;
+    let events = u32::from_le_bytes([event[4], event[5], event[6], event[7]]);
+    let told = event[16..len.max(16)].split(|&byte| byte == 0).next();
+    check(events == IN_DELETE | IN_ISDIR && told == Some(name.as_bytes()), || {
+        format!("the watch of a removed subvolume's folder heard {events:#x} of {told:?}")
+    });
+    Ok(())
 }
 
 /// The names under `/volumes`.
@@ -840,42 +919,11 @@ fn write_volume(root: &Dir, name: &str) {
         }),
     );
 
-    // On Btrfs, more data than its first chunk holds, 64 KiB at a time:
-    // the program's heap has no room for much larger pieces.
     if btrfs {
-        step(
-            "grow.bin",
-            dir.create("grow.bin").and_then(|file| {
-                let mut piece = alloc::vec![0u8; 64 * 1024];
-                let mut at = 0;
-                while at < GROW {
-                    let len = piece.len().min(GROW - at);
-                    for (i, byte) in piece[..len].iter_mut().enumerate() {
-                        *byte = grow_byte(at + i);
-                    }
-                    file.write_all_at(at as u64, &piece[..len])?;
-                    at += len;
-                }
-                Ok(GROW)
-            }),
-        );
+        // More data than its first chunk holds.
+        step("grow.bin", write_pattern(&dir, "grow.bin", GROW, grow_byte));
         // Text, which a volume that compresses writes compressed.
-        step(
-            "words.txt",
-            dir.create("words.txt").and_then(|file| {
-                let mut piece = alloc::vec![0u8; 64 * 1024];
-                let mut at = 0;
-                while at < WORDS {
-                    let len = piece.len().min(WORDS - at);
-                    for (i, byte) in piece[..len].iter_mut().enumerate() {
-                        *byte = words_byte(at + i);
-                    }
-                    file.write_all_at(at as u64, &piece[..len])?;
-                    at += len;
-                }
-                Ok(WORDS)
-            }),
-        );
+        step("words.txt", write_pattern(&dir, "words.txt", WORDS, words_byte));
     }
 
     // A long name, in a directory.
@@ -994,15 +1042,15 @@ fn check_volume(root: &Dir, name: &str, host: bool) {
     };
     let mut checked = 0usize;
     let mut same = |path: &str, want: &[u8]| {
-        if let Some(data) = read(path) {
+        let Some(data) = read(path) else { return };
+        if data == want {
             checked += 1;
-            check(data == want, || {
-                format!(
-                    "/volumes/{name}/{path} holds {} bytes, not the {} written",
-                    data.len(),
-                    want.len()
-                )
-            });
+        } else {
+            fail(&format!(
+                "/volumes/{name}/{path} holds {} bytes, not the {} written",
+                data.len(),
+                want.len()
+            ));
         }
     };
     same("hello.txt", HELLO);
@@ -1125,8 +1173,30 @@ fn check_special(dir: &Dir, name: &str) -> usize {
     found
 }
 
+/// Makes the file `path` of `len` bytes of `byte`'s, written 64 KiB at a
+/// time: the program's heap has no room for much larger pieces.
+fn write_pattern(
+    dir: &Dir,
+    path: &str,
+    len: usize,
+    byte: fn(usize) -> u8,
+) -> radix_rt::fs::Result<usize> {
+    let file = dir.create(path)?;
+    let mut piece = alloc::vec![0u8; 64 * 1024];
+    let mut at = 0;
+    while at < len {
+        let n = piece.len().min(len - at);
+        for (i, value) in piece[..n].iter_mut().enumerate() {
+            *value = byte(at + i);
+        }
+        file.write_all_at(at as u64, &piece[..n])?;
+        at += n;
+    }
+    Ok(len)
+}
+
 /// Checks that `path` in the volume `name` is `len` bytes of `byte`'s,
-/// reading it 16 KiB at a time; whether it could be read.
+/// reading it 16 KiB at a time; whether it is.
 fn check_pattern(dir: &Dir, name: &str, path: &str, len: usize, byte: fn(usize) -> u8) -> bool {
     let file = match dir.open_read(path) {
         Ok(file) => file,
@@ -1149,7 +1219,7 @@ fn check_pattern(dir: &Dir, name: &str, path: &str, len: usize, byte: fn(usize) 
             }
             Err(err) => {
                 fail(&format!("/volumes/{name}/{path} at {at}: {err}"));
-                break;
+                return false;
             }
         }
     }
@@ -1157,7 +1227,7 @@ fn check_pattern(dir: &Dir, name: &str, path: &str, len: usize, byte: fn(usize) 
     if let Some(offset) = wrong {
         fail(&format!("/volumes/{name}/{path} differs at byte {offset}"));
     }
-    true
+    at == len && wrong.is_none()
 }
 
 /// `storage churn`: in each round, writes a file as `temp-N`, syncs it,

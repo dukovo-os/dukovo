@@ -1056,7 +1056,9 @@ impl Shell {
                 (Some(on), _) => on,
                 (None, Some((place, back))) => {
                     let known = Known { place: &place, back };
-                    self.windows.ask_as_before(&toplevel, known, pointer, bar)
+                    let has_parent = self.parent_of(&toplevel).is_some();
+                    let shape = Windows::shape_of(&self.waiting[at], has_parent);
+                    self.windows.ask_as_before(&toplevel, known, pointer, shape, bar)
                 }
                 (None, None) => {
                     let room = self.windows.room(pointer, bar);

@@ -133,7 +133,7 @@ in named text fields, the sizes of splits and the columns of named tables. Name 
 To have a window open again after a sign out, an update or a crash, implement `Restore` and
 list the component with `.restores`. `name` is the window's lasting name, `save` gives what to keep, and
 `restore` builds the component from it. Start work such as reading a file in
-`Component::start`.
+`Component::start`. A window for which `comes_back` answers `false` is not saved.
 
 ```rust
 {{#include ../../../userspace/programs/sdk/examples/src/guides/windows.rs:restore}}

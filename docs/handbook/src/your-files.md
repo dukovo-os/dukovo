@@ -50,6 +50,12 @@ names begin with a full stop are hidden; **Ctrl+H** shows them.
 which makes it easy to move things from one to the other; **F6** goes from
 side to side.
 
+Drag a tab to another place in the row, into another Atlas window, or out of
+the window to give it one of its own; **Move to the left** and **Move to the
+right** in a tab's menu do the first with the keyboard. Files dropped on a tab
+go to its folder. Atlas comes back with its windows, tabs and halves after
+you sign out.
+
 ## A quick look
 
 Choose a file and press **Space** to see what is in it: a picture, a text, a
@@ -97,7 +103,8 @@ Press a file once to choose it. To choose more than one:
 - or press **Ctrl+A** for all of them.
 
 **Ctrl+Shift+S** chooses by name: type `*.jpg` and every file that ends
-so is chosen.
+so is chosen. **Choose all of this kind**, in the menu of the button
+**Organize**, adds every file of the kind that one you chose has.
 
 ## New, rename
 
@@ -147,11 +154,18 @@ good. **Settings > System > Storage** changes how many days, shows how
 full each drive is, and empties the Trash at once.
 
 **Shift+Delete**, or **Delete** inside the Trash, deletes for good after
-asking. That cannot be taken back.
+asking. That cannot be taken back. Where something cannot go to the Trash,
+Atlas offers to delete it for good.
+
+Before a folder that is shared on the network is renamed, moved or put in the
+Trash, Atlas asks, because the sharing ends. A Linux or Unix machine that has
+the folder open may go on with it until this computer is restarted.
 
 **Ctrl+Z** undoes the last thing done: a copy, a move, a new name, a move
 to the Trash. **Ctrl+Y** does it again. After most things a small box
-over the files offers **Undo** for a few seconds too.
+over the files offers **Undo** for a few seconds too. While you type,
+in the search or the address, both keys are about what you typed, and
+the keys for files do nothing.
 
 In a terminal, `trash notes.txt` moves a file to the same Trash,
 `trash --list` shows what is there, and `trash --put-back notes.txt`
@@ -336,6 +350,10 @@ field to find one. These are worth knowing first:
 
 The same things are in the menu of the right mouse button and, for the
 keyboard, **Shift+F10**.
+
+In the sidebar the arrows move from place to place, and **Enter** or
+**Space** opens one. There **F2** renames a favorite and **Delete** takes
+it out of the sidebar; its folder stays.
 
 ## Troubleshooting
 

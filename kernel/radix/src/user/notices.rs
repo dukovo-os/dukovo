@@ -10,8 +10,8 @@
 //! opened in.
 //!
 //! A change that removes a name must know what the name led to before it
-//! goes, so [`before_open`], [`before_remove`] and [`before_rename`] look
-//! first and hand what they found to the call that tells afterwards. They
+//! goes, so [`before_open`], [`remove`] and [`before_rename`] look first,
+//! and what they found goes to the call that tells afterwards. They
 //! resolve the paths a second time, as the directory method does: a
 //! second walk, only while something is watched. What they find is the
 //! node the last name of the path leads to, without following a link, and
@@ -167,36 +167,63 @@ pub fn opened(object: &mut FileRef, opening: &Opening, for_writing: bool, trunca
     if truncated && *existed {
         tell_node(&node, Some(entry), IN_MODIFY, false);
     }
-    object.open_told(Some(entry.directory.clone()), for_writing);
+    object.open_told(Some(entry.directory.clone()), &entry.name, for_writing);
 }
 
 /// What a removal found before it removed.
-pub struct Removal {
+struct Removal {
     entry: Entry,
-    /// What the name leads to, held until the removal is told.
-    node: NodeRef,
+    /// What the name leads to, held until the removal is told, or none if
+    /// it had to be let go of before it could be removed.
+    node: Option<NodeRef>,
+    /// `IN_ISDIR`, if that is a directory.
+    directory: u32,
     /// Whether it was the node's last name: a directory has only one.
     last: bool,
 }
 
 /// Looks at what `path` names before `unlink` or `rmdir` removes it.
-pub fn before_remove(vfs: &Vfs, who: &Who, base: &Location, path: &str) -> Option<Found<Removal>> {
+fn before_remove(vfs: &Vfs, who: &Who, base: &Location, path: &str) -> Option<Found<Removal>> {
     let (directory, name) = vfs.resolve_parent(who, base, path).ok()?;
     let node = directory.node.lookup(name).ok()?;
     let stat = node.stat();
     let last = stat.kind == Kind::Directory || stat.links <= 1;
-    found(Removal { entry: Entry::in_directory(directory.node, name)?, node, last })
+    let entry = Entry::in_directory(directory.node, name)?;
+    found(Removal { entry, directory: directory_bit(&node), node: Some(node), last })
 }
 
-/// Tells what the removal did: `IN_DELETE` in the directory; for the node,
-/// `IN_ATTRIB` if it is not a directory, its links having changed, and
-/// `IN_DELETE_SELF` and then `IN_IGNORED` if that was its last name.
-pub fn removed(removal: &Removal) {
-    let Removal { entry, node, last } = removal;
-    entry.tell(IN_DELETE | directory_bit(node), 0);
+/// Removes the name `path` beneath `base`, as [`Vfs::remove`], and tells
+/// the watches: `IN_DELETE` in the directory; for the node, `IN_ATTRIB` if
+/// it is not a directory, its links having changed, and `IN_DELETE_SELF`
+/// and then `IN_IGNORED` if that was its last name.
+#[inline(never)]
+pub fn remove(vfs: &Vfs, who: &Who, base: &Location, path: &str) -> radix_vfs::Result<()> {
+    let mut found = before_remove(vfs, who, base, path);
+    let mut result = vfs.remove(who, base, path);
+    // Btrfs removes no subvolume with a node in use, which the top of an
+    // empty one is while it is held here. A watch holds its node too, so
+    // if the subvolume goes without this hold, it had no watch to tell.
+    if result == Err(radix_vfs::Error::InUse)
+        && let Some(found) = &mut found
+    {
+        found.node = None;
+        result = vfs.remove(who, base, path);
+    }
+    result?;
+    if let Some(found) = found {
+        removed(&found);
+    }
+    Ok(())
+}
+
+/// Tells what the removal did.
+fn removed(removal: &Removal) {
+    let Removal { entry, node, directory, last } = removal;
+    entry.tell(IN_DELETE | directory, 0);
+    let Some(node) = node else { return };
     // A name that is not a directory's leaves its links changed, which
     // Linux tells even for the last.
-    if node.kind() != Kind::Directory || !*last {
+    if *directory == 0 || !*last {
         tell_node(node, None, IN_ATTRIB, false);
     }
     if *last {

@@ -211,13 +211,20 @@ while they do not. In Settings, Apps > Documents, they can choose to save when
 they press Save instead (*documents.json*(5)).
 
 A file is written beside the old one and takes its place once all of it is on
-the disk, so a computer that goes off leaves the one or the other whole.
+the disk, so a computer that goes off leaves the one or the other whole. It has
+the permissions of the old one, and its group and its access list where the
+writer may give it that group. _user.\*_ attributes are kept by docd alone, which
+saves for an app in a sandbox. docd also writes to a file in a folder where
+nothing new can be made; without it such a file is not saved. A file with two
+names is saved under the one it was opened by, and the other name keeps the old
+file.
 
 What cannot go to a file goes to a draft in the app's own data: a document with
 no name, one that is saved when the person says so, one whose file is in the
 way. After the app or the computer stopped, each window comes back with what it
 had and says when it was brought back. Settings lists the drafts of documents
-that were never saved.
+that were never saved. One write runs at a time: while a file server does not
+answer, what is typed is in no draft yet.
 
 A window closes without a question when nothing would be lost. For a document
 without a name, or one saved by hand, it asks: save, don't save, or go back.
@@ -229,11 +236,14 @@ A bar under the menus says what is in the way, and what can be done:
 
 - Another program changed the file as well: Keep both, Use the other, Keep mine.
   A file that changed while nothing was typed is read again.
-- The file is in the Trash, or gone: Put it back, or Save it again.
+- The file is in the Trash, or gone: Put it back, or Save it again. Save does
+  the same for a file that is gone, and asks where to for one in the Trash.
 - The drive was taken out, or is full.
 - The file can be read but not written: Save as.
 - The kind cannot hold all of it: keep the kind, or save as another.
 - Some of the file could not be read: it is saved when the person presses Save.
+- The file has an old encoding, which cannot spell all of the text: it gets
+  another one when the person presses Save.
 
 # EARLIER VERSIONS
 

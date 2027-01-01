@@ -96,13 +96,8 @@ mod tests;
 pub use fs::BtrfsFs;
 pub use volume::Volume;
 
+pub(crate) use radix_vfs::mem::zeroed;
 use radix_vfs::mem::{self, KVec, NoMemory};
-
-/// `len` zero bytes on the heap (the kernel's `alloc` has no `resize`,
-/// which cannot fail).
-pub(crate) fn zeroed(len: usize) -> Result<KVec<u8>, NoMemory> {
-    filled(len, 0)
-}
 
 /// `len` copies of `value` on the heap.
 pub(crate) fn filled<T: Copy>(len: usize, value: T) -> Result<KVec<T>, NoMemory> {

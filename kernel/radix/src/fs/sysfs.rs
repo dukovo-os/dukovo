@@ -1002,6 +1002,14 @@ impl Listing for BtrfsVolumes {
         dir.add("disks", count(|fs| fs.disks().0)?)?;
         dir.add("missing", count(|fs| fs.disks().1)?)?;
         dir.add("behind", count(radix_btrfs::BtrfsFs::behind)?)?;
+        // The device ID of each disk missing, a line each: `replace` takes a
+        // disk that is not there by it alone.
+        let held = fs.clone();
+        let missing = value(move |text| {
+            let fs = held.upgrade().ok_or(fmt::Error)?;
+            fs.missing_disks().try_for_each(|devid| writeln!(text, "{devid}"))
+        })?;
+        dir.add("missing_disks", missing)?;
         // A line for each kind of block group, with its profiles.
         let profiled = fs.clone();
         let profiles =

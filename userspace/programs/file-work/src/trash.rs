@@ -9,6 +9,8 @@
 //! each thing there `info` has a file of its name with `.trashinfo` behind
 //! it, which says where it was and when it went.
 
+use crate::split;
+
 /// The folder with what was thrown away.
 pub const FILES: &str = "files";
 /// The folder with where it was and when.
@@ -27,17 +29,29 @@ pub fn on_drive(uid: u32) -> String {
     format!(".Trash-{uid}")
 }
 
-/// Whether `path` is of something that was thrown away, whoever threw it.
+/// Whether `path` is something that was thrown away, or lies in a folder
+/// that was: beneath the `files` of a Trash in a home or at the top of a
+/// drive.
 #[must_use]
-pub fn is_in_one(path: &str) -> bool {
-    let is_one = |folder: &str| {
-        let on_a_drive = folder.rsplit('/').next().and_then(|name| name.strip_prefix(".Trash-"));
-        folder.strip_suffix(IN_HOME).is_some_and(|home| home.is_empty() || home.ends_with('/'))
-            || on_a_drive
-                .is_some_and(|uid| !uid.is_empty() && uid.bytes().all(|byte| byte.is_ascii_digit()))
-    };
-    let files = format!("/{FILES}/");
-    path.match_indices(&files).any(|(at, _)| is_one(&path[..at]))
+pub fn holds(path: &str) -> bool {
+    let mut path = path;
+    while let Some((folder, _)) = split(path) {
+        if split(folder).is_some_and(|(trash, name)| name == FILES && is_trash(trash)) {
+            return true;
+        }
+        path = folder;
+    }
+    false
+}
+
+/// Whether the folder at `path` is a Trash by its place and name.
+fn is_trash(path: &str) -> bool {
+    let is_on_drive = split(path).is_some_and(|(_, name)| {
+        let number = name.rsplit('-').next().and_then(|number| number.parse().ok());
+        number.is_some_and(|uid| name == on_drive(uid))
+    });
+    is_on_drive
+        || path.strip_suffix(IN_HOME).is_some_and(|home| home.len() > 1 && home.ends_with('/'))
 }
 
 /// Where something in the Trash was, and when it went there.
@@ -77,7 +91,7 @@ impl Info {
         }
         let path = path?;
         let plain = if path.starts_with('/') { path.clone() } else { format!("/{path}") };
-        crate::split(&plain)?;
+        split(&plain)?;
         let when = when.filter(|when| is_time(when)).unwrap_or_default().to_owned();
         Some(Info { path, when })
     }
@@ -137,35 +151,38 @@ fn decoded(text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Info, is_in_one};
-
-    #[test]
-    fn what_lies_in_a_trash_is_told_from_what_only_has_its_name() {
-        for thrown_away in [
-            "/users/dana/.local/share/Trash/files/Trip.md",
-            "/users/dana/.local/share/Trash/files/Trip/day 1.md",
-            "/volumes/BLUE/.Trash-1000/files/Trip.md",
-            "/users/dana/files/.local/share/Trash/files/Trip.md",
-        ] {
-            assert!(is_in_one(thrown_away), "{thrown_away}");
-        }
-        for kept in [
-            "/users/dana/Trip.md",
-            "/users/dana/files/Trip.md",
-            "/users/dana/Trash/files/Trip.md",
-            "/users/dana/my.local/share/Trash/files/Trip.md",
-            "/users/dana/.local/share/Trash/info/Trip.md.trashinfo",
-            "/users/dana/.local/share/Trash/files",
-            "/volumes/BLUE/.Trash-/files/Trip.md",
-            "/volumes/BLUE/.Trash-dana/files/Trip.md",
-            "/volumes/BLUE/old.Trash-1000/files/Trip.md",
-        ] {
-            assert!(!is_in_one(kept), "{kept}");
-        }
-    }
+    use super::{Info, holds};
 
     fn info(path: &str) -> Info {
         Info { path: path.into(), when: "2026-12-23T17:04:09".into() }
+    }
+
+    #[test]
+    fn a_trash_holds_what_is_beneath_its_files() {
+        for path in [
+            "/users/dana/.local/share/Trash/files/a",
+            "/users/dana/.local/share/Trash/files/a/b/c",
+            "/users/dana/files/.local/share/Trash/files/a",
+            "/volumes/STICK/.Trash-1000/files/a",
+            "/.Trash-0/files/a",
+        ] {
+            assert!(holds(path), "{path}");
+        }
+        for path in [
+            "/users/dana/a",
+            "/users/dana/.local/share/Trash/files",
+            "/users/dana/.local/share/Trash/info/a.trashinfo",
+            "/users/dana/a.local/share/Trash/files/a",
+            "/users/dana/Trash/files/a",
+            "/.local/share/Trash/files/a",
+            "/volumes/STICK/.Trash-1000/files",
+            "/volumes/STICK/.Trash-01/files/a",
+            "/volumes/STICK/.Trash-/files/a",
+            "/volumes/STICK/a.Trash-1/files/a",
+            "/volumes/STICK/.Trash-1000/a/files/b",
+        ] {
+            assert!(!holds(path), "{path}");
+        }
     }
 
     #[test]

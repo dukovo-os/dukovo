@@ -4,8 +4,9 @@
 #
 # Stands in for GitHub's command `gh` in the tests of `dukovo publish`. What
 # GitHub would know is in the folder $GITHUB_HERE, and the repository in
-# $REPOSITORY_HERE. Every call is a line of the file `calls` there. A call
-# that the tests do not know ends in an error.
+# $REPOSITORY_HERE. Every call is a line of the file `calls` there. What the
+# script `meanwhile` there does happens while GitHub is asked for a commit. A
+# call that the tests do not know ends in an error.
 set -eu
 
 printf '%s\n' "$*" >>"$GITHUB_HERE/calls"
@@ -20,6 +21,7 @@ not_there() {
 
 case "$*" in
 "api --silent repos/alex/dunes/commits/"*)
+    test ! -e "$GITHUB_HERE/meanwhile" || sh -eu "$GITHUB_HERE/meanwhile"
     git --git-dir "$REPOSITORY_HERE" cat-file -e "${last##*/}^{commit}" 2>/dev/null || not_there
     ;;
 "api --silent repos/alex/dunes/pages")

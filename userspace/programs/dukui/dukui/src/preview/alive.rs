@@ -38,6 +38,7 @@ use super::past::Copies;
 use super::stay::Stay;
 use super::{allow, catalog, kit, no_window, project, shared};
 use crate::app::{App, Begin, Folders};
+use crate::file::within::keep_within;
 use crate::game::{bar, replay};
 use crate::host::{AppHost, News, OwnWindows};
 use crate::launch::Request;
@@ -65,6 +66,7 @@ pub(super) fn run(mut app: App) -> io::Result<()> {
         return Ok(());
     }
     let stay = Stay::new(std::env::var_os(HOME).map(PathBuf::from))?;
+    keep_within(stay.root().to_owned());
     settings::follow_computer();
     // A copy of how the app was is in a window of its own, which is the
     // frame around its first one.

@@ -83,7 +83,6 @@ impl Installed {
         let start = starts(&store, adds).map(|id| {
             let on = startup::starts(&store, &id);
             let tick = toggle(on, move |on| InstalledCommand::Starts(id.clone(), on))
-                .wrapped()
                 .description(t!("installed-starts"))
                 .min_height(TARGET);
             labeled(Some(&t!("installed-starts")), tick.into_element()).key("start")
@@ -91,7 +90,6 @@ impl Installed {
         let keys = keys_asked(&store, adds).into_iter().enumerate().map(|(at, (key, given))| {
             let name = key.command.clone();
             let tick = toggle(given, move |on| InstalledCommand::Key(key.clone(), on))
-                .wrapped()
                 .description(t!("installed-keys"))
                 .min_height(TARGET);
             let label = (at == 0).then(|| t!("installed-keys"));
@@ -124,7 +122,7 @@ impl Installed {
         let kinds = kinds(adds).into_iter().filter(|_| show != Show::Off).map(|kind: Notices| {
             let (on, key) = (!chosen.kinds_off.contains(&kind.id), format!("notices.{}", kind.id));
             let tick = toggle(on, move |on| InstalledCommand::Kind(kind.clone(), on));
-            let tick = tick.wrapped().description(t!("notifications")).min_height(TARGET);
+            let tick = tick.description(t!("notifications")).min_height(TARGET);
             labeled(None, tick.into_element()).key(key)
         });
         [ways].into_iter().chain(kinds).collect()

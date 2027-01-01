@@ -128,6 +128,9 @@ enum RegionKind: u32 {
     clock = 7;
     /// Frames, a ring or a device, which no checkpoint carries.
     other = 8;
+    /// A shared mapping of a file whose filesystem has a page cache (ADR
+    /// 1420): its pages are the file's, so no process has any of its own.
+    shared_file = 9;
 }
 
 /// What else a RegionRecord says of a mapping.
@@ -140,6 +143,14 @@ flags RegionFlags: u32 {
     no_dump = 2;
     /// A fork gives the child none of it (`MADV_DONTFORK`).
     no_fork = 3;
+    /// The memory file it maps is sealed with `write` (radix-file(2)). A
+    /// file that a process holds has its seals in its own record too.
+    sealed = 4;
+    /// The shared_file it maps has no name left.
+    deleted = 5;
+    /// The shared_file it maps was opened to write, so that the mapping may
+    /// be made writable, whatever its rights are.
+    may_write = 6;
 }
 
 /// One mapping, as `regions` writes it: this, then the path and then the
@@ -158,7 +169,8 @@ struct RegionRecord {
     offset: u64;
     /// For shared pages (shared anonymous memory, a memory file, a
     /// segment), the token of the pages: two mappings with one token map
-    /// the same pages.
+    /// the same pages. For a shared_file, the number of its node, by which
+    /// whoever saves the mapping sees whether the path still leads to it.
     token: u64;
     /// A RegionKind.
     kind: u32;

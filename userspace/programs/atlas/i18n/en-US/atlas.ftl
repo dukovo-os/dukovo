@@ -41,10 +41,11 @@ atlas-line = { $count ->
     [one] { $count } item
    *[other] { $count } items
 }
-atlas-line-on = { atlas-line } · on { $drive }
+atlas-line-drive = on { $drive }
+atlas-line-on = { atlas-line } · { $on }
 atlas-line-room = { atlas-line } · { $room }
 atlas-line-size = { atlas-line } · { $size }
-atlas-line-size-on = { atlas-line } · { $size } · on { $drive }
+atlas-line-size-on = { atlas-line } · { $size } · { $on }
 atlas-line-chosen = { atlas-line } · { $chosen } chosen
 atlas-line-chosen-size = { atlas-line } · { $chosen } chosen, { $size }
 atlas-drives-line = { $count ->
@@ -87,7 +88,7 @@ atlas-number = { $count }
 # Beside the folder that something in the Trash was in.
 atlas-was-in = Was in
 # A folder, by the folders it is in.
-atlas-within = { $above } / { $name }
+atlas-within = { $above } › { $name }
 atlas-you = You
 atlas-you-change = can change it
 atlas-you-read = can only read it
@@ -218,7 +219,6 @@ atlas-no-app = The app could not be started: { $why }
 atlas-app-of-terminal = { $app } has no window. In Terminal, type { $command } to use it.
 atlas-app-without-window = { $app } has no window to open. Other programs use it.
 atlas-app-unread = The files of this app are not whole, so it is not known what to uninstall. Install it again first.
-atlas-no-settings = Settings could not be opened: { $why }
 atlas-no-terminal = Terminal could not be opened: { $why }
 atlas-not-allowed-to-run = The program could not get the right to be run: { $why }
 
@@ -258,6 +258,21 @@ atlas-nothing-opens-but = Its kind is { $kind }. { $app } can open it.
 atlas-favorite-gone = { $name } is gone
 atlas-favorite-gone-ask = Its folder was deleted or moved, or its drive is not here. Remove it from Favorites?
 atlas-ask-rename-place = Rename this folder?
+atlas-ask-share-ends =
+    { $count ->
+        [one] Stop sharing “{ $name }” on the network?
+       *[other] Stop sharing { $count } folders on the network?
+    }
+atlas-ask-share-ends-why =
+    { $count ->
+        [one] A folder that is renamed, moved or put into the Trash is shared no longer.
+       *[other] Folders that are renamed, moved or put into the Trash are shared no longer.
+    }
+atlas-ask-share-ends-why-nfs =
+    { $count ->
+        [one] A folder that is renamed, moved or put into the Trash is shared no longer. A Linux or Unix machine that has it open can go on with it until this computer is restarted.
+       *[other] Folders that are renamed, moved or put into the Trash are shared no longer. A Linux or Unix machine that has one open can go on with it until this computer is restarted.
+    }
 atlas-needs-administrator-in = Changing { $folder } needs an administrator
 atlas-needs-administrator = This needs an administrator
 atlas-needs-administrator-ask = Nothing is changed so far. Go on, and one is asked for their password.
@@ -782,6 +797,7 @@ atlas-with-may-not = May not understand this file
 atlas-with-always = Always open .{ $ending } files with it
 atlas-with-always-kind = Always open files of this kind with it
 atlas-with-not-made = Only an app that is made for these files can always open them.
+atlas-with-developed = An app that you are developing opens a kind of files by itself only once it is installed.
 atlas-with-choose = Choose an app first.
 atlas-with-open = Open
 atlas-with-not-kept = The app does not open these files by itself yet: { $why }.
@@ -819,6 +835,7 @@ atlas-install-installs = Installing it…
 atlas-install-under-way = It is being installed.
 atlas-install-done = { $name } was installed
 atlas-install-refused = This app cannot be installed
+atlas-install-refused-changed = What is inside is not what its maker signed. It was damaged on the way, or changed by someone.
 atlas-install-failed = { $name } was not installed
 atlas-install-throw = Move it to the Trash
 atlas-install-not-read = The file could not be read: { $why }.
@@ -1012,6 +1029,7 @@ atlas-photos-show = Show: { $which }
 atlas-photos-new-ones = New ones
 atlas-photos-all = All photos
 atlas-photos-all-here = All photos are here already
+atlas-photos-no-more-found = No other new photos were found
 atlas-photos-came-before = { $count ->
     [one] { $count } came in before.
    *[other] { $count } came in before.
@@ -1023,6 +1041,10 @@ atlas-photos-gone-why = Plug it in and this goes on by itself.
 atlas-photos-no-card = Its storage does not show. If it has a memory card, put that in.
 atlas-photos-unreadable = The photos could not be read
 atlas-photos-not-all = Not all photos were found. { $why }
+atlas-photos-not-read = { $count ->
+    [one] { $count } could not be read
+   *[other] { $count } could not be read
+}
 atlas-photos-look-again = Look again
 
 # Over the photos of a day.
@@ -1144,13 +1166,17 @@ atlas-share-alone = Nobody else has an account on this computer
 atlas-share-managed = Whoever manages your account turned this off
 atlas-share-not-yours = This folder belongs to { $owner }. Only they can share it with people of this computer.
 atlas-share-closed = { $count ->
-    [1] It is in { $folders }, which is closed to some of them.
-   *[other] It is in { $folders }, which are closed to some of them.
+    [1] It is in the folder { $folders }, which is closed to { atlas-share-to-whom }.
+   *[other] It is in the folders { $folders }, which are closed to { atlas-share-to-whom }.
+}
+atlas-share-to-whom = { $whom ->
+    [all] them
+   *[some] some of them
 }
 atlas-share-through = Let them through, with no sight of what else is there
 atlas-share-shut = { $count ->
-    [1] It is in { $folders }, which is closed to some of them and is not yours to open.
-   *[other] It is in { $folders }, which are closed to some of them and are not yours to open.
+    [1] It is in the folder { $folders }, which is closed to { atlas-share-to-whom } and is not yours to open.
+   *[other] It is in the folders { $folders }, which are closed to { atlas-share-to-whom } and are not yours to open.
 }
 atlas-share-network = With computers on this network
 atlas-share-on = On
@@ -1172,7 +1198,7 @@ atlas-share-nfs-trusts = Linux and Unix computers say by themselves who is using
 atlas-share-address = Others open it as
 atlas-share-copy-it = Copy { $address }
 atlas-share-copy = Copy
-atlas-share-firewall = The firewall opens for this network only. A network elsewhere that has the same addresses is let in too.
+atlas-share-firewall = The firewall opens for this network only. Another network that you join is let in too if its addresses are the same.
 atlas-share-opens-too = { $folders } { $count ->
     [one] is shared already, and opens on this network with it.
    *[other] are shared already, and open on this network with it.
@@ -1255,7 +1281,7 @@ files-query-list = Read the names in a folder
     }
 files-query-details = Read the details of a file
     .card = the details of { $file }
-files-query-search = Search for files
+files-query-search = Search for files and read the lines found
     .card = { $folder ->
         [none] the files that { $words } finds, and the lines with it
        *[other] the files in { $folder } that { $words } finds, and the lines with it
@@ -1269,6 +1295,17 @@ atlas-client-card-to = To
 # On the card for work on a folder.
 atlas-client-card-hidden = Hidden files in them
 atlas-client-card-goes-too = Go too
+# In place of the names of folders for which a card has no room.
+atlas-client-card-more-folders =
+    { $more ->
+        [one] { $more } more folder
+       *[other] { $more } more folders
+    }
+# Before the name of the app that opens a file.
+atlas-client-card-opens-with = Opens with
+# Before what the person should think of first.
+atlas-client-card-know = To know
+atlas-client-card-served = Other computers on your network can see what is in { $folder }
 # In Undo and in the list of work, for one that gave no name.
 atlas-client-nameless = AI client
 
@@ -1277,7 +1314,7 @@ atlas-client-hidden = This is hidden, and Atlas shows AI clients nothing that is
 atlas-client-far = This is on another computer or a phone. Atlas lets AI clients use the files of this computer alone.
 atlas-client-outside = This is not among the person's own files, in the folder For everyone or on a drive. Atlas lets AI clients use those alone.
 atlas-client-elsewhere = The folder that it was in is a link to another by now. The person can put it back in Atlas.
-atlas-client-link = This is a link. Its details say where it leads: ask for the file at that path, and use its number.
+atlas-client-link = This is a link. Its details say where it leads, if AI clients reach that place: ask for the file at that path, and use its number.
 atlas-client-home = This is the whole home of the person, with all that is hidden in it. Ask for folders in it.
 atlas-client-in-another = One of these is in another of them. Ask for the folder alone, or for what is in it.
 atlas-client-no-number = No file has this number. The numbers are those that the lists and searches gave. Ask again for the folder that it is in.
@@ -1294,6 +1331,11 @@ atlas-client-looks = Atlas looks at as many files for AI clients as it does at o
 atlas-client-windows = There are { $most } windows of Atlas in which AI clients showed the person something. Wait until they close one.
 atlas-client-administrator = This needs an administrator. The person can do it in Atlas.
 atlas-client-fails = It could not be done.
+# { $why } is why a file was left out that is in the folder that is named.
+atlas-client-left-in = Something in it: { $why }
+atlas-client-handed = The app that asks has files there. Only the person gives an app its files: they can do this in Atlas.
+atlas-client-asks = With this, the app that asks would get this file. Only the person gives an app its files: they can open it in Atlas.
+atlas-client-other-app = The app that opens this file is another than the card said, by what is in it. Ask again: the card will name that app.
 atlas-client-stopped = The person stopped it.
 atlas-client-acts = This is a program, a script or an app to install, which Atlas starts for the person alone.
 atlas-client-no-folder = This is not a folder.

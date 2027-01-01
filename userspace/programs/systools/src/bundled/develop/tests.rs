@@ -10,18 +10,21 @@ use std::net::Shutdown;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
+use launchers::openers::{self, At};
+
 use super::*;
 use crate::bundled::app_data::Store;
 use crate::bundled::runs::tests::run as run_of_authd;
 use crate::bundled::{by_full_id, is_named, managed_check, menus, named, serve, with_manifest};
 use crate::bundles::developed::testing::{self, App as Folder, key, own_uid};
-use crate::bundles::grants::{Grant, Said};
+use crate::bundles::grants::{self, Grant, Said};
 use crate::bundles::protocol::{Find, Found, Request, Started};
 use crate::bundles::registry::Claim;
 use crate::bundles::services::Record;
 
 const RELEASED: &str = "org.example.notes";
 const DEV: &str = "org.example.notes.dev";
+const PACKAGE: &str = "org.example.notes.dev-package";
 
 /// A computer whose person, who runs the test, has the developer key 1.
 fn computer() -> Shared {
@@ -37,8 +40,20 @@ fn sent(folder: &Folder) -> File {
 /// Has the app in `folder` run from there, on a computer where nobody
 /// manages the account.
 pub(in crate::bundled) fn runs_from(shared: &Shared, folder: &Folder) -> Result<Develops, String> {
-    let ask = Ask { path: folder.path(), release_id: false, fresh: false };
-    run_from(shared, own_uid(), &ask, &sent(folder), |_, _| Ok(()))
+    let ask = Ask { path: folder.path(), what: Some(FromFolder::Build), fresh: false };
+    run_from(shared, &person(), &ask, &sent(folder), |_, _| Ok(()))
+}
+
+/// Who runs the test, at home nowhere.
+fn person() -> accounts::User {
+    accounts::User {
+        name: "alex".into(),
+        uid: own_uid(),
+        gid: 0,
+        full_name: String::new(),
+        home: "/users/alex".into(),
+        shell: String::new(),
+    }
 }
 
 fn refused(shared: &Shared, folder: &Folder) -> String {
@@ -283,9 +298,9 @@ fn a_managed_account_runs_from_a_folder_what_its_managers_let_it_install() {
              \"why\": \"Syncs.\" } }",
         ),
     );
-    let ask = Ask { path: folder.path(), release_id: false, fresh: false };
+    let ask = Ask { path: folder.path(), what: Some(FromFolder::Build), fresh: false };
     let asked = |answer: Result<(), String>| {
-        run_from(&shared, own_uid(), &ask, &sent(&folder), |uid, wanted| {
+        run_from(&shared, &person(), &ask, &sent(&folder), |uid, wanted| {
             assert_eq!(uid, own_uid());
             assert_eq!(wanted.manifest.id.0, DEV, "a yes is for this app and not the installed");
             assert_eq!(*wanted.key, key(1).public());
@@ -300,7 +315,7 @@ fn a_managed_account_runs_from_a_folder_what_its_managers_let_it_install() {
     // It is asked for each build, as a manager may take the yes back.
     assert!(asked(Err("not run: no more".into())).is_err());
     // Where authd does not say, nothing runs.
-    let why = run_from(&shared, own_uid(), &ask, &sent(&folder), managed_check).unwrap_err();
+    let why = run_from(&shared, &person(), &ask, &sent(&folder), managed_check).unwrap_err();
     assert!(why.starts_with("not run: "), "{why}");
 }
 
@@ -308,20 +323,20 @@ fn a_managed_account_runs_from_a_folder_what_its_managers_let_it_install() {
 fn a_folder_that_is_not_the_one_the_program_sent_is_refused() {
     let shared = computer();
     let (folder, other) = (Folder::new("named", &key(1)), Folder::new("sent", &key(1)));
-    let ask = Ask { path: folder.path(), release_id: false, fresh: false };
-    let run = |sent: File, ask: &Ask<'_>| run_from(&shared, own_uid(), ask, &sent, |_, _| Ok(()));
+    let ask = Ask { path: folder.path(), what: Some(FromFolder::Build), fresh: false };
+    let run = |sent: File, ask: &Ask<'_>| run_from(&shared, &person(), ask, &sent, |_, _| Ok(()));
     let why = run(sent(&other), &ask).unwrap_err();
     assert!(why.contains("no folder that bundled finds too"), "{why}");
     // Nor is it said whether a path that was not opened leads anywhere.
-    let none = Ask { path: "/users/nobody/none", release_id: false, fresh: false };
+    let none = Ask { path: "/users/nobody/none", what: Some(FromFolder::Build), fresh: false };
     let said = run(sent(&other), &none).unwrap_err();
     assert_eq!(said.replace(none.path, ""), why.replace(folder.path(), ""));
 }
 
-/// A run of the app, and what `then` sees once bundled had it end, before it
-/// has: what bundled said.
-fn ended_by(shared: &Shared, act: impl FnOnce(), then: impl FnOnce() + Send) -> String {
-    let runner = run_of_authd(shared, own_uid(), DEV, Started::Launched);
+/// A run of the app `id`, and what `then` sees once bundled had it end, before
+/// it has: what bundled said.
+fn ended_by(shared: &Shared, id: &str, act: impl FnOnce(), then: impl FnOnce() + Send) -> String {
+    let runner = run_of_authd(shared, own_uid(), id, Started::Launched);
     std::thread::scope(|scope| {
         let ends = scope.spawn(move || {
             let mut said = String::new();
@@ -353,7 +368,7 @@ fn a_build_that_is_refused_ends_nothing_and_the_next_one_ends_the_one_before() {
     let list = |shared: &Shared| shared.lock().developed(uid, DEV).unwrap().app.list.clone();
     let before = list(&shared);
     let next = || assert_ne!(list(&shared), before, "no start is of the build before any more");
-    let said = ended_by(&shared, || drop(runs_from(&shared, &folder).unwrap()), next);
+    let said = ended_by(&shared, DEV, || drop(runs_from(&shared, &folder).unwrap()), next);
     assert_eq!(said.as_bytes(), Answer::Withdrawn("its next build starts".into()).bytes());
 }
 
@@ -436,8 +451,8 @@ fn a_manifest_that_asks_what_an_install_would_not_give_is_refused() {
 fn only_a_test_machine_runs_a_folder_under_the_id_of_its_release() {
     let shared = computer();
     let folder = Folder::new("release", &key(1));
-    let ask = |fresh| Ask { path: folder.path(), release_id: true, fresh };
-    let run = |ask: &Ask<'_>| run_from(&shared, own_uid(), ask, &sent(&folder), |_, _| Ok(()));
+    let ask = |fresh| Ask { path: folder.path(), what: None, fresh };
+    let run = |ask: &Ask<'_>| run_from(&shared, &person(), ask, &sent(&folder), |_, _| Ok(()));
     assert!(run(&ask(false)).unwrap_err().contains("on a test machine alone"));
     assert!(run(&ask(true)).unwrap_err().contains("the installed app's"));
     assert!(on_a_test_machine(&folder.at("none")).is_err());
@@ -584,6 +599,41 @@ fn the_menus_look_again_at_a_folder_that_runs_the_same_build_again() {
 }
 
 #[test]
+fn what_an_app_in_a_folder_keeps_busy_names_it_with_its_mark() {
+    let name = |id: &str| crate::bundled::app_name(own_uid(), id);
+    assert_eq!(name(DEV).as_deref(), Some("notes (developing)"));
+    assert_eq!(name("org.example.lang.dev-package@3").as_deref(), Some("lang (package)"));
+}
+
+#[test]
+fn an_app_in_a_folder_is_offered_for_the_files_it_opens_with_its_mark() {
+    let shared = computer();
+    let uid = own_uid();
+    let opens = r#",
+  "entries": {
+    "launchers": [{ "id": "main", "program": "notes" }],
+    "types": [{ "type": "application/x-example-notes", "words": "Notes", "endings": ["notes-9"] }],
+    "opens": [{ "types": ["application/x-example-notes"], "role": "edit" }]
+  }"#;
+    let manifest =
+        testing::manifest(opens).replace(r#""manifest_version": 1"#, r#""manifest_version": 2"#);
+    let folder = Folder::with("opens", &key(1), &manifest);
+    let of = |uid| {
+        let of = Some(("application/octet-stream".into(), Some("a.notes-9".into())));
+        let said = answer(&shared, uid, &Request::Openers { of, at: At::Desktop });
+        openers::read(&mut said.as_bytes()).unwrap().remove(0)
+    };
+    assert_eq!(of(uid).apps.len(), 0);
+    runs_from(&shared, &folder).unwrap();
+    let found = of(uid);
+    assert_eq!(found.kind, "application/x-example-notes");
+    let [app] = &*found.apps else { panic!("{found:?}") };
+    assert_eq!(app.launcher, "org.example.notes.dev/main");
+    assert_eq!((app.name.as_str(), app.step), ("Notes (developing)", None));
+    assert_eq!(of(uid + 1).apps.len(), 0, "it is one person's alone");
+}
+
+#[test]
 fn a_question_says_that_the_app_runs_from_a_folder() {
     let shared = computer();
     let folder = Folder::new("question", &key(1));
@@ -688,18 +738,11 @@ impl Home {
         let path = fs::canonicalize(std::env::temp_dir()).unwrap();
         let path = path.join(format!("develop-home-{what}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
-        for app in ["notes", "notes-dev"] {
+        for app in ["notes", "notes-dev", "notes-dev-package"] {
             fs::create_dir_all(path.join("app-data").join(app)).unwrap();
             fs::write(path.join("app-data").join(app).join("kept"), app).unwrap();
         }
-        let user = accounts::User {
-            name: "alex".into(),
-            uid: own_uid(),
-            gid: 0,
-            full_name: String::new(),
-            home: path.display().to_string(),
-            shell: String::new(),
-        };
+        let user = accounts::User { home: path.display().to_string(), ..person() };
         Home { path, user }
     }
 
@@ -712,6 +755,147 @@ impl Drop for Home {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.path);
     }
+}
+
+#[test]
+fn a_package_of_somebody_else_begins_with_nothing_and_touches_nothing_of_the_persons_build() {
+    let mut shared = computer();
+    shared.data = Store::new(false);
+    let uid = own_uid();
+    let home = Home::new("package");
+    let own = Folder::new("own-build", &key(1));
+    runs_from(&shared, &own).unwrap();
+    let grant = Grant {
+        permission: "network.local".into(),
+        said: Said::Allow,
+        since: 1,
+        given: Vec::new(),
+        asked: Vec::new(),
+    };
+    // What they said of their own build, and of the package they tried
+    // before.
+    for id in [DEV, PACKAGE] {
+        shared.grants().set(uid, id, key(1).public(), grant.clone()).unwrap();
+    }
+    let package = Folder::new("package", &key(1));
+    let ask = Ask { path: package.path(), what: Some(FromFolder::Package), fresh: false };
+    let done = run_from(&shared, &home.user, &ask, &sent(&package), |_, _| Ok(())).unwrap();
+    assert_eq!(done.id, PACKAGE);
+    assert!(shared.grants().of(uid, PACKAGE, &key(1).public()).is_empty(), "it is asked anew");
+    assert!(!home.has("notes-dev-package"), "nor does it find another's data");
+    assert_eq!(shared.grants().of(uid, DEV, &key(1).public()).len(), 1);
+    assert!(home.has("notes-dev") && home.has("notes"));
+    let registry = shared.lock();
+    assert_eq!(registry.developed(uid, DEV).unwrap().path, own.path());
+    assert_eq!(registry.developed(uid, PACKAGE).unwrap().path, package.path());
+    drop(registry);
+
+    let asked = with_folder(&shared.lock(), &home.user, PACKAGE, "network.local", "Q".to_string());
+    assert!(asked.contains(" and is a package that somebody else made. "), "{asked}");
+    let (_, manifest) = with_manifest(&shared, uid, PACKAGE).unwrap();
+    assert_eq!(named(&manifest), format!("Notes (package) ({PACKAGE})"));
+}
+
+#[test]
+fn a_package_whose_data_cannot_be_emptied_does_not_stay_to_be_started() {
+    let mut shared = computer();
+    shared.data = Store::new(false);
+    let home = Home::new("package-left");
+    // A folder in the place of what is written of the person's answers.
+    let grant = Grant {
+        permission: "network.local".into(),
+        said: Said::Allow,
+        since: 1,
+        given: Vec::new(),
+        asked: Vec::new(),
+    };
+    shared.grants().set(own_uid(), PACKAGE, key(1).public(), grant).unwrap();
+    fs::create_dir_all(crate::bundled::grants_file(own_uid())).unwrap();
+    let package = Folder::new("package-left", &key(1));
+    let ask = Ask { path: package.path(), what: Some(FromFolder::Package), fresh: false };
+    assert!(run_from(&shared, &home.user, &ask, &sent(&package), |_, _| Ok(())).is_err());
+    assert!(shared.lock().developed(own_uid(), PACKAGE).is_none());
+}
+
+/// A computer that has tried a package, which was allowed something and left
+/// data, and the folder it is in.
+fn with_a_package(home: &Home, name: &str) -> (Shared, Folder) {
+    let mut shared = computer();
+    shared.data = Store::new(false);
+    let folder = Folder::new(name, &key(1));
+    tries(&shared, home, &folder).unwrap();
+    let grant = Grant {
+        permission: "network.local".into(),
+        said: Said::Allow,
+        since: 1,
+        given: Vec::new(),
+        asked: Vec::new(),
+    };
+    shared.grants().set(own_uid(), PACKAGE, key(1).public(), grant).unwrap();
+    fs::create_dir_all(home.path.join("app-data/notes-dev-package")).unwrap();
+    fs::write(home.path.join("app-data/notes-dev-package/kept"), "").unwrap();
+    (shared, folder)
+}
+
+/// Has the package in `folder` run from there for the person at `home`.
+fn tries(shared: &Shared, home: &Home, folder: &Folder) -> Result<Develops, String> {
+    let ask = Ask { path: folder.path(), what: Some(FromFolder::Package), fresh: false };
+    run_from(shared, &home.user, &ask, &sent(folder), |_, _| Ok(()))
+}
+
+/// Puts another package in `folder`, signed by the same key.
+fn put_another(folder: &Folder) {
+    let manifest = testing::manifest("").replace("1.2.0", "1.3.0");
+    fs::write(folder.at("manifest.json"), manifest).unwrap();
+    folder.sign(&key(1));
+}
+
+#[test]
+fn a_package_that_is_put_in_the_folder_of_another_does_not_start_in_its_place() {
+    let home = Home::new("package-put");
+    let (shared, folder) = with_a_package(&home, "package-put");
+    let uid = own_uid();
+    let before = again(&shared, uid, PACKAGE, Files::Read).unwrap().unwrap().0;
+    assert_eq!(with_manifests(&shared, uid).len(), 1);
+    put_another(&folder);
+    for files in [Files::Listed, Files::Read] {
+        let why = again(&shared, uid, PACKAGE, files).map(|_| ()).unwrap_err();
+        assert!(why.contains("another package, which `bundle develop --package` runs"), "{why}");
+    }
+    assert!(with_manifests(&shared, uid).is_empty(), "no menu offers it");
+    let next = Installed { list: "ab".repeat(32), ..before.app.clone() };
+    let next = Developed { app: next, path: before.path };
+    assert!(starts(&mut shared.lock(), &next).is_err(), "nor one that was put there as it began");
+    assert!(home.has("notes-dev-package"), "all of the first is there still");
+
+    tries(&shared, &home, &folder).unwrap();
+    assert!(again(&shared, uid, PACKAGE, Files::Read).unwrap().is_some());
+    assert!(!home.has("notes-dev-package"));
+    assert!(shared.grants().of(uid, PACKAGE, &key(1).public()).is_empty());
+}
+
+#[test]
+fn a_package_is_not_there_to_start_until_the_one_before_it_ended_and_nothing_is_left() {
+    let home = Home::new("package-waits");
+    let (shared, folder) = with_a_package(&home, "package-waits");
+    let uid = own_uid();
+    put_another(&folder);
+    let kept = |shared: &Shared| shared.lock().developed(uid, PACKAGE).cloned();
+    let act = || drop(tries(&shared, &home, &folder).unwrap());
+    let said = ended_by(&shared, PACKAGE, act, || {
+        assert_eq!(kept(&shared), None);
+        assert!(home.has("notes-dev-package"), "it may write yet");
+    });
+    assert_eq!(said.as_bytes(), Answer::Withdrawn("its next build starts".into()).bytes());
+    assert_eq!(kept(&shared).unwrap().app.version, "1.3.0");
+    assert!(!home.has("notes-dev-package"));
+
+    // One that does not end in time keeps the next from being there at all.
+    let running = run_of_authd(&shared, uid, PACKAGE, Started::Launched);
+    let why = tries(&shared, &home, &folder).unwrap_err();
+    assert!(why.contains("still runs"), "{why}");
+    assert_eq!(kept(&shared), None);
+    drop(running);
 }
 
 #[test]
@@ -755,7 +939,8 @@ fn an_app_that_is_removed_ends_before_its_data_goes() {
     let folder = Folder::new("remove-running", &key(1));
     runs_from(&shared, &folder).unwrap();
     let remove = || drop(remove_of(&shared, &home.user, DEV).unwrap().unwrap());
-    let said = ended_by(&shared, remove, || assert!(home.has("notes-dev"), "it may write yet"));
+    let said =
+        ended_by(&shared, DEV, remove, || assert!(home.has("notes-dev"), "it may write yet"));
     assert_eq!(said.as_bytes(), Answer::Withdrawn("you removed it".into()).bytes());
     assert!(!home.has("notes-dev"));
 }
@@ -801,6 +986,28 @@ fn what_cannot_be_written_is_not_so() {
     assert_eq!(shared.lock().developing.keys.len(), 1, "it is there to be removed again");
     free(KEYS);
     remove_key(&shared, uid, &laptop).unwrap();
+}
+
+#[test]
+fn a_person_who_goes_is_forgotten_as_far_as_can_be_written() {
+    let shared = computer();
+    let uid = own_uid();
+    take_key(&shared, uid, key(2).public(), "laptop").unwrap();
+    let grant = Grant {
+        permission: "network.outbound".into(),
+        said: Said::Allow,
+        since: 1,
+        given: Vec::new(),
+        asked: Vec::new(),
+    };
+    let record = grants::Record { id: RELEASED.into(), key: key(1).public(), grant };
+    shared.grants().0.insert(uid, vec![record]);
+    crate::bundled::save_grants(&shared.grants(), uid).unwrap();
+    fs::remove_file(state(KEYS)).unwrap();
+    fs::create_dir(state(KEYS)).unwrap();
+    assert!(crate::bundled::forget_person(&shared, 0, uid).is_err());
+    assert!(shared.grants().0.is_empty());
+    assert!(!Path::new(&crate::bundled::grants_file(uid)).exists());
 }
 
 #[test]

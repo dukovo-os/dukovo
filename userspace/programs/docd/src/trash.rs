@@ -7,13 +7,15 @@
 //! person says (`trash.days` in files.json(5)). A clock that is wrong, as
 //! when a computer's battery is empty, must not delete a file early. So the
 //! day counts on which docd first saw the file there, by a clock that
-//! timed(8) had set, and only such a clock says that its time is over.
+//! timed(8) keeps, and only such a clock says that its time is over. One that
+//! anybody else set since counts for nothing.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::SystemTime;
 
 use file_job::bins;
 use file_job::files::Files;
@@ -28,6 +30,11 @@ use crate::kept;
 
 /// The seconds of a day.
 const DAY: i64 = 24 * 60 * 60;
+
+/// How long what timed(8) says of the clock holds, in seconds. While it runs
+/// it says it anew every 17 minutes at the latest, so what was said
+/// at another time was said before somebody else set the clock.
+const CLOCK_HOLDS: i64 = 60 * 60;
 
 /// How long a drive that is gone may stay away before nothing is known any
 /// more of what is in its Trash.
@@ -122,8 +129,7 @@ pub fn day(seconds: i64) -> i64 {
     seconds.div_euclid(DAY)
 }
 
-/// Whether timed(8) set the clock since the computer started, by what it
-/// says of itself.
+/// Whether timed(8) keeps the clock, by what it says of itself.
 #[must_use]
 pub fn is_clock_set(status: &str) -> bool {
     status.starts_with("Synchronized: yes")
@@ -145,16 +151,24 @@ pub struct Trash {
 }
 
 impl Trash {
+    /// After how many days files go; none while they stay. They do while
+    /// anything in the settings is wrong, since what the person chose may be
+    /// what does not read. The programs that show the settings say what it
+    /// is.
     fn days(&self) -> Option<u32> {
-        // The programs that show the settings say what is wrong in them.
         let (system, own) = &self.settings;
-        settings_file::files::Files::read(system, Some(own)).0.trash.days
+        let (files, wrong) = settings_file::files::Files::read(system, Some(own));
+        files.trash.days.filter(|_| wrong.is_empty())
     }
 
     /// The day of the moment `now`, in seconds from 1970, unless the clock
     /// may be wrong.
     fn today(&self, now: i64) -> Option<i64> {
-        is_clock_set(&fs::read_to_string(&self.clock).unwrap_or_default()).then(|| day(now))
+        let status = fs::read_to_string(&self.clock).ok()?;
+        let said = fs::metadata(&self.clock).ok()?.modified().ok()?;
+        let said = said.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs();
+        let holds = (now - i64::try_from(said).ok()?).abs() < CLOCK_HOLDS;
+        (is_clock_set(&status) && holds).then(|| day(now))
     }
 
     /// Gives all that is there at the moment `now`, in seconds from 1970, to
@@ -222,9 +236,10 @@ impl Trash {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::fs;
+    use std::fs::{self, File};
     use std::path::PathBuf;
     use std::sync::Arc;
+    use std::time::{Duration, SystemTime};
 
     use file_job::system::System;
     use file_work::plan::Person;
@@ -324,20 +339,43 @@ mod tests {
             rows[0].until
         };
         let day = 24 * 60 * 60;
+        // timed(8) says how the clock is every few minutes.
+        let says = |text: &str, at: i64| {
+            fs::write(&trash.clock, text).unwrap();
+            let at = SystemTime::UNIX_EPOCH + Duration::from_secs(at.unsigned_abs());
+            File::options().write(true).open(&trash.clock).unwrap().set_modified(at).unwrap();
+        };
+        let yes = |at| says("Synchronized: yes, at 10:00", at);
         assert_eq!(trash.old(&System, 20 * day).unwrap(), []);
         assert_eq!(until(20 * day), None);
-        fs::write(&trash.clock, "Synchronized: yes, at 10:00").unwrap();
+        yes(20 * day);
         // The first who looks says since when it is there.
         assert_eq!(until(20 * day + 5), Some(22 * day));
+        yes(21 * day);
         assert_eq!(trash.old(&System, 21 * day).unwrap(), []);
         assert_eq!(until(21 * day), Some(22 * day));
+        // A clock that was set since, by hand or by any program, counts for
+        // nothing: the file neither goes nor gets another day.
+        assert_eq!(trash.old(&System, 99 * day).unwrap(), []);
+        assert_eq!(trash.old(&System, 2 * day).unwrap(), []);
+        says("Synchronized: no; set by hand at 10:00", 99 * day);
+        assert_eq!(trash.old(&System, 99 * day).unwrap(), []);
+        yes(22 * day);
         assert_eq!(trash.old(&System, 22 * day).unwrap().len(), 1);
         // Another file with its name has days of its own.
         home.throw("a", "2026-12-25T10:00:00");
         assert_eq!(until(22 * day), Some(24 * day));
+        yes(23 * day);
         assert_eq!(trash.old(&System, 23 * day).unwrap(), []);
         fs::write(&trash.settings.0, "{\"trash\": {\"days\": \"never\"}}").unwrap();
+        yes(99 * day);
         assert_eq!((trash.old(&System, 99 * day).unwrap(), until(99 * day)), (vec![], None));
+        // Nobody knows what a file says that does not read.
+        for (file, text) in [(&trash.settings.0, "{\"trash\": {"), (&trash.settings.1, "{,")] {
+            fs::write(&trash.settings.0, "{\"trash\": {\"days\": 2}}").unwrap();
+            fs::write(file, text).unwrap();
+            assert_eq!((trash.old(&System, 99 * day).unwrap(), until(99 * day)), (vec![], None));
+        }
         assert!(!is_clock_set("Synchronized: no; at 10:00 no server gave the time"));
     }
 }

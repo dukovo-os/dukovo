@@ -16,7 +16,9 @@ use app_build::{Context, Error, Result};
 use serde_json::json;
 
 use super::templates::{self, SAMPLES, Words};
-use super::{EDITOR, Extras, GITHUB, ID, KIND, Kind, SDK, check_name, id_of, sdk_number};
+use super::{
+    EDITOR, Extras, GITHUB, ID, KIND, Kind, SDK, check_name, free_command, id_of, sdk_number,
+};
 use crate::Env;
 use crate::cli::{Command, Given, Group, flag};
 use crate::packages;
@@ -75,6 +77,9 @@ fn asked(given: &Given, chosen: &str) -> Result<Asked> {
         (None, kind) => kind.unwrap_or_default(),
     };
     let id = id_of(&name, given.value(ID.name))?;
+    if kind.has_program() {
+        free_command(&id)?;
+    }
     let sdk = match given.value(SDK.name) {
         Some(number) => sdk_number(Some(number))?,
         None => chosen.to_string(),
@@ -677,5 +682,14 @@ mod tests {
         let inside = in_repository(&folder);
         let _ = fs::remove_dir_all(&here);
         assert_eq!(inside, Some(true));
+    }
+
+    #[test]
+    fn a_name_that_is_one_of_the_systems_commands_writes_nothing() {
+        for text in ["new search", "new terminal --kind command"] {
+            let why = asked(&line(text), "1.1").unwrap_err();
+            assert!(why.message.contains("one of the system's"), "{text}: {why}");
+        }
+        asked(&line("new search --kind files"), "1.1").unwrap();
     }
 }

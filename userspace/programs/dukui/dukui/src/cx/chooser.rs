@@ -32,8 +32,9 @@ impl<T: Component> Cx<T> {
         make: impl FnOnce(Option<A::Answer>) -> T::Command + 'static,
     ) {
         let mode = Mode::Open { many: A::MANY };
-        let FileRequest { title, kinds, name, .. } = request;
-        self.choose(Ask::new(mode, title, kinds, name), move |files| make(A::answer(files)));
+        let FileRequest { title, kinds, name, beside, .. } = request;
+        let ask = Ask::new(mode, title, kinds, name).beside(beside);
+        self.choose(ask, move |files| make(A::answer(files)));
     }
 
     /// Opens a chooser of a name and a place to save, as
@@ -45,10 +46,9 @@ impl<T: Component> Cx<T> {
         request: FileRequest<SaveAs>,
         make: impl FnOnce(Option<FileRef>) -> T::Command + 'static,
     ) {
-        let FileRequest { title, kinds, name, .. } = request;
-        self.choose(Ask::new(Mode::Save, title, kinds, name), move |files| {
-            make(files.into_iter().next())
-        });
+        let FileRequest { title, kinds, name, beside, .. } = request;
+        let ask = Ask::new(Mode::Save, title, kinds, name).beside(beside);
+        self.choose(ask, move |files| make(files.into_iter().next()));
     }
 
     /// Opens a chooser of a folder, as [`Cx::choose_file`] does. The answer

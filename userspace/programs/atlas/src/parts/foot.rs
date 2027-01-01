@@ -164,7 +164,7 @@ fn of_folder(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     let Some(rows) = pane.rows() else {
         return put(icon, name, places::line_of(pane.place(), &common), Facts::default());
     };
-    if !rows.phase().has_rows() {
+    if !rows.has_rows() {
         return put(icon, name, words::none(), Facts::default());
     }
     let count = rows.count();

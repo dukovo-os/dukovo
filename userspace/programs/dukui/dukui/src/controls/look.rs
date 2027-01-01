@@ -10,7 +10,7 @@ use std::ops::Range;
 
 use dukui_platform::{Key, Named};
 use dukui_render::color::Color;
-use dukui_render::geometry::{Path, Point, Rect, RoundedRect, Size, Vector};
+use dukui_render::geometry::{Path, Point, Rect, RoundedRect, Shape, Size, Vector};
 use dukui_render::gradient::Gradient;
 use dukui_render::painter::Shadow;
 use dukui_render::stroke::{Cap, StrokeStyle};
@@ -21,12 +21,13 @@ use crate::access::Action;
 use crate::command::AnyCommand;
 use crate::element::Act;
 use crate::render::Painter;
-use crate::style::{ControlSize, Scheme, token_size};
+use crate::style::{ControlSize, Outline, Scheme, token_size};
 use crate::widget::{
     Event, KeyPhase, LayoutCx, PaintCx, PointerButton, PointerEvent, PointerPhase,
 };
 use crate::window_tree::drawings::Stamp;
-use crate::window_tree::env::{Direction, Env};
+use crate::window_tree::env::{Direction, Env, Inherited};
+use crate::window_tree::paint::color_named;
 
 /// How opaque a field, a slider or a calendar is while its command cannot
 /// run. In high contrast as well: its quiet ink is the color of its text, so
@@ -171,6 +172,29 @@ pub(crate) fn two_stops(rect: &Rect, top: Color, bottom: Color) -> Gradient {
         Point::new(0.0, rect.bottom()),
         [(0.0, top), (1.0, bottom)],
     )
+}
+
+/// Draws the ground of an item that is `selected`, or else under the pointer,
+/// in `rect`, whose outline is `shape` of how far inside it lies.
+pub(crate) fn item_ground<S: Shape>(
+    painter: &mut Painter<'_>,
+    around: Inherited<'_>,
+    rect: &Rect,
+    selected: bool,
+    shape: impl Fn(f64) -> S,
+) {
+    let (top, bottom, border) = if selected {
+        ("item.selected.1", "item.selected.2", "item.selected.border")
+    } else {
+        ("item.hover.1", "item.hover.2", "item.hover.border")
+    };
+    let color = |name| color_named(around.tokens, name);
+    if around.scheme == Scheme::HighContrast {
+        painter.fill(&shape(0.0), color(top));
+    } else {
+        painter.fill(&shape(0.0), two_stops(rect, color(top), color(bottom)));
+    }
+    painter.stroke(&shape(0.5), color(border), &StrokeStyle::new(1.0));
 }
 
 /// Draws a button's face in `rect`: its fill, its border, the light along
@@ -808,31 +832,35 @@ impl PaintCx<'_> {
     /// Draws a list item's hover or selection ground in `rect`: nothing
     /// for an item with neither.
     pub fn item(&self, painter: &mut Painter<'_>, state: LookState, rect: Rect) {
-        let names = match (state.selected, state.hovered) {
-            (true, _) => Some(("item.selected.1", "item.selected.2", "item.selected.border")),
-            (false, true) => Some(("item.hover.1", "item.hover.2", "item.hover.border")),
-            (false, false) => None,
-        };
         let radius = self.token_size("corner.field");
-        let outline = RoundedRect::new(rect, radius);
-        if let Some((top, bottom, border)) = names {
+        let shape = |inset: f64| RoundedRect::new(rect.inset(inset), radius);
+        if state.selected || state.hovered {
             let ground = Stamp::Ground { selected: state.selected, tokens: self.inherited.tokens };
             self.stamp(ground, rect, painter, |painter| {
-                let (top, bottom) = (self.color_named(top), self.color_named(bottom));
-                if self.high_contrast() {
-                    painter.fill(&outline, top);
-                } else {
-                    painter.fill(&outline, two_stops(&rect, top, bottom));
-                }
-                painter.stroke(
-                    &RoundedRect::new(rect.inset(0.5), radius),
-                    self.color_named(border),
-                    &StrokeStyle::new(1.0),
-                );
+                item_ground(painter, self.inherited, &rect, state.selected, shape);
             });
         }
         if state.focused {
-            self.focus_ring(painter, &outline);
+            self.focus_ring(painter, &shape(0.0));
+        }
+    }
+
+    /// Draws the hover ground of an item that shows an element of the app in
+    /// `rect`. The ground has the `outline` that the element has, so that it is
+    /// seen as an even edge around a round card; without one it is a list
+    /// item's.
+    pub(crate) fn item_around(
+        &self,
+        painter: &mut Painter<'_>,
+        rect: Rect,
+        outline: Option<Outline>,
+    ) {
+        let tokens = self.inherited.tokens;
+        match outline {
+            Some(outline) => item_ground(painter, self.inherited, &rect, false, |inset| {
+                outline.path(rect.inset(inset), tokens)
+            }),
+            None => self.item(painter, LookState { hovered: true, ..LookState::default() }, rect),
         }
     }
 

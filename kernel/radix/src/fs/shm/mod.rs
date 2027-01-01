@@ -713,14 +713,14 @@ impl ShmFile {
             return Err(Kernel::NotPermitted.status(0));
         }
         if add.contains(Seals::WRITE) && !seals.contains(Seals::WRITE) {
-            // The seal is set before the look for mappings, and taken
-            // back if one is found. A mapping made meanwhile reads the
+            // The seal is set on trial before the look for mappings, and
+            // taken back if one is found. A mapping made meanwhile reads the
             // seal with its space's regions locked and is refused or made
             // read-only, so none is made between the look and the seal; one
             // made before is in its space's regions when the look locks
             // them. A mapping refused for a seal that is taken back is
             // refused all the same, as when two programs race for it.
-            self.pages.set_seals(seals.union(Seals::WRITE));
+            self.pages.try_write_seal(seals);
             if has_writable_mapping(&self.pages) {
                 self.pages.set_seals(seals);
                 return Err(Kernel::Busy.status(0));

@@ -26,6 +26,41 @@ use crate::preferences::{BoardSize, Effects, PreferencesCommand};
 use crate::rules::{Cell, Game, Grid, Size};
 use crate::solver::{Budget, Known, View, prove};
 
+/// Every scheme: the usual one and high contrast as pictures, and the light
+/// one, which differs little, as a checksum.
+const SCHEMES: Variants = Variants::DEFAULT
+    .union(Variants::one(Scheme::HighContrast, 100, Direction::LeftToRight))
+    .union(Variants::SCHEMES.as_checksums());
+/// Words that go from the right.
+const FROM_RIGHT: Variants = Variants::one(Scheme::Dark, 100, Direction::RightToLeft);
+/// Words of twice the size.
+const LARGE: Variants = Variants::one(Scheme::Dark, 200, Direction::LeftToRight);
+
+/// A part of a window, by its role and its name.
+type Part = (Role, &'static str);
+
+/// What stands over the page, where `title` is its title.
+const fn plate(title: &'static str) -> Option<Part> {
+    Some((Role::Group, title))
+}
+
+/// The question that hangs from the title bar.
+const fn question(title: &'static str) -> Option<Part> {
+    Some((Role::AlertDialog, title))
+}
+
+/// The plate of the choices, which is the first of the home page and has no
+/// name.
+const CHOICES: Option<Part> = Some((Role::Group, ""));
+
+/// Compares the window with its picture. Where only a `part` of it is new, the
+/// picture is of that part, and the whole window is compared by a checksum.
+fn compare(app: &mut TestApp, name: &str, part: Option<Part>, variants: Variants) {
+    let Some((role, title)) = part else { return app.snapshot_in(name, variants) };
+    app.snapshot_in(name, variants.as_checksums());
+    app.find_nth(role, title, 0).snapshot_in(&format!("{name}-part"), variants);
+}
+
 /// How the board stands, as the app's own query says it.
 #[derive(Clone, Debug, PartialEq, QueryValue)]
 struct Standing {
@@ -170,39 +205,44 @@ fn clear(app: &mut TestApp, mines: u16) {
 /// Every page and state, by its preview.
 #[test]
 fn every_page_and_state() {
-    type State = (&'static str, fn() -> App, (u32, u32));
+    type State = (&'static str, fn() -> App, (u32, u32), Option<Part>);
     let states: [State; 23] = [
-        ("home", previews::home, (924, 578)),
-        ("home-own-size", previews::home_for_a_size_of_ones_own, (924, 578)),
-        ("home-first", previews::first_home, (924, 578)),
-        ("large", previews::large, (1024, 610)),
-        ("small", previews::small, (284, 296)),
-        ("won", previews::won, (684, 654)),
-        ("lost", previews::lost, (884, 572)),
-        ("unlucky", previews::unlucky, (334, 298)),
-        ("paused", previews::paused, (314, 298)),
-        ("first-start", previews::first_start, (480, 400)),
-        ("helped", previews::helped, (380, 392)),
-        ("elsewhere", previews::elsewhere, (480, 400)),
-        ("damaged", previews::damaged, (480, 400)),
-        ("question", previews::question, (924, 578)),
-        ("statistics", previews::statistics, (760, 520)),
-        ("best-times", previews::best_times, (760, 520)),
-        ("pictures", previews::pictures, (334, 480)),
-        ("picture", previews::picture, (560, 520)),
-        ("preferences-playing", previews::preferences_for_playing, (640, 480)),
-        ("preferences-look", previews::preferences_for_the_look, (640, 480)),
-        ("preferences-keys", previews::preferences_for_keys, (640, 480)),
-        ("how-to-play", previews::how_to_play, (420, 470)),
-        ("days", previews::days, (440, 520)),
+        ("home", previews::home, (924, 578), None),
+        ("home-own-size", previews::home_for_a_size_of_ones_own, (924, 578), CHOICES),
+        ("home-first", previews::first_home, (924, 578), None),
+        ("large", previews::large, (1024, 610), None),
+        ("small", previews::small, (284, 296), None),
+        ("won", previews::won, (684, 654), plate("The Lighthouse is yours")),
+        ("lost", previews::lost, (884, 572), None),
+        ("unlucky", previews::unlucky, (334, 298), None),
+        ("paused", previews::paused, (314, 298), None),
+        ("first-start", previews::first_start, (480, 400), None),
+        ("helped", previews::helped, (380, 392), None),
+        (
+            "elsewhere",
+            previews::elsewhere,
+            (480, 400),
+            plate("This board is open in another window"),
+        ),
+        ("damaged", previews::damaged, (480, 400), None),
+        ("question", previews::question, (924, 578), question("Leave the board under way?")),
+        ("statistics", previews::statistics, (760, 520), None),
+        ("best-times", previews::best_times, (760, 520), None),
+        ("pictures", previews::pictures, (334, 480), None),
+        ("picture", previews::picture, (560, 520), None),
+        ("preferences-playing", previews::preferences_for_playing, (640, 480), None),
+        ("preferences-look", previews::preferences_for_the_look, (640, 480), None),
+        ("preferences-keys", previews::preferences_for_keys, (640, 480), None),
+        ("how-to-play", previews::how_to_play, (420, 470), None),
+        ("days", previews::days, (440, 520), None),
     ];
-    for (name, make, (width, height)) in states {
+    for (name, make, (width, height), part) in states {
         let mut app = at_evening(TestApp::new(make()));
         app.resize(width, height);
         app.settle();
         match name {
-            "home" | "small" | "lost" | "won" => app.snapshot_in(name, Variants::SCHEMES),
-            _ => app.snapshot(name),
+            "home" | "small" | "lost" | "won" => compare(&mut app, name, part, SCHEMES),
+            _ => compare(&mut app, name, part, Variants::DEFAULT),
         }
         app.check_accessibility();
     }
@@ -235,10 +275,8 @@ fn a_narrow_window_large_words_and_words_from_the_right() {
     };
     shown(previews::home, 424, 600).snapshot("home-narrow");
     shown(previews::lost, 424, 600).snapshot("lost-narrow");
-    let from_right = Variants::one(Scheme::Dark, 100, Direction::RightToLeft);
-    let large = Variants::one(Scheme::Dark, 200, Direction::LeftToRight);
     for (name, make) in [("home", previews::home as fn() -> App), ("lost", previews::lost)] {
-        shown(make, 884, 572).snapshot_in(name, from_right.union(large));
+        shown(make, 884, 572).snapshot_in(name, FROM_RIGHT.union(LARGE).as_checksums());
     }
 }
 
@@ -268,5 +306,5 @@ fn the_menu_holds_every_command_with_its_key() {
     app.resize(620, 600);
     app.click(Role::PopupButton, "Game");
     app.settle();
-    app.snapshot("menu");
+    compare(&mut app, "menu", Some((Role::Menu, "")), Variants::DEFAULT);
 }

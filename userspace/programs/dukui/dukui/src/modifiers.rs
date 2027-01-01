@@ -23,7 +23,7 @@ use crate::gesture::{LongPressed, Panning};
 use crate::key::{ElementKey, ModelKey};
 use crate::layout::{Align, Gap, Inset, Length, Point, Transform, Vector};
 use crate::motion::{Motion, Transition};
-use crate::style::{Border, ControlSize, DataColor, Elevation, Outline, Scheme};
+use crate::style::{Border, ControlSize, DataColor, Elevation, Ground, Outline, Scheme};
 use crate::widget::KeyCode;
 
 /// The command `.on_press_outside(..)` names.
@@ -129,6 +129,7 @@ pub(crate) struct Modifiers {
     pub(crate) transform: Transform,
     pub(crate) quarter_turns: i32,
     pub(crate) clip: Option<Outline>,
+    pub(crate) ground: Option<Ground>,
     pub(crate) border: Option<Border>,
     pub(crate) shadow: Option<Elevation>,
     pub(crate) scheme: Option<Scheme>,
@@ -164,7 +165,7 @@ pub(crate) struct Modifiers {
     /// The page of Help that says what the element does (`.help(..)`).
     pub(crate) help: Option<Rc<str>>,
     /// The panel `.popover(..)` shows while it is open.
-    pub(crate) popover: Option<crate::popover::Popover>,
+    pub(crate) popover: Option<Box<crate::popover::Popover>>,
     /// The card `.hover_card(..)` shows when the pointer rests.
     pub(crate) hover_card: Option<crate::popover::HoverCard>,
     /// Whether the element's ground goes on from the window's frame, in the
@@ -172,8 +173,8 @@ pub(crate) struct Modifiers {
     /// (`.extend_glass()`).
     pub(crate) glass: bool,
     /// What a press beside it sends, where nothing takes the press.
-    pub(crate) press_outside: Option<PressOutside>,
-    pub(crate) on_escape: Option<OnEscape>,
+    pub(crate) press_outside: Option<Box<PressOutside>>,
+    pub(crate) on_escape: Option<Box<OnEscape>>,
     /// One for each action of a game that the element hears the keys of.
     pub(crate) on_keys: Vec<OnKey>,
     /// How changes to its place, size, opacity, offset, scale and rotation
@@ -191,11 +192,11 @@ pub(crate) struct Modifiers {
     /// How far apart the motions in it start (`.stagger(..)`).
     pub(crate) stagger: Option<Duration>,
     /// What it sends once its motion is over (`.on_settled(..)`).
-    pub(crate) on_settled: Option<OnSettled>,
+    pub(crate) on_settled: Option<Box<OnSettled>>,
     /// The pan it answers (`.gesture(pan())`).
     pub(crate) pan: Option<Rc<Panning>>,
     /// The long press it answers (`.gesture(long_press(..))`).
-    pub(crate) long_press: Option<LongPressed>,
+    pub(crate) long_press: Option<Box<LongPressed>>,
     /// Whether it is above all else and goes with a pan (`.lifted(..)`).
     pub(crate) lifted: bool,
     /// What names it as a place that a pan ends over (`.landing(..)`).
@@ -213,7 +214,7 @@ pub(crate) struct Modifiers {
     /// document says of its own.
     pub(crate) title_opens: Option<bool>,
     /// What `.full_screen(..)` says.
-    pub(crate) full_screen: Option<FullScreen>,
+    pub(crate) full_screen: Option<Box<FullScreen>>,
     /// The content `.title_bar(..)` puts in the title bar.
     pub(crate) title_bar: Option<TitleBar>,
     /// What `.taskbar_progress(..)` says, from 0 to 1.
@@ -231,7 +232,23 @@ pub(crate) struct Modifiers {
     pub(crate) ring: Option<Outline>,
 }
 
+// With the two counts of its `Rc` it fits a kilobyte: the C library's blocks
+// are powers of two, so one byte more takes two kilobytes for each element.
+const _: () = assert!(size_of::<Modifiers>() + 2 * size_of::<usize>() <= 1024);
+
+thread_local! {
+    static NONE: Rc<Modifiers> = Rc::default();
+}
+
 impl Modifiers {
+    /// The modifiers of an element that has none of its own. They are one
+    /// value for all of them, since they take a kilobyte and most elements of
+    /// a long list have none.
+    pub(crate) fn none() -> Rc<Modifiers> {
+        // The value may be gone where an element is made as its thread ends.
+        NONE.try_with(Rc::clone).unwrap_or_default()
+    }
+
     /// Whether the element is drawn moved, sized or turned from where the
     /// layout placed it.
     pub(crate) fn moves(&self) -> bool {
@@ -347,8 +364,20 @@ impl PartialEq for TitleBar {
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
     use super::Modifiers;
-    use crate::layout::{Transform, Vector};
+    use crate::element::{Element, IntoElement};
+    use crate::layout::{Space, Transform, Vector};
+
+    #[test]
+    fn elements_without_any_share_one_value() {
+        let (one, other) = (Element::<()>::empty(), Element::<()>::empty());
+        assert!(Rc::ptr_eq(&one.node.modifiers, &other.node.modifiers));
+        let padded = one.padding(Space::Related);
+        assert!(!Rc::ptr_eq(&padded.node.modifiers, &other.node.modifiers));
+        assert_eq!(*other.node.modifiers, Modifiers::default());
+    }
 
     #[test]
     fn the_default_moves_nothing_and_turns_reduce_to_a_whole_turn() {

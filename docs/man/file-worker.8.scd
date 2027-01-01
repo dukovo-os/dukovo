@@ -41,7 +41,8 @@ another, and then no time is set, since a large one takes long.
 
 *Archives*
 	ZIP, 7Z, TAR, RAR, ISO, CAB, CPIO, AR, DEB and RPM, and what is packed with
-	gzip, bzip2, XZ, LZMA, Zstandard or LZ4.
+	gzip, bzip2, XZ, LZMA, Zstandard or LZ4. A ZIP file is read with up to
+	1,000,000 members whose names are up to 160 MiB together.
 
 *Songs*
 	Their tags, their length and the picture in them.

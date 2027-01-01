@@ -358,7 +358,8 @@ impl<C> Gesture<C> for LongPress<C> {}
 
 impl<C> GiveTo<C> for LongPress<C> {
     fn give_to(self, element: Element<C>) -> Element<C> {
-        let element = element.modified(|modifiers| modifiers.long_press = Some(self.pressed));
+        let element =
+            element.modified(|modifiers| modifiers.long_press = Some(Box::new(self.pressed)));
         match self.offers {
             Some(act) => element.offering(act),
             None => element,

@@ -520,15 +520,11 @@ pub fn manifest(port: &Port, version: &str) -> String {
     let spec = recipe.bundle.as_ref().expect("a bundle's port");
     let mut o = String::new();
     let _ = writeln!(o, "{{");
-    // Version 2 has `runtime` (ADR 0625), `short_name` and
-    // `arguments_reach_data` (ADR 1044), and `entries` (ADR 1203); a
-    // bundle without them is version 1.
-    let is_two = spec.runtime.is_some()
-        || spec.short_name.is_some()
-        || spec.arguments_reach_data
-        || !spec.launchers.is_empty();
-    let manifest_version = if is_two { 2 } else { 1 };
-    let _ = writeln!(o, "  \"manifest_version\": {manifest_version},");
+    // Version 2 whether or not the bundle uses what version 2 adds: these
+    // programs need the system they were built with, and 1.0.0-alpha.1,
+    // which reads version 1 only, then keeps the version it has and says
+    // to update Dukovo (ADR 1349).
+    let _ = writeln!(o, "  \"manifest_version\": 2,");
     let _ = writeln!(o, "  \"id\": {},", json(&spec.id));
     if let Some(short) = &spec.short_name {
         let _ = writeln!(o, "  \"short_name\": {},", json(short));
@@ -978,6 +974,8 @@ mod tests {
         let text = manifest(&port, &port.recipe.version);
         let manifest = dkv::signed::parse_manifest(text.as_bytes()).unwrap();
         assert_eq!(manifest.id.0, "io.github.burntsushi.ripgrep");
+        // It uses nothing that version 2 adds, and is version 2 (ADR 1349).
+        assert_eq!(manifest.manifest_version, 2);
         assert!(text.contains("\"summary\": \"Searches files for lines that match a pattern\""));
         assert!(text.contains("\"source\": \"https://github.com/BurntSushi/ripgrep\""));
         assert!(text.contains("\"runs_with\": \"your-access\""));

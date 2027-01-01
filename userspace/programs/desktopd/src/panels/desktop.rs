@@ -24,7 +24,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use dukui::drag::{DataKind, DropData};
-use dukui::layout::Point;
+use dukui::layout::{Point, Rect};
 use dukui::prelude::*;
 use dukui::shell;
 use dukui::shell::{
@@ -32,6 +32,7 @@ use dukui::shell::{
     ShellWindow, edge,
 };
 use dukui::{Attributes, Commands};
+use file_kit::in_front::in_front;
 use file_kit::list::{Folder, News};
 use file_kit::names::Name;
 use file_kit::paste::Came;
@@ -73,6 +74,10 @@ pub(super) enum DesktopCommand {
     Open(Id),
     /// A line of a menu was chosen.
     Act(Line),
+    /// The same of the menu of these icons.
+    ActOn(Vec<Id>, Line),
+    /// A menu opened in front of the desktop, or none is there.
+    Covered(bool),
     /// The system told of a change.
     System(SystemEvent),
     /// The field of the name holds this.
@@ -123,6 +128,8 @@ impl Commands for DesktopCommand {
             DesktopCommand::Focused(_) => "desktop.focused",
             DesktopCommand::Open(_) => "desktop.open",
             DesktopCommand::Act(_) => "desktop.act",
+            DesktopCommand::ActOn(..) => "desktop.act-on",
+            DesktopCommand::Covered(_) => "desktop.covered",
             DesktopCommand::Name(_) => "desktop.name",
             DesktopCommand::KeepName => "desktop.keep-name",
             DesktopCommand::LeaveName => "desktop.leave-name",
@@ -146,14 +153,14 @@ impl Commands for DesktopCommand {
 
     fn attributes(&self) -> Attributes {
         match self {
-            DesktopCommand::Act(line) => lines::attributes(line),
+            DesktopCommand::Act(line) | DesktopCommand::ActOn(_, line) => lines::attributes(line),
             _ => Attributes::new(),
         }
     }
 
     fn message(&self) -> Option<Text> {
         match self {
-            DesktopCommand::Act(line) => lines::message(line),
+            DesktopCommand::Act(line) | DesktopCommand::ActOn(_, line) => lines::message(line),
             DesktopCommand::Undo | DesktopCommand::TakeBack(_) => Some(t!("undo")),
             _ => None,
         }
@@ -203,6 +210,15 @@ pub(super) struct Desktop {
     pictured: Vec<Wanted>,
     /// The work on files that was asked for here.
     working: Working,
+    /// The number of the work whose files are expected.
+    expected_of: u64,
+    /// The number of the work that had been asked for last when the person
+    /// last chose icons.
+    chosen_after: u64,
+    /// Whether a menu is open in front of the desktop.
+    is_covered: bool,
+    /// The files that arrived while it was, for when it is gone.
+    held: Option<Vec<Name>>,
     landing: Option<Landing>,
     made: Option<Made>,
     /// The name that a file was given here last, after the one it had, until
@@ -228,6 +244,10 @@ pub(super) fn on(screen: ScreenId) -> Window<Desktop> {
         asked_for: Vec::new(),
         pictured: Vec::new(),
         working: Working::default(),
+        expected_of: 0,
+        chosen_after: 0,
+        is_covered: false,
+        held: None,
         landing: None,
         made: None,
         named: None,
@@ -272,6 +292,7 @@ impl Desktop {
         }
         let icons = self.icons(&self.desk.get());
         self.from = at;
+        self.chosen_after = self.working.last();
         self.surface.down(hit, at, held, &icons);
         if self.surface.renaming().is_none() {
             self.focus(hit, cx);
@@ -292,6 +313,9 @@ impl Desktop {
         let deed = self.surface.key(key, shift, &icons, now, &|name| cx.words(name));
         let moves =
             matches!(key, Key::Arrow(_) | Key::Walk(_) | Key::Home | Key::End | Key::Letters(_));
+        if moves || matches!(key, Key::Choose | Key::All) {
+            self.chosen_after = self.working.last();
+        }
         if moves {
             let focus = self.surface.focus().cloned();
             self.focus(focus.as_ref(), cx);
@@ -338,7 +362,9 @@ impl Component for Desktop {
         let cells = (0..icons.len())
             .map(|n| (icons[n].rect, Lie::Fill, self.icon(&desk, &files, &icons, n)));
         let placed = cells.chain(self.field(&desk, &icons)).chain(self.undo(&desk));
-        let placed = placed.chain(self.drop_menu()).collect();
+        let covered = in_front(DesktopCommand::Covered(true), DesktopCommand::Covered(false));
+        let covered = (Rect::default(), Lie::Fill, covered);
+        let placed = placed.chain(self.drop_menu()).chain([covered]).collect();
         let field = Field {
             icons: rects,
             frame: self.surface.frame(),
@@ -369,6 +395,7 @@ impl Component for Desktop {
             command,
             DesktopCommand::Key(Key::Move(_), _)
                 | DesktopCommand::Focused(_)
+                | DesktopCommand::Covered(_)
                 | DesktopCommand::Told(_)
                 | DesktopCommand::Files(_)
                 | DesktopCommand::Work(..)
@@ -400,6 +427,14 @@ impl Component for Desktop {
             DesktopCommand::Focused(id) => self.surface.follow_focus(id),
             DesktopCommand::Open(id) => self.deed(Deed::Open(vec![id]), cx),
             DesktopCommand::Act(line) => self.act(line, cx),
+            DesktopCommand::ActOn(ids, line) => self.act_on(ids, line, cx),
+            DesktopCommand::Covered(is_covered) => {
+                self.is_covered = is_covered;
+                if let Some(names) = self.held.take_if(|_| !is_covered) {
+                    self.arrived(names, cx);
+                }
+                cx.keep_view();
+            }
             DesktopCommand::Name(name) => self.surface.typed_name(&name),
             DesktopCommand::KeepName => {
                 let focus = self.surface.renaming().map(|renaming| renaming.id.clone());

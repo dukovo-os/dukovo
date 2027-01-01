@@ -82,7 +82,7 @@ pub use item::{Access, Facts, Found, FoundIn, InTrash, Inside, Item, Leads, May,
 use line::Line;
 pub use named::{at, beside, in_full};
 pub use news::News;
-use news::Told;
+use news::{About, Told};
 use only::Shows;
 pub use only::{Only, ends};
 pub use page::{Page, hidden_in, is_hidden, page};
@@ -94,8 +94,10 @@ const AT_ONCE: usize = 1_000;
 
 /// How long the window that opens a folder waits for its files before it
 /// shows it without them: about one refresh of the display. The thread that
-/// reads it tells those of a small one after 5 ms, on a slow processor too.
-const HOLD: Duration = Duration::from_millis(15);
+/// reads it tells those of a small one after 5 ms and the first of a large
+/// one after 12 ms, and has the rest of this time to sort them on a slow
+/// processor.
+const HOLD: Duration = Duration::from_millis(20);
 
 /// Counts the folders this program opened, for a number that no two have.
 static OPENED: AtomicU64 = AtomicU64::new(0);
@@ -128,15 +130,6 @@ pub enum Phase {
     /// docd, which was to say what is in it, did not, for this reason
     /// ([`words::refused`](crate::work::words::refused)).
     Refused(Failure),
-}
-
-impl Phase {
-    /// Whether its rows are there, or on their way. Else there is something
-    /// to say in their place.
-    #[must_use]
-    pub fn has_rows(&self) -> bool {
-        matches!(self, Phase::Reading | Phase::Waiting | Phase::Ready)
-    }
 }
 
 /// How many rows there are, and what they hold.
@@ -218,8 +211,7 @@ pub struct Folder {
     /// How many of the shown rows have a size that is not known yet.
     uncounted: usize,
     facts: Option<(usize, usize)>,
-    may: May,
-    room: Option<Room>,
+    about: About,
     progress: Progress,
     /// The rows that are being deleted for good, each with its job.
     deleting: HashMap<Name, Option<u64>>,
@@ -291,21 +283,21 @@ impl Folder {
 
     fn of(source: Source, setup: Setup) -> Folder {
         let Setup { order, hidden, only, sizes, language, now } = setup;
+        let ranking = Ranking::new(order, language, now);
         Folder {
             source,
             number: OPENED.fetch_add(1, Ordering::Relaxed),
-            line: Arc::new(Line::new(language.clone(), order, sizes)),
+            line: Arc::new(Line::new(ranking.clone(), sizes)),
             phase: Phase::Reading,
             rows: Rows::new(),
-            ranking: Ranking::new(order, language, now),
+            ranking,
             sorted: Sorted::with_sections(Rank::group),
             shows: Shows { hidden, only },
             count: Count { whole: true, ..Count::default() },
             hidden_count: 0,
             uncounted: 0,
             facts: None,
-            may: May { open: true, change: true },
-            room: None,
+            about: About { may: May { open: true, change: true }, room: None, is_far: false },
             progress: Progress::default(),
             deleting: HashMap::new(),
             left: HashMap::new(),
@@ -343,7 +335,7 @@ impl Folder {
             Told::Only(names) => self.leave_only(names, &mut heard, cx),
             Told::Inside(inside) => self.fill_in(inside, cx),
             Told::Phase(phase) => self.phase = phase.clone(),
-            Told::About(may, room) => (self.may, self.room) = (*may, *room),
+            Told::About(about) => self.about = *about,
             Told::Facts(there, of) => self.facts = (there < of).then_some((*there, *of)),
             Told::Search(progress) => self.progress = progress.clone(),
         }
@@ -356,17 +348,35 @@ impl Folder {
         &self.phase
     }
 
+    /// Whether its rows are there, or the first of them on their way. Else
+    /// there is something to say in their place.
+    #[must_use]
+    pub fn has_rows(&self) -> bool {
+        match self.phase {
+            Phase::Reading | Phase::Ready => true,
+            Phase::Waiting => !self.keys().is_empty(),
+            _ => false,
+        }
+    }
+
     /// What the person may do in the folder itself: look into it, and make,
     /// rename and take away what is in it. Everything until it is known.
     #[must_use]
     pub fn may(&self) -> May {
-        self.may
+        self.about.may
     }
 
     /// The room on the drive the folder is on, once that is known.
     #[must_use]
     pub fn room(&self) -> Option<Room> {
-        self.room
+        self.about.room
+    }
+
+    /// Whether the folder is on another computer or on a phone, wherever
+    /// that is attached.
+    #[must_use]
+    pub fn is_far(&self) -> bool {
+        self.about.is_far
     }
 
     /// How far the facts are that the order waits for, from 0 to 1: a thin

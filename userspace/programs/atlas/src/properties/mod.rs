@@ -41,6 +41,7 @@ use file_kit::work::{Docd, Failure, Step};
 use crate::asking::Asker;
 use crate::common::Common;
 use crate::paths;
+use crate::programs;
 use crate::questions::Reply;
 use earlier::Versions;
 use facts::Thing;
@@ -474,6 +475,10 @@ impl Properties {
         self.read_versions(cx);
         if std::mem::take(&mut self.stale) {
             self.read_again(cx);
+        } else if !self.work.renames() {
+            for rights in std::mem::take(&mut self.work.waits) {
+                self.change(rights, cx);
+            }
         }
     }
 
@@ -624,7 +629,7 @@ impl Properties {
                 }
             }
             PropertiesCommand::TakeBack(act) => self.take_back(act, cx),
-            PropertiesCommand::StorageSettings => self.storage_settings(),
+            PropertiesCommand::StorageSettings => cx.open_settings(programs::STORAGE_PAGE),
             _ => {}
         }
     }

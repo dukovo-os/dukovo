@@ -6,6 +6,9 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(target_os = "radix")]
+use dukui_shared as _;
+
 use atlas::common::Common;
 use file_kit::places::Places;
 use file_kit::search::Finder;

@@ -447,6 +447,31 @@ fn a_window_opens_behind_once_the_person_went_on_in_another() {
 }
 
 #[test]
+fn a_second_press_in_the_desktop_leaves_what_the_first_started_in_front() {
+    let (mut world, desktopd) = with_launchers();
+    let other = titled(&mut world, "Letter");
+    let serial = desktopd.serial(&mut world);
+    let terminal = opens(&mut world, &desktopd, serial, |world| {
+        desktopd.serial(world);
+    });
+    assert!(active(&mut world, &terminal) && !active(&mut world, &other));
+}
+
+#[test]
+fn what_the_person_does_between_the_press_and_the_start_is_work_elsewhere() {
+    let (mut world, desktopd) = with_launchers();
+    let [settings, letter] = with_settings_running(&mut world);
+    let serial = desktopd.serial(&mut world);
+    world.kernel.borrow_mut().pass(300_000_000);
+    world.types_into(&letter);
+    // desktopd was slow to ask.
+    let start = asked(&mut world, &desktopd, "settings", serial);
+    world.desktop.launched(start.token, Ok(40));
+    world.opens_with(&settings, start.activation.unwrap(), 3);
+    assert!(world.works_in(&letter) && !world.works_in(&settings));
+}
+
+#[test]
 fn only_the_first_window_of_a_start_is_held_to_it() {
     let (mut world, desktopd) = with_launchers();
     let _other = titled(&mut world, "Letter");
@@ -565,6 +590,8 @@ fn a_program_that_the_person_started_and_left_for_another_comes_up_behind_that()
     // Past the time in which what is typed waits for a panel.
     world.kernel.borrow_mut().pass(300_000_000);
     world.types_into(&letter);
+    // A press in the desktop after that does not bring it back.
+    desktopd.serial(&mut world);
     world.opens_with(&settings, token, 3);
     assert!(world.works_in(&letter) && !world.works_in(&settings));
 }

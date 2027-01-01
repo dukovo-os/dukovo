@@ -172,6 +172,17 @@ async function signedBack(t, page) {
   await unlockNow(page);
 }
 
+/** Waits for the notice of the failed start, which sysupdate writes once the start after it has proved itself. */
+async function failureTold(page) {
+  const by = Date.now() + 60_000;
+  for (;;) {
+    const { json } = await fetchAsPage(page, "GET", "/api/1/console/notices");
+    if (json?.notices?.some((one) => one.name === "failed-start")) return;
+    ensure(Date.now() < by, "the machine wrote no notice of the failed start in a minute");
+    await page.waitForTimeout(500);
+  }
+}
+
 /** What happened says that the update was taken back, in the machine's words, and offers Report it and no search. */
 async function whatHappened(t, page, version) {
   const box = card(page, "happened");
@@ -227,6 +238,7 @@ export default async function check(t) {
   const link = page.getByRole("link", { name: "See what happened", exact: true });
   await link.click({ timeout: 4000 }).catch(() => console.log("the banner's link was gone before it was pressed"));
   await signedBack(t, page);
+  await failureTold(page);
   await openUpdates(t, page, "#happened");
   await page.waitForFunction(() => document.activeElement?.id === "happened-h", null, { timeout: 20_000 });
 

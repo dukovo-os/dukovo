@@ -257,7 +257,12 @@ pub(crate) fn describe(
                 Rc::make_mut(&mut child.node).add_action(Action::ShowMenu);
             }
         }
-        out.append(&mut children);
+        if out.is_empty() {
+            // Nothing is copied through the wrappers around one element.
+            *out = children;
+        } else {
+            out.append(&mut children);
+        }
         return;
     }
     out.push(AccessNode {

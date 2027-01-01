@@ -80,7 +80,7 @@ fn raw(number: u64, args: [u64; 10]) -> Result<[u64; 10], Status> {
 }
 
 /// A raw `cap_call` of method `label` with `words`.
-fn raw_call(cap: u32, label: u32, words: &[u64]) -> Result<[u64; 10], Status> {
+pub fn raw_call(cap: u32, label: u32, words: &[u64]) -> Result<[u64; 10], Status> {
     let mut args = [0u64; 10];
     args[0] = u64::from(cap);
     args[1] = u64::from(label) | ((words.len() as u64) << INFO_WORDS_SHIFT);

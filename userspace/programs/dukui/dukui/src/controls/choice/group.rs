@@ -27,8 +27,8 @@ use dukui_tokens::Token;
 
 use super::super::lines::paint_ground;
 use super::super::look::{
-    Emphasis, Face, LookState, Shown, Touch, button_face, control_height, face_ink, from_start,
-    same_act, two_stops,
+    Emphasis, Face, Shown, Touch, button_face, control_height, face_ink, from_start, same_act,
+    two_stops,
 };
 use super::super::toggle::{BOX, GAP, paint_box};
 use super::listed;
@@ -39,8 +39,8 @@ use crate::layout::Space;
 use crate::render::Painter;
 use crate::text::Text;
 use crate::widget::{
-    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Focus, Handled, LayoutCx, PaintCx,
-    UpdateCx,
+    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Focus, Handled, LayoutCx, LookState,
+    PaintCx, UpdateCx,
 };
 use crate::window_tree::env::{Direction, Env};
 
@@ -550,8 +550,7 @@ impl AnyWidget for ItemWidget {
             Mark::Radio | Mark::Check => self.paint_boxed(cx, painter, bounds),
             Mark::Drawn => {
                 if self.touch.hovered && self.shown.available {
-                    let state = LookState { hovered: true, ..LookState::default() };
-                    cx.item(painter, state, bounds.inset(-DRAWN_HOVER));
+                    cx.item_around(painter, bounds.outset(DRAWN_HOVER), cx.child_outline(0));
                 }
                 cx.paint_child(0, painter);
             }

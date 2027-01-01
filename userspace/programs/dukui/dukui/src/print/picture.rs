@@ -94,7 +94,8 @@ impl Picture {
     }
 
     /// What the picture shows, in words, for a person who has the PDF read
-    /// aloud. Without it the job's name is read.
+    /// aloud. Without it the job's name is read, and without a name the title
+    /// of the PDF.
     #[must_use]
     pub fn description(mut self, description: impl Into<Text>) -> Picture {
         self.description = Some(description.into());
@@ -226,7 +227,11 @@ impl PrintJob for Picture {
         };
         let words = self.description.as_ref().unwrap_or(&self.name);
         let draw = |painter: &mut Painter<'_>| painter.image(&image, place);
-        painter.tagged(Tag::Figure(paper.words(words).into()), Some(0), |painter| {
+        let mut words = paper.words(words);
+        if words.is_empty() {
+            paper.title().clone_into(&mut words);
+        }
+        painter.tagged(Tag::Figure(words.into()), Some(0), |painter| {
             painter.clip(&area, |painter| {
                 if turned {
                     let center = area.center();
@@ -265,7 +270,21 @@ impl fmt::Debug for Picture {
 
 #[cfg(test)]
 mod tests {
+    use dukui_pdf::read::Pdf;
+    use dukui_render::image::Alpha;
+
     use super::*;
+    use crate::print::{Next, Printing};
+
+    #[test]
+    fn a_picture_without_words_of_its_own_is_read_as_the_document_is_called() {
+        let image = Image::new(1, 1, vec![255; 4], Alpha::Premultiplied).expect("one pixel");
+        let printing = Printing::whole(Paper::LETTER.supplied());
+        let job = Picture::new(image);
+        let file = printing.write(&job, "Lake trip".to_owned(), |_, _| Next::Sheet);
+        let tree = Pdf::read(&file.expect("it is written").expect("it is whole")).tree();
+        assert!(tree.contains("[Lake trip]"), "{tree}");
+    }
 
     #[test]
     fn a_picture_is_as_large_as_its_page_lets_it_be() {

@@ -31,11 +31,13 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use accounts::request::{CANCELLED, Choice, Question};
 use launchers::openers::{At, write};
+use manifest::bundle::Manifest;
 
 use super::{
-    NAME_SHOWN, Shared, account, ask_person, asked_at, asked_of_process, installed_manifest, now,
-    programs, write_whole,
+    NAME_SHOWN, Shared, account, ask_person, asked_at, asked_of_process, develop,
+    installed_manifest, now, programs, write_whole,
 };
+use crate::bundles::developed::Developed;
 use crate::bundles::openers::{App, Apps, Choices, Declared, ToOpen};
 use crate::bundles::protocol::RunOf;
 use crate::bundles::registry::{Installed, Place, Registry};
@@ -303,11 +305,26 @@ fn first_of_each(
 }
 
 /// What the bundles that the account `uid` can run declare, or with none
-/// those of everyone's alone, the first installed first.
+/// those of everyone's alone, the first installed first. The apps that they
+/// run from folders come last.
 fn bundles(shared: &Shared, uid: Option<u32>) -> Vec<Arc<Declared>> {
+    // The folders are read before the registry is held: they are a person's,
+    // and may answer slowly.
+    let tried = uid.map_or_else(Vec::new, |uid| develop::with_manifests(shared, uid));
+    all_of(shared, uid, &tried)
+}
+
+/// As [`bundles`], with `tried` for the apps they run from folders.
+fn all_of(
+    shared: &Shared,
+    uid: Option<u32>,
+    tried: &[(Developed, Manifest)],
+) -> Vec<Arc<Declared>> {
     let places = uid.map(Place::User).into_iter().chain([Place::Everyone]);
     let registry = shared.lock();
     let mut installed = first_of_each(&registry, places);
+    // On a test machine one may run under the ID of its release, in its place.
+    installed.retain(|(_, i)| !tried.iter().any(|(one, _)| one.app.id == i.id));
     installed.sort_by(|(first, a), (then, b)| (first, &a.id).cmp(&(then, &b.id)));
     let mut kept = locked(&shared.openers.declared);
     kept.retain(|(place, id), _| registry.installed(*place, id).is_some());
@@ -323,7 +340,14 @@ fn bundles(shared: &Shared, uid: Option<u32>) -> Vec<Arc<Declared>> {
         kept.insert(at, (i, Arc::clone(&declared)));
         Some(declared)
     });
-    declared.filter(|declared| !declared.is_empty()).collect()
+    // What a folder holds is another build the next time, so it is not kept.
+    let of_folder = |(one, manifest): &(Developed, Manifest)| {
+        let app = &one.app;
+        let declared = Declared::of(&app.id, app.key, manifest, file_types::system());
+        Arc::new(declared.runs_from_folder())
+    };
+    let all = declared.chain(tried.iter().map(of_folder));
+    all.filter(|declared| !declared.is_empty()).collect()
 }
 
 /// `file-lines`: what the apps of the account `uid` add to the menu of files,

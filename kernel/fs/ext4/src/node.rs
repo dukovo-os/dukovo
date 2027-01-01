@@ -25,8 +25,9 @@ use radix_block::mem::CachePage;
 use radix_block::{PAGE_SIZE, Page, SECTOR, Segment, SegmentMut};
 use radix_sync::{Mutex, Once};
 use radix_vfs::acl::{self, Acl, AclCell};
-use radix_vfs::cache::{Backing, FileCache, page_len};
+use radix_vfs::cache::{Backing, FileCache, MapFile, MapNode, page_len};
 use radix_vfs::mem::{self, Alloc, KArc, KVec};
+use radix_vfs::nodes::in_use;
 use radix_vfs::owners::{self, OwnerCell, OwnerRecord};
 use radix_vfs::path::check_name;
 use radix_vfs::{
@@ -390,7 +391,7 @@ impl Ext4Node {
     pub(crate) fn flush(&self) -> Result<()> {
         let seen = self.meta.lock().changes;
         if let Some(cache) = &self.cache
-            && !self.removed()
+            && (!self.removed() || in_use(&self.me))
         {
             cache.sync(&FileBacking(self))?;
         }
@@ -1452,7 +1453,8 @@ impl Node for Ext4Node {
                 if e.offset < skip || e.name == b"." || e.name == b".." {
                     return true;
                 }
-                let Ok(name) = core::str::from_utf8(e.name) else { return true };
+                let mut room = [0; radix_vfs::NAME_MAX];
+                let name = radix_vfs::listed_name(e.name, &mut room);
                 let kind = match inode::kind_of_dirent(e.kind) {
                     Some(kind) => kind,
                     None => {
@@ -1531,7 +1533,26 @@ impl Node for Ext4Node {
         }
     }
 
+    fn map_file(&self) -> Option<MapFile<'_>> {
+        self.cache.as_ref().map(|cache| MapFile { cache, node: self })
+    }
+
     fn as_any(&self) -> &dyn Any {
         self
+    }
+}
+
+impl MapNode for Ext4Node {
+    fn backing(&self, with: &mut dyn FnMut(&dyn Backing)) {
+        with(&FileBacking(self));
+    }
+
+    fn may_change(&self) -> Result<()> {
+        self.fs.writable()
+    }
+
+    fn pin(&self) -> Result<()> {
+        self.meta.lock().behind();
+        if Ext4Node::pin(self) { Ok(()) } else { Err(Error::NoMemory) }
     }
 }

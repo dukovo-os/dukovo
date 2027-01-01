@@ -158,7 +158,7 @@ async function navigation(t, page, session) {
   // Report a problem is last, apart under the rule.
   const pages = [
     "Overview", "Logs", "Reliability", "Storage", "Snapshots and backups", "Networking", "Firewall", "Accounts",
-    "Services", "Apps", "Certificates", "Security", "AI clients", "Hardware", "Updates",
+    "Services", "Containers", "Apps", "Certificates", "Security", "AI clients", "Hardware", "Updates",
   ];
   const wanted = [...pages, ...(session.terminal ? ["Terminal"] : []), "Report a problem"];
   ensure(JSON.stringify(names) === JSON.stringify(wanted), `the navigation lists ${names.join(", ")}, not ${wanted.join(", ")}`);
@@ -463,12 +463,21 @@ async function unlockStates(t, page) {
   await t.see(header.getByText("Limited access"));
 }
 
-/** A console that does not answer is said so in a banner, and the page is back when it does. */
+/**
+ * A console that does not answer is said so in a banner, and the page is back
+ * when it does. The banner's module could not be read as the page opened, by
+ * neither of its two addresses, and is read again when it is needed.
+ */
 async function offline(t, page) {
   await accountItem(await openAccountMenu(t, page), "Your account").click();
   await seeFocusOnHeading(page, "Your account");
   const display = page.getByRole("region", { name: "Display" });
   const context = page.context();
+  await context.route("**/shell/online.js*", (route) => route.abort("connectionrefused"), { times: 2 });
+  const unread = page.waitForEvent("requestfailed", (request) => request.url().includes("/shell/online.js?"));
+  await page.reload();
+  await unread;
+  await t.see(display);
   await context.route("**/api/**", (route) => route.abort("connectionrefused"));
   await choice(display, "Light").click();
   const banner = page.getByRole("status").filter({ hasText: "is not answering" });

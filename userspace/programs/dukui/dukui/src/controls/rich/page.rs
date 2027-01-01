@@ -22,7 +22,9 @@ use std::sync::Arc;
 
 use dukui_render::geometry::{Point, Rect, Size, Vector};
 use dukui_text::edit::{Block as Lines, Layouts, Source};
-use dukui_text::{Direction, Laid, Options, Parts, Shaper, TextAlign, TextStyle, Weight};
+use dukui_text::{
+    Direction, Laid, Options, Parts, Shaper, TextAlign, TextStyle, Weight, first_strong,
+};
 
 use super::OnLink;
 use super::remote::Offer;
@@ -261,7 +263,7 @@ impl Format {
 
 /// The way the first letter of `words` reads, as far as a piece goes.
 fn way_of_words(words: &str) -> Option<Direction> {
-    Direction::of(&words[..words.floor_char_boundary(LONGEST)])
+    first_strong(&words[..words.floor_char_boundary(LONGEST)])
 }
 
 /// The way the first letter of `kind` reads. Code is no language that is

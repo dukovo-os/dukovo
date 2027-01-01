@@ -35,6 +35,7 @@ pub(crate) mod held;
 pub(crate) mod keep_boot;
 pub(crate) mod keep_rescue;
 pub(crate) mod later;
+mod older;
 pub(crate) mod online;
 pub(crate) mod place;
 pub(crate) mod reasons;
@@ -507,6 +508,9 @@ pub(crate) fn rollback(keep: Keep) -> Result<i32, Fail> {
                 between.join(", ")
             )));
         }
+    }
+    if keep != Keep::FromBefore {
+        older::take_back(&root, next.default, before)?;
     }
     place::write(&copies, next)?;
     println!(

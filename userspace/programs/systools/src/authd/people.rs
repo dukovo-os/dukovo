@@ -179,6 +179,20 @@ impl People {
     }
 }
 
+/// A new domain for the check that a person could sign in (ADR 1363): below
+/// `people`, as a person's is, with a name that no account's can be. None
+/// where a person's session goes without one too ([`People::of`]).
+pub(super) fn check_domain() -> Option<Spares> {
+    if holds_people() { make_domain("=sign-in-check").ok() } else { None }
+}
+
+/// Ends all that runs in `domain`.
+pub(super) fn stop(domain: &Spares) {
+    if let Err(status) = resource_domain::stop(&SYS, domain.slot(0)) {
+        eprintln!("authd: cannot stop a domain: {}", sys::status_name(status.0));
+    }
+}
+
 /// Whether authd holds the domain `people`, in which it makes each
 /// person's.
 fn holds_people() -> bool {

@@ -8,6 +8,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::UnixStream;
+use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 
@@ -35,7 +36,7 @@ const NOW: Moment = Moment(1_800_000_000, 0);
 struct World {
     folder: Folder,
     handing: Handing,
-    _changed: Receiver<Changed>,
+    _changed: Mutex<Receiver<Changed>>,
 }
 
 fn opener(launcher: &str, change: bool, step: Option<Step>) -> Opener {
@@ -113,7 +114,7 @@ impl World {
         let saves = Saves::new(authd, &common.home);
         let checks = Checks::default();
         let handing = Handing { common, bundled: Arc::new(bundled), saves, checks, versions };
-        World { folder, handing, _changed: hears }
+        World { folder, handing, _changed: Mutex::new(hears) }
     }
 
     fn path(&self, name: &str) -> String {
@@ -127,6 +128,30 @@ impl World {
 
     fn file(&self, name: &str) -> tickets::File {
         tickets::File { place: self.path(name), change: true, copy: false }
+    }
+
+    /// Hands the folder or file `name` to the app `who`, and gives how it has
+    /// it.
+    fn hand(&self, who: &Who, name: &str, folder: bool) -> Entry {
+        let place = self.path(name);
+        let entry =
+            Entry { place, folder, change: true, along: Vec::new(), used: NOW, copy: false };
+        let key = &who.app().unwrap().key;
+        self.handing.common.hands.hand(key, None, vec![entry.clone()]).unwrap();
+        entry
+    }
+
+    /// The person's settings and launchers in a folder of their own, to which
+    /// links lead from where they are looked for.
+    fn dotfiles(&self) {
+        for folder in ["dotfiles/config", "dotfiles/launchers", ".local/share"] {
+            fs::create_dir_all(self.path(folder)).unwrap();
+        }
+        symlink("dotfiles/config", self.path(".config")).unwrap();
+        symlink("../../dotfiles/launchers", self.path(".local/share/launchers")).unwrap();
+        for file in ["config/desktop.json", "config/app.json", "mine.json", "launchers/run.json"] {
+            self.write(&format!("dotfiles/{file}"), "{}");
+        }
     }
 
     /// Does `task` for `who`, and gives what the service goes on with, and
@@ -183,7 +208,8 @@ impl World {
     fn opens(&self, who: &Who, files: &[&str], with: Option<&str>) -> Opens {
         let files = files.iter().map(|file| Named { named: (*file).into(), file: self.file(file) });
         let with = with.map(With::of);
-        let task = Task::Open { files: files.collect(), with, read_only: false, desktop: None };
+        let files = files.collect();
+        let task = Task::Open { files, with, read_only: false, desktop: None, by: None };
         let (_, mut answers, _) = self.does(who, task, Vec::new());
         match answers.remove(0) {
             Answer::Opens(opens) => opens,
@@ -354,7 +380,7 @@ fn a_file_that_an_app_makes_for_a_drag_is_a_copy_of_its_own() {
     let (came, ..) = world.does(&view, make(&["none"]), Vec::new());
     assert!(matches!(came, Some(Came::Made(Err(Refused::NotYours)))));
     assert_eq!(fs::read_dir(&folder).unwrap().count(), 0, "nothing is left of these");
-    tidy(std::path::Path::new(&folder));
+    tidy(std::path::Path::new(&folder))();
 }
 
 #[test]
@@ -408,6 +434,7 @@ fn each_file_goes_to_the_app_that_opens_it() {
         with: Some(With::of("org.none")),
         read_only: false,
         desktop: None,
+        by: None,
     };
     assert_eq!(world.does(&PERSON, task, Vec::new()).1, [Answer::Refused(Refused::NoApp)]);
 }
@@ -441,6 +468,7 @@ fn a_line_of_the_menu_of_files_gets_the_files_that_it_is_for_and_no_others() {
             with: Some(With::of(asked)),
             read_only: false,
             desktop: None,
+            by: None,
         };
         let answers = world.does(who, task, Vec::new()).1;
         assert_eq!(answers, [Answer::Refused(Refused::NoApp)], "{asked}");
@@ -455,7 +483,7 @@ fn an_app_may_change_a_file_it_opens_if_it_edits_it_and_the_person_lets_it() {
     let changes = |read_only: bool, change: bool, name: &str| {
         let file = tickets::File { change, ..world.file(name) };
         let files = vec![Named { named: "x".into(), file }];
-        let task = Task::Open { files, with: None, read_only, desktop: None };
+        let task = Task::Open { files, with: None, read_only, desktop: None, by: None };
         let (_, answers, _) = world.does(&PERSON, task, Vec::new());
         let [Answer::Opens(opens)] = &answers[..] else { panic!("{answers:?}") };
         let path = &opens.starts[0].files[0];
@@ -529,6 +557,56 @@ fn an_app_gets_no_folder_and_nothing_else_by_opening_its_own_file() {
 }
 
 #[test]
+fn what_a_program_opens_for_an_app_is_held_to_what_the_app_has() {
+    let world = World::new("opens-for");
+    for name in ["film/a.mp4", "film/a.srt", "film/b.mp4"] {
+        world.write(name, "x");
+    }
+    world.write("a.png", b"\x89PNG\r\n\x1a\n");
+    let key = |id: &str| AppKey { id: id.into(), key: "0a".into() };
+    let opens = |by: &str, name: &str, with: Option<&str>| {
+        let files = vec![Named { named: name.into(), file: world.file(name) }];
+        let with = with.map(|app| With { app: app.into(), launcher: None, way: None });
+        let by = Some(key(by));
+        let task = Task::Open { files, with, read_only: false, desktop: None, by };
+        let (_, mut answers, _) = world.does(&PERSON, task, Vec::new());
+        let Answer::Opens(opens) = answers.remove(0) else { panic!() };
+        opens
+    };
+    // It gets nothing that it does not have.
+    for (by, name, with) in [
+        ("org.play", "film/a.mp4", None),
+        ("org.cut", "film/a.mp4", Some("org.cut")),
+        ("org.view", "a.png", None),
+    ] {
+        let opens = opens(by, name, with);
+        assert_eq!(opens.left, [NotOpened { file: name.into(), why: NotOpenedWhy::Asks }]);
+        assert!(opens.starts.is_empty());
+        assert!(world.handing.common.hands.held(|app| *app == key(by)).is_empty(), "{by}");
+    }
+    // Another app gets the file, and nothing with it.
+    let path = opens("org.draw", "film/a.mp4", Some("org.cut")).starts[0].files[0].clone();
+    let found = world.handing.common.hands.find(&key("org.cut"), &path).unwrap();
+    assert!(!found.entry.folder && found.entry.change, "{found:?}");
+    // What it may only read it does not get to change.
+    let entry = Entry {
+        place: world.path("a.png"),
+        folder: false,
+        change: false,
+        along: Vec::new(),
+        used: NOW,
+        copy: false,
+    };
+    assert!(world.handing.common.hands.hand(&key("org.view"), None, vec![entry]).is_some());
+    assert_eq!(opens("org.view", "a.png", None).starts[0].files, ["/documents/1/a.png"]);
+    assert!(!world.handing.common.hands.has(&key("org.view"), &world.path("a.png"), true));
+    // No link leads further than the program that asks said.
+    symlink(world.path("film/b.mp4"), world.path("film/c.mp4")).unwrap();
+    let left = &opens("org.draw", "film/c.mp4", None).left[0].why;
+    assert_eq!(*left, NotOpenedWhy::Failed(Why::Missing));
+}
+
+#[test]
 fn an_app_moves_to_the_trash_only_what_it_reaches_without_a_link() {
     let world = World::new("trash");
     for folder in ["work", "secret"] {
@@ -598,16 +676,19 @@ fn a_program_is_told_what_opens_a_file() {
     assert_eq!((&*script.apps[0].with.app, script.apps[0].first), ("nano", false));
 }
 
+/// Has a version of `file` kept, of what comes `beside` if something does.
+fn keep(file: &str, why: Kept, beside: bool) -> Task {
+    Task::Keep { file: file.into(), app: "org.draw".into(), why, beside }
+}
+
 #[test]
 fn versions_are_kept_told_in_groups_and_read_by_a_descriptor() {
     let world = World::new("versions");
     let draw = app("org.draw");
     let file = world.path("film/a.txt");
-    let keep =
-        |file: &str| Task::Keep { file: file.into(), app: "org.draw".into(), why: Kept::Saved };
     for number in 0..700 {
         world.write("film/a.txt", format!("text {number}"));
-        assert_eq!(world.does(&draw, keep(&file), Vec::new()).1, [Answer::Ok]);
+        assert_eq!(world.does(&draw, keep(&file, Kept::Saved, false), Vec::new()).1, [Answer::Ok]);
     }
     let versions = |who, file: &str| {
         let (_, answers, _) = world.does(who, Task::Versions(file.into()), Vec::new());
@@ -637,20 +718,26 @@ fn versions_are_kept_told_in_groups_and_read_by_a_descriptor() {
     assert_eq!(read(&rows[699].id).1, ["text 0"]);
     assert_eq!(read("7777").0, failed(Why::Missing));
     // What the person left out comes with the request, and is a file.
-    let left_out = |beside: OwnedFd| {
-        let task = Task::Keep { file: file.clone(), app: "org.draw".into(), why: Kept::LeftOut };
-        world.does(&draw, task, vec![beside]).1
+    let left_out = |beside: Option<OwnedFd>| {
+        world.does(&draw, keep(&file, Kept::LeftOut, true), beside.into_iter().collect()).1
     };
     world.write("mine", "mine");
-    assert_eq!(left_out(File::open(world.path("mine")).unwrap().into()), [Answer::Ok]);
+    assert_eq!(left_out(Some(File::open(world.path("mine")).unwrap().into())), [Answer::Ok]);
     assert_eq!(read(&versions(&draw, &file).0[0].id).1, ["mine"]);
-    assert_eq!(left_out(File::open("/dev/null").unwrap().into()), failed(Why::Special));
+    assert_eq!(left_out(Some(File::open("/dev/null").unwrap().into())), failed(Why::Special));
+    assert_eq!(left_out(None), [Answer::Refused(Refused::NotYours)]);
+    // Or it is what the file has, which the person is about to write over.
+    let over = world.does(&draw, keep(&file, Kept::LeftOut, false), Vec::new()).1;
+    assert_eq!(over, [Answer::Ok]);
+    let newest = &versions(&draw, &file).0[0];
+    assert_eq!((newest.why, &*read(&newest.id).1), (Some(Kept::LeftOut), &["text 699".into()][..]));
     // A program outside a sandbox may come by a link.
     symlink(world.path("film"), world.path("films")).unwrap();
-    assert_eq!(versions(&PERSON, &world.path("films/a.txt")).0.len(), 701);
+    assert_eq!(versions(&PERSON, &world.path("films/a.txt")).0.len(), 702);
     // An app has no link in its hands: one was put there since.
     symlink("a.txt", world.path("film/link")).unwrap();
-    let (_, answers, _) = world.does(&draw, keep(&world.path("film/link")), Vec::new());
+    let (_, answers, _) =
+        world.does(&draw, keep(&world.path("film/link"), Kept::Saved, false), Vec::new());
     assert!(matches!(answers[..], [Answer::Refused(Refused::Failed(_))]), "{answers:?}");
 
     let chosen = || world.does(&draw, Task::Settings, Vec::new()).1;
@@ -658,7 +745,7 @@ fn versions_are_kept_told_in_groups_and_read_by_a_descriptor() {
 
     let (_, answers, _) = world.does(&PERSON, Task::VersionsUse, Vec::new());
     let [Answer::VersionsUse(used)] = &answers[..] else { panic!("{answers:?}") };
-    assert_eq!((used.apps[0].app.as_str(), used.apps[0].count), ("org.draw", 701));
+    assert_eq!((used.apps[0].app.as_str(), used.apps[0].count), ("org.draw", 702));
     assert!(used.most > used.bytes);
     let clear = Task::ClearVersions("org.draw".into());
     assert_eq!(world.does(&PERSON, clear, Vec::new()).1, [Answer::Ok]);
@@ -673,6 +760,8 @@ fn a_file_can_be_moved_where_nothing_is() {
     world.write("film/a.txt", "a");
     world.write("film/b.txt", "b");
     symlink("a.txt", world.path("film/link")).unwrap();
+    world.hand(&draw, "film", true);
+    world.hand(&draw, "none", true);
     let moves = |from: &str, to: &str| {
         let moves = Moves { from: world.path(from), to: world.path(to), back: false };
         let (came, answers, _) = world.does(&draw, Task::Move(moves), Vec::new());
@@ -702,12 +791,194 @@ fn a_file_can_be_moved_where_nothing_is() {
 }
 
 #[test]
+fn what_the_desktop_goes_by_stays_where_it_is_when_an_app_asks_for_a_move() {
+    let world = World::new("moves-guarded");
+    let draw = app("org.draw");
+    world.dotfiles();
+    let all = world.hand(&draw, "dotfiles", true);
+    let does = |task: Task| match world.does(&draw, task, Vec::new()).0 {
+        Some(Came::Moves(moves)) => {
+            if let Ok(Moves { from, .. }) = &moves {
+                world.handing.common.hands.is_moved(from, None);
+            }
+            moves.map(|_| ())
+        }
+        came => panic!("{came:?}"),
+    };
+    let moves = |from: &str, to: &str| {
+        let path = |name: &str| world.path(&format!("dotfiles/{name}"));
+        does(Task::Move(Moves { from: path(from), to: path(to), back: false }))
+    };
+    let not_yours = || Err(Refused::NotYours);
+    for (from, to) in [
+        ("mine.json", "launchers/mine.json"),
+        ("launchers/run.json", "launchers/other.json"),
+        ("launchers/run.json", "run.json"),
+        ("config/desktop.json", "config/old.json"),
+        ("mine.json", "config/windowd.json"),
+        // To a drive with FAT that is the same name.
+        ("mine.json", "config/Windowd.json"),
+        ("config/app.json", "config/.desktop.json.new"),
+    ] {
+        assert_eq!(moves(from, to), not_yours(), "{from} to {to}");
+    }
+    assert_eq!(moves("mine.json", "config/mine.json"), Ok(()), "all else is the app's to move");
+
+    // What it threw away does not come back there either.
+    let bin = world.path(".local/share/Trash");
+    for made in ["files", "info"] {
+        fs::create_dir_all(format!("{bin}/{made}")).unwrap();
+    }
+    for name in ["launchers/old.json", "config/windowd.json", "config/old.json"] {
+        let (was, file) = (world.path(&format!("dotfiles/{name}")), name.replace('/', "-"));
+        fs::write(format!("{bin}/files/{file}"), "{}").unwrap();
+        let info = format!("[Trash Info]\nPath={was}\nDeletionDate=2026-12-20T10:00:00\n");
+        fs::write(format!("{bin}/info/{file}.trashinfo"), info).unwrap();
+        let back = does(Task::PutBack(was));
+        assert_eq!(back, if name == "config/old.json" { Ok(()) } else { not_yours() }, "{name}");
+    }
+
+    // One file of the folder that it was handed by itself gets no such name
+    // either.
+    world.handing.common.hands.take_back("org.draw", &[all.place]);
+    assert_eq!(moves("config/app.json", "config/old.json"), not_yours(), "it has it no more");
+    world.hand(&draw, "dotfiles/config/app.json", false);
+    assert_eq!(moves("config/app.json", "config/old.json"), Ok(()));
+    assert_eq!(moves("config/app.json", "config/windowd.json"), not_yours());
+    // A person may do as they like, with any program that is not confined.
+    let (from, to) = (world.path("dotfiles/mine.json"), world.path(".config/windowd.json"));
+    let task = Task::Move(Moves { from, to, back: false });
+    let (came, ..) = world.does(&PERSON, task, Vec::new());
+    assert!(matches!(came, Some(Came::Moves(Ok(_)))), "{came:?}");
+}
+
+#[test]
+fn no_other_name_of_what_the_desktop_goes_by_can_be_moved_or_offered() {
+    let world = World::new("names-guarded");
+    let draw = app("org.draw");
+    let volume = world.folder.0.canonicalize().unwrap().join("volume");
+    fs::create_dir_all(volume.join("config")).unwrap();
+    symlink(volume.join("config"), world.path(".config")).unwrap();
+    fs::write(volume.join("config/windowd.json"), "{}").unwrap();
+    // As on a drive that finds one file by two names.
+    fs::hard_link(volume.join("config/windowd.json"), volume.join("config/WINDOW~1.JSO")).unwrap();
+    let at = |name: &str| volume.join(name).to_str().unwrap().to_owned();
+    let entry = Entry {
+        place: volume.to_str().unwrap().to_owned(),
+        folder: true,
+        change: true,
+        along: Vec::new(),
+        used: NOW,
+        copy: false,
+    };
+    let key = &draw.app().unwrap().key;
+    world.handing.common.hands.hand(key, None, vec![entry]).unwrap();
+    let (from, to) = (at("config/WINDOW~1.JSO"), at("mine.json"));
+    assert!(!world.handing.may_change(key, &from) && world.handing.may_change(key, &to));
+    assert!(world.handing.is_guarded(&from) && !world.handing.is_guarded(&to));
+    let task = Task::Move(Moves { from, to, back: false });
+    let (came, ..) = world.does(&draw, task, Vec::new());
+    assert!(matches!(came, Some(Came::Moves(Err(Refused::NotYours)))), "{came:?}");
+}
+
+#[test]
+fn an_app_gives_nobody_the_right_to_change_what_the_desktop_goes_by() {
+    let world = World::new("offers-guarded");
+    let view = app("org.view");
+    world.dotfiles();
+    world.write("dotfiles/config/a.png", b"\x89PNG\r\n\x1a\n");
+    world.write("dotfiles/launchers/a.png", b"\x89PNG\r\n\x1a\n");
+    world.hand(&view, "dotfiles", true);
+    let offers = |name: &str| {
+        let make = Task::Make(vec![Source::At(world.file(&format!("dotfiles/{name}")))]);
+        let (came, ..) = world.does(&view, make, Vec::new());
+        let Some(Came::Made(Ok(files))) = came else { panic!("{came:?}") };
+        files[0].change
+    };
+    let opens = |name: &str, with: &str| {
+        let opens = world.opens(&view, &[&format!("dotfiles/{name}")], Some(with));
+        assert!(opens.left.is_empty(), "{opens:?}");
+        let key = AppKey { id: with.into(), key: "0a".into() };
+        let hands = &world.handing.common.hands;
+        hands.find(&key, &opens.starts[0].files[0]).unwrap().entry.change
+    };
+    assert!(offers("config/a.png") && !offers("launchers/a.png"));
+    assert!(!offers("config/desktop.json"));
+    // Whoever it is opened with does not change it either.
+    for with in ["org.view", "org.cut"] {
+        assert!(opens("config/a.png", with) && !opens("launchers/a.png", with), "{with}");
+    }
+    // Whoever may do all may offer all.
+    let make = Task::Make(vec![Source::At(world.file("dotfiles/config/desktop.json"))]);
+    let (came, ..) = world.does(&PERSON, make, Vec::new());
+    assert!(matches!(&came, Some(Came::Made(Ok(files))) if files[0].change), "{came:?}");
+}
+
+#[test]
+fn a_file_is_looked_at_again_once_nobody_changes_it() {
+    let world = World::new("moves-again");
+    let draw = app("org.draw");
+    let key = &draw.app().unwrap().key;
+    fs::create_dir_all(world.path("film/sub")).unwrap();
+    fs::create_dir_all(world.path("else")).unwrap();
+    for name in ["film/sub/a.txt", "else/a.txt"] {
+        world.write(name, "a");
+    }
+    world.hand(&draw, "film", true);
+    let hands = &world.handing.common.hands;
+    // What the app changes still as it asks for the move.
+    let changing = hands.change(key, 1).unwrap();
+    let (from, to) = (world.path("film/sub/a.txt"), world.path("film/b.txt"));
+    let came = thread::scope(|scope| {
+        let task = Task::Move(Moves { from: from.clone(), to, back: false });
+        let asks = scope.spawn(|| world.does(&draw, task, Vec::new()).0);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !hands.is_on_its_way(&from) {
+            assert!(std::time::Instant::now() < until, "nobody moves it");
+        }
+        fs::rename(world.path("film/sub"), world.path("film/other")).unwrap();
+        symlink(world.path("else"), world.path("film/sub")).unwrap();
+        drop(changing);
+        asks.join().unwrap()
+    });
+    assert!(matches!(came, Some(Came::Moves(Err(Refused::Failed(_))))), "{came:?}");
+    assert!(hands.begin_move(&from), "it is not on its way");
+}
+
+#[test]
+fn a_confined_app_gets_no_versions_by_their_content() {
+    let mut world = World::new("found-again");
+    let draw = app("org.draw");
+    let count = |world: &World, who: &Who, name: &str| {
+        let (_, answers, _) = world.does(who, Task::Versions(world.path(name)), Vec::new());
+        let [Answer::Versions(versions)] = &answers[..] else { panic!("{answers:?}") };
+        versions.rows.rows.len()
+    };
+    for text in ["one", "two"] {
+        let file = world.write("letter", text);
+        let kept = world.does(&draw, keep(&file, Kept::Opened, false), Vec::new()).1;
+        assert_eq!(kept, [Answer::Ok]);
+    }
+    assert_eq!(count(&world, &draw, "letter"), 2);
+    // The list is lost, and docd starts again.
+    let store = fs::read_dir(world.path(".local/share/versions")).unwrap().next();
+    fs::remove_file(store.unwrap().unwrap().path().join("index.json")).unwrap();
+    let root = world.folder.0.canonicalize().unwrap();
+    world.handing.versions = versions::Versions::new(versions::tests::given(&root));
+    world.write("copy", "two");
+    for (who, versions) in [(&draw, 0), (&PERSON, 2)] {
+        assert_eq!(count(&world, who, "copy"), versions);
+        assert_eq!(count(&world, who, "letter"), versions);
+    }
+}
+
+#[test]
 fn the_versions_have_followed_once_the_program_hears_of_its_new_place() {
     let world = World::new("moved");
     let draw = app("org.draw");
     let file = world.write("film/a.txt", "a");
     let versions = &world.handing.versions;
-    versions.keep(&file, "org.draw", Kept::Saved, None).unwrap();
+    versions.keep(&file, "org.draw", Kept::Saved, None, false).unwrap();
     let entry = Entry {
         place: world.path("film/b.txt"),
         folder: false,
@@ -723,8 +994,8 @@ fn the_versions_have_followed_once_the_program_hears_of_its_new_place() {
     let given = Given { number: Some(4), entry, beneath: String::new(), opens: true };
     let (rows, texts) = world.rows(&draw, Task::Moved(vec![moved], Some(given)));
     assert_eq!((rows[0].path.as_str(), texts), ("/documents/4/b.txt", vec!["a".into()]));
-    assert_eq!(versions.list(&world.path("film/b.txt")).unwrap().0.len(), 1);
-    assert_eq!(versions.list(&file).unwrap().0.len(), 0);
+    assert_eq!(versions.list(&world.path("film/b.txt"), false).unwrap().0.len(), 1);
+    assert_eq!(versions.list(&file, false).unwrap().0.len(), 0);
     assert_eq!(world.does(&draw, Task::Moved(Vec::new(), None), Vec::new()).1, [Answer::Ok]);
 }
 
@@ -733,6 +1004,7 @@ fn what_went_to_the_trash_last_is_put_back() {
     let world = World::new("back");
     let draw = app("org.draw");
     let place = world.path("film/a.txt");
+    world.hand(&draw, "film", true);
     let bin = world.path(".local/share/Trash");
     for made in ["files", "info"] {
         fs::create_dir_all(format!("{bin}/{made}")).unwrap();
@@ -749,12 +1021,16 @@ fn what_went_to_the_trash_last_is_put_back() {
         let Some(Came::Moves(moves)) = came else { panic!("{came:?}") };
         moves
     };
+    let is_there = || world.does(&draw, Task::InTrash(place.clone()), Vec::new()).1;
     throws("other.txt", &world.path("film/other.txt"), 24);
     assert_eq!(back(), Err(Refused::Failed(Why::Missing)));
+    assert_eq!(is_there(), [Answer::Refused(Refused::Failed(Why::Missing))]);
     throws("a.txt", &place, 12);
     throws("a.2.txt", &place, 23);
     throws("a.3.txt", &place, 14);
     let from = format!("{bin}/files/a.2.txt");
+    // To ask is to move nothing.
+    assert_eq!(is_there(), [Answer::Ok]);
     assert_eq!(back(), Ok(Moves { from, to: place.clone(), back: true }));
     world.write("film/a.txt", "new");
     assert_eq!(back(), Err(Refused::Failed(Why::Taken)));
@@ -768,8 +1044,12 @@ fn a_program_hears_whose_the_file_is_that_it_may_not_change() {
         let (rows, _) = world.rows(&app("org.view"), Task::Give(vec![file]));
         (rows[0].owner.clone(), rows[0].change)
     };
-    assert_eq!(of(world.write("mine", "x")), (None, true));
-    let theirs = of("/etc/passwd".into());
+    let mine = world.write("mine", "x");
+    assert_eq!(of(mine.clone()), (None, true));
+    // Root may write what is protected.
     let is_root = sysapi::process::uid() == 0;
+    fs::set_permissions(&mine, fs::Permissions::from_mode(0o444)).unwrap();
+    assert_eq!(of(mine), (None, is_root));
+    let theirs = of("/etc/passwd".into());
     assert_eq!(theirs, if is_root { (None, true) } else { (Some("root".into()), false) });
 }

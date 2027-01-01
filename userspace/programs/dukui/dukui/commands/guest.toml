@@ -1,0 +1,12 @@
+format = 1
+prefix = "guest"
+owner = "model"
+
+[commands.ask]
+flags = ["view"]
+description = "Says which app the caller is."
+returns = "string"
+
+[internal.worked]
+args = [{ name = "value", type = "u32" }]
+value = "value"

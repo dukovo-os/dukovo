@@ -1,13 +1,12 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The catalog's five games, as a person plays them (ADR 1320). Dukovo's
-//! root is on a disk, and the games' bundles, as `ob ports` packed them from
-//! their projects, are on a second one. The computer starts with the kernel
-//! flags *speech* and *reader-log*, so the desktop's screen reader
-//! speaks and logs each thing it says, which the case follows. Alice signs
-//! in at the console as the owner, grows the root, which has no room for
-//! all five, and installs the bundles.
+//! The catalog's five games, as a person plays them (ADR 1320). Dukovo's root
+//! is on a disk, which it grows over, and the games' bundles, as `ob ports`
+//! packed them from their projects, are on a second one. The computer starts
+//! with the kernel flags *speech* and *reader-log*, so the desktop's screen
+//! reader speaks and logs each thing it says, which the case follows. Alice
+//! signs in at the console as the owner and installs the five bundles.
 //!
 //! Each game is then played with the keys, in the same steps
 //! ([`Game`] says what is its own):
@@ -50,23 +49,24 @@ pub(crate) const GAMES: [(&str, &str); 5] = [
 const LABEL: &str = "BUNDLES";
 pub(super) const VOLUME: &str = "/volumes/vdb";
 
+/// The disk of the games' bundles.
+const BUNDLES: Disk = Disk { fat: GAMES_FILES, ..bundle_files_disk(128 * 1024, LABEL) };
+
 pub(super) const DISKS: &[Disk] = &[
     Disk { label: image::ROOT_LABEL, ..btrfs_disk(Bus::Virtio, 512, ROOT, root_checked) },
-    Disk { fat: GAMES_FILES, ..bundle_files_disk(128 * 1024, LABEL) },
+    BUNDLES,
 ];
 
-/// The room after the root the image makes, which is 512 MiB: with it the
-/// root has 1 GiB, for all five games.
-const ROOM_KIB: u64 = 512 * 1024;
-
-/// The disks for all five games, whose root grows.
-const ROOMY: &[Disk] = &[
+/// [`DISKS`] with 512 MiB of room after the root, for a bundle of every game:
+/// each unpacks to 30 MB and more, and the root of a test image leaves room for
+/// three or four.
+const ROOMY_DISKS: &[Disk] = &[
     Disk {
         label: image::ROOT_LABEL,
-        kib: ROOM_KIB,
+        kib: 512 * 1024,
         ..btrfs_disk(Bus::Virtio, 512, ROOT_ROOM, root_checked)
     },
-    Disk { fat: GAMES_FILES, ..bundle_files_disk(128 * 1024, LABEL) },
+    BUNDLES,
 ];
 
 /// The machine's graphics card with its tablet, as the desktop's other
@@ -98,7 +98,7 @@ pub const CASE: Case = Case {
     cpu_model: None,
     qemu: MACHINE,
     script: games_play,
-    disks: ROOMY,
+    disks: ROOMY_DISKS,
     second: None,
 };
 
@@ -300,15 +300,6 @@ pub(super) fn installs<'a>(
     Ok(())
 }
 
-/// Dukovo's root takes the room after it.
-fn grows_root(vm: &mut Vm) -> Result<(), String> {
-    unlock(vm)?;
-    answer_prompt(vm, "$", "clear; elevate rdisk --grow /devices/vda")?;
-    vm.expect_screen(&["/devices/vda3 grows from 512 MiB to 1 GiB."])?;
-    answer_prompt(vm, "$", "clear; elevate device resize max /system/settings")?;
-    vm.expect_screen(&["Resized device id 1 of '/system/settings' to "])
-}
-
 /// A game that opens on its field, which waits for the first key.
 fn waits(vm: &mut Vm) -> Result<(), String> {
     shown(vm, "a game that waits", playing)
@@ -383,7 +374,13 @@ fn played(vm: &mut Vm, game: &Game) -> Result<(), String> {
 
 fn games_play(vm: &mut Vm, case: &Case) -> Result<(), String> {
     owner_signs_in(vm, case)?;
-    grows_root(vm)?;
+    // The root grows over the disk's room, in use: its partition, then its
+    // Btrfs, named by a folder on it.
+    unlock(vm)?;
+    answer_prompt(vm, "$", "clear; elevate rdisk --grow /devices/vda")?;
+    vm.expect_screen(&["/devices/vda3 grows from 512 MiB to 1 GiB."])?;
+    answer_prompt(vm, "$", "clear; elevate device resize max /system/settings")?;
+    vm.expect_screen(&["Resized device id 1 of '/system/settings' to "])?;
     installs(vm, GAMES.map(|(id, _)| id))?;
     // readerd speaks from here on, for the desktop's reader as for the
     // console's.
@@ -432,11 +429,11 @@ mod tests {
     #[test]
     fn a_game_is_told_from_its_home_page() {
         let games = [
-            ("meander", "first-start"),
-            ("mosaic", "first-start"),
+            ("meander", "garden"),
+            ("mosaic", "large"),
             ("suits", "klondike"),
-            ("rubble", "first-start"),
-            ("zappers", "first-start"),
+            ("rubble", "field"),
+            ("zappers", "field"),
         ];
         for (game, played) in games {
             assert!(playing(&picture(game, played)), "{game}");

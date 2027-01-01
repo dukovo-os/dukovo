@@ -3,5 +3,5 @@
 
 # What AI clients hear of Atlas beside its actions, which are in commands/
 # (actionsd(8), ADR 1268).
-description = "The person's own files, those in the folder For everyone and those on drives: finds, lists, opens, copies, moves, renames and packs them, and puts them in the Trash and back. It does not read what is in a file, and has nothing that is hidden or on another computer."
+description = "The person's own files, those in the folder For everyone and those on drives: finds, lists, opens, copies, moves, renames and packs them, and puts them in the Trash and back. A search gives the lines of files that have the words looked for; nothing else is told of what is in a file. It has nothing that is hidden or on another computer."
 kinds = ["files"]

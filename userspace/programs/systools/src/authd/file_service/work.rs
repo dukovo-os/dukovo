@@ -219,7 +219,7 @@ fn looked_at(uid: u32) -> Result<(Asked, PlanWords), Refused> {
     check::is_fit(&asked, &person)?;
     // From here on nothing that is changed counts.
     let things = check::fill(&System, &mut asked, &person, wall_now());
-    let words = words(&things, &asked.plan, &names);
+    let words = words(&things, &asked.plan, &names)?;
     Ok((asked, words))
 }
 

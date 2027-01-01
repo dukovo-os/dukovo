@@ -11,7 +11,9 @@
 //! what the app hears. Notices of the file and of its folder wake it, once
 //! they have been quiet for a moment, so that a file is not read while it
 //! is half written; on macOS and Windows, where an app is only shown to its
-//! developer, it looks now and then instead. A change nobody hears of: [`Look::look`] compares,
+//! developer, it looks now and then instead. What other programs do to a
+//! file that docd(8) serves gives an app no notice, so docd says when to look
+//! at that one. A change nobody hears of: [`Look::look`] compares,
 //! [`Notices`] wakes.
 
 use std::ffi::OsString;
@@ -29,7 +31,7 @@ use super::follow::Located;
 use super::{FileErrorKind, FileRef, Seen, on_pool};
 use crate::log;
 use crate::subscription::stream::{Flow, Flowed};
-use notices::Notices;
+use notices::{BySystem, Notices};
 
 #[cfg_attr(not(any(target_os = "linux", target_os = "radix")), path = "watch/elsewhere.rs")]
 mod notices;
@@ -165,7 +167,10 @@ impl Watching {
 
 /// The changes of the file of `look`, for as long as they are taken.
 pub(crate) fn changes(look: Look) -> Flow {
-    let first = async move { Watching { look, notices: Notices::new() }.next().await };
+    let first = async move {
+        let notices = Notices::of(&look.file);
+        Watching { look, notices }.next().await
+    };
     Box::pin(Changes { next: Box::pin(first) })
 }
 
@@ -173,7 +178,7 @@ pub(crate) fn changes(look: Look) -> Flow {
 /// that nobody hears any more. What it was is for the caller to compare. It
 /// ends at once where the system gives no notices.
 pub(crate) async fn each_notice(path: PathBuf, hears: impl Fn() -> bool) {
-    let Some(mut notices) = Notices::new() else { return };
+    let Some(mut notices) = BySystem::new() else { return };
     loop {
         let looked = path.clone();
         let (ready, back) = on_pool(move || {
@@ -222,9 +227,11 @@ crate::recording::kept::own_variants!(FileChange { Changed, Removed; Renamed(fil
 mod tests {
     use std::fs;
     use std::future::poll_fn;
+    use std::path::PathBuf;
 
     use tokio::time::timeout;
 
+    use super::super::service::stand_in::StandIn;
     use super::super::tests::Folder;
     use super::notices::QUIET;
     use super::*;
@@ -380,6 +387,48 @@ mod tests {
             }
             fs::write(&path, "one").unwrap();
             assert_eq!(soon(&mut flow).await, FileChange::Changed);
+        });
+    }
+
+    /// The file `plans.txt` of the person's, which holds "one", and the same
+    /// as the app has it that they opened it with and that read it.
+    fn opened(docd: &StandIn) -> (PathBuf, FileRef) {
+        let theirs = docd.file("plans.txt", b"one");
+        let ticket = docd.service.ticket(&[FileRef::at(&theirs)], true).unwrap();
+        let file = docd.service.take(ticket, true).unwrap().remove(0);
+        assert_eq!(file.read_blocking().unwrap(), b"one");
+        (theirs, file)
+    }
+
+    #[test]
+    fn a_file_that_docd_serves_is_looked_at_when_docd_says_so() {
+        let docd = StandIn::new(true);
+        let (theirs, file) = opened(&docd);
+        let served = file.path();
+        watching(&file, async |mut flow| {
+            fs::write(&theirs, "two, longer").unwrap();
+            nothing_more(&mut flow).await;
+            docd.tells(&served, None);
+            assert_eq!(soon(&mut flow).await, FileChange::Changed);
+            // docd says it once too often.
+            docd.tells(&served, None);
+            nothing_more(&mut flow).await;
+            docd.throws(&served);
+            docd.tells(&served, None);
+            assert_eq!(soon(&mut flow).await, FileChange::Removed);
+        });
+    }
+
+    #[test]
+    fn a_file_that_docd_followed_no_more_is_looked_at_and_followed_again() {
+        let docd = StandIn::new(true);
+        let (theirs, file) = opened(&docd);
+        watching(&file, async |mut flow| {
+            fs::write(&theirs, "two, longer").unwrap();
+            docd.lets_go();
+            assert_eq!(soon(&mut flow).await, FileChange::Changed);
+            nothing_more(&mut flow).await;
+            assert!(docd.is_followed(&file.path()));
         });
     }
 

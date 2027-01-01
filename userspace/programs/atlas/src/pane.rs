@@ -44,6 +44,17 @@ use crate::window::Atlas;
 
 pub use self::earlier::Moments;
 
+/// What is open in front of the files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Front {
+    /// Nothing.
+    Nothing,
+    /// A menu, which goes by itself.
+    Menu,
+    /// Something that asks the person about what is chosen.
+    Asks,
+}
+
 /// Which pane, in all windows: it keeps its number when its tab goes to
 /// another one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -141,6 +152,13 @@ pub struct Pane {
     /// The row that was made here which the person gives a name now, and
     /// the act that Escape undoes there.
     naming: Option<(Name, Option<u64>)>,
+    /// What arrived while a menu was open, for when it is gone.
+    held: Option<Vec<Name>>,
+    /// The number of the work whose files are expected.
+    expected_of: u64,
+    /// The number of the work that had been asked for last when the person
+    /// last chose rows here.
+    chosen_after: u64,
     /// How the place is to be once its rows are there.
     coming: Option<Left>,
     looking: Option<Looking>,
@@ -160,6 +178,20 @@ impl Pane {
     pub fn at(place: Where, coming: Left, common: &Common) -> Pane {
         let view = common.view(&place);
         Pane::with(History::at(place), view, coming)
+    }
+
+    /// A pane at the last of `places`, which was at those before it, the
+    /// oldest first; one at the top of the disk for none. It rests.
+    #[must_use]
+    pub fn along(places: Vec<Where>, common: &Common) -> Pane {
+        let mut places = places.into_iter();
+        let first = places.next().unwrap_or_else(|| Where::Folder("/".into()));
+        let mut history = History::at(first);
+        for place in places {
+            history.go(place, Left::default());
+        }
+        let view = common.view(history.now());
+        Pane::with(history, view, Left::default())
     }
 
     /// This pane, which rests yet, with the largest first until it goes
@@ -183,6 +215,9 @@ impl Pane {
             beneath: None,
             folded: Folded::default(),
             naming: None,
+            held: None,
+            expected_of: 0,
+            chosen_after: 0,
             coming: Some(coming),
             looking: None,
             gone: None,
@@ -294,7 +329,7 @@ impl Pane {
         self.own.get(key)
     }
 
-    /// What is chosen, in the order of the list.
+    /// What is chosen, in the order in which it was.
     #[must_use]
     pub fn chosen_items(&self) -> Vec<Arc<Item>> {
         self.own.chosen_items()
@@ -452,13 +487,15 @@ impl Pane {
 
     /// Takes in what the reader of the list `list` found. True once the place
     /// it lists is read.
-    pub fn hear(&mut self, list: ListId, news: News, cx: &mut Cx<Atlas>) -> bool {
+    ///
+    /// What arrives is chosen as `front` allows.
+    pub fn hear(&mut self, list: ListId, news: News, front: Front, cx: &mut Cx<Atlas>) -> bool {
         if list != self.list() {
             return self.hear_beside(list, news, cx);
         }
         let (heard, is_read) = self.own.hear(news, cx);
         if let Some(arrived) = heard.arrived {
-            self.arrived(arrived, cx);
+            self.arrived(arrived, front, cx);
         }
         self.come(cx);
         if is_read {
@@ -500,10 +537,32 @@ impl Pane {
         self.own.chosen.select_keys(names);
     }
 
-    /// These names are being made: they are chosen and brought in sight once
-    /// they are there.
-    /// The person then gives the first of them its name, if `then` says so.
-    pub fn expect(&mut self, names: Vec<Name>, then: Naming, cx: &mut Cx<Atlas>) {
+    /// The person chose rows here, when the work with the number `after` was
+    /// the last that had been asked for.
+    pub fn chose(&mut self, after: u64) {
+        self.chosen_after = after;
+    }
+
+    /// No work is known here: the numbers of what was are of another window.
+    pub fn has_no_work(&mut self) {
+        (self.chosen_after, self.expected_of) = (0, 0);
+        self.naming = None;
+    }
+
+    /// These names were made by the work with the number `of`: they are
+    /// chosen and brought in sight once they are there, unless the person
+    /// chose others since they asked for it, or what is in `front` is about
+    /// the files. Under a menu they wait until it is gone. The person then
+    /// gives the first of them its name, if `then` says so.
+    pub fn expect(
+        &mut self,
+        names: Vec<Name>,
+        of: u64,
+        then: Naming,
+        front: Front,
+        cx: &mut Cx<Atlas>,
+    ) {
+        self.expected_of = of;
         let Some(rows) = self.own.rows_mut() else { return };
         let first = names.first().cloned();
         self.naming = match then {
@@ -512,16 +571,37 @@ impl Pane {
             Naming::OrUndo(act) => first.map(|name| (name, act)),
         };
         if let Some(arrived) = rows.expect(names).arrived {
-            self.arrived(arrived, cx);
+            self.arrived(arrived, front, cx);
         }
     }
 
-    fn arrived(&mut self, names: Vec<Name>, cx: &mut Cx<Atlas>) {
+    /// The menu in front of the files is gone: what arrived under it is taken
+    /// in, as `front` is then.
+    pub fn uncovered(&mut self, front: Front, cx: &mut Cx<Atlas>) {
+        if let Some(names) = self.held.take() {
+            self.arrived(names, front, cx);
+        }
+    }
+
+    fn arrived(&mut self, names: Vec<Name>, front: Front, cx: &mut Cx<Atlas>) {
+        if front == Front::Asks || self.chosen_after >= self.expected_of {
+            self.naming = None;
+            return;
+        }
+        if front == Front::Menu {
+            self.held = Some(names);
+            return;
+        }
         let named = self.naming.as_ref().map(|(name, _)| name).filter(|name| names.contains(name));
         if let Some(name) = named {
             cx.edit_row(self.list(), Arc::clone(name));
         }
         self.point_to(names, cx);
+    }
+
+    /// The person gives a name to a row that has one already.
+    pub fn names_another(&mut self) {
+        self.naming = None;
     }
 
     /// The act to undo if the row `key` was made for the person to name it

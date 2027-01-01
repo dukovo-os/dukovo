@@ -37,6 +37,15 @@
 //! hold a second lock, which faults never take, for the whole call, so
 //! that one stopped partway is still not split by another write or cut:
 //! an `O_APPEND` write stays in one piece.
+//!
+//! Programs may have pages of the cache in their page tables
+//! ([`windows`]). The lock decides what happens to such a page as well:
+//! none is written back while a program can store to it, and none goes
+//! while a program can see it.
+
+#[cfg(any(test, feature = "host"))]
+pub mod fake;
+pub mod windows;
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -45,6 +54,9 @@ use radix_block::pagemap::PageMap;
 use radix_block::{PAGE_SIZE, Page, Wanted};
 use radix_sync::{Mutex, MutexGuard};
 
+pub use self::windows::{
+    AROUND, Ask, Entries, FrameOf, MapFile, MapNode, Mapped, Place, Room, Window, Windows,
+};
 use crate::{APPEND, Error, In, Out, Result, mem};
 
 const PAGE: u64 = PAGE_SIZE as u64;
@@ -223,6 +235,19 @@ pub trait Backing {
 struct Slot {
     page: CachePage,
     dirty: bool,
+    /// A program may have an entry for it. It may say so when none has one
+    /// any more, never the reverse.
+    mapped: bool,
+    /// A program may be able to store to it, as `mapped` says it: only
+    /// while it is dirty. Its bytes are then not looked at as a slice.
+    writable: bool,
+}
+
+impl Slot {
+    /// A page as the disk has it.
+    fn clean(page: CachePage) -> Slot {
+        Slot { page, dirty: false, mapped: false, writable: false }
+    }
 }
 
 struct State {
@@ -237,23 +262,6 @@ struct State {
 }
 
 impl State {
-    /// Drops up to `max` clean pages, and returns how many went.
-    fn shrink(&mut self, max: usize) -> usize {
-        let mut dropped = 0;
-        self.pages.retain(
-            |_, slot| {
-                if dropped < max && !slot.dirty {
-                    dropped += 1;
-                    false
-                } else {
-                    true
-                }
-            },
-            drop,
-        );
-        dropped
-    }
-
     /// Notes `pages` made dirty, counting them in [`dirty_pages`] if the
     /// file is on a disk.
     fn dirtied(&mut self, pages: usize, backing: &dyn Backing) {
@@ -287,6 +295,8 @@ pub struct FileCache {
     /// Held by a write or size change for the whole call, while `state`
     /// may be let go to make a page of the caller's memory.
     writing: Mutex<()>,
+    /// Where programs see its pages. Locked after `state`.
+    windows: Windows,
 }
 
 impl Drop for FileCache {
@@ -326,6 +336,7 @@ impl FileCache {
                 modified,
             }),
             writing: Mutex::new(()),
+            windows: Windows::new(),
         }
     }
 
@@ -373,6 +384,12 @@ impl FileCache {
         self.state.lock().counted
     }
 
+    /// The frame of page `index`, and whether it is dirty, for the tests.
+    #[cfg(test)]
+    pub(crate) fn frame_of(&self, index: u64) -> Option<(u64, bool)> {
+        self.state.lock().pages.get(index).map(|slot| (slot.page.phys(), slot.dirty))
+    }
+
     /// Whether some pages wait to be written back.
     pub fn is_dirty(&self) -> bool {
         self.state.lock().dirty > 0
@@ -411,7 +428,11 @@ impl FileCache {
             let n = (PAGE_SIZE - within).min(len - *done);
             // A page in memory, the common case, is looked up once.
             let copied = if let Some(slot) = state.pages.get(index) {
-                out.put_now(*done, &slot.page.bytes()[within..within + n])?
+                if slot.writable {
+                    put_shared(out, *done, &slot.page, within, n)?
+                } else {
+                    out.put_now(*done, &slot.page.bytes()[within..within + n])?
+                }
             } else {
                 let last = (offset + len as u64 - 1) / PAGE;
                 match load_run(&mut state, index, last, &mut most, backing)? {
@@ -549,8 +570,11 @@ impl FileCache {
                 stopped = Some(Err(err));
                 break;
             }
-            let bytes = &mut slot.page.bytes_mut()[within..within + n];
-            let copied = data.get_now(from + done, bytes);
+            let copied = if slot.writable {
+                get_shared(data, from + done, &mut slot.page, within, n)
+            } else {
+                data.get_now(from + done, &mut slot.page.bytes_mut()[within..within + n])
+            };
             if !matches!(copied, Ok(true)) {
                 if made {
                     // The page holds none of the file's bytes: it goes,
@@ -562,7 +586,7 @@ impl FileCache {
                     // the file go to the disk with the page, and those
                     // past its end are zeroed again, as all past it are.
                     let inside = size.saturating_sub(at).min(n as u64) as usize;
-                    bytes[inside..].fill(0);
+                    slot.page.zero(within + inside..within + n);
                     if inside > 0 && !core::mem::replace(&mut slot.dirty, true) {
                         state.dirtied(1, backing);
                         *dirtied += 1;
@@ -612,6 +636,7 @@ impl FileCache {
             // last page past the end is zeroed, so growing later reads
             // zeros there.
             let first_gone = size.div_ceil(PAGE);
+            state.unmap(first_gone..u64::MAX, &self.windows);
             let mut lost_dirty = 0;
             state.pages.retain(
                 |index, slot| {
@@ -629,7 +654,7 @@ impl FileCache {
             if within != 0
                 && let Some(slot) = state.pages.get_mut(size / PAGE)
             {
-                slot.page.bytes_mut()[within..].fill(0);
+                slot.page.zero(within..PAGE_SIZE);
             }
             state.size = size;
             backing.truncate(size)?;
@@ -669,6 +694,7 @@ impl FileCache {
     pub fn replaced(&self, from: u64, to: u64, size: u64, backing: &dyn Backing) {
         let mut state = self.state.lock();
         let (first, end) = (from / PAGE, to.div_ceil(PAGE));
+        state.unmap(first..end, &self.windows);
         let mut lost_dirty = 0;
         state.pages.retain(
             |index, slot| {
@@ -707,7 +733,11 @@ impl FileCache {
                 continue;
             }
             let mut n = 1;
-            while n < most && pages.get(found + n as u64).is_some_and(|slot| slot.dirty) {
+            let mut writable = first.writable;
+            while n < most
+                && let Some(slot) = pages.get(found + n as u64).filter(|slot| slot.dirty)
+            {
+                writable |= slot.writable;
                 n += 1;
             }
             // A run longer than the stack holds is listed on the heap, or
@@ -721,6 +751,10 @@ impl FileCache {
             }
             let last = found + n as u64 - 1;
             index = last + 1;
+            if writable {
+                windows::hold_still(pages, found..index, *size, &self.windows);
+            }
+            let Some(first) = pages.get(found) else { continue };
             let page = |at: u64| pages.get(at).map_or(&*first.page, |slot| &*slot.page);
             let len = page_len(last, *size);
             let written = match &mut long {
@@ -759,15 +793,16 @@ impl FileCache {
         }
     }
 
-    /// Drops clean pages, which the disk has, as many as are `wanted`. Pages
-    /// of a file without a disk are never dropped. A cache whose lock is
-    /// held is passed over, as while it is written back or a writer that
+    /// Drops clean pages, which the disk has, as many as are `wanted`, and
+    /// those that programs have mapped as far as it [reaches](Wanted::reach).
+    /// Pages of a file without a disk are never dropped. A cache whose lock
+    /// is held is passed over, as while it is written back or a writer that
     /// holds it waits for memory.
     pub fn shrink(&self, wanted: &mut Wanted, backing: &dyn Backing) {
         if backing.persistent()
-            && let Some(mut state) = wanted.hold(&self.state)
+            && let Some(state) = wanted.hold(&self.state)
         {
-            wanted.count(state.shrink(wanted.left()));
+            windows::shrink(state, &self.windows, wanted);
         }
     }
 
@@ -776,7 +811,7 @@ impl FileCache {
     /// cache.
     pub fn forget(&self, backing: &dyn Backing) {
         if backing.persistent() {
-            self.state.lock().shrink(usize::MAX);
+            windows::forget(self.state.lock(), &self.windows);
         }
     }
 }
@@ -804,7 +839,7 @@ fn load<'s>(
             backing.read_pages(index, &mut page, len, &mut more)?;
             radix_hw::device_wrote(page.bytes_mut());
         }
-        state.pages.insert(index, Slot { page, dirty: false }).map_err(|_| Error::NoMemory)?;
+        state.pages.insert(index, Slot::clean(page)).map_err(|_| Error::NoMemory)?;
     }
     Ok(state.pages.get_mut(index))
 }
@@ -879,7 +914,7 @@ fn load_run<'s>(
     for (at, mut page) in (index..).zip(pages.into_iter().take(read.max(1))) {
         radix_hw::device_wrote(page.bytes_mut());
         if state.pages.get(at).is_none() {
-            state.pages.insert(at, Slot { page, dirty: false }).map_err(|_| Error::NoMemory)?;
+            state.pages.insert(at, Slot::clean(page)).map_err(|_| Error::NoMemory)?;
         }
     }
     Ok(state.pages.get_mut(index))
@@ -896,7 +931,62 @@ fn keep(pages: &mut PageMap<Slot>, size: u64, index: u64, at: u64, bytes: &[u8])
     let Ok(mut page) = CachePage::new() else { return false };
     let n = len.min(bytes.len());
     page.bytes_mut()[..n].copy_from_slice(&bytes[..n]);
-    pages.insert(at, Slot { page, dirty: false }).is_ok()
+    pages.insert(at, Slot::clean(page)).is_ok()
+}
+
+/// The bytes copied at once between a page that a program can store to and
+/// memory that cannot take them from its frame.
+const STEP: usize = 256;
+
+/// Copies `len` bytes of `page`, which a program may be changing, from its
+/// byte `within` to `at` bytes from the start of `out`, as
+/// [`Out::put_now`] copies.
+fn put_shared(
+    out: &mut dyn Out,
+    at: usize,
+    page: &Page,
+    within: usize,
+    len: usize,
+) -> Result<bool> {
+    if let Some(copied) = out.put_frames_now(at, page.phys() + within as u64, len) {
+        return copied;
+    }
+    let mut buffer = [0; STEP];
+    let mut done = 0;
+    while done < len {
+        let n = (len - done).min(STEP);
+        page.read(within + done, &mut buffer[..n]);
+        if !out.put_now(at + done, &buffer[..n])? {
+            return Ok(false);
+        }
+        done += n;
+    }
+    Ok(true)
+}
+
+/// Copies `len` bytes of `data` from `at` to the byte `within` of `page`,
+/// which a program may be changing, as [`In::get_now`] copies.
+fn get_shared(
+    data: &dyn In,
+    at: usize,
+    page: &mut Page,
+    within: usize,
+    len: usize,
+) -> Result<bool> {
+    if let Some(copied) = data.get_frames_now(at, page.phys() + within as u64, len) {
+        return copied;
+    }
+    let mut buffer = [0; STEP];
+    let mut done = 0;
+    while done < len {
+        let n = (len - done).min(STEP);
+        if !data.get_now(at + done, &mut buffer[..n])? {
+            return Ok(false);
+        }
+        page.write(within + done, &buffer[..n]);
+        done += n;
+    }
+    Ok(true)
 }
 
 /// Zeroes `len` bytes of `out` from `at`, without waiting for a page, as
@@ -922,33 +1012,38 @@ fn zero_gap(state: &mut State, from: u64, to: u64, backing: &dyn Backing) -> Res
         return Ok(());
     }
     // The page holding the old end: its bytes past the end are zero
-    // already (reads zero them, `set_size` zeroes them on a cut), but on
-    // a disk with this page not cached they may not be.
+    // already (reads zero them, `set_size` zeroes them on a cut), unless a
+    // program that has it mapped stored there; on a disk with this page not
+    // cached they may not be either.
     let first_whole = from.div_ceil(PAGE);
-    if !from.is_multiple_of(PAGE) && backing.persistent() {
-        let index = from / PAGE;
-        let within = (from % PAGE) as usize;
-        if let Some(slot) = load(state, index, backing, true, true)? {
-            // Those bytes are past the end, so zeroing them changes no
-            // byte of the file even if there is no room to write it.
-            slot.page.bytes_mut()[within..].fill(0);
-            if !slot.dirty {
-                backing.reserve_pages(1)?;
-                slot.dirty = true;
-                state.dirtied(1, backing);
-            }
+    let index = from / PAGE;
+    let within = (from % PAGE) as usize;
+    if within != 0 && !backing.persistent() {
+        if let Some(slot) = state.pages.get_mut(index) {
+            slot.page.zero(within..PAGE_SIZE);
+        }
+    } else if within != 0
+        && let Some(slot) = load(state, index, backing, true, true)?
+    {
+        // Those bytes are past the end, so zeroing them changes no byte of
+        // the file even if there is no room to write it.
+        slot.page.zero(within..PAGE_SIZE);
+        if !slot.dirty {
+            backing.reserve_pages(1)?;
+            slot.dirty = true;
+            state.dirtied(1, backing);
         }
     }
     if !backing.persistent() {
-        // Holes read as zeros already, and cached pages past the end were
-        // zeroed when the file was cut.
+        // Holes read as zeros already.
         return Ok(());
     }
     // Up to the end of the page of `to`: what of it lies past `to` is past
     // the end of the file, and must read as zeros too when it grows.
     let last_whole = to.div_ceil(PAGE);
     if first_whole < last_whole {
-        // Cached pages in the gap are zeroed in memory too.
+        // Cached pages in the gap are zeroed in memory too. No program has
+        // one: they are past the end.
         let mut index = first_whole;
         while let Some((found, _)) = state.pages.next(index) {
             if found >= last_whole {

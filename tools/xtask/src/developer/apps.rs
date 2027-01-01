@@ -274,6 +274,7 @@ fn root(ctx: &Ctx, apps: &[App]) -> Result<String> {
         &profile(&text)
             .map_err(|error| Error::new(format!("{} cannot be read: {error}", sample.display())))?,
     );
+    out.push_str(&without_debug_info(apps));
     Ok(out)
 }
 
@@ -282,6 +283,16 @@ fn profile(text: &str) -> std::result::Result<String, toml::de::Error> {
     let manifest: toml::Table = text.parse()?;
     let profile = manifest.into_iter().filter(|(name, _)| name == "profile");
     Ok(format!("\n{}", profile.collect::<toml::Table>()))
+}
+
+/// The profiles that leave the debug info out of the apps' programs. Each has
+/// two, which would hold all of DukUI's again: 25 GB for all apps, more than
+/// CI's machines have left. The crates keep theirs, so that they are the ones
+/// that the programs' tests built.
+fn without_debug_info(apps: &[App]) -> String {
+    let profile =
+        |app: &App| format!("\n[profile.dev.package.{}]\nstrip = \"debuginfo\"\n", app.name);
+    apps.iter().map(profile).collect()
 }
 
 #[cfg(test)]
@@ -317,5 +328,10 @@ mod tests {
         let names: Vec<&str> = apps.iter().map(|app| app.name.as_str()).collect();
         assert_eq!(names, ["notes", "notes-step-1", "notes-step-2", "new-app"]);
         assert_eq!(apps[2].layers.len(), 2);
+        let profiles: toml::Table = without_debug_info(&apps).parse().unwrap();
+        for app in &apps {
+            let own = &profiles["profile"]["dev"]["package"][&app.name];
+            assert_eq!(own["strip"].as_str(), Some("debuginfo"), "{}", app.name);
+        }
     }
 }

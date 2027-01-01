@@ -137,6 +137,58 @@ fn number_formats_and_selects_as_fluent_defines_it() {
 }
 
 #[test]
+fn a_plural_is_found_for_a_number_with_more_digits_than_fit_in_64_bits() {
+    let text = Text::message_in(
+        "size",
+        "size = { NUMBER($n, minimumFractionDigits: 60) ->\n    \
+         [one] one\n   *[other] other\n}\n    \
+         .endless = { NUMBER($n, minimumFractionDigits: 99999999999999999999) ->\n    \
+         [one] one\n   *[other] other\n}\n    \
+         .written = { 1.00000000000000000000000000000000 ->\n    \
+         [one] one\n   *[other] other\n}\n",
+    );
+    let english = Translations::english();
+    for value in [1.0, 0.5] {
+        let text = text.clone().arg("n", value);
+        // English has its form for one of a whole 1 with no digit after it.
+        assert_eq!(english.format(&text), "other");
+        assert_eq!(english.attribute(&text, "endless").as_deref(), Some("other"));
+        assert_eq!(english.attribute(&text, "written").as_deref(), Some("other"));
+    }
+}
+
+#[test]
+fn a_message_with_too_many_parts_in_a_choice_by_a_literal_gives_way_to_english() {
+    let parts = "{ $n }".repeat(101);
+    for literal in ["1", "\"one\"", "{ 1 }", "{ \"one\" }"] {
+        let mut catalog = Catalog::new();
+        catalog.add("de", format!("m = {{ {literal} ->\n   *[other] {parts}\n}}\n"));
+        let translations = Translations::new(&["de"], &catalog);
+        let text = Text::message_in("m", "m = English\n").arg("n", 1);
+        assert_eq!(translations.format(&text), "English", "{literal}");
+    }
+}
+
+#[test]
+fn a_number_has_no_more_digits_than_a_hundred_after_the_separator() {
+    let shown = |options: &str, value: f64| {
+        let mut catalog = Catalog::new();
+        catalog.add("en-US", format!("m = {{ NUMBER($n, {options}) }}\n"));
+        plain(&Translations::new(&["en-US"], &catalog).format(&Text::message("m").arg("n", value)))
+    };
+    let hundred = format!("1.{}", "0".repeat(100));
+    let endless = "minimumFractionDigits: 99999999999999999999";
+    assert_eq!(shown(endless, 1.0), hundred);
+    // What ICU4X does not format, Fluent writes by itself.
+    assert_eq!(shown(&format!("{endless}, minimumSignificantDigits: 3"), 1.0), hundred);
+    assert_eq!(shown(&format!("{endless}, style: \"currency\""), 1.0), hundred);
+    assert_eq!(shown(endless, f64::NAN), "NaN");
+    assert_eq!(shown("maximumFractionDigits: 99999999999999999999", 1.5), "1.5");
+    let before = "minimumIntegerDigits: 99999999999999999999, useGrouping: \"false\"";
+    assert_eq!(shown(before, 1.0), format!("{}1", "0".repeat(20)));
+}
+
+#[test]
 fn a_language_the_catalog_lacks_reads_english() {
     let translations = Translations::new(&["ja", "en-US"], &catalog());
     assert_eq!(plain(&translations.format(&greeting())), "Hello, Ana");
@@ -397,6 +449,20 @@ fn two_messages_with_one_key_are_told_with_their_lines() {
 fn a_file_that_is_not_fluent_fails() {
     let found = problems("note-hello = { \n");
     assert!(found.iter().any(|line| line.contains("is not valid Fluent")), "{found:?}");
+}
+
+#[test]
+fn an_escape_cut_off_by_a_letter_of_any_length_fails_and_keeps_the_other_messages() {
+    for letter in ["g", "é", "€", "👍"] {
+        let file = format!("cut = {{ \"\\u00{letter}\" }}\nnote-hello = Hallo, {{ $name }}\n");
+        let found = problems(&file);
+        assert!(found.iter().any(|line| line.contains("is not valid Fluent")), "{found:?}");
+        let mut catalog = Catalog::new();
+        catalog.add("de", file);
+        let translations = Translations::new(&["de"], &catalog);
+        let hello = Text::message("note-hello").arg("name", "Ada");
+        assert_eq!(translations.format(&hello), "Hallo, \u{2068}Ada\u{2069}");
+    }
 }
 
 #[test]

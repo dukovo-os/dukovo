@@ -13,7 +13,7 @@
 use std::path::{Path, PathBuf};
 
 use app_build::bundle;
-use app_build::{Context, Error, Result};
+use app_build::{Error, Result};
 use manifest::bundle::permissions::{self, Permission, Takes};
 use serde_json::json;
 use toml_edit::{DocumentMut, Item, Table, TableLike, Value};
@@ -22,6 +22,7 @@ use crate::Env;
 use crate::advice::{Advice, Place, Refusal};
 use crate::cli::{Command, Given, Group, flag, nearest};
 use crate::outside;
+use crate::project::init::with_line_ends_of;
 use crate::say::{Say, Tone, printable, wrap};
 use crate::work;
 
@@ -318,7 +319,8 @@ fn people_read(permission: &Permission, why: &str) -> String {
 
 fn save(folder: &Path, document: &DocumentMut) -> Result<()> {
     let path = folder.join(bundle::FILE);
-    std::fs::write(&path, document.to_string()).context(|| format!("writing {}", path.display()))
+    let old = outside::read(&path, BUNDLE_MOST)?;
+    outside::replace(&path, with_line_ends_of(&old, document.to_string()).as_bytes())
 }
 
 fn add(env: &Env, given: &Given) -> Result<()> {
@@ -709,6 +711,18 @@ extra = \"data\"
     }
 
     #[test]
+    fn a_change_takes_the_place_of_the_file_and_is_never_written_into_it() {
+        let folder = Scratch::new("permissions-whole");
+        folder.write(bundle::FILE, BUNDLE);
+        let before = folder.0.join("before");
+        std::fs::hard_link(folder.0.join(bundle::FILE), &before).unwrap();
+        save(&folder.0, &document("id = \"org.example.notes\"\n")).unwrap();
+        let read = |path: &Path| std::fs::read_to_string(path).unwrap();
+        assert_eq!(read(&folder.0.join(bundle::FILE)), "id = \"org.example.notes\"\n");
+        assert_eq!(read(&before), BUNDLE);
+    }
+
+    #[test]
     fn the_list_shows_what_people_read_what_was_refused_and_what_is_unused() {
         let say = plain();
         let all = asked(&document(
@@ -754,5 +768,16 @@ extra = \"data\"
             "\nNotes asks for 1 thing it has not used in its last 5 runs:\n\n\
              \x20 clipboard.read    dukovo permissions remove clipboard.read"
         );
+    }
+
+    #[test]
+    fn a_bundle_toml_with_crlf_line_ends_keeps_them() {
+        let folder = Scratch::new("permissions-crlf");
+        folder.write("bundle.toml", &BUNDLE.replace('\n', "\r\n"));
+        let mut changed = document(BUNDLE);
+        changed["name"] = toml_edit::value("Other");
+        save(&folder.0, &changed).unwrap();
+        let text = folder.text("bundle.toml");
+        assert_eq!(text.matches("\r\n").count(), text.matches('\n').count(), "{text:?}");
     }
 }

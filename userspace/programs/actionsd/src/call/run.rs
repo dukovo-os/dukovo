@@ -6,8 +6,8 @@
 use std::time::Duration;
 
 use dukui_actions_protocol::{
-    Call, CallNumber, Client, Digest, End, FromApp, Go, Message, NAMES_MOST, Shown, Target, ToApp,
-    Touched,
+    Call, CallNumber, Client, ClientApp, Digest, End, FromApp, Go, Message, NAMES_MOST, Shown,
+    Target, ToApp, Touched,
 };
 use serde_json::Value;
 
@@ -137,12 +137,18 @@ impl Calls {
         peer.last += 1;
         let call = peer.last;
         peer.holds(open.bytes);
+        // Another app does nothing for a client that no sandbox holds it to,
+        // and may be of an earlier DukUI, which has no word for this.
+        let is_system = state.catalog.app(&app).is_some_and(|app| app.from == From::Sealed);
+        let of = open.who.app().filter(|_| is_system);
+        let of = of.map(|app| ClientApp { id: app.id.clone(), key: app.key.clone() });
         let message = match &open.kind {
             Kind::Call(order) | Kind::Watch { order, .. } => ToApp::Call(Call {
                 call,
                 client: Client {
                     number: open.client,
                     name: open.who.name.clone(),
+                    app: of,
                     key: state.clients.key(&open.who.identity),
                 },
                 action: order.action.0.clone(),

@@ -39,11 +39,19 @@ const HELPED: f64 = 45.0;
 /// The strip of the board on the table.
 pub(super) fn strip() -> Element<AppCommand> {
     responsive(|window: &Mosaic, room: Room| match &window.played {
-        Some(played) => of(window, played, room.width()),
+        Some(played) => versions(window, played, room.width()),
         None => Element::empty(),
     })
     .height(Length::Fixed(HIGH))
     .extend_glass()
+}
+
+/// The strip as it is in a `width` that English words have room in, and after
+/// it as it is in each narrower one, for longer words and larger ones.
+fn versions(window: &Mosaic, played: &Played, width: f64) -> Element<AppCommand> {
+    let narrower = [NAMED, WITH_KEYS, NAMED_WHEN_OVER, WITH_PAUSE, WITH_TIME, WITH_WORD];
+    let narrower = narrower.into_iter().map(|least| least - 1.0).filter(|less| *less < width);
+    first_fit(std::iter::once(width).chain(narrower).map(|width| of(window, played, width)))
 }
 
 fn of(window: &Mosaic, played: &Played, width: f64) -> Element<AppCommand> {
@@ -71,12 +79,8 @@ fn of(window: &Mosaic, played: &Played, width: f64) -> Element<AppCommand> {
 /// The mark of a game that was played with help: the star alone where there
 /// is no room for the words.
 fn helped(width: f64) -> Element<AppCommand> {
-    let words = (width >= WITH_KEYS).then(|| {
-        text(t!("with-help"))
-            .style(TextStyle::body().size(12.0))
-            .color(Token::Highlight)
-            .single_line()
-    });
+    let words = (width >= WITH_KEYS)
+        .then(|| text(t!("with-help")).style(TextStyle::body().size(12.0)).single_line());
     row![dukui::icon::decorative("starred"), words]
         .spacing(5.0)
         .align(Align::Center)

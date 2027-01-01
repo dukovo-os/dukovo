@@ -792,6 +792,8 @@ dev-apps-none = None. `dukovo new` begins an app, and `dukovo run` in its folder
 dev-folder-gone = Its folder { $folder } is gone
 dev-data = { $size } of its own data
 dev-network = may use the network
+dev-show-folder = Show its folder
+dev-show-folder-named = Show its folder { $name }
 dev-remove = Remove...
 dev-remove-named = Remove... { $name }
 dev-remove-question = Remove { $name }?
@@ -1108,6 +1110,10 @@ documents-room-none = None yet, and { $most } at the most for each app
 documents-room-taken = { $size }, and { $most } at the most for each app
 # What the screen reader calls the bar beside an app's name.
 documents-share = { $app }, of all earlier versions
+# The row of the versions that were found again on a drive without saying whose
+# they are, and the same in the lines below: "Clear the earlier versions of …".
+documents-unknown-app = Unknown app
+documents-of-unknown-app = an unknown app
 documents-clear = Clear
 documents-clear-of = Clear the earlier versions of { $app }
 documents-clear-ask = Clear the earlier versions of { $app }?
@@ -1138,7 +1144,7 @@ documents-open-of = Open { $title }
 documents-delete = Delete
 documents-delete-of = Delete { $title }
 documents-delete-ask = Delete { $title }?
-documents-delete-note = It was never saved, so nothing of it is left then.
+documents-delete-note = It was never saved, so you cannot get it back. The app deletes it the next time you use it.
 documents-delete-leave = Keep it
 documents-no-app = The app is not on this computer any more
 documents-not-opened = The app did not start: { $why }

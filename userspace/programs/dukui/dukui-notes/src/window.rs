@@ -261,7 +261,7 @@ impl Component for NotesWindow {
                     editor,
                 ),
             ]
-            .min_width(220.0),
+            .min_width(200.0),
         ];
         col![self.menus(open), panes.height(Length::Fill)]
             .window_title(open.map(|note| t!("note-window-title", title = title_of(note))))

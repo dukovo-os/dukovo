@@ -46,7 +46,11 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     asks with the request frames how many the window server drew, how
     many of them were late and how long the longest took.
 
-    Version 7 adds the mouse: with the request mouse a test moves one by
+    Version 7 sends a window's tree in a file, with the event tree_file
+    in place of the events tree_part: a tree may be larger than all that
+    a connection holds of what the test has yet to read.
+
+    Version 8 adds the mouse: with the request mouse a test moves one by
     counts, as often as a mouse for games reports, for a program that
     holds the pointer and hears the mouse's own motion.
 
@@ -55,7 +59,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     nothing to any other protocol.
   </description>
 
-  <interface name="dukovo_test_input_v1" version="7">
+  <interface name="dukovo_test_input_v1" version="8">
     <description summary="input and windows, for a test">
       The global a test program binds. A program that binds it more than
       once has each object told of the windows and sends input of its
@@ -143,18 +147,20 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <description summary="ask for a window's accessibility tree">
         The window server sends the tree of the window of the number, as
         its program last described it (dukovo-accessibility(7)): the
-        events tree_part, as many as the tree needs, then the event
-        tree. The tree is whole: the window server has put the updates
+        event tree_file, or to a test of a version before 7 the events
+        tree_part, as many as the tree needs, then the event tree. The tree is whole: the window server has put the updates
         the program sent, the first with the whole tree and those after
         it with what changed, together. A window of no such number, and
         one whose program does not describe it, has no tree: the event
-        tree says so, with no part before it. While the window's program
+        tree says so, with no file and no part before it. While the window's program
         is asked for its tree and has yet to send it, as it is just
         after a test binds, the answer waits until the tree comes, or
         is none if the window goes or its program stops describing it
         first. It is none too, and does not wait, for a window that
         nobody can see, as one behind another, whose program sends
-        nothing until it shows.
+        nothing until it shows. While a popup of the window has a place
+        and no pixels yet, the answer waits until it shows: what the
+        tree says of it is there to be clicked.
       </description>
       <arg name="number" type="uint"/>
     </request>
@@ -242,7 +248,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       </description>
     </request>
 
-    <request name="mouse" since="7">
+    <request name="mouse" since="8">
       <description summary="move a mouse">
         A mouse reports that it moved by dx counts to the right and dy
         down, at the time the window server reads the request. The
@@ -292,7 +298,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
     <event name="tree_part" since="2">
       <description summary="a piece of a window's tree">
-        A piece of the tree a request tree asked for. The pieces, joined
+        A piece of the tree a request tree asked for, for a test of a
+        version before 7. The pieces, joined
         in the order they come, are one JSON object in UTF-8, of the
         keys root, focus and nodes of an update, each of the nodes
         reached from the root once. Each piece is of at most 2048 bytes
@@ -304,8 +311,9 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
     <event name="tree" since="2">
       <description summary="a window's tree is whole">
-        Ends the answer to a request tree. The found is 1 if the pieces
-        before it are the window's tree, and 0 if the window has none.
+        Ends the answer to a request tree. The found is 1 if the file or
+        the pieces before it are the window's tree, and 0 if the window
+        has none.
         The x and y are where the top left corner of the window's
         geometry is on the desktop, in logical pixels from the top left
         corner of the first screen: the tree's places (the key at of a
@@ -355,6 +363,17 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <arg name="drawn" type="uint"/>
       <arg name="late" type="uint"/>
       <arg name="longest" type="uint"/>
+    </event>
+
+    <event name="tree_file" since="7">
+      <description summary="a window's tree, in a file">
+        The tree a request tree asked for: the first size bytes of the
+        file, which are the JSON object that the events tree_part would
+        carry in pieces. The file is the test's own.
+      </description>
+      <arg name="number" type="uint"/>
+      <arg name="tree" type="fd"/>
+      <arg name="size" type="uint"/>
     </event>
   </interface>
 </protocol>

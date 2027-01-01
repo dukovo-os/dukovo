@@ -14,8 +14,10 @@ expect = "made"
 [[step]]
 run = "sh -c 'for i in $(seq 240); do search --status | grep -q ^Everything && break; sleep 1; done; search --status'"
 expect = ["Everything is in the index", "In it: /users/lab"]
+# Every step signs in by itself, and docd ends findd once its person has
+# signed out everywhere: so a step that needs it running asks it something.
 [[step]]
-run = "ps -C findd -o user=,comm="
+run = "sh -c 'search --status > /dev/null; ps -C findd -o user= -o comm='"
 expect = ["lab", "findd"]
 [[step]]
 run = "search zeppelin"
@@ -26,10 +28,10 @@ run = "search kestrel"
 expect = "/users/lab/lab-find/letter.rtf"
 
 [[step]]
-run = "sh -c 'echo a dirigible is one too > ~/lab-find/quokka-afterward.txt && sleep 10 && search quokka && search dirigible'"
+run = "sh -c 'search --status > /dev/null; echo a dirigible is one too > ~/lab-find/quokka-afterward.txt && sleep 10 && search quokka && search dirigible'"
 expect = "/users/lab/lab-find/quokka-afterward.txt"
 [[step]]
-run = "sh -c 'rm ~/lab-find/quokka-afterward.txt && sleep 3; search --names quokka; echo status $?'"
+run = "sh -c 'search --status > /dev/null; rm ~/lab-find/quokka-afterward.txt && sleep 3; search --names quokka; echo status $?'"
 expect = "status 1"
 
 [[step]]

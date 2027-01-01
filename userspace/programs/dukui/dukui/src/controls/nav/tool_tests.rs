@@ -254,8 +254,8 @@ fn the_window_of_a_tool_in_its_variants() {
     let mut app = app();
     app.resize(640, 260);
     app.snapshot_in("tool-window", Variants::SCHEMES);
-    app.snapshot_sums("tool-window-looks", Variants::ALL);
+    app.snapshot_in("tool-window-looks", Variants::ALL.as_checksums());
     app.press("Tab");
     app.hover(Role::Link, "Backups");
-    app.snapshot_sums("tool-window-hover", Variants::SCHEMES);
+    app.snapshot_in("tool-window-hover", Variants::SCHEMES.as_checksums());
 }

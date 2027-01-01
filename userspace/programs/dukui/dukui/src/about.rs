@@ -22,6 +22,7 @@ use crate::element::{Element, IntoElement};
 use crate::file::FileRef;
 use crate::image::{ImageSource, decorative};
 use crate::layout::{Align, Arrangement, Length, Space, arrange};
+use crate::recording::kept::own_commands;
 use crate::window::{Window, WindowKind};
 use crate::{
     Component, Cx, Edit, Page, Text, TextDocument, button, list, pages, text, text_editor,
@@ -97,13 +98,11 @@ pub(crate) enum Cmd {
 }
 
 impl Commands for Cmd {
-    fn id(&self) -> &'static str {
-        match self {
-            Cmd::GoTo(_) => "dukui-about.go-to",
-            Cmd::Listed(_) => "dukui-about.listed",
-            Cmd::Read(..) => "dukui-about.read",
-            Cmd::Edited(_) => "dukui-about.edited",
-        }
+    own_commands! {
+        "dukui-about.go-to" => GoTo(path),
+        "dukui-about.listed" => Listed(parts),
+        "dukui-about.read" => Read(page, texts),
+        "dukui-about.edited" => Edited(edit),
     }
 
     // Internal, so that no palette, menu or client offers them.

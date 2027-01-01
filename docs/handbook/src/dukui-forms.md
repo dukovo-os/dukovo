@@ -56,8 +56,8 @@ before the option's label. An option with more than two values is a
 whose lines say what each is for. A screen reader still reads the label, so give each a name of its
 own with `.accessible_name(..)`, such as "Browser: allowed".
 
-A label is one line and is cut where the room ends. `.wrapped()` shows it on as many lines as it
-needs, for a box whose label is a sentence in a window that can be narrow.
+A label takes as many lines as it needs where its room is too narrow for one, and the box stands
+beside the first.
 
 ## The values and their commands
 

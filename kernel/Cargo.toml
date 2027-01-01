@@ -110,7 +110,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 edition = "2024"
 license = "Apache-2.0 OR MIT"
 repository = "https://github.com/dukovo-os/dukovo"
@@ -188,3 +188,11 @@ lto = "fat"
 codegen-units = 1
 # Keep symbols so later phases can print symbolized backtraces.
 debug = true
+
+# The kernel of `ob`'s `--debug`: the release kernel with every assertion,
+# overflow check and the lock checker on. The dev profile cannot give one
+# that starts: its stack frames are many times a thread's stack (ADR 1345).
+[profile.checked]
+inherits = "release"
+debug-assertions = true
+overflow-checks = true

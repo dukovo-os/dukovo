@@ -17,7 +17,8 @@ use dukui::prelude::*;
 use dukui::text::contains;
 use file_kit::kinds::Kind as Words;
 use file_kit::opening::PREVIEW;
-use file_types::{Acts, Class, system};
+use file_types::{Acts, Class, TEXT, system};
+use launchers::is_developed;
 use launchers::openers::{Opener, Openers, Step};
 
 /// The most kinds that the list shows. A person who is offered more types
@@ -91,8 +92,8 @@ impl Task {
             Task::Web => is_web,
             Task::Mail => kind.name == MAIL,
             Task::Pictures => class == Some(Class::Picture),
-            Task::Music => class == Some(Class::Song),
-            Task::Videos => class == Some(Class::Video),
+            Task::Music => class == Some(Class::Song) && !kind.is_text(),
+            Task::Videos => class == Some(Class::Video) && !kind.is_text(),
             Task::Text => class == Some(Class::Text),
             Task::Archives => class == Some(Class::Archive),
         }
@@ -162,12 +163,18 @@ impl Kind {
         Kind {
             name: kind.kind,
             words,
-            icon: if is_link { "emblem-symbolic-link" } else { "application-octet-stream" },
+            icon: if is_link { "insert-link" } else { "application-octet-stream" },
             endings: Vec::new(),
             class: None,
             apps: kind.apps,
             installs: false,
         }
+    }
+
+    /// Whether it is written as text, as a list of songs is and the words
+    /// under a film are: an app for texts opens it, and plays nothing.
+    fn is_text(&self) -> bool {
+        system().opened_as(&self.name).iter().any(|name| name == TEXT)
     }
 
     /// The app that opens it by itself.
@@ -235,11 +242,19 @@ pub(super) struct Table {
 
 impl Table {
     /// The kinds of the system's list and those of `opened`, which are the
-    /// ones that some app opens.
+    /// ones that some app opens. An app that runs from a folder (ADR 1244)
+    /// opens nothing by itself, so it is not here to be chosen.
     pub(super) fn of(opened: Vec<Openers>) -> Table {
         let mut apps: HashMap<String, Arc<[Opener]>> = HashMap::new();
         let mut kinds = Vec::new();
-        for kind in opened {
+        for mut kind in opened {
+            if kind.apps.iter().any(|app| is_developed(&app.launcher)) {
+                let installed = kind.apps.iter().filter(|app| !is_developed(&app.launcher));
+                kind.apps = installed.cloned().collect();
+                if kind.apps.is_empty() {
+                    continue;
+                }
+            }
             if system().by_type(&kind.kind).is_some() {
                 apps.insert(kind.kind, kind.apps);
             } else {
@@ -376,6 +391,21 @@ mod tests {
         Openers { kind: kind.into(), words: String::new(), apps: apps.into() }
     }
 
+    #[test]
+    fn an_app_that_runs_from_a_folder_is_not_there_to_be_chosen() {
+        let developed = || app("org.example.pen.dev/main", "Pen (developing)", None);
+        let table = Table::of(vec![
+            opened("image/png", vec![app("look", "Look", Some(Step::System)), developed()]),
+            opened("application/x-example-pen", vec![developed()]),
+        ]);
+        let names = |kind: &str| -> Option<Vec<String>> {
+            let apps = &table.named(kind)?.apps;
+            Some(apps.iter().map(|app| app.name.clone()).collect())
+        };
+        assert_eq!(names("image/png"), Some(vec!["Look".into()]));
+        assert_eq!(names("application/x-example-pen"), None);
+    }
+
     /// nano, which the person chose for scripts, and a viewer that is first
     /// for one picture of two.
     fn table() -> Table {
@@ -388,6 +418,7 @@ mod tests {
             opened("image/png", vec![look(Some(Step::System)), draw(None)]),
             opened("image/gif", vec![look(None)]),
             opened("text/html", vec![app(PREVIEW, "Preview", Some(Step::System))]),
+            opened("audio/x-mpegurl", vec![app(PREVIEW, "Preview", Some(Step::System))]),
             opened("https", vec![app("web", "Web", Some(Step::First))]),
             opened("application/x-odd", vec![draw(Some(Step::First))]),
         ])
@@ -404,6 +435,7 @@ mod tests {
         assert!(matches!(table.opens(Task::Web), Opened::By(app) if app.name == "Web"));
         assert_eq!(table.apps_for(Task::Web).len(), 1, "a page is no text to be looked at");
         assert_eq!(table.opens(Task::Archives), Opened::Nothing);
+        assert_eq!(table.opens(Task::Music), Opened::Nothing, "a list of songs is a text");
         let apps = table.apps_for(Task::Pictures);
         assert_eq!(apps.iter().map(|app| &*app.name).collect::<Vec<_>>(), ["Draw", "Look"]);
         assert_eq!(table.opened_by(Task::Pictures, "draw"), ["image/png"]);

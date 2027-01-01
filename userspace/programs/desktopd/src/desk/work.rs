@@ -9,7 +9,7 @@
 //! the chooser, which is Atlas's (ADR 1226).
 
 use std::collections::BTreeMap;
-use std::process::Command;
+use std::io;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -17,13 +17,11 @@ use dukui::prelude::*;
 use dukui::shell::{ShellRequest, ShellWindow};
 use dukui::subscription::{Subscription, stream};
 use file_kit::menus::Does;
-use file_kit::opening;
 use file_kit::places::Places;
-use file_kit::wallpaper;
 use file_kit::work::{Docd, Failure, Jobs, JobsNews, Starts, words};
+use file_kit::{asked, opening, wallpaper};
 use file_work::apps::{Asker, Open, Opens, Recent, Start, Which, With};
 use file_work::ask::Saying;
-use file_work::links::ACTIVATION_TOKEN;
 use notifications::Request;
 use window_protocols::shell::{How, Progress};
 
@@ -56,9 +54,9 @@ pub enum WorkCommand {
     OpensWith(Option<usize>),
     /// bundled keeps that, or does not, and why.
     Kept(Box<Start>, Result<(), String>),
-    /// The window server said how it opens: by this activation token, or, where
-    /// it is empty, as any program that is started.
-    Opens(Box<Waits>, String),
+    /// The window server said how this app opens: by this activation token, or,
+    /// where it is empty, as any program that is started.
+    Opens(Box<Start>, String),
     /// This app was, or was not, and why.
     Started(Box<Start>, Result<(), String>),
     /// The person opens these files with this app, or each with the one that
@@ -76,19 +74,8 @@ pub enum WorkCommand {
     Forgot(Result<(), Failure>),
     /// The desktop shows the picture at this path from now on.
     Wallpaper(String),
-    /// Atlas starts with these words of its command line.
-    Atlas(Vec<String>),
-    /// It did, or did not, and why.
-    AtlasStarted(Result<(), Text>),
-}
-
-/// What the desktop starts once the window server said how it opens.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Waits {
-    /// An app that docd named, or the folder of a file.
-    Starts(Starts),
-    /// Atlas, with these words of its command line.
-    Atlas(Vec<String>),
+    /// Atlas does what this link says.
+    Atlas(String),
 }
 
 impl WorkCommand {
@@ -96,13 +83,10 @@ impl WorkCommand {
     /// for that.
     #[must_use]
     pub fn atlas(does: &Does, paths: &[String]) -> Option<WorkCommand> {
-        let link = file_kit::asked::link(does, paths).filter(|_| !paths.is_empty())?;
-        Some(WorkCommand::Atlas(vec![link]))
+        let link = asked::link(does, paths).filter(|_| !paths.is_empty())?;
+        Some(WorkCommand::Atlas(link))
     }
 }
-
-/// Atlas, as the system starts it.
-const PROGRAM: &str = "/system/commands/atlas";
 
 /// The page of Atlas's launcher that is the chooser. The number docd gave the
 /// question goes after it.
@@ -134,7 +118,7 @@ pub(super) struct Work {
     full: bool,
     /// What programs and the person have started or shown, by the numbers under
     /// which the window server is asked how it opens.
-    waiting: BTreeMap<u32, Waits>,
+    waiting: BTreeMap<u32, Starts>,
     /// The last of those numbers.
     asked: u32,
     /// The link whose app the person is asked for, and since when.
@@ -173,18 +157,16 @@ impl Work {
 }
 
 impl Desk {
-    /// Whether the person works in a window of Atlas.
     fn atlas_is_in_front(&self) -> bool {
-        let is_atlas = |window: &ShellWindow| window.launcher.as_deref() == Some(ATLAS);
-        self.list.windows.iter().any(|window| window.active() && is_atlas(window))
+        self.is_in_front(ATLAS)
     }
 
-    /// Whether the person works in a window of the confined app with the ID
-    /// `app`.
+    /// Whether the person works in a window of the app with the ID `app`,
+    /// whichever of its launchers the window is of.
     fn is_in_front(&self, app: &str) -> bool {
         let is_its = |window: &ShellWindow| {
-            let launcher = window.launcher.as_deref().and_then(|id| id.split_once('/'));
-            launcher.map_or(&*window.program, |(bundle, _)| bundle) == app
+            let launcher = window.launcher.as_deref().unwrap_or(&window.program);
+            launcher.split_once('/').map_or(launcher, |(app, _)| app) == app
         };
         self.list.windows.iter().any(|window| window.active() && is_its(window))
     }
@@ -204,20 +186,21 @@ impl Desk {
         if !self.may_open(&launcher, by) {
             return;
         }
-        let token = self.waits(Waits::Starts(starts));
+        let token = self.waits(starts);
         let (app, press) = (by.app.clone(), by.press.clone());
         cx.ask_shell(ShellRequest::OpenFor { token, launcher, app, press });
     }
 
-    /// Asks the window server how `what` opens, which starts `launcher` as the
-    /// person had it opened in the desktop.
-    fn open_here(&mut self, launcher: String, what: Waits, cx: &mut ModelCx<Desk>) {
-        let token = self.waits(what);
+    /// Asks the window server how `start` opens, which the person had opened in
+    /// the desktop.
+    fn open_here(&mut self, start: Start, cx: &mut ModelCx<Desk>) {
+        let launcher = launcher_of(&start.with);
+        let token = self.waits(Starts::App(start));
         cx.ask_shell(ShellRequest::OpenHere { token, launcher });
     }
 
     /// The number under which `what` waits for the window server's word.
-    fn waits(&mut self, what: Waits) -> u32 {
+    fn waits(&mut self, what: Starts) -> u32 {
         self.work.asked = self.work.asked.wrapping_add(1);
         if self.work.waiting.len() == WAITING_MOST {
             self.work.waiting.pop_first();
@@ -260,8 +243,7 @@ impl Desk {
     fn start_chosen(&mut self, start: Start, cx: &mut ModelCx<Desk>) {
         let sent = start.asked.as_ref().and_then(|by| by.sent.clone());
         let Some(sent) = sent else {
-            let launcher = launcher_of(&start.with);
-            return self.open_here(launcher, Waits::Starts(Starts::App(start)), cx);
+            return self.open_here(start, cx);
         };
         let (docd, to) = (self.work.docd.clone(), Some(start.with.clone()));
         // The number has done its work, so that this comes here once.
@@ -286,14 +268,25 @@ impl Desk {
         activation: String,
         cx: &mut ModelCx<Desk>,
     ) {
-        let Some(starts) = self.work.waiting.remove(&token) else { return };
-        let sent = match &starts {
-            Waits::Starts(Starts::App(start)) => {
-                start.asked.as_ref().and_then(|by| by.sent.clone())
+        let start = match self.work.waiting.remove(&token) {
+            Some(Starts::App(start)) => start,
+            Some(Starts::Show { path, .. }) => {
+                let Some(link) = asked::link(&Does::OpenItsFolder, &[path]) else { return };
+                if !pressed {
+                    return self.start_atlas(&link, How::Quiet, cx);
+                }
+                // The window server starts an app in front for a press in the
+                // desktop alone, and this one was in the program that asked. So
+                // the desktop starts Atlas itself, by the token for that press:
+                // one that runs already takes over the link and the token.
+                let (with, name) = (With::of(ATLAS), "Atlas".to_owned());
+                let start = Start { with, name, terminal: false, files: vec![link], asked: None };
+                return self.start(start, Some(activation), cx);
             }
-            _ => None,
+            Some(Starts::Which(_) | Starts::Chooser(_) | Starts::Recents) | None => return,
         };
-        let opens = WorkCommand::Opens(Box::new(starts), activation);
+        let sent = start.asked.as_ref().and_then(|by| by.sent.clone());
+        let opens = WorkCommand::Opens(Box::new(start), activation);
         let Some(sent) = sent.filter(|_| pressed) else { return self.work_command(opens, cx) };
         let docd = self.work.docd.clone();
         cx.spawn(async move { docd.pressed(sent, None).await }, move |said| {
@@ -302,21 +295,6 @@ impl Desk {
             }
             DeskCommand::Work(opens)
         });
-    }
-
-    /// Starts Atlas with `arguments`, by the activation token `token` if the
-    /// window server gave one.
-    fn start_atlas(arguments: Vec<String>, token: Option<String>, cx: &mut ModelCx<Desk>) {
-        let start = move || {
-            let mut atlas = Command::new(PROGRAM);
-            atlas.args(arguments);
-            if let Some(token) = token {
-                atlas.env(ACTIVATION_TOKEN, token);
-            }
-            let started = opening::leave(atlas);
-            started.map_err(|why| t!("atlas-not-started", why = why.to_string()))
-        };
-        cx.spawn_blocking(start, |done| DeskCommand::Work(WorkCommand::AtlasStarted(done)));
     }
 
     /// None if the home folder's path is no text, as docd does not work
@@ -394,18 +372,8 @@ impl Desk {
             WorkCommand::Starts(Starts::Show { path, by }) => {
                 self.open_for(ATLAS.to_owned(), &by.clone(), Starts::Show { path, by }, cx);
             }
-            WorkCommand::Opens(what, token) => {
-                let token = Some(token).filter(|token| !token.is_empty());
-                match *what {
-                    Waits::Starts(Starts::App(start)) => self.start(start, token, cx),
-                    Waits::Starts(Starts::Show { path, .. }) => {
-                        if let Some(link) = file_kit::asked::link(&Does::OpenItsFolder, &[path]) {
-                            Desk::start_atlas(vec![link], token, cx);
-                        }
-                    }
-                    Waits::Starts(Starts::Which(_) | Starts::Chooser(_) | Starts::Recents) => {}
-                    Waits::Atlas(arguments) => Desk::start_atlas(arguments, token, cx),
-                }
+            WorkCommand::Opens(start, token) => {
+                self.start(*start, Some(token).filter(|token| !token.is_empty()), cx);
             }
             WorkCommand::Started(start, done) => {
                 if let Err(why) = done {
@@ -415,7 +383,7 @@ impl Desk {
             }
             WorkCommand::Open(files, with) => {
                 let docd = self.work.docd.clone();
-                let open = Open { files, with, read_only: false };
+                let open = Open { files, with, read_only: false, by: None };
                 cx.spawn(async move { docd.open(open).await }, |opened| {
                     DeskCommand::Work(WorkCommand::Opened(opened))
                 });
@@ -423,8 +391,13 @@ impl Desk {
             WorkCommand::Opened(Ok(Opens { starts, left })) => {
                 // The person pressed that here, in a panel of the desktop's.
                 for start in starts {
-                    let launcher = launcher_of(&start.with);
-                    self.open_here(launcher, Waits::Starts(Starts::App(start)), cx);
+                    // The preview is Atlas's.
+                    let shown = opening::previewed(&start)
+                        .and_then(|files| WorkCommand::atlas(&Does::Preview, files));
+                    match shown {
+                        Some(shown) => self.work_command(shown, cx),
+                        None => self.open_here(start, cx),
+                    }
                 }
                 // Atlas says why, and what there is to do.
                 let left: Vec<String> = left.into_iter().map(|left| left.file).collect();
@@ -444,15 +417,19 @@ impl Desk {
                     cx.spawn_blocking(move || wallpaper::set(&path, &places), DeskCommand::Done);
                 }
             }
-            // A task of its launcher takes no files, which may be many.
-            WorkCommand::Atlas(arguments) => {
-                self.open_here(ATLAS.to_owned(), Waits::Atlas(arguments), cx);
-            }
-            WorkCommand::AtlasStarted(done) => {
-                if let Err(why) = done {
-                    self.refused(why);
-                }
-            }
+            WorkCommand::Atlas(link) => self.start_atlas(&link, How::Person, cx),
+        }
+    }
+
+    /// Has Atlas do what `link` says. The window server has authd(8) start it,
+    /// as it does every app: a program that the desktop starts by itself is not
+    /// known to be the person's (ADR 1266).
+    fn start_atlas(&mut self, link: &str, how: How, cx: &mut ModelCx<Desk>) {
+        let runtime = self.places.runtime.as_deref();
+        let kept = runtime.ok_or_else(|| io::ErrorKind::NotFound.into());
+        match kept.and_then(|runtime| asked::keep(runtime, link)) {
+            Ok(page) => self.launch(ATLAS, Some(page), None, how, cx),
+            Err(why) => self.refused(t!("atlas-not-started", why = why.to_string())),
         }
     }
 

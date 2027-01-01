@@ -323,7 +323,7 @@ impl Filesystem for Server {
         }
     }
 
-    fn getattr(&mut self, req: &Request<'_>, ino: u64, _: Option<u64>, reply: ReplyAttr) {
+    fn getattr(&mut self, req: &Request<'_>, ino: u64, handle: Option<u64>, reply: ReplyAttr) {
         match self.to(ino) {
             Ok(To::Folder(_)) => return reply.attr(&FOLDERS_KEEP, &self.above(ino)),
             Ok(To::Place(..)) if self.is_place_root(ino) => {
@@ -333,7 +333,11 @@ impl Filesystem for Server {
         }
         let who = who(req);
         let work = move |worker: &mut Worker, node| {
-            Ok((worker.files.attributes(who, node)?, worker.files.keeps()))
+            let found = match handle {
+                Some(handle) => worker.files.look_through(who, node, handle),
+                None => worker.files.attributes(who, node),
+            };
+            Ok((found?, worker.files.keeps()))
         };
         self.at(ino, libc::ENOENT, work, attributes(reply, ino));
     }

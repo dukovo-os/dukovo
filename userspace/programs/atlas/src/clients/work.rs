@@ -8,7 +8,8 @@
 //! made of the files as they are at that moment, so work never falls on
 //! another file than the one the person said yes to. No name is ever taken
 //! from another file, and nothing asks for an administrator: where the
-//! person may not, the client hears so.
+//! person may not, the client hears so. docd also hears which app the client
+//! is, if it is one, and puts nothing among the files that this app has.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -24,11 +25,11 @@ use file_kit::places::Places;
 use file_kit::reach::{Beyond, above};
 use file_kit::work::{Docd, Failure, Jobs, Step, jobs, words};
 use file_work::archive::{Format, Pack};
-use file_work::ask::{End, Items, Row, Saying, State, Work};
+use file_work::ask::{Client, End, Items, Refusal, Row, Saying, State, Work};
 use file_work::names::Names;
 use file_work::plan::{Act, Item as Planned};
-use file_work::said::{How, Why};
-use file_work::{apps as hands, join, split};
+use file_work::said::{How, Left, Why};
+use file_work::{apps as hands, is_in, join, split};
 
 use super::looks::{self, Desk, beyond, count};
 use super::numbers::{FileId, Known, Thrown};
@@ -100,7 +101,7 @@ pub struct ClientMade {
 /// Something that was left as it is.
 #[derive(Clone, Debug, PartialEq, QueryValue)]
 pub struct ClientLeft {
-    /// Its name.
+    /// Its name, or that of the folder with it that was asked for.
     pub name: Quoted,
     /// Why.
     pub why: String,
@@ -129,8 +130,8 @@ pub struct Worker {
     /// Gets the number of docd's job once the work takes a while, before its
     /// progress is told.
     pub job: Arc<AtomicU64>,
-    /// What the client is called, unless it is none.
-    pub client: Option<String>,
+    /// The client, unless it is none.
+    pub client: Option<Client>,
     /// The words for the places.
     pub places: Places,
     /// The names that the drive takes on which something gets a new one.
@@ -197,6 +198,7 @@ pub fn why_left(why: &Why) -> Text {
 pub fn refused(failure: &Failure, places: &Places) -> Text {
     match failure {
         Failure::App(hands::Refused::Failed(why)) => why_left(why),
+        Failure::Refused(Refusal::Handed(_)) => t!("atlas-client-handed"),
         failure => words::refused(failure, places),
     }
 }
@@ -247,7 +249,7 @@ impl Worker {
                 Ok(Plan::of(Act::MakeFolder, vec![Subject { id: None, item }]))
             }
             Errand::Rename { file, name } => {
-                let (path, row) = self.desk.find(*file)?;
+                let (path, row) = self.desk.itself(*file)?;
                 let folder = split(&path).map_or("/", |(folder, _)| folder);
                 self.check_name(name, &Place::at(folder)?)?;
                 let mut item = row.planned("", Some(join(folder, name)));
@@ -286,7 +288,7 @@ impl Worker {
     fn taken(&self, files: &[FileId]) -> Result<Vec<Taken>, Text> {
         let home = self.desk.reach.home().map_err(|why| beyond(&why))?;
         let taken = each(files)?.into_iter().map(|id| {
-            let (path, item) = self.desk.find(id)?;
+            let (path, item) = self.desk.itself(id)?;
             // With it would go all the hidden things that it is made for.
             if path == home {
                 return Err(t!("atlas-client-home"));
@@ -416,13 +418,12 @@ impl Worker {
     /// What the client hears of the work that ended as `end`, with the
     /// numbers following the files.
     fn done(&self, act: &Act, subjects: &[Subject], end: &End) -> ClientDone {
-        let left = end.left.iter().map(|left| {
-            let subject = subjects.iter().find(|subject| subject.item.path == left.path);
-            let known = subject.and_then(|subject| self.desk.numbers().find(subject.id?));
-            let name = known.as_ref().map_or_else(|| name_of(&left.path), Known::name);
-            ClientLeft { name: Quoted::new(name), why: why_left(&left.why).in_english() }
-        });
-        let (left, stopped) = (left.collect(), end.ended.how == How::Stopped);
+        let left = end.left.iter().filter_map(|left| self.left(subjects, left));
+        // Many files in one folder may be left out for one reason.
+        let mut told = HashSet::new();
+        let left = left.filter(|(of, left)| told.insert((*of, left.why.clone())));
+        let left = left.map(|(_, left)| left).collect();
+        let stopped = end.ended.how == How::Stopped;
         // Something in a folder may be left out, and the folder is there.
         let was_left: HashSet<&str> = end.left.iter().map(|left| &*left.path).collect();
         let whole = subjects.iter().filter(|subject| !was_left.contains(&*subject.item.path));
@@ -435,6 +436,24 @@ impl Worker {
             }
         };
         ClientDone { files, more, left, stopped }
+    }
+
+    /// What the client hears of `left`: which of `subjects` it is or is in,
+    /// with the path of that one. What is in a folder may be hidden, so it has
+    /// no name here.
+    fn left<'a>(&self, subjects: &'a [Subject], left: &Left) -> Option<(&'a str, ClientLeft)> {
+        let holds = |path: &str| !path.is_empty() && is_in(&left.path, path);
+        let goes_to = |subject: &&Subject| subject.item.to.as_deref().is_some_and(holds);
+        let subject = subjects.iter().find(|subject| holds(&subject.item.path));
+        let subject = subject.or_else(|| subjects.iter().find(goes_to)).or(subjects.first())?;
+        // Something that is only made now has no place that it comes from.
+        let Planned { path, to, .. } = &subject.item;
+        let path = if path.is_empty() { to.as_deref().unwrap_or_default() } else { path };
+        let known = subject.id.and_then(|id| self.desk.numbers().find(id));
+        let name = known.as_ref().map_or_else(|| name_of(path), Known::name);
+        let why = why_left(&left.why);
+        let why = if left.path == path { why } else { t!("atlas-client-left-in", why = why) };
+        Some((path, ClientLeft { name: Quoted::new(name), why: why.in_english() }))
     }
 
     /// Where `act` put `subjects`, each under the number that it had, and how
@@ -454,9 +473,9 @@ impl Worker {
                 more += u32::from(fs::symlink_metadata(was).is_err());
                 continue;
             };
-            let seen = in_full(path).as_ref().and_then(looks::seen);
             let thrown = (*act == Act::Trash).then(|| Thrown { from: was.to_owned() });
-            let now = Known { path: path.to_owned(), seen, thrown };
+            let now = looks::known(path.to_owned(), in_full(path).as_ref());
+            let now = Known { thrown, ..now };
             files.push(ClientMade { file: id, name: Quoted::new(now.name()) });
             self.desk.numbers().moved(id, now);
         }

@@ -101,7 +101,8 @@ Every page a space maps is charged to its domain once, so a fork charges
 the child's domain for everything up front and a domain's limit bounds
 what its programs can touch; a shared mapping's pages are also charged
 to the domain of the space that made it, while it lasts, so that a page
-no space maps at the moment still counts.
+no space maps at the moment still counts. The page tables that map them
+are charged as well (ADR 1422).
 
 `exec` and `mmap` of a file map the file's pages as the process's own
 copy, filled when touched (ADR 0060). A file that cannot change, as the
@@ -114,9 +115,22 @@ pages are kept only while no handle may write it, and while they are,
 an open to write it or cut it fails with ETXTBSY. A write after `mprotect`, and
 the kernel's relocation of a new program, copy a kept page first, so it
 is never written in place; a region's end frees the kept pages it
-spanned that no space maps any more. A shared writable mapping of a
-file needs the page cache to map its own pages, and is refused until
-then.
+spanned that no space maps any more.
+
+A shared mapping of a file shows the pages of the file's cache
+themselves (ADR 1420; the [storage note](storage.md) has the cache's
+side). `memory/file.rs` keeps it: the region's `FileMap` names the file
+and a window in the cache's list of them, by which the cache takes write
+access or the entries away. The frames are the cache's, so an entry adds
+nothing to a frame's count of sharers and nothing to the space's charge,
+and `fork` copies no entry: the child faults its own in. A fault takes
+the spaces' locks only to look the region up and to put the entry in. In
+between, with no lock of the space held, it reads the page from the disk
+or, for a store, has the filesystem take room for it and marks it dirty,
+all under the lock of the file's cache; then it looks the region up again
+and starts over if it changed. A store that the filesystem refuses, or a
+page past the end, is SIGBUS, and EFAULT or a short count for a copy by
+the kernel.
 
 A fault that does not write a page of a shared mapping, or a kept page
 of a file, also maps the pages around it that are there already, as
@@ -306,8 +320,8 @@ Directory descriptors (`openat`) go to the kernel with their capability,
 beneath which `..` fails with `outside` (EXDEV). So the C library notes
 the path, beneath the root, by which each directory descriptor was
 opened (ADR 0089), copies it with the descriptor on `dup`, and forgets
-it on `close`: a path with a `..` beneath a descriptor goes to the
-kernel from the root by that path, and `fchdir` changes to it. A
+it on `close`: a path that leads out of a descriptor's directory by a `..`
+goes to the kernel from the root by that path, and `fchdir` changes to it. A
 descriptor from before exec has none, so `..` above it still fails
 with EXDEV and `fchdir` with ENOSYS.
 
@@ -315,7 +329,10 @@ with EXDEV and `fchdir` with ENOSYS.
 `/devices/stderr`, and the same names in `/dev`, are the C library's
 (ADRs 0084 and 0113): `open`, `stat` and `access` match the resolved
 path and work on the descriptor, as `dup` and `fstat` do, since no
-filesystem differs from one process to the next.
+filesystem differs from one process to the next. A path that goes on from
+such a name (`/devices/fd/5/data`) is resolved beneath the directory that
+the descriptor holds, which is how a process without a root gives a library
+a path (ADR 1403).
 
 ## Pipes
 
@@ -474,7 +491,10 @@ one of each pair. The `read` and `write` filters watch the description
 in the slot `ident` names, less the call's base: a pipe, a socket, a
 terminal, a device that `poll` waits for, or a notification. A file or a
 directory, always ready, cannot be watched (`add` fails with EPERM, as
-Linux's `epoll_ctl` does), nor can another event queue (EINVAL). The
+Linux's `epoll_ctl` does). Another event queue can be watched for reading:
+it is ready while a `wait` on it would return an event, and a watch put on
+its ring is a change of it, which climbs to the queues above, five of them
+at the most (ADR 1402). The
 `user` filter watches an event of the program's own, which a change with
 `USER_TRIGGER` makes ready, and whose flags and value the changes set. A
 watch holds its description weakly, so that watching keeps nothing open:
@@ -848,6 +868,11 @@ and a plugin opened with `dlopen` whose thread-local storage each thread
 gets when it first asks. Bundles' own layout and search path come with
 Phase 13.
 
+The system's programs that show windows load one library of Rust code,
+`libdukui_shared.so`: DukUI, the crates it is made of and the standard
+library (ADR 1360). Its names carry the hash of the build they are from, so
+a program finds the library it was built with or does not start.
+
 ## The locale
 
 The `locales` port compiles C.UTF-8 from glibc 2.42's locale sources
@@ -1045,14 +1070,11 @@ ring and reporting it.
 
 ## Known limits
 
-- A shared writable mapping of a file fails with ENODEV, and `msync` has
-  nothing to write back: file mappings are private copies until the page
-  cache maps its own pages. A file in `/dev/shm` is the exception: its
-  pages are shared ones, which every mapping of it shares (ADR 0490). A
-  read-only shared mapping of another file is the process's copy, and
-  `mprotect` cannot make it writable (EACCES). SQLite's WAL index
-  between connections and its memory-mapped I/O need such mappings (ADR
-  0511).
+- A shared writable mapping of a file that a program serves (FUSE) fails
+  with ENODEV: the kernel keeps no pages of it. A read-only one is the
+  process's copy, and `mprotect` cannot make it writable (EACCES).
+- While a file's dirty pages are written to the disk, a first store to
+  one of its clean pages waits, as `read` and `write` of the file do.
 - `clock_gettime`, and `gettimeofday` and `time` on it, read the clock
   page through the vDSO, without a call, where the kernel shares its
   counter (ADR 0616); a process's or thread's CPU clock is a call.
@@ -1068,8 +1090,7 @@ ring and reporting it.
   children do not inherit it. A delete names the watch by its `ident`
   and `filter`, so one whose descriptor has closed is deleted, where BSD
   says EBADF; if its description has gone too, the delete says ENOENT,
-  as for a watch the queue does not hold. An event queue cannot watch
-  another.
+  as for a watch the queue does not hold.
 - A directory descriptor's path is the one it was opened by, and one from
   before exec has none (ADR 0089); `getcwd` is the C library's string.
 - Hard links, named pipes, device nodes and socket names work on tmpfs

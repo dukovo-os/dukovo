@@ -210,7 +210,7 @@ pub fn status(task: &Task<'_>, cpus: u32) -> String {
     page.line(format_args!("NSsid:\t{}", process.session));
     // Linux's peak figures are the highest the process has reached; the
     // kernel keeps the current ones only. Locked, pinned, shared-memory,
-    // stack, program, library and page-table sizes are not counted.
+    // stack, program and library sizes are not counted.
     for (label, kib) in [
         ("VmPeak", process.virtual_kib),
         ("VmSize", process.virtual_kib),
@@ -225,7 +225,7 @@ pub fn status(task: &Task<'_>, cpus: u32) -> String {
         ("VmStk", 0),
         ("VmExe", 0),
         ("VmLib", 0),
-        ("VmPTE", 0),
+        ("VmPTE", process.page_tables_kib),
         ("VmSwap", 0),
         ("HugetlbPages", 0),
     ] {
@@ -392,10 +392,10 @@ mod tests {
     fn process() -> Process {
         Process::parse(
             b"number: 4242\nname: a-very-long-program-name\nstate: running\nthreads: 3\n\
-            anonymous_memory: 100 pages\nuser: 1000\nuser_group: 100\nparent: 4000\ngroup: 4242\n\
-            session: 4000\nterminal: pts/2\nterminal_group: 4242\nrun: sleeping\n\
-            started_ns: 5000000000\nuser_ns: 123456789\nsystem_ns: 23456789\npolicy: other\n\
-            priority: 0\nnice: 0\nvirtual_memory: 20000 KiB\nresident_memory: 1000 KiB\n\
+            anonymous_memory: 100 pages\npage_tables: 9 pages\nuser: 1000\nuser_group: 100\n\
+            parent: 4000\ngroup: 4242\nsession: 4000\nterminal: pts/2\nterminal_group: 4242\n\
+            run: sleeping\nstarted_ns: 5000000000\nuser_ns: 123456789\nsystem_ns: 23456789\n\
+            policy: other\npriority: 0\nnice: 0\nvirtual_memory: 20000 KiB\nresident_memory: 1000 KiB\n\
             minor_faults: 12\nmajor_faults: 3\nvoluntary_switches: 40\ninvoluntary_switches: 5\n",
         )
     }
@@ -489,7 +489,7 @@ VmData:\t     400 kB
 VmStk:\t       0 kB
 VmExe:\t       0 kB
 VmLib:\t       0 kB
-VmPTE:\t       0 kB
+VmPTE:\t      36 kB
 VmSwap:\t       0 kB
 HugetlbPages:\t       0 kB
 CoreDumping:\t0

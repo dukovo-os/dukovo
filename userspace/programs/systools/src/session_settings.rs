@@ -20,6 +20,7 @@
 //! `log sessiond` says what sessiond made of the file.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::Path;
 
 use serde::Serialize;
@@ -343,25 +344,35 @@ fn asked(args: &mut Args) -> Result<(Asked, bool), Fail> {
     Ok((asked, json))
 }
 
-/// Makes the session.toml at `path` say what `asked` asks, with its
-/// comments and other keys kept; gives whether it wrote.
-fn set(path: &Path, asked: &Asked) -> Result<bool, Fail> {
-    let edit = |document: &mut DocumentMut| -> Result<(), String> {
+/// Whether `session settings` with `options`, the words after its name,
+/// leaves a session.toml that says `text` as it is: what the web console's
+/// check mode tells. None when the command would fail on either.
+pub(crate) fn keeps(options: &[String], text: &str) -> Option<bool> {
+    let options = options.iter().map(OsString::from).collect();
+    let (asked, _) = asked(&mut Args::new("session", options)).ok()?;
+    let new = settings_edit::edited(text, |document| asked.put(document)).ok()?;
+    Some(new.is_none())
+}
+
+impl Asked {
+    /// Makes `document`, a session.toml, say what is asked, with its
+    /// comments and other keys kept.
+    fn put(&self, document: &mut DocumentMut) -> Result<(), String> {
         let root = document.as_table_mut();
-        if let Some(show) = asked.show_people {
+        if let Some(show) = self.show_people {
             settings_edit::set_bool(root, "show-people", show);
         }
-        if let Some(power) = asked.power {
+        if let Some(power) = self.power {
             settings_edit::set_string(root, "power-at-sign-in", power.word());
         }
-        match &asked.auto_sign_in {
+        match &self.auto_sign_in {
             Some(Wanted::Is(name)) => settings_edit::set_string(root, "auto-sign-in", name),
             Some(Wanted::Off) => {
                 settings_edit::remove_key(root, "auto-sign-in");
             }
             None => {}
         }
-        match asked.lock_after_most {
+        match self.lock_after_most {
             Some(Wanted::Is(seconds)) => {
                 settings_edit::set_integer(root, "lock-after-most", seconds);
             }
@@ -370,15 +381,20 @@ fn set(path: &Path, asked: &Asked) -> Result<bool, Fail> {
             }
             None => {}
         }
-        for (key, value) in &asked.keys {
+        for (key, value) in &self.keys {
             match value {
                 Value::Number(number) => settings_edit::set_integer(root, key, *number),
                 Value::Word(word) => settings_edit::set_string(root, key, word),
             }
         }
         Ok(())
-    };
-    match settings_edit::change(path, MODE, edit) {
+    }
+}
+
+/// Makes the session.toml at `path` say what `asked` asks; gives whether it
+/// wrote.
+fn set(path: &Path, asked: &Asked) -> Result<bool, Fail> {
+    match settings_edit::change(path, MODE, |document| asked.put(document)) {
         Ok(changed) => Ok(changed),
         Err(Changed::Edit { error, .. }) => Err(fail(error)),
         Err(other) => Err(fail(other.to_string())),

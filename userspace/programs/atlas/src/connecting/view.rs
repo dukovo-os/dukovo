@@ -190,7 +190,7 @@ impl Connecting {
 
 /// `content` beside the sign of a key.
 fn keyed(content: Element<AtlasCommand>) -> Dialog<AtlasCommand> {
-    let sign = sized(icon::decorative("lock"), 2.0 * SIGN);
+    let sign = sized(icon::decorative("application-pgp-keys"), 2.0 * SIGN);
     dialog(row![sign, content.width(Length::Fill)].spacing(Space::Unrelated))
 }
 
@@ -210,7 +210,9 @@ fn remember(keep: bool) -> Element<AtlasCommand> {
 
 fn line(words: Text, field: Element<AtlasCommand>) -> Vec<Element<AtlasCommand>> {
     let label = text(words.clone()).into_element().min_width(LABEL);
-    vec![label, field.accessible_name(words).width(Length::Fill)]
+    let cells = vec![label, field.accessible_name(words).width(Length::Fill)];
+    // What was wrong stands under a field, whose label stays beside it.
+    cells.into_iter().map(|cell| cell.cell_align(Align::Baseline)).collect()
 }
 
 fn fields<const N: usize>(rows: [Vec<Element<AtlasCommand>>; N]) -> Element<AtlasCommand> {

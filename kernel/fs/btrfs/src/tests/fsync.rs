@@ -20,10 +20,11 @@ use super::log::{list, log_root as image_log_root, replayed_list, unsparse};
 use super::rw::{Model, Thing, put, snapshot};
 use super::write::{CrashDisk, Op, btrfs_check, image_of, mkfs_empty, mkfs_sized, writable};
 use super::{DIR, FILE};
+use crate::chunk::kind;
 use crate::fs::BtrfsFs;
 
 /// How many writes through `disk` had: one a superblock.
-fn throughs(disk: &CrashDisk) -> usize {
+pub(super) fn throughs(disk: &CrashDisk) -> usize {
     disk.ops().iter().filter(|op| matches!(op, Op::Through(..))).count()
 }
 
@@ -61,7 +62,7 @@ fn put_model(model: &mut Model, path: &str, offset: usize, data: &[u8]) {
 
 /// What each count of writes through `disk` keeps, cut anywhere: mounted
 /// (which replays the log) it reads that, and `btrfs check` passes.
-fn every_cut_keeps(disk: &CrashDisk, states: &BTreeMap<usize, Model>, seed: u64) {
+pub(super) fn every_cut_keeps(disk: &CrashDisk, states: &BTreeMap<usize, Model>, seed: u64) {
     let ops = disk.ops();
     let mut cuts: BTreeSet<usize> = BTreeSet::new();
     let mut random = XorShift(seed);
@@ -287,6 +288,48 @@ fn an_fsync_writes_about_what_linuxs_log_does() {
         assert_eq!((flushes, through), (1, 1), "round {round}");
         assert!(bytes <= 72 << 10, "round {round}: {} KiB", bytes >> 10);
     }
+}
+
+/// The logs of one transaction take turns in two places, however many they
+/// are: each new place would cost the disk's cache new pages. The commit
+/// frees both, and what a log smaller than those before it left.
+#[test]
+fn logs_take_turns_in_two_places() {
+    let disk = mem::arc(CrashDisk::new(&mkfs_sized(192 << 20, &[]))).unwrap();
+    let fs = mount_crash(&disk);
+    let file = fs.root().create("f", Kind::File, FILE).unwrap();
+    put(&file, 0, &noise(1, 4 << 20));
+    fs.sync().unwrap();
+    // Where the logs of `rounds` fsyncs went: every write but the data's,
+    // which is a sector.
+    let logs = |rounds: core::ops::Range<u64>| {
+        let before = disk.ops().len();
+        for round in rounds {
+            put(&file, 0, &noise(round, 4096));
+            file.sync().unwrap();
+            assert_ne!(log_root(&disk), 0, "round {round}: a log, not a commit");
+        }
+        let places = disk.ops().split_off(before).into_iter().filter_map(|op| match op {
+            Op::Write(at, data) if data.len() > 4096 => Some(at),
+            _ => None,
+        });
+        places.collect::<BTreeSet<u64>>()
+    };
+    // Two copies of each.
+    assert_eq!(logs(2..12).len(), 2 * 2);
+    // Every other sector: a log of several leaves, then a small one again.
+    for sector in 0..400 {
+        put(&file, sector * 8192, &noise(sector, 4096));
+    }
+    logs(12..15);
+    file.set_size(4096).unwrap();
+    logs(15..18);
+    fs.sync().unwrap();
+    let free =
+        |fs: &BtrfsFs| fs.hold_transaction().unwrap().writer.space.free_bytes(kind::METADATA);
+    let (now, _) = disk.cut(disk.ops().len(), || true);
+    let again = mount_crash(&mem::arc(CrashDisk::new(&now)).unwrap());
+    assert_eq!(free(&fs), free(&again), "room the logs kept");
 }
 
 /// The disk `ob fixture btrfs-radix-log` boots Linux on, written to the

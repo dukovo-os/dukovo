@@ -14,6 +14,7 @@ use radix_vfs::{Error, Result};
 
 use crate::csum::{CSUM_SIZE, CsumType};
 use crate::format::{u16_at, u32_at, u64_at, uuid_at};
+use crate::volume::{DEV_ITEM_AT, DEV_ITEM_SIZE};
 
 /// Where the superblock is on a device.
 pub const OFFSET: u64 = 64 * 1024;
@@ -32,6 +33,19 @@ const SYS_CHUNK_ARRAY_AT: usize = 0x32b;
 
 /// The most bytes a label holds, its NUL included.
 pub const LABEL_MAX: usize = 256;
+
+/// Whether the superblocks `a` and `b`, of one filesystem and generation,
+/// are of one commit: alike in all but their own disk's device item and the
+/// log of fsyncs, which a power cut may leave on one disk alone. Disks that
+/// were each written on their own may have numbered two commits alike.
+pub(crate) fn of_one_commit(a: &[u8], b: &[u8]) -> bool {
+    const LOG: core::ops::Range<usize> = 0x60..0x70;
+    const LOG_LEVEL: usize = 0xc8;
+    let alike = |range: core::ops::Range<usize>| a.get(range.clone()) == b.get(range);
+    alike(CSUM_SIZE..LOG.start)
+        && alike(LOG.end..LOG_LEVEL)
+        && alike(DEV_ITEM_AT + DEV_ITEM_SIZE..SIZE)
+}
 
 /// Features a filesystem may have that a writer must know (the
 /// superblock's `compat_ro_flags`): one it does not know mounts read-only.

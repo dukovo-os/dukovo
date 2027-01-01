@@ -2,15 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! What the window host asks of the window's plain scrolls: following a
-//! coast the render thread runs, finding a scroll by its node, and moving
-//! a scroll or a list to one of its edges (sections 11.6 and 35.4). A
-//! list's counterparts are in `lists`.
+//! coast the render thread runs, finding a scroll by its node, moving a
+//! scroll or a list to one of its edges, and scrolling as a key says
+//! (sections 11.6 and 35.4). A list's counterparts are in `lists`.
 
 use std::any::Any;
 
 use dukui_render::geometry::Vector;
 
-use crate::layout::{Edge, ScrollWidget};
+use crate::layout::{Edge, ScrollWidget, Stride};
 use crate::reconcile::Retained;
 
 use super::{WindowTree, node_at_mut};
@@ -87,6 +87,33 @@ impl WindowTree {
             self.relayout_at(path);
         }
         Some(along)
+    }
+
+    /// Has a scroll go as far as `stride`, which a key asked for that nothing
+    /// took: the innermost around the keyboard's place that can go on that
+    /// way, or else the largest that shows beside it. While a dialog or a
+    /// menu has the keyboard, which the root has from its child `surfaces`
+    /// on, the window under it stays as it is.
+    pub(crate) fn scroll_by(&mut self, stride: Stride, surfaces: usize) {
+        let focus = self.focus().map(<[usize]>::to_vec);
+        let over = |path: &[usize]| path.first().copied().filter(|layer| *layer >= surfaces);
+        let layer = focus.as_deref().and_then(over);
+        let mut around = None;
+        let mut largest: Option<(f64, Vec<usize>)> = None;
+        self.each_scroll(|path, scroll| {
+            let Some(size) = scroll.can_stride(stride) else { return };
+            if focus.as_ref().is_some_and(|focus| focus.starts_with(path)) {
+                // Those further in come after those around them.
+                around = Some(path.to_vec());
+            } else if over(path) == layer && largest.as_ref().is_none_or(|(most, _)| size > *most) {
+                largest = Some((size, path.to_vec()));
+            }
+        });
+        let Some(path) = around.or(largest.map(|(_, path)| path)) else { return };
+        if let Some(scroll) = self.scroll_mut(&path) {
+            scroll.stride(stride);
+            self.relayout_at(&path);
+        }
     }
 
     /// The scroll widget at `path`, if the node there is a scroll and its

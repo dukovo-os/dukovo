@@ -30,6 +30,10 @@ pub const COMPLETIONS_DIR: &str = "system/resources/nukesh/completions";
 /// The programs' directory in the boot archive.
 const BIN_DIR: &str = "system/commands";
 
+/// The names of the programs there, as the SDK has them: `dukovo` refuses an
+/// app whose command is one of them, as a Dukovo would.
+const COMMANDS: &str = "userspace/programs/sdk/app-build/src/system-commands.txt";
+
 /// The first two numbers of a mandoc.db(5) file: its magic number, and
 /// the version of the format, which the image's mandoc (1.14.6) reads.
 const DB_MAGIC: u32 = 0x3a7d_0cdb;
@@ -142,6 +146,7 @@ pub fn install(ctx: &Ctx, files: &mut Vec<(String, PathBuf)>) -> Result<PathBuf>
         .collect();
     programs.sort();
     programs.dedup();
+    names_are_listed(ctx, &programs)?;
     let missing: Vec<&str> =
         programs.iter().filter(|p| !by_name.contains_key(*p)).map(String::as_str).collect();
     if !missing.is_empty() {
@@ -219,6 +224,27 @@ fn pages_for_help<'a>(
         std::fs::write(&to, html).context(|| format!("writing {}", to.display()))?;
     }
     Ok(folder)
+}
+
+/// Refuses `programs`, all that are in [`BIN_DIR`], unless [`COMMANDS`] has the
+/// same names. The list they make is written then, to take its place.
+fn names_are_listed(ctx: &Ctx, programs: &[String]) -> Result<()> {
+    let list = ctx.root.join(COMMANDS);
+    let listed =
+        std::fs::read_to_string(&list).context(|| format!("reading {}", list.display()))?;
+    let names = lines(programs);
+    if names == listed {
+        return Ok(());
+    }
+    let made = ctx.out.join("system-commands.txt");
+    std::fs::write(&made, names).context(|| format!("writing {}", made.display()))?;
+    Err(Error::new(format!("{COMMANDS} does not have the names of the programs in /{BIN_DIR}"))
+        .hint(format!("cp {} {COMMANDS}", ctx.display(&made))))
+}
+
+/// `names`, one to a line.
+fn lines(names: &[String]) -> String {
+    names.iter().fold(String::new(), |text, name| text + name + "\n")
 }
 
 /// Runs makewhatis(8) on the pages in `stage` and checks that the index

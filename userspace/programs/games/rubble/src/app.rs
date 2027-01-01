@@ -34,7 +34,7 @@ mod previews;
 #[cfg(test)]
 mod samples;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub(crate) use book::Book;
 pub(crate) use window::{AppCommand, Rubble};

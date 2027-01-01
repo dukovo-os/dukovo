@@ -66,10 +66,10 @@ fn the_overview_is_as_the_drawing_has_it() {
     stage.app.snapshot_in("overview-looks", looks());
     stage.app.resize(600, 1000);
     stage.app.settle();
-    stage.app.snapshot("overview-narrow");
+    stage.app.snapshot_in("overview-narrow", FURTHER);
     stage.app.resize(1120, 2000);
     stage.app.settle();
-    let large = Variants::one(Scheme::Dark, 200, Direction::LeftToRight);
+    let large = Variants::one(Scheme::Dark, 200, Direction::LeftToRight).as_checksums();
     stage.app.snapshot_in("overview-large", large);
 }
 
@@ -119,7 +119,7 @@ fn what_was_not_measured_is_not_called_kept() {
     stage.go("Overview");
     stage.until(|app| said(app, "Which AI clients were let in is not known"));
     assert!(said(&mut stage.app, "No time is noted this month"));
-    stage.app.snapshot("overview-not-known");
+    stage.app.snapshot_in("overview-not-known", FURTHER);
     stage.app.check_accessibility();
     // What Dukovo is built to is kept, and says that it is that.
     let kept = stage.app.names(Role::Label);
@@ -141,7 +141,7 @@ fn an_overview_with_ten_open_points_shows_five_and_the_way_to_the_rest() {
     let mut stage = at_overview(folder);
     stage.app.resize(1040, 1000);
     stage.app.settle();
-    stage.app.snapshot("overview-ten");
+    stage.app.snapshot_in("overview-ten", FURTHER);
     stage.app.check_accessibility();
     assert!(said(&mut stage.app, "5 more points are open"));
     stage.app.click(Role::Button, "All points");
@@ -159,7 +159,7 @@ fn long_words_wrap_and_push_nothing_out_of_the_page() {
     let mut stage = at_overview(folder);
     stage.app.resize(700, 900);
     stage.app.settle();
-    stage.app.snapshot("overview-long");
+    stage.app.snapshot_in("overview-long", FURTHER);
     stage.app.check_accessibility();
 }
 

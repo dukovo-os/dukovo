@@ -171,7 +171,7 @@ pub struct TestApp {
     #[cfg(test)]
     pub(super) stands: bool,
     /// As what it goes on after it.
-    pub(super) goes_on: GoesOn,
+    pub(crate) goes_on: GoesOn,
     /// What the app is to start with, for a test that opens files with it.
     pub(super) asked: Option<Request>,
     /// The keys of the streams the test drives, until the app starts.

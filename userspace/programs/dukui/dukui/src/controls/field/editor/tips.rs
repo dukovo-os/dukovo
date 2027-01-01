@@ -194,7 +194,7 @@ impl EditorWidget {
         let mut lines: Vec<Element<()>> = Vec::new();
         for part in parts {
             if !lines.is_empty() {
-                lines.push(divider());
+                lines.push(divider().into_element());
             }
             lines.push(Element::from_rc(part));
         }

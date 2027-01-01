@@ -12,16 +12,19 @@
 //! is listed first: what belongs to the system, what is closed to them, and
 //! what gets another name.
 
+use std::borrow::Cow;
 use std::cmp::Reverse;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::mem::discriminant;
 use std::rc::Rc;
 
-use accounts::request::{PLAN_WHAT_MOST, PLAN_WORDS_MAX, PlanWords};
+use accounts::EVERYONE_GROUP;
+use accounts::request::{PLAN_WHAT_MOST, PlanWords};
 use file_job::files::Kind;
+use file_work::allow::Refused;
 use file_work::places::{self, HOME_FOLDERS};
 use file_work::plan::{Act, May, Plan, Rights, Whom};
-use file_work::{is_in, split};
+use file_work::{is_in, split, trash};
 use manifest::unseen::shown_as_is;
 
 /// The part of the system that an administrator changes by hand.
@@ -33,6 +36,16 @@ pub(in super::super) const FOR_EVERYONE: &str = "This changes how Dukovo works f
 /// The most characters of a name, and of a path, in the words.
 pub(in super::super) const NAME_MAX: usize = 40;
 const PATH_MAX: usize = 60;
+
+/// The most lines that say who gets which rights, and their length: as many
+/// as have room, with all else that a prompt says, on a screen of 800 by 600.
+/// What does not fit in them is refused: nobody can say yes to what they are
+/// not told.
+const RIGHTS_LINES: usize = 2;
+const RIGHTS_MAX: usize = 150;
+
+/// More kinds of rights than any two lines have words for.
+const GIFTS_MAX: usize = 64;
 
 /// One thing that a job is about.
 #[derive(Clone, Debug)]
@@ -51,6 +64,8 @@ pub(super) struct Thing {
     pub closed: bool,
     /// Whether something has the name `to` already.
     pub taken: bool,
+    /// The number of its group, if it is there.
+    pub group: Option<u32>,
 }
 
 impl Thing {
@@ -109,11 +124,25 @@ impl Thing {
         comes && (self.kind == Some(Kind::Link) || *self.act == Act::Link)
     }
 
-    /// Whether everyone may change it afterwards.
+    /// The rights that it gets.
+    fn rights(&self) -> Option<&Rights> {
+        if let Act::Rights(rights) = &*self.act { Some(rights) } else { None }
+    }
+
+    /// Whether everyone may change it afterwards, all by themselves or as the
+    /// group that each person here is in.
     fn is_opened_to_all(&self) -> bool {
-        let Act::Rights(rights) = &*self.act else { return false };
-        rights.mode.is_some_and(|mode| mode & 0o002 != 0)
-            || rights.may.contains(&(Whom::Others, May::Change))
+        let Some(rights) = self.rights() else { return false };
+        let may = |whom| rights.may.contains(&(whom, May::Change));
+        let has = |bit| rights.mode.is_some_and(|mode| mode & bit != 0);
+        let is_theirs = rights.group.or(self.group) == Some(EVERYONE_GROUP);
+        // A file that goes to that group keeps what its group may do with it,
+        // which nobody said.
+        let is_given = rights.group.is_some() && rights.mode.is_none();
+        may(Whom::Others)
+            || may(Whom::People(EVERYONE_GROUP))
+            || has(0o002)
+            || is_theirs && (may(Whom::Group) || has(0o020) || is_given)
     }
 }
 
@@ -131,30 +160,60 @@ pub(super) struct Names {
 }
 
 /// The words for the job `plan`, which is about `things`.
-pub(super) fn words(things: &[Thing], plan: &Plan, names: &Names) -> PlanWords {
-    // Of a job that goes on, what is no longer there went the first time.
-    let left = |thing: &&Thing| !plan.going_on || thing.kind.is_some() || thing.is_made();
+///
+/// # Errors
+///
+/// [`Refused::Unclear`] for one that gives more kinds of rights than the
+/// prompt has room for. That goes by the plan alone, whatever is on the disk.
+pub(super) fn words(things: &[Thing], plan: &Plan, names: &Names) -> Result<PlanWords, Refused> {
+    let undo = plan.act == Act::Undo;
+    let first = things.first().and_then(Thing::rights);
+    let alike = things.iter().all(|thing| thing.rights() == first);
+    // Of a job that goes on, what is no longer there went the first time. All
+    // rights that an undo gives are said, though, so that a refusal does not
+    // tell what is there.
+    let left = |thing: &&Thing| {
+        let gives = undo && thing.rights().is_some();
+        !plan.going_on || thing.kind.is_some() || thing.is_made() || gives
+    };
     let mut left: Vec<&Thing> = things.iter().filter(left).collect();
     if left.is_empty() {
         left = things.iter().collect();
     }
     let mut things = left;
     things.sort_by_key(|thing| {
-        (!thing.changes_the_system(), !thing.gets_out(), thing.new_name().is_none())
+        (!thing.changes_the_system(), !thing.closed, thing.new_name().is_none())
     });
     let act = things.first().map(|thing| &*thing.act).filter(|act| {
-        // An undo may do several things.
-        things.iter().all(|thing| discriminant(&*thing.act) == discriminant(*act))
+        // An undo may do several things, and have each link lead elsewhere.
+        things.iter().all(|thing| match (&*thing.act, act) {
+            (Act::Point(to), Act::Point(first)) => to == first,
+            (one, first) => discriminant(one) == discriminant(*first),
+        })
     });
-    PlanWords {
+    let rights = match first.filter(|_| alike) {
+        Some(all) => {
+            // Whether these are folders is on the disk, so either way it has
+            // to fit.
+            let said = [true, false].map(|folders| fitted(&rights_words(all, folders, names)));
+            let [of_folders, of_files] = said;
+            let folders = things.iter().all(|thing| thing.kind == Some(Kind::Folder));
+            let (of_folders, of_files) = (of_folders?, of_files?);
+            if folders { of_folders } else { of_files }
+        }
+        None => fitted(&gifts(&things, names)?)?,
+    };
+    let mut places = places(act, &things, plan, names);
+    places.extend(rights);
+    Ok(PlanWords {
         heading: match act {
             Some(act) => heading(act, &things, names),
             None => format!("Undo what was done with {}?", counted(&things)),
         },
         what: files(&things, act.is_none()),
-        places: places(act, &things, plan, names),
+        places,
         warnings: warnings(&things, plan),
-    }
+    })
 }
 
 /// What is asked when `act` is all that is done.
@@ -222,7 +281,7 @@ fn files(things: &[&Thing], mixed: bool) -> Vec<String> {
             None if thing.is_made() => None,
             None => Some("not there".into()),
         };
-        let done = mixed.then(|| undone(&thing.act).to_owned());
+        let done = mixed.then(|| undone(&thing.act).into_owned());
         [Some(line), kind, done].into_iter().flatten().collect::<Vec<_>>().join(", ")
     };
     let mut lines: Vec<String> = things[..listed].iter().map(line).collect();
@@ -242,29 +301,28 @@ pub(super) fn listed_name(name: &str) -> String {
 }
 
 /// What an undo does that also does others things: with one file, by the
-/// act that undoes the step.
-fn undone(act: &Act) -> &'static str {
-    match act {
+/// act that undoes the step. That it was so before is only what the plan
+/// says, and is not told as true.
+fn undone(act: &Act) -> Cow<'static, str> {
+    Cow::Borrowed(match act {
         Act::Trash => "goes to the Trash",
         Act::Delete => "is taken away if it is empty",
         Act::MakeFolder | Act::MakeFile => "is made again, empty",
-        Act::Copy => "is copied back",
+        Act::Copy => "is copied",
         Act::PutBack => "comes out of the Trash",
-        Act::Rights(_) => "gets the rights back that it had",
-        Act::Point(_) => "leads back to where it led",
-        _ => "goes back to where it was",
-    }
+        Act::Rights(_) => "gets other rights",
+        Act::Point(to) => return Cow::Owned(format!("leads to {}", quoted(to))),
+        _ => "is moved",
+    })
 }
 
-/// The lines that say from where to where, how the job came about, and what
-/// the rights become.
+/// The lines that say from where to where, and how the job came about.
 fn places(act: Option<&Act>, things: &[&Thing], plan: &Plan, names: &Names) -> Vec<String> {
     let from = several(things.iter().filter_map(|thing| thing.folder()), names);
     let into = several(things.iter().filter_map(|thing| thing.target()), names);
     let whole = |line: Option<String>| line.into_iter();
     let place = match act {
         Some(Act::Rename | Act::MakeFolder) => into.map(|into| format!("in {into}")),
-        Some(Act::PutBack) => into.map(|into| format!("to {into}")),
         _ => match (from, into) {
             (Some(from), Some(into)) => Some(format!("from {from} to {into}")),
             (Some(place), None) | (None, Some(place)) => Some(format!("in {place}")),
@@ -278,20 +336,8 @@ fn places(act: Option<&Act>, things: &[&Thing], plan: &Plan, names: &Names) -> V
         (true, true) => Some("to finish an undo that was cut off"),
     };
     let look = matches!(act, Some(Act::Look))
-        .then(|| "for 5 minutes, and only names, sizes and dates".to_owned());
-    let rights = things.iter().filter_map(|thing| match &*thing.act {
-        Act::Rights(rights) => Some(rights),
-        _ => None,
-    });
-    let rights = match (only(rights.clone().map(Some)), rights.count()) {
-        (Some(all), _) => {
-            let folders = things.iter().all(|thing| thing.kind == Some(Kind::Folder));
-            rights_words(all, folders, names)
-        }
-        (None, 0) => None,
-        (None, _) => Some("Each gets the rights back that it had.".to_owned()),
-    };
-    whole(place).chain(why.map(Into::into)).chain(look).chain(rights).collect()
+        .then(|| "for 5 minutes, and only names, sizes and dates, in it and the folders inside");
+    whole(place).chain(why.into_iter().chain(look).map(Into::into)).collect()
 }
 
 /// What else it means.
@@ -310,10 +356,16 @@ fn warnings(things: &[&Thing], plan: &Plan) -> Vec<String> {
         }
         n => lines.push(format!("Everyone here may change {n} of them from then on.")),
     }
-    let out = count(Thing::gets_out);
-    if out > 0 {
-        let which = if out == things.len() { "This is" } else { "Some of this is" };
-        lines.push(format!("{which} closed to you, and may be open to others where it goes."));
+    // An administrator is asked for a look since the folder is closed.
+    let closed = count(|thing| thing.closed && *thing.act != Act::Look);
+    if closed > 0 {
+        let which = if closed == things.len() { "This is" } else { "Some of this is" };
+        let goes = if count(Thing::gets_out) > 0 {
+            ", and may be open to others where it goes"
+        } else {
+            ""
+        };
+        lines.push(format!("{which} closed to you{goes}."));
     } else {
         let folders = match count(Thing::takes_more_out) {
             0 => None,
@@ -352,12 +404,59 @@ fn warnings(things: &[&Thing], plan: &Plan) -> Vec<String> {
     lines
 }
 
-/// What `rights` give, the most to the most people first. `folders` says
-/// that they are for nothing but folders, which nobody can run.
-fn rights_words(rights: &Rights, folders: bool, names: &Names) -> Option<String> {
-    let named = |who: &HashMap<u32, String>, number: u32| {
-        who.get(&number).map_or_else(|| format!("number {number}"), |name| clean(name, NAME_MAX))
+/// Whom rights are given to, in a sentence: at its beginning if `first`.
+fn whom_words(whom: Whom, first: bool, names: &Names) -> String {
+    let words = match whom {
+        Whom::Owner => "its owner".to_owned(),
+        Whom::Group => "its group".to_owned(),
+        Whom::Others => "everyone else".to_owned(),
+        // A name is written as it is.
+        Whom::Person(number) => return named(&names.people, number),
+        Whom::People(number) => format!("the group {}", named(&names.groups, number)),
     };
+    if first { words[..1].to_uppercase() + &words[1..] } else { words }
+}
+
+/// The name of the person or group with this number, or the number.
+fn named(who: &HashMap<u32, String>, number: u32) -> String {
+    who.get(&number).map_or_else(|| format!("number {number}"), |name| clean(name, NAME_MAX))
+}
+
+/// That each of `whom` `may`, in one sentence, or in more when one is longer
+/// than a line.
+fn sentences(whom: &[Whom], may: &str, names: &Names) -> Vec<String> {
+    let mut said = Vec::new();
+    let mut rest = whom;
+    while !rest.is_empty() {
+        let sentence = |count: usize| {
+            let words = |(i, &whom)| whom_words(whom, i == 0, names);
+            let mut each: Vec<String> = rest[..count].iter().enumerate().map(words).collect();
+            let last = each.pop().unwrap_or_default();
+            let all =
+                if each.is_empty() { last } else { format!("{} and {last}", each.join(", ")) };
+            format!("{all} {may}")
+        };
+        let fits = |&count: &usize| sentence(count).chars().count() < RIGHTS_MAX;
+        let count = (1..=rest.len()).take_while(fits).last().unwrap_or(1);
+        said.push(sentence(count));
+        rest = &rest[count..];
+    }
+    said
+}
+
+/// The most people first.
+fn order(whom: Whom) -> (u8, u32) {
+    match whom {
+        Whom::Others => (0, 0),
+        Whom::People(number) => (1, number),
+        Whom::Person(number) => (2, number),
+        Whom::Group => (3, 0),
+        Whom::Owner => (4, 0),
+    }
+}
+
+/// Who may do what by `rights`, by its lists and its mode.
+fn each_may(rights: &Rights) -> Vec<(Whom, May)> {
     let mut may = rights.may.clone();
     if let Some(mode) = rights.mode {
         for (whom, shift) in [(Whom::Others, 0), (Whom::Group, 3), (Whom::Owner, 6)] {
@@ -372,56 +471,191 @@ fn rights_words(rights: &Rights, folders: bool, names: &Names) -> Option<String>
             }
         }
     }
-    may.sort_by_key(|(whom, may)| {
-        let whom = match whom {
-            Whom::Others => 0,
-            Whom::People(_) => 1,
-            Whom::Person(_) => 2,
-            Whom::Group => 3,
-            Whom::Owner => 4,
-        };
-        (Reverse(*may), whom)
-    });
-    let who = |whom: Whom| match whom {
-        Whom::Owner => "Its owner".to_owned(),
-        Whom::Group => "Its group".to_owned(),
-        Whom::Others => "Everyone else".to_owned(),
-        Whom::Person(number) => named(&names.people, number),
-        Whom::People(number) => format!("The group {}", named(&names.groups, number)),
-    };
-    let owner =
-        rights.owner.map(|number| format!("It belongs to {}", named(&names.people, number)));
-    let group = rights.group.map(|number| format!("Its group is {}", named(&names.groups, number)));
-    let given = may.iter().map(|&(whom, may)| {
-        let may = match may {
+    may
+}
+
+/// The bits of a mode that have a file run as its owner and as its group,
+/// and that leave what is in a folder to its owners.
+const AS_OWNER: u32 = 0o4000;
+const AS_GROUP: u32 = 0o2000;
+const STICKY: u32 = 0o1000;
+
+/// What `rights` give, a sentence each, the most to the most people first.
+/// `folders` says that they are for nothing but folders, which nobody can
+/// run.
+fn rights_words(rights: &Rights, folders: bool, names: &Names) -> Vec<String> {
+    let mut may = each_may(rights);
+    may.sort_by_key(|&(whom, may)| (Reverse(may), order(whom)));
+    let owner = rights.owner.map(|n| format!("It belongs to {}", named(&names.people, n)));
+    let group = rights.group.map(|n| format!("Its group is {}", named(&names.groups, n)));
+    let has = |bit| rights.mode.is_some_and(|mode| mode & bit != 0);
+    let makes = folders && !rights.inside;
+    let bits = [
+        (AS_OWNER, "It runs as its owner"),
+        (
+            AS_GROUP,
+            if makes { "What is made in it gets its group" } else { "It runs as its group" },
+        ),
+        (STICKY, "In it each takes away only their own"),
+    ];
+    let bits = bits.into_iter().filter(|&(bit, _)| has(bit)).map(|(_, words)| words.to_owned());
+    let given = may.chunk_by(|(_, one), (_, other)| one == other).flat_map(|alike| {
+        let may = match alike[0].1 {
             May::Change => "may change it",
             May::Read => "may open it",
             May::Pass if folders => "may go through it, and not see what is there",
             May::Pass => "may run it",
             May::Nothing => "may not open it",
         };
-        format!("{} {may}", who(whom))
+        let whom: Vec<Whom> = alike.iter().map(|&(whom, _)| whom).collect();
+        sentences(&whom, may, names)
     });
-    let out = rights.out.iter().map(|&whom| format!("{} is no longer named", who(whom)));
+    let are = if rights.out.len() == 1 { "is no longer named" } else { "are no longer named" };
+    let out = sentences(&rights.out, are, names);
     let run = rights.run.map(|run| {
         if run { "It may be run as a program" } else { "It is not run as a program" }.to_owned()
     });
     let inside = rights.inside.then(|| "All that is in it gets the same".to_owned());
-    let said: Vec<String> =
-        inside.into_iter().chain(owner).chain(group).chain(given).chain(out).chain(run).collect();
-    let mut line = String::new();
-    for (i, words) in said.iter().enumerate() {
-        let more = format!("And {} more changes.", said.len() - i);
-        // Room for that is kept until the last fits.
-        let room = if i + 1 == said.len() { 0 } else { more.chars().count() + 1 };
-        if line.chars().count() + words.chars().count() + 2 + room > PLAN_WORDS_MAX {
-            line = format!("{line} {more}");
-            break;
-        }
-        let gap = if line.is_empty() { "" } else { " " };
-        line = format!("{line}{gap}{words}.");
+    let closes = rights.closes.then(|| "What is in it is closed to all others".to_owned());
+    let who = owner.into_iter().chain(group).chain(bits).chain(given).chain(out);
+    inside.into_iter().chain(who).chain(run).chain(closes).collect()
+}
+
+/// Something that the rights of some files give.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Gift {
+    /// They belong to this person.
+    To(u32),
+    /// They run as their owner or as their group, or are sticky.
+    Bit(u32),
+    /// Whoever has this [`order`] may do that with them.
+    May(Reverse<May>, (u8, u32)),
+}
+
+impl Gift {
+    /// Whether it lets somebody change the files, or do what their owner may.
+    fn is_most(self) -> bool {
+        matches!(
+            self,
+            Gift::To(_) | Gift::Bit(AS_OWNER | AS_GROUP) | Gift::May(Reverse(May::Change), _)
+        )
     }
-    (!line.is_empty()).then_some(line)
+}
+
+/// What the steps of an undo that give rights give to whom, a sentence each,
+/// when they do not all give the same: who owns something and who may change
+/// it first, and of these what is the system's first.
+///
+/// # Errors
+///
+/// [`Refused::Unclear`] for more than anybody would read.
+fn gifts(things: &[&Thing], names: &Names) -> Result<Vec<String>, Refused> {
+    let mut gifts: BTreeMap<Gift, (Vec<usize>, bool)> = BTreeMap::new();
+    let giving = things.iter().enumerate();
+    for (i, thing, rights) in giving.filter_map(|(i, thing)| Some((i, thing, thing.rights()?))) {
+        let mode = rights.mode.unwrap_or_default();
+        let bits = [AS_OWNER, AS_GROUP, STICKY].into_iter().filter(|bit| mode & bit != 0);
+        let may = each_may(rights);
+        let others = may.iter().find(|(whom, _)| *whom == Whom::Others).map(|&(_, may)| may);
+        // Its owner is named, and can give themselves the rest. Whoever may
+        // do no more than everyone does is one of them.
+        let may = may.iter().filter(|&&(whom, may)| {
+            let is_one = whom != Whom::Others && Some(may) <= others;
+            whom != Whom::Owner && may != May::Nothing && !is_one
+        });
+        let may = may.map(|&(whom, may)| {
+            let whom = match (whom, rights.group) {
+                (Whom::Group, Some(group)) => Whom::People(group),
+                (whom, _) => whom,
+            };
+            Gift::May(Reverse(may), order(whom))
+        });
+        for gift in rights.owner.map(Gift::To).into_iter().chain(bits.map(Gift::Bit)).chain(may) {
+            let (of, is_system) = gifts.entry(gift).or_default();
+            if of.last() != Some(&i) {
+                of.push(i);
+            }
+            *is_system |= thing.changes_the_system();
+        }
+        if gifts.len() > GIFTS_MAX {
+            return Err(too_many());
+        }
+    }
+    let mut gifts: Vec<_> = gifts.into_iter().collect();
+    gifts.sort_by_key(|(gift, (_, is_system))| (!gift.is_most(), !is_system));
+    let mut said: Vec<String> = Vec::new();
+    while !gifts.is_empty() {
+        let (gift, (of, _)) = gifts.remove(0);
+        let all = of.len() == things.len();
+        let some = format!("{} of them", of.len());
+        let (are, them) = if all { ("They", "them") } else { (&*some, &*some) };
+        let one = !all && of.len() == 1;
+        match gift {
+            Gift::To(owner) => {
+                let belong = if one { "belongs" } else { "belong" };
+                said.push(format!("{are} {belong} to {}", named(&names.people, owner)));
+            }
+            Gift::Bit(STICKY) => said.push(format!("In {them} each takes away only their own")),
+            Gift::Bit(bit) => {
+                let (run, its) = if one { ("runs", "its") } else { ("run", "their") };
+                let whom = if bit == AS_OWNER { "owner" } else { "group" };
+                said.push(format!("{are} {run} as {its} {whom}"));
+            }
+            Gift::May(may, whom) => {
+                let mut whom = vec![whom_of(whom)];
+                // Those who may do the same with the same files go into one
+                // sentence.
+                gifts.retain(|(gift, (files, _))| match gift {
+                    Gift::May(other, more) if *other == may && *files == of => {
+                        whom.push(whom_of(*more));
+                        false
+                    }
+                    _ => true,
+                });
+                let may = match may.0 {
+                    May::Change => "may change",
+                    May::Read => "may open",
+                    May::Pass | May::Nothing => "may go through or run",
+                };
+                said.extend(sentences(&whom, &format!("{may} {them}"), names));
+            }
+        }
+    }
+    Ok(said)
+}
+
+/// Whoever has this [`order`].
+fn whom_of((kind, number): (u8, u32)) -> Whom {
+    match kind {
+        0 => Whom::Others,
+        1 => Whom::People(number),
+        2 => Whom::Person(number),
+        3 => Whom::Group,
+        _ => Whom::Owner,
+    }
+}
+
+fn too_many() -> Refused {
+    Refused::Unclear("it gives more kinds of rights than a prompt can say".into())
+}
+
+/// The sentences `said` in as few lines as they take.
+///
+/// # Errors
+///
+/// [`Refused::Unclear`] when they are more than [`RIGHTS_LINES`].
+fn fitted(said: &[String]) -> Result<Vec<String>, Refused> {
+    let mut lines: Vec<String> = Vec::new();
+    for words in said {
+        let fits =
+            |line: &&mut String| line.chars().count() + words.chars().count() + 2 <= RIGHTS_MAX;
+        match lines.last_mut().filter(fits) {
+            Some(line) => *line = format!("{line} {words}."),
+            None if words.chars().count() < RIGHTS_MAX => lines.push(format!("{words}.")),
+            None => return Err(too_many()),
+        }
+    }
+    if lines.len() > RIGHTS_LINES { Err(too_many()) } else { Ok(lines) }
 }
 
 /// How many `things` there are, by their kind if they have one.
@@ -480,6 +714,13 @@ pub(super) fn folder_words(path: &str, names: &Names) -> String {
 pub(super) fn path_words(path: &str, names: &Names) -> String {
     if path == names.home {
         return "your home".into();
+    }
+    let thrown = |home: &str| path == format!("{home}/{}/{}", trash::IN_HOME, trash::FILES);
+    if thrown(&names.home) {
+        return "your Trash".into();
+    }
+    if let Some((_, whose)) = names.homes.iter().find(|(home, _)| thrown(home)) {
+        return format!("{}'s Trash", clean(whose, NAME_MAX));
     }
     let below = path.strip_prefix(names.home.as_str()).and_then(|rest| rest.strip_prefix('/'));
     if let Some(below) = below {

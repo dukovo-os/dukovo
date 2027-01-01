@@ -1,14 +1,17 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The notices that Dukovo and Linux give of a file, of its folder and of
-//! the way to it, which wake a [`Look`](super::Look).
+//! The notices of a file, of its folder and of the way to it, which wake a
+//! [`Look`](super::Look): those that Dukovo and Linux give, and docd's for a
+//! file that it serves.
 //!
 //! That a folder farther above was moved or taken away, only that folder
 //! tells, so each of them is listened to as well. A drive that is attached
 //! makes a folder for itself, which is told, and then covers it, which is
 //! not: while a file is missing, a folder that is made on the way to it has
-//! the file looked for a few more times ([`Notices::later`]).
+//! the file looked for a few more times ([`BySystem::later`]).
+
+mod by_docd;
 
 use std::ffi::OsString;
 use std::fs;
@@ -20,8 +23,9 @@ use std::time::Duration;
 use sysapi::watch::{AsyncWatch, Changed, Watch, Watched};
 use tokio::time::{Instant, sleep, timeout};
 
+use self::by_docd::ByDocd;
 use super::LOOK_EVERY;
-use crate::file::Identity;
+use crate::file::{FileRef, Identity};
 use crate::log;
 
 /// How long the notices must be quiet before a look, and how long a file
@@ -44,6 +48,54 @@ fn exists(folder: &Path) -> bool {
     or_here(folder).is_dir()
 }
 
+/// The notices of one file.
+pub(super) enum Notices {
+    /// The system's.
+    BySystem(BySystem),
+    /// docd's.
+    ByDocd(ByDocd),
+}
+
+impl Notices {
+    /// Those of `file`, or none where the system has no notices to give.
+    pub(super) fn of(file: &FileRef) -> Option<Notices> {
+        match ByDocd::of(file) {
+            Some(by) => Some(Notices::ByDocd(by)),
+            None => BySystem::new().map(Notices::BySystem),
+        }
+    }
+
+    /// Listens for the file at `path`, whose identity is `identity` if it
+    /// is there. Returns whether a look before this has seen all there was
+    /// to see, or what it did not see wakes the next one.
+    pub(super) fn listen(&mut self, path: PathBuf, identity: Option<Identity>) -> bool {
+        match self {
+            Notices::BySystem(by) => by.listen(path, identity),
+            Notices::ByDocd(by) => {
+                by.listen(path);
+                true
+            }
+        }
+    }
+
+    /// Whether the file was written, or a name in the folder changed, since
+    /// the last call, though it may look the same.
+    pub(super) fn take_written(&mut self) -> bool {
+        match self {
+            Notices::BySystem(by) => mem::take(&mut by.written),
+            Notices::ByDocd(_) => false,
+        }
+    }
+
+    /// Waits until there may be something new.
+    pub(super) async fn wait(&mut self) {
+        match self {
+            Notices::BySystem(by) => by.wait().await,
+            Notices::ByDocd(by) => by.wait().await,
+        }
+    }
+}
+
 /// Whether a drive, or another tree of files, is attached at `folder`, which
 /// is in `above`.
 fn is_attached(folder: &Path, above: &Path) -> bool {
@@ -52,7 +104,7 @@ fn is_attached(folder: &Path, above: &Path) -> bool {
 }
 
 /// The system's notices of one file.
-pub(super) struct Notices {
+pub(super) struct BySystem {
     fd: AsyncWatch,
     on: Option<On>,
     /// The file was written, or a name in the folder changed, since the
@@ -77,14 +129,14 @@ struct On {
     above: Vec<(Watched, OsString)>,
 }
 
-impl Notices {
+impl BySystem {
     /// None where the system has no notices to give.
-    pub(super) fn new() -> Option<Notices> {
+    pub(super) fn new() -> Option<BySystem> {
         let fd = Watch::new().and_then(AsyncWatch::new);
         let fd = fd.inspect_err(|error| {
             log::info(format_args!("files are looked at every {LOOK_EVERY:?}: {error}"));
         });
-        Some(Notices { fd: fd.ok()?, on: None, written: false, nearest: None, later: None })
+        Some(BySystem { fd: fd.ok()?, on: None, written: false, nearest: None, later: None })
     }
 
     /// Listens for the file at `path`, whose identity is `identity` if it
@@ -130,12 +182,6 @@ impl Notices {
         }
         self.on = Some(On { path, identity, file: file.ok(), above });
         false
-    }
-
-    /// Whether the file was written, or a name in the folder changed, since
-    /// the last call.
-    pub(super) fn take_written(&mut self) -> bool {
-        mem::take(&mut self.written)
     }
 
     /// Waits until there may be something new.
@@ -205,7 +251,7 @@ mod tests {
     use super::*;
 
     /// Whether the wait ends within `most`.
-    async fn ends(notices: &mut Notices, most: Duration) -> bool {
+    async fn ends(notices: &mut BySystem, most: Duration) -> bool {
         timeout(most, notices.wait()).await.is_ok()
     }
 
@@ -216,7 +262,7 @@ mod tests {
         let path = drive.join("plans.txt");
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         runtime.block_on(async {
-            let mut notices = Notices::new().unwrap();
+            let mut notices = BySystem::new().unwrap();
             assert!(!notices.listen(path.clone(), None));
             assert!(!ends(&mut notices, SOON * 2).await, "nothing is on its way");
             fs::create_dir(&drive).unwrap();

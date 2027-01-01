@@ -94,14 +94,17 @@ fn a_box_has_a_terminal_of_its_own_whose_keys_and_size_are_the_persons() {
 
     let lines = "printf 'on %s, ' \"$(stty size)\"; stty -echo; echo ready; read line; \
                  printf '\\033]52;c;aGk=\\007got %s\\n' \"$line\"; \
-                 trap 'echo heard' INT; (echo waits; exec sleep 100); cat; exit 7";
+                 trap 'echo heard' INT; (exec cat); cat; exit 7";
     let program = start(&terminal, &["bash", "-c", lines]);
     let mut relay = Relay::new(&terminal, program);
     sees(&mut relay, &person, "ready");
     person.types("words\r");
-    let seen = sees(&mut relay, &person, "waits");
-    assert!(seen.contains("got words") && !seen.contains("52;c"), "{seen:?}");
-    // Ctrl+C ends what is in front in the box.
+    let seen = sees(&mut relay, &person, "got words");
+    assert!(!seen.contains("52;c"), "{seen:?}");
+    // Ctrl+C ends what is in front in the box. That is cat once it gives a
+    // word back: a bash that is about to become another program loses it.
+    person.types("waits\r");
+    sees(&mut relay, &person, "waits");
     person.types("\x03");
     sees(&mut relay, &person, "heard");
 

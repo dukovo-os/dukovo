@@ -329,6 +329,8 @@ tasks = [{ id = "boot", name = "This start", arguments = ["-b"] }]
             panic!("{opens:?}")
         };
         assert!(preview.launcher.id == "preview" && !preview.launcher.terminal);
+        // It has a picture of its own, not that of the file manager.
+        assert!(preview.launcher.icon.ends_with("/preview.svg"), "{}", preview.launcher.icon);
         assert!(nano.launcher.id == "nano" && nano.launcher.terminal);
         assert!(text.launcher.id == "text" && !text.launcher.terminal);
         assert!(all[0].types.starts_with(&opens[0].types) && all[0].role == Some(Role::Edit));

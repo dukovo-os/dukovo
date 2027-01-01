@@ -35,14 +35,16 @@ const PIXEL: f64 = INCH / 96.0;
 
 /// A view is made no smaller than this to fit the page: past it no one could
 /// read it, and what is still too wide is cut off.
-const SMALLEST: f64 = 0.25;
+pub(super) const SMALLEST: f64 = 0.25;
 
 /// Prints a view that `make` builds for the paper: a receipt, a form as it
 /// looks on the screen, a report of texts, charts and pictures. It goes on
 /// from page to page at the edges of its rows, paragraphs and list items,
 /// never through a line of text, and
 /// [`.keep_together()`](IntoElement::keep_together) keeps an element whole.
-/// A view wider than the paper is made smaller.
+/// A view wider than the paper is made smaller. Every picture in it is read
+/// before its page is drawn, and a PDF with one that cannot be read is an
+/// error that names it.
 ///
 /// ```
 /// use dukui::prelude::*;
@@ -92,6 +94,9 @@ struct Pages {
 type Kept = (u64, [u64; 3], Rc<Apart>);
 
 thread_local! {
+    /// The first picture that was missing from a page drawn on this thread.
+    static MISSING: RefCell<Option<String>> = const { RefCell::new(None) };
+
     /// The view this thread draws pages of, while it draws several.
     static KEPT: RefCell<Option<Option<Kept>>> = const { RefCell::new(None) };
 }
@@ -107,8 +112,15 @@ pub(super) fn keeping<R>(work: impl FnOnce() -> R) -> R {
         }
     }
     KEPT.set(Some(None));
+    MISSING.set(None);
     let _ends = Ends;
     work()
+}
+
+/// The name of a picture that was missing from a page drawn since
+/// [`keeping`] began on this thread.
+pub(super) fn missing() -> Option<String> {
+    MISSING.take()
 }
 
 impl View {
@@ -139,7 +151,9 @@ impl View {
         let width = width.unwrap_or_else(|| in_pixels.printable().width());
         let kit = paper.kit();
         kit.enter();
-        let mut env = still_env(&kit, Some(Scheme::Light));
+        // A page waits for every picture: what is on it does not depend on
+        // how fast the computer is.
+        let mut env = still_env(&kit, Some(Scheme::Light), None);
         // The scale its pictures are decoded at and its text is set at.
         env.scale = dukui_pdf::SCALE;
         let view = (self.make)(&in_pixels);
@@ -222,6 +236,11 @@ impl PrintJob for View {
             );
             painter.only(shown, |painter| view.paint(Point::new(0.0, 0.0), painter));
         });
+        if let Some(name) = view.missing() {
+            MISSING.with_borrow_mut(|missing| {
+                missing.get_or_insert(name);
+            });
+        }
     }
 
     fn numbered(&self) -> bool {
@@ -241,13 +260,16 @@ impl fmt::Debug for View {
 
 #[cfg(test)]
 mod tests {
+    use std::iter;
     use std::time::{Duration, Instant};
 
     use dukui_pdf::read::Pdf;
 
     use super::View;
+    use crate::image::{Alpha, Draw, Drawer};
     use crate::pdf;
     use crate::prelude::*;
+    use crate::print::{Next, Printing};
     use crate::render::Static;
 
     fn read(job: &View, paper: &Paper) -> Pdf {
@@ -346,6 +368,72 @@ mod tests {
         // The limit is for a release build; a test's own is many times slower.
         let limit = Duration::from_millis(if cfg!(debug_assertions) { 10_000 } else { 500 });
         assert!(took < limit, "{took:?}");
+    }
+
+    /// A picture that takes as long to be read as a large photo on a slow
+    /// computer.
+    #[derive(Debug)]
+    struct Slow(&'static str);
+
+    impl Draw for Slow {
+        fn key(&self) -> &str {
+            self.0
+        }
+
+        fn size(&self) -> (u16, u16) {
+            (40, 30)
+        }
+
+        fn drawer(&self) -> Drawer {
+            Box::new(|width, height| {
+                std::thread::sleep(Duration::from_millis(2600));
+                let pixels = vec![255; usize::from(width) * usize::from(height) * 4];
+                Image::new(width, height, pixels, Alpha::Premultiplied).expect("the sides agree")
+            })
+        }
+    }
+
+    #[test]
+    fn every_picture_is_on_paper_however_long_it_takes_to_be_read() {
+        let job = View::new(|_: &Paper| {
+            let shown = |name| image(ImageSource::drawn(Slow(name)), Text::data(name));
+            col![shown("one"), shown("two"), shown("three")]
+        });
+        assert_eq!(read(&job, &Paper::LETTER).drawn(0).1, 3);
+    }
+
+    #[test]
+    fn a_picture_that_cannot_be_read_is_an_error_that_names_it() {
+        let job = View::new(|_: &Paper| {
+            col![words("Before".to_owned()), image(ImageSource::asset("lake"), Text::data("Lake"))]
+        });
+        let error = pdf::write(&job, &Paper::LETTER).expect_err("a page would have a gap");
+        assert!(error.to_string().contains("lake"), "{error}");
+    }
+
+    #[test]
+    fn a_picture_that_cannot_be_read_ends_only_the_pages_that_it_is_missing_from() {
+        let lake = || image(ImageSource::asset("lake"), Text::data("Lake"));
+        let job = View::new(move |_: &Paper| {
+            let orders = col((1..=60).map(order));
+            col![orders, lake()]
+        });
+        let paper = Paper::LETTER;
+        assert!(job.pages(&paper) > 1);
+        let first = Printing {
+            pages: Some(iter::once(1..=1).collect()),
+            ..Printing::whole(paper.clone().supplied())
+        };
+        let written = first.write(&job, "Orders".to_owned(), |_, _| Next::Sheet);
+        assert_eq!(Pdf::read(&written.expect("the page is whole").expect("it is made")).pages(), 1);
+        assert!(pdf::write(&job, &paper).is_err());
+
+        // A view that has words for it has them on the page.
+        let job = View::new(move |_: &Paper| {
+            let gone = |_: &crate::image::ImageFailure| words("No picture".to_owned());
+            col![words("Before".to_owned()), lake().failed(gone)]
+        });
+        assert_eq!(read(&job, &paper).lines(0), ["Before", "No picture", "1"]);
     }
 
     #[test]

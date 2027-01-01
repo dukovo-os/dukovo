@@ -12,6 +12,9 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(target_os = "radix")]
+use dukui_shared as _;
+
 mod programs;
 mod read;
 mod second;

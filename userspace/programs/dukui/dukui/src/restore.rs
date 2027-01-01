@@ -112,6 +112,12 @@ pub trait Restore: Component {
     /// out, and at most every 30 seconds while the app changes.
     fn save(&self) -> Self::Saved;
 
+    /// Whether the window is one to open again. A window that answers a
+    /// program which waits for it, such as a file chooser, is not.
+    fn comes_back(&self) -> bool {
+        true
+    }
+
     /// The component that `saved` was kept of. It builds the component
     /// and returns: work it implies, such as reading a file, starts in
     /// [`Component::start`] as a task.
@@ -144,7 +150,7 @@ impl Restorer {
             component: TypeId::of::<C>(),
             kind: kind_name(std::any::type_name::<C>()),
             name: |component| {
-                let name = component.downcast_ref::<C>()?.name();
+                let name = component.downcast_ref::<C>().filter(|c| c.comes_back())?.name();
                 (name.len() <= LONGEST_NAME).then_some(name)
             },
             save: |component| {

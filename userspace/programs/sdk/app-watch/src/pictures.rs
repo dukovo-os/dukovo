@@ -20,13 +20,13 @@ use dukui_host::report::{Listed, stem};
 use dukui_render::kept::{FOLDER, KEEP, Kept, Kind, PICTURES, VARIANTS};
 use dukui_render::picture::Picture;
 pub use dukui_render::picture::{Differs, Place};
-use dukui_render::sums;
+use dukui_render::sums::{self, SUMS, Wrong};
 
 use crate::previews::{self, End, Program, SILENT_MOST, Stop};
 use dukui_host::folder::Folder;
 
-/// More pictures than any app has.
-const PICTURES_MOST: usize = 10_000;
+/// More files of pictures than any app has.
+const FILES_MOST: usize = 30_000;
 
 /// The golden pictures of an app's package.
 #[derive(Clone, Debug)]
@@ -47,16 +47,16 @@ pub struct Difference {
     /// given.
     pub name: String,
     /// The picture in the project, which is not there if it is
-    /// [`Change::New`].
+    /// [`Change::New`], or where [`Difference::is_checksum`] the file with its
+    /// checksum.
     pub before: PathBuf,
+    /// The project keeps no more than a checksum of it.
+    pub is_checksum: bool,
     /// The picture as it is drawn now.
     pub now: PathBuf,
     /// The same with a frame around each place that differs, if there was a
     /// picture before.
     pub differs: Option<PathBuf>,
-    /// The name of the file of checksums it is in, where the project keeps
-    /// no picture of it.
-    pub sum: Option<String>,
     /// How it changed.
     pub change: Change,
 }
@@ -70,6 +70,9 @@ pub enum Change {
     Unread(String),
     /// Some of it is another.
     Differs(Differs),
+    /// Its checksum is another, so where it differs isn't known. The words say
+    /// what is.
+    Checksum(String),
 }
 
 /// What [`Pictures::look`] saw.
@@ -89,6 +92,7 @@ impl fmt::Display for Change {
             Change::New => f.write_str("a new picture"),
             Change::Unread(why) => write!(f, "the one before does not read: {why}"),
             Change::Differs(differs) => differs.fmt(f),
+            Change::Checksum(what) => f.write_str(what),
         }
     }
 }
@@ -166,27 +170,24 @@ impl Pictures {
         let mut differing = Vec::new();
         for name in names(&folder)? {
             let kept = Kept::of(&folder, &name);
-            let before = images.join(format!("{name}.png"));
-            if let Ok(file) = fs::read_to_string(&kept.sum) {
-                let change = if sums::is_kept(&images, &file, &name) {
-                    Change::Unread("only its checksum is kept".to_owned())
-                } else {
-                    Change::New
-                };
-                let (now, sum) = (kept.now, Some(file));
-                differing.push(Difference { name, before, now, differs: None, sum, change });
-                continue;
-            }
-            let change = match Picture::read(&before) {
-                Err(why) if why.kind() == io::ErrorKind::NotFound => Change::New,
-                Err(why) => Change::Unread(why.to_string()),
-                Ok(was) => match Differs::between(&was, &Picture::read(&kept.now)?) {
-                    Some(differs) => Change::Differs(differs),
-                    None => continue,
-                },
+            let file = kept.checksum_in()?;
+            let is_checksum = file.is_some();
+            let (before, change) = match file {
+                Some(file) => {
+                    let before = sums::at(&images, &file);
+                    let change = changed_from_sum(&before, &name, &Picture::read(&kept.now)?);
+                    (before, change)
+                }
+                None => {
+                    let before = images.join(format!("{name}.png"));
+                    let change = changed_from(&before, &kept.now)?;
+                    (before, change)
+                }
             };
+            let Some(change) = change else { continue };
             let differs = matches!(change, Change::Differs(_)).then_some(kept.differs);
-            differing.push(Difference { name, before, now: kept.now, differs, sum: None, change });
+            let now = kept.now;
+            differing.push(Difference { name, before, is_checksum, now, differs, change });
         }
         Ok(differing)
     }
@@ -196,7 +197,8 @@ impl Pictures {
         self.project.join("tests").join(kind.name())
     }
 
-    /// How many golden pictures the project has.
+    /// How many golden pictures the project has, those of which it keeps a
+    /// checksum among them.
     ///
     /// # Errors
     ///
@@ -204,7 +206,13 @@ impl Pictures {
     pub fn count(&self) -> io::Result<usize> {
         let mut count = 0;
         for images in Kind::OF_PICTURES.map(|kind| self.images(kind)) {
-            count += names(&images)?.len() + checksums(&images)?;
+            for file in files(&images)? {
+                if Kept::name(&file).is_some() {
+                    count += 1;
+                } else if file.ends_with(SUMS) {
+                    count += sums::count(&images.join(file))?;
+                }
+            }
         }
         Ok(count)
     }
@@ -252,11 +260,11 @@ impl Difference {
     ///
     /// When it cannot be written. The one before is whole then.
     pub fn take(&self) -> io::Result<()> {
-        let folder = self.before.parent().unwrap_or(Path::new(""));
-        if let Some(file) = &self.sum {
-            sums::write_sum(folder, file, &self.name, &Picture::read(&self.now)?)?;
+        if self.is_checksum {
+            sums::write(&self.before, &self.name, &Picture::read(&self.now)?)?;
             return self.leave();
         }
+        let folder = self.before.parent().unwrap_or(Path::new(""));
         fs::create_dir_all(folder)?;
         let part = self.before.with_extension("png.part");
         let taken = fs::copy(&self.now, &part).and_then(|_| fs::rename(&part, &self.before));
@@ -295,25 +303,40 @@ impl Difference {
     }
 }
 
-/// How many pictures `folder` keeps the checksums of.
-fn checksums(folder: &Path) -> io::Result<usize> {
-    let files = match fs::read_dir(folder) {
-        Err(why) if why.kind() == io::ErrorKind::NotFound => return Ok(0),
-        files => files?,
-    };
-    let mut count = 0;
-    for file in files {
-        let path = file?.path();
-        if path.extension().is_some_and(|ending| ending == "sums") {
-            count += sums::count(&fs::read_to_string(&path)?);
-        }
-    }
-    Ok(count)
+/// How the picture in the file `now` differs from the one in the file
+/// `before`, if it does.
+fn changed_from(before: &Path, now: &Path) -> io::Result<Option<Change>> {
+    Ok(match Picture::read(before) {
+        Err(why) if why.kind() == io::ErrorKind::NotFound => Some(Change::New),
+        Err(why) => Some(Change::Unread(why.to_string())),
+        Ok(was) => Differs::between(&was, &Picture::read(now)?).map(Change::Differs),
+    })
 }
 
-/// The names of the pictures in `folder` and below it, with `/` between a
-/// folder's and the next. None if the folder is not there.
+/// How the picture `now`, named `name`, differs from the one whose checksum is
+/// in the file `sums`, if it does.
+fn changed_from_sum(sums: &Path, name: &str, now: &Picture) -> Option<Change> {
+    Some(match sums::compared(sums, name, now)? {
+        Wrong::New => Change::New,
+        Wrong::Unread(why) => Change::Unread(why),
+        Wrong::Other(what) => Change::Checksum(what),
+    })
+}
+
+/// The names of the pictures in `folder` and below it, as [`files`] gives
+/// them.
 fn names(folder: &Path) -> io::Result<Vec<String>> {
+    let files = files(folder)?;
+    let mut names: Vec<String> =
+        files.iter().filter_map(|file| Kept::name(file)).map(str::to_owned).collect();
+    // A folder gives them in no order.
+    names.sort();
+    Ok(names)
+}
+
+/// The files in `folder` and below it, with `/` between a folder's name and
+/// the next. None if the folder is not there.
+fn files(folder: &Path) -> io::Result<Vec<String>> {
     let mut names = Vec::new();
     let mut next = vec![(folder.to_path_buf(), String::new())];
     while let Some((folder, before)) = next.pop() {
@@ -327,15 +350,11 @@ fn names(folder: &Path) -> io::Result<Vec<String>> {
             let Some(name) = name.to_str() else { continue };
             if file.file_type()?.is_dir() {
                 next.push((file.path(), format!("{before}{name}/")));
-            } else if let Some(name) = Kept::name(name)
-                && names.len() < PICTURES_MOST
-            {
+            } else if names.len() < FILES_MOST {
                 names.push(format!("{before}{name}"));
             }
         }
     }
-    // A folder gives them in no order.
-    names.sort();
     Ok(names)
 }
 

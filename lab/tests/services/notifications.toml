@@ -8,10 +8,16 @@ time = "2m"
 [[step]]
 run = 'notify-send "Lab note" "a line of body"; notifications -n 1'
 expect = ["notify-send: Lab note", "a line of body"]
-# A critical one is marked, and keeps its body.
+# Anyone may ask for a critical one, but only the system's is: a person's
+# own is posted as normal.
 [[step]]
 run = 'notify-send -u critical "Urgent thing" "be quick"; notifications -n 1'
-expect = ["notify-send [critical]: Urgent thing", "be quick"]
+expect = ["notify-send: Urgent thing", "be quick"]
+expect_not = "[critical]"
+[[step]]
+run = "sh -c 'notify-send -u critical \"Disk full\" \"no room\"; notifications -n 1'"
+root = true
+expect = ["notify-send [critical]: Disk full", "no room"]
 # The name a program gives itself shows after notify-send's own.
 [[step]]
 run = 'notify-send -a backupd "App note"; notifications -n 1'

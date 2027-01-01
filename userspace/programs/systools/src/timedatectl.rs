@@ -9,7 +9,7 @@
 //! points it elsewhere, which needs root's write to `/system/settings`.
 //! `set-time` sets the clock through the clock capability (radix-clock(2)),
 //! which root's shells at the console and elevate(8) hold, while timed is
-//! not keeping it.
+//! not keeping it. What timed said of the clock before holds no longer then.
 
 use std::fs;
 use std::io;
@@ -273,6 +273,11 @@ fn set_time(text: &str) -> Result<(), Fail> {
             )
         }
     })?;
+    if !timed::not_synchronized(timed::STATUS, "set by hand") {
+        return Err(fail(
+            "timedatectl: the clock is set, but counts as set from the network".into(),
+        ));
+    }
     Ok(())
 }
 

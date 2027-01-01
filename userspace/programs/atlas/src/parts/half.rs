@@ -8,17 +8,17 @@ use dukui::format;
 use dukui::menu;
 use dukui::prelude::*;
 use dukui::style::Token;
-use file_kit::list::Count;
+use file_kit::list::{Count, Folder};
 use file_kit::menus::Part;
-use file_kit::places::Where;
+use file_kit::places::{Places, Where, drive_of, network_of};
 use file_kit::search::Search;
 use file_work::places::EVERYONE;
 use settings_file::files::Look;
 
 use super::{address, drops, earlier, name_of, search, trouble};
 use crate::bring_in;
-use crate::commands::{About, AtlasCommand, MenuOf};
-use crate::look::{Face, Ground, Sign, ground, press, sign};
+use crate::commands::{AtlasCommand, MenuOf, Said};
+use crate::look::{Face, Ground, Sign, ground, press, sign, turning};
 use crate::menu::put;
 use crate::network::page;
 use crate::pane::Pane;
@@ -31,8 +31,9 @@ use crate::words;
 /// The folder of `pane`, which is one of `two`, or alone. Over the home
 /// folder are the `recent` files, where they have room.
 pub fn half(atlas: &Atlas, pane: &Pane, two: bool, recent: bool) -> Element<AtlasCommand> {
-    let address =
-        two.then(|| address::address(atlas, pane).padding(Inset::vertical(4.0).horizontal(6.0)));
+    // The address keeps its own height, with the room around it.
+    let address = two
+        .then(|| row![address::address(atlas, pane)].padding(Inset::vertical(4.0).horizontal(6.0)));
     let content = match (&pane.photos, pane.search()) {
         (Some(photos), _) => bring_in::page(atlas, pane, photos),
         (None, Some(search)) => found(atlas, pane, search),
@@ -41,7 +42,8 @@ pub fn half(atlas: &Atlas, pane: &Pane, two: bool, recent: bool) -> Element<Atla
     let half = col![address, content.height(Length::Fill)].spacing(0.0);
     if two {
         let used = pane.id() == atlas.used().id();
-        ground(Ground::Half { used }, half)
+        let turned = (!used).then(|| AtlasCommand::Pane(pane.id(), Said::Turned));
+        turning(ground(Ground::Half { used }, half), turned)
     } else {
         half
     }
@@ -101,7 +103,7 @@ fn head(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     let (name, _) = name_of(pane, common.places(), atlas.now);
     let name = text(name).category().color(Token::Instruction);
     let line = text(line(atlas, pane)).caption().single_line().width(Length::Fill);
-    let has_rows = pane.rows().is_some_and(|rows| rows.phase().has_rows());
+    let has_rows = pane.rows().is_some_and(Folder::has_rows);
     let sorts = has_rows.then(|| sorts(atlas, pane));
     let below = row![line, sorts].spacing(Space::Related).align(Align::End);
     let head = col![name.into_element().heading_level(1), below].spacing(Space::Tight);
@@ -114,7 +116,7 @@ fn sorts(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     let around = atlas.around(&common, pane, &[], &[]);
     let orders = menu::Menu::untitled(|entries| {
         if let Part::More { parts, .. } = around.sorts() {
-            put(&parts, &About::Chosen, entries);
+            put(&parts, &pane.about(), entries);
         }
     });
     let words = t!("atlas-sort", by = pane.view().order.by.words());
@@ -131,13 +133,14 @@ fn sorts(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
 }
 
 /// "11 items · 2.1 GB · on Main disk", or what is chosen of them. The top of
-/// a drive says how much room that has, as its name stands over it.
+/// a drive, of a phone and of a place on another computer says how much room
+/// that has, as its name stands over it.
 fn line(atlas: &Atlas, pane: &Pane) -> Text {
     let common = atlas.common.get();
     let Some(rows) = pane.rows() else {
         return special::line_of(pane.place(), &common);
     };
-    if !rows.phase().has_rows() {
+    if !rows.has_rows() {
         return words::none();
     }
     let count = rows.count();
@@ -158,16 +161,20 @@ fn line(atlas: &Atlas, pane: &Pane) -> Text {
             None => t!("atlas-line-chosen", count = all(&count), chosen = chosen),
         };
     }
-    if let Some(drive) = pane.path().and_then(|path| common.top_of_drive(path)) {
-        return t!("atlas-line-room", count = all(&count), room = drive.line());
+    let room = pane.path().and_then(|path| match common.top_of_drive(path) {
+        Some(drive) => Some(drive.line()),
+        None => Some(common.room_on(path)?.words()),
+    });
+    if let Some(room) = room {
+        return t!("atlas-line-room", count = all(&count), room = room);
     }
-    let on = pane.path().map(|path| common.places().drive_words(path));
+    let on = pane.path().and_then(|path| on(path, rows.is_far(), common.places()));
     match (count.whole, on) {
         (true, Some(on)) => {
             let size = format::file_size(count.bytes);
-            t!("atlas-line-size-on", count = all(&count), size = size, drive = on)
+            t!("atlas-line-size-on", count = all(&count), size = size, on = on)
         }
-        (false, Some(on)) => t!("atlas-line-on", count = all(&count), drive = on),
+        (false, Some(on)) => t!("atlas-line-on", count = all(&count), on = on),
         (true, None) => {
             t!("atlas-line-size", count = all(&count), size = format::file_size(count.bytes))
         }
@@ -175,6 +182,41 @@ fn line(atlas: &Atlas, pane: &Pane) -> Text {
     }
 }
 
+/// Where the folder at `path` is: "on Main disk", or the name of the place on
+/// another computer. Nothing for the top of such a place, whose name stands
+/// over the line, nor for a folder that `is_far` and in no place of Atlas's:
+/// on which computer it is only whoever attached it knows.
+fn on(path: &str, is_far: bool, places: &Places) -> Option<Text> {
+    match drive_of(path) {
+        Some(top) if top == path => None,
+        Some(top) if network_of(top).is_some() => Some(places.words(top)),
+        None if is_far => None,
+        _ => Some(t!("atlas-line-drive", drive = places.drive_words(path))),
+    }
+}
+
 fn all(count: &Count) -> usize {
     count.folders + count.files
+}
+
+#[cfg(test)]
+mod tests {
+    use file_kit::places::Places;
+
+    use super::on;
+    use crate::scratch::said;
+
+    #[test]
+    fn the_line_says_where_a_folder_is_and_never_the_wrong_drive() {
+        let places = Places::new("/users/dana");
+        let on = |path: &str, is_far| on(path, is_far, &places).map(|words| said(&words));
+        let on_main = Some("on Main disk".to_owned());
+        assert_eq!(on("/users/dana/documents", false), on_main);
+        assert_eq!(on("/volumes/STICK/photos", false).as_deref(), Some("on STICK"));
+        assert_eq!(on("/phones/Pixel 9/DCIM", true).as_deref(), Some("on Pixel 9"));
+        assert_eq!(on("/network/nas/media/Films", true).as_deref(), Some("media on nas"));
+        for path in ["/network/nas", "/network/nas/media", "/network/nas:", "/users/dana/nas"] {
+            assert_eq!(on(path, true), None, "{path}");
+        }
+    }
 }

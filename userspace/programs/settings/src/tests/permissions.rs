@@ -77,11 +77,11 @@ fn asked(stage: &mut Stage, holds: &Arc<Mutex<Holds>>, count: usize) -> Vec<Stri
 }
 
 fn looks() -> Variants {
-    Variants::one(Scheme::Dark, 100, Direction::LeftToRight)
-        .union(Variants::one(Scheme::Light, 100, Direction::LeftToRight))
+    let more = Variants::one(Scheme::Light, 100, Direction::LeftToRight)
         .union(Variants::one(Scheme::HighContrast, 100, Direction::LeftToRight))
         .union(Variants::one(Scheme::Dark, 200, Direction::LeftToRight))
-        .union(Variants::one(Scheme::Dark, 100, Direction::RightToLeft))
+        .union(Variants::one(Scheme::Dark, 100, Direction::RightToLeft));
+    Variants::DEFAULT.union(more.as_checksums())
 }
 
 #[test]
@@ -127,7 +127,7 @@ fn what_an_app_has_to_close_for_is_asked_about_first() {
     stage.app.click(Role::CheckBox, photos);
     stage.app.settle();
     stage.app.expect(Role::Button, "Close it now");
-    stage.app.snapshot("permissions-closes");
+    stage.app.snapshot_in("permissions-closes", FURTHER);
     stage.app.check_accessibility();
     stage.app.press("Escape");
     stage.app.settle();
@@ -181,7 +181,7 @@ fn a_change_that_bundled_does_not_make_says_why_and_shows_what_holds() {
 fn a_bundled_that_does_not_answer_is_said_and_can_be_asked_again() {
     let (mut stage, holds) = on_page(Holds { is_silent: true, ..Holds::default() });
     stage.until(|app| app.names(Role::Button).iter().any(|name| name == "Try again"));
-    stage.app.snapshot("permissions-silent");
+    stage.app.snapshot_in("permissions-silent", FURTHER);
     stage.app.check_accessibility();
     {
         let holds = &mut holds.lock().unwrap();
@@ -209,7 +209,7 @@ fn what_nobody_can_give_has_a_lock_and_the_reason_and_what_was_not_asked_for_wai
     stage.app.expect_none(Role::CheckBox, "Meeting: allowed");
     let _ = stage.app.find_containing(Role::Label, "cannot allow this yet");
     stage.app.expect(Role::Image, "Cannot be changed here");
-    stage.app.snapshot("permissions-fixed");
+    stage.app.snapshot_in("permissions-fixed", FURTHER);
     stage.app.check_accessibility();
 }
 
@@ -237,14 +237,14 @@ fn a_narrow_window_has_the_kinds_first_and_back_leads_to_them() {
     stage.app.expect_none(Role::CheckBox, "Meeting: allowed");
     stage.app.resize(400, 674);
     stage.app.settle();
-    stage.app.snapshot("permissions-narrow-kinds");
+    stage.app.snapshot_in("permissions-narrow-kinds", FURTHER);
     stage.app.check_accessibility();
     stage.app.click(Role::Button, "Your screen");
     stage.app.settle();
     stage.app.expect(Role::Heading, "Your screen");
     assert!(stage.app.find(Role::CheckBox, "Meeting: allowed").is_checked());
     stage.app.expect_none(Role::Button, "Mouse and keys");
-    stage.app.snapshot("permissions-narrow");
+    stage.app.snapshot_in("permissions-narrow", FURTHER);
     stage.app.check_accessibility();
     stage.app.press("Alt+Left");
     stage.app.settle();
@@ -260,7 +260,7 @@ fn a_narrow_window_has_the_kinds_first_and_back_leads_to_them() {
 fn no_app_sixty_apps_and_a_long_name_have_room() {
     let (mut stage, holds) = on_page(Holds::default());
     stage.until(|app| app.names(Role::Label).iter().any(|name| name == "No app asks for this."));
-    stage.app.snapshot("permissions-no-app");
+    stage.app.snapshot_in("permissions-no-app", FURTHER);
     let many = (0..60).map(|n| {
         let long = "The complete workshop for photographs, films and sound of the whole family";
         let name = if n == 1 { long.to_owned() } else { format!("App {n:02}") };
@@ -273,7 +273,7 @@ fn no_app_sixty_apps_and_a_long_name_have_room() {
         holds.tells_all();
     }
     stage.until(|app| app.names(Role::CheckBox).iter().any(|name| name == "App 59: allowed"));
-    stage.app.snapshot("permissions-many");
+    stage.app.snapshot_in("permissions-many", FURTHER);
     stage.app.check_accessibility();
 }
 

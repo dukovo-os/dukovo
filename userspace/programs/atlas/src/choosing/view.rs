@@ -160,8 +160,8 @@ fn foot(atlas: &Atlas, chooser: &Chooser) -> Element<AtlasCommand> {
             };
             row![
                 col![gets].width(Length::Fill),
-                button(says(OnChoosing::Cancel)),
                 button(says(OnChoosing::Accept(accepts))).primary(),
+                button(says(OnChoosing::Cancel)),
             ]
             .spacing(Space::Related)
             .align(Align::Center)
@@ -195,8 +195,8 @@ fn question(atlas: &Atlas, taken: &Taken) -> Element<AtlasCommand> {
     let content = row![
         dukui::icon::decorative("dialog-question"),
         text(words).width(Length::Fill),
-        both,
         button(says(OnChoosing::Replace)).primary(),
+        both,
         button(says(OnChoosing::Back)).into_element().id(ANOTHER),
     ];
     let content = content.spacing(Space::Related).align(Align::Center);

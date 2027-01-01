@@ -320,10 +320,10 @@ fn nothing_slows_a_quiet_computer() {
 #[test]
 fn the_window_in_every_look() {
     let mut seen = Seen::drawn();
-    seen.app.snapshot_sums("drawn-looks", Variants::ALL);
+    seen.app.snapshot_in("drawn-looks", Variants::ALL.as_checksums());
     seen.app.resize(480, 360);
     seen.app.snapshot("narrow");
-    seen.app.snapshot_sums("narrow-looks", Variants::ALL);
+    seen.app.snapshot_in("narrow-looks", Variants::ALL.as_checksums());
     for _ in 0..3 {
         seen.app.press("Tab");
     }

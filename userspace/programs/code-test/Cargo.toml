@@ -14,5 +14,8 @@ publish.workspace = true
 dukui = { path = "../dukui/dukui" }
 dukui-code = { path = "../dukui/dukui-code" }
 
+[target.'cfg(target_os = "radix")'.dependencies]
+dukui-shared = { path = "../dukui/dukui-shared" }
+
 [lints]
 workspace = true

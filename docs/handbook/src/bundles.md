@@ -304,6 +304,10 @@ before installs without a question; one that asks for more shows its
 sheet, with what is new marked, and waits for your yes. A new version
 never gains a permission silently.
 
+A new version may need a newer Dukovo than the one that runs. It is then
+refused, the version you have stays, and the other updates go on: update the
+system ([Updates](updates.md)), then run `bundle update` again.
+
 Bundles update only when you run `bundle update`, unless you turn on
 updating by themselves, which runs daily:
 

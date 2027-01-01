@@ -24,7 +24,8 @@
 //! `client/consent.rs`, with an app's of `dukovo_app_actions_v1`,
 //! desktopd's side of `dukovo_shell_v1` (ADR 1202) in `client/shell.rs`,
 //! and a test program's side of `dukovo_test_input_v1` (ADR 1039) in
-//! `client/test_input.rs`.
+//! `client/test_input.rs`. When a key that is held is pressed again, which
+//! Wayland itself leaves to the program, is in `client/held_key.rs`.
 //!
 //! The protocols are spoken from this crate's tables, by the numbers of
 //! their requests and events, with no code written by a tool: this is
@@ -55,6 +56,7 @@ mod consent;
 mod drag;
 mod find_window;
 mod global_shortcuts;
+mod held_key;
 mod permissions;
 mod power;
 mod screens;
@@ -70,6 +72,7 @@ pub use consent::{AppActions, Card as ConsentCard, CardTold, Consent, Told as Co
 pub use drag::{Drag, Told as DragTold};
 pub use find_window::{FindWindow, Found};
 pub use global_shortcuts::{GlobalShortcuts, Told as ShortcutTold};
+pub use held_key::HeldKey;
 pub use permissions::{Permissions, Told as PermissionTold};
 pub use power::{Power, Told as PowerTold};
 pub use screens::ScreenNumbers;

@@ -788,6 +788,20 @@ impl Client {
         self.show_pixels((width, height), &Client::pattern((width, height), seed))
     }
 
+    /// As [`Client::show`], before the program answers the size it was last
+    /// told, as one does whose picture was on its way already. The next
+    /// `show` answers it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::show`].
+    pub fn show_unanswered(&mut self, size: (u32, u32), seed: u32) -> Outcome {
+        let told = self.told.configured.take();
+        let shown = self.show(size, seed);
+        self.told.configured = self.told.configured.or(told);
+        shown
+    }
+
     /// As [`Client::show`], with every pixel of one `shade` of grey:
     /// a picture that costs next to nothing to make, for a program that
     /// measures what showing it costs.
@@ -1622,6 +1636,24 @@ impl Client {
         seed: u32,
         grabs: bool,
     ) -> Outcome {
+        self.popup_drawn_after((width, height), (x, y), seed, grabs, || ())
+    }
+
+    /// Shows a popup as [`Client::popup`] does, whose pixels come once
+    /// `waits` returns: until then the window server has it and has told
+    /// its place, and there is nothing to see of it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::popup`].
+    pub fn popup_drawn_after(
+        &mut self,
+        (width, height): (u32, u32),
+        (x, y): (i32, i32),
+        seed: u32,
+        grabs: bool,
+        waits: impl FnOnce(),
+    ) -> Outcome {
         let handle = self.queue.handle();
         let (Some(compositor), Some(shell)) = (&self.told.compositor, &self.told.shell) else {
             return Err("the window server offers no windows".into());
@@ -1650,6 +1682,7 @@ impl Client {
             }
             self.turn(Duration::from_millis(100))?;
         }
+        waits();
         let shown = self.buffer((width, height), &Client::pattern((width, height), seed))?;
         if let Some(serial) = self.told.popup_configured.take() {
             role.ack_configure(serial);

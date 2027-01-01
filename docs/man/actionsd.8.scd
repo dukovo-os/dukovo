@@ -169,7 +169,9 @@ them too (ADR 1266). actionsd does not connect to one: *bundled*(8) finds out
 that the program that answers is the system's own, and that the person
 started it on their desktop or the session did for a call. One that something
 else started, such as a command in a terminal, takes no calls, and the client
-is told that the person has to close it.
+is told that the person has to close it. Such a program is told with each call
+which app the client is or belongs to, if it is one, also where the client is in
+another login session. An app of others is not told.
 
 The desktop is an app to clients as well, _org.dukovo.desktop_ (ADR 1271).
 It runs with the session, so nobody starts it: *windowd*(1) hands its

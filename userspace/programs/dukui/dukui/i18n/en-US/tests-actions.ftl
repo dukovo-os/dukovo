@@ -143,6 +143,7 @@ outbox-query-read = Read a draft
 outbox-query-all = Read the drafts
     .card = what every draft says
 outbox-help = Help
+guest-ask = Ask who calls
 
 # The stage of src/testing/client_told_tests.rs, whose client is told why
 # nothing opens.

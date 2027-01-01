@@ -84,10 +84,9 @@ impl Component for Choices {
             beside(
                 t!("caption-wrapped"),
                 toggle(self.checked, ChoicesCommand::Check)
-                    .wrapped()
                     .accessible_name(t!("choices-wrapped"))
                     .width(Length::Fixed(120.0)),
-                toggle(true, ChoicesCommand::Locked).wrapped().width(Length::Fixed(120.0)),
+                toggle(true, ChoicesCommand::Locked).width(Length::Fixed(120.0)),
             ),
             beside(
                 t!("caption-switch"),

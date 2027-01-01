@@ -481,7 +481,7 @@ its program ends, whatever is here.
 	the taskbar: *"recent"* (the files it had last, on its button alone),
 	*"open"*, *"new-window"*, *"run-as-administrator"*, *"tasks"* (all of
 	the app's own), *"pin-menu"*, *"pin-taskbar"*,
-	*"on-desktop"*, *"start-at-sign-in"*, *"details"*, *"uninstall"*, *"change"*,
+	*"on-desktop"*, *"start-at-sign-in"*, *"details"*, *"show-folder"*, *"uninstall"*, *"change"*,
 	*"remove"* and *"close"*.
 
 	*"taskbar"*, the menu of an empty part of it: *"every-window"*,

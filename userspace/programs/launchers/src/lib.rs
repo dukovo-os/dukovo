@@ -45,14 +45,12 @@ pub mod which;
 use std::io::{self, BufRead, Read};
 use std::path::Path;
 
+use manifest::bundle::FromFolder;
 use manifest::bundle::launchers::{
     ID_MAX, KEYWORD_MAX, KEYWORDS_MAX, NAME_MAX, SUMMARY_MAX, TASKS_MAX, check_launcher_id,
 };
 use manifest::bundle::{id_said, said_of};
 
-/// What stands behind the name of an app that runs from its developer's
-/// folder.
-pub use manifest::bundle::DEVELOPING;
 /// The ways to start an app that are asked for in the place of a task.
 pub use manifest::bundle::ways;
 
@@ -173,6 +171,15 @@ pub fn id_in(said: &str) -> String {
 #[must_use]
 pub fn is_developed(id: &str) -> bool {
     id.split_once('/').is_some_and(|(bundle, _)| manifest::bundle::is_developed(bundle))
+}
+
+/// What stands behind the name of the app `id`, of a launcher or a bundle,
+/// that runs from a folder, wherever a person meets it: whether it is their
+/// own build or somebody else's package.
+#[must_use]
+pub fn mark_of(id: &str) -> &'static str {
+    let bundle = id.split_once('/').map_or(id, |(bundle, _)| bundle);
+    FromFolder::of(bundle).map_or("", FromFolder::mark)
 }
 
 /// The path `folder` as a person reads it: from `~` where it is in their
@@ -480,7 +487,11 @@ mod tests {
     fn only_a_bundles_id_says_that_an_app_runs_from_a_folder() {
         for id in ["org.example.notes.dev/main", "org.example.notes.dev@2/main"] {
             assert!(is_developed(id), "{id}");
+            assert_eq!(mark_of(id), " (developing)");
         }
+        let package = "org.example.notes.dev-package@2/main";
+        assert!(is_developed(package));
+        assert_eq!(mark_of(package), " (package)");
         for id in ["org.example.notes/main", "org.example.notes/main.dev", "own/a.dev", "x.dev"] {
             assert!(!is_developed(id), "{id}");
         }

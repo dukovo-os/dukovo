@@ -84,30 +84,31 @@ sends '"method":"notifications/initialized"'
 "#;
 
 /// What the client does. It begins once Atlas is there, the last of the three.
-/// Its lists of windows are lines of JSON.
+/// Its lists of windows are lines of JSON, in which a number of 64 bits is in
+/// quotes, as the commands take it too.
 const CLIENT: &str = r#"of() { mark=$(mark "$1") && printf '%s\n' "$answer" | tr '}' '\n' | grep "\"app\":\"$mark\""; }
-number() { of "$1" | sed 's/.*"window":\([0-9]*\).*/\1/'; }
-place() { of "$1" | sed 's/.*"place":\[\([-0-9]*\),\([-0-9]*\),.*/\1 \2/'; }
+number() { of "$1" | sed 's/.*"window":"\([0-9]*\)".*/\1/'; }
+place() { of "$1" | sed 's/.*"place":\["\([-0-9]*\)","\([-0-9]*\)",.*/\1 \2/'; }
 until pgrep -x atlas > /devices/null; do sleep 1; done
 says may request_access '{"app":"desktop"}'
 ask desktop_windows; logger "told: $line"
 terminal=$(number Terminal); settings=$(number Settings); atlas=$(number Atlas)
 logger "windows: $terminal $settings $atlas"
-says arranged desktop_arrange_windows "{\"layout\":\"quarters\",\"windows\":[$terminal,$settings,$atlas]}"
+says arranged desktop_arrange_windows "{\"layout\":\"quarters\",\"windows\":[\"$terminal\",\"$settings\",\"$atlas\"]}"
 ask desktop_windows
 logger "places: $(place Terminal) $(place Settings) $(place Atlas)"
-says closes desktop_close_window "{\"window\":$settings}"
+says closes desktop_close_window "{\"window\":\"$settings\"}"
 until ask desktop_windows; [ -n "$(mark Terminal)" ] && [ -z "$(mark Settings)" ]; do sleep 1; done
 logger "Settings is closed"
 says volume desktop_set_volume '{"percent":40}'
 until ask desktop_quick_settings; has '"volume":40'; do sleep 1; done
 logger "the volume is 40"
 until session list | grep -q ' alice .*locked'; do sleep 1; done
-says locked desktop_close_window "{\"window\":$atlas}"
+says locked desktop_close_window "{\"window\":\"$atlas\"}"
 until session list | grep -q ' alice .*front'; do sleep 1; done
 says dark desktop_set_dark '{"on":false}'
 until grep -q '"light"' ~/.config/windowd.json; do sleep 1; done
-says stopped desktop_close_window "{\"window\":$atlas}"
+says stopped desktop_close_window "{\"window\":\"$atlas\"}"
 until ! grep -q '"light"' ~/.config/windowd.json; do sleep 1; done
 says after desktop_quick_settings
 "#;
@@ -335,7 +336,7 @@ esac
 case $request in
 *'"desktop_windows"'*) line=1; [ ! -e arranged ] || line=2; [ ! -e closed ] || line=3;;
 *'"desktop_arrange_windows"'*) : > arranged; line=4;;
-*'"desktop_close_window"'*'"window":12}'*) : > closed; line=4;;
+*'"desktop_close_window"'*'"window":"12"}'*) : > closed; line=4;;
 *'"desktop_quick_settings"'*) line=5; [ ! -e stopped ] || line=7;;
 *'"desktop_close_window"'*) line=6; if [ -e on ]; then : > stopped; echo '{}' > "$dark"; line=7; fi;;
 *'"desktop_set_dark"'*) : > on; echo '{"theme":"light"}' > "$dark"; line=4;;
@@ -404,7 +405,7 @@ done
                 &format!("after: {STOPPED} Do nothing more until they say that you may."),
             ]
         );
-        assert!(requests.contains("\"windows\":[3,12,9]"), "{requests}");
+        assert!(requests.contains(r#""windows":["3","12","9"]"#), "{requests}");
     }
 
     #[test]

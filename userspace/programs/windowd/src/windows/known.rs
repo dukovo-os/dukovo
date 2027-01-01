@@ -99,21 +99,24 @@ impl Windows {
 
     /// Asks the program of `toplevel`, in the window's first configure,
     /// to draw the window as it was at the place of `known`: at that
-    /// size, and maximized or tiled if it was. The window's title bar
-    /// is `bar`'s. Returns a place on the screen the window will show
-    /// on.
+    /// size, and maximized or tiled if it was. The window will be of
+    /// `shape`, and its title bar is `bar`'s. Returns a place on the
+    /// screen the window will show on.
     pub fn ask_as_before(
         &self,
         toplevel: &ToplevelSurface,
         known: Known<'_>,
         pointer: Point<f64, Logical>,
+        shape: Shape,
         bar: Bar,
     ) -> Point<f64, Logical> {
         let place = known.place;
         let screen = self.screen_for(place, pointer);
         let (name, area) = (&screen.0, self.work_of(&screen));
-        let room = inside(&self.dress.theme, Shape::Normal, bar, area.size);
-        let size = match place.fills {
+        let room = inside(&self.dress.theme, shape, bar, area.size);
+        // A dialog that is fastened to its window fills nothing.
+        let fills = if shape == Shape::Attached { Fills::Nothing } else { place.fills };
+        let size = match fills {
             Fills::All => Some(inside(&self.dress.theme, Shape::Maximized, bar, area.size)),
             Fills::Zone(zone) => {
                 let desk = self.desk_for(Some(known), name);
@@ -121,14 +124,14 @@ impl Windows {
                 Some(inside(&self.dress.theme, Shape::Normal, bar, fills.size))
             }
             Fills::Nothing | Fills::Screen => place.frame.map(|frame| {
-                let own = inside(&self.dress.theme, Shape::Normal, bar, Size::from(frame));
+                let own = inside(&self.dress.theme, shape, bar, Size::from(frame));
                 Size::from((own.w.min(room.w), own.h.min(room.h)))
             }),
         };
         toplevel.with_pending_state(|state| {
             state.bounds = Some(room);
             state.size = size;
-            match place.fills {
+            match fills {
                 Fills::All => {
                     state.states.set(State::Maximized);
                 }

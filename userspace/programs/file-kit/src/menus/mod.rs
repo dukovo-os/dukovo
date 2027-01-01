@@ -178,6 +178,10 @@ does! {
     PinTab, "pin", Some("pin"), [];
     /// Opens a tab at the same place.
     DuplicateTab, "duplicate-tab", None, [];
+    /// Has the tab change places with the one before it.
+    TabLeft, "tab-left", None, [];
+    /// Has the tab change places with the one after it.
+    TabRight, "tab-right", None, [];
     /// Gives the tab a window of its own.
     TabToWindow, "tab-to-window", None, [];
     /// Shows the tab beside the one in front.
@@ -243,9 +247,9 @@ does! {
     /// Removes an app.
     Uninstall, "uninstall", Some("edit-delete"), [];
     /// Goes to what the link leads to.
-    ShowTarget, "show-target", Some("emblem-symbolic-link"), [];
+    ShowTarget, "show-target", Some("insert-link"), [];
     /// Has the link lead somewhere else.
-    PointElsewhere, "point-elsewhere", Some("emblem-symbolic-link"), [];
+    PointElsewhere, "point-elsewhere", Some("insert-link"), [];
 
     /// Takes what is chosen to be pasted elsewhere.
     Cut, "cut", Some("edit-cut"), ["Ctrl+X"];
@@ -271,6 +275,8 @@ does! {
     Duplicate, "duplicate", None, ["Ctrl+D"];
     /// Makes a link beside it.
     MakeLink, "make-link", Some("insert-link"), [];
+    /// Makes a link in the Desktop folder.
+    PutOnDesktop, "put-on-desktop", Some("user-desktop"), [];
 
     /// Makes a folder.
     NewFolder, "new-folder", Some("folder-new"), ["Ctrl+Shift+N"];
@@ -302,6 +308,8 @@ does! {
     SelectAll, "select-all", None, ["Ctrl+A"];
     /// Chooses what is not chosen, and nothing else.
     SelectOthers, "select-others", None, ["Ctrl+Shift+I"];
+    /// Chooses all of the kinds that what is chosen has.
+    SelectKind, "select-kind", None, [];
     /// Chooses by a part of the name.
     SelectByName, "select-by-name", None, ["Ctrl+Shift+S"];
 
@@ -396,12 +404,42 @@ does! {
     /// Moves what was dropped here.
     DropMove, "drop-move", None, [];
     /// Makes links here to what was dropped.
-    DropLink, "drop-link", Some("emblem-symbolic-link"), [];
+    DropLink, "drop-link", Some("insert-link"), [];
     /// Leaves what was dropped where it is.
     NeverMind, "never-mind", None, [];
 }
 
 impl Does {
+    /// Whether it does something with files or with which are chosen, so that
+    /// its key does nothing while a person types a name or an address.
+    #[must_use]
+    pub fn is_for_files(&self) -> bool {
+        matches!(
+            self,
+            Does::Open
+                | Does::OpenInTab
+                | Does::OpenInWindow
+                | Does::Preview
+                | Does::Cut
+                | Does::Copy
+                | Does::Paste
+                | Does::PasteLink
+                | Does::CopyPath
+                | Does::Duplicate
+                | Does::NewFolder
+                | Does::Rename
+                | Does::Trash
+                | Does::DeleteForGood
+                | Does::Undo
+                | Does::Redo
+                | Does::SelectAll
+                | Does::SelectOthers
+                | Does::SelectKind
+                | Does::SelectByName
+                | Does::Properties
+        )
+    }
+
     /// The standard command that the line is, if it is one that every app
     /// has: the keys that a person gives to that are the line's too, and
     /// its files go through the clipboard as an answer to the person.
@@ -491,6 +529,8 @@ fn plain_words(does: &Does) -> Text {
         Does::NextTab => t!("file-kit-line-next-tab"),
         Does::TabBefore => t!("file-kit-line-tab-before"),
         Does::DuplicateTab => t!("file-kit-line-duplicate-tab"),
+        Does::TabLeft => t!("file-kit-line-tab-left"),
+        Does::TabRight => t!("file-kit-line-tab-right"),
         Does::TabToWindow => t!("file-kit-line-tab-to-window"),
         Does::TabBeside => t!("file-kit-line-tab-beside"),
         Does::SidesToTabs => t!("file-kit-line-sides-to-tabs"),
@@ -535,6 +575,7 @@ fn plain_words(does: &Does) -> Text {
         Does::MoveBeside => t!("file-kit-line-move-beside"),
         Does::Duplicate => t!("file-kit-line-duplicate"),
         Does::MakeLink => t!("file-kit-line-make-link"),
+        Does::PutOnDesktop => t!("file-kit-line-put-on-desktop"),
         Does::NewFolder => t!("file-kit-line-new-folder"),
         Does::NewFolderWithThese => t!("file-kit-line-new-folder-with-these"),
         Does::UseAsTemplate => t!("file-kit-line-use-as-template"),
@@ -546,6 +587,7 @@ fn plain_words(does: &Does) -> Text {
         Does::EmptyTrash => t!("file-kit-line-empty-trash"),
         Does::SelectAll => t!("file-kit-line-select-all"),
         Does::SelectOthers => t!("file-kit-line-select-others"),
+        Does::SelectKind => t!("file-kit-line-select-kind"),
         Does::SelectByName => t!("file-kit-line-select-by-name"),
         Does::Larger => t!("file-kit-line-larger"),
         Does::Smaller => t!("file-kit-line-smaller"),

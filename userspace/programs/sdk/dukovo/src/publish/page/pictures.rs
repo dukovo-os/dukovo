@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{escaped, held};
 use crate::outside;
+use crate::say::size_in_words;
 
 /// The folder of the pictures, beside the package.
 pub const PICTURES: &str = "page";
@@ -47,6 +48,36 @@ pub(crate) fn size_of(png: &[u8]) -> Option<(u32, u32)> {
     (fits(width) && fits(height)).then_some((width, height))
 }
 
+/// The picture `path` with its width and height, if it is one that a page
+/// takes.
+fn read(path: &Path) -> Result<(Vec<u8>, (u32, u32))> {
+    let bytes = outside::read_bytes(path, PICTURE_MOST)?;
+    let size = size_of(&bytes)
+        .ok_or_else(|| Error::new(format!("{} is no PNG picture", path.display())))?;
+    Ok((bytes, size))
+}
+
+/// Checks that a page takes each of `pictures` that it shows, which are in
+/// `folder`.
+///
+/// # Errors
+///
+/// If one is no picture, or bigger than a page takes.
+pub fn check(folder: &Path, pictures: &[Picture]) -> Result<()> {
+    for picture in pictures.iter().take(SHOWN_MOST) {
+        read(&folder.join(&picture.file)).map_err(|why| {
+            let error =
+                format!("the app's page cannot show the preview \"{}\": {why}", picture.name);
+            Error::new(error).hint(format!(
+                "A page takes a picture of {} at most, and {SIDE_MOST} pixels a side. Make the\n\
+                 preview smaller, or mark another one: #[dukui::preview(page)]",
+                size_in_words(PICTURE_MOST)
+            ))
+        })?;
+    }
+    Ok(())
+}
+
 /// The pictures of the folder `folder` for the page of the app `app`; none
 /// when it has none.
 ///
@@ -71,10 +102,7 @@ pub fn html(folder: &Path, app: &str) -> Result<String> {
                 picture.file
             )));
         }
-        let path = folder.join(&picture.file);
-        let bytes = outside::read_bytes(&path, PICTURE_MOST)?;
-        let (width, height) = size_of(&bytes)
-            .ok_or_else(|| Error::new(format!("{} is no PNG picture", path.display())))?;
+        let (bytes, (width, height)) = read(&folder.join(&picture.file))?;
         let shows = format!("{app}: {}", picture.name);
         // A page shows it as big as the app is, and no higher than a screen.
         let points = f64::from(width) / SCALE;

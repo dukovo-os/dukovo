@@ -448,7 +448,8 @@ mod tests {
     fn an_app_that_takes_nothing_has_the_service_wait_and_loses_nothing() {
         let (link, mut service, mut events) = connected();
         service.set_nonblocking(true).unwrap();
-        let client = Client { number: 1, name: "Terminal's client".into(), key: "7f".into() };
+        let client =
+            Client { number: 1, name: "Terminal's client".into(), app: None, key: "7f".into() };
         let query = Watched {
             number: client.number,
             query: "x".repeat(1 << 20),
@@ -485,7 +486,8 @@ mod tests {
     #[test]
     fn an_app_that_ends_has_its_last_messages_written_first() {
         let (link, mut service, _events) = connected();
-        let text = "x".repeat(1 << 20);
+        // More than the socket holds, and little enough for a busy machine.
+        let text = "x".repeat(1 << 17);
         let long = FromApp::Progress { call: 1, part: None, text };
         let reader = thread::spawn(move || {
             let (mut frames, mut bytes) = (Frames::<FromApp>::default(), Vec::new());

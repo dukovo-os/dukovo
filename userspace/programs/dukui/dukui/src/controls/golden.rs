@@ -49,6 +49,36 @@ const SEEN: [&str; 6] = ["button", "calendar", "code-marks", "form", "menu", "ta
 /// The scale at which most lines fall between two pixels.
 const SEEN_AT: f64 = 1.25;
 
+/// The sheets of large looks, which take hundreds of kilobytes each. Their
+/// picture, `NAME-schemes@1x`, has the first row alone, and the whole sheet is
+/// kept as a checksum at every scale.
+const LARGE: [&str; 24] = [
+    "chart-moves",
+    "chart_area",
+    "chart_line",
+    "chart_part",
+    "chart_point",
+    "chart_ring",
+    "chart_rings",
+    "chart_square",
+    "choice_listed",
+    "color-chooser",
+    "color-chooser-wrong",
+    "date_fields",
+    "date_range_calendar",
+    "emoji",
+    "emoji-picker",
+    "file-fields",
+    "font-list",
+    "line_box",
+    "rich-text",
+    "rich-text-blocks",
+    "rich-text-from-the-right",
+    "rich-text-remote",
+    "shelf",
+    "text_more",
+];
+
 /// The theme file that the tokens are read from.
 const THEME: &str = include_str!("../../../../window-frame/themes/dukovo.toml");
 
@@ -228,8 +258,9 @@ fn drawn(
         (2.0, Direction::LeftToRight),
         (2.0, Direction::RightToLeft),
     ];
+    let is_large = LARGE.contains(&name);
     for &scale in scales {
-        let sheet = |_: &Renderer, workers: &dyn TileWorkers| {
+        let sheet_of = |rows: &[(f64, Direction)], workers: &dyn TileWorkers| {
             let panels: Vec<Picture> = rows
                 .iter()
                 .flat_map(|&(text_size, direction)| {
@@ -242,8 +273,13 @@ fn drawn(
                 .collect();
             Picture::sheet(&panels, schemes.len())
         };
+        let sheet = |_: &Renderer, workers: &dyn TileWorkers| sheet_of(&rows, workers);
         let at_scale = format!("{name}@{scale}x");
-        if scale == 1.0 || (scale == SEEN_AT && SEEN.contains(&name)) {
+        if is_large && scale == 1.0 {
+            let first = |_: &Renderer, workers: &dyn TileWorkers| sheet_of(&rows[..1], workers);
+            goldens.check_with(&format!("{name}-schemes@1x"), &[], first);
+        }
+        if (scale == 1.0 && !is_large) || (scale == SEEN_AT && SEEN.contains(&name)) {
             goldens.check_with(&at_scale, &[2, 8], sheet);
         } else {
             goldens.check_sum_with(name, &at_scale, &[2, 8], sheet);
@@ -389,9 +425,8 @@ fn toggles_without_their_labels() {
 #[test]
 fn a_toggle_whose_label_takes_several_lines() {
     let view: E = col![
-        toggle(true, Cmd::Pin).wrapped().width(Length::Fixed(60.0)),
-        toggle(false, Cmd::Pin).switch().wrapped().width(Length::Fixed(78.0)),
         toggle(true, Cmd::Pin).width(Length::Fixed(60.0)),
+        toggle(false, Cmd::Pin).switch().width(Length::Fixed(78.0)),
     ]
     .spacing(8.0)
     .padding(8.0);

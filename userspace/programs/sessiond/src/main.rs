@@ -308,7 +308,7 @@ struct Sessiond {
     /// Whether the screens are to be drawn again.
     dirty: bool,
     /// What the screens showed when they were last drawn, as the log
-    /// said it.
+    /// said it. Empty while sessiond is not in front.
     shown: String,
     /// The minute the clock last showed.
     minute: i64,
@@ -2987,15 +2987,18 @@ impl Sessiond {
             // Drawn again at the loop's next turn, with the next picture.
             self.dirty |= self.pictures.waiting();
         }
-        // Logged as it is drawn: what is put on screens that are off
-        // shows only once they turn on.
-        let shown = self.ui.shown();
+        // Logged once it can be seen: a prompt is drawn while its session
+        // still has the front and hears the keys, and what is put on screens
+        // that are off shows only once they turn on.
+        let in_front = self.sessions.shows_own();
+        let shown = if in_front { self.ui.shown() } else { String::new() };
         if shown != self.shown {
-            eprintln!("sessiond: the screens show {shown}");
+            if in_front {
+                eprintln!("sessiond: the screens show {shown}");
+            }
             self.shown = shown;
         }
         let theme = self.theme();
-        let in_front = self.sessions.shows_own();
         let magnifier = self.aids[Aid::Magnifier.index()];
         for (at, (left, size)) in self.display.screens().into_iter().enumerate() {
             let look = draw::Look {

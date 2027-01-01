@@ -54,6 +54,8 @@ pub(crate) struct How {
     pub(crate) is_gone: bool,
     /// Every file but the home folder is said to be this account's.
     pub(crate) owner: Option<u32>,
+    /// Its `RENAME` replaces a file that is there.
+    pub(crate) replaces: bool,
     /// Names a listing has besides those that are there.
     pub(crate) more_names: Vec<Vec<u8>>,
 }
@@ -288,6 +290,8 @@ impl Served {
                     if fs::symlink_metadata(&to).is_ok() {
                         return Err(io::ErrorKind::AlreadyExists.into());
                     }
+                    fs::rename(from, to)?;
+                } else if self.shared.lock().unwrap().how.replaces {
                     fs::rename(from, to)?;
                 } else {
                     fs::hard_link(&from, to)?;

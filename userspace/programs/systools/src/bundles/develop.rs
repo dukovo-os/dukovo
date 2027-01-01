@@ -27,6 +27,7 @@ use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
 
+use dkv::develop::{FromFolder, id_of};
 use manifest::bundle::{Manifest, Need};
 use serde::Serialize;
 use sysapi::fd::Standard;
@@ -39,6 +40,7 @@ use super::tracing::Wanted;
 use super::{USAGE, answer, ask, key, simple, tell_bundled};
 use crate::args::{Arg, Args};
 use crate::bundled::develop::is_allowed;
+use crate::trash::service::Service;
 use crate::util::{self, Fail, fail, usage};
 use crate::{elevate, json, proc, sessions, signin};
 
@@ -77,6 +79,9 @@ struct Run {
     trace: Option<Wanted>,
     fresh: bool,
     release_id: bool,
+    /// Whether it is somebody else's package, and not a build of the
+    /// person's.
+    package: bool,
     command: Option<String>,
     /// The files it opens.
     open: Vec<PathBuf>,
@@ -121,6 +126,7 @@ fn asked(args: &mut Args) -> Result<Asked, Fail> {
             Arg::Long(l) if l == "data" => data = true,
             Arg::Long(l) if l == "fresh" => run.fresh = true,
             Arg::Long(l) if l == "release-id" => run.release_id = true,
+            Arg::Long(l) if l == "package" => run.package = true,
             Arg::Long(l) if l == "command" && run.command.is_none() => {
                 run.command = Some(args.text()?);
             }
@@ -145,6 +151,9 @@ fn asked(args: &mut Args) -> Result<Asked, Fail> {
         Some(trace) => trace.data = data,
         None if data => return Err(wrong()),
         None => {}
+    }
+    if run.package && run.release_id {
+        return Err(wrong());
     }
     let runs = run != Run::default() || !operands.is_empty();
     if let Some(on) = allow {
@@ -183,9 +192,21 @@ fn develop(run: &Run) -> Result<i32, Fail> {
     if let Some(key) = key::own_public() {
         tell_bundled(&key).map_err(fail)?;
     }
-    let request =
-        Request::Develop { path: path.into(), release_id: run.release_id, fresh: run.fresh };
-    let app = kept(&request, &sent, &shown)?;
+    let what = match (run.release_id, run.package) {
+        (true, _) => None,
+        (false, true) => Some(FromFolder::Package),
+        (false, false) => Some(FromFolder::Build),
+    };
+    let request = Request::Develop { path: path.into(), what, fresh: run.fresh };
+    let keep = || kept(&request, &sent, &shown);
+    // Root has no file service, and so hands no app anything.
+    let app = if run.package && util::own_user() != 0 {
+        let id = manifest.as_ref().map(|its| id_of(&its.full_id(), FromFolder::Package));
+        let mut files = Service::connect()?;
+        without_files(id.as_deref(), |id| files.take_back_all(id), keep, forget)?
+    } else {
+        keep()?
+    };
     let start = |news: Option<RawFd>| {
         let mut command = Command::new(LAUNCHER);
         command.args(run_words(&app.id, run.command.as_deref(), news, run.trace));
@@ -201,6 +222,33 @@ fn develop(run: &Run) -> Result<i32, Fail> {
         return follow_run(|news| start(Some(news)), asks);
     }
     Err(util::failed(&LAUNCHER, start(None).exec()))
+}
+
+/// Has bundled `keep` a package, which is to have the ID `id`, with nothing
+/// that the one before it under that ID was handed, whose maker may be
+/// another: `take_back` takes the files of an ID. Where they are not taken the
+/// package is not there to start: bundled is not asked, or is to `forget` it.
+fn without_files(
+    id: Option<&str>,
+    mut take_back: impl FnMut(&str) -> Result<(), Fail>,
+    keep: impl FnOnce() -> Result<Develops, Fail>,
+    forget: impl FnOnce(&str),
+) -> Result<Develops, Fail> {
+    // One without a manifest that reads has no ID, and bundled refuses it.
+    id.map_or(Ok(()), &mut take_back)?;
+    let app = keep()?;
+    // The one before it ran until now, and may have been handed one more.
+    take_back(&app.id).inspect_err(|_| forget(&app.id))?;
+    Ok(app)
+}
+
+/// Has bundled run the app `id` from its folder no more.
+fn forget(id: &str) {
+    let remove = Request::Remove { id: id.into(), everyone: false, purge: true };
+    // Why the app does not run is said already.
+    if let Ok((_stream, mut input)) = ask(&remove, None) {
+        let _ = answer(&mut input);
+    }
 }
 
 /// The words of the `bundle run` that runs `command` of the app `id`, before
@@ -408,6 +456,36 @@ mod tests {
     }
 
     #[test]
+    fn a_package_is_not_there_to_start_while_the_files_of_another_are_not_taken_back() {
+        const ID: &str = "org.example.notes.dev-package";
+        // docd takes files back `takes` times, and what is done in what order.
+        let done = |takes: usize, id: Option<&str>| {
+            let steps = std::cell::RefCell::new(Vec::new());
+            let step = |what: &str, id: &str| {
+                assert_eq!(id, ID);
+                steps.borrow_mut().push(what.to_string());
+            };
+            let mut left = takes;
+            let take_back = |id: &str| {
+                step("take back", id);
+                let taken = left.checked_sub(1).ok_or_else(|| fail("docd is busy".into()))?;
+                left = taken;
+                Ok(())
+            };
+            let keep = || {
+                step("keep", ID);
+                Ok(Develops { id: ID.into(), version: "1".into(), name: "Notes".into() })
+            };
+            let runs = without_files(id, take_back, keep, |id| step("forget", id)).is_ok();
+            (runs, steps.into_inner().join(", "))
+        };
+        assert_eq!(done(2, Some(ID)), (true, "take back, keep, take back".into()));
+        assert_eq!(done(0, Some(ID)), (false, "take back".into()));
+        assert_eq!(done(1, Some(ID)), (false, "take back, keep, take back, forget".into()));
+        assert_eq!(done(0, None), (false, "keep, take back, forget".into()));
+    }
+
+    #[test]
     fn a_folder_comes_first_and_what_follows_it_is_the_apps() {
         assert_eq!(
             read(&[
@@ -430,6 +508,7 @@ mod tests {
                 trace: None,
                 fresh: true,
                 release_id: true,
+                package: false,
                 command: Some("edit".into()),
                 open: vec!["a.txt".into(), "b.txt".into()],
                 args: vec!["-x".into(), "--news".into()],
@@ -437,6 +516,9 @@ mod tests {
         );
         let plain = Run { folder: ".".into(), ..Run::default() };
         assert_eq!(read(&["."]), Ok(Asked::Run(plain)));
+        let package = Run { folder: ".".into(), package: true, ..Run::default() };
+        assert_eq!(read(&[".", "--package"]), Ok(Asked::Run(package)));
+        assert!(read(&[".", "--package", "--release-id"]).is_err());
     }
 
     #[test]

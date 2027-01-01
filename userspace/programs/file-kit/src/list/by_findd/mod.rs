@@ -367,7 +367,8 @@ impl Results<'_> {
         if !(again && self.progress.is_done) {
             self.progress.took = since.elapsed();
         }
-        let Done { found, walked, by_name, unread, half } = done;
+        let Done { found, walked, by_name, unread, half, unlisted, first_unlisted, unproved } =
+            done;
         self.walked = !walked.is_empty();
         // It counts files that went since, and none where it was stopped.
         let is_more = found > u64::from(MOST) && !is_stopped;
@@ -377,8 +378,19 @@ impl Results<'_> {
         self.again_at.take_if(|_| !walked.is_empty());
         let progress = std::mem::take(&mut self.progress);
         let looking = None;
-        self.progress =
-            Progress { is_done: true, looking, found, walked, by_name, unread, half, ..progress };
+        self.progress = Progress {
+            is_done: true,
+            looking,
+            found,
+            walked,
+            by_name,
+            unread,
+            half,
+            unlisted,
+            first_unlisted,
+            unproved,
+            ..progress
+        };
         self.tell_progress()?;
         self.errand.tell(Told::Phase(Phase::Ready))
     }

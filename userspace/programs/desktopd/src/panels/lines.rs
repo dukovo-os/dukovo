@@ -19,7 +19,7 @@ use crate::menus::{self, Entry, Icon, Line};
 pub(super) fn menu<C: Commands>(
     desk: &Desk,
     entries: Vec<Entry>,
-    command: fn(Line) -> C,
+    command: impl Fn(Line) -> C + Copy,
 ) -> Menu<C> {
     let entries = menus::keyed(entries, desk.keys());
     Menu::untitled(|menu| fill(menu, desk, entries, command))
@@ -30,7 +30,7 @@ pub(super) fn fill<C: Commands>(
     menu: &mut Collector<C>,
     desk: &Desk,
     entries: Vec<Entry>,
-    command: fn(Line) -> C,
+    command: impl Fn(Line) -> C + Copy,
 ) {
     for entry in entries {
         menu.push(match entry {

@@ -135,12 +135,12 @@ impl Clashes {
     }
 
     /// What the file is called under the folder the work goes to, so that
-    /// one deeper down says where: "Letters / to Dana.txt".
+    /// one deeper down says where: "Letters › to Dana.txt".
     fn shown(&self, clash: &Clash) -> String {
         let path = clash.to.path.as_str();
         let name = self.under(clash);
         let name = name.unwrap_or_else(|| split(path).map_or(path, |(_, name)| name));
-        name.split('/').map(format::file_name).collect::<Vec<_>>().join(" / ")
+        name.split('/').map(format::file_name).collect::<Vec<_>>().join(" › ")
     }
 
     /// The path of the file that is there from the folder the work goes to.

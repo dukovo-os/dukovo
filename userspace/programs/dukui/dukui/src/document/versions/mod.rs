@@ -25,6 +25,7 @@ use super::disk;
 use super::doc::Doc;
 use super::keeper::{self, MadeBy, Version};
 use super::open::Held;
+use super::raw;
 use crate::command::{Attributes, CommandState, Commands};
 use crate::controls::command_bar_of;
 use crate::controls::menu::item;
@@ -32,6 +33,7 @@ use crate::element::{Element, IntoElement};
 use crate::format::{self, DateStyle};
 use crate::layout::{Align, Arrangement, arrange};
 use crate::part::Part;
+use crate::recording::kept::own_commands;
 use crate::{Carried, Component, Cx, DateTime, FileRef, Text, button, part, text};
 
 /// The gap between the legend's words, and between the buttons.
@@ -56,17 +58,15 @@ pub(super) enum VersionsCmd {
 }
 
 impl Commands for VersionsCmd {
-    fn id(&self) -> &'static str {
-        match self {
-            VersionsCmd::Listed(_) => "dukui-versions.listed",
-            VersionsCmd::Look(_) => "dukui-versions.look",
-            VersionsCmd::Came(_) => "dukui-versions.came",
-            VersionsCmd::Older => "dukui-versions.older",
-            VersionsCmd::Newer => "dukui-versions.newer",
-            VersionsCmd::CopyAsNew => "dukui-versions.copy-as-new",
-            VersionsCmd::Restore => "dukui-versions.restore",
-            VersionsCmd::Done => "dukui-versions.done",
-        }
+    own_commands! {
+        "dukui-versions.listed" => Listed(versions),
+        "dukui-versions.look" => Look(at),
+        "dukui-versions.came" => Came(came),
+        "dukui-versions.older" => Older,
+        "dukui-versions.newer" => Newer,
+        "dukui-versions.copy-as-new" => CopyAsNew,
+        "dukui-versions.restore" => Restore,
+        "dukui-versions.done" => Done,
     }
 
     fn attributes(&self) -> Attributes {
@@ -226,15 +226,14 @@ impl<T: Document, C: Component> Versions<T, C> {
             let row = vec![line::sign(mark), text(message(words)).caption().into_element()];
             arrange(Arrangement::Row, row).spacing(4.0).align(Align::Center)
         };
-        let rest = match &self.none {
-            Some(none) => none.clone(),
-            None => message("in-atlas"),
-        };
-        let row = vec![
-            key(line::Mark::App, "by-app"),
-            key(line::Mark::Computer, "by-computer"),
-            text(rest).caption().into_element(),
-        ];
+        let mut row = vec![key(line::Mark::App, "by-app")];
+        let mut versions = self.versions.iter().flatten();
+        if versions.any(|version| matches!(version.by, MadeBy::Computer)) {
+            row.push(key(line::Mark::Computer, "by-computer"));
+        }
+        if let Some(none) = &self.none {
+            row.push(text(none.clone()).caption().into_element());
+        }
         arrange(Arrangement::Wrap, row).spacing(GAP)
     }
 
@@ -243,7 +242,7 @@ impl<T: Document, C: Component> Versions<T, C> {
         let marks = versions.map(|version| line::Moment {
             when: version.moment,
             mark: match version.by {
-                MadeBy::App(..) => line::Mark::App,
+                MadeBy::App(..) | MadeBy::Found => line::Mark::App,
                 MadeBy::Computer => line::Mark::Computer,
             },
         });
@@ -258,6 +257,7 @@ impl<T: Document, C: Component> Versions<T, C> {
 fn made_by(version: &Version) -> Text {
     message(match &version.by {
         MadeBy::Computer => "kept-by-computer",
+        MadeBy::Found => "kept-found",
         MadeBy::App(_, Kept::Opened) => "kept-opened",
         MadeBy::App(_, Kept::Saved) => "kept-saved",
         MadeBy::App(_, Kept::Resumed) => "kept-resumed",
@@ -335,12 +335,12 @@ impl<T: Document, C: Component> Component for Versions<T, C> {
             VersionsCmd::Older => self.look(self.at.saturating_sub(1), cx),
             VersionsCmd::Newer => self.look(self.at + 1, cx),
             VersionsCmd::Came(came) => {
-                let came = came.into_inner().downcast::<Result<Loaded<T>, DocumentError>>();
+                let came = came.into_inner().downcast::<raw::Version<T>>();
                 let Ok(came) = came else {
                     return;
                 };
                 self.then = match *came {
-                    Ok(loaded) => Then::Looked(Versions::looked(&self.desk, loaded)),
+                    Ok((loaded, _)) => Then::Looked(Versions::looked(&self.desk, loaded)),
                     Err(error) => Then::Unread(error.reason()),
                 };
             }

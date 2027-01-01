@@ -34,6 +34,7 @@ pub mod project;
 pub mod recorded;
 mod settings;
 pub mod stage;
+pub mod system_commands;
 pub mod toolchain;
 
 pub use error::{Context, Error, Result};

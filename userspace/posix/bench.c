@@ -977,8 +977,8 @@ static void btrfs_create(const char *dir, uint64_t rounds) {
 
 // Writes 4 KiB to a file in `dir` and makes it durable with fsync,
 // `rounds` times, each to the next of its first 16 blocks: what a
-// database's log does. Linux writes the change to Btrfs's log tree;
-// Radix commits a transaction (ADR 0151).
+// database's log does. Linux and Radix write the change to Btrfs's log
+// of fsyncs (ADR 0154); Radix commits at the first, for the new file.
 static void btrfs_fsync(const char *dir, uint64_t rounds) {
 	char path[256];
 	static char data[4096];
@@ -998,6 +998,55 @@ static void btrfs_fsync(const char *dir, uint64_t rounds) {
 			fail("writing and syncing a file");
 	}
 	report("posix_btrfs_fsync", started, rounds);
+	close(fd);
+}
+
+// Maps a file of `dir` of MAPPED_MIB MiB of noise that is in memory, reads
+// a byte of each page of it, and unmaps it, `reads` times; then stores to
+// each page of it through one mapping and makes that durable with msync,
+// `writes` times, as a database that maps its file does.
+#define MAPPED_MIB 16
+static void btrfs_mapped(const char *dir, uint64_t reads, uint64_t writes) {
+	const size_t size = MAPPED_MIB << 20;
+	char path[256];
+	static char data[1 << 20];
+	uint32_t state = 0x9e3779b9;
+	snprintf(path, sizeof(path), "%s/mapped", dir);
+	int fd = open(path, O_RDWR | O_CREAT | O_EXCL, 0644);
+	if(fd < 0)
+		fail(path);
+	for(int mib = 0; mib < MAPPED_MIB; mib++) {
+		for(size_t i = 0; i < sizeof(data); i++) {
+			state = state * 1664525 + 1013904223;
+			data[i] = (char)(state >> 24);
+		}
+		if(write(fd, data, sizeof(data)) != (ssize_t)sizeof(data))
+			fail(path);
+	}
+	if(fsync(fd) != 0)
+		fail("syncing a file");
+	struct mark started = start();
+	for(uint64_t i = 0; i < reads; i++) {
+		volatile char *at = mmap(NULL, size, PROT_READ, MAP_SHARED, fd, 0);
+		if(at == MAP_FAILED)
+			fail("mapping a file");
+		for(size_t page = 0; page < size; page += 4096)
+			(void)at[page];
+		munmap((void *)at, size);
+	}
+	report("posix_map_file_read", started, reads * MAPPED_MIB);
+	volatile char *at = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	if(at == MAP_FAILED)
+		fail("mapping a file to write it");
+	started = start();
+	for(uint64_t i = 0; i < writes; i++) {
+		for(size_t page = 0; page < size; page += 4096)
+			at[page] = (char)i;
+		if(msync((void *)at, size, MS_SYNC) != 0)
+			fail("syncing a mapped file");
+	}
+	report("posix_map_file_write", started, writes * MAPPED_MIB);
+	munmap((void *)at, size);
 	close(fd);
 }
 
@@ -1049,6 +1098,7 @@ static void btrfs(const char *dir) {
 	btrfs_reads(dir, "zstd", "posix_btrfs_read_zstd_mib");
 	btrfs_create(dir, 5000);
 	btrfs_fsync(dir, 200);
+	btrfs_mapped(dir, 50, 8);
 	btrfs_writes(dir);
 }
 

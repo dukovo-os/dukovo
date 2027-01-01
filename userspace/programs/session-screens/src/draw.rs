@@ -1144,14 +1144,17 @@ impl<'a> Scene<'a> {
     fn files_box(&self, files: &Files, room: i32, short: Short) -> FilesBox {
         let face = self.fine(145, 400);
         let room = room - 2 * (self.p(12) + self.hairline()) - self.p(FILES_INDENT);
-        let rows = |lines: &[String], cut: bool| -> Vec<Vec<String>> {
-            let rows = |line: &String| {
+        let rows = |lines: &[String], cut: usize| -> Vec<Vec<String>> {
+            let rows = |(i, line): (usize, &String)| {
+                let cut = i < cut;
                 if cut { vec![self.cut(face, room, line)] } else { self.broken(face, room, line) }
             };
-            lines.iter().map(rows).collect()
+            lines.iter().enumerate().map(rows).collect()
         };
-        let names = rows(&files.names, short >= Short::Names);
-        let places = rows(&files.places, short >= Short::All);
+        let names = rows(&files.names, if short >= Short::Names { usize::MAX } else { 0 });
+        // Only the first is a place. The others say who gets which rights,
+        // of which nothing may be missing.
+        let places = rows(&files.places, usize::from(short >= Short::All));
         let count: usize = names.iter().chain(&places).map(Vec::len).sum();
         let height = count as i32 * self.rows(face) + 2 * (self.p(10) + self.hairline());
         FilesBox { names, places, height }
@@ -1905,7 +1908,8 @@ fn answers(choices: &[Button]) -> Vec<(Control, Kind, &'static str)> {
 }
 
 /// Which lines of a prompt's files are cut to one row each, where the screen
-/// is too low for all of them.
+/// is too low for all of them: the names, and also the line of where they go
+/// from and to.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Short {
     Nothing,
@@ -2072,7 +2076,8 @@ mod tests {
         let renamed = format!("{name} as {name}, 999.9 MB");
         let place = "/users/somebody/a/path/of/sixt…aracters/with/its/end/12345678";
         let from = format!("from {place} and 9999 more folders to {place} and 9999 more folders");
-        let rights = "It belongs to somebody. Everyone else may change it. ".repeat(3);
+        let rights = "They belong to somebody. Everyone else may change 1 of them. ".repeat(3);
+        let rights = &rights[..150];
         let warnings = [
             "This changes how Dukovo works for everyone here.",
             "Everyone here may change 9999 of them from then on.",
@@ -2091,8 +2096,8 @@ mod tests {
             files(
                 "Undo what was done with 10000 items?",
                 &[&renamed, &renamed, &renamed, "and 9997 more"],
-                &[&from, "to undo what was done before", rights.trim_end()],
-                &warnings[..4],
+                &[&from, "to finish an undo that was cut off", rights, rights],
+                &[warnings[0], warnings[1], warnings[2], warnings[4]],
             ),
         ];
         let warning = |words: &str| Words { mark: Mark::Warning, words: words.into() };

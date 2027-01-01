@@ -39,11 +39,23 @@ const HELPED_ALONE: f64 = 45.0;
 /// The strip of the game on the table.
 pub(super) fn strip() -> Element<AppCommand> {
     responsive(|window: &Suits, room: Room| match &window.played {
-        Some(played) => of(window, played, room.width()),
+        Some(played) => versions(window, played, room.width()),
         None => Element::empty(),
     })
     .height(Length::Fixed(HIGH))
     .extend_glass()
+}
+
+/// The strip as it is in a `width` that English words have room in, and after
+/// it as it is in each narrower one, for longer words and larger ones.
+fn versions(window: &Suits, played: &Played, width: f64) -> Element<AppCommand> {
+    // What the strip says for a while wraps in the room that there is.
+    if window.note.is_some() {
+        return of(window, played, width);
+    }
+    let narrower = [NAMED, WITH_NEW, WITH_THREE, WITH_SECOND];
+    let narrower = narrower.into_iter().map(|least| least - 1.0).filter(|less| *less < width);
+    first_fit(std::iter::once(width).chain(narrower).map(|width| of(window, played, width)))
 }
 
 fn of(window: &Suits, played: &Played, width: f64) -> Element<AppCommand> {
@@ -100,7 +112,7 @@ fn of(window: &Suits, played: &Played, width: f64) -> Element<AppCommand> {
 fn helped(with_words: bool) -> Element<AppCommand> {
     let content = if with_words {
         let words = text(t!("with-help")).style(TextStyle::body().size(12.0)).single_line();
-        row![icon::decorative("starred"), words.color(Token::Highlight)]
+        row![icon::decorative("starred"), words]
     } else {
         row![icon::icon("starred", t!("with-help"))]
     };

@@ -250,7 +250,8 @@ impl<C: 'static> IntoElement<C> for StatusPage<C> {
             .width(Length::Fixed(PAGE_ICON))
             .height(Length::Fixed(PAGE_ICON))
             .opacity(PAGE_ICON_OPACITY);
-        let mut parts: Vec<Element<C>> = vec![text(self.title).heading().into_element()];
+        let title: Words = text(self.title).heading().text_align(crate::TextAlign::Center);
+        let mut parts: Vec<Element<C>> = vec![title.into_element()];
         if let Some(description) = self.description {
             let words: Words = text(description).caption().text_align(crate::TextAlign::Center);
             parts.push(words.into_element().max_width(DESCRIPTION_WIDTH));
@@ -463,7 +464,12 @@ impl AnyWidget for Panel {
             Ground::Pane | Ground::Framed | Ground::Warns => self.paint_pane(cx, painter),
             Ground::Plate => self.paint_plate(cx, painter),
         }
-        cx.paint_children(painter);
+        match self.kind.ground {
+            Ground::None => cx.paint_children(painter),
+            Ground::Pane | Ground::Framed | Ground::Warns | Ground::Plate => {
+                cx.paint_children_on_pane(painter);
+            }
+        }
         // A picture goes up to the card's edges, and over the line there, as
         // does what lies flush in it.
         match self.kind.ground {

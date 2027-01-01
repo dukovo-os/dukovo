@@ -4,24 +4,26 @@
 //! The files of the Desktop folder on the desktop, and Home, the Trash and
 //! the drives beside them, with a docd that the test plays.
 
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use dukui::clipboard::ClipboardData;
+use dukui::clipboard::{ClipboardData, DataKind};
 use dukui::drag::DropOperation;
 use dukui::layout::Vector;
+use file_kit::menus::Does;
 use file_kit::opening::Table;
 use file_work::apps::{self, Manage, Opens, Recent};
-use file_work::ask::{Answer, Ask, Back, Doing, Work};
+use file_work::ask::{Answer, Ask, Back, Doing, Refusal, Work};
 use file_work::drives::Kind;
 use file_work::plan::Act;
+use file_work::said::{Left, Why};
 use file_work::testing::{PATIENCE, Played, done};
 
 use launchers::openers::{Opener, Openers};
 use settings_file::files::PERSONAL;
 
 use super::quick::drives;
-use super::work::opens_here;
 use super::*;
 use crate::desk::WorkCommand;
 use crate::desktop_files::DesktopFilesCommand;
@@ -309,6 +311,36 @@ fn a_new_folder_gets_its_name_where_it_stands() {
 }
 
 #[test]
+fn a_new_folder_that_is_made_while_a_menu_is_open_is_named_once_the_menu_is_gone() {
+    let (answer, answered) = mpsc::channel();
+    let mut files = shown(FILES, move |ask| match ask {
+        Ask::Do(work) if work.act == Act::MakeFolder => {
+            let to = work.items.items[0].to.clone().unwrap();
+            fs::create_dir(&to).unwrap();
+            answered.recv_timeout(PATIENCE).unwrap();
+            vec![done(Some(7), vec![to])]
+        }
+        _ => Vec::new(),
+    });
+    files.stage.app.right_click(Role::List, "Desktop");
+    files.stage.app.click(Role::MenuItem, "New");
+    files.stage.app.click(Role::MenuItem, "Folder");
+    files.stage.app.press("shift+F10");
+    files.stage.app.find(Role::MenuItem, "New");
+    answer.send(()).unwrap();
+    files.shows("New folder");
+    // The answer comes on a thread of its own.
+    for _ in 0..30 {
+        thread::sleep(Duration::from_millis(10));
+        files.stage.app.settle();
+    }
+    files.stage.app.press("Escape");
+    files.until("it is given no name", |files| {
+        files.stage.app.focused().is_some_and(|field| field.value() == "New folder")
+    });
+}
+
+#[test]
 fn a_file_dropped_on_a_folder_or_the_trash_goes_there() {
     let mut files = shown(ALL, does_it);
     files.stage.app.drag((Role::ListItem, "old.txt"), (Role::ListItem, "Letters"));
@@ -319,6 +351,24 @@ fn a_file_dropped_on_a_folder_or_the_trash_goes_there() {
     let work = files.work();
     let from = files.path("desktop/Notes.txt");
     assert_eq!((work.act.clone(), going(&work)), (Act::Trash, vec![(&*from, None)]));
+}
+
+#[test]
+fn a_file_dropped_on_the_trash_is_asked_about_if_the_person_wants_that() {
+    let mut files = shown(ALL, does_it);
+    let own = PathBuf::from(files.path(PERSONAL));
+    fs::create_dir_all(own.parent().unwrap()).unwrap();
+    fs::write(own, r#"{"ask_trash": true}"#).unwrap();
+    for _ in 0..50 {
+        thread::sleep(Duration::from_millis(10));
+        files.stage.app.settle();
+    }
+    files.stage.app.drag((Role::ListItem, "Notes.txt"), (Role::ListItem, "Trash"));
+    files.stage.app.settle();
+    // Atlas asks, and docd is asked for nothing before that.
+    while let Some(ask) = files.docd.asked_yet() {
+        assert!(!matches!(ask, Ask::Do(_)), "{ask:?}");
+    }
 }
 
 #[test]
@@ -345,6 +395,52 @@ fn a_file_of_another_window_comes_into_the_folder_and_stands_where_it_was_droppe
     let (x, y) = files.middle("report.txt");
     let off = (x - f64::from(width) / 2.0, y - f64::from(height) / 2.0);
     assert!(off.0.abs() < 90.0 && off.1.abs() < 84.0, "it stands {off:?} from the drop");
+}
+
+/// A desktop that a copy of `report.txt` was dropped on, which docd has ended
+/// and whose file is yet to show.
+fn while_a_copy_comes() -> Files {
+    let mut files = shown(FILES, |ask| match ask {
+        Ask::Do(work) if work.act == Act::Copy => {
+            vec![done(Some(7), vec![work.items.items[0].to.clone().unwrap()])]
+        }
+        Ask::Do(_) => vec![done(Some(8), Vec::new())],
+        _ => Vec::new(),
+    });
+    let report = files.path("report.txt");
+    fs::write(&report, "").unwrap();
+    let drag = ClipboardData::files([FileRef::at(&report)]);
+    files.stage.app.drag_from_another_app(&drag, (Role::List, "Desktop"), Modifiers::CTRL);
+    assert_eq!(files.work().act, Act::Copy);
+    files
+}
+
+#[test]
+fn an_open_menu_is_about_the_icon_it_was_opened_on_whatever_arrives() {
+    let mut files = while_a_copy_comes();
+    files.stage.app.right_click(Role::ListItem, "old.txt");
+    fs::write(files.path("desktop/report.txt"), "").unwrap();
+    // The icons cannot be asked for it while the menu is in front of them.
+    for _ in 0..50 {
+        thread::sleep(Duration::from_millis(10));
+        files.stage.app.settle();
+    }
+    files.stage.app.click(Role::MenuItem, "Move to the Trash");
+    let work = files.work();
+    let from = files.path("desktop/old.txt");
+    assert_eq!((work.act.clone(), going(&work)), (Act::Trash, vec![(&*from, None)]));
+}
+
+#[test]
+fn what_arrives_on_the_desktop_leaves_a_choice_alone_that_was_made_since() {
+    let mut files = while_a_copy_comes();
+    files.click("old.txt");
+    fs::write(files.path("desktop/report.txt"), "").unwrap();
+    files.shows("report.txt");
+    files.stage.app.press("Delete");
+    let work = files.work();
+    let from = files.path("desktop/old.txt");
+    assert_eq!((work.act.clone(), going(&work)), (Act::Trash, vec![(&*from, None)]));
 }
 
 #[test]
@@ -462,12 +558,18 @@ fn many_folders_wait_for_atlas_s_question_and_none_is_left_out() {
     files.stage.app.press("Enter");
     files.stage.app.settle();
     let asked = files.stage.asked();
-    assert_eq!(opens_here(&mut files.stage, &asked), "atlas");
-    // There is no Atlas where the tests run.
-    files.stage.app.window(DESKTOP + 1);
-    files.stage.app.find_containing(Role::Label, "Atlas could not be started");
-    let opens = |asked: &ShellRequest| matches!(asked, ShellRequest::Launch { .. });
-    assert!(!asked.iter().any(opens), "{asked:?}");
+    let opens = |asked: &ShellRequest| match asked {
+        ShellRequest::Launch { launcher, task, .. } => Some((launcher.clone(), task.clone())),
+        _ => None,
+    };
+    let asked: Vec<_> = asked.iter().filter_map(opens).collect();
+    let [(app, Some(page))] = &asked[..] else { panic!("{asked:?}") };
+    assert_eq!(app, "atlas");
+    let link = page.replace("asked", ".run/atlas-asked");
+    let link = fs::read_to_string(files.stage.home.join(link)).unwrap();
+    let (does, paths) = file_kit::asked::of_link(&link).unwrap();
+    // The new ones, the one that was there, and the three files.
+    assert_eq!((does, paths.len()), (Does::Open, 20 + 1 + 3));
 }
 
 /// The desktop's files, where "Notes" and the terminal open text.
@@ -630,4 +732,48 @@ fn text_that_is_pasted_makes_a_file_which_waits_for_a_name() {
     files.until("its name is not typed", |files| {
         files.stage.app.focused().is_some_and(|field| field.value() == "Pasted text.txt")
     });
+}
+
+#[test]
+fn files_that_were_cut_stay_on_the_clipboard_until_docd_takes_them() {
+    let mut refused = 0;
+    let mut files = shown(FILES, move |ask| match ask {
+        Ask::Do(_) if refused < 2 => {
+            refused += 1;
+            vec![Answer::Refused(Refusal::TooMany)]
+        }
+        Ask::Do(_) => vec![done(Some(7), Vec::new())],
+        _ => Vec::new(),
+    });
+    let song = files.path("song.flac");
+    fs::write(&song, "la").unwrap();
+    files.click("old.txt");
+    files.stage.app.set_clipboard(&ClipboardData::files([FileRef::at(&song)]).cut());
+    for _ in 0..3 {
+        files.stage.app.press("Ctrl+V");
+        assert_eq!(files.work().act, Act::Move);
+        files.stage.app.settle();
+    }
+    files.until("what was moved can be pasted", |files| {
+        files.stage.app.clipboard().is_none_or(|held| !held.has(DataKind::Files))
+    });
+}
+
+#[test]
+fn what_cannot_go_to_the_trash_is_left_to_atlas_to_delete_for_good() {
+    let mut files = shown(FILES, |ask| match ask {
+        Ask::Do(Work { act: Act::Trash, items, .. }) => {
+            let Answer::Ended(mut end) = done(None, Vec::new()) else { return Vec::new() };
+            (end.ended.done, end.ended.left) = (0, 1);
+            let path = items.items[0].path.clone();
+            end.left = vec![Left { path, to: None, why: Why::NoTrash, entry: None }];
+            vec![Answer::Ended(end)]
+        }
+        _ => does_it(ask),
+    });
+    files.click("old.txt");
+    files.stage.app.press("Delete");
+    assert_eq!(files.work().act, Act::Trash);
+    files.stage.app.settle();
+    assert_eq!(files.stage.launched(), [("atlas".to_owned(), How::Person)]);
 }

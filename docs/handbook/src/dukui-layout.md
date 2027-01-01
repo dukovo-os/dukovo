@@ -26,7 +26,9 @@ Room that is not the same on each side is an `Inset`: `Inset::vertical(4.0).hori
 above and below and 8 at both ends of the line, and `.start(20.0)` sets one side of it. `.height_of(other)` has an
 element as high as another one would be, with letters of any size. `row_ends(start, end)` puts two
 parts at the ends of a line, and the second beneath the first where the line is too short for
-both, as with large text.
+both, as with large text. `first_fit([whole, shorter, shortest])` shows the first of several
+versions of a part that has room, as a strip of tools whose words leave in a narrow window. It goes
+by how long the words are in the person's language, which a width written in the code does not.
 
 ## Grids
 
@@ -225,7 +227,8 @@ edges. The part is a `Rect` in the picture's points:
 
 `text_table(titles, rows)` is a table of a few rows to read, with nothing to select
 and nothing to sort. What is under the first title begins its line, and the other
-columns end theirs. `.as_text()` gives it for the clipboard, where a spreadsheet
+columns end theirs. In a narrow room the widest columns give way, and their words
+wrap. `.as_text()` gives it for the clipboard, where a spreadsheet
 takes it as cells:
 
 ```rust

@@ -124,10 +124,8 @@ def service_environment(data, secret_key, https):
         # As upstream's "open-webui serve" sets it: Open WebUI then finds
         # its page in its package and its version in its metadata.
         "FROM_INIT_PY": "true",
-        # The rollback journal, not WAL: SQLite keeps a WAL database's index
-        # in a shared writable mapping of its -shm file, which Radix gives
-        # only under /dev/shm, so Open WebUI's first query would fail with
-        # a disk I/O error (ports/sqlite/build.sh, ADR 0511).
+        # The rollback journal, not WAL: the services' tests have run on it,
+        # and a database keeps the journal it was made with (ADR 0936).
         "DATABASE_ENABLE_SQLITE_WAL": "false",
     }
     defaults = {

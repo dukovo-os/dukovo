@@ -70,6 +70,7 @@ use crate::widget::{
 use crate::window_tree::env::Direction;
 
 /// The sizes of a calendar's parts.
+#[derive(Clone, Copy)]
 struct Sizes {
     /// A day's cell.
     cell: Size,
@@ -85,6 +86,9 @@ const SMALL: Sizes = Sizes { cell: Size::new(30.0, 26.0), header: 30.0, weekdays
 /// The sizes as tiles.
 const LARGE: Sizes = Sizes { cell: Size::new(47.0, 42.0), header: 40.0, weekdays: 26.0 };
 
+/// How wide the area of a chevron is.
+const CHEVRON: f64 = 30.0;
+
 /// The room between two tiles, and how round their corners are.
 const TILE_GAP: Size = Size::new(7.0, 8.0);
 const TILE_CORNER: f64 = 5.0;
@@ -99,8 +103,13 @@ pub(crate) const WEEKDAYS: f64 = SMALL.weekdays;
 /// The colors of a filled tile, from its top to its bottom.
 const FILLED_TILE: (&str, &str) = ("button.prominent.4", "button.prominent.3");
 
-/// The size of the month's name over the tiles.
+/// The size of the month's name over the tiles, where it has the room, and
+/// the least that it is made smaller to.
 const HEADING: f32 = 26.0;
+const SMALLEST_HEADING: f32 = 13.0;
+
+/// The least room at each side of the words in a cell.
+const BESIDE_WORDS: f64 = 1.0;
 
 /// How many days before a month's first, and after its last, its grid
 /// can show: the rest of a week.
@@ -199,8 +208,9 @@ struct CalendarKind {
 }
 
 impl CalendarKind {
-    fn sizes(&self) -> &'static Sizes {
-        if self.tiles { &LARGE } else { &SMALL }
+    /// The sizes that its parts have where there is the room.
+    fn sizes(&self) -> Sizes {
+        if self.tiles { LARGE } else { SMALL }
     }
 
     fn is_marked(&self, day: Date) -> bool {
@@ -226,6 +236,7 @@ impl ElementKind for CalendarKind {
             strong: Vec::new(),
             names: Vec::new(),
             title: None,
+            sizes: self.sizes(),
             direction: Direction::LeftToRight,
         })
     }
@@ -267,6 +278,8 @@ struct CalendarWidget {
     /// The seven weekday names from the first day.
     names: Vec<Arc<Laid>>,
     title: Option<Arc<Laid>>,
+    /// The sizes of its parts, as the last layout found them.
+    sizes: Sizes,
     /// The way the region reads, as the last layout found it, which the
     /// cells' places for the screen reader follow.
     direction: Direction,
@@ -278,19 +291,18 @@ impl CalendarWidget {
     }
 
     fn width(&self) -> f64 {
-        self.kind.sizes().cell.width * 7.0
+        self.sizes.cell.width * 7.0
     }
 
     /// How far the days begin under the widget's top.
     fn above_days(&self) -> f64 {
-        let sizes = self.kind.sizes();
-        sizes.header + sizes.weekdays
+        self.sizes.header + self.sizes.weekdays
     }
 
     /// The place of cell `index`, from the widget's top left, with the
     /// columns running the way the text does.
     fn cell(&self, index: usize, direction: Direction) -> Rect {
-        let size = self.kind.sizes().cell;
+        let size = self.sizes.cell;
         let (row, column) = (index / 7, index % 7);
         let along = column as f64 * size.width;
         let x = match direction {
@@ -304,7 +316,7 @@ impl CalendarWidget {
     /// its two ends, or both at its end over tiles, where the month's name
     /// is at the start.
     fn chevrons(&self, direction: Direction) -> (Rect, Rect) {
-        let side = Size::new(SMALL.cell.width, self.kind.sizes().header);
+        let side = Size::new(CHEVRON, self.sizes.header);
         let back = if self.kind.tiles { self.width() - 2.0 * side.width } else { 0.0 };
         let at = |along: f64| {
             let x = match direction {
@@ -321,6 +333,17 @@ impl CalendarWidget {
         placed(cx.bounds(), self.cell(index, cx.direction()))
     }
 
+    /// The sizes in a room as wide as `width`: a narrow one, as a window has
+    /// for large text, makes the cells narrower as far as their words let it.
+    fn sizes_in(&self, width: f64) -> Sizes {
+        let whole = self.kind.sizes();
+        let number = widest(&self.numbers).max(widest(&self.strong));
+        let gap = if self.kind.tiles { TILE_GAP.width } else { 0.0 };
+        let least = room_for((number + gap).max(widest(&self.names))).min(whole.cell.width);
+        let cell = (width / 7.0).floor().clamp(least, whole.cell.width);
+        Sizes { cell: Size::new(cell, whole.cell.height), ..whole }
+    }
+
     fn paint_header(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>) {
         let bounds = cx.bounds();
         let direction = cx.direction();
@@ -335,12 +358,12 @@ impl CalendarWidget {
         } else {
             bounds.left() + ((self.width() - size.width) / 2.0).round()
         };
-        let top = bounds.top() + ((self.kind.sizes().header - size.height) / 2.0).round();
+        let top = bounds.top() + ((self.sizes.header - size.height) / 2.0).round();
         title.paint(painter, Point::new(left, top), cx.color(Token::Text), Antialias::Gray);
     }
 
     fn paint_names(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>) {
-        let sizes = self.kind.sizes();
+        let sizes = self.sizes;
         for (column, name) in self.names.iter().enumerate() {
             let mut place = self.cell_in(cx, column);
             place.origin.y = cx.bounds().top() + sizes.header;
@@ -513,23 +536,35 @@ impl AnyWidget for CalendarWidget {
         } else {
             Vec::new()
         };
-        // Over tiles the row of names is as quiet as it can be.
-        let width = if self.kind.tiles { Width::Narrow } else { Width::Short };
-        self.names = (0..7)
-            .map(|offset| {
+        let names = |width: Width| -> Vec<Arc<Laid>> {
+            let name = |offset| {
                 let weekday = nth_weekday(self.first_day, offset);
                 let words = cx.env().text(&format::weekday(weekday, width));
                 cx.line(&words, &TextStyle::caption(), None)
-            })
-            .collect();
-        let title = cx.env().text(&format::month_year(self.kind.date));
-        let style = if self.kind.tiles {
-            TextStyle::display().font(BRAND_FAMILY).size(HEADING)
-        } else {
-            TextStyle::body()
+            };
+            (0..7).map(name).collect()
         };
-        self.title = Some(cx.line(&title, &style, None));
-        let days = self.month().rows as f64 * self.kind.sizes().cell.height;
+        let short = names(Width::Short);
+        // Over tiles the row of names is as quiet as it can be.
+        let is_narrow = self.kind.tiles || room.max.width < 7.0 * room_for(widest(&short));
+        self.names = if is_narrow { names(Width::Narrow) } else { short };
+        self.sizes = self.sizes_in(room.max.width);
+        let title = cx.env().text(&format::month_year(self.kind.date));
+        let title = if self.kind.tiles {
+            let heading = |size| TextStyle::display().font(BRAND_FAMILY).size(size);
+            let whole = cx.line(&title, &heading(HEADING), None);
+            let share = (self.width() - 2.0 * CHEVRON) / whole.size().width;
+            if share < 1.0 {
+                let smaller = (f64::from(HEADING) * share).floor() as f32;
+                cx.line(&title, &heading(smaller.max(SMALLEST_HEADING)), None)
+            } else {
+                whole
+            }
+        } else {
+            cx.line(&title, &TextStyle::body(), None)
+        };
+        self.title = Some(title);
+        let days = self.month().rows as f64 * self.sizes.cell.height;
         room.fit(Size::new(self.width(), self.above_days() + days))
     }
 
@@ -735,6 +770,16 @@ pub(crate) fn nth_weekday(first: Weekday, offset: usize) -> Weekday {
 /// `area`, which is from the top left of a widget at `bounds`, in the window.
 fn placed(bounds: Rect, area: Rect) -> Rect {
     Rect::new(bounds.origin + Vector::new(area.origin.x, area.origin.y), area.size)
+}
+
+/// How wide the widest of `lines` is.
+fn widest(lines: &[Arc<Laid>]) -> f64 {
+    lines.iter().map(|line| line.size().width).fold(0.0, f64::max)
+}
+
+/// How wide a cell with words as wide as `words` is at the least.
+fn room_for(words: f64) -> f64 {
+    (words + 2.0 * BESIDE_WORDS).ceil()
 }
 
 /// Where `words` begin that are in the middle of `area`, whole pixels from

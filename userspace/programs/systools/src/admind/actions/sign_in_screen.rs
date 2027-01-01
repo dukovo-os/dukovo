@@ -20,6 +20,7 @@ use serde_json::json;
 
 use super::accounts::check_name;
 use super::{Action, Args, Bad, Examples, Field, Nothing, Runs, Tests, Undo};
+use crate::session_settings;
 
 /// The area of these actions: the scope a token needs, `accounts`.
 const AREA: &str = "accounts";
@@ -349,6 +350,11 @@ impl Action for SignInScreenSet {
         vec![SETTINGS.into()]
     }
 
+    /// `session settings` writes nothing when the file says it already.
+    fn keeps_file(args: &ScreenSettings, _: &str, text: Option<&str>) -> Option<bool> {
+        session_settings::keeps(&Self::argv(args)[2..], text.unwrap_or_default())
+    }
+
     fn examples() -> Examples<ScreenSettings> {
         Examples {
             good: vec![ScreenSettings {
@@ -532,5 +538,23 @@ mod tests {
                 .prepare(json!({ "lock_after_most": 86_400 }))
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn check_mode_knows_what_the_file_says_already() {
+        let keeps = |args: Value, text| {
+            action("accounts.sign-in-screen-set").keeps_file(&args, super::SETTINGS, text)
+        };
+        let file = "# ours\nshow-people = false\nlock-after-most = 600\n";
+        assert_eq!(keeps(json!({ "show_people": false }), Some(file)), Some(true));
+        assert_eq!(keeps(json!({ "show_people": true }), Some(file)), Some(false));
+        let both = json!({ "show_people": false, "lock_after_most": 0 });
+        assert_eq!(keeps(both, Some(file)), Some(false));
+        // Off takes a key away, so where there is none it changes nothing.
+        assert_eq!(keeps(json!({ "auto_sign_in": "off" }), Some(file)), Some(true));
+        assert_eq!(keeps(json!({ "auto_sign_in": "off" }), None), Some(true));
+        assert_eq!(keeps(json!({ "show_people": true }), None), Some(false));
+        // The command fails on such a file.
+        assert_eq!(keeps(json!({ "show_people": true }), Some("show-people = \n")), None);
     }
 }

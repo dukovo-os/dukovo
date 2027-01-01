@@ -47,12 +47,17 @@ mod file;
 mod golden;
 mod keeper;
 #[cfg(test)]
+mod kinds_tests;
+#[cfg(test)]
 mod loss_tests;
 mod messages;
 mod open;
 mod package;
 mod place;
+mod raw;
 mod recent;
+#[cfg(test)]
+mod recorded_tests;
 mod saving;
 mod source;
 mod start;

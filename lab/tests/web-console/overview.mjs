@@ -460,7 +460,16 @@ async function seeAll(t, page) {
   // The card may be drawn again while the dialog is open, as changes come
   // in, and its count with it: focus goes to the See all that is there.
   const back = card.getByRole("button", { name: /^See all \d+$/ });
-  ensure(await back.evaluate((element) => element === document.activeElement), "focus did not go back to See all when its dialog closed");
+  await focused(page, back, "focus did not go back to See all when its dialog closed");
+}
+
+/** Waits until the focus is on a control: the page moves it there a moment after the dialog is out of sight. */
+async function focused(page, control, what) {
+  const by = Date.now() + 5_000;
+  while (!(await control.evaluate((element) => element === document.activeElement))) {
+    ensure(Date.now() < by, what);
+    await page.waitForTimeout(50);
+  }
 }
 
 /** "How the score works": the rules, the weights and when the checks last ran. */
@@ -679,7 +688,7 @@ async function changeSeen(t, page, item, target) {
   await look(t, page, "overview-change");
   await closeButton(dialog).click();
   await t.gone(dialog);
-  ensure(await open.evaluate((element) => element === document.activeElement), "focus did not go back to See the change when its dialog closed");
+  await focused(page, open, "focus did not go back to See the change when its dialog closed");
 }
 
 /** "Keep it" asks to unlock, and then marks the edit seen, which takes it out of Health. */

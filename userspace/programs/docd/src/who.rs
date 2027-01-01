@@ -16,18 +16,9 @@
 
 use std::sync::Arc;
 
+pub use file_work::apps::AppKey;
 use file_work::apps::Refused;
 use file_work::ask::Ask;
-
-/// An app, whichever of its versions and however often it runs.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct AppKey {
-    /// Its ID.
-    pub id: String,
-    /// The key that signed it: another publisher's app of the same ID is
-    /// another app.
-    pub key: String,
-}
 
 /// A confined app that runs.
 #[derive(Clone, Debug, PartialEq, Eq)]

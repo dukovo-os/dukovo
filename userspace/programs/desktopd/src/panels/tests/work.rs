@@ -5,6 +5,7 @@
 
 use std::sync::mpsc;
 
+use file_kit::menus::Does;
 use file_kit::work::Starts;
 use file_work::apps::{Asker, Opens, Start, Which, With};
 use launchers::openers::choose_request;
@@ -35,7 +36,7 @@ fn the_chooser_is_opened_by_its_number_as_a_page_of_atlas() {
 
 /// The launcher that the desktop starts itself, about which it `asked` the
 /// window server first: a token goes with that.
-pub(super) fn opens_here(stage: &mut Stage, asked: &[ShellRequest]) -> String {
+fn opens_here(stage: &mut Stage, asked: &[ShellRequest]) -> String {
     let mut here = asked.iter().filter_map(|ask| match ask {
         ShellRequest::OpenHere { token, launcher } => Some((*token, launcher.clone())),
         _ => None,
@@ -66,16 +67,74 @@ fn an_app_that_cannot_be_started_with_a_file_says_why() {
     stage.app.find_containing(Role::Label, "Meander could not be started");
 }
 
+/// What was asked of the window server to be launched since the last call:
+/// the app, its page and how it opens.
+fn launched(stage: &mut Stage) -> Vec<(String, Option<String>, How)> {
+    let asked = stage.asked().into_iter();
+    let launches = asked.filter_map(|ask| match ask {
+        ShellRequest::Launch { launcher, task, how, .. } => Some((launcher, task, how)),
+        _ => None,
+    });
+    launches.collect()
+}
+
+#[test]
+fn the_window_server_starts_atlas_for_what_a_line_of_a_menu_does() {
+    let paths = ["/users/dana/50 %.txt".to_owned()];
+    let preview = Start {
+        with: With::of(file_kit::opening::PREVIEW),
+        name: "Preview".into(),
+        terminal: false,
+        files: paths.to_vec(),
+        asked: None,
+    };
+    let opened = WorkCommand::Opened(Ok(Opens { starts: vec![preview], left: Vec::new() }));
+    let properties = WorkCommand::atlas(&Does::Properties, &paths).unwrap();
+    for (command, does) in [(properties, Does::Properties), (opened, Does::Preview)] {
+        let mut stage = Stage::new(&[]);
+        stage.asked();
+        stage.app.run(DeskCommand::Work(command));
+        let launched = launched(&mut stage);
+        let [(app, Some(page), How::Person)] = &launched[..] else { panic!("{launched:?}") };
+        assert_eq!(app, "atlas");
+        // The page is one of the image's launcher, and leads to the link.
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../launchers");
+        let atlas = launchers::system_launcher(&folder, "atlas").unwrap();
+        assert_eq!(atlas.command(Some(page)).unwrap()[1..], [format!("atlas://{page}")]);
+        assert_eq!(asked_of_atlas(&stage, page), Some((does, paths.to_vec())));
+    }
+}
+
+/// What the link of `page` has Atlas do, and with what.
+fn asked_of_atlas(stage: &Stage, page: &str) -> Option<(Does, Vec<String>)> {
+    let number = page.strip_prefix("asked/").unwrap();
+    let link = fs::read_to_string(stage.home.join(".run/atlas-asked").join(number)).unwrap();
+    file_kit::asked::of_link(&link)
+}
+
 #[test]
 fn a_file_is_shown_in_its_folder_by_atlas() {
-    let mut stage = Stage::new(&[]);
-    let show = Starts::Show { path: "/users/dana/lake.jpg".into(), by: Asker::default() };
-    let asked = asks_for(&mut stage, Vec::new(), show);
-    let [ShellRequest::OpenFor { token, .. }] = asked[..] else { panic!("{asked:?}") };
-    let activation = "b1".to_owned();
-    stage.app.tell_shell(ShellEvent::OpensFor { token, pressed: true, activation });
-    stage.app.settle();
-    // There is no Atlas where the tests run.
+    let path = "/users/dana/lake.jpg".to_owned();
+    let shown = |pressed| {
+        let mut stage = Stage::new(&[]);
+        let show = Starts::Show { path: path.clone(), by: Asker::default() };
+        let asked = asks_for(&mut stage, Vec::new(), show);
+        let [ShellRequest::OpenFor { token, .. }] = asked[..] else { panic!("{asked:?}") };
+        let activation = "b1".to_owned();
+        stage.app.tell_shell(ShellEvent::OpensFor { token, pressed, activation });
+        stage.app.settle();
+        stage
+    };
+    // Without a press the window server starts it, behind the person's work.
+    let mut stage = shown(false);
+    let quiet = launched(&mut stage);
+    let [(app, Some(page), How::Quiet)] = &quiet[..] else { panic!("{quiet:?}") };
+    assert_eq!(app, "atlas");
+    assert_eq!(asked_of_atlas(&stage, page), Some((Does::OpenItsFolder, vec![path.clone()])));
+    // For a press in the program that asked, the desktop starts it by the token
+    // of that press. There is no Atlas where the tests run.
+    let mut stage = shown(true);
+    assert!(launched(&mut stage).is_empty());
     stage.app.window(2);
     stage.app.find_containing(Role::Label, "Atlas could not be started");
 }
@@ -134,10 +193,11 @@ fn an_app_has_nothing_shown_or_started_that_the_person_is_not_in() {
         let opens = |token| ShellEvent::OpensFor { token, pressed: false, activation: "b1".into() };
         stage.app.tell_shell(opens(token + 1));
         stage.app.settle();
-        assert_eq!(stage.app.windows(), before);
+        assert_eq!((stage.app.windows(), launched(&mut stage).len()), (before, 0));
         stage.app.tell_shell(opens(*token));
         stage.app.settle();
-        assert!(stage.app.windows() > before, "it is started, and is not there");
+        let is_there = stage.app.windows() > before || !launched(&mut stage).is_empty();
+        assert!(is_there, "it is started, or said not to be there");
     }
 }
 

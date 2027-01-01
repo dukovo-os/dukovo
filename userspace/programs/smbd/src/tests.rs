@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use smb2::{ClientConfig, SmbClient};
 
-use crate::testing::{PASSWORD, connection};
+use crate::testing::{PASSWORD, Plays, connection};
 
 /// A folder of its own for a test.
 fn folder(name: &str) -> PathBuf {
@@ -35,7 +35,7 @@ fn serve_on(listener: TcpListener, root: &Path, connections: usize) -> String {
     thread::spawn(move || {
         for _ in 0..connections {
             let (stream, _) = listener.accept().unwrap();
-            connection(&stream, &root).unwrap();
+            connection(&stream, &root, Plays::default()).unwrap();
         }
     });
     addr

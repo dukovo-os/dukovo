@@ -7,10 +7,11 @@
 use std::fs::{self, File};
 use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, chown, symlink};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, SystemTime};
 
-use file_work::plan::Moment;
+use file_work::plan::{Moment, Seen};
 use folder_server::{Changes, FileType, TimeOrNow};
 
 use super::nodes::ROOT;
@@ -20,6 +21,7 @@ use crate::hands::{Entry, Hands};
 use crate::kept::Changed;
 use crate::kept::tests::Folder;
 use crate::recent::Recents;
+use crate::versions::store::tests::faulty::Faulty;
 use crate::who::{App, AppKey};
 
 const NOW: Moment = Moment(1_000, 0);
@@ -309,6 +311,91 @@ fn a_folder_where_nothing_can_be_made_is_written_in_place() {
     assert_eq!(world.text("home/work/a.txt"), "short");
 }
 
+/// Has `name`, a file of the person's, belong to somebody else, so that it is
+/// written in place. False if this process may not.
+fn is_anothers(world: &World, name: &str) -> bool {
+    let is_root = sysapi::process::euid() == 0;
+    if is_root {
+        chown(world.path(name), Some(1000), None).unwrap();
+        fs::set_permissions(world.path(name), fs::Permissions::from_mode(0o666)).unwrap();
+    }
+    is_root
+}
+
+#[test]
+fn a_saved_file_has_the_time_that_the_app_s_own_had() {
+    let mut world = World::new("times");
+    let at = SystemTime::UNIX_EPOCH + Duration::new(1_700_000_000, 120_000_000);
+    for name in ["new.txt", "old.txt", "in-place.txt"] {
+        let file = format!("home/work/{name}");
+        if name != "new.txt" {
+            world.write(&file, "old");
+        }
+        if name == "in-place.txt" && !is_anothers(&world, &file) {
+            continue;
+        }
+        let number = world.hand(&file, true);
+        let _ = world.make(number, "part", "text");
+        let part = world.walk(number, "part").unwrap();
+        let change = Changes { modified: Some(TimeOrNow::SpecificTime(at)), ..Changes::default() };
+        world.tree.change(part, &change).unwrap();
+        world.tree.rename((number, "part"), (number, name), true).unwrap();
+        let saved = world.walk(number, name).unwrap();
+        assert_eq!(world.tree.attr(saved).unwrap().mtime, at, "{name}");
+        assert_eq!(world.text(&file), "text");
+    }
+}
+
+#[test]
+fn what_another_program_writes_while_a_file_is_saved_stays() {
+    for case in ["new", "old", "in place"] {
+        let mut world = World::new("meanwhile");
+        if case != "new" {
+            world.write("home/work/a.txt", "old");
+        }
+        if case == "in place" && !is_anothers(&world, "home/work/a.txt") {
+            continue;
+        }
+        let number = world.hand("home/work/a.txt", true);
+        let _ = world.make(number, "part", "mine");
+        let disk = Arc::new(Faulty::default());
+        world.tree.disk = disk.clone();
+        let place = world.path("home/work/a.txt");
+        disk.hook(move |what| {
+            if what == "sync" {
+                fs::write(&place, "another's").unwrap();
+            }
+        });
+        let saved = world.tree.rename((number, "part"), (number, "a.txt"), true);
+        assert_eq!((refused(saved), &*world.text("home/work/a.txt")), (libc::EBUSY, "another's"));
+        assert_eq!(fs::read_dir(world.path("home/work")).unwrap().count(), 1, "no part stays");
+        assert_eq!(fs::read_dir(world.path("store/1")).unwrap().count(), 1, "nor what it held");
+        // Whoever knows of that may have theirs there all the same.
+        disk.no_hook();
+        world.tree.rename((number, "part"), (number, "a.txt"), true).unwrap();
+        assert_eq!(world.text("home/work/a.txt"), "mine");
+    }
+}
+
+#[test]
+fn a_file_is_saved_once_its_name_is_on_the_disk() {
+    let mut world = World::new("unsure");
+    let disk = Arc::new(Faulty::default());
+    world.tree.disk = disk.clone();
+    // The last thing that is done fails, for a new file and for an old one.
+    for text in ["one", "two"] {
+        let number = world.hand("home/work/a.txt", true);
+        let _ = world.make(number, "part", text);
+        disk.fails_after(2, libc::EIO);
+        let saved = world.tree.rename((number, "part"), (number, "a.txt"), true);
+        assert_eq!(refused(saved), libc::EIO, "{text}");
+        assert!(disk.works());
+        world.tree.rename((number, "part"), (number, "a.txt"), true).unwrap();
+        assert_eq!(world.text("home/work/a.txt"), text);
+        assert_eq!(fs::read_dir(world.path("store/1")).unwrap().count(), 0);
+    }
+}
+
 #[test]
 fn a_saved_file_stays_in_its_group_and_with_its_owner() {
     if sysapi::process::euid() != 0 {
@@ -351,15 +438,76 @@ fn a_file_that_was_half_written_in_place_holds_what_it_did() {
     // The drive of this one is not there now.
     half(3, "home/work/c.txt", "old");
     fs::remove_file(world.path("home/work/c.txt")).unwrap();
-    assert!(!save::put_back(run.as_ref()));
+    assert!(!save::put_back(run.as_ref(), false));
     assert_eq!(world.text("home/work/a.txt"), "old");
     assert_eq!(world.text("home/work/b.txt"), "new and mo");
     let mut left: Vec<_> =
         fs::read_dir(&run).unwrap().map(|file| file.unwrap().file_name()).collect();
     left.sort_unstable();
     assert_eq!(left, ["old-3", "over-3"]);
-    save::tidy(world.path("store").as_ref());
+    // Nothing else has what that file held, so it is kept until the drive is
+    // there again.
+    world.write("store/7/1", "made by the app");
+    tidy(world.path("store").as_ref())();
+    assert_eq!(world.text("store/7/old-3"), "old");
+    assert!(fs::metadata(world.path("store/7/1")).is_err());
+    world.write("home/work/c.txt", "new and mo");
+    tidy(world.path("store").as_ref())();
+    assert_eq!(world.text("home/work/c.txt"), "old");
     assert!(fs::metadata(&run).is_err());
+}
+
+#[test]
+fn a_file_that_somebody_mended_after_a_write_failed_stays_as_it_is() {
+    let world = World::new("mended");
+    let run = world.path("store/7");
+    fs::create_dir(&run).unwrap();
+    for (number, name) in [(1, "mended.txt"), (2, "shorter.txt"), (3, "as-left.txt")] {
+        let place = world.path(&format!("home/work/{name}"));
+        fs::write(&place, "new and mo").unwrap();
+        fs::write(format!("{run}/old-{number}"), "old").unwrap();
+        fs::write(format!("{run}/over-{number}"), &place).unwrap();
+        let left = Seen::from(&fs::metadata(&place).unwrap());
+        fs::write(format!("{run}/left-{number}"), serde_json::to_vec(&left).unwrap()).unwrap();
+    }
+    let change = |name: &str, text: &str, when: SystemTime| {
+        world.write(name, text);
+        let file = File::options().write(true).open(world.path(name)).unwrap();
+        file.set_modified(when).unwrap();
+    };
+    change("home/work/mended.txt", "mended", SystemTime::now() + Duration::from_mins(1));
+    // An older copy of it that was put in its place keeps its time.
+    std::thread::sleep(Duration::from_millis(20));
+    change("home/work/shorter.txt", "a copy", SystemTime::now() - Duration::from_hours(9));
+    // New rights are no new content.
+    let rights = fs::Permissions::from_mode(0o600);
+    fs::set_permissions(world.path("home/work/as-left.txt"), rights).unwrap();
+    assert!(save::put_back(run.as_ref(), false));
+    assert_eq!(world.text("home/work/mended.txt"), "mended");
+    assert_eq!(world.text("home/work/shorter.txt"), "a copy");
+    assert_eq!(world.text("home/work/as-left.txt"), "old");
+    assert_eq!(fs::read_dir(&run).unwrap().count(), 0);
+}
+
+#[test]
+fn a_file_whose_second_write_is_cut_off_holds_what_it_did() {
+    let world = World::new("second-write");
+    let run = world.path("store/7");
+    fs::create_dir(&run).unwrap();
+    let place = world.path("home/work/a.txt");
+    fs::write(&place, "new and mo").unwrap();
+    fs::write(format!("{run}/old-1"), "old").unwrap();
+    fs::write(format!("{run}/over-1"), &place).unwrap();
+    // The first write failed long ago, and left it so.
+    let left = Seen::from(&fs::metadata(&place).unwrap());
+    fs::write(format!("{run}/left-1"), serde_json::to_vec(&left).unwrap()).unwrap();
+    let over = File::options().write(true).open(format!("{run}/over-1")).unwrap();
+    over.set_modified(SystemTime::now() - Duration::from_hours(9)).unwrap();
+    save::writes_again(run.as_ref(), "1").unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    fs::write(&place, "newer a").unwrap();
+    assert!(save::put_back(run.as_ref(), false));
+    assert_eq!(world.text("home/work/a.txt"), "old");
 }
 
 #[test]
@@ -417,6 +565,46 @@ fn an_app_with_the_home_puts_no_folder_where_apps_data_comes_from() {
     let data = world.walk(home, "app-data").unwrap();
     assert_eq!(refused(world.tree.make_folder(data, "notes", 0o700)), libc::EACCES);
     assert!(world.tree.make_folder(home, "other", 0o700).is_ok());
+}
+
+#[test]
+fn what_the_desktop_goes_by_is_guarded_by_whatever_name_it_is_reached() {
+    let mut world = World::new("guarded-names");
+    fs::create_dir_all(world.path("volume/settings")).unwrap();
+    symlink("../volume/settings", world.path("home/.config")).unwrap();
+    world.write("volume/settings/desktop.json", "{}");
+    // As on a drive that finds one file by two names.
+    let also = world.path("volume/settings/DESKTO~1.JSO");
+    fs::hard_link(world.path("volume/settings/desktop.json"), also).unwrap();
+    let store = world.folder.0.join("store/2");
+    world.app.run = 2;
+    world.tree = Tree::new(world.common.clone(), world.app.clone(), store, 0).unwrap();
+    let number = world.hand("volume", true);
+    let settings = world.walk(number, "volume/settings").unwrap();
+    let file = world.walk(settings, "DESKTO~1.JSO").unwrap();
+    assert_eq!(refused(world.tree.open(file, true)), libc::EACCES);
+    assert_eq!(refused(world.tree.remove(settings, "DESKTO~1.JSO", false)), libc::EACCES);
+    // To such a drive the long s is an S.
+    for name in ["de\u{17f}ktop.json", "WINDOWD.json"] {
+        assert_eq!(refused(world.tree.create(settings, name, 0o600)), libc::EACCES, "{name}");
+    }
+    assert!(world.tree.create(settings, "mine.json", 0o600).is_ok());
+    // They chose that very file, by either name.
+    let number = world.hand("volume/settings/DESKTO~1.JSO", true);
+    let file = world.walk(number, "DESKTO~1.JSO").unwrap();
+    assert!(world.tree.open(file, true).is_ok());
+}
+
+#[test]
+fn versions_are_shown_to_no_app_in_whatever_letters() {
+    let mut world = World::new("versions-hidden");
+    let number = world.hand("home/work", true);
+    for name in [".Versions-1000", ".VERSIONS-1001"] {
+        fs::create_dir_all(world.path(&format!("home/work/{name}/0a"))).unwrap();
+        let work = world.walk(number, "work").unwrap();
+        assert_eq!(refused(world.walk(work, name)), libc::ENOENT, "{name}");
+        assert_eq!(world.names(work), [""; 0], "{name}");
+    }
 }
 
 #[test]
@@ -668,7 +856,7 @@ fn what_a_crash_leaves_is_removed() {
         world.write(&format!("home/work/{name}"), "half");
         fs::write(format!("{store}/{known}"), world.path(&format!("home/work/{name}"))).unwrap();
     }
-    tidy(world.path("store").as_ref());
+    tidy(world.path("store").as_ref())();
     assert_eq!(fs::read_dir(world.path("store")).unwrap().count(), 0);
     let mut left: Vec<_> = fs::read_dir(world.path("home/work"))
         .unwrap()
@@ -676,6 +864,42 @@ fn what_a_crash_leaves_is_removed() {
         .collect();
     left.sort();
     assert_eq!(left, [other, "a.txt".into()]);
+}
+
+#[test]
+fn a_file_that_was_saved_since_is_not_put_back() {
+    let mut world = World::new("saved-since");
+    world.write("home/work/a.txt", "new and mo");
+    fs::create_dir(world.path("store/9")).unwrap();
+    world.write("store/9/old-1", "old");
+    world.write("store/9/over-1", &world.path("home/work/a.txt"));
+    let number = world.hand("home/work/a.txt", true);
+    let _ = world.make(number, "x", "whole");
+    world.tree.rename((number, "x"), (number, "a.txt"), true).unwrap();
+    tidy(world.path("store").as_ref())();
+    assert_eq!(world.text("home/work/a.txt"), "whole");
+}
+
+#[test]
+fn a_part_on_a_drive_that_is_not_there_is_removed_once_it_is() {
+    let mut world = World::new("part-away");
+    let part = file_work::names::part("a.txt", 0x646f_6364, 5);
+    let place = format!("home/drive/{part}");
+    // Of a run before, and of one that ends now.
+    fs::create_dir(world.path("store/9")).unwrap();
+    for run in ["store/9", "store/1"] {
+        world.write(&format!("{run}/part-5"), &world.path(&place));
+    }
+    tidy(world.path("store").as_ref())();
+    let after = Tree::new(world.common.clone(), app("org.two", 3), world.path("store/3").into(), 0);
+    drop(std::mem::replace(&mut world.tree, after.unwrap()));
+    let is_known = |run: &str| fs::exists(world.path(&format!("{run}/part-5"))).unwrap();
+    assert!(is_known("store/9") && is_known("store/1"));
+    fs::create_dir(world.path("home/drive")).unwrap();
+    world.write(&place, "half");
+    tidy(world.path("store").as_ref())();
+    assert!(!fs::exists(world.path(&place)).unwrap());
+    assert!(!is_known("store/9") && !is_known("store/1"));
 }
 
 #[test]

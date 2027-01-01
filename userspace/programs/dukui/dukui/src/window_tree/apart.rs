@@ -51,6 +51,12 @@ impl Apart {
         Apart { tree, size }
     }
 
+    /// The first of its pictures that was missing as it was painted, by its
+    /// name, where its pictures are read at once.
+    pub(crate) fn missing(&self) -> Option<String> {
+        self.tree.env.pictures.missing()
+    }
+
     /// The size it is laid out in.
     pub(crate) fn size(&self) -> Size {
         self.size
@@ -225,10 +231,15 @@ pub(super) fn told(
     if !painter.for_paper() {
         return paint(painter);
     }
-    if node.transform.is_none() && node.place.intersect(&painter.visible()).is_none() {
+    // What has no size draws nothing of its own and is no part of what the page
+    // says. But a picture that is missing may have none, and is to be known.
+    let place = &node.place;
+    let has_size = place.size.width > 0.0 && place.size.height > 0.0;
+    let place = if has_size { *place } else { place.outset(0.01) };
+    if node.transform.is_none() && place.intersect(&painter.visible()).is_none() {
         return;
     }
-    match tag(env, node) {
+    match tag(env, node).filter(|_| has_size) {
         Some(tag) => painter.tagged(tag, Some(node.serial), paint),
         None => paint(painter),
     }

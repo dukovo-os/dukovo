@@ -54,7 +54,7 @@ fn every_page_looks_as_pictured() {
         let mut app = TestApp::new(app(page));
         app.resize(800, 900);
         app.snapshot(page.slug());
-        app.snapshot_sums(page.slug(), light);
+        app.snapshot_in(page.slug(), light.as_checksums());
         let title = format::in_words(&page.title());
         let top = app.find(Role::Heading, &title).place();
         app.turn_wheel(Role::Heading, &title, 1_000.0, Modifiers::NONE);

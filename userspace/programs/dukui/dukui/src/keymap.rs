@@ -200,9 +200,43 @@ fn platform(named: written::Named) -> Named {
     }
 }
 
-/// The keys that `written` names, as `Super+E` does: none if it names none.
-pub(crate) fn read(written: &str) -> Option<Vec<Shortcut>> {
-    written::parse_sequence(written).ok()
+/// The keys a menu shows beside an item.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Keys {
+    /// Keys that are pressed.
+    Pressed(Vec<Shortcut>),
+    /// Modifiers that are held down while something else is done, as Ctrl is
+    /// in a drag that copies.
+    Held(written::Modifiers),
+}
+
+impl Keys {
+    /// The keys that `written` names, as `Super+E` or `Ctrl` does: none if it
+    /// names none.
+    pub(crate) fn read(written: &str) -> Option<Keys> {
+        if let Ok(sequence) = written::parse_sequence(written) {
+            return Some(Keys::Pressed(sequence));
+        }
+        // Modifiers alone are read as those of some letter.
+        let held = Shortcut::parse(&format!("{written}+a")).ok()?.modifiers;
+        (held != written::Modifiers::default()).then_some(Keys::Held(held))
+    }
+
+    /// How they read: `Ctrl+Shift+S`.
+    pub(crate) fn spelled(&self) -> String {
+        match self {
+            Keys::Pressed(sequence) => spelled(sequence),
+            Keys::Held(modifiers) => spell_held(*modifiers, "Ctrl").join("+"),
+        }
+    }
+
+    /// How the screen reader says them: `Control+Shift+S`.
+    pub(crate) fn spoken(&self) -> String {
+        match self {
+            Keys::Pressed(sequence) => spoken(sequence),
+            Keys::Held(modifiers) => spell_held(*modifiers, "Control").join("+"),
+        }
+    }
 }
 
 /// How a shortcut reads in a menu, a tooltip and the palette: `Ctrl+Shift+S`.
@@ -215,18 +249,16 @@ pub(crate) fn spoken(sequence: &[Shortcut]) -> String {
     sequence.iter().map(|chord| spell_chord(chord, "Control")).collect::<Vec<_>>().join(" ")
 }
 
-/// `chord` with its modifiers in the order that the desktop's own list of
-/// shortcuts has them, so that a menu and Settings write the same keys alike.
+/// The modifiers `held` in the order that the desktop's own list of shortcuts
+/// has them, so that a menu and Settings write the same keys alike.
+fn spell_held(held: written::Modifiers, control: &str) -> Vec<String> {
+    let all =
+        [(held.logo, "Super"), (held.control, control), (held.alt, "Alt"), (held.shift, "Shift")];
+    all.into_iter().filter(|(on, _)| *on).map(|(_, name)| name.to_owned()).collect()
+}
+
 fn spell_chord(chord: &Shortcut, control: &str) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    let held = chord.modifiers;
-    for (on, name) in
-        [(held.logo, "Super"), (held.control, control), (held.alt, "Alt"), (held.shift, "Shift")]
-    {
-        if on {
-            parts.push(name.to_owned());
-        }
-    }
+    let mut parts = spell_held(chord.modifiers, control);
     parts.push(match chord.key {
         written::Key::Named(written::Named::F(number)) => format!("F{number}"),
         written::Key::Named(named) => format!("{named:?}"),

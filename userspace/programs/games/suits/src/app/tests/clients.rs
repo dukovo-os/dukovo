@@ -186,7 +186,7 @@ fn what_only_the_person_does_is_not_offered() {
 /// queries, to a screen reader, and as a picture.
 fn told(app: &mut TestApp, picture: &str) -> (Standing, TableSaid, Vec<MoveSaid>, Vec<String>) {
     app.settle();
-    app.snapshot(picture);
+    app.snapshot_in(picture, Variants::DEFAULT.as_checksums());
     let table = app.query_id("suits.table", json!({})).expect("the window answers");
     let moves = app.query_id("suits.moves", json!({})).expect("the window answers");
     let read = app.announcements().iter().map(|said| said.text.clone()).collect();

@@ -45,7 +45,8 @@ each remove it and start a service, one of them taking the other's socket.
 ## Consequences
 
 - `docker.host = ssh://alice@duke-nas` in VS Code works with no setting on
-  Dukovo, and `@devcontainers/cli` runs on Dukovo with `--docker-path
-  podman`.
+  Dukovo.
+- `@devcontainers/cli` does not run on Dukovo itself: Node.js runs in a Linux
+  view (ADR 0627), which holds no Podman.
 - The API acts as the person: its containers are theirs, in their store.
 - What needs Docker-in-Docker or privileged features does not work.

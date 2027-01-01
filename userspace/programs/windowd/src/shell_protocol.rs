@@ -355,6 +355,18 @@ impl Shell {
             .is_some_and(|program| spent.take(inputs, program, serial, what, monotonic_ns()))
     }
 
+    /// When the person did in the desktop what `serial` stands for, which was
+    /// in the second before `now_ns`. What they do in a program from then on
+    /// says that they went on there, also before the desktop asked.
+    pub fn person_asked_at(&self, serial: u32, now_ns: u64) -> u64 {
+        let inputs = &self.clipboard.inputs;
+        let at = self.desktopd.program.as_ref().and_then(|program| match serial {
+            serials::ACT => inputs.brought_at(program, now_ns),
+            _ => inputs.carried_at(program, serial, now_ns),
+        });
+        at.unwrap_or(now_ns)
+    }
+
     /// The person turned the wheel, or scrolled, over `surface`: noted where
     /// that is the desktop's, which alone has a use for it.
     pub fn scrolled_over(&mut self, surface: Option<&WlSurface>) {

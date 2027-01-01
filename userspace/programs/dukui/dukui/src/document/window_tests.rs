@@ -9,10 +9,11 @@ use std::time::Duration;
 use dukui_pdf::read::Pdf;
 
 use super::open::first_words;
-use super::tests_letter::{Cmd, Letter, all, app, button, press, says, titles, write};
+use super::tests_letter::{Cmd, Letter, all, app, button, opened_with, press, says, titles, write};
 use super::window::as_name;
 use crate::access::{Action, Role};
 use crate::controls::command_bar_of;
+use crate::file::service::stand_in::StandIn;
 use crate::menu::{self, item};
 use crate::testing::{DialogKind, Ending, TestApp, TestFile};
 use crate::{
@@ -238,6 +239,27 @@ fn two_changes_of_one_file_are_the_persons_to_choose_from() {
 }
 
 #[test]
+fn a_second_file_beside_one_that_was_handed_over_by_itself_is_asked_for() {
+    let docd = StandIn::new(true);
+    let theirs = docd.file("Trip.letter", b"Dear lake");
+    let (mut app, served) = opened_with(&docd, &theirs);
+    write(&mut app, "!");
+    docd.write(&theirs, b"Dear river");
+    app.advance(PAUSE);
+    assert_eq!(app.window(0).doc_state(), DocState::Conflict);
+    button(&mut app, "Keep both");
+    assert!(!served.with_file_name("Trip (2).letter").exists(), "it would go with the app");
+    assert_eq!(app.open_dialog(), Some(DialogKind::FileChooser));
+    assert!(format!("{:?}", app.reader()).contains("Trip (2).letter"), "the name to offer");
+    let mine = docd.file("Mine.letter", b"");
+    app.answer_file_chooser([&mine]);
+    app.settle();
+    assert_eq!(std::fs::read(&mine).unwrap(), b"Dear lake!");
+    assert_eq!(std::fs::read(&theirs).unwrap(), b"Dear river");
+    assert_eq!(titles(&mut app), ["Mine.letter"]);
+}
+
+#[test]
 fn a_file_that_went_can_be_saved_again() {
     let mut app = TestApp::new(app());
     let trip = app.open_document("Trip.letter", "Dear lake");
@@ -345,13 +367,17 @@ fn the_title_opens_a_sheet_that_renames_the_file() {
     write(&mut app, "!");
     app.advance(PAUSE);
     assert_eq!(std::fs::read(&renamed).unwrap(), b"Dear lake!");
-    // A press beside the sheet does as Enter does, and Escape leaves the name.
-    app.window(0).press_title();
-    says(&mut app, "Saved now. It saves by itself.");
-    app.type_text("Sea");
-    press(&mut app, "Escape");
-    app.expect_none(Role::TextField, "Name");
-    assert_eq!(titles(&mut app), ["Lake.letter"]);
+    // A press beside the sheet does as Enter does, and Escape leaves the
+    // name, wherever in the sheet the keyboard is.
+    for tabs in 0..4 {
+        app.window(0).press_title();
+        says(&mut app, "Saved now. It saves by itself.");
+        app.type_text("Sea");
+        (0..tabs).for_each(|_| press(&mut app, "Tab"));
+        press(&mut app, "Escape");
+        app.expect_none(Role::TextField, "Name");
+        assert_eq!(titles(&mut app), ["Lake.letter"], "after {tabs} Tabs");
+    }
 }
 
 #[test]
@@ -472,6 +498,25 @@ fn an_earlier_version_can_be_looked_at_and_taken_back() {
     press(&mut app, "Ctrl+Shift+Z");
     app.advance(PAUSE);
     assert_eq!(trip.bytes(), b"Dear lake");
+}
+
+#[test]
+fn the_versions_name_the_computer_only_where_a_version_is_its_copy() {
+    let mut app = TestApp::new(app());
+    let trip = app.open_document("Trip.letter", "Dear lake");
+    write(&mut app, "!");
+    press(&mut app, "Ctrl+S");
+    app.run(super::commands::Cmd::Revert);
+    app.settle();
+    app.expect(Role::Label, "Saved in this app");
+    app.expect_none(Role::Label, "The computer's hourly copy");
+    app.expect_none(Role::Label, "Atlas shows the same list under Previous versions");
+    button(&mut app, "Done");
+    trip.write("Dear river");
+    app.keep_hourly_version(&trip);
+    app.run(super::commands::Cmd::Revert);
+    app.settle();
+    app.expect(Role::Label, "The computer's hourly copy");
 }
 
 #[test]

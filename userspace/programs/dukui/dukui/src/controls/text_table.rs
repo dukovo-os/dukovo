@@ -5,7 +5,8 @@
 //! titles, to read and to take along, as the best times of the last days are.
 //! The first column has the names, at the start, and as much of the width as
 //! the others leave; the others are at their end, where numbers line up. A
-//! row is one line, and words that have no room end in an ellipsis.
+//! row is one line. In a room too narrow for that, as with large text, the
+//! widest columns give way, and their words wrap.
 //!
 //! `.as_text()` is the same table with tabs between the cells, which a
 //! spreadsheet and a mail read as columns: "Copy as text" copies that.
@@ -31,6 +32,7 @@ use crate::Text;
 use crate::access::{self, Role};
 use crate::element::{Element, ElementKind, IntoElement, Kind, MadeAt};
 use crate::format::in_words;
+use crate::layout::widest;
 use crate::render::Painter;
 use crate::style::{Border, Corner, Outline};
 use crate::widget::{
@@ -42,9 +44,6 @@ const ROUND: Size = Size::new(11.0, 8.0);
 
 /// How thick the line between two rows is.
 const LINE: f64 = 1.0;
-
-/// The least width that the first column keeps when the others are wide.
-const LEAST_FIRST: f64 = 72.0;
 
 /// Rows of words under their titles, as [`text_table`] makes them.
 #[derive(Clone, Debug)]
@@ -127,7 +126,7 @@ impl ElementKind for TableKind {
             kind: self.clone(),
             laid: Vec::new(),
             widths: Vec::new(),
-            row: 0.0,
+            rows: Vec::new(),
             rtl: false,
         })
     }
@@ -137,29 +136,33 @@ struct TableWidget {
     kind: TableKind,
     /// The words of each cell, line by line.
     laid: Vec<Vec<Arc<Laid>>>,
-    /// How wide each column is, and how high a row with the line under it.
+    /// How wide each column is, and where each row starts and the last ends,
+    /// with the line under it.
     widths: Vec<f64>,
-    row: f64,
+    rows: Vec<f64>,
     /// Whether the region reads right to left, as the last layout found it.
     rtl: bool,
 }
 
 impl TableWidget {
     /// How wide the columns are in `room`, when their words want `wanted`:
-    /// the first has what the others leave, and they give way to it only
-    /// where it has less than [`LEAST_FIRST`].
+    /// the first has what the others leave. Where there is too little room
+    /// for all, the widest give way.
     fn widths(mut wanted: Vec<f64>, room: f64) -> Vec<f64> {
-        let Some((first, others)) = wanted.split_first_mut() else { return wanted };
         if !room.is_finite() {
             return wanted;
         }
-        let all: f64 = others.iter().sum();
-        let most = (room - first.min(LEAST_FIRST)).max(0.0);
-        if all > most {
-            others.iter_mut().for_each(|width| *width *= most / all);
+        let most = widest(&wanted, room);
+        wanted.iter_mut().for_each(|width| *width = width.min(most));
+        if let Some((first, others)) = wanted.split_first_mut() {
+            *first = (room - others.iter().sum::<f64>()).max(0.0);
         }
-        *first = (room - all.min(most)).max(0.0);
         wanted
+    }
+
+    /// The top of the row at `line` and its height without the line under it.
+    fn row(&self, line: usize) -> (f64, f64) {
+        (self.rows[line], self.rows[line + 1] - self.rows[line] - LINE)
     }
 
     /// The place of the cell at `column` of the line at `line`, from the
@@ -168,8 +171,8 @@ impl TableWidget {
         let before: f64 = self.widths[..column].iter().sum();
         let width = self.widths[column];
         let left = if self.rtl { self.widths.iter().sum::<f64>() - before - width } else { before };
-        let size = Size::new(width, self.row - LINE);
-        Rect::new(Point::new(left, line as f64 * self.row), size)
+        let (top, height) = self.row(line);
+        Rect::new(Point::new(left, top), Size::new(width, height))
     }
 }
 
@@ -195,7 +198,11 @@ impl AnyWidget for TableWidget {
                     widths.map(|widths| (widths[column] - 2.0 * ROUND.width).max(0.0))
                 };
                 let one = |(column, words): (usize, &Text)| {
-                    cx.line(&cx.env().text(words), style, inside(column))
+                    let words = cx.env().text(words);
+                    match inside(column) {
+                        Some(width) => cx.lines(&words, style, width),
+                        None => cx.line(&words, style, None),
+                    }
                 };
                 line.iter().enumerate().map(one).collect()
             };
@@ -209,13 +216,27 @@ impl AnyWidget for TableWidget {
         };
         let wanted: Vec<f64> = (0..columns).map(wanted).collect();
         self.widths = TableWidget::widths(wanted.clone(), room.max.width);
-        if self.widths.iter().zip(&wanted).any(|(width, wanted)| width < wanted) {
+        let wraps = self.widths.iter().zip(&wanted).any(|(width, wanted)| width < wanted);
+        if wraps {
             self.laid = lay(cx, Some(&self.widths));
         }
-        let highest = self.laid.iter().flatten().map(|words| words.size().height);
-        self.row = highest.fold(0.0, f64::max).ceil() + 2.0 * ROUND.height + LINE;
-        let high = (self.laid.len() as f64 * self.row - LINE).max(0.0);
-        room.fit(Size::new(self.widths.iter().sum(), high))
+        let height = |cells: &Vec<Arc<Laid>>| {
+            let highest = cells.iter().map(|words| words.size().height).fold(0.0, f64::max);
+            highest.ceil() + 2.0 * ROUND.height + LINE
+        };
+        let mut heights: Vec<f64> = self.laid.iter().map(height).collect();
+        if !wraps {
+            // Rows of one line each are all as high as the highest.
+            let highest = heights.iter().copied().fold(0.0, f64::max);
+            heights.fill(highest);
+        }
+        let mut down = 0.0;
+        self.rows = vec![down];
+        self.rows.extend(heights.iter().map(|height| {
+            down += height;
+            down
+        }));
+        room.fit(Size::new(self.widths.iter().sum(), (down - LINE).max(0.0)))
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
@@ -224,7 +245,7 @@ impl AnyWidget for TableWidget {
         let (ink, line) = (cx.color(Token::Text), cx.color(Token::Border));
         for (at, cells) in self.laid.iter().enumerate() {
             if at > 0 {
-                let top = bounds.top() + at as f64 * self.row - LINE;
+                let top = bounds.top() + self.rows[at] - LINE;
                 let place = Point::new(bounds.left(), top);
                 painter.fill(&Rect::new(place, Size::new(bounds.width(), LINE)), line);
             }
@@ -260,8 +281,8 @@ impl AnyWidget for TableWidget {
                 cell.set_name(words.clone());
                 row.add_part(column as u64, placed(self.cell(at, column)), cell);
             }
-            let across = Size::new(bounds.width(), self.row - LINE);
-            let place = Rect::new(Point::new(0.0, at as f64 * self.row), across);
+            let (top, height) = self.row(at);
+            let place = Rect::new(Point::new(0.0, top), Size::new(bounds.width(), height));
             node.add_part(at as u64, placed(place), row);
         }
     }

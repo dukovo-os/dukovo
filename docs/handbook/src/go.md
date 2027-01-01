@@ -131,8 +131,7 @@ lld, and the result runs on Dukovo as any program does (ADR 0357).
   Go from go.dev knows Dukovo, so a module that asks for a newer Go
   fails instead of downloading one. A new release of Go comes as a new
   version of the bundle.
-- Fuzzing, `go test -fuzz`, which needs shared writable mappings of
-  files that Dukovo does not give yet.
+- Fuzzing, `go test -fuzz`: this Go is not built with it.
 
 Go's tests for the standard library run on Dukovo with this `go`. The
 tests that fail on Dukovo for reasons that are known are in

@@ -26,8 +26,9 @@ use super::loader::{self, EXTRA_MAX, Program};
 use super::objects::Object;
 use super::process::{self, ProcessRef};
 use super::{EXIT_STOPPED, Result, cap_error, error, ipc};
+use crate::caps;
+use crate::domains::{self, DomainRef};
 use crate::sched::{self, Name};
-use crate::{caps, domains};
 
 /// The word on the boot loader's module line that marks the test image.
 pub const MODULE_WORD: &str = "usertests";
@@ -74,17 +75,26 @@ pub struct Spec<'a> {
 pub struct Group {
     launcher: SpaceId,
     next: u32,
+    /// The domain its programs are charged to.
+    domain: DomainRef,
     started: Vec<(Name, ProcessRef), Kmalloc>,
 }
 
 impl Group {
-    /// A new group, with nothing in it.
+    /// A new group, with nothing in it, whose programs are charged to the
+    /// root domain.
     pub fn new() -> Result<Group> {
+        Group::within(domains::root())
+    }
+
+    /// A new group, with nothing in it, whose programs are charged to
+    /// `domain`.
+    pub fn within(domain: DomainRef) -> Result<Group> {
         let launcher = caps::store()
             .and_then(|store| store.create_space(LAUNCHER_SLOTS))
             .map_err(cap_error)?;
         let started = Vec::new_in(HEAP.with(Flags::MAY_SLEEP));
-        Ok(Group { launcher, next: 0, started })
+        Ok(Group { launcher, next: 0, domain, started })
     }
 
     /// The group's next slot, taken.
@@ -149,7 +159,7 @@ impl Group {
             args: &[spec.name],
             extra: &extra[..spec.extra.len()],
             root: false,
-            domain: domains::root(),
+            domain: self.domain.clone(),
             on_exit: None,
         };
         let process = loader::start(at, &program)?;

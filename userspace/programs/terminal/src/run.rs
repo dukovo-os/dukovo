@@ -466,6 +466,7 @@ impl Terminal {
                 }
             }
             Heard::Key { code, pressed: false, .. } => self.keyboard.release(code),
+            Heard::Answered(asked) => self.keyboard.answered(asked),
             Heard::Modifiers { held, latched, locked, layout } => {
                 self.keyboard.modifiers(held, latched, locked, layout);
             }
@@ -718,6 +719,11 @@ impl Terminal {
     fn keep_time(&mut self, now: Instant) -> io::Result<()> {
         if let Some(pressed) = self.keyboard.repeated(now) {
             self.key(&pressed, None);
+        }
+        if let Some(desktop) = &self.desktop
+            && let Some(asked) = self.keyboard.asks(now)
+        {
+            desktop.ask(asked);
         }
         self.blink(now);
         if is_due(self.due.names, now) || is_due(self.due.names_again, now) {

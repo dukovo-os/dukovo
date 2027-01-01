@@ -14,6 +14,7 @@ use super::{card, text};
 use crate::Text;
 use crate::element::{Element, IntoElement, MadeAt};
 use crate::layout::{Align, Arrangement, arrange};
+use crate::style::Elevation;
 
 /// How large the label of a figure is, its value, and the value on a tile.
 const LABEL: f32 = 12.0;
@@ -75,7 +76,8 @@ impl<C: 'static> IntoElement<C> for Figure {
             let value = value(TextStyle::body().size(TILE_VALUE)).into_element();
             let label = text(self.label.clone()).muted().into_element();
             let both = arrange(Arrangement::Col, [value, label]).spacing(UNDER);
-            card(both).min_height(TILE_HIGH)
+            // A part of its page, as a table is, and no card that lies on it.
+            card(both).min_height(TILE_HIGH).shadow(Elevation::Flat)
         } else {
             let value = value(TextStyle::body().font(BRAND_FAMILY).size(VALUE)).single_line();
             let label = text(self.label.clone()).style(TextStyle::body().size(LABEL));

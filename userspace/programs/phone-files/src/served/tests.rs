@@ -108,6 +108,31 @@ fn only_an_empty_folder_is_removed() {
 }
 
 #[test]
+fn a_folder_with_files_that_the_phone_did_not_describe_stays() {
+    let mut fake = Fake::android();
+    let folder = fake.folder(0, "Camera");
+    let hidden = fake.file(folder, "1.jpg", b"1");
+    fake.file(folder, "2.jpg", b"2");
+    let empty = fake.folder(0, "Empty");
+    let (mut files, shared) = served(fake);
+    let top = at(&mut files, &[STORAGE_NAME]).unwrap().ino;
+    let camera = at(&mut files, &[STORAGE_NAME, "Camera"]).unwrap().ino;
+    let busy = (operation::GET_OBJECT_INFO, response::DEVICE_BUSY);
+    shared.take().phone.pipe().fails = Some(busy);
+    assert_eq!(names(&mut files, camera), ["2.jpg"]);
+    files.remove(WHO, camera, name("2.jpg"), false).unwrap();
+    assert_eq!(files.remove(WHO, top, name("Camera"), true).unwrap_err(), libc::ENOTEMPTY);
+    // Nor does another folder take its place.
+    let (from, to) = ((top, name("Empty")), (top, name("Camera")));
+    assert_eq!(files.rename(WHO, from, to, true).unwrap_err(), libc::ENOTEMPTY);
+    let mut used = shared.take();
+    let items = &used.phone.pipe().items;
+    assert!(items.contains_key(&hidden) && items.contains_key(&empty));
+    drop(used);
+    assert_eq!(names(&mut files, camera), ["1.jpg"]);
+}
+
+#[test]
 fn a_rename_replaces_only_when_it_may_and_loses_nothing_when_it_fails() {
     let mut fake = Fake::android();
     let old = fake.file(0, "a.txt", b"old");

@@ -13,7 +13,7 @@ use std::os::unix::net::UnixDatagram;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::nodes::LAST;
 use crate::{
@@ -194,6 +194,10 @@ impl Log {
         self.0.lock().unwrap().push(what.into());
     }
 
+    fn count(&self) -> usize {
+        self.0.lock().unwrap().len()
+    }
+
     fn take(&self) -> Vec<String> {
         std::mem::take(&mut self.0.lock().unwrap())
     }
@@ -255,6 +259,11 @@ impl Files for Memory {
 
     fn forget(&mut self, node: u64, count: u64) {
         self.log.add(format!("forget {node} {count}"));
+    }
+
+    fn look_through(&mut self, _: Who, node: u64, handle: u64) -> Result<FileAttr, Errno> {
+        self.log.add(format!("look through {handle}"));
+        Ok(Self::file(node, 0))
     }
 
     fn attributes(&mut self, _: Who, node: u64) -> Result<FileAttr, Errno> {
@@ -383,6 +392,42 @@ fn a_place_is_asked_only_when_somebody_looks_into_it() {
     assert!(log.take().is_empty());
     assert_eq!(kernel.list(media, 0).unwrap().0, ["a", "b"]);
     assert_eq!(log.take(), ["list 1"]);
+}
+
+#[test]
+fn a_look_at_an_open_file_says_by_which_handle() {
+    let (media, log) = Memory::with(&[]);
+    let tree = tree_with(&["media"], media);
+    let mut kernel = Kernel::new(&tree);
+    let media = kernel.look_up(ROOT, "media").unwrap();
+    let (file, handle) = kernel.create(media, "new").unwrap();
+    let through = [1, handle].map(u64::to_le_bytes).concat();
+    let looked = kernel.call(op::GETATTR, file, &through).unwrap();
+    assert_eq!(word(&looked, 16), file);
+    assert_eq!(log.take(), [format!("look through {handle}")]);
+    kernel.call(op::GETATTR, file, &[0; 16]).unwrap();
+    // Without one, the place is asked by its own number of the file.
+    assert_eq!(log.take(), ["attributes 10"]);
+}
+
+#[test]
+fn a_place_has_a_thread_only_once_somebody_looks_into_it() {
+    let tree = Tree::new(DANA, FIRST);
+    let [media, photos] = ["media", "photos"].map(|name| {
+        let (files, _) = Memory::with(&["a"]);
+        tree.put(&["nas", name], Box::new(files)).unwrap()
+    });
+    let is_at_work = |id| tree.lock().place(id).unwrap().is_at_work();
+    let mut kernel = Kernel::new(&tree);
+    let folder = kernel.find(&["nas", "media"]);
+    kernel.find(&["nas", "photos"]);
+    assert_eq!([media, photos].map(is_at_work), [false, false]);
+    kernel.look_up(folder, "a").unwrap();
+    assert_eq!([media, photos].map(is_at_work), [true, false]);
+    // One that nobody looked into ends its files all the same.
+    let began = std::time::Instant::now();
+    tree.end(Duration::from_secs(10));
+    assert!(began.elapsed() < Duration::from_secs(5));
 }
 
 #[test]
@@ -554,6 +599,12 @@ fn a_place_that_is_taken_away_fails_what_is_open_there() {
     assert_ne!(kernel.find(&["nas", "media"]), media);
     assert_eq!(kernel.read(file, 10), Err(libc::ESTALE));
     drop(kernel);
+    // Its thread ends it when it comes to it: the tree, which has it no
+    // more, waits for the new place alone.
+    let until = Instant::now() + Duration::from_secs(5);
+    while log.count() < 2 && Instant::now() < until {
+        thread::sleep(Duration::from_millis(1));
+    }
     tree.end(Duration::from_secs(5));
     assert_eq!(log.take(), ["look up a", "end"]);
 }

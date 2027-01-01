@@ -208,6 +208,20 @@ impl WindowHost {
         self.apply_mods(app, false);
     }
 
+    /// Has what the layout gave the focus hear of it before it is painted,
+    /// where nothing had it, as in a window that begins to show something.
+    /// Heard after, it asks for a second frame, which differs by its ring
+    /// and for a field of text costs all of its lines again.
+    pub(super) fn focus_came<P: Platform>(&mut self, app: &mut Common<P>) {
+        if self.typing.focused.is_some() {
+            return;
+        }
+        self.focus_moved(app);
+        if self.tree.needs_layout() {
+            self.lay_out(app);
+        }
+    }
+
     /// Tells the widgets that overhear whether the keyboard is in them: in
     /// none while it is in another app's window, and in all while a menu or
     /// a dialog of the window's is open.

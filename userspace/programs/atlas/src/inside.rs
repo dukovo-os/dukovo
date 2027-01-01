@@ -38,7 +38,8 @@ pub fn line(about: &About) -> Option<Text> {
     })
 }
 
-/// The start of `text` as one line.
+/// The start of `text` as one line, in which a box stands for what would
+/// turn the words around it or not be seen.
 fn begins(text: &str) -> String {
     let mut line = String::new();
     for word in text.split_whitespace() {
@@ -50,7 +51,7 @@ fn begins(text: &str) -> String {
         }
         line.extend(word.chars().filter(|letter| !letter.is_control()).take(LINE));
     }
-    line
+    format::file_name(&line).into_owned()
 }
 
 /// Each of `facts` with what it is of, said on the day `today`.
@@ -166,6 +167,13 @@ mod tests {
         assert!(line_of(Vec::new(), Some(&long)).unwrap().len() < 2 * LINE);
         let one = "x".repeat(10_000);
         assert_eq!(line_of(Vec::new(), Some(&one)).unwrap().len(), LINE);
+    }
+
+    #[test]
+    fn what_others_wrote_turns_no_words_around() {
+        let fact = Fact::Title("Theme\u{202e}\u{200b}".into());
+        assert_eq!(line_of(vec![fact], None).unwrap(), "Theme□□");
+        assert_eq!(line_of(Vec::new(), Some("a\u{2067}b")).unwrap(), "a□b");
     }
 
     #[test]

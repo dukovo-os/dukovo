@@ -6,7 +6,9 @@
 // network. It makes alice's account with user(8) and shares a folder of
 // her home with share(1) to QEMU's network, to read and write and again
 // only to read, and once more to no network; share(1) refuses a network
-// that is not one. As alice, she cannot turn NFS on, nor have authd start
+// that is not one. Two further folders are shared and then have a link at
+// the end of their path, or on the way: a share is its own folder, so
+// neither is served. As alice, she cannot turn NFS on, nor have authd start
 // a worker. `share nfs on` starts nfsd(8) on port 2049; the host's Linux
 // client, which QEMU forwards a port of the host's loopback to, mounts
 // the shares as root and works in them as alice's number. When the
@@ -45,6 +47,11 @@
 // asked to.
 #define BY_ROOT PUBLIC "/by-root.txt"
 #define REFUSED PUBLIC "/refused.txt"
+// A folder that is no share, with one in it, and the shares that have a
+// link to it in their paths by the time that NFS is on.
+#define OTHER "/tmp/other"
+#define MOVED "/tmp/moved"
+#define WITHIN "/tmp/within"
 // The host's last file, written when it has checked everything else.
 #define DONE PUBLIC "/done.txt"
 // How long the host may take, in seconds.
@@ -174,6 +181,22 @@ static void sharing(void) {
 	CHECK(strstr(contents("/system/settings/shares.toml"), "nfs = [\"10.0.2.0/24\"]") != NULL);
 }
 
+// Two shares of alice's folders, one of which is a link by the time that NFS
+// is on, and one of which has a link on the way to it.
+static void links(void) {
+	static const char *const folders[] = {OTHER, OTHER "/lake", MOVED, WITHIN, WITHIN "/a",
+			WITHIN "/a/lake"};
+	for(size_t i = 0; i < sizeof(folders) / sizeof(folders[0]); i++)
+		CHECK(mkdir(folders[i], 0755) == 0 && chown(folders[i], ALICE, ALICE) == 0);
+	write_text(OTHER "/other.txt", "not shared\n");
+	write_text(OTHER "/lake/other.txt", "not shared\n");
+	SAYS(0, "", "mount it as :/Moved.", "", SHARE, "add", "--nfs", "10.0.2.0/24", "Moved", MOVED);
+	SAYS(0, "", "mount it as :/Within.", "", SHARE, "add", "--nfs", "10.0.2.0/24", "Within",
+			WITHIN "/a/lake");
+	CHECK(rename(MOVED, MOVED "-on") == 0 && symlink(OTHER, MOVED) == 0);
+	CHECK(rename(WITHIN "/a", WITHIN "/b") == 0 && symlink(OTHER, WITHIN "/a") == 0);
+}
+
 // `share nfs on` starts nfsd, which listens on port 2049.
 static void on(void) {
 	CHECK(!listening());
@@ -181,6 +204,7 @@ static void on(void) {
 	CHECK(port_becomes(1, 30));
 	CONTAINS("NFS is on", SHARE, "list");
 	CHECK(strstr(contents(SERVICE_FILE), "\nenabled = true\n") != NULL);
+	CONTAINS("Not served: the folder that was shared is not there any more", SHARE, "list");
 }
 
 // What the host's client did, which it ends by writing done.txt.
@@ -216,6 +240,8 @@ static void off(void) {
 	SAYS(0, "", "Stopped sharing Readonly", "", SHARE, "remove", "readonly");
 	SAYS(0, "", "Stopped sharing Public", "", SHARE, "remove", "Public");
 	SAYS(0, "", "Stopped sharing Private", "", SHARE, "remove", "Private");
+	SAYS(0, "", "Stopped sharing Moved", "", SHARE, "remove", "Moved");
+	SAYS(0, "", "Stopped sharing Within", "", SHARE, "remove", "Within");
 	CONTAINS("No folder is shared", SHARE, "list");
 }
 
@@ -233,6 +259,7 @@ int main(int argc, char **argv) {
 	pid_t pid = start_as(PROGRAM, ALICE, ALICE, NULL, 0, alice_args);
 	CHECK_CHILD(pid);
 	RUN(sharing);
+	RUN(links);
 	RUN(on);
 	RUN(host);
 	RUN(off);

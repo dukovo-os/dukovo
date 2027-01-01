@@ -230,7 +230,7 @@ _target/userspace/_).
 	that runs Cargo on a workspace does this first; run it before Cargo
 	commands of your own, such as cargo-deny's, which CI runs after it.
 
-*sdk* [*--machine*] [*--index* *--keys* _folder_ [*--serial* _n_]] [*--local* _folder_] [*--channel* *stable*|*beta*]
+*sdk* [*--machine*] [*--index* *--keys* _folder_ [*--serial* _n_] [*--first*|*--renew*]] [*--local* _folder_]
 	Make the packages of the SDK of this tree, which *dukovo*(1) builds
 	apps with where there is no source tree (*dukovo-sdk*(7)), in
 	_out/sdk/_<number>: _rust_ and _dev_, each with a _licenses_ folder
@@ -256,7 +256,14 @@ _target/userspace/_).
 	for each release of _dukovo-os/sdk_. The keys are in _folder_:
 	_root.json_, which a person signed, and _ROLE.key_ for each role whose
 	secret half is a file; *--serial* adds the release key of that YubiKey.
-	What the folder's index lists already stays listed.
+	What the folder's index lists already stays listed, so the index that
+	is out has to be there; *--first* begins one that lists nothing yet. A
+	program that is listed is never replaced by another one of its version,
+	and each *dukovo* has to trust a root that is among the keys.
+
+	*--renew* signs the index that is out for another month, with nothing
+	packed. Whoever signs the releases does this every three weeks: once
+	an index is older than a month, no *dukovo* fetches from it.
 
 	*--local* makes such a repository in _folder_ of what is packed,
 	signed with keys made for it, for trying things, and prints the
@@ -335,7 +342,9 @@ _target/userspace/_).
 	El Torito starts under either firmware, and which carries the same
 	release in its _release_ directory, on a disc labelled
 	*DUKOVO_LIVE* (ADR 0433). *dukovo-boot*(7) lists what the image
-	contains.
+	contains. The programs that test the system are not among it, and
+	_/system/tests_ is empty (ADR 1361), but with *--lab* and
+	*--disk-check*; *run* and *test boot* have them.
 
 	Both start Dukovo's boot manager under UEFI, which *ob* builds from
 	_boot/_ (ADR 0960), and GRUB 2.12 under a BIOS, which *ob* builds
@@ -1872,8 +1881,9 @@ _target/userspace/_).
 		Tests that install the catalog's bundles are in one share, as the
 		first of them in a run packs the bundles, and so are those of
 		DukUI's windows, whose programs the first of them builds; tests
-		that together take longer than a share are split. CI
-		runs the boot tests in up to thirty-two jobs this way. It needs
+		that together take longer than a share are in as few shares as
+		hold them. CI
+		runs the boot tests in up to thirty-six jobs this way. It needs
 		*boot*.
 
 	*--affected* _commit_
@@ -1894,7 +1904,7 @@ _target/userspace/_).
 	*--plan*
 		With *--affected*, run nothing: print how many of CI's machines
 		the chosen tests need, one for each ten minutes of them by
-		_times.txt_ and at most thirty-two, as _parts=_ and _shards=_
+		_times.txt_ and at most thirty-six, as _parts=_ and _shards=_
 		lines for _$GITHUB_OUTPUT_.
 
 	*--list*
@@ -3285,6 +3295,17 @@ _target/userspace/_).
 	*--out* _folder_
 		The folder to write the site into.
 
+*earlier-settings* [*--check*]
+	Write the default settings that each release from 0.15.0 to
+	1.0.0-alpha.1 shipped, from its tag, to
+	_userspace/earlier-settings/VERSION_. They go with the image, so that
+	an update knows a setting that nobody edited from one that the
+	administrator did (ADR 1362). A system of a later release keeps a
+	record of what it was shipped, so a new release adds none.
+
+	*--check*
+		Write nothing, and fail if a tag's are missing, as CI does.
+
 *lint*
 	Check formatting with rustfmt; check that every crate outside the
 	trusted computing base starts each of its targets with
@@ -4240,7 +4261,7 @@ Build the image and write it to a USB stick. Check the device name with
 ```
 ./ob image
 lsblk -d -o NAME,SIZE,MODEL,TRAN
-sudo dd if=out/dukovo-1.0.0-alpha.1-x86_64.img of=/dev/sdX bs=4M conv=fsync status=progress
+sudo dd if=out/dukovo-1.0.0-alpha.2-x86_64.img of=/dev/sdX bs=4M conv=fsync status=progress
 ```
 
 Graphical alternatives that write the same image are balenaEtcher, GNOME

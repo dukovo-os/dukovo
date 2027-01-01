@@ -137,11 +137,21 @@ dukovo test --accept editor
 That takes the images whose names begin with `editor`. Where `CI` is set
 none is taken.
 
-A window in many forms would keep many images. `snapshot_sums("name",
-Variants::ALL)` draws the same and keeps a line of `name.sums` for each, 16
-letters that differ when the image does. When one differs, the test writes the
-new image and names it, and `--accept` takes it the same way. Keep one
-image of a window with `snapshot`, to see what it was, and the rest as sums.
+Version control keeps every image that was ever there, so keep few and small
+ones. Two ways help, and neither lets a pixel slip:
+
+- **Keep a checksum in place of an image** for the further looks of a window
+  that has an image, as below. It is one line of text for each look, in
+  `tests/golden/editor.sums`. A test that fails still leaves the image as it is
+  drawn now; only the old one is not there to look at.
+- **Keep an image of the part that is new**, as
+  `app.find(Role::Group, "Paused").snapshot("paused-part")` does. With
+  `app.snapshot_in("paused", Variants::DEFAULT.as_checksums())` beside it, the
+  window around the part is compared too.
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/reference/testing/running.rs:Variants}}
+```
 
 A test draws all letters with one weight, so a bold word looks like the ones
 beside it in an image. Look at the app itself for those.
@@ -192,11 +202,12 @@ itself. It plays the steps from its own beginning, so a component that was
 given other data there can end in another state in the app.
 
 `is_whole()` is false when the recording no longer fits the app, and `played`
-says why. Three things keep a recording from fitting:
+says why. Four things keep a recording from fitting:
 
 - a command that carries a type which cannot be written down. DukUI's own
   types can, and so can a type of yours with `#[derive(CommandArg)]` or with
   serde's derives, as below. A `Secret` is written as an empty one;
+- a document of more than 4 MB, or one that is a folder of files;
 - an app that asks the clock or chance by itself and not through `cx`;
 - a command that was removed or takes something else since.
 

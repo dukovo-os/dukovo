@@ -127,6 +127,9 @@ pub struct AddressSpace {
     /// Whether a large page was ever mapped in it: until one is,
     /// [`AddressSpace::split`] has nothing to look for.
     large: AtomicBool,
+    /// How many page tables its lower half has below the PML4; changed
+    /// with the lock held.
+    tables: AtomicU64,
 }
 
 const _: () = assert!(core::mem::size_of::<AddressSpace>() <= PAGE as usize);
@@ -167,6 +170,7 @@ impl AddressSpace {
                 lock: SpinLock::new(()),
                 handles: AtomicUsize::new(0),
                 large: AtomicBool::new(false),
+                tables: AtomicU64::new(0),
             });
             Ok(&*space)
         }
@@ -185,12 +189,28 @@ impl AddressSpace {
         self.active[cpu / 64].load(Ordering::SeqCst) & (1 << (cpu % 64)) != 0
     }
 
+    /// How many page tables its lower half has below the PML4.
+    pub fn tables(&self) -> u64 {
+        self.tables.load(Ordering::Relaxed)
+    }
+
+    /// [`paging::entry`] in the lower half, with the lock held.
+    fn slot(&self, virt: u64, level: u32) -> Result<&'static AtomicU64, MapError> {
+        paging::entry(self.pml4, virt, level, Some(&self.tables))
+    }
+
+    /// [`paging::table_of`] for the page table of `virt`, in the lower
+    /// half, with the lock held.
+    fn page_table(&self, virt: u64) -> Result<u64, MapError> {
+        paging::table_of(self.pml4, virt, 1, Some(&self.tables))
+    }
+
     /// Maps the page at `virt` (in the lower half) to frame `phys`, for
     /// user mode, replacing any earlier mapping.
     pub fn map(&self, virt: u64, phys: u64, access: Access) -> Result<(), MapError> {
         assert!(virt < USER_END && virt.is_multiple_of(PAGE), "{virt:#x} is not a user page");
         let guard = self.lock.lock();
-        let slot = paging::entry(self.pml4, virt, 1, true)?;
+        let slot = self.slot(virt, 1)?;
         let old = slot.load(Ordering::Relaxed);
         slot.store(phys | paging::user_flags(access), Ordering::Relaxed);
         drop(guard);
@@ -215,7 +235,7 @@ impl AddressSpace {
     pub fn map_uncached(&self, virt: u64, phys: u64) -> Result<(), MapPageError> {
         assert!(virt < USER_END && virt.is_multiple_of(PAGE), "{virt:#x} is not a user page");
         let _guard = self.lock.lock();
-        let slot = paging::entry(self.pml4, virt, 1, true).map_err(|err| match err {
+        let slot = self.slot(virt, 1).map_err(|err| match err {
             MapError::LargePage => MapPageError::AlreadyMapped,
             MapError::NoMemory => MapPageError::NoMemory,
         })?;
@@ -229,7 +249,7 @@ impl AddressSpace {
 
     /// [`AddressSpace::map_new`], with the lock held.
     fn map_locked(&self, virt: u64, phys: u64, access: Access) -> Result<(), MapPageError> {
-        let slot = paging::entry(self.pml4, virt, 1, true).map_err(|err| match err {
+        let slot = self.slot(virt, 1).map_err(|err| match err {
             MapError::LargePage => MapPageError::AlreadyMapped,
             MapError::NoMemory => MapPageError::NoMemory,
         })?;
@@ -294,7 +314,7 @@ impl AddressSpace {
     /// a page table that maps something is there (`false`), with the lock
     /// held.
     fn map_large(&self, virt: u64, phys: u64, access: Access) -> Result<bool, MapPageError> {
-        let slot = paging::entry(self.pml4, virt, 2, true).map_err(|_| MapPageError::NoMemory)?;
+        let slot = self.slot(virt, 2).map_err(|_| MapPageError::NoMemory)?;
         match slot.load(Ordering::Relaxed) {
             // Not present before, so no CPU has it cached: no flush.
             0 => {}
@@ -306,6 +326,7 @@ impl AddressSpace {
                 slot.store(0, Ordering::Relaxed);
                 self.flush_range(virt..virt + LARGE_PAGE);
                 memory::free_pages(entry & ADDRESS, 1, Owner::PageTable);
+                self.tables.fetch_sub(1, Ordering::Relaxed);
             }
             _ => return Ok(false),
         }
@@ -324,19 +345,10 @@ impl AddressSpace {
     /// touches it meanwhile faults, and finds it mapped again once the
     /// split is done, under the lock of its regions its fault waits for.
     pub fn split(&self, at: u64) -> Result<(), MapPageError> {
-        // The caller orders its maps and splits of a space (the regions'
-        // lock), so a large page it mapped is seen here.
-        if at.is_multiple_of(LARGE_PAGE) || at >= USER_END || !self.large.load(Ordering::Relaxed) {
-            return Ok(());
-        }
         let _guard = self.lock.lock();
-        let Some((entries, 2)) = mapping(self.pml4, at) else { return Ok(()) };
-        let slot = &entries[index(at, 2)];
-        let entry = slot.load(Ordering::Relaxed);
-        if entry & PRESENT == 0 {
-            return Ok(());
-        }
+        let Some((slot, entry)) = self.large_across(at) else { return Ok(()) };
         let table = paging::new_table(false).map_err(|_| MapPageError::NoMemory)?;
+        self.tables.fetch_add(1, Ordering::Relaxed);
         let (frame, flags) = (entry & LARGE_ADDRESS, entry & !(ADDRESS | LARGE));
         for (page, leaf) in (0..).zip(paging::table(table)) {
             leaf.store((frame + page * PAGE) | flags, Ordering::Relaxed);
@@ -349,6 +361,30 @@ impl AddressSpace {
         self.flush_range(base..base + LARGE_PAGE);
         slot.store(paging::user_table(table), Ordering::Relaxed);
         Ok(())
+    }
+
+    /// Whether a large page maps pages on both sides of `at`, which
+    /// [`split`](AddressSpace::split) makes a page table of.
+    pub fn is_large_across(&self, at: u64) -> bool {
+        // The caller orders its maps and splits of a space (the regions'
+        // lock), so a large page it mapped is seen here.
+        if at.is_multiple_of(LARGE_PAGE) || at >= USER_END || !self.large.load(Ordering::Relaxed) {
+            return false;
+        }
+        let _guard = self.lock.lock();
+        self.large_across(at).is_some()
+    }
+
+    /// The entry of the large page that maps pages on both sides of `at`,
+    /// and what it holds, with the lock held.
+    fn large_across(&self, at: u64) -> Option<(&'static AtomicU64, u64)> {
+        if at.is_multiple_of(LARGE_PAGE) || at >= USER_END {
+            return None;
+        }
+        let (entries, 2) = mapping(self.pml4, at)? else { return None };
+        let slot = &entries[index(at, 2)];
+        let entry = slot.load(Ordering::Relaxed);
+        (entry & PRESENT != 0).then_some((slot, entry))
     }
 
     /// The frame the entry for `virt` holds, and the access it gives
@@ -461,7 +497,7 @@ impl AddressSpace {
     pub fn set_swapped(&self, virt: u64, slot: u64, written: bool) -> Result<(), MapPageError> {
         assert!(virt < USER_END && virt.is_multiple_of(PAGE), "{virt:#x} is not a user page");
         let _guard = self.lock.lock();
-        let entry = paging::entry(self.pml4, virt, 1, true).map_err(|_| MapPageError::NoMemory)?;
+        let entry = self.slot(virt, 1).map_err(|_| MapPageError::NoMemory)?;
         let mark = if written { WRITTEN } else { 0 };
         entry.store(swap_entry(slot) | mark, Ordering::Relaxed);
         Ok(())
@@ -598,7 +634,7 @@ impl AddressSpace {
     ) -> Result<(), MapPageError> {
         assert!(virt < USER_END && virt.is_multiple_of(PAGE), "{virt:#x} is not a user page");
         let guard = self.lock.lock();
-        let slot = paging::entry(self.pml4, virt, 1, true).map_err(|_| MapPageError::NoMemory)?;
+        let slot = self.slot(virt, 1).map_err(|_| MapPageError::NoMemory)?;
         let old = slot.load(Ordering::Relaxed);
         slot.store(leaf_entry(phys, access) | old & WRITTEN, Ordering::Relaxed);
         drop(guard);
@@ -645,7 +681,7 @@ impl AddressSpace {
             return 0;
         }
         let _guard = self.lock.lock();
-        let Ok(table) = paging::table_of(self.pml4, start, 1, true) else { return 0 };
+        let Ok(table) = self.page_table(start) else { return 0 };
         let entries = paging::table(table);
         let mut filled = 0;
         let mut lines = 0;
@@ -673,7 +709,8 @@ impl AddressSpace {
     /// map pages into another space. A large page goes to `decide` once,
     /// as its first page, and what it says goes for the whole of it (which
     /// is never held without access); `released` gets each of its frames.
-    /// The range must not cut through one ([`AddressSpace::split`]).
+    /// It must keep one that the range cuts through
+    /// ([`AddressSpace::split`]).
     pub fn edit(
         &self,
         start: u64,
@@ -720,32 +757,17 @@ impl AddressSpace {
         walk.failed.map_or(Ok(()), Err)
     }
 
-    /// Moves every entry from `from` to `from + size` to the same place
-    /// from `to`, as `mremap` moves a mapping (ADR 0629): a frame with its
-    /// access or held without it, or a swap slot, each the same, never
-    /// copied, but marked written ([`AddressSpace::mark_written`]): what a
-    /// checkpoint saved before is at the old address, so at the one it
-    /// moved to the page is not as saved. The old entries are shot down
-    /// once, when all have moved.
-    /// The two ranges must be apart, and neither may hold a large page.
-    /// Nothing moves if a page table for the new place cannot be had
-    /// (NoMemory), or an entry there is not empty (AlreadyMapped).
-    pub fn move_entries(&self, from: u64, to: u64, size: u64) -> Result<(), MapPageError> {
-        let within = |at: u64| {
-            at.is_multiple_of(PAGE) && at.checked_add(size).is_some_and(|end| end <= USER_END)
-        };
-        assert!(
-            within(from) && within(to) && size.is_multiple_of(PAGE),
-            "moving {size:#x} bytes from {from:#x} to {to:#x}"
-        );
-        assert!(from + size <= to || to + size <= from, "moving {from:#x} onto itself at {to:#x}");
+    /// Makes the page tables that [`move_entries`](AddressSpace::move_entries)
+    /// needs to move the entries from `from` to `from + size` to `to`:
+    /// fails if one cannot be had (NoMemory), or if an entry there is not
+    /// empty (AlreadyMapped).
+    pub fn make_tables(&self, from: u64, to: u64, size: u64) -> Result<(), MapPageError> {
+        let end = check_move(from, to, size);
         if size == 0 {
             return Ok(());
         }
-        let end = from + size;
-        let guard = self.lock.lock();
-        // The new place's tables first, a look for each 2 MiB that gets an
-        // entry, so that nothing moves unless everything can.
+        let _guard = self.lock.lock();
+        // A look for each 2 MiB that gets an entry.
         let mut made = None;
         let mut failed = None;
         held_leaves_of(self.pml4, 4, 0, from, end, &mut |virt, _| {
@@ -754,7 +776,7 @@ impl AddressSpace {
                 return;
             }
             if made != Some(target / LARGE_PAGE) {
-                match paging::table_of(self.pml4, target, 1, true) {
+                match self.page_table(target) {
                     Ok(_) => made = Some(target / LARGE_PAGE),
                     Err(MapError::NoMemory) => failed = Some(MapPageError::NoMemory),
                     Err(MapError::LargePage) => failed = Some(MapPageError::AlreadyMapped),
@@ -765,14 +787,29 @@ impl AddressSpace {
                 failed.get_or_insert(MapPageError::AlreadyMapped);
             }
         });
-        if let Some(failed) = failed {
-            return Err(failed);
+        failed.map_or(Ok(()), Err)
+    }
+
+    /// Moves every entry from `from` to `from + size` to the same place
+    /// from `to`, as `mremap` moves a mapping (ADR 0629): a frame with its
+    /// access or held without it, or a swap slot, each the same, never
+    /// copied, but marked written ([`AddressSpace::mark_written`]): what a
+    /// checkpoint saved before is at the old address, so at the one it
+    /// moved to the page is not as saved. The old entries are shot down
+    /// once, when all have moved. The two ranges must be apart, and neither
+    /// may hold a large page. [`make_tables`](AddressSpace::make_tables)
+    /// made the new place ready, and nothing changed in either since.
+    pub fn move_entries(&self, from: u64, to: u64, size: u64) {
+        let end = check_move(from, to, size);
+        if size == 0 {
+            return;
         }
+        let guard = self.lock.lock();
         let mut moved = false;
         held_leaves_of(self.pml4, 4, 0, from, end, &mut |virt, slot| {
             let target = to + (virt - from);
-            // Made above, under the same lock: nothing is allocated now.
-            let Ok(table) = paging::table_of(self.pml4, target, 1, true) else { return };
+            // It is there: nothing is allocated now.
+            let Ok(table) = self.page_table(target) else { return };
             // In one step, so that no accessed or dirty bit a CPU sets
             // meanwhile is lost.
             let entry = slot.swap(0, Ordering::Relaxed);
@@ -787,7 +824,6 @@ impl AddressSpace {
         if moved {
             self.flush_range(from..end);
         }
-        Ok(())
     }
 
     /// The frame `virt` maps and how, if it is mapped.
@@ -950,9 +986,10 @@ impl AddressSpace {
     }
 
     /// Frees the page tables of the lower half that map nothing: all of
-    /// them once every page is cleared, as when its program has ended. A
-    /// CPU that runs the space is flushed first. Their frames go back
-    /// where the pages went, rather than where the last handle goes.
+    /// them once every page is cleared, as when its program has ended, or
+    /// those an unmap emptied. A CPU that runs the space is flushed first.
+    /// Their frames go back where the pages went, rather than where the
+    /// last handle goes.
     pub fn free_empty_tables(&self) {
         let _guard = self.lock.lock();
         let mut unlinked = Unlinked { tables: [0; EDIT_BATCH], count: 0 };
@@ -979,6 +1016,20 @@ impl AddressSpace {
         // PCID's stale entries before they are flushed.
         memory::free_pages(self.frame, 1, Owner::Kernel);
     }
+}
+
+/// Checks a move of the entries of the `size` bytes from `from` to `to`:
+/// the end of what moves.
+fn check_move(from: u64, to: u64, size: u64) -> u64 {
+    let within = |at: u64| {
+        at.is_multiple_of(PAGE) && at.checked_add(size).is_some_and(|end| end <= USER_END)
+    };
+    assert!(
+        within(from) && within(to) && size.is_multiple_of(PAGE),
+        "moving {size:#x} bytes from {from:#x} to {to:#x}"
+    );
+    assert!(from + size <= to || to + size <= from, "moving {from:#x} onto itself at {to:#x}");
+    from + size
 }
 
 /// What [`Walk`]'s callback decides for an entry: its edit, and the entry
@@ -1275,22 +1326,25 @@ where
     }
 
     /// Does what `decide` says with the large page whose entry, `entry`,
-    /// is at `slot` and maps from `base`; the range covers it whole.
+    /// is at `slot` and maps from `base`: to keep it as it is, unless the
+    /// range covers it whole. A walk over a file's window meets one where
+    /// the window's addresses became a frame's.
     fn large(&mut self, space: &AddressSpace, slot: &AtomicU64, entry: u64, base: u64) {
+        let frame = entry & LARGE_ADDRESS;
+        let held = || panic!("the large page at {base:#x} would be held without access");
+        let (edit, copy) = (self.decide)(base, frame, Some(paging::access_of(entry)));
         assert!(
-            self.start <= base && base + LARGE_PAGE <= self.end,
+            self.start <= base && base + LARGE_PAGE <= self.end
+                || edit == Edit::Keep && copy.is_none(),
             "a walk from {:#x} to {:#x} cuts through the large page at {base:#x}",
             self.start,
             self.end
         );
-        let frame = entry & LARGE_ADDRESS;
-        let held = || panic!("the large page at {base:#x} would be held without access");
-        let (edit, copy) = (self.decide)(base, frame, Some(paging::access_of(entry)));
         if let (Some(to), Some(access)) = (self.to, copy) {
             let access = access.unwrap_or_else(held);
             // As for a page table's entries: the target's lock is held,
             // and no CPU runs it.
-            match paging::entry(to.pml4, base, 2, true) {
+            match to.slot(base, 2) {
                 Ok(target) => {
                     target.store(large_entry(frame, access), Ordering::Relaxed);
                     to.large.store(true, Ordering::Relaxed);
@@ -1363,7 +1417,7 @@ where
                     // runs it, so its new entry needs no flush.
                     let table = match target {
                         Some(table) => table,
-                        None => match paging::table_of(to.pml4, virt, 1, true) {
+                        None => match to.page_table(virt) {
                             Ok(table) => *target.insert(table),
                             Err(_) => {
                                 self.failed = Some(virt);
@@ -1550,6 +1604,7 @@ impl Unlinked {
         for &table in &self.tables[..self.count] {
             memory::free_pages(table, 1, Owner::PageTable);
         }
+        space.tables.fetch_sub(self.count as u64, Ordering::Relaxed);
         self.count = 0;
     }
 }
@@ -1588,6 +1643,11 @@ fn prune(
             emptied |= bit;
         }
         empty &= left == 0;
+        // A page table that holds an entry stays, whatever its other lines
+        // hold.
+        if level == 1 && !empty {
+            break;
+        }
     }
     if let Some(record) = record.filter(|_| emptied != 0) {
         record.set_table_lines(record.table_lines() & !emptied);
@@ -1734,20 +1794,30 @@ fn fill_around(a: u64, b: u64) -> Result<(), &'static str> {
 fn written_marks(a: u64, b: u64) -> Result<(), &'static str> {
     let moved = pattern_frame(0)?;
     let spaces = [AddressSpace::new(), AddressSpace::new()];
-    let result = match &spaces {
+    let mut result = match &spaces {
         [Ok(space), Ok(copy)] => written_marks_in(space, copy, (a, b, moved)),
         _ => Err("out of memory"),
     };
     for space in spaces.into_iter().flatten() {
-        let end = USER_TEST + MARK_PAGES * PAGE;
-        space.clear_swapped(USER_TEST, end, &mut |_| {});
-        space.edit(USER_TEST, end, &mut |_, _, _| Edit::Clear, &mut |_| {});
+        result = result.and(clear_all(space, USER_TEST..USER_TEST + MARK_PAGES * PAGE));
         // SAFETY: no CPU ever ran the space, and nothing keeps the
         // reference.
         unsafe { space.destroy() };
     }
     memory::free_pages(moved, 1, Owner::Kernel);
     result
+}
+
+/// Clears `range`, which holds all that a test mapped in `space`, and
+/// frees its page tables: none is left, and none is counted.
+fn clear_all(space: &AddressSpace, range: Range<u64>) -> Result<(), &'static str> {
+    space.clear_swapped(range.start, range.end, &mut |_| {});
+    space.edit(range.start, range.end, &mut |_, _, _| Edit::Clear, &mut |_| {});
+    space.free_empty_tables();
+    let left = in_use(paging::lines(space.pml4).0, 0, 255)
+        .flatten()
+        .any(|index| paging::table(space.pml4)[index].load(Ordering::Relaxed) != 0);
+    if left || space.tables() != 0 { Err("an empty space's page tables stayed") } else { Ok(()) }
 }
 
 /// How many pages from `USER_TEST` the written marks' test uses.
@@ -1816,10 +1886,11 @@ fn written_marks_in(
     )?;
 
     // At another address, a frame and a swap slot alike are marked.
-    let went = space
-        .move_entries(page(1), page(4), PAGE)
-        .and_then(|()| space.move_entries(page(3), page(1), PAGE));
-    check(went.is_ok(), "a page did not move to another address")?;
+    for (from, to) in [(page(1), page(4)), (page(3), page(1))] {
+        let ready = space.make_tables(from, to, PAGE);
+        check(ready.is_ok(), "a page did not move to another address")?;
+        space.move_entries(from, to, PAGE);
+    }
     check(
         holdings_of(space)
             == [frame(moved, false), swapped(11, true), swapped(9, false), None, frame(b, true)],
@@ -1862,13 +1933,12 @@ fn large_pages(on_others: &dyn Fn(fn()), b: u64, pattern: u64) -> Result<(), &'s
         }
     }
     let spaces = [AddressSpace::new(), AddressSpace::new()];
-    let result = match &spaces {
+    let mut result = match &spaces {
         [Ok(space), Ok(copy)] => large_pages_in(on_others, space, copy, run, (b, pattern)),
         _ => Err("out of memory"),
     };
     for space in spaces.into_iter().flatten() {
-        let end = LARGE_TEST + 2 * LARGE_PAGE;
-        space.edit(LARGE_TEST, end, &mut |_, _, _| Edit::Clear, &mut |_| {});
+        result = result.and(clear_all(space, LARGE_TEST..LARGE_TEST + 2 * LARGE_PAGE));
         // SAFETY: every CPU switched back to the kernel's tables in
         // `check_large_page`, and nothing keeps the references.
         unsafe { space.destroy() };
@@ -1901,7 +1971,7 @@ fn large_pages_in(
     space.edit(page(517), page(518), &mut cleared, &mut |_| {});
     space.map_run(page(512), run, 512, Access::ReadOnly).map_err(|_| "out of memory")?;
     check(
-        matches!(mapping(space.pml4, page(517)), Some((_, 2))),
+        matches!(mapping(space.pml4, page(517)), Some((_, 2))) && space.tables() == 2,
         "an empty page table kept a large page out",
     )?;
     space.edit(page(512), page(1024), &mut cleared, &mut |_| {});

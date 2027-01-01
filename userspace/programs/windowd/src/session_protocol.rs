@@ -45,8 +45,9 @@ use std::os::fd::{OwnedFd, RawFd};
 use std::sync::Arc;
 
 use display::screen_link::{
-    Behind, Launches, Opens, Says, Verdict, WITHIN_MOST_MS, WORDS_MAX, is_id,
+    APP_MAX, Behind, Launches, Opens, Says, Verdict, WITHIN_MOST_MS, WORDS_MAX, is_id,
 };
+use manifest::bundle::name_by_id;
 use smithay::reexports::wayland_server::backend::protocol::{Argument, Message};
 use smithay::reexports::wayland_server::backend::{ClientId, Handle, ObjectData, ObjectId};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -630,12 +631,9 @@ fn name_in(status: &[u8]) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
-/// What an app of the bundle `id` is called: the last part of the ID,
-/// as `notes` of `org.example.notes`, or the whole ID if that is empty.
+/// What an app of the bundle `id` is called ([`name_by_id`]).
 pub fn app_of_bundle(id: &str) -> String {
-    // A version line is of the bundle, not of its name.
-    let id = id.split_once('@').map_or(id, |(id, _)| id);
-    id.rsplit('.').next().filter(|last| !last.is_empty()).unwrap_or(id).to_owned()
+    name_by_id(id, APP_MAX)
 }
 
 /// What windowd calls the program `peer`. An app is named from its
@@ -1310,5 +1308,16 @@ mod tests {
         assert_eq!(app_of_bundle("org.example.notes"), "notes");
         assert_eq!(app_of_bundle("notes"), "notes");
         assert_eq!(app_of_bundle("org.example."), "org.example.");
+    }
+
+    #[test]
+    fn an_app_that_runs_from_a_folder_is_named_as_its_release_with_its_mark() {
+        assert_eq!(app_of_bundle("org.example.notes.dev"), "notes (developing)");
+        assert_eq!(app_of_bundle("org.example.lang.dev@3"), "lang (developing)");
+        assert_eq!(app_of_bundle("org.example.notes.dev-package"), "notes (package)");
+        // The link to sessiond cuts a name, and the mark is not what goes.
+        let long = app_of_bundle(&format!("org.example.{}.dev", "a".repeat(63)));
+        assert!(long.len() <= APP_MAX, "{long}");
+        assert!(long.ends_with("a (developing)"), "{long}");
     }
 }

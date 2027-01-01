@@ -29,8 +29,7 @@ use crate::kept::{ALL, KEEP, Kept, PICTURES, shown};
 use crate::picture::Differs;
 pub use crate::picture::{Picture, save};
 use crate::scene::Scene;
-use crate::sums;
-pub use crate::sums::write_sum;
+use crate::sums::{self, Wrong};
 use crate::tiles::{CallingThread, Pixels, Renderer, TileWorkers};
 
 /// `count` threads taking tiles in turn.
@@ -236,8 +235,7 @@ impl Golden {
 
     /// As [`Golden::check_with`] for an image of which only the checksum of
     /// its pixels is kept, in the line `name` of the file `file` (without
-    /// its ending) in the folder. A file belongs to one test, as tests that
-    /// run side by side would write over each other's lines.
+    /// its ending) in the folder.
     ///
     /// # Panics
     ///
@@ -250,21 +248,24 @@ impl Golden {
         render: impl Fn(&Renderer, &dyn TileWorkers) -> Picture,
     ) {
         let one = self.drawn(name, thread_counts, render);
+        let path = sums::at(&self.folder, file);
         let kept = Kept::of(&self.kept, name);
         let said = if self.bless {
-            write_sum(&self.folder, file, name, &one)
-                .unwrap_or_else(|why| panic!("{}: {why}", self.folder.join(file).display()));
+            sums::write(&path, name, &one)
+                .unwrap_or_else(|why| panic!("{}: {why}", path.display()));
             None
         } else {
-            sums::compared(&self.folder, file, name, &one).map(|said| {
+            sums::compared(&path, name, &one).map(|wrong| {
                 forget(&kept);
                 write(&one, &kept.now);
-                std::fs::write(&kept.sum, file)
-                    .unwrap_or_else(|why| panic!("{}: {why}", kept.sum.display()));
-                format!("{said}\n  now      {}", shown(&kept.now).display())
+                in_words(&wrong, &path, &kept)
             })
         };
         self.say(name, said, &one, &kept);
+        if kept.now.is_file() {
+            kept.keep_checksum_in(file)
+                .unwrap_or_else(|why| panic!("{}: {why}", kept.sums.display()));
+        }
     }
 
     /// The image `name` as one thread draws it, which each of
@@ -353,6 +354,22 @@ fn compared(path: &Path, drawn: &Picture, kept: &Kept) -> Option<String> {
         }
         _ => format!("there is no picture of it yet{now}"),
     })
+}
+
+/// What is `wrong` with an image that `kept` has as it is drawn now, and whose
+/// checksum is in the file `path`.
+fn in_words(wrong: &Wrong, path: &Path, kept: &Kept) -> String {
+    let path = shown(path).display();
+    let said = match wrong {
+        Wrong::New => "there is no checksum of it yet".to_owned(),
+        Wrong::Unread(why) => format!("{path} does not read: {why}"),
+        Wrong::Other(what) => format!(
+            "{what}\n  before   only its checksum is kept, in {path}. For the picture, run this \
+             test with {PICTURES}={ALL} on the commit before the change: it is left where this \
+             one is."
+        ),
+    };
+    format!("{said}\n  now      {}", shown(&kept.now).display())
 }
 
 /// Removes what an earlier run left in `kept`.
@@ -501,17 +518,18 @@ mod tests {
         let now = folders.1.join("row@2x.png");
         assert!(run(false, 1, false).starts_with("row@2x: there is no checksum of it yet\n"));
         assert_eq!(Picture::read(&now).unwrap(), panel(1));
-        let sum = folders.1.join("row@2x.sum");
-        assert_eq!(fs::read_to_string(&sum).unwrap(), "row", "where its checksum goes");
 
         assert_eq!(run(true, 1, false), "");
         assert_eq!(run(false, 1, false), "");
-        assert!(!now.exists() && !sum.exists(), "it is as it was");
+        assert!(!now.exists(), "it is as it was");
+        assert_eq!(Kept::of(&folders.1, "row@2x").checksum_in().unwrap(), None);
         let said = run(false, 2, false);
         assert!(said.starts_with("row@2x: some of its 2 by 1 pixels are others\n"), "{said}");
         assert!(said.contains("DUKUI_PICTURES=all"), "{said}");
         assert!(said.contains(&format!("  now      {}", now.display())), "{said}");
         assert_eq!(Picture::read(&now).unwrap(), panel(2));
+        let kept = Kept::of(&folders.1, "row@2x");
+        assert_eq!(kept.checksum_in().unwrap().as_deref(), Some("row"), "for who takes it");
 
         assert_eq!(run(false, 1, true), "");
         assert_eq!(Picture::read(&now).unwrap(), panel(1), "it matches and was asked for");

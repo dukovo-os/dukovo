@@ -16,8 +16,11 @@
 //! the next key, which only finishes a sequence.
 //!
 //! A focused text control is nearer still: the edit commands it handles
-//! (Cut, Copy, Paste and the rest) come before any command of the app's,
-//! and the text of a key no widget or shortcut took is typed into it.
+//! (Cut, Copy, Paste, Undo and the rest) come before any command of the
+//! app's, and the text of a key no widget or shortcut took is typed into
+//! it. Its Undo is the window's where the app keeps what is typed among the
+//! window's steps, and as long as the person changed nothing in it. A command
+//! that is `not_while_typing` has no key while one has the focus.
 //! A dead key's accent waits at its caret for the letter it goes on
 //! (`text_input.rs`).
 //!
@@ -71,6 +74,7 @@ use crate::ids::{Address, InstanceId};
 use crate::inspector::record::Via;
 use crate::key::ElementKey;
 use crate::keymap::{self, Keymap, Shortcut};
+use crate::layout::Stride;
 use crate::runtime::{StepName, Undone};
 use crate::standard::Standard;
 use crate::widget::{Event, KeyCode, KeyEvent, KeySet, PopupEvent};
@@ -133,6 +137,18 @@ pub(super) enum Reached {
     Keyed(Address, Box<dyn AnyCommand>),
     /// One of DukUI's own.
     Own(Own),
+}
+
+impl Reached {
+    /// Whether its key does nothing while the focus is in a text control
+    /// ([`Attributes::not_while_typing`](crate::Attributes::not_while_typing)).
+    fn waits_for_typing(&self) -> bool {
+        match self {
+            Reached::Act(_, act) => act.command.attributes().not_while_typing,
+            Reached::Keyed(_, command) => command.attributes().not_while_typing,
+            Reached::Standard(..) | Reached::Own(_) => false,
+        }
+    }
 }
 
 /// DukUI's own commands, which a key reaches when no command of the app
@@ -727,6 +743,11 @@ impl WindowHost {
             });
             return match nearest {
                 Some((Ok(()), reached)) => {
+                    if self.tree.focused_text_input().is_some() && reached.waits_for_typing() {
+                        let why = Text::message("dukui-keys-while-typing");
+                        self.refused(&CommandState::unavailable(why));
+                        return true;
+                    }
                     app.runtime.arrives_by(Via::Shortcut);
                     self.reach(app, &view, reached);
                     true
@@ -810,7 +831,22 @@ impl WindowHost {
         let within = |path: &[usize]| scope.is_none_or(|scope| path.first() == Some(&scope));
         // The focused widget's edit commands are the nearest offers of
         // all.
-        let standards = if within(focus) { self.tree.standards_at(focus) } else { Vec::new() };
+        let mut standards = if within(focus) { self.tree.standards_at(focus) } else { Vec::new() };
+        if let Some((control, is_changed)) = self.tree.sends_edits(focus) {
+            standards.retain(|(standard, state)| {
+                let redo = match standard {
+                    Standard::Undo => false,
+                    Standard::Redo => true,
+                    _ => return true,
+                };
+                let is_the_windows = match app.runtime.next_edited(self.root, redo) {
+                    Some(Some(edited)) => edited == control || !state.is_available(),
+                    Some(None) => !is_changed,
+                    None => false,
+                };
+                !is_the_windows
+            });
+        }
         let mut reachable: Vec<Reachable> = standards
             .into_iter()
             .map(|(standard, state)| Reachable {
@@ -1049,7 +1085,8 @@ impl WindowHost {
     }
 
     /// The window's own keys: Tab and Shift+Tab move the focus from stop
-    /// to stop, and the arrows within the group around it.
+    /// to stop, and the arrows within the group around it. What is left of
+    /// the keys that scroll does.
     fn window_key<P: Platform>(&mut self, app: &mut Common<P>, key: &PlatformKey) {
         let held = key.modifiers;
         if held.control || held.alt || held.logo {
@@ -1060,6 +1097,10 @@ impl WindowHost {
                 && !held.shift
             {
                 self.tree.step_column(named == Named::Right);
+            }
+            let in_text = self.tree.focused_text_input().is_some();
+            if let Some(stride) = Stride::of(&key.key, held.shift, in_text) {
+                self.tree.scroll_by(stride, super::surfaces::FIRST);
             }
             return;
         };

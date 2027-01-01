@@ -340,7 +340,7 @@ fn latest_runs_after_the_running_one_and_replaces_the_one_waiting() {
 /// Runs `command` as a client's call begins with it, and returns the
 /// call's chain.
 fn call(runtime: &mut Runtime, jobs: &Shared<Jobs>, command: JobCommand) -> Arc<Chain> {
-    let client = Client { number: 1, name: "Terminal".into(), key: "7f".into() };
+    let client = Client { number: 1, name: "Terminal".into(), app: None, key: "7f".into() };
     let chain = Arc::new(Chain::called(runtime.client_call(client, 1), &command));
     runtime.run_batch_with(|runtime, _| {
         runtime.run_call(Address::Model(jobs.id()), Box::new(command), &chain, None);

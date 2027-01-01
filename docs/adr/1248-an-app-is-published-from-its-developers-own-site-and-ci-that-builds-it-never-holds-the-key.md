@@ -49,12 +49,16 @@ chance to read it.
 - **Only a person begins an app's feed.** An address that has none may be
   that of a new app, or one whose feed was lost with its withdrawals. So
   the first version comes from the developer's computer and never from a
-  job. Where the address cannot be reached to see, `publish` asks, which
-  `--yes` does not answer and `--first` does.
-- **A version is final.** `publish` wants everything committed and a
-  higher version than the last one, says what the version asks people for
-  that the last one did not, and asks before anything is public. A version
-  can be withdrawn (ADR 0593) and is never replaced.
+  job. Where the address cannot be reached to see, and where the pages on
+  GitHub have no feed and the repository has versions of the app in its
+  releases, `publish` asks, which `--yes` does not answer and `--first`
+  does.
+- **A version is final.** `publish` wants everything committed, what the
+  program is built from among it, the same commit once the app is built, no
+  file of the program's written meanwhile, and a higher version than the last
+  one. It says what the version asks
+  people for that the last one did not, and asks before anything is public.
+  A version can be withdrawn (ADR 0593) and is never replaced.
 - **A feed is good for 30 days**, and each `publish` and `publish --renew`
   begins them anew. `dukovo doctor` says so a week before the end.
 - **Test versions are a feed of their own,** below `test/`: the same app,
@@ -62,11 +66,12 @@ chance to read it.
   1.3.0. Nobody gets one who did not install one.
 - **In CI, one job builds and another signs.** The first checks, tests and
   packs the app, which runs its code, and has no key: it signs with one it
-  makes and throws away. The second has the key and runs nothing of the
-  app's. It takes the package apart, holds everything in it that the
-  commit can vouch for to the commit, signs it and puts it out. `publish`
-  refuses to build where it was given a key by the environment. What no
-  commit can vouch for is the building job's word: the program, an icon
+  makes and throws away. It builds from the crates that the commit's
+  `Cargo.lock` names and fails where the lock does not fit the app. The
+  second has the key and runs nothing of the app's. It takes the package
+  apart, holds everything in it that the commit can vouch for to the
+  commit, signs it and puts it out. `publish` refuses to build where it was
+  given a key by the environment. What no commit can vouch for is the building job's word: the program, an icon
   that comes from Dukovo's own set, the licenses and the list of the crates
   it is made of, and the pictures on the page. An install shuts the program
   into the permissions of the manifest, which the commit does vouch for.

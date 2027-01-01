@@ -158,6 +158,10 @@ in the store's record of it and gives the bytes back when the object
 goes, after it has closed. A new process gets an account of its own in the
 target's domain, for what it makes in turn.
 
+The page tables below the top one are the address space's, which charges
+its domain for each with the next page after it is made, and has those that
+map nothing freed before the domain refuses a page (ADR 1422).
+
 The files a thread opens are charged from a stock the thread keeps
 (`Stock`, ADR 0405): bytes charged to its process's account a batch
 (1 KiB) at a time, which the files of its process it closes give back
@@ -341,8 +345,6 @@ property tests that feed them garbage.
 
 ## Known limits
 
-- The lower page tables a process's mappings need are made from the
-  kernel's memory and not charged yet; only the top table is.
 - Until Phase 9 every process ran in the root domain. Since then Spark
   makes a domain for each service it supervises, below `services`, and
   starts the service again after the out-of-memory policy stops it; the

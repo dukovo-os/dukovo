@@ -460,9 +460,10 @@ pub fn ask(shell: &mut Shell, asked: Asked<'_>) -> Result<(), Fault> {
         return Ok(());
     }
     let has_windows = how == How::Person && !terminal && launcher != TERMINAL;
-    let activation = (by_person && has_windows).then(|| shell.token_of_start(now_ns));
+    let at_ns = if by_person { shell.person_asked_at(asked.serial, now_ns) } else { now_ns };
+    let activation = (by_person && has_windows).then(|| shell.token_of_start(at_ns));
     let launches = &mut shell.desktopd.launches;
-    let first = First { by_person, at_ns: now_ns, token: activation.clone() };
+    let first = First { by_person, at_ns, token: activation.clone() };
     let token = launches.wait(asked.token, launcher, first);
     let [task, folder] =
         [task, folder].map(|text| Some(text.to_owned()).filter(|text| !text.is_empty()));
@@ -513,7 +514,8 @@ pub fn ask_here(
 ) -> Result<(), Fault> {
     let launcher = text_of(launcher, ID_MOST)?;
     let pressed = shell.person_asked(serial, Use::Starting);
-    let activation = pressed.then(|| shell.opens_here(launcher, monotonic_ns()));
+    let at_ns = shell.person_asked_at(serial, monotonic_ns());
+    let activation = pressed.then(|| shell.opens_here(launcher, at_ns));
     shell.desktopd.say_opens(token, pressed, activation.unwrap_or_default());
     Ok(())
 }
@@ -561,9 +563,10 @@ pub fn ask_run(shell: &mut Shell, asked: &AskedRun<'_>) -> Result<(), Fault> {
     let owner = if launcher.is_empty() && terminal { TERMINAL } else { launcher };
     let by_person = how != How::Quiet;
     let how = if by_person { how } else { How::Person };
-    let activation = (by_person && !terminal).then(|| shell.token_of_start(now_ns));
+    let at_ns = if by_person { shell.person_asked_at(asked.serial, now_ns) } else { now_ns };
+    let activation = (by_person && !terminal).then(|| shell.token_of_start(at_ns));
     let launches = &mut shell.desktopd.launches;
-    let first = First { by_person, at_ns: now_ns, token: activation.clone() };
+    let first = First { by_person, at_ns, token: activation.clone() };
     let token = launches.wait(asked.token, owner, first);
     launches.queue.push(Start {
         token,

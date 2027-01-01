@@ -44,7 +44,7 @@ impl RowKind {
             name: None,
             offers: Vec::new(),
             models: Vec::new(),
-            modifiers: Rc::default(),
+            modifiers: Modifiers::none(),
             made: cells.first().map_or_else(MadeAt::here, |cell| cell.made),
             children: cells,
             from_iterator: false,

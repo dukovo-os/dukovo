@@ -6,7 +6,6 @@
 
 use std::fs;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process;
@@ -99,6 +98,10 @@ impl Folder {
         group.map_or(Some(&root), |group| root.get(group))?.get(name).cloned()
     }
 }
+
+/// A further state of a page: its usual one is the picture that a person looks
+/// at, and this is kept as a checksum.
+const FURTHER: Variants = Variants::DEFAULT.as_checksums();
 
 /// The pictures of the machine of [`Stage::on_machine`].
 const WALLPAPERS: [&str; 6] = ["twilight", "daybreak", "aurora", "ember", "ridgeline", "tide"];
@@ -1469,8 +1472,7 @@ fn a_folder_and_a_picture_are_chosen_and_try_it_starts_the_command_there() {
     let mut stage = Stage::new();
     let at = stage.folder.path().join("scripts");
     fs::create_dir(&at).unwrap();
-    fs::write(at.join("mark.sh"), "#!/bin/sh\npwd > ran\n").unwrap();
-    fs::set_permissions(at.join("mark.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    program(&at.join("mark.sh"), "pwd > ran");
     fs::write(at.join("icon.svg"), "<svg/>").unwrap();
     stage.go("Added by you");
     stage.app.click(Role::Button, "Add a program...");
@@ -1566,7 +1568,7 @@ fn the_date_page_finds_a_zone_and_sets_it_once_an_administrator_unlocked_the_pag
     let looks = Variants::one(Scheme::HighContrast, 100, Direction::LeftToRight)
         .union(Variants::one(Scheme::Light, 100, Direction::RightToLeft))
         .union(Variants::one(Scheme::Dark, 200, Direction::LeftToRight));
-    stage.app.snapshot_in("date-and-time-unlocked-looks", looks);
+    stage.app.snapshot_in("date-and-time-unlocked-looks", looks.as_checksums());
     assert!(denver(&mut stage));
     stage.app.click(Role::Link, "Denver, United States");
     let zone = AdministratorPlan::setting("time.zone", "America/Denver");
@@ -1793,6 +1795,17 @@ fn an_app_in_the_making_and_a_computer_are_removed_after_a_question() {
     stage.app.settle();
     let done = "remove org.example.notes.dev --purge|\ndevelop --remove-key RWS49Bd3xK7uQm11|\n";
     assert_eq!(asked(&stage), done);
+}
+
+#[test]
+fn the_folder_of_an_app_in_the_making_opens_in_atlas_while_it_is_there() {
+    let mut stage = a_developer("exit 0");
+    stage.app.expect_none(Role::Button, "Show its folder org.example.loan.dev");
+    stage.app.click(Role::Button, "Show its folder Notes");
+    stage.app.settle();
+    // The test's machine has no launcher of Atlas, which the page says.
+    stage.app.find_containing(Role::Status, "Atlas did not open the folder");
+    assert_eq!(asked(&stage), "");
 }
 
 #[test]

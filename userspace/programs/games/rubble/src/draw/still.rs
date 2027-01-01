@@ -5,7 +5,7 @@
 //! rubble on its ground, and one thing alone.
 
 use dukui::Canvas;
-use dukui::layout::{Point, Rect, Size, Vector};
+use dukui::layout::{Point, Rect, RoundedRect, Size, Vector};
 use dukui::prelude::canvas;
 use dukui::render::{Painter, Transform};
 
@@ -69,9 +69,18 @@ pub(crate) fn one(painter: &mut Painter<'_>, look: Look, place: Rect, material: 
     bricks::brick(painter, look, place, unit, whole(material), 11);
 }
 
-/// Draws one brick of `material` over the whole view.
+/// Draws one brick of `material` over the whole view. Glass has a night sky
+/// behind it as in the field: on a light ground there is little to see of it.
 pub(crate) fn sample(painter: &mut Painter<'_>, look: Look, size: Size, material: Material) {
-    one(painter, look, Rect::new(Point::default(), size), material);
+    let place = Rect::new(Point::default(), size);
+    if let Look::Colors(palette) = look
+        && material == Material::Glass
+    {
+        let unit = size.width / f64::from(BRICK_WIDTH);
+        let [night, ..] = palette.sky(Place::Summit);
+        painter.fill(&RoundedRect::new(place.inset(unit), 3.0 * unit), night);
+    }
+    one(painter, look, place, material);
 }
 
 /// Draws `pieces` on the ground of a view of `size`, whose lengths are

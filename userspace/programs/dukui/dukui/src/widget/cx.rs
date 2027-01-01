@@ -36,7 +36,7 @@ use crate::modifiers::Modifiers;
 use crate::reconcile::{Retained, Stashed};
 use crate::render::Painter;
 use crate::standard::Standard;
-use crate::style::ControlSize;
+use crate::style::{ControlSize, Outline};
 use crate::widget::Constraints;
 use crate::window_tree::drawings::{Stamp, paint_or_repeat};
 use crate::window_tree::env::{Direction, Env, Inherited, Under};
@@ -678,6 +678,12 @@ impl PaintCx<'_> {
         child.laid.placed.then_some(child.place)
     }
 
+    /// The outline that child `index` is clipped to, as a card is to its round
+    /// corners, if it has one.
+    pub(crate) fn child_outline(&self, index: usize) -> Option<Outline> {
+        self.children.get(index)?.modifiers.clip
+    }
+
     /// Paints every child placed in the last layout, in order, so later
     /// children are drawn over earlier ones.
     pub(crate) fn paint_children(&self, painter: &mut Painter<'_>) {
@@ -789,6 +795,13 @@ impl PaintCx<'_> {
     /// before.
     pub(crate) fn paint_children_on_highlight(&self, painter: &mut Painter<'_>) {
         let inherited = Inherited { under: Under::Highlight, ..self.inherited };
+        PaintCx { inherited, ..*self }.paint_children(painter);
+    }
+
+    /// Paints every child on a pane of the widget's own, which it drew
+    /// before: a selected item's ground is not behind them.
+    pub(crate) fn paint_children_on_pane(&self, painter: &mut Painter<'_>) {
+        let inherited = Inherited { under: Under::Region, ..self.inherited };
         PaintCx { inherited, ..*self }.paint_children(painter);
     }
 

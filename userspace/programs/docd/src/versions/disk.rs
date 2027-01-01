@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! What a store does to the disk, one thing at a time, so that a test can
-//! stop it after any of them as a power cut does.
+//! What a store of versions does to the disk, and who saves a file, one thing
+//! at a time, so that a test can stop it after any of them as a power cut
+//! does.
 
 use std::fs::File;
 use std::io;

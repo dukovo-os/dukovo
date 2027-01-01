@@ -95,10 +95,21 @@ impl Memoizable for Percent {
     }
 }
 
+/// The most digits after the separator that a translation can ask for, as in
+/// ECMA-402. It can write any number there, and each digit takes a byte.
+const FRACTION_DIGITS_MOST: i16 = 100;
+
+/// The most digits before the separator that it can ask for, as in ECMA-402.
+const INTEGER_DIGITS_MOST: i16 = 21;
+
+/// `asked` digits, or `most` where it is more.
+fn digits_of(asked: usize, most: i16) -> i16 {
+    i16::try_from(asked).map_or(most, |asked| asked.min(most))
+}
+
 /// `number` rounded and padded as its options ask, as ECMA-402 does by
 /// default: up to three fraction digits, and none for a percentage.
-/// Options that name significant digits give none, and the bundle's own
-/// formatting is used.
+/// Options that name significant digits give none.
 fn rounded(number: &FluentNumber) -> Option<Decimal> {
     let options = &number.options;
     if options.minimum_significant_digits.is_some() || options.maximum_significant_digits.is_some()
@@ -110,22 +121,29 @@ fn rounded(number: &FluentNumber) -> Option<Decimal> {
     if percent {
         digits.multiply_pow10(2);
     }
-    let least_fraction = options.minimum_fraction_digits.unwrap_or(0);
+    let fraction = |asked| digits_of(asked, FRACTION_DIGITS_MOST);
+    let least_fraction = options.minimum_fraction_digits.map_or(0, fraction);
     let most_fraction = options
         .maximum_fraction_digits
-        .unwrap_or(if percent { 0 } else { 3 }.max(least_fraction))
+        .map_or(if percent { 0 } else { 3 }, fraction)
         .max(least_fraction);
-    digits.round(-i16::try_from(most_fraction).ok()?);
+    digits.round(-most_fraction);
     digits.trim_end();
-    digits.pad_end(-i16::try_from(least_fraction).ok()?);
-    digits.pad_start(i16::try_from(options.minimum_integer_digits.unwrap_or(1)).ok()?);
+    digits.pad_end(-least_fraction);
+    digits
+        .pad_start(options.minimum_integer_digits.map_or(1, |n| digits_of(n, INTEGER_DIGITS_MOST)));
     Some(digits)
 }
 
-/// The text of `number` in the language `intls` belongs to, or `None` for a
-/// kind of number ICU4X does not format here (a currency, a number that is
-/// not finite), which the bundle prints its own way.
-pub(crate) fn render(number: &FluentNumber, intls: &IntlLangMemoizer) -> Option<String> {
+/// The text of `number` in the language `intls` belongs to.
+pub(crate) fn render(number: &FluentNumber, intls: &IntlLangMemoizer) -> String {
+    in_language(number, intls).unwrap_or_else(|| plain(number))
+}
+
+/// The text of `number` through ICU4X, or `None` for a kind of number it
+/// does not format here: a currency, one with significant digits, and one
+/// that is not finite.
+fn in_language(number: &FluentNumber, intls: &IntlLangMemoizer) -> Option<String> {
     if number.options.style == FluentNumberStyle::Currency {
         return None;
     }
@@ -139,6 +157,17 @@ pub(crate) fn render(number: &FluentNumber, intls: &IntlLangMemoizer) -> Option<
         return intls.with_try_get::<Percent, _, _>((), |percent| percent.apply(&text)).ok();
     }
     Some(text)
+}
+
+/// The text of `number` as Fluent writes one by itself, in no language.
+/// Fluent writes as many zeros as it is asked for, whatever their count, and
+/// also behind `NaN`.
+fn plain(number: &FluentNumber) -> String {
+    let mut number = number.clone();
+    let asked = number.options.minimum_fraction_digits.filter(|_| number.value.is_finite());
+    number.options.minimum_fraction_digits =
+        asked.map(|asked| digits_of(asked, FRACTION_DIGITS_MOST).unsigned_abs().into());
+    number.as_string().into_owned()
 }
 
 /// Writes a number in the person's language: `1,234.5` in English, `1.234,5` in

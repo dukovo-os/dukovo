@@ -49,7 +49,11 @@ fn event(event: TraceEvent, value: u64) -> Made {
 }
 
 fn teller(data: bool) -> Teller {
-    let stacks = Stacks::new("/a/program", "/a", File::open("/dev/null").unwrap());
+    teller_of(data, Stacks::new("/a/program", "/a", File::open("/dev/null").unwrap()))
+}
+
+/// The same for the program that `stacks` knows.
+fn teller_of(data: bool, stacks: Stacks) -> Teller {
     let about = About { name: "Notes".into(), ..About::default() };
     let mut teller = Teller::new(Wanted { data }, stacks, about, "notes");
     teller.begins(APP);
@@ -67,6 +71,8 @@ struct Read {
     processes: Vec<(u64, u64, String)>,
     threads: Vec<(u64, u64, String)>,
     spans: Vec<(String, u64, u64, String)>,
+    /// How many places in the program each stack has.
+    stacks: Vec<usize>,
     lost: Vec<(Lost, u64)>,
     ended: Option<Ended>,
 }
@@ -107,6 +113,7 @@ impl Read {
                 let file = self.text(span.file);
                 self.spans.push((self.text(span.name), span.start_ns, span.took_ns, file));
             }
+            Part::Stack(ref places) => self.stacks.push(places.len()),
             Part::Lost { what, count, .. } => self.lost.push((what, count)),
             Part::Ended(ended) => self.ended = Some(ended),
             _ => {}
@@ -342,10 +349,15 @@ fn what_the_app_left_running_does_not_keep_its_trace_open() {
     assert!(!pieces.try_iter().flatten().collect::<Vec<u8>>().is_empty());
 }
 
+/// A queue to `to`, of which `waiting` bytes were put aside.
+fn queue(to: Sender<Chunk>, waiting: Arc<AtomicUsize>) -> Queue {
+    Queue { to, waiting, lost: [0; 2], caller: Vec::new() }
+}
+
 #[test]
 fn what_nobody_takes_in_time_is_dropped_and_counted() {
     let (to, waiting) = mpsc::channel();
-    let mut queue = Queue { to, waiting: Arc::default(), lost: [0; 2] };
+    let mut queue = queue(to, Arc::default());
     let chunk = || Chunk::Calls(vec![0; 10]);
     queue.put(chunk(), [1, 0]);
     queue.waiting.fetch_add(WAITING_MOST - 15, Ordering::Relaxed);
@@ -354,11 +366,12 @@ fn what_nobody_takes_in_time_is_dropped_and_counted() {
     queue.waiting.store(0, Ordering::Relaxed);
     queue.put(chunk(), [1, 0]);
     let got: Vec<Chunk> = waiting.try_iter().collect();
-    assert_eq!(got, [chunk(), Chunk::Dropped([3, 2]), chunk()]);
+    let dropped = || Chunk::Dropped { counts: [3, 2], caller: Vec::new() };
+    assert_eq!(got, [chunk(), dropped(), chunk()]);
     // And told: the calls and the marks each.
     let mut teller = teller(false);
     let (to, waiting) = mpsc::channel();
-    to.send(Chunk::Dropped([3, 2])).unwrap();
+    to.send(dropped()).unwrap();
     drop(to);
     teller.tell(&waiting, &AtomicUsize::new(0), &mut |_| {});
     let read = Read::of(&teller.telling.take());
@@ -366,18 +379,53 @@ fn what_nobody_takes_in_time_is_dropped_and_counted() {
 }
 
 #[test]
-fn a_busy_app_is_told_in_pieces_that_a_line_of_news_can_stand_between() {
-    let mut teller = teller(false);
+fn what_is_mapped_to_run_is_known_though_the_call_that_said_it_was_dropped() {
+    let (stacks, [first, next]) = stacks::tests::said_twice();
     let (to, waiting) = mpsc::channel();
-    let bytes: Vec<u8> = (0..20_000).flat_map(|_| reads(0, b"").bytes()).collect();
-    to.send(Chunk::Calls(bytes)).unwrap();
-    drop(to);
-    let mut pieces = Vec::new();
-    let held = AtomicUsize::new(usize::MAX);
-    teller.tell(&waiting, &held, &mut |piece| pieces.push(piece));
-    assert!(pieces.len() > 2, "{}", pieces.len());
-    assert!(pieces.iter().all(|piece| piece.len() <= dkv::develop::TRACE_MOST));
-    assert_eq!(held.load(Ordering::Relaxed), usize::MAX - 20_000 * reads(0, b"").bytes().len());
+    let full = Arc::new(AtomicUsize::new(WAITING_MOST));
+    let mut queue = queue(to, full);
+    let calls = |caller| Chunk::Calls(Made { caller, ..reads(0, b"") }.bytes());
+    queue.put(calls(first), [1, 0]);
+    queue.put(calls(next.clone()), [1, 0]);
+    queue.waiting.store(0, Ordering::Relaxed);
+    queue.put(calls(next), [1, 0]);
+    drop(queue);
+    let mut teller = teller_of(false, stacks);
+    teller.tell(&waiting, &AtomicUsize::new(0), &mut |_| {});
+    let read = Read::of(&teller.telling.take());
+    assert_eq!((&read.lost[..], read.calls.len()), (&[(Lost::Calls, 2)][..], 1));
+    assert!(matches!(read.stacks[..], [places] if places > 2), "{:?}", read.stacks);
+}
+
+/// The bytes of a frame that the app says it showed.
+fn a_frame() -> Vec<u8> {
+    let (read, write) = sysapi::fd::pipe().unwrap();
+    let mut room = Room::new();
+    room.put(&Mark::Frame(marks::Frame { thread: APP, ..marks::Frame::default() }), &write);
+    room.write(&write);
+    drop(write);
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut File::from(read), &mut bytes).unwrap();
+    bytes
+}
+
+#[test]
+fn a_busy_app_is_told_in_pieces_that_a_line_of_news_can_stand_between() {
+    let calls = reads(0, b"").bytes().repeat(20_000);
+    let marks = a_frame().repeat(100_000);
+    for chunk in [Chunk::Calls(calls), Chunk::Marks(marks)] {
+        let mut teller = teller(false);
+        let (to, waiting) = mpsc::channel();
+        let length = chunk.len();
+        to.send(chunk).unwrap();
+        drop(to);
+        let mut pieces = Vec::new();
+        let held = AtomicUsize::new(usize::MAX);
+        teller.tell(&waiting, &held, &mut |piece| pieces.push(piece));
+        assert!(pieces.len() > 2, "{}", pieces.len());
+        assert!(pieces.iter().all(|piece| piece.len() <= dkv::develop::TRACE_MOST));
+        assert_eq!(held.load(Ordering::Relaxed), usize::MAX - length);
+    }
 }
 
 #[test]

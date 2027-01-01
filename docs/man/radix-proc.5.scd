@@ -85,6 +85,11 @@ _/processes/_*n*_/status_
 		The pages of memory it holds that no file backs, followed by
 		*pages*.
 
+	*page_tables*
+		The pages of memory that the tables that map its memory take,
+		followed by *pages*. They count toward its domain's memory
+		limit, as its *anonymous_memory* does.
+
 	*domain*
 		The path below the root of the resource domain it is charged
 		to: *services/sshd* for a service's, *people/alice* for alice's
@@ -193,6 +198,12 @@ _/processes/_*n*_/status_
 		make its private memory writable and executable at once;
 		*refused* if it asked for such memory without it and was
 		refused; else *no*. (Since Phase 18.)
+
+	*confined*
+		*no*, or how it confined itself for good (*radix-process*(2),
+		*confine*, ADR 1400): *yes*, or what it kept, *keep-code* if it
+		may still make memory executable and *keep-sockets* if it may
+		still make sockets. (Since Phase 28.)
 
 	*login*
 		Its login session (ADR 1121): the session's number, which is
@@ -473,6 +484,7 @@ name: nukesh
 state: running
 threads: 1
 anonymous_memory: 212 pages
+page_tables: 11 pages
 domain: system
 domain_id: 0-41870226
 kernel_memory: 40960 bytes
@@ -505,6 +517,7 @@ voluntary_switches: 64
 involuntary_switches: 3
 traced: no
 jit: no
+confined: no
 login: 9 console
 program: /system/commands/nukesh
 directory: /home

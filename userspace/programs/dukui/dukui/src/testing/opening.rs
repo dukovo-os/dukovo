@@ -16,9 +16,8 @@ impl TestApp {
     /// Opens `files` with the app in one request, as the person does from
     /// Files or on the command line: they reach `App::opens_files` or
     /// `App::on_open`. An app the test has not started starts with them.
-    ///
-    /// A document's file is read while its window shows already, so a test
-    /// that looks at what is in it calls [`TestApp::settle`] first.
+    /// The window of a document opens before the document is read, so
+    /// [`TestApp::settle`] comes before a look at what it holds.
     pub fn open_files<'a>(&mut self, files: impl IntoIterator<Item = &'a TestFile>) {
         let files = files.into_iter().map(|file| FileRef::chosen(file.path().to_owned())).collect();
         self.open(Opened { files, ..Opened::default() }, Origin::Person);
@@ -75,7 +74,7 @@ impl TestApp {
     }
 
     /// Asks the app to open `opened`, on behalf of `by`.
-    pub(super) fn open(&mut self, opened: Opened, by: Origin) {
+    pub(crate) fn open(&mut self, opened: Opened, by: Origin) {
         self.request(Request { opened, by, ..Request::default() });
     }
 

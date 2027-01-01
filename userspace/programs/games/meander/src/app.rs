@@ -31,7 +31,7 @@ mod previews;
 #[cfg(test)]
 pub(crate) mod samples;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub(crate) use window::{AppCommand, Meander};
 

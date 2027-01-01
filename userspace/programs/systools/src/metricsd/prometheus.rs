@@ -862,6 +862,7 @@ mod tests {
                 disks: 2,
                 missing: 1,
                 behind: 0,
+                missing_disks: vec![2],
             }],
             ras: Record::default(),
             raid: Vec::new(),

@@ -63,9 +63,11 @@ toml = { version = "0.9", default-features = false, features = ["parse"] }
 # the screens show.
 wayland-client = "0.31.14"
 window-protocols = { path = "../window-protocols" }
-
 # What an app's settings are, by its signed manifest.
 manifest = { path = "../manifest", features = ["bundle"] }
+
+[target.'cfg(target_os = "radix")'.dependencies]
+dukui-shared = { path = "../dukui/dukui-shared" }
 
 [dev-dependencies]
 # The window driven without a window server, with golden pictures of it.

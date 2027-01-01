@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The person's look as a window's environment: the tokens of the scheme
-//! that shows, as windowd resolved them, and the built-in theme's tokens
-//! of the other two for `.scheme(..)` regions; the text size; the reading
+//! that shows, as windowd resolved them; the text size; the reading
 //! direction of the person's first language; and the desktop style,
 //! Horizon until the look carries one.
 //!
@@ -17,7 +16,7 @@ use dukui_tokens::Resolved;
 
 use crate::keymap::Keymap;
 use crate::log;
-use crate::style::Scheme;
+use crate::style::built_in;
 use crate::time::settings;
 use crate::window_tree::env::{Env, Shared};
 
@@ -27,11 +26,6 @@ use crate::window_tree::env::{Env, Shared};
 pub(crate) fn env(look: &Look, scale: f64, shared: &mut Shared) -> Env {
     hold(look, shared);
     let mut env = Env::new(look.scheme, Rc::new(tokens(look)), shared);
-    for scheme in [Scheme::Dark, Scheme::Light, Scheme::HighContrast] {
-        if scheme != look.scheme {
-            env.add_scheme(scheme, Rc::new(built_in(scheme).clone()));
-        }
-    }
     env.scale = scale;
     let keys: Vec<(&str, Vec<&str>)> = (look.app_keys.iter())
         .map(|(id, keys)| (id.as_str(), keys.iter().map(String::as_str).collect()))
@@ -88,18 +82,11 @@ fn tokens(look: &Look) -> Resolved {
     })
 }
 
-fn built_in(scheme: Scheme) -> &'static Resolved {
-    match scheme {
-        Scheme::Dark => Resolved::built_in(),
-        Scheme::Light => Resolved::built_in_light(),
-        Scheme::HighContrast => Resolved::built_in_high_contrast(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use dukui_tokens::Token;
 
+    use crate::style::Scheme;
     use crate::window_tree::env::Direction;
 
     use super::*;

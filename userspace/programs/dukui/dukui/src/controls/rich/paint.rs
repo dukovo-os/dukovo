@@ -230,7 +230,8 @@ impl RichWidget {
         let block = of.block as usize;
         let kind = self.kind.text.blocks()[block].kind();
         let ink = match kind {
-            BlockKind::Heading(..) => cx.color(Token::Instruction),
+            // On paper they are black, as the words are.
+            BlockKind::Heading(..) if !painter.for_paper() => cx.color(Token::Instruction),
             BlockKind::Source(_) => cx.color(Token::Muted),
             _ => cx.color(Token::Text),
         };

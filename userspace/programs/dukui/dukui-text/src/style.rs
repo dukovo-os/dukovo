@@ -6,13 +6,13 @@
 //! lines, where it is trimmed, how its lines align, its direction and
 //! language).
 
+use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 use std::num::NonZeroU8;
 use std::ops::Range;
 use std::sync::Arc;
 
-use icu_properties::CodePointMapData;
-use icu_properties::props::BidiClass;
+use crate::direction::first_strong;
 
 /// The family of every role but the monospaced one (section 14.7).
 pub const UI_FAMILY: &str = "Noto Sans";
@@ -98,8 +98,8 @@ pub enum TextAlign {
     End,
 }
 
-/// Says which way a paragraph reads, which decides where its lines start
-/// and the order of runs in other directions.
+/// Says which way a paragraph reads, which decides the order of its runs, or
+/// a window, which decides where lines start.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Direction {
     /// As in English.
@@ -107,21 +107,6 @@ pub enum Direction {
     LeftToRight,
     /// As in Arabic and Hebrew.
     RightToLeft,
-}
-
-impl Direction {
-    /// The direction of the first strong letter of `text`, as Unicode's
-    /// bidirectional algorithm finds a paragraph's (rules P2 and P3). None
-    /// for a text without one, such as a number.
-    #[must_use]
-    pub fn of(text: &str) -> Option<Direction> {
-        let classes = CodePointMapData::<BidiClass>::new();
-        text.chars().find_map(|c| match classes.get(c) {
-            BidiClass::LeftToRight => Some(Direction::LeftToRight),
-            BidiClass::RightToLeft | BidiClass::ArabicLetter => Some(Direction::RightToLeft),
-            _ => None,
-        })
-    }
 }
 
 /// How a piece of text is set, beyond its style.
@@ -136,7 +121,12 @@ pub struct Options {
     pub truncate: Truncate,
     /// Where lines sit within the width.
     pub align: TextAlign,
-    /// The paragraph's direction.
+    /// Which way what is around the text reads. Lines start on that side, and
+    /// a text with no letter of a direction ([`first_strong`]) reads that way.
+    /// One that has letters reads as they do, so that the signs of an English
+    /// sentence stay in their places among Arabic ones.
+    ///
+    /// [`first_strong`]: crate::first_strong
     pub direction: Direction,
     /// The BCP 47 tag of the text's language (`"fr"`, `"ja-JP"`), where it
     /// is not the app's: shaping, line breaks and the fallback font for
@@ -152,6 +142,24 @@ pub struct Options {
     /// and the lines a wrapped line goes on in keep its indentation. `None`
     /// sets the text as prose, where a tab is a space.
     pub tab_stops: Option<NonZeroU8>,
+    /// Whether the text is a part of a longer one, which reads as `direction`
+    /// says whatever the letters of the part are.
+    pub is_part: bool,
+}
+
+impl Options {
+    /// These options for the paragraph `text` of a document, whose lines
+    /// start where its own letters do, whatever the window around it reads
+    /// like.
+    #[must_use]
+    pub fn for_paragraph(&self, text: &str) -> Cow<'_, Options> {
+        match first_strong(text) {
+            Some(direction) if direction != self.direction => {
+                Cow::Owned(Options { direction, ..self.clone() })
+            }
+            _ => Cow::Borrowed(self),
+        }
+    }
 }
 
 /// The parts of a text that are set in another way than its style says,

@@ -1460,6 +1460,7 @@ impl WindowHost {
         self.drawn_for = Some(shows);
         self.tree.set_motion_time(self.motion_time(shows));
         self.lay_out(app);
+        self.focus_came(app);
         let laid_out = (app.clock)();
         let layered = self.tree.set_layered(self.layered);
         let lifting = self.tree.set_lifting(self.lifting());

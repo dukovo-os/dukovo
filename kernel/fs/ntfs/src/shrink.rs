@@ -72,7 +72,7 @@ use std::vec::Vec;
 
 use radix_block::mem::CachePage;
 use radix_block::{DeviceRef, PAGE_SIZE, SECTOR, Segment, SegmentMut};
-use radix_vfs::mem::KVec;
+use radix_vfs::mem::{KVec, NoMemory};
 use radix_vfs::{Error, Result};
 
 use crate::NtfsFs;
@@ -180,6 +180,12 @@ pub enum Refused {
 impl From<Error> for Refused {
     fn from(err: Error) -> Refused {
         Refused::Failed(err)
+    }
+}
+
+impl From<NoMemory> for Refused {
+    fn from(err: NoMemory) -> Refused {
+        Refused::Failed(err.into())
     }
 }
 

@@ -32,7 +32,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
 
 use radix_abi::address_space::PAGE_SIZE;
-use radix_abi::checkpoint::{PageRun, RegionKind, RegionRecord};
+use radix_abi::checkpoint::{PageRun, RegionFlags, RegionKind, RegionRecord};
 use radix_abi::errors::{File, Kernel};
 use radix_checkpoint::memory::{Noted, NotedFrames, Page, Runs, write_region, write_run};
 use radix_hal::{Holding, PageEdit, UserAccess, UserMode};
@@ -369,6 +369,9 @@ impl SpaceObject {
                 record.rights = anon.access.map_or(0, |access| rights_of(access).bits());
                 if let Some(pages) = &anon.shared {
                     record.token = token(pages);
+                    if pages.never_change() {
+                        record.flags = RegionFlags::SEALED.bits();
+                    }
                 }
                 if let Some(file) = &anon.file {
                     record.offset = file.base.saturating_add(record.offset);
@@ -383,6 +386,21 @@ impl SpaceObject {
                     (None, Some(_)) => RegionKind::PrivateFile,
                     (None, None) => RegionKind::PrivateAnonymous,
                 }
+            }
+            Backing::File(map) => {
+                record.rights = map.access.map_or(0, |access| rights_of(access).bits());
+                let file = map.file();
+                record.token = file.number;
+                if file.deleted() {
+                    record.flags |= RegionFlags::DELETED.bits();
+                }
+                if map.may_write() {
+                    record.flags |= RegionFlags::MAY_WRITE.bits();
+                }
+                if let Some((whole, false)) = file.name.as_ref().and_then(|name| name.path()) {
+                    path = whole;
+                }
+                RegionKind::SharedFile
             }
             backing => {
                 let access = Arch::query_page(&self.arch, region.start).map(|(_, access)| access);

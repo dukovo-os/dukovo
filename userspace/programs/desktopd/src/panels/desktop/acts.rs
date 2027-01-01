@@ -19,7 +19,8 @@ use file_kit::list::Item;
 use file_kit::menus::{Does, Template, made_templates_folder};
 use file_kit::names::{self, Name};
 use file_kit::paste::{self, Came, Paste, on_clipboard};
-use file_kit::work::Then;
+use file_kit::places::Where;
+use file_kit::work::{Asked, Then};
 use file_work::apps::With;
 use file_work::join;
 use file_work::plan::{Act, Item as Planned};
@@ -201,7 +202,7 @@ impl Desktop {
     }
 
     /// Has Atlas do `does` with what is at `paths`.
-    fn have_atlas(&self, does: &Does, paths: &[String], cx: &mut Cx<Desktop>) {
+    pub(super) fn have_atlas(&self, does: &Does, paths: &[String], cx: &mut Cx<Desktop>) {
         if let Some(atlas) = WorkCommand::atlas(does, paths) {
             self.work(atlas, cx);
         }
@@ -268,6 +269,22 @@ impl Desktop {
             Id::App(_) | Id::Computer | Id::Trash | Id::More => None,
         };
         self.have_atlas(&Does::Properties, &ids.iter().filter_map(path).collect::<Vec<_>>(), cx);
+    }
+
+    /// Does what the line `line` of the menu of the icons `ids` says, which
+    /// are chosen again if others are by now. With none of them left there
+    /// is nothing to do.
+    pub(super) fn act_on(&mut self, ids: Vec<Id>, line: Line, cx: &mut Cx<Desktop>) {
+        let icons = self.icons(&self.desk.get());
+        if self.surface.chosen(&icons) != ids {
+            let is_there = |id: &Id| icons.iter().any(|icon| icon.id() == id);
+            let left: Vec<Id> = ids.into_iter().filter(is_there).collect();
+            if left.is_empty() {
+                return;
+            }
+            self.surface.choose(left);
+        }
+        self.act(line, cx);
     }
 
     /// Does what the line `line` of a menu says.
@@ -372,6 +389,7 @@ impl Desktop {
             Does::Cut | Does::Copy => {
                 let cut = does == Does::Cut;
                 cx.copy(on_clipboard(&paths, cut));
+                self.working.clipboard_changed();
                 let cut = if cut { paths } else { Vec::new() };
                 cx.send(&self.files, DesktopFilesCommand::Cut(cut));
             }
@@ -404,7 +422,8 @@ impl Desktop {
                 self.ask(&Act::Link, free(items), Then::Rest, cx);
             }
             Does::NewFolderWithThese => {
-                self.make(&Act::MakeFolder, "", &names::new_folder(), Then::Fill(paths), cx);
+                let these = Then::Fill(self.planned(&chosen, |_| None));
+                self.make(&Act::MakeFolder, "", &names::new_folder(), these, cx);
             }
             Does::UseAsTemplate => {
                 self.with_templates(|folder| DesktopCommand::CopyTo(paths, folder), cx);
@@ -439,7 +458,9 @@ impl Desktop {
     /// What the clipboard holds is here.
     pub(super) fn pasted(&mut self, came: Came, cx: &mut Cx<Desktop>) {
         let paste = match came {
-            Came::Files(paste) => paste.taken(cx),
+            // It is on its way already.
+            Came::Files(paste) if paste.cut && self.working.moves_cut() => return,
+            Came::Files(paste) => paste.taken(),
             Came::Content(content) => {
                 content.draft(cx, DesktopCommand::Pasted);
                 return;
@@ -457,21 +478,24 @@ impl Desktop {
                 return;
             }
         };
-        if paste.act == Act::Move {
-            cx.send(&self.files, DesktopFilesCommand::Cut(Vec::new()));
-        }
         self.bring(&paste, cx);
     }
 
     /// Copies, moves or links files into a folder. Gives the number of the
     /// work.
     pub(super) fn bring(&mut self, paste: &Paste, cx: &mut Cx<Desktop>) -> Option<u64> {
-        self.ask(&paste.act, paste.items(), Then::Rest, cx)
+        let items = paste.items();
+        if items.is_empty() {
+            return None;
+        }
+        let place = Where::Folder(self.files.get().folder());
+        let asked = Asked::new(&paste.act, &items, place).of_cut(paste.cut);
+        Some(self.ask_for(&paste.act, asked, items, cx))
     }
 
     /// Copies the files at `paths` into `folder`.
     pub(super) fn copy_to(&mut self, paths: Vec<String>, folder: String, cx: &mut Cx<Desktop>) {
-        self.bring(&Paste { into: folder, act: Act::Copy, paths }, cx);
+        self.bring(&Paste { into: folder, act: Act::Copy, paths, cut: false, own: false }, cx);
     }
 }
 

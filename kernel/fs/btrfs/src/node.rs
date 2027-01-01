@@ -24,8 +24,9 @@ use radix_block::mem::CachePage;
 use radix_block::{PAGE_SIZE, Page, SegmentMut};
 use radix_sync::{Mutex, Once};
 use radix_vfs::acl::{self, Acl, AclCell};
-use radix_vfs::cache::{Backing, FileCache, page_len};
+use radix_vfs::cache::{Backing, FileCache, MapFile, MapNode, page_len};
 use radix_vfs::mem::{self, Alloc, KArc, KBox, KVec};
+use radix_vfs::nodes::in_use;
 use radix_vfs::owners::{self, OwnerCell, OwnerRecord};
 use radix_vfs::path::check_name;
 use radix_vfs::writes::WriteAccess;
@@ -297,7 +298,7 @@ impl BtrfsNode {
     /// Writes its data, then its size and times to its inode item.
     pub(crate) fn flush(&self) -> Result<()> {
         let Some(cache) = &self.cache else { return Ok(()) };
-        if self.removed() || !self.fs.writable() {
+        if !self.fs.writable() || self.removed() && !in_use(&self.me) {
             return Ok(());
         }
         cache.sync(&FileBacking(self))?;
@@ -441,7 +442,8 @@ impl BtrfsNode {
     /// it and the compressed extents after it in the file have, each
     /// read whole, half of them uncompressed on another CPU
     /// ([`BtrfsNode::read_packed`]). Returns how many; pages of the first
-    /// extent outside them go to `more`.
+    /// extent outside them go to `more`. Of a hole, as many zeros as it
+    /// has, up to one page for each of `pages`.
     fn read_run(
         &self,
         index: u64,
@@ -465,8 +467,17 @@ impl BtrfsNode {
             _ => None,
         };
         let Some((start, extent)) = found else {
-            drop(cursor);
-            // A hole, or an inline or preallocated extent: a page.
+            let zeros = match cursor {
+                Some(cursor) => zeros_at(self.ino, cursor, pos)? / PAGE,
+                None => 0,
+            };
+            if zeros > 1 {
+                let n = usize::try_from(zeros).unwrap_or(usize::MAX).min(pages.len());
+                for page in &mut pages[..n] {
+                    page.bytes_mut().fill(0);
+                }
+                return Ok(n);
+            }
             let page = pages.first_mut().ok_or(Error::Io)?;
             self.read_page_in(index, page, page_len(index, size), more)?;
             return Ok(1);
@@ -838,6 +849,15 @@ impl BtrfsNode {
         files.write_data(self.ino, 0, &[&*page], sums, 0)
     }
 
+    /// Makes sure there is room for the page [`BtrfsNode::convert_inline`]
+    /// writes in a change that is no write-back: it has not waited for it.
+    fn spare_inline(&self, txn: &mut Txn) -> Result<()> {
+        if txn.files(&self.fs.volume, self.subvol).has_inline(self.ino)? {
+            self.fs.spare_data(txn, PAGE)?;
+        }
+        Ok(())
+    }
+
     /// Whether the file's data is written compressed: never without
     /// checksums, never when the file says not to, and always when it says
     /// to, as on Linux; otherwise as the mount has it.
@@ -949,19 +969,32 @@ impl BtrfsNode {
             if index != 0 {
                 self.convert_inline(&mut files)?;
             }
+            // Writes the chunks that shrank, or the others, as they are.
+            let write_plain = |files: &mut Files<'_>, shrank: bool| -> Result<()> {
+                let mut pos = index * PAGE;
+                for (pages, made, _) in chunks {
+                    let len = pages.len() as u64 * PAGE;
+                    if made.is_some() == shrank && !pages.is_empty() {
+                        write_split(files, self.ino, pos, pages, true, end.min(pos + len))?;
+                    }
+                    pos += len;
+                }
+                Ok(())
+            };
             // The chunks that did not shrink first: nothing may be
             // allocated between the frames' write and their extents.
-            let mut pos = index * PAGE;
-            for (pages, made, _) in chunks {
-                let len = pages.len() as u64 * PAGE;
-                if made.is_none() && !pages.is_empty() {
-                    write_split(&mut files, self.ino, pos, pages, true, end.min(pos + len))?;
-                }
-                pos += len;
-            }
+            write_plain(&mut files, false)?;
             let mut packed = [Packed::default(); 2];
-            if let Some((put, n)) = put_frames(&mut files, index, &chunks, end, &mut packed)? {
-                files.add_extents(self.ino, &put, &packed[..n], compression::ZSTD)?;
+            match put_frames(&mut files, index, &chunks, end, &mut packed) {
+                Ok(Some((put, n))) => {
+                    files.add_extents(self.ino, &put, &packed[..n], compression::ZSTD)?;
+                }
+                Ok(None) => {}
+                // No free range holds the frames in one piece. The pages as
+                // they are can go in pieces, and took their room when they
+                // were written.
+                Err(Error::NoSpace) => write_plain(&mut files, true)?,
+                Err(e) => return Err(e),
             }
             self.reload(&files)
         })
@@ -971,6 +1004,7 @@ impl BtrfsNode {
     /// grows over them, and they read as zeros.
     fn zero(&self, from: u64, to: u64) -> Result<()> {
         self.fs.freeing(|txn| {
+            self.spare_inline(txn)?;
             let mut files = txn.files(&self.fs.volume, self.subvol);
             self.convert_inline(&mut files)?;
             files.whole(|f| {
@@ -993,6 +1027,9 @@ impl BtrfsNode {
         let sector = u64::from(self.fs.volume.superblock().sectorsize);
         let time = now();
         self.fs.freeing(|txn| {
+            if size > 0 {
+                self.spare_inline(txn)?;
+            }
             let mut files = txn.files(&self.fs.volume, self.subvol);
             if size > 0 {
                 self.convert_inline(&mut files)?;
@@ -1560,6 +1597,7 @@ impl Node for BtrfsNode {
         // end of its last block may not be.
         cache.grow_held(to, &FileBacking(self))?;
         self.fs.change(|txn| {
+            self.spare_inline(txn)?;
             let mut files = txn.files(&self.fs.volume, self.subvol);
             self.convert_inline(&mut files)?;
             files.clone_extents((source.subvol, source.ino, from), blocks, (self.ino, to), end)?;
@@ -1881,16 +1919,26 @@ impl Node for BtrfsNode {
     fn mark_received(&self, uuid: &[u8; 16], sent_transaction: u64, sent: u64) -> Result<()> {
         self.is_dir()?;
         self.may_change()?;
-        // What was written to it is in it before nothing more may be.
-        self.fs.sync()?;
-        let time = now();
-        let volume = &self.fs.volume;
-        self.fs.change(|txn| {
+        {
+            let _reading = self.fs.reading();
             self.whole_subvolume()?;
-            let mut files = txn.files(volume, self.subvol);
-            files.whole(|f| f.mark_received(self.subvol, uuid, sent_transaction, sent, time))
-        })?;
-        self.fs.note_received(self.subvol)
+        }
+        // Nothing in it may change from here on, and what was written to it
+        // is in it before it is marked: the sync takes from programs what
+        // they could still store to its mapped files through.
+        self.fs.note_received(self.subvol)?;
+        let volume = &self.fs.volume;
+        let marked = self.fs.sync().and_then(|()| {
+            let time = now();
+            self.fs.change(|txn| {
+                let mut files = txn.files(volume, self.subvol);
+                files.whole(|f| f.mark_received(self.subvol, uuid, sent_transaction, sent, time))
+            })
+        });
+        if marked.is_err() {
+            self.fs.forget_received(self.subvol);
+        }
+        marked
     }
 
     fn remove_subvolume(&self, name: &str) -> Result<()> {
@@ -2047,8 +2095,28 @@ impl Node for BtrfsNode {
         Ok(path.len())
     }
 
+    fn map_file(&self) -> Option<MapFile<'_>> {
+        self.cache.as_ref().map(|cache| MapFile { cache, node: self })
+    }
+
     fn as_any(&self) -> &dyn Any {
         self
+    }
+}
+
+impl MapNode for BtrfsNode {
+    fn backing(&self, with: &mut dyn FnMut(&dyn Backing)) {
+        with(&FileBacking(self));
+    }
+
+    fn may_change(&self) -> Result<()> {
+        BtrfsNode::may_change(self)
+    }
+
+    fn pin(&self) -> Result<()> {
+        // Its subvolume may have been received since the store began.
+        self.writes()?;
+        if BtrfsNode::pin(self) { Ok(()) } else { Err(Error::NoMemory) }
     }
 }
 
@@ -2097,8 +2165,8 @@ impl BtrfsNode {
             }
             for entry in Entries::of(data) {
                 let entry = entry?;
-                // Radix's names are UTF-8; others are left out (Phase 10b).
-                let Ok(name) = core::str::from_utf8(entry.name) else { continue };
+                let mut room = [0; radix_vfs::NAME_MAX];
+                let name = radix_vfs::listed_name(entry.name, &mut room);
                 let kind = match entry.kind {
                     Some(kind) => kind,
                     None => self.open_entry(&entry.location)?.kind(),
@@ -2187,6 +2255,31 @@ fn packed_sizes(extent: &Regular) -> Result<(usize, usize)> {
         return Err(Error::Corrupt);
     }
     Ok((compressed / PAGE_SIZE, len))
+}
+
+/// How many bytes from byte `pos` of the file of inode `ino` read as zeros,
+/// as they are in a hole or preallocated space, as far as the item at
+/// `cursor` and the one after it say: `cursor` is at the last item that
+/// starts at `pos` or before. 0 if `pos` has data.
+fn zeros_at(ino: u64, mut cursor: Cursor<'_>, pos: u64) -> Result<u64> {
+    if let Some((at, data)) = cursor.get()
+        && at.is(ino, item::EXTENT_DATA)
+    {
+        let extent = Extent::read(data)?;
+        let left = extent.len().saturating_sub(pos - at.offset);
+        if left > 0 {
+            let is_zeros = matches!(
+                extent,
+                Extent::Prealloc { .. } | Extent::Regular(Regular { disk_bytenr: 0, .. })
+            );
+            return Ok(if is_zeros { left } else { 0 });
+        }
+    }
+    cursor.advance()?;
+    Ok(match cursor.key() {
+        Some(next) if next.is(ino, item::EXTENT_DATA) => next.offset.saturating_sub(pos),
+        _ => u64::MAX - pos,
+    })
 }
 
 /// The compressed extents of a run that ends at `end` in the file of

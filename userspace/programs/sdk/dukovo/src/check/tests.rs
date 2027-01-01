@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 use super::*;
+use crate::cli;
+use crate::commands::COMMANDS;
+use crate::home::Home;
+use crate::say::{Form, Say};
 
 struct Scratch(PathBuf);
 
@@ -507,6 +511,26 @@ fn sarif_names_each_rule_file_and_line() {
 }
 
 #[test]
+fn a_check_that_ends_early_writes_what_it_found_over_the_last_ones_sarif() {
+    let folder = project("sarif-early", BUNDLE, &[("found.sarif", "the last one's")]);
+    // No text, which keeps the project from being read at all.
+    std::fs::write(folder.0.join("bundle.toml"), b"\xff").unwrap();
+    let env = Env {
+        say: Say::uncolored(Form::Quiet),
+        home: Home::in_folder(&folder.0),
+        here: folder.0.clone(),
+        package: None,
+        confined: None,
+    };
+    let line = ["check", "--sarif", "found.sarif"].map(String::from);
+    let given = cli::read(COMMANDS, &line).unwrap().1;
+    assert!(check(&env, &given).is_err());
+    let log = std::fs::read_to_string(folder.0.join("found.sarif")).unwrap();
+    let log: Value = serde_json::from_str(&log).unwrap();
+    assert_eq!(log["runs"][0]["results"], json!([]));
+}
+
+#[test]
 fn a_command_of_the_code_that_the_folder_lacks_is_advice_and_a_private_one_there_is_not() {
     let commands = "prefix = \"counter\"\n[commands.reset]\nprivate = true\n";
     let old = "prefix = \"old\"\n[commands.go]\n";
@@ -534,4 +558,83 @@ fn a_command_of_the_code_that_the_folder_lacks_is_advice_and_a_private_one_there
         [("commands-folder", Level::Advice), ("commands-folder", Level::Error)]
     );
     assert_eq!(found[1].place.as_ref().unwrap().file, "commands/old.toml");
+}
+
+#[test]
+fn commands_of_another_package_of_the_workspace_are_said_to_be_offered_to_nobody() {
+    let core = "[package]\nname = \"counter-core\"\n";
+    let folder = project(
+        "library",
+        BUNDLE,
+        &[
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"core\"]\n[package]\nname = \"counter\"\n\
+           version = \"0.2.0\"\nedition = \"2024\"\n",
+            ),
+            ("core/Cargo.toml", core),
+        ],
+    );
+    let read = of_project(&folder.0).unwrap();
+    let mut facts = Facts::default();
+    for (package, id) in [("counter-core", "note.add"), ("counter-core", "note.go"), ("kit", "a.b")]
+    {
+        facts.commands.insert((package.into(), id.into()));
+    }
+    let mut findings = Vec::new();
+    recorded(read.project.as_ref().unwrap(), &facts, &mut findings).unwrap();
+    assert_eq!(rules(&findings), [("commands-folder", Level::Advice)]);
+    assert!(findings[0].message.contains("counter-core"), "{}", findings[0].message);
+}
+
+#[test]
+fn a_folder_that_is_not_as_the_packed_program_keeps_it_from_being_packed() {
+    let note = "format = 1\nprefix = \"note\"\n[commands.add]\n[commands.gone]\n\
+                [internal.load]\n";
+    let folder = project("packed", BUNDLE, &[("commands/note.toml", note)]);
+    let read = of_project(&folder.0).unwrap();
+    let mut facts = Facts { dukui: Some("1".into()), ..Facts::default() };
+    for id in ["note.add", "note.extra"] {
+        facts.commands.insert(("counter".into(), id.into()));
+    }
+    let findings = unlike_packed(read.project.as_ref().unwrap(), &facts).unwrap();
+    assert_eq!(findings.len(), 2, "{findings:?}");
+    assert!(findings[0].message.contains("`note.gone`"), "{}", findings[0].message);
+    assert!(findings[1].message.contains("`note.extra`"), "{}", findings[1].message);
+}
+
+/// A command of the folder whose description is longer than one may be.
+fn too_long() -> String {
+    let long = "Adds a note. ".repeat(200);
+    format!("format = 1\nprefix = \"note\"\n\n[commands.add]\ndescription = \"{long}\"\n")
+}
+
+#[test]
+fn an_error_of_the_commands_folder_alone_is_mended_from_the_code_before_it_stops() {
+    let folder = project("mend", BUNDLE, &[("commands/note.toml", &too_long())]);
+    let env = Env {
+        say: crate::say::Say::uncolored(crate::say::Form::Quiet),
+        home: crate::home::Home::in_folder(&folder.0),
+        here: folder.0.clone(),
+        package: None,
+        confined: None,
+    };
+    let mut read = of_project(&folder.0).unwrap();
+    assert!(read.is_of_folder_alone(), "{:?}", read.findings);
+    pack::stop_before_build(&env, &read, pack::For::Run, true).unwrap();
+    let why = pack::stop_before_build(&env, &read, pack::For::Run, false).unwrap_err();
+    assert!(why.hint.unwrap().contains("dukovo test"));
+
+    let short = too_long().replace(&"Adds a note. ".repeat(200), "Adds a note.");
+    pack::read_again(&folder.0, &mut read, |_| {
+        std::fs::write(folder.0.join("commands/note.toml"), short).unwrap();
+        Ok(true)
+    })
+    .unwrap();
+    assert_eq!(errors(&read.findings), 0, "{:?}", read.findings);
+
+    std::fs::write(folder.0.join("commands/note.toml"), too_long()).unwrap();
+    std::fs::write(folder.0.join("bundle.toml"), format!("{BUNDLE}icno = 1\n")).unwrap();
+    let read = of_project(&folder.0).unwrap();
+    assert!(!read.is_of_folder_alone(), "another error stops at once");
 }

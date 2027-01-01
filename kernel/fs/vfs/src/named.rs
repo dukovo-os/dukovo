@@ -28,6 +28,7 @@
 use core::any::Any;
 
 use crate::Access;
+use crate::cache::MapFile;
 use crate::mem::{self, KVec};
 use crate::{
     AccessChange, Error, In, KArc, Kind, ListFn, Node, NodeRef, Out, Result, Setting,
@@ -101,6 +102,10 @@ pub fn unwrap_dir<'a>(dir: &'a dyn Node, name: &str) -> Result<&'a dyn Node> {
 impl Node for Named {
     fn stat(&self) -> Stat {
         self.inner.stat()
+    }
+
+    fn ask(&self, is_open: bool) -> Result<()> {
+        self.inner.ask(is_open)
     }
 
     fn stat_kept(&self) -> Stat {
@@ -277,6 +282,10 @@ impl Node for Named {
     }
 
     fn block_device(&self) -> Option<radix_block::DeviceRef> {
+        None
+    }
+
+    fn map_file(&self) -> Option<MapFile<'_>> {
         None
     }
 

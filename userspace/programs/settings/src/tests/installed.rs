@@ -277,11 +277,11 @@ fn on_general(holds: Holds) -> (Stage, Arc<Mutex<Holds>>) {
 }
 
 fn looks() -> Variants {
-    Variants::one(Scheme::Dark, 100, Direction::LeftToRight)
-        .union(Variants::one(Scheme::Light, 100, Direction::LeftToRight))
+    let more = Variants::one(Scheme::Light, 100, Direction::LeftToRight)
         .union(Variants::one(Scheme::HighContrast, 100, Direction::LeftToRight))
         .union(Variants::one(Scheme::Dark, 100, Direction::RightToLeft))
-        .union(Variants::one(Scheme::Dark, 200, Direction::LeftToRight))
+        .union(Variants::one(Scheme::Dark, 200, Direction::LeftToRight));
+    Variants::DEFAULT.union(more.as_checksums())
 }
 
 #[test]
@@ -301,7 +301,7 @@ fn an_app_s_settings_are_drawn_as_the_system_s_under_its_own_name() {
     // What a large text pushes below the edge has room there too.
     stage.app.resize(560, 2400);
     stage.app.settle();
-    let large = Variants::one(Scheme::Dark, 200, Direction::LeftToRight);
+    let large = Variants::one(Scheme::Dark, 200, Direction::LeftToRight).as_checksums();
     stage.app.snapshot_in("installed-settings-narrow", large);
 }
 
@@ -486,7 +486,7 @@ fn how_an_app_s_notices_show_and_which_kinds_come_is_chosen_on_its_page() {
     assert_eq!(held.lock().unwrap().1, [off]);
     assert!(!stage.app.find(Role::CheckBox, "Time to drink").is_checked());
     assert!(stage.app.find(Role::CheckBox, "Goal reached").is_checked());
-    stage.app.snapshot("installed-app-notices");
+    stage.app.snapshot_in("installed-app-notices", FURTHER);
     // The page of all notifications has the same.
     stage.go("Notifications");
     stage.app.settle();
@@ -724,7 +724,7 @@ fn an_app_s_page_has_what_it_may_use_and_what_it_keeps() {
     stage.app.snapshot_in("installed-may-use", looks());
     stage.app.resize(400, 1100);
     stage.app.settle();
-    stage.app.snapshot("installed-may-use-narrow");
+    stage.app.snapshot_in("installed-may-use-narrow", FURTHER);
 }
 
 /// The window on the page of Water, with the question before what it keeps is

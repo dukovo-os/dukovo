@@ -5,7 +5,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0511. SQLite is a library Dukovo's programs link, and its shell a bundle
 
-- Status: Accepted
+- Status: Accepted; SQLite's WAL between connections and its memory-mapped I/O work since
+  [1420](1420-a-shared-mapping-of-a-file-is-the-pages-of-its-cache.md)
 - Date: 2026-11-13
 
 ## Context

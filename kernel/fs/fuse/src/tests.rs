@@ -90,6 +90,10 @@ struct Mem {
     no_rename_new: Option<i32>,
     /// The error it answers an operation on extended attributes with.
     attributes: i32,
+    /// The error it answers `GETATTR` with, if it does.
+    no_look: Option<i32>,
+    /// The open files that `GETATTR` named, 0 for none.
+    looked_through: Vec<u64>,
 }
 
 fn attr(id: u64, n: &MemNode) -> Attr {
@@ -179,6 +183,15 @@ impl Mem {
                 }
             }
             op::GETATTR | op::SETATTR => {
+                if h.opcode == op::GETATTR {
+                    let names_one = r.u32().unwrap() & abi::GETATTR_FH != 0;
+                    r.u32().unwrap();
+                    let fh = r.u64().unwrap();
+                    self.looked_through.push(if names_one { fh } else { 0 });
+                    if let Some(errno) = self.no_look {
+                        return Some(Err(errno));
+                    }
+                }
                 if h.opcode == op::SETATTR {
                     let valid = r.u32().unwrap();
                     r.take(12).unwrap();
@@ -524,11 +537,75 @@ fn the_attributes_kept_are_read_without_asking_the_program() {
     server.join().unwrap();
 }
 
+/// The size that a program sees which looks at `file`, holding it open if
+/// `is_open`.
+fn looked(file: &NodeRef, is_open: bool) -> u64 {
+    file.ask(is_open).unwrap();
+    file.stat_kept().size
+}
+
+#[test]
+fn a_look_through_an_open_file_asks_the_program_by_that_file() {
+    let (fs, mem, server) = mounted(31, 4096);
+    mem.lock().unwrap().kept_for = 1000;
+    drop(fs.root().create("copied", Kind::File, RW).unwrap());
+    let file = fs.root().lookup("copied").unwrap();
+    let id = mem.lock().unwrap().nodes[&abi::ROOT].children[b"copied".as_slice()];
+    let grow = || mem.lock().unwrap().nodes.get_mut(&id).unwrap().data.push(b'x');
+    let asked = || std::mem::take(&mut mem.lock().unwrap().looked_through);
+    grow();
+    // Nothing is open yet, and what the program said is good for a while.
+    assert_eq!((looked(&file, true), looked(&file, false)), (0, 0));
+    assert_eq!(asked(), []);
+    file.open(want::READ).unwrap();
+    let fh = mem.lock().unwrap().next_fh;
+    assert_eq!(looked(&file, true), 1);
+    grow();
+    assert_eq!(looked(&file, true), 2);
+    assert_eq!(asked(), [fh, fh]);
+    assert_eq!((looked(&file, false), file.stat().size), (2, 2));
+    assert_eq!(asked(), []);
+    drop(file);
+    drop(fs);
+    server.join().unwrap();
+}
+
+#[test]
+fn a_look_at_a_file_that_cannot_be_reached_fails() {
+    let (fs, mem, server) = mounted(31, 4096);
+    mem.lock().unwrap().kept_for = 0;
+    let file = fs.root().create("far", Kind::File, RW).unwrap();
+    for (errno, error) in [
+        (errno::ENOTCONN, Error::NotConnected),
+        (errno::ESTALE, Error::Io),
+        (errno::EIO, Error::Io),
+    ] {
+        mem.lock().unwrap().no_look = Some(errno);
+        assert_eq!(file.ask(true).err(), Some(error));
+        assert_eq!(file.ask(false).err(), Some(error));
+    }
+    // A program that does not know a file without a name has gone nowhere.
+    mem.lock().unwrap().no_look = Some(errno::ENOENT);
+    assert_eq!(looked(&file, true), 0);
+    mem.lock().unwrap().no_look = None;
+    drop(file);
+    drop(fs);
+    server.join().unwrap();
+}
+
 #[test]
 fn a_listed_name_that_is_a_path_fails_the_listing() {
     let (fs, mem, server) = mounted(31, 4096);
     fs.root().create("plain", Kind::File, RW).map(drop).unwrap();
     assert_eq!(names(&fs.root()), [("plain".to_string(), Kind::File)]);
+    // One that is no text is listed as far as it can be read.
+    {
+        let mut m = mem.lock().unwrap();
+        let id = m.nodes[&abi::ROOT].children[b"plain".as_slice()];
+        m.nodes.get_mut(&abi::ROOT).unwrap().children.insert(b"br\xfcn".to_vec(), id);
+    }
+    let listed = names(&fs.root());
+    assert!(listed.contains(&("br\u{fffd}n".to_string(), Kind::File)), "{listed:?}");
     // The program lists a name that would lead a walker out of the mount.
     {
         let mut m = mem.lock().unwrap();

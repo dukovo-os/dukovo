@@ -68,7 +68,7 @@ impl Atlas {
     /// Opens `files` with the apps that open them, or all with the app
     /// `with`.
     pub(crate) fn hand_over(&mut self, files: Vec<String>, with: Option<With>, cx: &mut Cx<Atlas>) {
-        self.hand(Open { files, with, read_only: false }, cx);
+        self.hand(Open { files, with, read_only: false, by: None }, cx);
     }
 
     fn hand(&mut self, open: Open, cx: &mut Cx<Atlas>) {
@@ -145,8 +145,9 @@ impl Atlas {
                     .map_or_else(|| kinds::of(name, What::File, None), Kind::Known);
                 let app = self.common.get().openers().of_kind(kind).first().cloned();
                 let (path, name) = (file.clone(), name.into());
-                self.question = Some(Question::NothingOpens { path, name, kind, app });
+                self.asks(Question::NothingOpens { path, name, kind, app });
             }
+            NotOpenedWhy::Asks => self.not_handed(&Failure::App(Refused::NotYours)),
             NotOpenedWhy::Failed(why) => {
                 self.not_handed(&Failure::App(Refused::Failed(why.clone())));
             }
@@ -164,7 +165,7 @@ impl Atlas {
     }
 
     fn looked(&mut self, first: Box<First>, cx: &mut Cx<Atlas>) {
-        self.question = Some(match first.opening {
+        let question = match first.opening {
             Opening::Install => {
                 self.offer_to_install(first.path, cx);
                 return;
@@ -180,7 +181,8 @@ impl Atlas {
             }
             // It is another file by now than docd saw.
             Opening::Said | Opening::App => Question::RunsNowhere(first),
-        });
+        };
+        self.asks(question);
     }
 
     /// Opens the text at `path` to be read, whatever else it is.
@@ -191,7 +193,7 @@ impl Atlas {
         match app {
             Some(app) => {
                 let with = Some(With::of(&app.launcher));
-                self.hand(Open { files: vec![path], with, read_only: true }, cx);
+                self.hand(Open { files: vec![path], with, read_only: true, by: None }, cx);
             }
             None => self.trouble = Some(t!("atlas-no-text-app")),
         }

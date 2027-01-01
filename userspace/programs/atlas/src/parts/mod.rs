@@ -19,6 +19,7 @@ mod trouble;
 pub(crate) use sidebar::goes_out;
 
 use dukui::prelude::*;
+use file_kit::in_front::in_front;
 use file_kit::menus::Does;
 use file_kit::places::{self, NETWORK, Places, Where};
 use settings_file::files::Look;
@@ -30,7 +31,7 @@ use crate::window::Atlas;
 
 pub(crate) use address::address;
 pub(crate) use bar::places;
-pub(crate) use drops::{carried, drag_preview};
+pub(crate) use drops::{carried, drag_preview, files};
 pub(crate) use half::{folder, found};
 pub(crate) use header::ball;
 pub(crate) use notices::troubles;
@@ -88,6 +89,7 @@ fn within(atlas: &Atlas, room: dukui::Room) -> Element<AtlasCommand> {
         notices::notices(atlas, is_high),
         below(atlas, sides).height(Length::Fill),
         drop_menu(atlas),
+        in_front(AtlasCommand::Covered(true), AtlasCommand::Covered(false)),
     ]
     .spacing(0.0)
 }

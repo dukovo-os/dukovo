@@ -308,7 +308,7 @@ impl Told {
         }
         let over = match (&shell, &options.over) {
             (Shell::Toplevel(toplevel, None), Some(name)) => {
-                self.lay_over(name, (&surface, toplevel), handle)
+                self.lay_over((id, name), (&surface, toplevel), handle)
             }
             _ => None,
         };

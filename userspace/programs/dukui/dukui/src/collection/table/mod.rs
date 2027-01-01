@@ -446,12 +446,13 @@ pub(super) fn element_of<C>(parts: Parts, shared: Rc<Shared>) -> Element<C> {
     shared.keep_widths(wide);
     let source: Rc<dyn ListSource> =
         Rc::new(Rows { list: parts.source, shared: Rc::clone(&shared) });
-    let rows = Parts { source, ..parts }.element();
     let headers = shared.arrange().into_iter();
     let cells = headers.map(|column| HeaderKind::element(&shared, column)).collect();
     let head = HeadKind::element(&shared, cells);
-    let kind = TableKind { shared };
-    let table = Element::new(Kind::Widget(Rc::new(kind)), vec![head, rows], false).made(made);
-    // The headers of columns out of view go on past the table.
-    if wide { table.modified(|modifiers| modifiers.clip = Some(Outline::Rect)) } else { table }
+    let kind = Rc::new(TableKind { shared });
+    Parts { source, ..parts }.element_in(|rows| {
+        let table = Element::new(Kind::Widget(kind), vec![head, rows], false).made(made);
+        // The headers of columns out of view go on past the table.
+        if wide { table.modified(|modifiers| modifiers.clip = Some(Outline::Rect)) } else { table }
+    })
 }

@@ -49,12 +49,21 @@ wait = "10s"
 type = "logger reader-lab on $(pgrep -x desktop-reader | wc -l)\n"
 [[step]]
 serial = "reader-lab on 1"
-# What the shell writes is said: the output has played more than it had.
-# A machine with no sound output has nothing to count, and passes.
+# What the shell writes is said: the output has played more than it had,
+# as audio(1) tells root. A machine with no sound output has nothing to
+# count, and passes.
 [[step]]
-type = "a=$(audio info | grep ^Played); echo The lab hears the desktop.; sleep 5; b=$(audio info | grep ^Played); [ ! -e /devices/audio/default ] || [ \"$a\" != \"$b\" ] && logger reader-lab spoke\n"
+run = "sh -c 'audio info | grep ^Played > /tmp/reader-lab; echo counted'"
+root = true
+expect = "counted"
 [[step]]
-serial = "reader-lab spoke"
+type = "echo The lab hears the desktop.\n"
+[[step]]
+wait = "5s"
+[[step]]
+run = "sh -c 'if [ ! -e /devices/audio/default ] || ! audio info | grep ^Played | cmp -s - /tmp/reader-lab; then echo spoke; fi; rm /tmp/reader-lab'"
+root = true
+expect = "spoke"
 
 # Turned off, the reader is ended, and the desktop and its terminal go
 # on.

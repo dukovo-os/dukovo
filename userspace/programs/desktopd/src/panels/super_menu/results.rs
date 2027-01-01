@@ -143,6 +143,7 @@ impl SuperMenu {
             }
             Target::Setting(id) => desk.place_in_settings(id).map(Text::data),
             Target::File(path) => self.file(path).map(|(item, _)| self.file_line(&item, is_best)),
+            Target::AllFiles(_) if self.found.is_partial() => Some(t!("in-atlas-not-all")),
             Target::AllFiles(_) => Some(t!("in-atlas")),
             Target::Sum(_) => Some(t!("sum-hint")),
         }
