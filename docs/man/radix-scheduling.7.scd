@@ -223,8 +223,9 @@ meanwhile, it stops a whole domain:
   wakes them, and logs warnings. They say which thread asked for how many
   pages, what came of dropping the files' pages, how many pages are free
   and how many wait to be written to a disk, who holds the rest (*Out of
-  memory: pages held: kernel A, page tables B,* and so on), and the domains
-  with the most memory in use (*Out of memory: pages in use by domain: name
+  memory: pages held: kernel A, page tables B,* and so on), how much of the
+  swap areas is in use if one is on (*Out of memory: N of M pages of swap are
+  in use*), and the domains with the most memory in use (*Out of memory: pages in use by domain: name
   A, name B,* and so on, each with those below it). The last names the
   domain: *Out of memory: stopped domain `name` (app class, N pages in use,
   K threads)*.
