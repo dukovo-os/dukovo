@@ -6,10 +6,11 @@
 //! files of the test's own.
 
 use std::fs;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use dukui::testing::{AdministratorQuestion, Answer as Says, TestApp, TestCall, json};
-use settings_file::lately::{Lately, Note};
+use settings_file::lately::{COMPUTER, Changed, Lately, Note};
 
 use super::*;
 use crate::app;
@@ -22,6 +23,12 @@ const FOR_EVERYONE: &str = "settings.set-for-everyone";
 /// What a client hears that takes back what it cannot.
 const NO_CHANGE: &str = "There is no such change of yours that can be taken back, or somebody \
                          changed it since.";
+
+/// Writes `text` into the file `path`, as the system does.
+fn write(path: &Path, text: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
 
 struct Stage {
     app: TestApp,
@@ -79,6 +86,19 @@ impl Stage {
 
     fn lately(&self) -> Lately {
         Lately::read(self.folder.path()).unwrap()
+    }
+
+    /// What is noted of the whole computer's settings: each with what it was
+    /// and what it is, the oldest first.
+    fn of_computer(&self) -> Vec<(String, String, String)> {
+        let lately = self.lately();
+        let notes = lately.notes().iter().filter(|note| note.file == COMPUTER);
+        let word = |value: &Option<Value>| value.as_ref().unwrap().as_str().unwrap().to_owned();
+        let one = |changed: &Changed| {
+            let (from, to) = changed.values.as_ref().expect("what it was is known");
+            (changed.key.join("."), word(from), word(to))
+        };
+        notes.flat_map(|note| note.keys.iter().map(one)).collect()
     }
 
     /// Writes `value` for `key` into the person's file, as an editor does.
@@ -456,9 +476,9 @@ fn a_setting_of_the_computer_has_the_trusted_prompt_and_no_card() {
     let asked = AdministratorQuestion::Plan { plan, client: Some("Test".into()) };
     assert_eq!(stage.app.administrator_question(), Some(asked));
     assert!(!call.is_done());
-    // authd has done it by the time that the answer comes.
-    fs::create_dir_all(keyboard.parent().unwrap()).unwrap();
-    fs::write(keyboard, keymap::setting_text("de")).unwrap();
+    // authd has done the first by the time that the answer comes, and the
+    // second a moment later.
+    write(&keyboard, &keymap::setting_text("de"));
     stage.app.answer_plan(Ok(()));
     assert!(call.result().is_ok(), "{}", call.result().text());
     assert_eq!(stage.app.administrator_question(), None);
@@ -467,6 +487,31 @@ fn a_setting_of_the_computer_has_the_trusted_prompt_and_no_card() {
     stage.app.answer_card(Says::Allow);
     stage.app.settle();
     assert_eq!(layout.result().structured().unwrap()[0]["now"], "de");
+    assert_eq!(
+        stage.of_computer(),
+        [("keyboard.layout", "us", "de"), ("time.automatic", "false", "true")]
+            .map(|(key, from, to)| (key.to_owned(), from.to_owned(), to.to_owned()))
+    );
+}
+
+/// By the time that the command runs, the computer is as the client asked.
+#[test]
+fn what_an_administrator_did_for_a_client_is_no_refusal_and_is_in_the_list() {
+    let mut stage = Stage::new();
+    let session = stage.folder.files().computer.session_settings;
+    for (from, to) in [("off", "7200"), ("7200", "900")] {
+        let call = stage.set_for_everyone(&[("power.sleep", to)]);
+        write(&session, &format!("sleep = {to}\n"));
+        stage.app.answer_plan(Ok(()));
+        stage.app.settle();
+        assert!(call.result().is_ok(), "{}", call.result().text());
+        let last = ("power.sleep".to_owned(), from.to_owned(), to.to_owned());
+        assert_eq!(stage.of_computer().last(), Some(&last));
+    }
+    let who = stage.lately().notes().last().unwrap().who.clone();
+    assert!(matches!(who, Who::Client { name, .. } if name == "Test"));
+    let same = stage.refused(FOR_EVERYONE, of(&[("power.sleep", "900")]));
+    assert_eq!(same, "That is what it is.");
 }
 
 #[test]

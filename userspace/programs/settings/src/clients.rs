@@ -27,15 +27,15 @@
 //! of the files. If a client is told that somebody changed a setting since,
 //! the file held something else than the card said when the person answered.
 
-use std::cell::OnceCell;
-use std::collections::BTreeSet;
+use std::cell::{OnceCell, RefCell};
+use std::collections::{BTreeSet, VecDeque};
 
 use dukui::command::uses;
 use dukui::prelude::*;
 use dukui::{ActsOn, AdministratorPlan, Arguments, NotAdministered, Origin, Stricter};
 use file_work::administrator::SETTINGS_MAX;
 use serde_json::{Value, json};
-use settings_file::lately::{self, Lately, Note, Who};
+use settings_file::lately::{self, Lately, Note, OfComputer, Who};
 
 use crate::ai::{Ai, Can, Setting, settings};
 use crate::change::{self, NotSet, Sets};
@@ -168,7 +168,19 @@ pub struct Clients {
     store: Shared<Store>,
     /// Every setting of the pages, once a client asked for one.
     all: OnceCell<Vec<Setting>>,
+    /// What an administrator was last asked to change for clients, each with
+    /// what the settings were until then: the command that notes it runs once
+    /// it is done.
+    asked: RefCell<VecDeque<Asked>>,
 }
+
+/// What a client would have changed for everyone, and the same with what each
+/// setting was as the administrator was asked.
+type Asked = (Vec<NewValue>, Vec<OfComputer>);
+
+/// How many of those are kept: the prompt asks one question at a time, and a
+/// client that is refused meanwhile is not noted.
+const KEPT_MOST: usize = 8;
 
 /// One setting that a call changes.
 struct Changes<'a> {
@@ -181,7 +193,7 @@ impl Clients {
     /// The settings of `store`.
     #[must_use]
     pub fn new(store: Shared<Store>) -> Clients {
-        Clients { store, all: OnceCell::new() }
+        Clients { store, all: OnceCell::new(), asked: RefCell::default() }
     }
 
     fn all(&self) -> &[Setting] {
@@ -255,6 +267,26 @@ impl Clients {
             Some((its.name.clone(), word_of(&its.can.read(None, value)?)))
         };
         settings.iter().map(one).collect()
+    }
+
+    /// Keeps what `settings` are, which an administrator is asked to change.
+    fn keep(&self, settings: &[NewValue]) {
+        let of_computer = self.of_computer(settings).unwrap_or_default();
+        let were = whole::with_now(&self.store.get(), of_computer);
+        let mut asked = self.asked.borrow_mut();
+        asked.retain(|(kept, _)| kept != settings);
+        asked.truncate(KEPT_MOST - 1);
+        asked.push_front((settings.to_vec(), were));
+    }
+
+    /// What [`Clients::keep`] kept of `settings`, or else what they are to be
+    /// alone.
+    fn kept(&self, settings: &[NewValue], sets: Vec<(String, String)>) -> Vec<OfComputer> {
+        let mut asked = self.asked.borrow_mut();
+        let at = asked.iter().position(|(kept, _)| kept == settings);
+        let kept = at.and_then(|at| asked.remove(at)).map(|(_, were)| were);
+        let unknown = |(key, to)| OfComputer { key, from: None, to };
+        kept.unwrap_or_else(|| sets.into_iter().map(unknown).collect())
     }
 
     /// What an administrator is asked to allow for `settings`, whatever they
@@ -442,6 +474,7 @@ impl Model for Clients {
                     Clients::say(its, &from, &to, on);
                 }
                 if let Some(plan) = self.plan(settings) {
+                    self.keep(settings);
                     on.administrator(plan);
                 }
             }
@@ -521,7 +554,7 @@ impl Model for Clients {
                 };
                 let store = self.store.get();
                 let changing = match who {
-                    Some(client) => Changing::new(&store, client, sets),
+                    Some(client) => Changing::new(&store, client, self.kept(&settings, sets)),
                     None => Changing::by_administrator(&store, sets),
                 };
                 // For a client the prompt asked about it before, and it is done.

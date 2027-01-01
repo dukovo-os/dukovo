@@ -106,8 +106,8 @@ pub(crate) fn has(computer: &Computer, key: &str, value: &str) -> bool {
     }
 }
 
-/// Settings of the whole computer that are about to change, with what each is
-/// until then, for the person's notes ("Changed lately").
+/// Settings of the whole computer that are about to change, or just did, with
+/// what each was until then, for the person's notes ("Changed lately").
 #[derive(Clone, Debug, PartialEq)]
 pub struct Changing {
     home: PathBuf,
@@ -115,17 +115,20 @@ pub struct Changing {
     settings: Vec<OfComputer>,
 }
 
+/// `settings` of the computer of `store`, each by its key and what it is to be,
+/// with what it is now.
+pub(crate) fn with_now(
+    store: &Store,
+    settings: impl IntoIterator<Item = (String, String)>,
+) -> Vec<OfComputer> {
+    let of =
+        |(key, to): (String, String)| OfComputer { from: now(store.computer(), &key), key, to };
+    settings.into_iter().map(of).collect()
+}
+
 impl Changing {
-    /// `settings` of the computer of `store`, each by its key and what it is to
-    /// be, which `who` changes.
-    pub(crate) fn new(
-        store: &Store,
-        who: Who,
-        settings: impl IntoIterator<Item = (String, String)>,
-    ) -> Changing {
-        let from = |key: &str| now(store.computer(), key);
-        let of = |(key, to): (String, String)| OfComputer { from: from(&key), key, to };
-        let settings = settings.into_iter().map(of).collect();
+    /// `settings` of the computer of `store`, which `who` changes.
+    pub(crate) fn new(store: &Store, who: Who, settings: Vec<OfComputer>) -> Changing {
         Changing { home: store.home().to_owned(), who, settings }
     }
 
@@ -137,7 +140,7 @@ impl Changing {
         settings: impl IntoIterator<Item = (String, String)>,
     ) -> Changing {
         let is_person = store.computer().is_administrator(sysapi::process::uid());
-        Changing::new(store, Who::Administrator { is_person }, settings)
+        Changing::new(store, Who::Administrator { is_person }, with_now(store, settings))
     }
 
     /// Does `work`, which makes the change, and notes it if it was made. It

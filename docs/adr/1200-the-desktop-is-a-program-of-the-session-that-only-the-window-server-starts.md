@@ -67,5 +67,8 @@ any program can set to anything.
   protocol.
 - A program that the person starts from a terminal shows as a program, not
   as the app whose command it may be. Its title still says what it is.
+- A command typed in the Run box that is just what a launcher of the
+  system's starts, such as `settings display`, is started by that launcher,
+  so its window is the app's.
 - A desktop of someone else's making cannot take desktopd's place. A bare
   window server, for a kiosk, is one setting away (ADR 1201).

@@ -4,6 +4,8 @@
 //! A page of settings that has an administrator's work done, with a test's
 //! administrator (ADR 1272).
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -15,9 +17,9 @@ use crate::access::Role;
 use crate::command::uses;
 use crate::element::{Element, IntoElement};
 use crate::{
-    ActsOn, AdministratorPlan, AdministratorsWork, App, Attributes, Carried, Commands, Component,
-    Cx, Model, ModelCommands, ModelCx, NotAdministered, Origin, Reason, ServiceAct, Text,
-    UnlockedPage, Url, button, col, text,
+    ActsOn, AdministratorPlan, AdministratorsWork, App, Attributes, Carried, CommandState,
+    Commands, Component, Cx, Model, ModelCommands, ModelCx, NotAdministered, Origin, Reason,
+    ServiceAct, Text, UnlockedPage, Url, button, col, text,
 };
 
 #[derive(Default)]
@@ -231,7 +233,11 @@ fn the_trusted_prompt_goes_with_the_call_of_a_client_that_gives_it_up() {
 }
 
 /// What an app does for a client with no window open.
-struct Services;
+#[derive(Default)]
+struct Services {
+    /// Whether the service is as the command would have it.
+    is_so: Rc<Cell<bool>>,
+}
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 enum Serve {
@@ -270,6 +276,14 @@ impl ModelCommands for Serve {
 impl Model for Services {
     type Command = Serve;
 
+    fn command_state(&self, _: &Serve) -> CommandState {
+        if self.is_so.get() {
+            CommandState::unavailable(Text::verbatim("It is so."))
+        } else {
+            CommandState::available()
+        }
+    }
+
     fn acts_on(&self, command: &Serve, on: &mut ActsOn) {
         if *command == Serve::Restart {
             on.administrator(plan());
@@ -291,8 +305,9 @@ impl Model for Services {
 
 #[test]
 fn a_model_has_an_administrators_work_done_for_a_client_with_no_window() {
-    let app = || App::new("org.dukovo.test").model(Services).window(Page::default);
-    let mut app = TestApp::new(app());
+    let services = Services::default();
+    let app = App::new("org.dukovo.test").model(services).window(Page::default);
+    let mut app = TestApp::new(app);
     let call = app.mcp_call("serve.restart", json!({}));
     assert_eq!(app.administrator_question(), asked(Some("Test")));
     app.answer_plan(Ok(()));
@@ -301,6 +316,23 @@ fn a_model_has_an_administrators_work_done_for_a_client_with_no_window() {
     let call = app.mcp_call("serve.restart", json!({}));
     app.answer_plan(Err(NotAdministered::Canceled));
     assert_eq!(call.result().text(), "The person declined.");
+}
+
+/// The command's state says by then that nothing is left to do, which is what
+/// the client asked for and no refusal.
+#[test]
+fn a_command_runs_after_its_plan_is_done_though_nothing_is_left_to_do() {
+    let services = Services::default();
+    let is_so = Rc::clone(&services.is_so);
+    let app = App::new("org.dukovo.test").model(services).window(Page::default);
+    let mut app = TestApp::new(app);
+    let call = app.mcp_call("serve.restart", json!({}));
+    is_so.set(true);
+    app.answer_plan(Ok(()));
+    assert!(call.result().is_ok(), "{}", call.result().text());
+    let call = app.mcp_call("serve.restart", json!({}));
+    assert_eq!(call.result().text(), "It is so.");
+    assert_eq!(app.administrator_question(), None);
 }
 
 #[test]

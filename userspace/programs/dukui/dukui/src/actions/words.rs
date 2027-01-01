@@ -181,6 +181,11 @@ impl ActsOn {
     /// this plan answers so at once, so the command is written once for a
     /// client and for the person's press. Any other plan is refused in it.
     ///
+    /// By then nothing may be left to change, so neither `command_state` nor
+    /// `acts_on` is asked again, and `run` no longer reads how it was before:
+    /// an app that lists what was changed from what keeps that as it says the
+    /// plan here.
+    ///
     /// The command names
     /// [`uses::SYSTEM_ELEVATE`](crate::command::uses::SYSTEM_ELEVATE) in its
     /// `uses`, or it is refused to clients. Only the programs of the system's

@@ -292,6 +292,11 @@ impl Chain {
         self.first
     }
 
+    /// The terms that the person was asked about its first command on.
+    pub(crate) fn terms(&self) -> &Terms {
+        &self.terms
+    }
+
     /// What the chain's first command answers with.
     pub(crate) fn returns(&self) -> Option<Returns> {
         self.returns

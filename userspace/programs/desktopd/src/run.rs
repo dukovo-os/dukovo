@@ -485,6 +485,8 @@ pub struct Runs {
     /// The IDs of the system's launchers by the names of the programs they
     /// are for.
     launchers: HashMap<String, String>,
+    /// The system's launchers that open a window.
+    opens: Vec<System>,
     /// The commands that are being started, by their request's number.
     starting: HashMap<u32, Asked>,
     /// The number of the last command, and what came of it once it is known.
@@ -504,6 +506,7 @@ impl Runs {
             programs: None,
             windows: HashSet::new(),
             launchers: HashMap::new(),
+            opens: Vec::new(),
             starting: HashMap::new(),
             asked: 0,
             came: None,
@@ -514,8 +517,9 @@ impl Runs {
     /// The system's launchers are `system`.
     pub fn list(&mut self, system: &[System]) {
         let opens = system.iter().filter(|system| !system.launcher.terminal);
+        self.opens = opens.cloned().collect();
         let name = |path: &str| path.rsplit('/').next().unwrap_or_default().to_owned();
-        self.windows = opens.map(|system| name(&system.program)).collect();
+        self.windows = self.opens.iter().map(|system| name(&system.program)).collect();
         // One that runs a command again and again is for that command, which
         // is the last whole path among its words.
         let of = |system: &System| {
@@ -531,6 +535,33 @@ impl Runs {
     pub fn launcher_of(&self, line: &str) -> Option<&str> {
         let program = line.split_whitespace().next()?;
         self.launchers.get(program.rsplit('/').next()?).map(String::as_str)
+    }
+
+    /// The launcher of the system's that starts just what `asked` does, and
+    /// its page if the command names one. What a launcher started shows as
+    /// its app, and what a command started as a program that nobody knows
+    /// (ADR 1200), as all do that run as the administrator.
+    #[must_use]
+    pub fn launch_of(&self, asked: &Asked) -> Option<(String, Option<String>)> {
+        if asked.terminal || asked.how != How::Person || !asked.command.folder.is_empty() {
+            return None;
+        }
+        let (program, arguments) = asked.command.words.split_first()?;
+        let named = self.programs.as_ref().and_then(|programs| programs.0.get(program));
+        // A program of the person's own may have the name of the system's.
+        let path = if named == Some(&true) { self.commands.join(program) } else { program.into() };
+        let command = [&[path.to_str()?.to_owned()], arguments].concat();
+        let page = (!arguments.is_empty()).then(|| arguments.join("/"));
+        let starts = |system: &System, page: Option<&str>| {
+            system.command(page).is_some_and(|starts| starts == command)
+        };
+        self.opens.iter().find_map(|system| {
+            let id = || system.launcher.id.clone();
+            if starts(system, None) {
+                return Some((id(), None));
+            }
+            page.clone().filter(|page| starts(system, Some(page))).map(|page| (id(), Some(page)))
+        })
     }
 
     /// What `line` asks for. A name that starts nothing is found here, so

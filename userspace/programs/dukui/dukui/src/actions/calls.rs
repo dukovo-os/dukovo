@@ -188,7 +188,7 @@ enum Stage {
     /// after.
     Prompts(Asked, Box<Prompting>),
     /// To run, as an administrator allowed this plan and it is done.
-    Administered(Asked, AdministratorPlan),
+    Administered(Asked, AdministratorPlan, Before),
     /// The answer of its query.
     Answers(Answering),
     /// It is over, and a frame is on its way that shows it.
@@ -229,10 +229,20 @@ struct Running {
     canceled: bool,
 }
 
+/// What a command says of what it acts on before any of it is changed.
+#[derive(Clone)]
+struct Before {
+    /// How much stricter than its marks say it is asked about.
+    strict: Option<Stricter>,
+    /// The items it names.
+    items: Vec<Item>,
+}
+
 /// A plan that the trusted prompt asks about.
 struct Prompting {
     chain: Arc<Chain>,
     plan: AdministratorPlan,
+    before: Before,
     came: Rc<RefCell<Option<Result<(), NotAdministered>>>>,
 }
 
@@ -576,9 +586,9 @@ impl Calls {
         open.for_app = Wait::default();
         let (asked, yes) = match &open.stage {
             Stage::Allowed(asked, yes) => (asked.clone(), Some(yes.clone())),
-            Stage::Administered(asked, plan) => {
-                let (asked, plan) = (asked.clone(), plan.clone());
-                return Calls::administered(runtime, open, asked, plan);
+            Stage::Administered(asked, plan, before) => {
+                let (asked, plan, before) = (asked.clone(), plan.clone(), before.clone());
+                return Calls::administered(runtime, open, asked, plan, before);
             }
             Stage::ReadAllowed(to, yes) => {
                 let (to, yes) = (*to, yes.clone());
@@ -756,55 +766,50 @@ impl Calls {
         } else if person_first(runtime, desk, open, to, now) {
             return Err(Halt::Waits);
         }
-        let strict = acted_on.how_strict();
+        let before = Before { strict: acted_on.how_strict(), items: runtime.items_of(to, command) };
         if let Some(plan) = acted_on.plan() {
             let (called, plan) = (open.called(runtime), plan.clone());
-            let chain = Arc::new(Chain::called(called, command).raised(strict));
+            let chain = Arc::new(Chain::called(called, command).raised(before.strict));
             let came = Rc::new(RefCell::new(None));
             let slot = Rc::clone(&came);
             runtime.asks_before(to, &chain, plan.clone(), move |answer| {
                 *slot.borrow_mut() = Some(answer);
             });
-            return Ok(Stage::Prompts(asked, Box::new(Prompting { chain, plan, came })));
+            return Ok(Stage::Prompts(asked, Box::new(Prompting { chain, plan, before, came })));
         }
         let called = open.called(runtime);
-        Ok(Calls::begin(runtime, asked, called, strict))
+        Ok(Calls::begin(runtime, asked, called, before))
     }
 
     /// Runs the command of `open` once `plan` is done, which was all that it
-    /// changes. One whose target is gone has nothing left to do.
+    /// changes, with what it said `before` that. One whose target is gone has
+    /// nothing left to do.
     fn administered(
         runtime: &mut Runtime,
         open: &Open,
         asked: Asked,
         plan: AdministratorPlan,
+        before: Before,
     ) -> Result<Stage, Halt> {
         if runtime.state_at(asked.to, &*asked.command).is_none() {
             return Err(Halt::ends(End::Done { undo: None }));
         }
-        let strict = runtime.acted_on(asked.to, &*asked.command).how_strict();
         let called = ClientCall { administered: Some(plan), ..open.called(runtime) };
-        Ok(Calls::begin(runtime, asked, called, strict))
+        Ok(Calls::begin(runtime, asked, called, before))
     }
 
-    /// Runs the command of `asked` for the client's call `called`, which is as
-    /// strict as its marks and `strict` say.
-    fn begin(
-        runtime: &mut Runtime,
-        asked: Asked,
-        called: ClientCall,
-        strict: Option<Stricter>,
-    ) -> Stage {
+    /// Runs the command of `asked`, which said `before` what it acts on, for the
+    /// client's call `called`.
+    fn begin(runtime: &mut Runtime, asked: Asked, called: ClientCall, before: Before) -> Stage {
         let Asked { to, command, history } = asked;
         let attributes = command.attributes();
-        let before = runtime.items_of(to, &*command);
-        let chain = Arc::new(Chain::called(called, &*command).raised(strict));
+        let chain = Arc::new(Chain::called(called, &*command).raised(before.strict));
         runtime.run_call(to, command.clone_command(), &chain, history);
         Stage::Runs(Box::new(Running {
             to,
             command,
             chain,
-            before,
+            before: before.items,
             long: attributes.long,
             returns: attributes.returns,
             views: attributes.view,
@@ -860,7 +865,8 @@ impl Calls {
                     match came {
                         None => self.open.push(open),
                         Some(Ok(())) => {
-                            open.stage = Stage::Administered(asked.clone(), prompting.plan.clone());
+                            let (plan, before) = (prompting.plan.clone(), prompting.before.clone());
+                            open.stage = Stage::Administered(asked.clone(), plan, before);
                             open.looked = false;
                             self.open.push(open);
                         }

@@ -27,7 +27,6 @@ tiles = tiles
 across = Across
 down = Down
 mines = Mines
-tiles = tiles
 share = · { $share }
 own-size-about = From 5 × 5 to 40 × 24, a tenth to a quarter mines.
 best-for = Best for these choices: { $time } on { $day } · { $won } of { $played } cleared

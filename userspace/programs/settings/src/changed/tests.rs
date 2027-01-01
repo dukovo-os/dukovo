@@ -12,7 +12,7 @@ use super::*;
 use crate::computer::Outcome;
 use crate::store::tests::{Running, another_sets, set};
 use crate::tests::Folder;
-use crate::whole::Changing;
+use crate::whole::{Changing, with_now};
 
 const SIZE: Key = Key::Desktop("taskbar.size");
 const HIDE: Key = Key::Desktop("taskbar.hide");
@@ -150,7 +150,8 @@ fn a_setting_of_the_computer_is_said_with_the_administrator_who_allowed_it() {
     assert!(Lately::read(folder.path()).unwrap().notes().is_empty(), "nothing was changed");
     assert_eq!(zone.made_by(|| Outcome::Done), Outcome::Done);
     let person = Who::Administrator { is_person: true };
-    Changing::new(&running.store.get(), person, sets("power.lid-close", "lock")).note();
+    let lid = with_now(&running.store.get(), sets("power.lid-close", "lock"));
+    Changing::new(&running.store.get(), person, lid).note();
     running.run(StoreCommand::Reread);
     running.app.settle();
     let said = said(&running);

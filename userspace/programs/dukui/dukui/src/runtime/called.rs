@@ -262,6 +262,7 @@ impl Runtime {
             window,
             history: history.filter(|_| window.is_none()),
             joins: Some(step),
+            is_done: chain.call().is_some_and(|call| call.administered.is_some()),
             ..Queued::new(to, command, Arc::clone(chain))
         }]);
         let by = chain.call().map(|call| call.client.name.clone());

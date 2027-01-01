@@ -125,19 +125,18 @@ impl Statistics {
         let muted = |words: Text| text(words).color(Token::Muted).into_element();
         let tiles =
             || grid_auto(TILE, self.numbers().into_iter().enumerate().map(tile)).spacing(9.0);
-        let table = || {
-            self.table().map_or_else(
-                || muted(t!("no-games-yet")),
-                |table| table.into_element().accessible_name(t!("statistics-results")),
-            )
+        let results = || {
+            let table = self.table()?.into_element();
+            Some(table.accessible_name(t!("statistics-results")))
         };
+        let table = || results().unwrap_or_else(|| muted(t!("no-games-yet")));
         match self.sheet {
             Sheet::All => {
                 let book = self.book.get();
                 let helped = book.results.helped.played;
                 let helped = (helped > 0).then(|| muted(t!("helped-games", games = helped)));
                 // Where there are none, the words for the last games say so.
-                col![title, tiles(), last_games(&book.results), self.table(), helped]
+                col![title, tiles(), last_games(&book.results), results(), helped]
             }
             Sheet::Times => {
                 let sizes = [BoardSize::Small, BoardSize::Medium, BoardSize::Large];

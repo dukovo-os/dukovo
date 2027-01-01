@@ -449,6 +449,10 @@ pub(crate) struct Queued {
     /// On the first command of an undo or a redo: what its inverses
     /// record.
     replay: Option<Replay>,
+    /// Whether what it asks for is done: a client's command whose plan an
+    /// administrator allowed first. Its state and what it acts on were asked
+    /// before that, and would say by now that nothing is left to do.
+    is_done: bool,
     /// The person's yes, for a command that waited for one.
     yes: Option<asking::Yes>,
     /// On the first command of a group that was held: how many times the
@@ -596,6 +600,7 @@ impl Queued {
             inverse: false,
             edit_by: None,
             replay: None,
+            is_done: false,
             yes: None,
             releases: 0,
             landing: None,
@@ -2723,8 +2728,11 @@ impl Runtime {
         let attributes = item.command.attributes();
         let mut terms = Terms::of(&*item.command);
         // What the values say counts where somebody else's chain is held to
-        // what the person allowed.
-        if item.chain.is_outside() {
+        // what the person allowed. Of a command whose plan is done they said
+        // it before, and the chain begins with it.
+        if item.is_done {
+            terms = item.chain.terms().clone();
+        } else if item.chain.is_outside() {
             terms = terms.raised(self.strictness_of(item.to, &*item.command));
         }
         item.chain.note_reached(id, &terms);
@@ -2744,7 +2752,7 @@ impl Runtime {
         // A test's record says which commands name nothing they act on, for
         // the bundle build to warn about.
         #[cfg(feature = "testing")]
-        {
+        if !item.is_done {
             let mut acts = ActsOn::new();
             self.acts_on_of(item.to, &*item.command, &mut acts);
             if acts.is_empty() {
@@ -2757,7 +2765,7 @@ impl Runtime {
         }
         if !attributes.internal {
             match self.command_state(&item) {
-                Some(state) if state.is_available() => {}
+                Some(state) if state.is_available() || item.is_done => {}
                 Some(state) => {
                     let reason = state.reason().cloned().unwrap_or_else(crate::text::no_answer);
                     self.refuse(item, reason, !state.is_gone(), queue);

@@ -259,6 +259,45 @@ fn what_only_a_shell_does_is_refused_in_words() {
 }
 
 #[test]
+fn a_command_that_a_launcher_starts_as_well_is_started_by_it() {
+    let mut there = There::new();
+    let mut settings = system("settings", "Settings", "settings", &[], false);
+    settings.pages = vec!["display".into(), "drives".into()];
+    there.runs.list(&[systems().to_vec(), vec![settings]].concat());
+    let listed = there.runs.programs.as_deref().map(|programs| programs.0.clone());
+    let with = |own: bool| {
+        let programs = listed.clone().into_iter().flatten();
+        Some(Arc::new(Programs(programs.chain([("settings".to_owned(), !own)]).collect())))
+    };
+    there.runs.programs = with(false);
+    let asks = |there: &There, line: &str| {
+        let Wanted::Command(command, terminal) = there.wanted(line) else { panic!("{line}") };
+        Asked { command, terminal, ..asked(1, line) }
+    };
+    let by = |page: Option<&str>| Some(("settings".to_owned(), page.map(str::to_owned)));
+    for (line, launch) in [
+        ("settings", by(None)),
+        ("settings display", by(Some("display"))),
+        ("/system/commands/settings drives sda", by(Some("drives/sda"))),
+        // What the launcher does not start, or starts in a terminal.
+        ("settings --list", None),
+        ("settings drives sda now", None),
+        ("log -f", None),
+    ] {
+        assert_eq!(there.runs.launch_of(&asks(&there, line)), launch, "{line}");
+    }
+    let display = asks(&there, "settings display");
+    for other in
+        [Asked { terminal: true, ..display.clone() }, Asked { how: How::Administrator, ..display }]
+    {
+        assert_eq!(there.runs.launch_of(&other), None, "{other:?}");
+    }
+    // One of the person's own by that name is not the system's.
+    there.runs.programs = with(true);
+    assert_eq!(there.runs.launch_of(&asks(&there, "settings display")), None);
+}
+
+#[test]
 fn a_command_has_the_icon_of_the_launcher_that_is_for_it() {
     let there = There::new();
     assert_eq!(there.runs.launcher_of("network show"), Some("network"));

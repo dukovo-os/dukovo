@@ -198,6 +198,7 @@ fn for_everyone(vm: &mut Vm, alice: u64) -> Result<(), String> {
     }
     prompted(vm)?;
     vm.type_text(&format!("{ALICE_PASSWORD}\n"))?;
+    hears(vm, "everyone", "\"done\":true")?;
     hears(vm, "sleeps", &format!("\"now\":\"{SLEEP}\""))?;
     no_card(vm, from)
 }
