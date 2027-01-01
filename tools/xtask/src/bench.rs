@@ -2255,6 +2255,7 @@ fn linux_vm_numbers(
         qmp: Some(dir.join("linux.qmp")),
         extra: disk_args(dir, btrfs)?,
         write_log: None,
+        keeps_image: false,
         direct: Some(DirectBoot {
             kernel: kernel.to_path_buf(),
             initrd: initrd.to_path_buf(),
@@ -2504,6 +2505,7 @@ fn radix_numbers(
         qmp: Some(dir.join("bench.qmp")),
         extra: accel.extra(),
         write_log: None,
+        keeps_image: false,
         direct: None,
     };
     let mut vm = pin::start(ctx, &machine, dir, "bench", TIMEOUT)?;
@@ -2559,6 +2561,7 @@ fn radix_posix_numbers(
         qmp: Some(dir.join("posix-bench.qmp")),
         extra,
         write_log: None,
+        keeps_image: false,
         direct: None,
     };
     let mut vm = pin::start(ctx, &machine, dir, "posix-bench", TIMEOUT)?;
@@ -2670,6 +2673,7 @@ fn radix_display_numbers(
         qmp: Some(dir.join("display-bench.qmp")),
         extra,
         write_log: None,
+        keeps_image: false,
         direct: None,
     };
     let mut vm = pin::start(ctx, &machine, dir, "display-bench", TIMEOUT)?;
@@ -2716,6 +2720,7 @@ fn linux_display_numbers(
         qmp: Some(dir.join("linux-display.qmp")),
         extra: display_devices().into(),
         write_log: None,
+        keeps_image: false,
         direct: Some(DirectBoot {
             kernel: kernel.to_path_buf(),
             initrd: initrd.to_path_buf(),

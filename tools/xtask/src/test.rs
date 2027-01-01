@@ -137,6 +137,12 @@ pub const FIRST_BOOT_ONLY: &str = "<first boot only>";
 /// guest writes to it): an installed system's second boot keeps its root
 /// and its slot state.
 pub const AS_IT_WAS: &str = "<as it was>";
+/// In a case's `qemu`, what the second boot writes to the disk that Dukovo
+/// was installed on stays there, so that the host's check of it
+/// ([`Disk::check`]) sees it. Without this it is dropped, and the check
+/// sees the disk as the install left it. The boot has to end with the
+/// system off.
+pub const KEEPS_DISK: &str = "<keeps disk>";
 /// In a case's `qemu`, the machine runs as under Hyper-V (ADR 0423):
 /// with KVM, its CPU has [`HYPERV_CPU`]'s enlightenments and the machine
 /// QEMU's VMBus with [`HYPERV_DEVICES`] on it. Without KVM, whose SynIC
@@ -5838,6 +5844,8 @@ fn run_case(
             *arg = ipmi_bmc_device(dir)?;
         }
     }
+    let keeps_image = extra.iter().any(|arg| arg == KEEPS_DISK);
+    extra.retain(|arg| arg != KEEPS_DISK);
     let hyperv = extra.iter().any(|arg| arg == HYPERV);
     extra.retain(|arg| arg != HYPERV);
     let hyperv = hyperv && kvm && case.cpu_model.is_none();
@@ -6027,6 +6035,7 @@ fn run_case(
         qmp: Some(qmp.clone()),
         extra: without_disk(&extra, 0),
         write_log: None,
+        keeps_image,
         direct: None,
     });
     let machine_with = |extra: Vec<String>| Machine {
@@ -6045,6 +6054,7 @@ fn run_case(
         qmp: Some(qmp.clone()),
         extra,
         write_log: replaying.and_then(|replaying| replaying.write_log.clone()),
+        keeps_image: false,
         direct: None,
     };
     // The second boot's machine lacks what was the first boot's alone.
@@ -6084,6 +6094,7 @@ fn run_case(
             qmp: Some(dir.join(format!("{}-peer.qmp", case.name))),
             extra: extra.to_vec(),
             write_log: None,
+            keeps_image: false,
             direct: None,
         })
     };

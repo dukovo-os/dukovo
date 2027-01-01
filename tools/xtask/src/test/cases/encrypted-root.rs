@@ -40,6 +40,7 @@ pub const CASE: Case = Case {
     image: TestImage::Live,
     cpu_model: None,
     qemu: &[
+        KEEPS_DISK,
         "-chardev",
         TPM_LINE,
         "-tpmdev",
