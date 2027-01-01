@@ -209,7 +209,8 @@ impl<T: Document> Doc<T> {
     }
 
     /// Saves it over its file, as File > Save does: for a command that a
-    /// client has the app run. It does nothing for a document with no file.
+    /// client has the app run. It does nothing for a document with no file,
+    /// and a file that is gone is made again only if the person saves it.
     /// How it goes, [`doc_states`] tells.
     pub fn save<C: Component>(&self, cx: &mut Cx<C>) {
         cx.send(&self.0, Act::Save);

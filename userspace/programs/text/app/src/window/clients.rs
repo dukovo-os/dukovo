@@ -174,6 +174,8 @@ impl Editor {
                     || !self.has_text()
                 {
                     self.refuse(t!("text-client-not-saved-here"), cx);
+                } else if self.doc.state() == DocState::Conflict {
+                    self.refuse(t!("text-client-file-changed"), cx);
                 } else if self.doc.state() == DocState::Saving {
                     self.refuse(t!("text-client-busy"), cx);
                 } else if !self.is_saved() || self.doc.begins_file() {

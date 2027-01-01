@@ -881,6 +881,10 @@ impl<T: Document> Open<T> {
         cx.touched(Touched::Status);
         let (Some(to), Some(saves)) = (to, &mut self.saves) else { return };
         saves.moved_meanwhile = false;
+        if matches!(to, To::File { .. }) && saves.saving.is_held_by(Hold::Gone) && !saves.over {
+            // A client wants it saved, and the person did not say so.
+            return self.writes(self.copy(), disk::To::Not(NotWritten::Gone.into()), cx);
+        }
         if matches!(to, To::File { by_person: true, .. }) {
             self.told.saved = None;
             if saves.asks_others() {
@@ -925,11 +929,13 @@ impl<T: Document> Open<T> {
         self.saves()?.draft_to_write(words, &name, detail.as_ref())
     }
 
-    /// The person saves it over its file.
+    /// The person saves it over its file, or a client or a web page does.
     pub(super) fn save(&mut self, cx: &mut ModelCx<Open<T>>) {
         self.finish(cx);
         if let Some(saves) = &mut self.saves
             && saves.saving.is_held_by(Hold::Gone)
+            // What was taken away comes back only as the person says so.
+            && !cx.core.chain.leaves_marks()
         {
             saves.writes_over(cx.now());
         }

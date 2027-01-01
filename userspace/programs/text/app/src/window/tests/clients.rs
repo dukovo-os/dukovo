@@ -279,11 +279,32 @@ fn a_file_that_gets_a_private_name_while_it_is_open_is_told_of_no_more() {
 
 #[test]
 fn a_client_hears_that_a_file_that_is_gone_was_not_saved() {
-    let (mut app, _folder, file) = shared_file("colors.json", COLORS);
-    let document = documents(&mut app).remove(0);
-    change_colors(&mut app);
-    fs::remove_file(file.path()).unwrap();
-    let saved = allow(&mut app, "text.save-file", json!({ "document": document["document"] }));
-    assert!(saved.is_error() && saved.text().contains("not all"), "{}", saved.text());
-    assert!(!file.path().exists());
+    for is_known in [false, true] {
+        let (mut app, _folder, file) = shared_file("colors.json", COLORS);
+        let document = documents(&mut app).remove(0);
+        change_colors(&mut app);
+        fs::remove_file(file.path()).unwrap();
+        if is_known {
+            wait_for(&mut app, "the file is gone", |app| app.has(Role::Button, "Save it again"));
+        }
+        let saved = allow(&mut app, "text.save-file", json!({ "document": document["document"] }));
+        assert!(saved.is_error() && saved.text().contains("not all"), "{}", saved.text());
+        assert!(!file.path().exists());
+    }
+}
+
+#[test]
+fn a_client_hears_that_another_program_changed_the_file_too() {
+    for is_known in [false, true] {
+        let (mut app, _folder, file) = shared_file("colors.json", COLORS);
+        let document = documents(&mut app).remove(0);
+        change_colors(&mut app);
+        fs::write(file.path(), "{}\n").unwrap();
+        if is_known {
+            wait_for(&mut app, "another's change", |app| app.has(Role::Button, "Keep mine"));
+        }
+        let saved = allow(&mut app, "text.save-file", json!({ "document": document["document"] }));
+        assert!(saved.is_error() && saved.text().contains("Another program"), "{}", saved.text());
+        assert_eq!(fs::read_to_string(file.path()).unwrap(), "{}\n");
+    }
 }
