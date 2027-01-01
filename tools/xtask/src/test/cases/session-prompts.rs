@@ -55,7 +55,7 @@ pub const CASE: Case = Case {
     second: Some(SecondBoot { cmdline: "lockdep", before: nothing_between, script: prompts }),
 };
 
-fn set_up_first(vm: &mut Vm, case: &Case) -> Result<(), String> {
+pub(super) fn set_up_first(vm: &mut Vm, case: &Case) -> Result<(), String> {
     // Zero is never, for lock_after and for both screens' times.
     set_up(vm, case, 0, &["screen-off = 0", "sign-in-screen-off = 0"])
 }

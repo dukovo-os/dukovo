@@ -1877,6 +1877,10 @@ security-keys userspace/programs/systools/src/authd/ userspace/programs/systools
 security-keys userspace/programs/systools/src/account/ userspace/programs/systools/src/elevate.rs
 security-keys userspace/programs/systools/src/login.rs userspace/programs/consoled/
 security-keys userspace/posix/pkcs11/ userspace/posix/pkcs11test.c
+session-key userspace/programs/security-key/ userspace/programs/virtual-key/ userspace/programs/keysd/
+session-key userspace/programs/sessiond/ userspace/programs/session-screens/ userspace/programs/accounts/
+session-key userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/ userspace/programs/systools/src/elevate.rs
+session-key tools/xtask/src/security_key.rs tools/xtask/src/security_key/ tools/xtask/src/usbredir.rs
 security-keys tools/xtask/src/security_key.rs tools/xtask/src/security_key/ tools/xtask/src/usbredir.rs
 encrypted-key userspace/programs/security-key/ userspace/programs/virtual-key/ userspace/programs/unlock-root/
 encrypted-key userspace/programs/root-encryption/ userspace/programs/keysd/ userspace/programs/systools/src/encrypt.rs

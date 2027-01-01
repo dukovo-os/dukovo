@@ -40,8 +40,8 @@ pub(super) mod words {
 }
 
 /// The security key's PIN, which the test sets, and one it does not have.
-const PIN: &str = "2468";
-const WRONG_PIN: &str = "1357";
+pub(super) const PIN: &str = "2468";
+pub(super) const WRONG_PIN: &str = "1357";
 /// The card's PIN, as the virtual card is made.
 const CARD_PIN: &str = "123456";
 
@@ -205,7 +205,7 @@ fn found(vm: &mut Vm) -> Result<(), String> {
 }
 
 /// The key gets a PIN and is registered for alice's sign-in and elevate.
-fn registered(vm: &mut Vm, key: &SecurityKey) -> Result<(), String> {
+pub(super) fn registered(vm: &mut Vm, key: &SecurityKey) -> Result<(), String> {
     run(vm, "security-key pin fido0")?;
     shows(vm, "security-key list", &[words::PIN_SET])?;
     key.touch_when_it_blinks(true);
@@ -224,7 +224,7 @@ fn give_the_pin(vm: &mut Vm, pin: &str) -> Result<(), String> {
 }
 
 /// Touches the key once it blinks.
-fn touch(key: &SecurityKey) -> Result<(), String> {
+pub(super) fn touch(key: &SecurityKey) -> Result<(), String> {
     key.wait_for_touch(Duration::from_secs(30))?;
     key.touch();
     Ok(())

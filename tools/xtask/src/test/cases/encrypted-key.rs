@@ -36,6 +36,7 @@ pub const CASE: Case = Case {
     // The key's own controller, as the start from the disk has no stick's.
     // The stick's boot has it too, with nothing plugged into it.
     qemu: &[
+        KEEPS_DISK,
         "-chardev",
         SECURITY_KEY_LINE,
         "-device",
