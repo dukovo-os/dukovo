@@ -12,6 +12,8 @@
 //!   ten times as fast, and in software elsewhere.
 //! - [`device::Encrypted`] is the encrypted part as a block device of its
 //!   own, which a filesystem mounts from or the kernel swaps to.
+//! - [`convert::Converting`] is one whose filesystem is being encrypted in
+//!   place while it is used, and [`record`] how far that has come.
 //!
 //! What a LUKS header says, and how a passphrase opens it, is for programs
 //! (`userspace/programs/luks`): the kernel is given the key and where the
@@ -26,7 +28,10 @@
 extern crate std;
 
 #[cfg(any(test, feature = "device"))]
+pub mod convert;
+#[cfg(any(test, feature = "device"))]
 pub mod device;
+pub mod record;
 pub mod soft;
 #[cfg(any(test, feature = "device"))]
 pub mod xts;

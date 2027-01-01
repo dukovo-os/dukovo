@@ -51,6 +51,8 @@ pub enum OpenError {
     Spec,
     /// The key does not.
     Key(KeyError),
+    /// An encryption in place has no record that the key authenticates.
+    Record,
     /// Memory ran out.
     NoMemory,
 }
