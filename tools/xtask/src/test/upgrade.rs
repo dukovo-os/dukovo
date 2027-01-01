@@ -32,9 +32,10 @@
 //! file left out, since the slot it is staged from is the old release's.
 //! *sysupdate stage* builds it into slot B, the restart tries it, and it
 //! proves itself; each thing is checked again, the app's data among them
-//! as its run counts on. Spark has brought the settings up to date (ADR
-//! 1362): *authd*'s service file has what the new release needs of it, and
-//! the edit, and *netd*'s, never edited, is the new release's own.
+//! as its run counts on. Spark has brought the settings up to date, where
+//! the old release's default ones are older (ADR 1362): *authd*'s service
+//! file has what the new release needs of it, and the edit, and *netd*'s,
+//! never edited, is the new release's own.
 //! *sysupdate verify* reads the slot back against the signed list.
 //! *sysupdate rollback --keep-settings* makes the old release the default;
 //! it starts with the service files it had, and each thing is checked once
@@ -59,7 +60,19 @@ use crate::fixture::release;
 /// The releases the machine can be installed from, with a fixture each
 /// (`./ob fixture release VERSION`): a case of each is made under both
 /// firmware types. The list grows as releases are tagged.
-pub const FIXTURE_RELEASES: [&str; 2] = ["0.15.0", "1.0.0-alpha.1"];
+pub const FIXTURE_RELEASES: [&str; 3] = ["0.15.0", "1.0.0-alpha.1", "1.0.0-alpha.2"];
+
+/// Those of them whose default settings this build brings up to date (ADR
+/// 1362), with another service file for *authd*. That of the later ones has
+/// what this build needs, and Spark may have nothing to bring.
+const OLDER_SETTINGS: [&str; 2] = ["0.15.0", "1.0.0-alpha.1"];
+
+/// The releases whose Btrfs can refuse a write on a disk with room for it,
+/// as it still counts data that was written back in the same moment.
+const ROOM_LOST: [&str; 2] = ["1.0.0-alpha.2", "1.0.0-alpha.3"];
+
+/// What they say then, without its spaces.
+const DISK_FULL: &str = "Nospaceleftondevice";
 
 /// What a case's name starts with, before the release.
 const PREFIX: &str = "update-from-";
@@ -495,20 +508,22 @@ fn check_steps(runs: u32) -> Vec<(String, Vec<String>)> {
     ]
 }
 
-/// What the service files are, on this build (`new`) or on the old
-/// release: *netd*'s, never edited, is the running release's own, and
-/// *authd*'s, whose processor share the fill edited, has the edit with what
-/// this build needs of it (`people`, for the sessions it starts, in place
-/// of the `domain` of older ones), and is the very file the fill left on
-/// the old release.
-fn service_files(new: bool) -> (String, [&'static str; 2]) {
-    let authd = if new {
-        format!(
-            "f={SERVICES}/authd.toml; grep -q \"^cpu_weight = 300\" $f && grep -q \"^people = \
-             true\" $f && ! grep -q ^domain $f && test -e $f.before"
-        )
-    } else {
-        "sha256sum -c /system/settings/authd.sha256 > /dev/null".into()
+/// What the service files are, on this build, updated from the release
+/// `updated`, or on the old release: *netd*'s, never edited, is the running
+/// release's own, and *authd*'s, whose processor share the fill edited, has
+/// the edit with what this build needs of it (`people`, for the sessions it
+/// starts, in place of the `domain` of [`OLDER_SETTINGS`], whose file is
+/// kept beside it), and is the very file the fill left on the old release.
+fn service_files(updated: Option<&str>) -> (String, [&'static str; 2]) {
+    let authd = match updated {
+        Some(old) => {
+            let kept = if OLDER_SETTINGS.contains(&old) { " && test -e $f.before" } else { "" };
+            format!(
+                "f={SERVICES}/authd.toml; grep -q \"^cpu_weight = 300\" $f && grep -q \"^people \
+                 = true\" $f && ! grep -q ^domain $f{kept}"
+            )
+        }
+        None => "sha256sum -c /system/settings/authd.sha256 > /dev/null".into(),
     };
     let look = format!(
         "{authd} && echo \"authd file: $((6 * 7))\"; cmp {SERVICES}/netd.toml \
@@ -518,9 +533,9 @@ fn service_files(new: bool) -> (String, [&'static str; 2]) {
 }
 
 /// Checks each thing the fill made, as the `runs`th time the app runs, on
-/// this build (`new`) or on the old release.
-fn check(vm: &mut Vm, runs: u32, new: bool) -> Result<(), String> {
-    let (command, shown) = service_files(new);
+/// this build, updated from the release `updated`, or on the old release.
+fn check(vm: &mut Vm, runs: u32, updated: Option<&str>) -> Result<(), String> {
+    let (command, shown) = service_files(updated);
     run_within(vm, &command, &shown, CHECK_SECONDS)
         .map_err(|err| format!("check {runs}: {err}"))?;
     for (command, shown) in check_steps(runs) {
@@ -543,16 +558,21 @@ fn restart(vm: &mut Vm) -> Result<(), String> {
     vm.expect("spark: asked to restart the machine")
 }
 
-/// Stages this build from the disk of the full repository; on a failure,
-/// says what root finds of that disk, and what the serial log says of it.
-fn stage(vm: &mut Vm, version: &str) -> Result<(), String> {
-    run(
-        vm,
-        &as_root(&format!("sysupdate stage {UPDATES}/{FULL}")),
-        // As much of the line as a screen of 80 columns shows on one row.
-        &[&format!("sysupdate: staged Dukovo {version} in slot B: it starts at the next")],
-    )
-    .map_err(|err| format!("{err}\n{}", what_is_there(vm)))
+/// Stages this build from the disk of the full repository, the release
+/// `old` running; on a failure, says what root finds of that disk, and what
+/// the serial log says of it. A release of [`ROOM_LOST`] that says its disk
+/// is full stages once more, as a person is told to.
+fn stage(vm: &mut Vm, version: &str, old: &str) -> Result<(), String> {
+    let command = as_root(&format!("sysupdate stage {UPDATES}/{FULL}"));
+    // As much of the line as a screen of 80 columns shows on one row.
+    let staged = format!("sysupdate: staged Dukovo {version} in slot B: it starts at the next");
+    let mut done = run(vm, &command, &[&staged]);
+    // The line may go on in the next row, and no row ends in a space.
+    let full = |rows: Vec<String>| rows.concat().replace(' ', "").contains(DISK_FULL);
+    if done.is_err() && ROOM_LOST.contains(&old) && vm.screen().is_ok_and(full) {
+        done = run(vm, &command, &[&staged]);
+    }
+    done.map_err(|err| format!("{err}\n{}", what_is_there(vm)))
 }
 
 /// What root sees of the disk of the full repository, one line, and the
@@ -585,7 +605,9 @@ fn what_is_there(vm: &mut Vm) -> String {
 fn try_update(vm: &mut Vm, version: &str, old: &str) -> Result<(), String> {
     restart(vm)?;
     vm.expect("spark: started slot b, @system.b")?;
-    vm.expect("spark: brought the settings up to date with this release: ")?;
+    if OLDER_SETTINGS.contains(&old) {
+        vm.expect("spark: brought the settings up to date with this release: ")?;
+    }
     vm.expect("; tty1 is shown")?;
     vm.expect(&format!("sysupdate: slot B (Dukovo {version}) is an update being tried"))?;
     vm.expect(&format!(
@@ -727,11 +749,11 @@ fn update_and_back(vm: &mut Vm, case: &Case) -> Result<(), String> {
     for (command, shown) in fill_steps() {
         run(vm, &command, &shown)?;
     }
-    check(vm, 1, false)?;
+    check(vm, 1, None)?;
 
     // The update, tried and proved, with all of it kept.
     vm.expect_anywhere(&format!("spark: mounted the FAT filesystem of vda at {UPDATES}"))?;
-    stage(vm, &version)?;
+    stage(vm, &version, old)?;
     try_update(vm, &version, old)?;
     run(
         vm,
@@ -742,7 +764,7 @@ fn update_and_back(vm: &mut Vm, case: &Case) -> Result<(), String> {
             "Next start: slot B",
         ],
     )?;
-    check(vm, 2, true)?;
+    check(vm, 2, Some(old))?;
     run(
         vm,
         &as_root(&format!("sysupdate verify {UPDATES}/{FULL}")),
@@ -764,19 +786,19 @@ fn update_and_back(vm: &mut Vm, case: &Case) -> Result<(), String> {
         &as_root("sysupdate status"),
         &[&format!("Running:  slot A, Dukovo {old}"), "Next start: slot A"],
     )?;
-    check(vm, 3, false)?;
+    check(vm, 3, None)?;
     console_store(vm)?;
 
     // The update again, over the slot the first one left, and broken.
-    stage(vm, &version)?;
+    stage(vm, &version, old)?;
     break_update(vm)?;
     try_broken(vm, &version, old)?;
-    check(vm, 4, false)?;
+    check(vm, 4, None)?;
 
     // Whole, it proves itself, and the desktop signs a person in.
-    stage(vm, &version)?;
+    stage(vm, &version, old)?;
     try_update(vm, &version, old)?;
-    check(vm, 5, true)?;
+    check(vm, 5, Some(old))?;
     desktop(vm)?;
     vm.press(&["ctrl-alt-f1"])?;
     sign_in(vm)?;
