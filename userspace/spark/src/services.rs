@@ -262,6 +262,14 @@ pub fn parse(name: &str, text: &str, over: Option<&Override>) -> Result<Spec, St
     if !file.certificates.is_empty() && !linked {
         after.push(service::CERTD.to_string());
     }
+    // One that reads the machine's secrets starts after they are opened.
+    // Backup reads its keys itself.
+    let linked = [&file.requires, &file.wants, &after]
+        .iter()
+        .any(|names| names.iter().any(|name| name == service::SECRETS));
+    if (!file.secrets.is_empty() || name == "backup") && !linked {
+        after.push(service::SECRETS.to_string());
+    }
     Ok(Spec {
         name: name.to_string(),
         description: file.description,

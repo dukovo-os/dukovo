@@ -119,6 +119,51 @@ export async function show(view) {
     },
     draw,
   });
-  view.main.append(h('div', { class: 'sec' }, card.element));
-  await reader.load();
+  const secrets = secretsCard(view, dialogs);
+  view.main.append(h('div', { class: 'sec' }, card.element, secrets.card.element));
+  await Promise.all([reader.load(), secrets.reader.load()]);
+}
+
+/** Whether the TPM seals the secrets kept on the disk (ADR 0985). */
+function secretsCard(view, dialogs) {
+  const card = makeCard('secrets', 'Secrets on this disk');
+  let reader = null;
+  const button = (on, label) => h('button', {
+    class: 'btn', type: 'button', 'data-action': `encryption-secrets-${on ? 'on' : 'off'}`,
+    onclick: async (event) => {
+      const where = { button: event.currentTarget, errors: card.errors };
+      if (!(await unlocked(view, on ? 'seal the secrets' : 'stop sealing the secrets'))) return;
+      await (await dialogs()).sealSecrets(view, reader, on, where);
+    },
+  }, label);
+
+  function draw(report) {
+    if (!report.sealed) {
+      return [
+        h('p', {}, 'The secrets of services and the keys of backups are files that only root reads.'),
+        report.why_not
+          ? h('p', {}, `The TPM does not seal them: ${report.why_not}`)
+          : h('div', { class: 'btns' }, button(true, 'Seal them with the TPM…')),
+      ];
+    }
+    return [
+      h('p', {}, 'The TPM seals the secrets of services and the keys of backups.'),
+      report.locked
+        ? h('div', { class: 'banner warn' }, icon('warn'), h('div', {}, h('p', {}, 'This computer\'s TPM has not opened them, so their services do not start. If they are lost, run "tpm secrets off --forget" in a terminal, then set them again.')))
+        : h('div', { class: 'btns' }, button(false, 'Stop sealing…')),
+    ];
+  }
+
+  reader = adminReader(view, card, {
+    action: 'encryption.secrets',
+    words: {
+      unlock: 'see how the secrets are kept',
+      reader: 'Administrators see how the secrets are kept.',
+      locked: 'Unlock to see how the secrets are kept.',
+      failed: 'How the secrets are kept could not be read.',
+      missing: 'This server seals its secrets with a later update of Dukovo.',
+    },
+    draw,
+  });
+  return { card, reader };
 }

@@ -270,29 +270,7 @@ pub fn build(
     }
 
     if !spec.secrets.is_empty() {
-        let dir = service::secrets_dir(&spec.name);
-        for secret in &spec.secrets {
-            if root.stat(&format!("{}/{secret}", &dir[1..])).is_err() {
-                return Err(format!(
-                    "its secret {secret} is not set: set it with `service secret set {} {secret}`",
-                    spec.name
-                ));
-            }
-        }
-        // A view holds only what acts for its name: the secrets are the
-        // account's, then, as systemd hands a service's credentials to its
-        // user, read-only.
-        if let Some(account) = account {
-            let give = |path: &str, mode| {
-                root.set_access(path, Some(account.user), Some(account.group), Some(mode))
-                    .map_err(|err| format!("cannot give /{path} to its account: {err}"))
-            };
-            give(&dir[1..], 0o500)?;
-            for secret in &spec.secrets {
-                give(&format!("{}/{secret}", &dir[1..]), 0o400)?;
-            }
-        }
-        attach(&base, &view, &dir[1..], rules.service)?;
+        attach_secrets(root, &base, &view, spec, account, rules.service)?;
     }
 
     // Its copies of its certificates, which Spark made as it started,
@@ -600,6 +578,52 @@ fn attach_root_subvolumes(
 pub fn root_record(root: &Dir) -> Option<RootRecord> {
     let text = root.read_file(&root_record::PATH[1..]).ok()?;
     RootRecord::parse(core::str::from_utf8(&text).ok()?)
+}
+
+/// Attaches the secrets of `spec` at their folder, read-only: the files
+/// there, or while the TPM seals them (ADR 0985), their plain copies in
+/// memory. The secrets are the account's, as a view holds only what acts for
+/// its name, and as systemd hands a service's credentials to its user.
+fn attach_secrets(
+    root: &Dir,
+    base: &Dir,
+    view: &Dir,
+    spec: &Spec,
+    account: Option<&Account>,
+    rule: Rule,
+) -> Result<(), String> {
+    let dir = service::secrets_dir(&spec.name);
+    let sealed = root.stat(&service::SEALED_KEY[1..]).is_ok();
+    let from = if sealed {
+        format!("{}{dir}", &service::LIVE_SECRETS[1..])
+    } else {
+        String::from(&dir[1..])
+    };
+    for secret in &spec.secrets {
+        if root.stat(&format!("{}/{secret}", &dir[1..])).is_err() {
+            return Err(format!(
+                "its secret {secret} is not set: set it with `service secret set {} {secret}`",
+                spec.name
+            ));
+        }
+        if sealed && root.stat(&format!("{from}/{secret}")).is_err() {
+            return Err(format!(
+                "its secret {secret} is sealed and this computer's TPM has not opened it: see \
+                 `tpm secrets status`"
+            ));
+        }
+    }
+    if let Some(account) = account {
+        let give = |path: &str, mode| {
+            root.set_access(path, Some(account.user), Some(account.group), Some(mode))
+                .map_err(|err| format!("cannot give /{path} to its account: {err}"))
+        };
+        give(&from, 0o500)?;
+        for secret in &spec.secrets {
+            give(&format!("{from}/{secret}"), 0o400)?;
+        }
+    }
+    attach_as(base, view, (&from, &dir[1..]), false, rule)
 }
 
 /// Attaches the directory or file at `path` beneath `base` at the same

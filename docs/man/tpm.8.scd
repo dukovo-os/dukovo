@@ -5,14 +5,18 @@ tpm(8) "Dukovo" "Dukovo Manual"
 
 # NAME
 
-tpm - show the TPM and what the start measured into it, and clear it
+tpm - show the TPM, seal the secrets on the disk, and clear it
 
 # SYNOPSIS
 
 *tpm* [*--json*]++
 *tpm pcrs* [*--json*]++
 *tpm log* [*--json*]++
-*tpm clear* [*--json*]
+*tpm clear* [*--json*]++
+*tpm secrets* [*status*] [*--json*]++
+*tpm secrets on* [*--yes*]++
+*tpm secrets off* [*--yes*] [*--forget*]++
+*tpm secrets open*
 
 # DESCRIPTION
 
@@ -51,6 +55,50 @@ out only when the computer starts the same way.
 	the passphrase at the next start and run *encrypt tpm on*
 	(*encrypt*(8)).
 
+# SEALED SECRETS
+
+The secrets of services (*service*(8)) and the keys of backups
+(*backup*(8)) are files that only root reads. The TPM can seal them, so
+that a disk that was taken out, sold or thrown away does not hold them.
+Each file is then encrypted where it is, and its plain copy is in memory,
+under _/system/live/secrets_. The service *secrets* opens them as the
+system starts, before the services that read them.
+
+The TPM asks for no state of the start, so updates and Secure Boot changes
+lose nothing. For the same reason, somebody who starts another system on
+the computer can still open them: only an encrypted disk keeps that out
+(*encrypt*(8)). On a computer whose system disk is encrypted, the secrets
+are encrypted already and are not sealed.
+
+If the TPM is cleared or changed, or the disk is moved to another
+computer, the sealed secrets are lost and have to be set again. The
+recovery key of each backup destination still reads its backups. A backup
+of /system holds the sealed files.
+
+*tpm secrets status*
+	Whether they are sealed, whether the TPM has opened them, why they
+	cannot be sealed on this computer, and the files.
+
+*tpm secrets on*
+	Seals them, after saying what that loses in which case and asking.
+	It also says when the previous version of the system cannot read
+	sealed secrets. Secrets set later are sealed as they are set.
+	Services read their secrets when they start, so restart those that
+	have secrets.
+
+*tpm secrets off*
+	Keeps them as plain files again. When the TPM does not open them, it
+	offers to remove the sealed files, which nothing can read again.
+	*--yes* alone never removes them: *--forget* does.
+
+*tpm secrets open*
+	What the service *secrets* runs. It does nothing while they are not
+	sealed.
+
+All of them need root. With *--json*, *status* gives the members
+*sealed*, *locked* (sealed and not opened), *why_not* (or null) and
+*files*.
+
 # OPTIONS
 
 *--json*
@@ -67,6 +115,12 @@ it, and when *tpm clear* is not confirmed.
 _/devices/tpm0_
 	The TPM, which one program holds at a time (*radix-tpm*(4)).
 
+_/system/state/secrets/key_
+	The key of the sealed files, sealed by the TPM.
+
+_/system/live/secrets/_
+	The plain copies while the secrets are sealed, in memory.
+
 _/kernel/tpm/_
 	What the kernel says of the TPM, and the event log
 	(*radix-sysfs*(5)).
@@ -74,4 +128,5 @@ _/kernel/tpm/_
 # SEE ALSO
 
 *radix-tpm*(4), *radix-sysfs*(5), *dukovo-start*(5), *encrypt*(8),
+*service*(8), *backup*(8),
 *unlock-root*(8), *systools*(1)

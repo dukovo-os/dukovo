@@ -96,6 +96,9 @@ fn run(
     out: &mut dyn Write,
 ) -> Result<i32, Fail> {
     let command = args.subcommand().map(|name| name.to_string_lossy().into_owned());
+    if command.as_deref() == Some("secrets") {
+        return secrets::main(args, attribute(dir, "version")?.is_some(), out);
+    }
     let mut json = false;
     while let Some(arg) = args.next()? {
         match arg {
@@ -116,7 +119,9 @@ fn run(
                 _ => clear(open, ask, json, out),
             }
         }
-        Some(other) => Err(usage(format!("there is no command '{other}': pcrs, log or clear"))),
+        Some(other) => {
+            Err(usage(format!("there is no command '{other}': pcrs, log, clear or secrets")))
+        }
     }
 }
 
@@ -475,6 +480,8 @@ fn clear(
     }
     Ok(0)
 }
+
+pub(crate) mod secrets;
 
 #[cfg(test)]
 mod tests;

@@ -34,7 +34,10 @@ const PAGE = "/storage/encryption";
 
 // The routes lab/coverage.toml says this test covers.
 const SHOW = "GET /api/1/encryption";
+const SECRETS = "GET /api/1/encryption/secrets";
 const CHANGES = [
+  "POST /api/1/encryption/secrets/on",
+  "POST /api/1/encryption/secrets/off",
   "POST /api/1/encryption/encrypt",
   "POST /api/1/encryption/cancel",
   "POST /api/1/encryption/tpm/on",
@@ -72,6 +75,23 @@ async function asAnswered(t, page) {
   return answer.json;
 }
 
+/**
+ * encryption.secrets: the second card says what the route answers. The buttons,
+ * encryption.secrets-on and encryption.secrets-off, are not pressed: they would
+ * change how this machine's secrets are kept.
+ */
+async function secretsAsAnswered(t, page) {
+  const answer = await fetchAsPage(page, "GET", pathOf(SECRETS));
+  ensure(answer.status === 200 && answer.json?.sealed === false, `${SECRETS} was answered ${answer.status}: ${answer.text}`);
+  const card = page.locator("#secrets");
+  const why = answer.json.why_not;
+  if (why) {
+    await t.see(card.getByText(`The TPM does not seal them: ${why}`, { exact: true }));
+    return;
+  }
+  await t.see(card.getByRole("button", { name: "Seal them with the TPM…", exact: true }));
+}
+
 /** encryption.encrypt: its dialog opens and is cancelled; a machine that cannot says why. */
 async function dialogCancelled(t, page, report) {
   const card = page.locator("#disk");
@@ -100,8 +120,9 @@ async function administrator(t) {
   await unlock(t, page);
   const report = await asAnswered(t, page);
   await dialogCancelled(t, page, report);
+  await secretsAsAnswered(t, page);
   await lookAll(t, page, "encryption");
-  mustHaveCalled(seen, [SHOW]);
+  mustHaveCalled(seen, [SHOW, SECRETS]);
   await signOut(t, page);
   await page.context().close();
 }
@@ -112,6 +133,7 @@ async function reader(t) {
   await openPage(t, page);
   await t.see(page.locator("#disk").getByText(READER_LINE, { exact: true }));
   mustBe(await fetchAsPage(page, "GET", pathOf(SHOW)), 403, "ADM-122", `a reader's ${SHOW}`);
+  mustBe(await fetchAsPage(page, "GET", pathOf(SECRETS)), 403, "ADM-122", `a reader's ${SECRETS}`);
   for (const route of CHANGES) {
     mustBe(await postAsPage(page, pathOf(route), {}), 403, "ADM-122", `a reader's ${route}`);
   }

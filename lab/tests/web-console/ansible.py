@@ -356,6 +356,8 @@ SET_UP = {
     "encryption.encrypt", "encryption.cancel", "encryption.tpm-on", "encryption.tpm-off",
     "encryption.key-server-add", "encryption.key-server-remove",
     "encryption.recovery-key", "encryption.passphrase",
+    # It would change how the lab's secrets are kept, and needs a TPM.
+    "encryption.secrets-on",
 }
 # storage.grow's example grows vdb, a boot test's second disk with room after its last
 # partition; a lab machine has no such disk, and a grow of its own cannot be undone.

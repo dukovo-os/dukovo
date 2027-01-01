@@ -157,6 +157,12 @@ backup that whoever holds the disk or the server put there is never
 restored. Restoring with another of the destination's keys, which
 cannot check the tags, needs *--unchecked*.
 
+While the TPM seals this computer's secrets (*tpm*(8)), the keys, S3 keys
+and SSH key in _/system/settings/backup_ are sealed files. A backup of
+/system holds them sealed, so they do not open on another computer. After
+a restore onto one, run *tpm secrets off* there, which removes them, and
+add the destinations again. The recovery key still reads every backup.
+
 # COMMANDS
 
 *add* [*--format* _format_] [*--every* _when_] [*--verify* _when_] [*--recipient* _key_]... [*--append-only*] _name_ _to_

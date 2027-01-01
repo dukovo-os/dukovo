@@ -228,6 +228,7 @@ their pull requests conflicted.
 | [0251](0251-the-consoles-ask-for-elevate-s-password-and-ctrl-alt-delete-is-the-secure-attention-key.md) | The consoles ask for elevate's password, and Ctrl+Alt+Delete is the secure attention key | Accepted; the kernel sees the key since [0708](0708-the-secure-key-is-seen-in-the-kernel-and-pauses-every-other-reader.md) |
 | [0252](0252-the-logs-are-for-administrators-and-everyone-reads-their-own-programs-records.md) | The logs are for administrators, and everyone reads their own programs' records | Accepted |
 | [0253](0253-the-startup-trouble-menu-resets-an-administrator-s-password.md) | The startup-trouble menu resets an administrator's password | Accepted |
+| [0985](0985-the-tpm-can-seal-the-secrets-that-lie-on-an-unencrypted-disk.md) | The TPM can seal the secrets that lie on an unencrypted disk | Accepted |
 | [0986](0986-what-the-entries-of-a-keyring-are.md) | What the entries of a keyring are | Accepted |
 | [0987](0987-an-ssh-agent-over-the-keyring.md) | An SSH agent over the keyring | Accepted |
 | [1215](1215-the-window-server-draws-the-pictures-of-windows-and-moves-them.md) | The window server draws the pictures of windows and moves them; the desktop says which and where | Accepted |

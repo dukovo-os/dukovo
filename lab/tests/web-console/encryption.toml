@@ -16,7 +16,8 @@
 # encrypted-root and encrypt-in-place for the commands.
 #
 # The console's actions (lab/actions.toml) that this test uses through its
-# page, by id: encryption.show, encryption.encrypt.
+# page, by id: encryption.show, encryption.encrypt, encryption.secrets,
+# encryption.secrets-on, encryption.secrets-off.
 about = "The web console's Encryption page in each engine: the disk's state held to encrypt status system, the Encrypt dialog opened and cancelled, a reader refused, and the phone"
 time = "10m"
 host_needs = ["curl"]

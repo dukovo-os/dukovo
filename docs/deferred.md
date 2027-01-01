@@ -607,7 +607,6 @@ These come from finished work; the releases themselves are in the
 | Version 2 of the bundle manifest: `entries`, `actions` and `display` (ADR 0221) | Desktop integration | Phases 22 and 23 |
 | Installing by dropping a file into `~/applications` (ADR 0223) | Its question is the Store's install sheet | Phase 27 |
 | Optional permissions but those for files asked through the desktop's portals (ADR 0224); for files the person chooses in the desktop's chooser (ADR 1226) | Portals | Phase 27 |
-| Secrets sealed by the TPM (ADR 0217) | TPM support | Phase 21 |
 | Bundle signing keys with passwords (ADR 0222) | Key store | Phase 21 |
 | zellij | Needs Wasmtime | Phase 38 |
 | Ogg Opus and Vorbis for music CDs (ADR 0447) | Needs the media service's libopus port | The media service |
@@ -624,6 +623,7 @@ These come from finished work; the releases themselves are in the
 | A person's own keyboard layout where the start asks for the passphrase (ADR 0980) | It lies on the disk that is still locked; the screen uses `us` and says so | A need |
 | The TPM driver on real chips: a discrete one, Intel's and AMD's in the processor, and a start by the firmware's ACPI method (ADR 0972) | The boot tests drive a software TPM through both of QEMU's interfaces, and neither starts a command by ACPI | The hardware campaign of Phase 21, on the Dell OptiPlex, the Lenovo M75q and the R740 |
 | The owner's Secure Boot db key sealed by the TPM, so that an update is signed for the owner's own keys without asking for the passphrase (ADR 0967) | The key stays under a passphrase, asked once an update, until the system seals its own secrets | A need: on an encrypted disk the key file is no longer readable from outside |
+| A password on the developer key that `bundle` and `dukovo` set, ask for once and keep in the keyring (ADR 0222, 21b) | A copy of the key can be locked and a locked key taken; the key in use has no password | A person who wants the key in use locked |
 | `secureboot update-dbx` offered with system updates, so that a revocation list is applied without being asked for (ADR 0967) | It runs only when a person asks, as step 1b leaves it | Phase 21 step 2, beside measured boot |
 | SBAT revocation of the boot manager itself (ADR 0969) | The firmware does not read SBAT, only a shim would; the boot manager revokes startup images by SBAT, and a boot manager that must go is revoked through `dbx` | A Microsoft-signed shim |
 | The boot menu in other languages, and its speech (ADR 0971) | The boot manager's words are English (ADR 0964), and its recordings are of the English voice; each language needs its words, its recordings and its font | Translations of the boot menu's table, and `ob boot speech` for each language |

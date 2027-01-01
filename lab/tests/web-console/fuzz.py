@@ -153,6 +153,8 @@ SET_UP = {
     "encryption.encrypt", "encryption.cancel", "encryption.tpm-on", "encryption.tpm-off",
     "encryption.key-server-add", "encryption.key-server-remove",
     "encryption.recovery-key", "encryption.passphrase",
+    # It would change how the lab's secrets are kept, and needs a TPM.
+    "encryption.secrets-on",
 }
 # apps.install installs an app from the catalogs, and its example names an app that no catalog of this
 # machine lists, so each example would end as a task that failed (APP-101): the browser test web-console/add-app
