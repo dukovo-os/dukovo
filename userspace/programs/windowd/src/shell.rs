@@ -1610,8 +1610,16 @@ impl XdgShellHandler for Shell {
             return;
         };
         // The keyboard and the pointer are the popup's unless another
-        // has them that is not a popup under this one. A popup that may
-        // not have them is told it is done.
+        // has them that is not a popup under this one, or the person does not
+        // type to its own program: a popup opens in answer to something they
+        // did there, or on one of the desktop's panels. A popup that may not
+        // have them is told it is done.
+        let has = seat.get_keyboard().and_then(|keyboard| keyboard.current_focus());
+        let is_its_own = has.is_some_and(|has| has.id().same_client_as(&root.id()));
+        if !is_its_own && self.room_of_panel(&root).is_none() {
+            grab.ungrab(PopupUngrabStrategy::All);
+            return;
+        }
         let before = grab.previous_serial().unwrap_or(serial);
         // One that the same press opened over another, as the menu beside a
         // line that the pointer rests on, goes by that one's grab, which has
