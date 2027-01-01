@@ -17,6 +17,11 @@
 # as a static program cannot have another beside it. Programs are found
 # where Dukovo has them when PATH is not set, and command -p and a
 # restricted shell look there alone.
+#
+# The helpers that run during the build are compiled for the build
+# machine, in C17: they read the config.h made for Radix, which has a
+# type bool of its own, and in C23, a newer GCC's default, that is an
+# error.
 set -eu
 
 # config.sub is not executable in the archive, and ob puts its own before it.
@@ -34,6 +39,7 @@ ac_cv_func_strcoll_works=yes \
 	bash_cv_ulimit_maxfds=yes \
 	bash_cv_unusable_rtsigs=no \
 	bash_cv_wexitstatus_offset=8 \
+	CC_FOR_BUILD=cc CFLAGS_FOR_BUILD='-O1 -std=gnu17' \
 	x86_64-radix-configure "$PORT_SRC" --disable-nls --without-bash-malloc --with-curses \
 	CPPFLAGS='-DDEFAULT_PATH_VALUE=\"/system/commands\" -DSTANDARD_UTILS_PATH=\"/system/commands\"' \
 	>configure.log 2>&1 || {
