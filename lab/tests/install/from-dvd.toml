@@ -60,6 +60,12 @@ screenshot = "disks"
 [[step]]
 keys = ["spc", "ret"]
 
+# Encryption, on the disk's step: off, and left so.
+[[step]]
+screen = ["Step 3 of 6", "Encryption"]
+[[step]]
+keys = ["ret"]
+
 # Software: the Desktop edition, the disc's first entry, File sharing
 # ticked, then Next past the web console's box and Back.
 [[step]]

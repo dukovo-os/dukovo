@@ -87,6 +87,10 @@ fn screens(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     vm.expect_screen(&["Step 3 of 6", "the install stick, can't be chosen", "vda", "Erase the disk"])?;
     vm.press(&["spc", "ret"])?;
 
+    // Encryption, on the disk's step: off, and left so.
+    vm.expect_screen(&["Step 3 of 6", "Encryption"])?;
+    vm.press(&["ret"])?;
+
     // Software: the Server profile, with the web console, and File
     // sharing ticked; Tab goes on to Next past the web console and Back.
     vm.expect_screen(&[
