@@ -22,6 +22,7 @@
 use window_frame::canvas::{Canvas, Colour, Line, PIXEL, Rect, all_round, shown_over};
 use window_frame::letters::{Face, Letters, fitted, middle};
 use window_frame::level::{self, BATTERY_BOX, BatteryColors};
+use window_frame::theme::Fill;
 use window_frame::{Theme, Zoom};
 
 use crate::backdrop::Backdrop;
@@ -66,6 +67,68 @@ const KEY_ROW: i32 = 30;
 /// The colors of the box in a prompt that shows a command or files.
 const BOX_GROUND: u32 = 0x0b_121d;
 const BOX_INK: u32 = 0xe8_f0fa;
+
+/// The colors of a question's shield.
+struct ShieldColors {
+    fill: Fill,
+    edge: Colour,
+}
+
+/// The shield where the system asks who somebody is, and where work that
+/// others have open may be lost.
+const SHIELD_ASKS: ShieldColors = ShieldColors {
+    fill: Fill { top: Colour::rgb(0x6f_b3f5), knee: None, bottom: Colour::rgb(0x1f_5eb0) },
+    edge: Colour::rgb(0xbf_e0ff),
+};
+const SHIELD_WARNS: ShieldColors = ShieldColors {
+    fill: Fill { top: Colour::rgb(0xf5_a06f), knee: None, bottom: Colour::rgb(0xb0_4a1f) },
+    edge: Colour::rgb(0xff_d9bf),
+};
+
+/// The box that the shield is drawn in, which every measure below is in.
+const SHIELD_BOX: (f32, f32) = (50.0, 56.0);
+/// The width of its edge, and how much white its left half is lit with.
+const SHIELD_EDGE: f32 = 1.5;
+const SHIELD_LIGHT: u8 = 31;
+/// The padlock on it: its color, its body's corners and the width of its
+/// shackle's stroke.
+const SHIELD_INK: u32 = 0xf2_f7fd;
+const LOCK: [(f32, f32); 2] = [(17.0, 24.0), (33.0, 37.0)];
+const SHACKLE_STROKE: f32 = 2.4;
+
+/// How many straight pieces a curve of the shield is drawn as.
+const PIECES: u8 = 12;
+
+/// The left half of the shield's edge, from the middle of its top round to
+/// its tip: two straight edges, and a curve whose two handles are between
+/// its ends here.
+fn shield_half() -> impl DoubleEndedIterator<Item = (f32, f32)> {
+    const CURVE: [(f32, f32); 4] = [(4.0, 26.0), (4.0, 40.0), (13.0, 49.0), (25.0, 54.0)];
+    let curve = (0..=PIECES).map(|piece| {
+        let t = f32::from(piece) / f32::from(PIECES);
+        let (s, weights) = (1.0 - t, [1.0, 3.0, 3.0, 1.0]);
+        let parts = [s * s * s, s * s * t, s * t * t, t * t * t];
+        let mut at = (0.0, 0.0);
+        for ((x, y), part) in CURVE.iter().zip(weights.iter().zip(parts).map(|(w, p)| w * p)) {
+            at = (at.0 + x * part, at.1 + y * part);
+        }
+        at
+    });
+    [(25.0, 2.0), (4.0, 9.0)].into_iter().chain(curve)
+}
+
+/// The padlock's shackle: up from its body, over in half a circle, and down
+/// again.
+fn shackle() -> impl Iterator<Item = (f32, f32)> {
+    const MIDDLE: (f32, f32) = (25.0, 20.0);
+    const RADIUS: f32 = 5.0;
+    let over = (0..=PIECES).map(|piece| {
+        let angle = std::f32::consts::PI * f32::from(piece) / f32::from(PIECES);
+        (MIDDLE.0 - RADIUS * angle.cos(), MIDDLE.1 - RADIUS * angle.sin())
+    });
+    let (left, right) = (MIDDLE.0 - RADIUS, MIDDLE.0 + RADIUS);
+    std::iter::once((left, LOCK[0].1)).chain(over).chain([(right, LOCK[0].1)])
+}
 
 /// What a screen is drawn with.
 #[derive(Clone, Copy, Debug)]
@@ -1038,7 +1101,7 @@ impl<'a> Scene<'a> {
         let card = Rect::new(card_left, top, width, above + footer);
         self.card(card);
         let shield = Rect::new(card_left + pad, top + pad, icon, icon * 8 / 7);
-        self.shield(shield, Colour::rgb(0xe2_7a3f));
+        self.shield(shield, &SHIELD_WARNS);
         let text = self.palette.text;
         let mut y = top + pad;
         self.left(left, y, room, head, &check.heading, text);
@@ -1081,19 +1144,29 @@ impl<'a> Scene<'a> {
         self.canvas.round(inner, all_round(radius - hair), |y| panel.fill.at(y - inner.y, inner.h));
     }
 
-    /// The shield a question about other people's work has, in `color`.
-    fn shield(&mut self, rect: Rect, color: Colour) {
-        let (x, y, w, h) = (rect.x as f32, rect.y as f32, rect.w as f32, rect.h as f32);
-        let corners =
-            [(x, y), (x + w, y), (x + w, y + h * 0.55), (x + w / 2.0, y + h), (x, y + h * 0.55)];
-        self.canvas.shape(&corners, color);
-        let lock = Rect::new(
-            rect.x + rect.w * 3 / 10,
-            rect.y + rect.h * 4 / 10,
-            rect.w * 4 / 10,
-            rect.h * 3 / 10,
-        );
-        self.canvas.round(lock, all_round(self.p(2)), |_| Colour::WHITE);
+    /// The shield with a padlock on it that a question of the system's has.
+    fn shield(&mut self, rect: Rect, colors: &ShieldColors) {
+        let scale = (rect.w as f32 / SHIELD_BOX.0, rect.h as f32 / SHIELD_BOX.1);
+        let point = |(x, y): (f32, f32)| (rect.x as f32 + x * scale.0, rect.y as f32 + y * scale.1);
+        let lines = |points: &[(f32, f32)]| -> Vec<Line> {
+            points.windows(2).map(|ends| Line { from: ends[0], to: ends[1] }).collect()
+        };
+        let half: Vec<_> = shield_half().map(point).collect();
+        let mirrored = shield_half().map(|(x, y)| point((SHIELD_BOX.0 - x, y)));
+        // The tip is in both halves; the top's middle, which is too, closes
+        // the edge.
+        let edge: Vec<_> = half.iter().copied().chain(mirrored.rev().skip(1)).collect();
+        self.canvas.shape_rows(&edge, |y| colors.fill.at(y - rect.y, rect.h));
+        self.canvas.shape(&half, Colour::WHITE.covering(SHIELD_LIGHT));
+        self.canvas.stroke(&lines(&edge), SHIELD_EDGE * scale.0, colors.edge);
+
+        let ink = Colour::rgb(SHIELD_INK);
+        let shackle: Vec<_> = shackle().map(point).collect();
+        self.canvas.stroke(&lines(&shackle), SHACKLE_STROKE * scale.0, ink);
+        let ((left, top), (right, bottom)) = (point(LOCK[0]), point(LOCK[1]));
+        let (left, top) = (left.round() as i32, top.round() as i32);
+        let body = Rect::new(left, top, right.round() as i32 - left, bottom.round() as i32 - top);
+        self.canvas.round(body, all_round(self.p(2)), |_| ink);
     }
 
     /// The rows of `words` in `face`, each no wider than `room`: cut at
@@ -1275,7 +1348,7 @@ impl<'a> Scene<'a> {
         if prompt.key.is_some() {
             self.drive(picture);
         } else {
-            self.shield(picture, Colour::rgb(0x3f_86d6));
+            self.shield(picture, &SHIELD_ASKS);
         }
         let heading_height = laid.heading.len() as i32 * self.rows(head);
         let mut y = top + (laid.header_rows - heading_height) / 2;
@@ -2664,6 +2737,32 @@ mod tests {
             "{cut}"
         );
         assert_eq!(scene.cut(face, 0, "0123"), letters.cut());
+    }
+
+    #[test]
+    fn the_padlock_on_a_prompts_shield_has_its_shackle() {
+        let source = Source::built_in();
+        let letters = Fixed::new();
+        let theme = source.theme(Chosen { scheme: Scheme::Dark, ..source.first() });
+        let look = Look { theme: &theme, letters: &letters, zoom: Zoom::ONE, backdrop: None };
+        let size = (1280, 800);
+        let drawn = draw(&view(prompts().remove(0)), &look, size, true);
+        let ink = |x: i32, y: i32| pixel(&drawn, size, x, y) == [0xfd, 0xf7, 0xf2, 0xff];
+        let across = (LOCK[1].0 - LOCK[0].0) as i32;
+        let body = (1..size.1 as i32).find_map(|y| {
+            (1..size.0 as i32 - across).find_map(|x| {
+                let all = (x..x + across).all(|x| ink(x, y));
+                (all && !ink(x - 1, y) && !ink(x + across, y)).then_some((x, y))
+            })
+        });
+        // The body's first row with its whole width is under its round
+        // corners: three rows above them are the shackle's two sides, with
+        // the shield between them.
+        let (left, top) = body.expect("the padlock's body");
+        let (middle, above) = (left + across / 2, top - 5);
+        let aside = (SHIELD_BOX.0 / 2.0 - shackle().next().unwrap().0) as i32;
+        assert!(ink(middle - aside, above) && ink(middle + aside - 1, above));
+        assert!(!ink(middle, above) && !ink(left, above) && !ink(left + across - 1, above));
     }
 
     #[test]
