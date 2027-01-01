@@ -15,7 +15,7 @@ use std::ffi::{CStr, CString};
 use std::io::{Error, IsTerminal, Read, Result, SeekFrom};
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::time::Duration;
@@ -83,8 +83,8 @@ pub fn execve(path: &CStr, argv: &[CString], envp: &[CString]) -> Error {
     error
 }
 
-/// Whether the file at `path` is a dynamic program for Linux, from its
-/// first bytes and its size; not if it cannot be read.
+/// Whether the file at `path` is a dynamic program for Linux; not if it
+/// cannot be read.
 fn is_linux_view_program(path: &CStr) -> bool {
     // Not blocking: a pipe by that name has nothing to read, and is no program.
     let opened = std::fs::OpenOptions::new()
@@ -96,7 +96,7 @@ fn is_linux_view_program(path: &CStr) -> bool {
     let n = file.read(&mut head).unwrap_or(0);
     head.truncate(n);
     let size = file.metadata().map_or(head.len() as u64, |metadata| metadata.len());
-    personality::runs_in_linux_view(&head, size)
+    personality::runs_in_linux_view(&head, size, |bytes, offset| file.read_exact_at(bytes, offset))
 }
 
 /// A pipe, both ends closed on exec: (read end, write end).
