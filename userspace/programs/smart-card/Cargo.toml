@@ -13,6 +13,7 @@ publish.workspace = true
 [dependencies]
 # The requests of the readers' files.
 radix-abi = { path = "../../../kernel/abi" }
+libc = "0.2.191"
 sysapi = { path = "../sysapi" }
 zeroize = "1.9.1"
 

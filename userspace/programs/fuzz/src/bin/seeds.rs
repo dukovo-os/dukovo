@@ -49,7 +49,7 @@ use startup_image::pe;
 use startup_image::request;
 use system_release::list::{Entry, FORMAT, Kind, Release};
 use update_fuzz::{
-    canary_report, phone, root, root_of_version, snapshot, targets, timestamp, value,
+    canary_report, card, phone, root, root_of_version, snapshot, targets, timestamp, value,
 };
 
 /// The test keys of `tools/test-keys/secure-boot/`, which `ob` signs
@@ -735,6 +735,10 @@ fn main() {
     put("slot-state", "trial", &trial.encode());
 
     put("fatmap-locate", "volume", &fat_volume());
+
+    for (name, input) in card::seeds() {
+        put("smart-card", name, &input);
+    }
 
     for (name, input) in phone::seeds() {
         put("phone-device", name, &input);
