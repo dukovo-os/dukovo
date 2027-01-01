@@ -1315,6 +1315,26 @@ pub(crate) mod tests {
         assert!(!String::from_utf8(plain.to_saved()).unwrap().contains("encryption"));
     }
 
+    /// The boot tests install from these, and take far longer to say so.
+    #[test]
+    fn the_boot_tests_answers_files_are_answered_in_full() {
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/install");
+        let mut read = 0;
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|end| end != "json") {
+                continue;
+            }
+            let answers = Answers::parse(&std::fs::read(&path).unwrap())
+                .unwrap_or_else(|why| panic!("{}: {why}", path.display()));
+            let is_encrypted = path.file_name().unwrap().to_str().unwrap().starts_with("encrypted");
+            assert_eq!(answers.encryption.is_some(), is_encrypted, "{}", path.display());
+            assert_eq!(answers.check(), Ok(()), "{}", path.display());
+            read += 1;
+        }
+        assert!(read >= 8, "{read} files");
+    }
+
     #[test]
     fn each_wrong_encryption_answer_is_named_by_its_key() {
         for (encryption, key, why) in [
