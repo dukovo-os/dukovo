@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use virtual_key::{Options, VirtualKey};
 
-use crate::usbredir::{self, Packet, Wire, status};
+use crate::usbredir::{self, Packet, Setup, Wire, status};
 
 /// How often the key is told that time passed, and looked at for what it
 /// has to say.
@@ -283,60 +283,74 @@ impl<S: Read + Write> Redirected<S> {
                 Ok(())
             }
             Packet::SetConfiguration { id, configuration } => {
-                let done = self.request([0x00, 9, configuration, 0, 0, 0, 0, 0]).is_some();
-                self.describe_again()?;
-                let configuration = self.configuration();
-                self.wire.configuration_status(id, succeeded(done), configuration)
+                self.set_configuration(id, configuration)
             }
             Packet::GetConfiguration { id } => {
                 let configuration = self.configuration();
                 self.wire.configuration_status(id, status::SUCCESS, configuration)
             }
             Packet::SetAltSetting { id, interface, alt } => {
-                let done = self.request([0x01, 11, alt, 0, interface, 0, 0, 0]).is_some();
-                self.describe_again()?;
-                self.wire.alt_setting_status(id, succeeded(done), interface, 0)
+                self.set_alt_setting(id, interface, alt)
             }
             Packet::GetAltSetting { id, interface } => {
                 let there = self.request([0x81, 10, 0, 0, interface, 0, 1, 0]).is_some();
                 let status = if there { status::SUCCESS } else { status::INVAL };
                 self.wire.alt_setting_status(id, status, interface, 0)
             }
-            Packet::Control { id, setup, data } => {
-                let [value0, value1] = setup.value.to_le_bytes();
-                let [index0, index1] = setup.index.to_le_bytes();
-                let [length0, length1] = setup.length.to_le_bytes();
-                let (kind, request) = (setup.request_type, setup.request);
-                let bytes = [kind, request, value0, value1, index0, index1, length0, length1];
-                let answer = self.key.control(bytes, &data);
-                let status = succeeded(answer.is_some());
-                self.wire.control_reply(id, setup, status, &answer.unwrap_or_default())
-            }
-            Packet::StartInterrupt { id, endpoint } => {
-                let there = self.device.reads_interrupts(endpoint);
-                if there && !self.receiving.contains(&endpoint) {
-                    self.receiving.push(endpoint);
-                }
-                let status = if there { status::SUCCESS } else { status::INVAL };
-                self.wire.interrupt_receiving_status(id, status, endpoint)
-            }
+            Packet::Control { id, setup, data } => self.control(id, setup, &data),
+            Packet::StartInterrupt { id, endpoint } => self.start_interrupt(id, endpoint),
             Packet::StopInterrupt { id, endpoint } => {
                 self.receiving.retain(|&receives| receives != endpoint);
                 self.wire.interrupt_receiving_status(id, status::SUCCESS, endpoint)
             }
             Packet::Interrupt { id, endpoint, data } => self.interrupt_out(id, endpoint, &data),
             Packet::Bulk { id, endpoint, length, data } => self.bulk(id, endpoint, length, &data),
-            Packet::Cancel { id } => {
-                // Only a transfer in can still wait; one answered already is
-                // QEMU's to drop.
-                if let Some(at) = self.waiting.iter().position(|&(waits, _)| waits == id) {
-                    self.waiting.remove(at);
-                    self.wire.bulk_reply(id, usb::CARD_IN, status::CANCELLED, 0, &[])?;
-                }
-                Ok(())
-            }
+            Packet::Cancel { id } => self.cancel(id),
             Packet::Other(_) => Ok(()),
         }
+    }
+
+    fn set_configuration(&mut self, id: u64, configuration: u8) -> io::Result<()> {
+        let done = self.request([0x00, 9, configuration, 0, 0, 0, 0, 0]).is_some();
+        self.describe_again()?;
+        let configuration = self.configuration();
+        self.wire.configuration_status(id, succeeded(done), configuration)
+    }
+
+    fn set_alt_setting(&mut self, id: u64, interface: u8, alt: u8) -> io::Result<()> {
+        let done = self.request([0x01, 11, alt, 0, interface, 0, 0, 0]).is_some();
+        self.describe_again()?;
+        self.wire.alt_setting_status(id, succeeded(done), interface, 0)
+    }
+
+    fn control(&mut self, id: u64, setup: Setup, data: &[u8]) -> io::Result<()> {
+        let [value0, value1] = setup.value.to_le_bytes();
+        let [index0, index1] = setup.index.to_le_bytes();
+        let [length0, length1] = setup.length.to_le_bytes();
+        let (kind, request) = (setup.request_type, setup.request);
+        let bytes = [kind, request, value0, value1, index0, index1, length0, length1];
+        let answer = self.key.control(bytes, data);
+        let status = succeeded(answer.is_some());
+        self.wire.control_reply(id, setup, status, &answer.unwrap_or_default())
+    }
+
+    fn start_interrupt(&mut self, id: u64, endpoint: u8) -> io::Result<()> {
+        let there = self.device.reads_interrupts(endpoint);
+        if there && !self.receiving.contains(&endpoint) {
+            self.receiving.push(endpoint);
+        }
+        let status = if there { status::SUCCESS } else { status::INVAL };
+        self.wire.interrupt_receiving_status(id, status, endpoint)
+    }
+
+    /// Only a bulk transfer in can still wait; one answered already is
+    /// QEMU's to drop.
+    fn cancel(&mut self, id: u64) -> io::Result<()> {
+        if let Some(at) = self.waiting.iter().position(|&(waits, _)| waits == id) {
+            self.waiting.remove(at);
+            self.wire.bulk_reply(id, usb::CARD_IN, status::CANCELLED, 0, &[])?;
+        }
+        Ok(())
     }
 
     fn interrupt_out(&mut self, id: u64, endpoint: u8, report: &[u8]) -> io::Result<()> {

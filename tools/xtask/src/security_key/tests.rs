@@ -140,14 +140,24 @@ fn a_pulled_key_disconnects_and_comes_back_as_it_was() {
     assert_eq!(&first[2][4..8], &[0x09, 0x12, 0x01, 0x00]);
     key.unplug();
     qemu.next(kind::DEVICE_DISCONNECT);
-    // What QEMU still says of it is not answered.
-    qemu.send(kind::GET_CONFIGURATION, 3, &[]);
     key.plug_in_again();
     assert_eq!(qemu.plugged_in(), first);
     qemu.send(kind::SET_CONFIGURATION, 4, &[1]);
     qemu.next(kind::EP_INFO);
     qemu.next(kind::INTERFACE_INFO);
     assert_eq!(qemu.next(kind::CONFIGURATION_STATUS), (4, vec![0, 1]));
+    // The report descriptor is read on the control pipe; what the key lacks,
+    // a device qualifier, stalls.
+    let get = |kind: u8, value: u16| {
+        let [low, high] = value.to_le_bytes();
+        vec![0x80, 6, kind, 0, low, high, 0, 0, 0, 1]
+    };
+    qemu.send(kind::CONTROL_PACKET, 5, &get(0x81, 0x2200));
+    let (id, reply) = qemu.next(kind::CONTROL_PACKET);
+    assert_eq!((id, reply[3], reply.len() - 10), (5, 0, 34));
+    qemu.send(kind::CONTROL_PACKET, 6, &get(0x80, 0x0600));
+    let (id, reply) = qemu.next(kind::CONTROL_PACKET);
+    assert_eq!((id, reply[3], reply.len()), (6, 4, 10));
     drop(key);
     qemu.next(kind::DEVICE_DISCONNECT);
 }
