@@ -13653,7 +13653,9 @@ fn unlock(vm: &mut Vm) -> Result<(), String> {
             return Ok(());
         }
         if !answered && screen.iter().any(|line| line.contains("to unlock elevate in this pane")) {
-            answer_prompt(vm, "in this pane:", "queen of hearts")?;
+            // Not by `answer_prompt`: the question is not the screen's end
+            // for somebody who has a security key.
+            vm.type_text("queen of hearts\n")?;
             answered = true;
         }
         if Instant::now() >= deadline {
