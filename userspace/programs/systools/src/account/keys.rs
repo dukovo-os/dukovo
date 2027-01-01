@@ -3,7 +3,9 @@
 
 //! `user key add [NAME] LINE` and `user key remove [NAME] FINGERPRINT`: an
 //! account's keys in `~/.ssh/authorized_keys`, which sshd(8) and authd(8)
-//! read for the keys that sign it in over SSH.
+//! read for the keys that sign it in over SSH. The security keys and cards
+//! that sign in at the computer itself go by the same words, and are in
+//! [`security_keys`](super::security_keys).
 //!
 //! Root edits the file for any account, so nothing in the person's home may
 //! lead it elsewhere: every name is looked up beneath a descriptor, never
@@ -20,6 +22,7 @@ use std::os::unix::fs::MetadataExt;
 
 use accounts::User;
 
+use super::security_keys::{self, Adding};
 use super::{Accounts, own_name};
 use crate::account_errors;
 use crate::args::{Arg, Args};
@@ -66,29 +69,17 @@ pub(crate) fn fingerprint_ok(text: &str) -> bool {
     })
 }
 
-/// `user key`: adds or removes a key.
-pub(super) fn key(args: &mut Args) -> Result<i32, Fail> {
-    let help = "Usage: user key add [name] line\n       user key remove [name] fingerprint";
-    let adding = match args.subcommand().as_deref().and_then(|word| word.to_str()) {
-        Some("add") => true,
-        Some("remove") => false,
-        _ => return Err(usage(format!("which? add or remove\n{help}"))),
-    };
-    let mut given = Vec::new();
-    while let Some(arg) = args.next()? {
-        match arg {
-            Arg::Operand(operand) if given.len() < 2 => given
-                .push(operand.into_string().map_err(|_| fail("a key and a name are text".into()))?),
-            other => return Err(args.unknown(&other)),
-        }
-    }
-    // One operand is the line or the fingerprint, and the account is the
-    // caller's own; two are the account and it.
-    let (name, what) = match <[String; 2]>::try_from(given) {
-        Ok([name, what]) => (Some(name), what),
-        Err(mut one) if one.len() == 1 => (None, one.remove(0)),
-        Err(_) => return Err(usage(help.to_string())),
-    };
+/// What `user key` does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Action {
+    Add,
+    List,
+    Remove,
+}
+
+/// The account `name`, or the caller's own, whose keys the caller may see and
+/// change: a person's, and their own or anyone's for root.
+fn owner(name: Option<String>) -> Result<User, Fail> {
     let name = match name {
         Some(name) => name,
         None => own_name()?,
@@ -97,36 +88,106 @@ pub(super) fn key(args: &mut Args) -> Result<i32, Fail> {
     let own = util::own_user();
     if own != 0 && user.uid != own {
         return Err(fail(format!(
-            "only {name}, or an administrator inside elevate, changes {name}'s keys"
+            "only {name}, or an administrator inside elevate, sees or changes {name}'s keys"
         )));
     }
     if !user.is_person() {
         return Err(fail(format!("{name} is not a person's account")));
     }
-    if adding {
-        let entry = check_line(&what).map_err(|why| account_errors::key_refused(&why))?;
-        let print = sshkeys::fingerprint(&entry.key);
-        match edit(&user, &Change::Add(entry, what.trim()))? {
-            Outcome::Already => println!("{name} has that key already: nothing changed."),
-            _ => println!("Added {print} to {name}'s keys."),
-        }
-    } else {
-        if !fingerprint_ok(&what) {
-            return Err(usage(format!(
-                "`{what}` is not a fingerprint: it is SHA256: and 43 characters, as `user show \
-                 {name}` gives it"
-            )));
-        }
-        match edit(&user, &Change::Remove(&what))? {
-            Outcome::Removed(0) => return Err(account_errors::no_such_key(&name, &what)),
-            Outcome::Removed(1) => println!("Removed {what} from {name}'s keys."),
-            Outcome::Removed(lines) => {
-                println!("Removed {what}, {lines} lines of it, from {name}'s keys.");
+    Ok(user)
+}
+
+/// `user key`: adds, lists or removes keys.
+pub(super) fn key(args: &mut Args) -> Result<i32, Fail> {
+    let help = "Usage: user key add [name] line\n       \
+                user key add --security-key | --card [--label LABEL] [--for sign-in,elevate]\n                    \
+                         [--json] [name]\n       \
+                user key list [--json] [name]\n       \
+                user key remove [name] fingerprint | number";
+    let action = match args.subcommand().as_deref().and_then(|word| word.to_str()) {
+        Some("add") => Action::Add,
+        Some("list") => Action::List,
+        Some("remove") => Action::Remove,
+        _ => return Err(usage(format!("which? add, list or remove\n{help}"))),
+    };
+    let (mut given, mut adding, mut json) = (Vec::new(), Adding::default(), false);
+    while let Some(arg) = args.next()? {
+        match arg {
+            Arg::Long(l) if l == "json" && action != Action::Remove => json = true,
+            Arg::Long(ref l) if action == Action::Add => {
+                let option = format!("--{l}");
+                let value = || {
+                    let text = args.value()?.into_string();
+                    text.map_err(|_| fail(format!("what {option} takes is text")))
+                };
+                if !adding.take(l, value)? {
+                    return Err(args.unknown(&arg));
+                }
             }
-            _ => {}
+            Arg::Operand(operand) if given.len() < 2 => given
+                .push(operand.into_string().map_err(|_| fail("a key and a name are text".into()))?),
+            other => return Err(args.unknown(&other)),
         }
     }
+    let of_a_device = adding.kind.is_some() || action == Action::List;
+    if (json || adding.is_for_a_key()) && !of_a_device {
+        return Err(usage("--label, --for and --json go with --security-key or --card".into()));
+    }
+    if of_a_device {
+        if given.len() > 1 {
+            return Err(usage(help.to_string()));
+        }
+        let user = owner(given.pop())?;
+        return match adding.kind {
+            Some(kind) => security_keys::add(&user, kind, adding, json),
+            None => security_keys::list(&user, json),
+        };
+    }
+    // One operand is the line, the fingerprint or the number, and the account
+    // is the caller's own; two are the account and it.
+    let (name, what) = match <[String; 2]>::try_from(given) {
+        Ok([name, what]) => (Some(name), what),
+        Err(mut one) if one.len() == 1 => (None, one.remove(0)),
+        Err(_) => return Err(usage(help.to_string())),
+    };
+    let user = owner(name)?;
+    match (action, what.parse()) {
+        (Action::Remove, Ok(number)) => return security_keys::remove(&user.name, number),
+        (Action::Remove, _) => remove_line(&user, &what)?,
+        _ => add_line(&user, &what)?,
+    }
     Ok(0)
+}
+
+/// `user key add` with a line.
+fn add_line(user: &User, line: &str) -> Result<(), Fail> {
+    let entry = check_line(line).map_err(|why| account_errors::key_refused(&why))?;
+    let print = sshkeys::fingerprint(&entry.key);
+    match edit(user, &Change::Add(entry, line.trim()))? {
+        Outcome::Already => println!("{} has that key already: nothing changed.", user.name),
+        _ => println!("Added {print} to {}'s keys.", user.name),
+    }
+    Ok(())
+}
+
+/// `user key remove` with a fingerprint.
+fn remove_line(user: &User, print: &str) -> Result<(), Fail> {
+    let name = &user.name;
+    if !fingerprint_ok(print) {
+        return Err(usage(format!(
+            "`{print}` is neither a fingerprint, which is SHA256: and 43 characters, nor the \
+             number of a security key or card: `user key list {name}` gives both"
+        )));
+    }
+    match edit(user, &Change::Remove(print))? {
+        Outcome::Removed(0) => return Err(account_errors::no_such_key(name, print)),
+        Outcome::Removed(1) => println!("Removed {print} from {name}'s keys."),
+        Outcome::Removed(lines) => {
+            println!("Removed {print}, {lines} lines of it, from {name}'s keys.");
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 /// What to do to the file.

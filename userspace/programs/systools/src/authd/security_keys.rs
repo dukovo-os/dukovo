@@ -66,7 +66,7 @@ const TOO_LATE: &str = "Nobody touched the security key in time. Try again, or u
 const NOT_TAKEN: &str = "That did not prove who you are. Try again, or use your password";
 
 const COPIED: &str = "This key may have been copied, so it is not taken. Use your password, then \
-                      remove the key with `account key remove`";
+                      remove the key with `user key remove`";
 
 const NO_KEY: &str = "You have no security key for this. Use your password";
 
@@ -525,7 +525,7 @@ impl SecurityKeys {
     fn remove(&mut self, account: &Account, number: u32) -> Result<KeyShown, String> {
         let none = || {
             format!(
-                "{} has no key {number}. `account key list` shows the numbers",
+                "{} has no key {number}. `user key list` shows the numbers",
                 shown(&account.name)
             )
         };

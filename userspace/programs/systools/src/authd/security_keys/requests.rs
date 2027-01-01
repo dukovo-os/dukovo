@@ -542,7 +542,7 @@ fn key_added(account: &Account, key: &KeyShown, peer: Peer) -> Answer {
     );
     let notice = format!(
         "The security key \u{201c}{}\u{201d} was added to your account on {}. If you did not add \
-         it, run `account key remove {}` and change your password.",
+         it, run `user key remove {}` and change your password.",
         key.label,
         today(),
         key.number

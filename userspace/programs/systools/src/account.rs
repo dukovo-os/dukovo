@@ -40,6 +40,7 @@ mod picture;
 mod read;
 mod rules;
 mod second;
+mod security_keys;
 pub(crate) mod session;
 mod steps_json;
 
@@ -253,7 +254,10 @@ pub fn user(args: &mut Args) -> Result<i32, Fail> {
                 user asks [--json]\n       \
                 user answer ask yes | no\n       \
                 user key add [name] line\n       \
-                user key remove [name] fingerprint\n       \
+                user key add --security-key | --card [--label LABEL] [--for sign-in,elevate]\n                    \
+                         [--json] [name]\n       \
+                user key list [--json] [name]\n       \
+                user key remove [name] fingerprint | number\n       \
                 user end name session\n       \
                 user steps reset name\n       \
                 user token remove name token";

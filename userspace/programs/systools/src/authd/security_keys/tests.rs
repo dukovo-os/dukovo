@@ -532,7 +532,7 @@ fn a_key_that_is_removed_while_it_is_asked_proves_nothing() {
     assert!(refused(bench.finish(started)).counts);
     assert!(!bench.keys.tickets.take(ticket.as_bytes(), good_for, Instant::now()));
     // The next key gets another number.
-    assert!(bench.keys.remove(&alice(), number).unwrap_err().contains("account key list"));
+    assert!(bench.keys.remove(&alice(), number).unwrap_err().contains("user key list"));
     assert_eq!(bench.added(&alice(), KeyKind::Card), number + 1);
 }
 
