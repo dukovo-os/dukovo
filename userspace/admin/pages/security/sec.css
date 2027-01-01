@@ -21,6 +21,7 @@
 .sec-body { display: flex; flex-direction: column; gap: .714rem; min-width: 0; }
 .sec-body > p, .sec-lead p, .sec-follows p { margin: 0; overflow-wrap: anywhere; }
 .sec-body > h3 { margin: .286rem 0 0; font: 600 1rem var(--font-ui); }
+.sec-list td:first-child { overflow-wrap: anywhere; }
 .sec-body .tbl td.end { white-space: nowrap; }
 .sec-body .btn.link { padding-left: 0; padding-right: 0; }
 .card h2 .more { display: flex; gap: .571rem; align-items: center; }

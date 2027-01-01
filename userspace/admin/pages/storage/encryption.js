@@ -9,7 +9,9 @@
 
 import { h, icon, sheet } from '../../dom.js';
 import { capital } from '../../lib/hold-words.js';
-import { adminReader, makeCard, unlocked } from '../security/card.js';
+import {
+  adminReader, listBox, makeCard, unlocked,
+} from '../security/card.js';
 import {
   keyServersOf, opensIt, progressOf, securityKeysOf, stateWords,
 } from './encryption-model.js';
@@ -72,15 +74,14 @@ export async function show(view) {
   }
 
   /** What opens the disk besides the passphrase, each with its words, what is wrong with it if anything is, and Remove. */
-  function openers(caption, rows) {
-    return h('div', { class: 'tbl-box' }, h('table', { class: 'tbl' },
-      h('caption', { class: 'sr-only' }, caption),
-      h('tbody', {}, rows.map(({ name, words, problem, action, remove }) => h('tr', {},
-        h('td', {}, h('b', {}, name), h('small', {}, words), problem && h('small', { class: 'warn' }, icon('warn'), ` ${problem}`)),
-        h('td', { class: 'end' }, h('button', {
-          class: 'btn small', type: 'button', 'data-action': action, 'aria-label': `Remove ${name}`, onclick: remove,
-        }, 'Remove…')))))));
-  }
+  const openers = (caption, all) => listBox(caption, all.map(({
+    name, words, problem, action, remove,
+  }) => [
+    [h('b', {}, name), h('small', {}, words), problem && h('small', { class: 'warn' }, icon('warn'), ` ${problem}`)],
+    h('button', {
+      class: 'btn small', type: 'button', 'data-action': action, 'aria-label': `Remove ${name}`, onclick: remove,
+    }, 'Remove…'),
+  ]));
 
   function keyServerRows(report) {
     const servers = keyServersOf(report);

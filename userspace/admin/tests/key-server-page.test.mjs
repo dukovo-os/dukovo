@@ -36,7 +36,7 @@ test('the addresses and the keys are shown, and only an old key can be removed',
   const card = page.card('keys');
   assert.match(card.textContent, /http:\/\/\[fd00::5\]:7500/);
   assert.match(card.textContent, /Compare this with what the other computer shows\./);
-  assert.match(card.textContent, /last used never, 0 today/);
+  assert.match(card.textContent, /Since .* · never used/);
   assert.equal(card.querySelectorAll('[data-action="key-server-forget"]').length, 1);
   assert.ok(control(card, 'key-server-off'));
 });

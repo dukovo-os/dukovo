@@ -9,8 +9,12 @@
 import { h, icon, sheet } from '../../dom.js';
 import { COPIED, PRESS_CTRL_C, copyText } from '../../lib/copy.js';
 import { openFormDialog } from '../../lib/form-dialog.js';
+import { capital } from '../../lib/hold-words.js';
+import { counted } from '../../lib/size-words.js';
 import { ask } from '../../shell/dialogs.js';
-import { adminReader, makeCard, unlocked } from '../security/card.js';
+import {
+  adminReader, listBox, makeCard, unlocked,
+} from '../security/card.js';
 
 /** The Unix seconds of a time the command says. */
 const seconds = (text) => Math.floor(Date.parse(text) / 1000);
@@ -73,20 +77,24 @@ export async function show(view) {
     copy.addEventListener('click', async () => {
       said.textContent = (await copyText(address, shown)) ? COPIED : PRESS_CTRL_C;
     });
-    return h('li', {}, shown, ' ', copy, ' ', said);
+    return [[shown, ' ', said], copy];
   }
 
   function keyRow(key) {
-    const used = key.last_used ? view.time.relative(seconds(key.last_used)) : 'never';
-    return h('li', {},
-      h('code', {}, key.thumbprint),
-      key.since && h('p', { class: 'muted small' }, `Since ${view.time.when(seconds(key.since))}, last used ${used}, ${key.asked_today} today`),
+    const words = [
+      key.since && `since ${view.time.when(seconds(key.since))}`,
+      key.last_used ? `last used ${view.time.relative(seconds(key.last_used))}` : 'never used',
+      key.asked_today > 0 && `asked ${counted(key.asked_today, 'time')} today`,
+    ].filter(Boolean).join(' · ');
+    return [
+      [h('code', {}, key.thumbprint), h('small', {}, capital(words))],
       !key.in_use && button('key-server-forget', 'Remove…', change('remove an old key', 'key-server.forget', { thumbprint: key.thumbprint }, 'The key is removed.', {
         title: 'Remove this old key?',
         words: 'A computer that still uses it asks for its passphrase at its next start.',
         yes: 'Remove it',
         kind: 'danger',
-      }), 'small'));
+      }), 'small'),
+    ];
   }
 
   function keys(status) {
@@ -95,9 +103,9 @@ export async function show(view) {
     return [
       now.length > 0 && h('h3', {}, 'Key in use'),
       now.length > 0 && h('p', {}, 'Compare this with what the other computer shows.'),
-      now.length > 0 && h('ul', {}, ...now.map(keyRow)),
+      now.length > 0 && listBox('Key in use', now.map(keyRow)),
       old.length > 0 && h('h3', {}, 'Old keys that still answer'),
-      old.length > 0 && h('ul', {}, ...old.map(keyRow)),
+      old.length > 0 && listBox('Old keys that still answer', old.map(keyRow)),
     ];
   }
 
@@ -107,7 +115,7 @@ export async function show(view) {
       h('p', {}, h('b', {}, state), status.on || status.running ? h('span', { class: 'muted' }, ` (port ${status.port})`) : null),
       (status.on || status.running) && h('h3', {}, 'Address to give another computer'),
       (status.on || status.running) && (status.addresses.length > 0
-        ? h('ul', {}, ...status.addresses.map(addressRow))
+        ? listBox('Addresses', status.addresses.map(addressRow))
         : h('div', { class: 'banner warn' }, icon('warn'), h('div', {}, h('p', {}, 'This computer is on no network now.')))),
       ...keys(status),
       h('div', { class: 'btns' },
