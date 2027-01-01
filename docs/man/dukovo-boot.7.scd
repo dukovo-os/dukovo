@@ -899,6 +899,10 @@ them to *init*, and the kernel does not read them.
 	_/kernel/bus/hid/devices_, and the log says why the device is left.
 	Mice, keyboards and touchscreens on I2C are used as always.
 
+*tpm*=off
+	Leave the TPM alone: the kernel sends it nothing, and there is no
+	_/devices/tpm0_ and no _/kernel/tpm_ (*radix-tpm*(4)).
+
 *aml*=off
 	Run none of the firmware's AML: uACPI does not start, and the
 	kernel hears the ACPI power button and powers the machine off by
