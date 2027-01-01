@@ -274,6 +274,14 @@ fn root(ctx: &Ctx, apps: &[App]) -> Result<String> {
         &profile(&text)
             .map_err(|error| Error::new(format!("{} cannot be read: {error}", sample.display())))?,
     );
+    let programs = ctx.root.join("userspace/programs/Cargo.toml");
+    let text =
+        std::fs::read_to_string(&programs).context(|| format!("reading {}", programs.display()))?;
+    out.push_str(
+        &debug_info(&text).map_err(|error| {
+            Error::new(format!("{} cannot be read: {error}", programs.display()))
+        })?,
+    );
     out.push_str(&without_debug_info(apps));
     Ok(out)
 }
@@ -283,6 +291,15 @@ fn profile(text: &str) -> std::result::Result<String, toml::de::Error> {
     let manifest: toml::Table = text.parse()?;
     let profile = manifest.into_iter().filter(|(name, _)| name == "profile");
     Ok(format!("\n{}", profile.collect::<toml::Table>()))
+}
+
+/// How much debug info the programs' tests are built with, as their
+/// workspace's `Cargo.toml` says it. The apps' must say the same, or Cargo
+/// builds every crate the two share a second time.
+fn debug_info(programs: &str) -> std::result::Result<String, toml::de::Error> {
+    let manifest: toml::Table = programs.parse()?;
+    let debug = manifest.get("profile").and_then(|p| p.get("dev")?.get("debug"));
+    Ok(debug.map_or_default(|debug| format!("\n[profile.dev]\ndebug = {debug}\n")))
 }
 
 /// The profiles that leave the debug info out of the apps' programs. Each has
@@ -333,5 +350,29 @@ mod tests {
             let own = &profiles["profile"]["dev"]["package"][&app.name];
             assert_eq!(own["strip"].as_str(), Some("debuginfo"), "{}", app.name);
         }
+    }
+
+    /// The crates the apps share with the programs are built once only if both
+    /// workspaces build them alike.
+    #[test]
+    fn the_apps_crates_have_the_debug_info_of_the_programs() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let programs = std::fs::read_to_string(root.join("userspace/programs/Cargo.toml")).unwrap();
+        let sample = root.join(SAMPLES).join("counter/Cargo.toml");
+        let sample = std::fs::read_to_string(sample).unwrap();
+        let apps = apps(&root).unwrap();
+        let text = profile(&sample).unwrap()
+            + &debug_info(&programs).unwrap()
+            + &without_debug_info(&apps);
+        let (apps, programs): (toml::Table, toml::Table) =
+            (text.parse().unwrap(), programs.parse().unwrap());
+        let (apps, programs) = (&apps["profile"]["dev"], &programs["profile"]["dev"]);
+        assert_eq!(apps.get("debug"), programs.get("debug"));
+        for (krate, profile) in programs["package"].as_table().unwrap() {
+            if krate != "zstd-sys" {
+                assert_eq!(apps["package"].get(krate), Some(profile), "{krate}");
+            }
+        }
+        assert_eq!(debug_info("[profile.release]\nstrip = true\n").unwrap(), "");
     }
 }

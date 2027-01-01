@@ -138,10 +138,11 @@ jobs:
 
       # A port that hangs fails here, not at the job's six hours; a build
       # of every port, after a change to the C library or the system call
-      # interface, took about 80 minutes on 2026-12-06 (ADR 0933).
+      # interface, took about 140 minutes on 2027-01-01. ADR 0933 has the
+      # job split in place of a longer limit, which is this one until then.
       - name: ./ob ports --no-python-apps
         if: steps.cached.outputs.cache-hit != 'true'
-        timeout-minutes: 120
+        timeout-minutes: 180
         run: ./ob ports --no-python-apps
 
       # The cache is saved under the stamps worked out before the build,
@@ -210,7 +211,7 @@ jobs:
 
       - name: ./ob --container ports --no-python-apps
         if: steps.restore.outputs.cache-hit != 'true'
-        timeout-minutes: 120
+        timeout-minutes: 180
         run: ./ob --container ports --no-python-apps
 
       - name: See whether a port was built

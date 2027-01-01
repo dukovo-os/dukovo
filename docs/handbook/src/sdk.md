@@ -24,7 +24,8 @@ dukovo doctor
 to run apps and Clang 20 or later for C code inside an app, with what to type
 on your system. Inside Windows' own Linux, follow the steps for Linux.
 
-Dukovo has no Rust compiler of its own. On a Dukovo, install rustup and the
+The [Rust of the catalog](compilers.md) builds programs on Dukovo itself, but
+`dukovo` does not use it yet. To build apps on a Dukovo, install rustup and the
 Linux `dukovo` in a devbox, and build and test there. `dukovo --help` lists
 every command.
 

@@ -46,4 +46,8 @@ none left
 [1]   Exit 1                  false
 [2]+  Done                    true
 a command substitution's pipeline: the shell's group
+loop
+group
+subshell
+none of them is waited for
 status=0

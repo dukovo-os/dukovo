@@ -960,3 +960,15 @@ path = [
 ]
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
+# What the builds of Autoconf and Automake put into the programs they
+# install, and the list of folders that aclocal reads, which the bundle has
+# as it is: a header would be in each of them.
+[[annotations]]
+path = [
+    "ports/autoconf/bundle.pl",
+    "ports/automake/bundle.pl",
+    "ports/automake/dirlist",
+]
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"

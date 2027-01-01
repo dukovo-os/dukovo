@@ -1,0 +1,226 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The catalog's build tools (ADR 1440): the bundles install from nothing
+# and start on the lab machine's C library, and do small work of the kind
+# a build gives them, by the script the boot test `build-tools` runs
+# (build-tools.sh). Each is run by the name of its command, found in its
+# bundle's folder, so that no question is asked:
+#
+#   Ninja     /applications/ninja/bin/ninja
+#   CMake     /applications/cmake/bin/cmake, ctest, cpack and ccmake
+#   Meson     /applications/meson/bin/meson
+#   Bash      /applications/bash/bin/gnubash
+#   Perl      /applications/perl/bin/perl, prove, pod2man, pod2text and
+#             the rest of its commands
+#   Autoconf  /applications/autoconf/bin/autoreconf, which runs autoconf,
+#             autoheader and autom4te; and Automake's automake and aclocal
+#   Libtool   /applications/libtool/bin/libtoolize
+#   mtools    /applications/mtools/bin/mtools, by the names mformat, mcopy
+#             and its other commands
+#   xorriso   /applications/xorriso/bin/xorriso
+#   mdBook    /applications/mdbook/bin/mdbook
+about = "the build tools from the catalog install and work: CMake, Ninja and Meson set up, build and test projects, bash and perl run scripts of their own kinds, Autoconf, Automake and Libtool write a configure script that knows Dukovo, mtools and xorriso make and read images of disks, and mdBook makes a book"
+time = "6m"
+host_needs = ["scp"]
+
+[[step]]
+host = "sh {here}/copy-bundle.sh org.gnu.m4 {machine} {machine-port:22}"
+expect = "copied: org.gnu.m4"
+[[step]]
+host = "sh {here}/copy-bundle.sh org.gnu.make {machine} {machine-port:22}"
+expect = "copied: org.gnu.make"
+[[step]]
+host = "sh {here}/copy-bundle.sh io.github.pkgconf.pkgconf {machine} {machine-port:22}"
+expect = "copied: io.github.pkgconf.pkgconf"
+[[step]]
+host = "sh {here}/copy-bundle.sh org.python.python {machine} {machine-port:22}"
+expect = "copied: org.python.python"
+[[step]]
+host = "sh {here}/copy-bundle.sh org.perl.perl {machine} {machine-port:22}"
+expect = "copied: org.perl.perl"
+[[step]]
+host = "sh {here}/copy-bundle.sh org.ninja-build.ninja {machine} {machine-port:22}"
+expect = "copied: org.ninja-build.ninja"
+[[step]]
+host = "sh {here}/copy-bundle.sh org.cmake.cmake {machine} {machine-port:22}"
+expect = "copied: org.cmake.cmake"
+[[step]]
+host = "sh {here}/copy-bundle.sh com.mesonbuild.meson {machine} {machine-port:22}"
+expect = "copied: com.mesonbuild.meson"
+[[step]]
+host = "sh {here}/copy-bundle.sh org.gnu.bash {machine} {machine-port:22}"
+expect = "copied: org.gnu.bash"
+[[step]]
+host = "sh {here}/copy-bundle.sh org.gnu.autoconf {machine} {machine-port:22}"
+expect = "copied: org.gnu.autoconf"
+[[step]]
+host = "sh {here}/copy-bundle.sh org.gnu.automake {machine} {machine-port:22}"
+expect = "copied: org.gnu.automake"
+[[step]]
+host = "sh {here}/copy-bundle.sh org.gnu.libtool {machine} {machine-port:22}"
+expect = "copied: org.gnu.libtool"
+[[step]]
+host = "sh {here}/copy-bundle.sh org.gnu.mtools {machine} {machine-port:22}"
+expect = "copied: org.gnu.mtools"
+[[step]]
+host = "sh {here}/copy-bundle.sh org.gnu.xorriso {machine} {machine-port:22}"
+expect = "copied: org.gnu.xorriso"
+[[step]]
+host = "sh {here}/copy-bundle.sh io.github.rust-lang.mdbook {machine} {machine-port:22}"
+expect = "copied: io.github.rust-lang.mdbook"
+[[step]]
+host = "sh {here}/copy-file.sh {here}/build-tools.sh {machine} {machine-port:22}"
+expect = "copied: build-tools.sh"
+# From nothing: a run before may have left any of them installed.
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge org.gnu.m4 > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/org.gnu.m4.dkv | tail -1'"
+root = true
+expect = "installed org.gnu.m4"
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge org.gnu.make > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/org.gnu.make.dkv | tail -1'"
+root = true
+expect = "installed org.gnu.make"
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge io.github.pkgconf.pkgconf > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/io.github.pkgconf.pkgconf.dkv | tail -1'"
+root = true
+expect = "installed io.github.pkgconf.pkgconf"
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge org.python.python > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/org.python.python.dkv | tail -1'"
+root = true
+expect = "installed org.python.python"
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge org.perl.perl > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/org.perl.perl.dkv | tail -1'"
+root = true
+expect = "installed org.perl.perl"
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge org.ninja-build.ninja > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/org.ninja-build.ninja.dkv | tail -1'"
+root = true
+expect = "installed org.ninja-build.ninja"
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge org.cmake.cmake > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/org.cmake.cmake.dkv | tail -1'"
+root = true
+expect = "installed org.cmake.cmake"
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge com.mesonbuild.meson > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/com.mesonbuild.meson.dkv | tail -1'"
+root = true
+expect = "installed com.mesonbuild.meson"
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge org.gnu.bash > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/org.gnu.bash.dkv | tail -1'"
+root = true
+expect = "installed org.gnu.bash"
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge org.gnu.autoconf > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/org.gnu.autoconf.dkv | tail -1'"
+root = true
+expect = "installed org.gnu.autoconf"
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge org.gnu.automake > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/org.gnu.automake.dkv | tail -1'"
+root = true
+expect = "installed org.gnu.automake"
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge org.gnu.libtool > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/org.gnu.libtool.dkv | tail -1'"
+root = true
+expect = "installed org.gnu.libtool"
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge org.gnu.mtools > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/org.gnu.mtools.dkv | tail -1'"
+root = true
+expect = "installed org.gnu.mtools"
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge org.gnu.xorriso > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/org.gnu.xorriso.dkv | tail -1'"
+root = true
+expect = "installed org.gnu.xorriso"
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge io.github.rust-lang.mdbook > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/io.github.rust-lang.mdbook.dkv | tail -1'"
+root = true
+expect = "installed io.github.rust-lang.mdbook"
+[[step]]
+run = "env BUNDLES=/applications sh /users/lab/build-tools.sh ninja"
+expect = "ninja 5 of 5"
+[[step]]
+run = "env BUNDLES=/applications sh /users/lab/build-tools.sh cmake"
+expect = "cmake 10 of 10"
+[[step]]
+run = "env BUNDLES=/applications sh /users/lab/build-tools.sh meson"
+expect = "meson 4 of 4"
+[[step]]
+run = "env BUNDLES=/applications sh /users/lab/build-tools.sh bash"
+expect = "bash 3 of 3"
+[[step]]
+run = "env BUNDLES=/applications sh /users/lab/build-tools.sh perl"
+expect = "perl 5 of 5"
+[[step]]
+run = "env BUNDLES=/applications sh /users/lab/build-tools.sh autotools"
+expect = "autotools 10 of 10"
+[[step]]
+run = "env BUNDLES=/applications sh /users/lab/build-tools.sh mtools"
+expect = "mtools 8 of 8"
+[[step]]
+run = "env BUNDLES=/applications sh /users/lab/build-tools.sh xorriso"
+expect = "xorriso 4 of 4"
+[[step]]
+run = "env BUNDLES=/applications sh /users/lab/build-tools.sh mdbook"
+expect = "mdbook 3 of 3"
+# Every other command of theirs, and each other name they answer to.
+[[step]]
+run = "env BUNDLES=/applications sh /users/lab/build-tools.sh commands"
+expect = "commands 47 of 47"
+[[step]]
+run = "bundle remove --for-everyone --purge io.github.rust-lang.mdbook"
+root = true
+expect = "removed io.github.rust-lang.mdbook"
+[[step]]
+run = "bundle remove --for-everyone --purge org.gnu.xorriso"
+root = true
+expect = "removed org.gnu.xorriso"
+[[step]]
+run = "bundle remove --for-everyone --purge org.gnu.mtools"
+root = true
+expect = "removed org.gnu.mtools"
+[[step]]
+run = "bundle remove --for-everyone --purge org.gnu.libtool"
+root = true
+expect = "removed org.gnu.libtool"
+[[step]]
+run = "bundle remove --for-everyone --purge org.gnu.automake"
+root = true
+expect = "removed org.gnu.automake"
+[[step]]
+run = "bundle remove --for-everyone --purge org.gnu.autoconf"
+root = true
+expect = "removed org.gnu.autoconf"
+[[step]]
+run = "bundle remove --for-everyone --purge org.gnu.bash"
+root = true
+expect = "removed org.gnu.bash"
+[[step]]
+run = "bundle remove --for-everyone --purge com.mesonbuild.meson"
+root = true
+expect = "removed com.mesonbuild.meson"
+[[step]]
+run = "bundle remove --for-everyone --purge org.cmake.cmake"
+root = true
+expect = "removed org.cmake.cmake"
+[[step]]
+run = "bundle remove --for-everyone --purge org.ninja-build.ninja"
+root = true
+expect = "removed org.ninja-build.ninja"
+[[step]]
+run = "bundle remove --for-everyone --purge org.perl.perl"
+root = true
+expect = "removed org.perl.perl"
+[[step]]
+run = "bundle remove --for-everyone --purge org.python.python"
+root = true
+expect = "removed org.python.python"
+[[step]]
+run = "bundle remove --for-everyone --purge io.github.pkgconf.pkgconf"
+root = true
+expect = "removed io.github.pkgconf.pkgconf"
+[[step]]
+run = "bundle remove --for-everyone --purge org.gnu.make"
+root = true
+expect = "removed org.gnu.make"
+[[step]]
+run = "bundle remove --for-everyone --purge org.gnu.m4"
+root = true
+expect = "removed org.gnu.m4"

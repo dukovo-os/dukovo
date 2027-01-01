@@ -1,0 +1,49 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+The loader knows DF_ORIGIN and DF_1_ORIGIN, which say that an object's
+library paths have $ORIGIN in them: it looks for that in every path. It
+printed for each such program that they were not implemented, as all that
+Rust links with a path of its own are. Meant for upstream.
+
+--- a/options/elf/include/elf.h
++++ b/options/elf/include/elf.h
+@@ -490,6 +490,7 @@
+ 
+ enum {
+ 	/* For DT_FLAGS. */
++	DF_ORIGIN = 0x01,
+ 	DF_SYMBOLIC = 0x02,
+ 	DF_TEXTREL = 0x04,
+ 	DF_BIND_NOW = 0x08,
+@@ -498,6 +499,7 @@
+ 	/* For DT_FLAGS_1. */
+ 	DF_1_NOW = 0x00000001,
+ 	DF_1_NODELETE = 0x00000008,
++	DF_1_ORIGIN = 0x00000080,
+ 	DF_1_PIE = 0x08000000
+ };
+ 
+--- a/options/rtld/generic/linker.cpp
++++ b/options/rtld/generic/linker.cpp
+@@ -1048,7 +1048,8 @@
+ 			if(dynamic->d_un.d_val & DF_BIND_NOW)
+ 				object->eagerBinding = true;
+ 
+-			auto ignored = DF_BIND_NOW | DF_SYMBOLIC | DF_STATIC_TLS;
++			// DF_ORIGIN says that a path of the object has $ORIGIN, which is always looked for.
++			auto ignored = DF_BIND_NOW | DF_SYMBOLIC | DF_STATIC_TLS | DF_ORIGIN;
+ #ifdef __riscv
+ 			// Work around https://sourceware.org/bugzilla/show_bug.cgi?id=24673.
+ 			ignored |= DF_TEXTREL;
+@@ -1066,8 +1067,8 @@
+ 				object->eagerBinding = true;
+ 			// The DF_1_PIE flag is informational only. It is used by e.g file(1).
+ 			// The DF_1_NODELETE flag has a similar effect to RTLD_NODELETE, both of which we
+-			// ignore because we don't implement dlclose().
+-			if(dynamic->d_un.d_val & ~(DF_1_NOW | DF_1_PIE | DF_1_NODELETE))
++			// ignore because we don't implement dlclose(). DF_1_ORIGIN is DF_ORIGIN.
++			if(dynamic->d_un.d_val & ~(DF_1_NOW | DF_1_PIE | DF_1_NODELETE | DF_1_ORIGIN))
+ 				mlibc::infoLogger() << "\e[31mrtld: DT_FLAGS_1(" << frg::hex_fmt{dynamic->d_un.d_val}
+ 						<< ") is not implemented correctly!\e[39m"
+ 						<< frg::endlog;

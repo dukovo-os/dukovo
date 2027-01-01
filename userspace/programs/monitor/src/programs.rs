@@ -9,9 +9,10 @@
 //! `people/=system-NAME` for the system's own programs that work for them.
 //! What it is called says the bundle's sealed folder or the launcher in the
 //! sealed image, by the file of its program that the kernel names
-//! ([`launchers::which`]). A process deeper in a person's domain runs in a
-//! container or as a Linux program, where paths are its own to choose, so it
-//! is only ever called by its file name.
+//! ([`launchers::which`]). A process deeper in a person's domain is one of a
+//! run of an app (ADR 1481), of a container or of a Linux program. Paths are
+//! its own to choose there, so it is an app only where it runs the very file
+//! that the bundle has, and is else only ever called by its file name.
 //!
 //! A name is a program's own to choose too, so of two programs that would show
 //! alike each has its folder with it.
@@ -21,7 +22,7 @@ use std::path::{Path, PathBuf};
 
 use dukui::image::Image;
 use dukui::prelude::*;
-use launchers::which::{Apps, Facts, Origin};
+use launchers::which::{Apps, Facts, Origin, Sure};
 
 use crate::read::{self, Process, Sources};
 
@@ -55,7 +56,8 @@ enum Key {
     Mine(String),
     /// One whose path is another file's than the one it runs, by its name.
     Unproven(String),
-    /// One in a container of the person's or for Linux, by its name.
+    /// One in a domain of its own that is no app's program, such as one in a
+    /// container of the person's or for Linux, by its name.
     Boxed(String),
     Service(String),
     /// A program of the system's that is no service.
@@ -289,13 +291,16 @@ impl Programs {
         match person(&process.domain) {
             Some((_, name, _)) if Some(name) != me => Key::Others,
             Some(("screen", _, _)) => Key::Desktop,
-            Some(("", _, true)) => Key::Boxed(process.name.clone()),
-            Some(("", _, false)) => match self.origin(process) {
+            Some(("", _, true)) => match self.origin(process) {
+                (Origin::Bundle(folder), Sure::File) => Key::App(folder),
+                _ => Key::Boxed(process.name.clone()),
+            },
+            Some(("", _, false)) => match self.origin(process).0 {
                 Origin::Bundle(folder) => Key::App(folder),
                 Origin::Program(program) => Key::Mine(program),
                 Origin::Another(_) => Key::Unproven(process.name.clone()),
             },
-            _ => match self.origin(process) {
+            _ => match self.origin(process).0 {
                 Origin::Bundle(_) => Key::System(process.program.clone().unwrap_or_default()),
                 Origin::Program(program) => Key::System(program),
                 Origin::Another(_) => Key::Unproven(process.name.clone()),
@@ -303,14 +308,14 @@ impl Programs {
         }
     }
 
-    fn origin(&mut self, process: &Process) -> Origin {
+    fn origin(&mut self, process: &Process) -> (Origin, Sure) {
         let of = (process.number, process.program.clone());
         let files = self
             .files
             .entry(of)
             .or_insert_with(|| processes::program_files_in(&self.processes, process.number));
         let facts = Facts { name: &process.name, program: process.program.as_deref(), files };
-        self.apps.origin(&facts).0
+        self.apps.origin(&facts)
     }
 
     fn known(&mut self, key: Key) -> Known {

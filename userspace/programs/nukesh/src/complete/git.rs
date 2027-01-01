@@ -12,7 +12,8 @@
 use std::path::PathBuf;
 
 use super::files::FromFile;
-use super::{Candidate, tier};
+use super::{Candidate, quote_completion, tier};
+use crate::expand::has_shell_metas;
 use crate::git::{self, Repo};
 use crate::shell::Shell;
 
@@ -103,10 +104,13 @@ fn wants(sub: &str, args: &[String]) -> Option<Wants> {
     })
 }
 
-fn candidate(text: String, description: String, space: bool) -> Candidate {
+/// The candidate `name`. A repository may have chosen it, so the line
+/// gets it quoted where the shell would read more in it than a name.
+fn candidate(name: String, description: String, space: bool) -> Candidate {
+    let plain = !has_shell_metas(&name) && !name.chars().any(char::is_control);
     Candidate {
-        display: text.clone(),
-        text,
+        text: if plain { name.clone() } else { quote_completion(&name) },
+        display: name,
         space,
         description: (!description.is_empty()).then_some(description),
     }
@@ -115,12 +119,13 @@ fn candidate(text: String, description: String, space: bool) -> Candidate {
 /// The candidates of `list` that `word` starts, or else that it matches
 /// loosely, as the shell's other words do.
 fn matching(word: &str, list: Vec<Candidate>) -> Vec<Candidate> {
-    let exact: Vec<Candidate> = list.iter().filter(|c| c.text.starts_with(word)).cloned().collect();
+    let exact: Vec<Candidate> =
+        list.iter().filter(|c| c.display.starts_with(word)).cloned().collect();
     if !exact.is_empty() || word.is_empty() {
         return exact;
     }
-    let best = list.iter().filter_map(|c| tier(word, &c.text)).min();
-    list.into_iter().filter(|c| best.is_some() && tier(word, &c.text) == best).collect()
+    let best = list.iter().filter_map(|c| tier(word, &c.display)).min();
+    list.into_iter().filter(|c| best.is_some() && tier(word, &c.display) == best).collect()
 }
 
 impl Shell {
@@ -186,7 +191,7 @@ impl Shell {
                 let local_only = sub == "branch";
                 let mut list = refs(&repo, tags, matches!(sub.as_str(), "switch" | "checkout"));
                 if local_only {
-                    list.retain(|c| !c.text.contains('/') || repo_has_branch(&repo, &c.text));
+                    list.retain(|c| !c.display.contains('/') || repo_has_branch(&repo, &c.display));
                 }
                 if sub == "diff" || sub == "checkout" {
                     list.extend(changed(&repo, false));
@@ -297,7 +302,10 @@ fn stashes(repo: &Repo) -> Vec<Candidate> {
             let name = fields.next()?.to_string();
             let message = fields.next().unwrap_or_default();
             let age = fields.next().unwrap_or_default();
-            Some(candidate(name, format!("{message} · {age}"), true))
+            let mut stash = candidate(name, format!("{message} · {age}"), true);
+            // No list of words for the shell to make more of.
+            stash.text = stash.text.replace("@\\{", "@{").replace("\\}", "}");
+            Some(stash)
         })
         .collect()
 }
@@ -346,4 +354,51 @@ fn changed(repo: &Repo, staged: bool) -> Vec<Candidate> {
             Some(candidate(relative(path), state.to_string(), true))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::{Command, Stdio};
+
+    use super::*;
+
+    #[test]
+    fn names_from_a_repository_go_into_the_line_as_names() {
+        let dir = std::env::temp_dir().join(format!("nukesh-tab-git-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let mut command = Command::new("git");
+            command.args(args).current_dir(&dir).stdin(Stdio::null()).stdout(Stdio::null());
+            for who in ["AUTHOR", "COMMITTER"] {
+                command.env(format!("GIT_{who}_NAME"), "T").env(format!("GIT_{who}_EMAIL"), "t@t");
+            }
+            assert!(command.status().unwrap().success(), "git {args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "First"]);
+        git(&["branch", "b;id"]);
+        git(&["branch", "fix-#1"]);
+        std::fs::write(dir.join("a b"), "").unwrap();
+        std::fs::write(dir.join("c\x1b[7m"), "").unwrap();
+        git(&["add", "a b"]);
+        git(&["stash", "-q"]);
+        std::fs::write(dir.join("a b"), "").unwrap();
+
+        let mut shell = Shell::new("test", false);
+        shell.set_var("PWD", dir.to_str().unwrap());
+        let mut texts = |line: &str| {
+            let (_, found) = shell.complete_line(line, line.len());
+            let name = |c: &Candidate| c.text.replace(&format!("{}/", dir.display()), "");
+            found.iter().map(name).collect::<Vec<_>>()
+        };
+        assert_eq!(texts("git switch b"), ["b\\;id"]);
+        assert_eq!(texts("git switch fix"), ["fix-#1"]);
+        assert_eq!(texts("git stash pop "), ["stash@{0}"]);
+        let added = texts("git add ");
+        assert_eq!(added[0], "a\\ b");
+        // Quoted whole, with the folder it is in.
+        assert!(added[1].starts_with("$'") && added[1].ends_with("c\\E[7m'"), "{added:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

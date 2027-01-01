@@ -1,0 +1,51 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# GNU Libtool (ADR 1440), which gives a program built with GNU Autoconf one
+# way to build libraries on every system. A bundle of the Dukovo catalog,
+# not of the image (ADR 0370), whose one command is libtoolize: it puts
+# the script ltmain.sh and Libtool's macros into a program's source, and
+# the program's configure script then writes the libtool script it builds
+# with. So there is no libtool command, which would be such a script for
+# one compiler. libtoolize is a shell script. It reads the program's
+# configure.ac with Autoconf, so it uses the catalog's bundles
+# org.gnu.autoconf (ports/autoconf) and org.gnu.m4 (ports/m4) wherever
+# those are installed, and it finds Libtool's files from where it is
+# itself (build.sh), so a copy in a person's own applications folder uses
+# its own. Libtool's macros are in share/aclocal, where aclocal finds
+# them (ports/automake).
+# The config.guess and config.sub it puts into other programs know
+# Dukovo (patch 0001). A libtool script builds static libraries alone on
+# Dukovo, as on every system it does not know: Dukovo's programs are
+# static.
+# libtoolize is under the GPL 2 or later, and so is ltmain.sh, with an
+# exception that lets it be part of a program that uses Libtool, under
+# any license. The library ltdl, whose source libtoolize can add to a
+# program, is under the LGPL 2 or later with the same exception, and the
+# macros are under the FSF's all-permissive licenses. config.guess and
+# config.sub are under the GPL 3 or later with an exception that does
+# the same, and install-sh is under the MIT license of X11.
+# Its command runs with the access of whoever runs it, as command-line
+# tools do.
+name = "libtool"
+version = "2.6.2"
+summary = "GNU Libtool, which builds libraries the same way on every system"
+license = "GPL-2.0-or-later AND GPL-2.0-or-later WITH Libtool-exception AND LGPL-2.0-or-later WITH Libtool-exception AND GPL-3.0-or-later WITH Autoconf-exception-generic-3.0 AND FSFULLR AND X11"
+homepage = "https://www.gnu.org/software/libtool/"
+depends = []
+notices = ["COPYING", "libltdl/COPYING.LIB", "build-aux/ltmain.sh", "build-aux/install-sh", "m4/libtool.m4"]
+
+[source]
+url = "https://ftp.gnu.org/gnu/libtool/libtool-2.6.2.tar.xz"
+sha256 = "2ef1067c16c97db930fd740cc9bc3d3ba9a583804ae5ac42cc3e8719e49e191e"
+mirrors = ["https://mirrors.kernel.org/gnu/libtool/libtool-2.6.2.tar.xz"]
+
+[upstream]
+git = "https://git.savannah.gnu.org/git/libtool.git"
+tag = "v2.6.2"
+
+[bundle]
+id = "org.gnu.libtool"
+name = "Libtool"
+commands = ["libtoolize"]
+links = []

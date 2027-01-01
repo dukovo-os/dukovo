@@ -215,10 +215,14 @@ linuxd and the program run in a resource domain of the run's own,
 *linux-*_PID_ below your session's, *people/*_you_ (ADR 0630), so that
 what they use is counted apart from your other programs, and
 *ps -o domain* shows *people/*_you_*/linux-*_PID_. A program a service
-runs, which holds no domain to divide, runs in the service's own.
+runs, which holds no domain to divide, runs in the service's own. An
+app's program signals nothing outside its domain and finds only what runs
+there in _/proc_ (ADR 1481).
 
 When the program ends, *linux* ends linuxd with SIGTERM, removes
-_/tmp/.linux-PID_, and exits.
+_/tmp/.linux-PID_, and exits. What an app's program leaves running goes on
+without linuxd, until it ends or a permission of the app's is taken away
+(*bundle*(1), ADR 1483).
 
 # JOB CONTROL
 

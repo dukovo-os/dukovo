@@ -23,7 +23,7 @@ use radix_linux::credentials::Reach;
 use radix_posix::signal::QUEUE_MAX;
 use radix_sync::nospec;
 
-use super::{find, join, may_reach, with_tree};
+use super::{find, finds, join, may_reach, with_tree};
 use crate::user::methods::{Answer, answer};
 use crate::user::process::{ProcessObject, ProcessRef};
 use crate::user::{Result, UserRef, error};
@@ -212,6 +212,7 @@ fn other_process(me: &ProcessRef, pid: u64) -> Result<ProcessRef> {
     with_tree(|tree| {
         join(tree, me)?;
         let target = find(tree, pid).ok_or(error(Kernel::NoSuchProcess))?;
+        finds(me, &target)?;
         if !may_reach(tree, me.number(), pid, Reach::Limits) {
             return Err(error(Kernel::NotPermitted));
         }

@@ -201,6 +201,10 @@ static void limits(void) {
 	CHECK(getrlimit(RLIMIT_NOFILE, &limit) == 0);
 	CHECK(limit.rlim_cur == 1024 && limit.rlim_max == 4096);
 	CHECK(sysconf(_SC_OPEN_MAX) == 1024);
+	// No limit is no answer, and no error.
+	errno = 0;
+	CHECK(getrlimit(RLIMIT_NPROC, &limit) == 0 && limit.rlim_cur == RLIM_INFINITY);
+	CHECK(sysconf(_SC_CHILD_MAX) == -1 && errno == 0);
 	CHECK(getrlimit(RLIMIT_STACK, &limit) == 0 && limit.rlim_cur == 8 << 20);
 	CHECK(limit.rlim_max == RLIM_INFINITY);
 	CHECK(getrlimit(RLIMIT_CPU, &limit) == 0 && limit.rlim_cur == RLIM_INFINITY);
@@ -228,6 +232,9 @@ static void limits(void) {
 		files.rlim_cur = 2000;
 		files.rlim_max = 1024;
 		CHECK_ERROR(setrlimit(RLIMIT_NOFILE, &files), EINVAL);
+		struct rlimit processes = {500, 1000};
+		CHECK(setrlimit(RLIMIT_NPROC, &processes) == 0);
+		CHECK(sysconf(_SC_CHILD_MAX) == 500);
 		struct rlimit core = {0, 0};
 		CHECK(setrlimit(RLIMIT_CORE, &core) == 0);
 		core.rlim_max = RLIM_INFINITY;

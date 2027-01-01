@@ -1,0 +1,181 @@
+SPDX-FileCopyrightText: The Rust Project contributors
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+Radix is a target the compiler knows
+
+x86_64-unknown-radix, which ob gives every other build of rustc in a file
+(userspace/targets), is built into the compiler that runs on Dukovo, so
+that it is the host and Cargo's default target there. It links with
+LLVM's LLD and the start files and C library in the target's folder, so
+that no C compiler is needed; given a C compiler as the linker, it leaves
+the start files and the C library to it, as for Fuchsia.
+
+diff --git a/compiler/rustc_codegen_ssa/src/back/link.rs b/compiler/rustc_codegen_ssa/src/back/link.rs
+--- a/compiler/rustc_codegen_ssa/src/back/link.rs
++++ b/compiler/rustc_codegen_ssa/src/back/link.rs
+@@ -2362,12 +2362,14 @@
+     self_contained: bool,
+ ) {
+     // FIXME: we are currently missing some infra here (per-linker-flavor CRT objects),
+-    // so Fuchsia has to be special-cased.
++    // so Fuchsia and Radix have to be special-cased.
+     let opts = &sess.target;
+     let empty = Default::default();
+     let objects = if self_contained {
+         &opts.pre_link_objects_self_contained
+-    } else if !(sess.target.os == Os::Fuchsia && matches!(flavor, LinkerFlavor::Gnu(Cc::Yes, _))) {
++    } else if !(matches!(sess.target.os, Os::Fuchsia | Os::Radix)
++        && matches!(flavor, LinkerFlavor::Gnu(Cc::Yes, _)))
++    {
+         &opts.pre_link_objects
+     } else {
+         &empty
+@@ -2381,11 +2383,16 @@
+ fn add_post_link_objects(
+     cmd: &mut dyn Linker,
+     sess: &Session,
++    flavor: LinkerFlavor,
+     link_output_kind: LinkOutputKind,
+     self_contained: bool,
+ ) {
++    let empty = Default::default();
+     let objects = if self_contained {
+         &sess.target.post_link_objects_self_contained
++    } else if sess.target.os == Os::Radix && matches!(flavor, LinkerFlavor::Gnu(Cc::Yes, _)) {
++        // As for the pre-link objects: a C compiler adds its own.
++        &empty
+     } else {
+         &sess.target.post_link_objects
+     };
+@@ -3155,7 +3162,7 @@
+     // ------------ Object code and libraries, order-dependent ------------
+ 
+     // Post-link CRT objects.
+-    add_post_link_objects(cmd, sess, link_output_kind, self_contained_crt_objects);
++    add_post_link_objects(cmd, sess, flavor, link_output_kind, self_contained_crt_objects);
+ 
+     // ------------ Late order-dependent options ------------
+ 
+diff --git a/compiler/rustc_target/src/spec/mod.rs b/compiler/rustc_target/src/spec/mod.rs
+--- a/compiler/rustc_target/src/spec/mod.rs
++++ b/compiler/rustc_target/src/spec/mod.rs
+@@ -1444,6 +1444,8 @@
+     ("riscv64gc-unknown-redox", riscv64gc_unknown_redox),
+     ("x86_64-unknown-redox", x86_64_unknown_redox),
+ 
++    ("x86_64-unknown-radix", x86_64_unknown_radix),
++
+     ("x86_64-unknown-managarm-mlibc", x86_64_unknown_managarm_mlibc),
+     ("aarch64-unknown-managarm-mlibc", aarch64_unknown_managarm_mlibc),
+     ("riscv64gc-unknown-managarm-mlibc", riscv64gc_unknown_managarm_mlibc),
+@@ -1879,6 +1881,7 @@
+         Psx = "psx",
+         Qnx = "qnx",
+         Qurt = "qurt",
++        Radix = "radix",
+         Redox = "redox",
+         Rtems = "rtems",
+         Solaris = "solaris",
+diff --git a/compiler/rustc_target/src/spec/targets/x86_64_unknown_radix.rs b/compiler/rustc_target/src/spec/targets/x86_64_unknown_radix.rs
+new file mode 100644
+--- /dev/null
++++ b/compiler/rustc_target/src/spec/targets/x86_64_unknown_radix.rs
+@@ -0,0 +1,86 @@
++use crate::spec::{
++    Arch, Cc, Env, LinkOutputKind, LinkerFlavor, Lld, Os, RelroLevel, StackProbeType, Target,
++    TargetMetadata, TargetOptions, crt_objects, cvs,
++};
++
++/// Radix, the kernel of Dukovo, with mlibc. Programs hold their libraries.
++/// What a program loads, such as a procedural macro, takes the C library
++/// from that program, even where it holds the rest itself. rustc links with
++/// its own LLD and the start files and C library in the target's folder, so
++/// that no C compiler is needed.
++pub(crate) fn target() -> Target {
++    let linker_flavor = LinkerFlavor::Gnu(Cc::No, Lld::Yes);
++    let program: &[&'static str] = &["Scrt1.o", "crti.o"];
++    let library: &[&'static str] = &["crti.o"];
++    let with_archive: &[&'static str] = &["libc.a", "libclang_rt.builtins.a", "crtn.o"];
++    let with_shared: &[&'static str] = &["libc.so", "libclang_rt.builtins.a", "crtn.o"];
++
++    Target {
++        // What the code generator makes for Radix is what it makes for musl;
++        // the standard library, which other builds of rustc compile with a
++        // description of this target in a file, has the same name here.
++        llvm_target: "x86_64-unknown-linux-musl".into(),
++        metadata: TargetMetadata {
++            description: Some("64-bit Dukovo".into()),
++            tier: Some(3),
++            host_tools: Some(true),
++            std: Some(true),
++        },
++        pointer_width: 64,
++        data_layout:
++            "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128".into(),
++        arch: Arch::X86_64,
++        options: TargetOptions {
++            os: Os::Radix,
++            env: Env::Mlibc,
++            families: cvs!["unix"],
++            cpu: "x86-64".into(),
++            max_atomic_width: Some(64),
++            stack_probes: StackProbeType::Inline,
++            has_thread_local: true,
++            default_uwtable: true,
++            plt_by_default: false,
++            dynamic_linking: true,
++            has_rpath: true,
++            crt_static_default: true,
++            crt_static_respected: true,
++            crt_static_allows_dylibs: true,
++            position_independent_executables: true,
++            static_position_independent_executables: true,
++            relro_level: RelroLevel::Full,
++            linker_flavor,
++            linker: Some("rust-lld".into()),
++            // A C compiler as the linker adds the C library, which the
++            // objects below bring to LLD.
++            no_default_libraries: false,
++            // For LLD too: they go to every linker of this kind.
++            pre_link_args: TargetOptions::link_args(
++                LinkerFlavor::Gnu(Cc::No, Lld::No),
++                &[
++                    "-z",
++                    "max-page-size=4096",
++                    "--hash-style=gnu",
++                    "--build-id=sha1",
++                    "--dynamic-linker=/system/libraries/ld.so",
++                ],
++            ),
++            pre_link_objects: crt_objects::new(&[
++                (LinkOutputKind::DynamicNoPicExe, program),
++                (LinkOutputKind::DynamicPicExe, program),
++                (LinkOutputKind::StaticNoPicExe, program),
++                (LinkOutputKind::StaticPicExe, program),
++                (LinkOutputKind::DynamicDylib, library),
++                (LinkOutputKind::StaticDylib, library),
++            ]),
++            post_link_objects: crt_objects::new(&[
++                (LinkOutputKind::DynamicNoPicExe, with_shared),
++                (LinkOutputKind::DynamicPicExe, with_shared),
++                (LinkOutputKind::StaticNoPicExe, with_archive),
++                (LinkOutputKind::StaticPicExe, with_archive),
++                (LinkOutputKind::DynamicDylib, with_shared),
++                (LinkOutputKind::StaticDylib, with_shared),
++            ]),
++            ..Default::default()
++        },
++    }
++}
+diff --git a/src/librustdoc/clean/cfg.rs b/src/librustdoc/clean/cfg.rs
+--- a/src/librustdoc/clean/cfg.rs
++++ b/src/librustdoc/clean/cfg.rs
+@@ -689,6 +689,7 @@
+         Psx => "Play Station 1",
+         Qnx => "QNX SDP 8.0+",
+         Qurt => "QuRT",
++        Radix => "Dukovo",
+         Redox => "Redox OS",
+         Rtems => "RTEMS OS",
+         Solaris => "Solaris",

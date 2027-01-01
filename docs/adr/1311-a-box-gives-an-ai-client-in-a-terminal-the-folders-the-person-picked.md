@@ -43,13 +43,15 @@ paths, and the devices that every program needs. It does not have the rest of
 the home, `/shared`, the drives, or anything of `/system/live` but the file of
 the network and the socket `actions-0`, which is how a client in it uses apps:
 by the person's cards. There is no way to an SSH agent, a keyring, the
-desktop, authd or a service, since their sockets are not in the view. The
+desktop, authd or a service, since their sockets are not in the view, and no
+socket in a picked folder is reached (ADR 1482). The
 environment is a clean one, as an app's is, since a token is often kept in
 one.
 
-**Every process of the box is in a resource domain of the run's.**
-`/processes` has the domain's processes alone, and what is left in it ends
-with its program. A box does not start where a domain cannot be made.
+**Every process of the box is in a resource domain of the run's.** The domain is
+enclosed (ADR 1481): nothing in it signals or traces a program outside.
+`/processes` has the domain's processes alone, and what is left in it ends with
+its program. A box does not start where a domain cannot be made.
 
 **The box has a network space.** 127.0.0.1 is its own. With `--internet` it is
 on a segment of its own and reaches what is beyond the local networks, with

@@ -2289,6 +2289,35 @@ mod tests {
         assert!(missing.is_empty(), "add these to STD_LINKS: {missing:?}");
     }
 
+    /// bundled refuses to install a bundle that adds a command by the name
+    /// of one of the system's, so the catalog holds none.
+    #[test]
+    fn no_bundle_of_the_catalog_adds_a_command_the_system_has() {
+        const COMMANDS: &str = "system/commands/";
+        let ports = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ports");
+        let mut system: BTreeSet<String> = STD_ARCHIVE
+            .iter()
+            .chain(STD_LINKS)
+            .filter_map(|(path, _)| path.strip_prefix(COMMANDS))
+            .map(str::to_string)
+            .collect();
+        let mut added = Vec::new();
+        for folder in std::fs::read_dir(ports).unwrap() {
+            let recipe = folder.unwrap().path().join("recipe.toml");
+            let Ok(text) = std::fs::read_to_string(&recipe) else { continue };
+            let recipe: crate::ports::Recipe = toml::from_str(&text).unwrap();
+            let image = recipe.image.iter().filter_map(|path| path.strip_prefix(COMMANDS));
+            system.extend(image.map(str::to_string));
+            if let Some(bundle) = &recipe.bundle {
+                let names = bundle.commands.iter().chain(bundle.aliases.keys());
+                added.extend(names.map(|name| (name.clone(), recipe.name.clone())));
+            }
+        }
+        assert!(system.contains("bash") && added.len() > 100, "{} commands", added.len());
+        added.retain(|(name, _)| system.contains(name));
+        assert!(added.is_empty(), "the system has these commands of ports' bundles: {added:?}");
+    }
+
     #[test]
     fn programs_on_std_link_the_sysroots_sqlite() {
         let env = sqlite_env(Path::new("/build/out/sysroot"));

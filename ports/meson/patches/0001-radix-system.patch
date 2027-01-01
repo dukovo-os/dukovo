@@ -1,0 +1,24 @@
+SPDX-FileCopyrightText: 2012-2026 The Meson development team
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0
+
+On Dukovo, Meson says the system it runs on is radix, Dukovo's kernel,
+which is the name the cross files give it that build for Dukovo
+elsewhere, and not dukovo, which Python's platform.system() says: so a
+project that asks host_machine.system() gets one answer, wherever it is
+built.
+
+diff --git a/mesonbuild/envconfig.py b/mesonbuild/envconfig.py
+index c81d0ed..57b10ba 100644
+--- a/mesonbuild/envconfig.py
++++ b/mesonbuild/envconfig.py
+@@ -794,6 +794,9 @@ def detect_system() -> str:
+     # OS400 is close to AIX, they'll have the same 'system' value but distinct 'kernel' values
+     if system == 'os400':
+         return 'aix'
++    # Dukovo is named for its kernel, as cross files that build for it name it
++    if system == 'dukovo':
++        return 'radix'
+     return system
+ 
+ def detect_msys2_arch() -> T.Optional[str]:

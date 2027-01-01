@@ -363,7 +363,7 @@ fn a_child_started_beside_another_process_is_in_its_group_and_session() {
     tree.insert_root(1, 1).unwrap();
     tree.insert_root(2, 2).unwrap();
     tree.insert_child(3, 2, 3).unwrap();
-    tree.set_group(2, 3, 3).unwrap();
+    tree.set_group(2, 3, 3, |_, _| true).unwrap();
     tree.insert_child_beside(5, 1, 3, 5).unwrap();
     let five = tree.get(5).unwrap();
     assert_eq!((five.parent, five.group, five.session), (1, 3, 2));
@@ -744,8 +744,8 @@ fn a_restored_process_joins_only_a_group_of_its_own_session() {
     for pid in [11, 12, 13] {
         tree.insert_child(pid, 10, pid).unwrap();
     }
-    tree.set_group(10, 11, 11).unwrap();
-    tree.set_group(10, 12, 11).unwrap();
+    tree.set_group(10, 11, 11, |_, _| true).unwrap();
+    tree.set_group(10, 12, 11, |_, _| true).unwrap();
     // 20 leads a session of its own.
     tree.insert_root(20, 20).unwrap();
     assert!(tree.fits(14, 11, 10));
@@ -779,7 +779,7 @@ fn a_restored_process_outside_its_spaces_groups_joins_its_keepers() {
     // keeper's group and session; 32 leads a group of its own there.
     tree.insert_root(10, 10).unwrap();
     tree.insert_child(11, 10, 11).unwrap();
-    tree.set_group(10, 11, 11).unwrap();
+    tree.set_group(10, 11, 11, |_, _| true).unwrap();
     assert!(tree.fits(30, 10, 10));
     tree.insert_child(30, 10, 30).unwrap();
     assert!(tree.fits(31, 10, 10), "the keeper's group, under process 30");
@@ -800,21 +800,26 @@ fn groups_and_sessions_follow_posix() {
     tree.insert_child(11, 10, 11).unwrap();
     tree.insert_child(12, 10, 12).unwrap();
     // A shell puts a job in a group of its own, from either side.
-    tree.set_group(10, 11, 11).unwrap();
-    tree.set_group(12, 0, 11).unwrap();
+    tree.set_group(10, 11, 11, |_, _| true).unwrap();
+    tree.set_group(12, 0, 11, |_, _| true).unwrap();
     assert_eq!(tree.get(12).unwrap().group, 11);
     // Not a group of another session, not a session leader, not a child
     // that has run exec, not someone else's child.
-    assert_eq!(tree.set_group(10, 10, 11), Err(TreeError::NotPermitted));
-    assert_eq!(tree.set_group(10, 10, 0), Err(TreeError::NotPermitted));
+    assert_eq!(tree.set_group(10, 10, 11, |_, _| true), Err(TreeError::NotPermitted));
+    assert_eq!(tree.set_group(10, 10, 0, |_, _| true), Err(TreeError::NotPermitted));
     tree.get_mut(12).unwrap().execed = true;
-    assert_eq!(tree.set_group(10, 12, 12), Err(TreeError::Execed));
-    assert_eq!(tree.set_group(11, 12, 11), Err(TreeError::NoSuchProcess));
+    assert_eq!(tree.set_group(10, 12, 12, |_, _| true), Err(TreeError::Execed));
+    assert_eq!(tree.set_group(11, 12, 11, |_, _| true), Err(TreeError::NoSuchProcess));
+    // A group none of whose members the caller may reach is not joined.
+    let none = |_: &u64, _: &u64| false;
+    assert_eq!(tree.set_group(12, 0, 10, none), Err(TreeError::NotPermitted));
+    assert_eq!(tree.set_group(12, 0, 0, none), Ok(()));
+    assert_eq!(tree.set_group(12, 0, 11, |_, _| true), Ok(()));
     // A group leader cannot start a session; a member can.
     assert_eq!(tree.new_session(11), Err(TreeError::NotPermitted));
     assert_eq!(tree.new_session(12), Ok(12));
     assert_eq!(tree.get(12).unwrap().group, 12);
-    assert_eq!(tree.set_group(10, 12, 11), Err(TreeError::NotPermitted));
+    assert_eq!(tree.set_group(10, 12, 11, |_, _| true), Err(TreeError::NotPermitted));
     // A group or session lives while any member is in it, the leader or
     // not: 11 leads a group of itself alone, 10 a session of 10 and 11.
     assert!(tree.names_group_or_session(11) && tree.names_group_or_session(10));
@@ -948,7 +953,7 @@ proptest! {
                 }
                 Op::SetGroup(a, b, c) => {
                     let (caller, pid, group) = (pick(&tree, a), pick(&tree, b), pick(&tree, c));
-                    let _ = tree.set_group(caller, pid, group);
+                    let _ = tree.set_group(caller, pid, group, |_, _| true);
                 }
                 Op::Session(i) => {
                     let pid = pick(&tree, i);

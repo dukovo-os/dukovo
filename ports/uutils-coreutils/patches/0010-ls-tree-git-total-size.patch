@@ -11,7 +11,7 @@ for:
   count of its folders and files at the end.
 - `--git`: in the long listing, each file's state in its git repository,
   two letters as `git status --short` gives them, asked of git once a
-  repository with its fsmonitor program turned off.
+  repository with the programs its settings name turned off.
 - `--total-size`: a folder's size, in the long listing and for `-S`, as
   the lengths of all it holds on its own filesystem.
 
@@ -561,13 +561,13 @@ diff --git a/src/uu/ls/src/git.rs b/src/uu/ls/src/git.rs
 new file mode 100644
 --- /dev/null
 +++ b/src/uu/ls/src/git.rs
-@@ -0,0 +1,329 @@
+@@ -0,0 +1,426 @@
 +// This file is part of the uutils coreutils package.
 +//
 +// For the full copyright and license information, please view the LICENSE
 +// file that was distributed with this source code.
 +
-+// spell-checker:ignore (Dukovo) toplevel fsmonitor porcelain
++// spell-checker:ignore (Dukovo) toplevel fsmonitor porcelain gitattributes
 +
 +//! `--git` (ADR 0441): a column in the long listing with each file's state
 +//! in its git repository, two letters as in `git status --short`: what is
@@ -576,18 +576,21 @@ new file mode 100644
 +//! `-` unchanged. A folder shows the most telling state of what it holds.
 +//!
 +//! `ls` asks git itself, once a repository: `git rev-parse --show-toplevel`
-+//! finds a folder's repository, and `git status --porcelain=v1 -z` lists
-+//! what is not clean in all of it. A file outside any repository, or with
-+//! no git installed, has no letters, and a listing with none leaves the
-+//! column out. If the letters look wrong, compare `git status --short
-+//! --ignored` run in the same folder.
++//! finds a folder's repository, `git config --list` names its settings, and
++//! `git status --porcelain=v1 -z` lists what is not clean in all of it. A
++//! file outside any repository, or with no git installed, has no letters,
++//! and a listing with none leaves the column out. If the letters look
++//! wrong, compare `git status --short --ignored` run in the same folder.
 +//!
-+//! A repository's own settings must not run anything: `core.fsmonitor`
-+//! names a program git would start, so it is turned off, and git's checks
-+//! of who owns a repository stay as they are.
++//! A repository's settings run nothing (ADR 1480). `core.fsmonitor` names a
++//! program git would start, and so do filters, so they are turned off, and
++//! a submodule, which has settings of its own, counts as changed only when
++//! it is at another commit. git's checks of who owns a repository stay as
++//! they are. A file that only a filter would find unchanged, as one of Git
++//! LFS's that was just written, has an `M` until `git status` has seen it.
 +
-+use std::collections::BTreeMap;
-+use std::ffi::OsStr;
++use std::collections::{BTreeMap, BTreeSet};
++use std::ffi::{OsStr, OsString};
 +use std::os::unix::ffi::OsStrExt;
 +use std::path::{Path, PathBuf};
 +use std::process::{Command, Stdio};
@@ -607,6 +610,13 @@ new file mode 100644
 +
 +/// The column's width: two letters.
 +pub(crate) const WIDTH: usize = 2;
++
++/// The variable whose empty value [`reading`] gives to settings.
++const NO_FILTER: &str = "LS_NO_FILTER";
++
++/// More filters than anyone sets up. Each costs git time, and the list of
++/// them has to fit in a command line.
++const MOST_FILTERS: usize = 100;
 +
 +/// The repositories `ls` has asked git about, so that each is asked once.
 +#[derive(Default)]
@@ -683,25 +693,28 @@ new file mode 100644
 +        if let Some(index) = self.holding(&real_folder) {
 +            return Some((real_folder, index));
 +        }
-+        let root = PathBuf::from(OsStr::from_bytes(trim_line(&git(
-+            &real_folder,
-+            &["rev-parse", "--show-toplevel"],
-+        )?)));
++        let told = printed(git(&real_folder).args([
++            "rev-parse",
++            "--show-toplevel",
++            "--absolute-git-dir",
++        ]))?;
++        let mut told = trim_line(&told)
++            .splitn(2, |&b| b == b'\n')
++            .map(|path| PathBuf::from(OsStr::from_bytes(path)));
++        let (root, git_folder) = (told.next()?, told.next()?);
 +        // Compared with real paths below, so it must be one too.
 +        let root = root.canonicalize().unwrap_or(root);
 +        if let Some(index) = self.found.iter().position(|r| r.root == root) {
 +            return Some((real_folder, index));
 +        }
-+        let status = git(
-+            &root,
-+            &[
-+                "status",
-+                "--porcelain=v1",
-+                "-z",
-+                "--ignored=matching",
-+                "--untracked-files=normal",
-+            ],
-+        )?;
++        let status = printed(reading(&root, &git_folder)?.args([
++            "status",
++            "--porcelain=v1",
++            "-z",
++            "--ignored=matching",
++            "--untracked-files=normal",
++            "--ignore-submodules=dirty",
++        ]))?;
 +        self.found.push(Repository {
 +            root,
 +            changes: parse_status(&status),
@@ -817,18 +830,86 @@ new file mode 100644
 +    [staged, unstaged]
 +}
 +
-+/// Runs git in `folder` and gives what it printed, or `None` if it could
-+/// not run or failed, as outside a repository.
-+fn git(folder: &Path, arguments: &[&str]) -> Option<Vec<u8>> {
-+    let output = Command::new("git")
-+        .arg("--no-optional-locks")
-+        .args(["-c", "core.fsmonitor=false", "-C"])
++/// git in `folder`. No settings have it start a program for what it says
++/// of the repository itself, and it fetches nothing that a partial clone
++/// left out.
++fn git(folder: &Path) -> Command {
++    let mut command = Command::new("git");
++    command
++        .args(["--no-optional-locks", "-c", "core.fsmonitor=false", "-C"])
 +        .arg(folder)
-+        .args(arguments)
++        .env("GIT_NO_LAZY_FETCH", "1")
 +        .stdin(Stdio::null())
-+        .stderr(Stdio::null())
-+        .output()
-+        .ok()?;
++        .stderr(Stdio::null());
++    command
++}
++
++/// git that reads the files at `root` of the repository in `git_folder`
++/// and starts nothing for it, or `None` where it is not to read them.
++///
++/// The settings are asked for right before, for git to read the same ones
++/// again from the same folder, whatever work tree they name. `GIT_CONFIG`,
++/// which `git config` alone goes by, is not set.
++fn reading(root: &Path, git_folder: &Path) -> Option<Command> {
++    let here = || {
++        let mut command = git(root);
++        command
++            .arg("--git-dir")
++            .arg(git_folder)
++            .arg("--work-tree=.")
++            .env_remove("GIT_CONFIG");
++        command
++    };
++    let settings = printed(here().args(["config", "--list", "--name-only", "--null"]))?;
++    let mut command = here();
++    command.args(quiet(&settings)?).env(NO_FILTER, "");
++    Some(command)
++}
++
++/// git's options that turn off what `settings`, their names each ended by
++/// a NUL, have it start for a file it reads; `None` for more than
++/// [`MOST_FILTERS`] filters.
++///
++/// Every filter (gitattributes(5)) is off, the person's own too: Git LFS's
++/// takes names of programs from the repository. A filter's name may hold an
++/// `=`, which `--config-env` takes, as it reads the variable after the last
++/// one, and `-c` does not. A partial clone leaves renames out, for which
++/// git would need the contents of files that are gone.
++fn quiet(settings: &[u8]) -> Option<Vec<OsString>> {
++    let mut filters = BTreeSet::new();
++    let mut partial = false;
++    for key in settings.split(|&b| b == 0) {
++        partial |= key == b"extensions.partialclone"
++            || key.starts_with(b"remote.") && key.ends_with(b".promisor");
++        if let Some(rest) = key.strip_prefix(b"filter.")
++            && let Some(dot) = rest.iter().rposition(|&b| b == b'.')
++        {
++            filters.insert(&rest[..dot]);
++        }
++    }
++    if filters.len() > MOST_FILTERS {
++        return None;
++    }
++    let mut options = Vec::new();
++    for name in filters {
++        // An empty program is none, and an empty `required` is no.
++        for key in ["clean", "smudge", "process", "required"] {
++            let mut option = OsString::from("--config-env=filter.");
++            option.push(OsStr::from_bytes(name));
++            option.push(format!(".{key}={NO_FILTER}"));
++            options.push(option);
++        }
++    }
++    if partial {
++        options.extend(["-c", "diff.renames=false", "-c", "status.renames=false"].map(Into::into));
++    }
++    Some(options)
++}
++
++/// What `command` printed, or `None` if it could not run or failed, as git
++/// outside a repository.
++fn printed(command: &mut Command) -> Option<Vec<u8>> {
++    let output = command.output().ok()?;
 +    output.status.success().then_some(output.stdout)
 +}
 +
@@ -883,6 +964,22 @@ new file mode 100644
 +        assert_eq!(&repo.mark(b"clean", true), b"--");
 +        // The root holds everything.
 +        assert_eq!(&repo.mark(b"", true), b"ND");
++    }
++
++    #[test]
++    fn what_settings_would_start_is_turned_off() {
++        let options = quiet(b"filter.a=b.clean\0filter.a=b.required\0core.bare\0");
++        let expected = ["clean", "smudge", "process", "required"]
++            .map(|key| format!("--config-env=filter.a=b.{key}=LS_NO_FILTER"));
++        assert_eq!(options.unwrap(), expected.map(OsString::from));
++        let options = quiet(b"remote.origin.promisor\0");
++        assert_eq!(options.unwrap()[3], "status.renames=false");
++        let many = |count: usize| {
++            let keys = (0..count).map(|n| format!("filter.{n}.clean\0"));
++            quiet(keys.collect::<String>().as_bytes())
++        };
++        assert_eq!(many(MOST_FILTERS).map(|o| o.len()), Some(4 * MOST_FILTERS));
++        assert_eq!(many(MOST_FILTERS + 1), None);
 +    }
 +
 +    #[test]

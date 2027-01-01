@@ -198,12 +198,13 @@ int Sysdeps<Pselect>::operator()(int num_fds, fd_set *read_set, fd_set *write_se
 		if(entries[i].revents & POLLNVAL)
 			return EBADF;
 	}
-	if(read_set)
-		FD_ZERO(read_set);
-	if(write_set)
-		FD_ZERO(write_set);
-	if(except_set)
-		FD_ZERO(except_set);
+	// Only the words that hold the first num_fds descriptors, as Linux
+	// writes: a program may pass sets that are no longer, as Perl does.
+	size_t bytes = (num_fds + 63) / 64 * sizeof(uint64_t);
+	for(fd_set *set : {read_set, write_set, except_set}) {
+		if(set)
+			memset(set, 0, bytes);
+	}
 	int total = 0;
 	for(nfds_t i = 0; i < count; i++) {
 		int fd = entries[i].fd;
