@@ -49,6 +49,7 @@ font-index = { path = "../font-index" }
 # writes neither.
 gif = { version = "0.14.2", default-features = false, features = ["std"] }
 libfuzzer-sys = "0.4.13"
+key-server = { path = "../key-server" }
 launchers = { path = "../launchers" }
 linuxd = { path = "../linuxd" }
 manifest = { path = "../manifest", features = ["bundle"] }
@@ -310,6 +311,20 @@ bench = false
 [[bin]]
 name = "files-json"
 path = "fuzz_targets/files-json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "key-server-advertisement"
+path = "fuzz_targets/key-server-advertisement.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "key-server-answer"
+path = "fuzz_targets/key-server-answer.rs"
 test = false
 doc = false
 bench = false

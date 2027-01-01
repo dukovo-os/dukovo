@@ -37,7 +37,7 @@ use crate::{Args, Context, Ctx, Error, Result};
 
 /// The fuzz targets, each named for the file in the fuzz crate's
 /// `fuzz_targets` folder.
-pub const TARGETS: [&str; 41] = [
+pub const TARGETS: [&str; 43] = [
     "release-list",
     "tuf-root",
     "tuf-targets",
@@ -53,6 +53,8 @@ pub const TARGETS: [&str; 41] = [
     "linuxd-netlink",
     "bpf-filter",
     "seccomp-profile",
+    "key-server-answer",
+    "key-server-advertisement",
     "color-profile",
     "dukui-image",
     "dukui-clipboard",

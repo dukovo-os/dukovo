@@ -1,0 +1,30 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "key-server"
+description = "Disks that open while a key server on their own network answers: Tang's key exchange, its server and its client, and the binding Clevis keeps in a LUKS2 header"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# What encrypts a bound secret (Apache-2.0 OR MIT).
+aes-gcm = "0.11.1"
+base64 = "0.22.1"
+# New keys, from the kernel.
+getrandom = "0.4.3"
+# The heads of HTTP messages (MIT OR Apache-2.0).
+httparse = "1.10.1"
+# The curve of the exchange and of the signatures (Apache-2.0 OR MIT).
+p521 = { version = "0.14.1", default-features = false, features = ["alloc", "ecdsa"] }
+serde_json = "1.0.140"
+# The thumbprints that older Tang servers name their keys by.
+sha1 = "0.11.0"
+sha2 = "0.11.1"
+zeroize = "1.9.1"
+
+[lints]
+workspace = true

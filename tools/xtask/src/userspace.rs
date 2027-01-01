@@ -865,6 +865,7 @@ pub const HOST_TESTED: &[&str] = &[
     "input",
     "inputd",
     "kerberos",
+    "key-server",
     "keymap",
     "launchers",
     "linuxd",

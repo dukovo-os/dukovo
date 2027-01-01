@@ -5035,6 +5035,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "key-server"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "aes-gcm",
+ "base64 0.22.1",
+ "getrandom 0.4.3",
+ "httparse",
+ "p521",
+ "serde_json",
+ "sha1",
+ "sha2 0.11.1",
+ "zeroize",
+]
+
+[[package]]
 name = "keymap"
 version = "1.0.0-alpha.2"
 dependencies = [

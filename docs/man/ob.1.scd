@@ -767,6 +767,9 @@ _target/userspace/_).
 	certificate, and the signature lists of Secure Boot's key variables),
 	*linuxd-netlink* (linuxd's netlink request parser),
 	*seccomp-profile* (Hull's seccomp profile compiler),
+	*key-server-answer* (what a client asks a key server, ADR 0983),
+	*key-server-advertisement* (a key server's list of its keys, and the
+	token of a disk bound to one),
 	*color-profile* (the ICC profile of a DukUI picture, converted to sRGB),
 	*dukui-image* (a picture file DukUI decodes: PNG, JPEG, GIF, WebP or
 	SVG), *dukui-value* (a command sent by its ID, with its arguments
