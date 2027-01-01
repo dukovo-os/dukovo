@@ -91,6 +91,7 @@ static const char *const ELSEWHERE[][2] = {
 		{"resolvectl", "the network-services boot test's: it shows resolved's servers and looks names up through it"},
 		{"timed", "the network-services boot test's service: it sets the clock from that test's NTS server"},
 		{"timedatectl", "the network-services boot test's: it shows the clock and sets the time zone"},
+		{"key-server", "the key-server boot test's: it serves keys to a second machine"},
 		{"netlog", "the network-services boot test's service: it sends the log to that test's listener"},
 		{"serial", "the serial-firmware and install-serial boot tests': it lists the serial ports and changes the console's settings on an installed system's boot menu"},
 		{"logforward", "the log-forward boot test's service: it sends the log to that test's syslog servers"},

@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "on": true,
+  "running": true,
+  "port": 7500,
+  "addresses": ["http://10.0.0.5:7500", "http://[fd00::5]:7500"],
+  "complete": true,
+  "keys": [
+    {
+      "thumbprint": "abc",
+      "in_use": true,
+      "since": "2027-01-01T10:00:00Z",
+      "last_used": null,
+      "asked_today": 0
+    }
+  ]
+}

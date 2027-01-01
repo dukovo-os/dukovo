@@ -17,7 +17,7 @@ use super::offer::{Offer, WHO_GETS_IN, offer};
 /// Every area and its title, in the order the page lists them: what the
 /// machine runs and keeps first, the areas that decide who gets in
 /// last.
-pub const AREAS: [(&str, &str); 29] = [
+pub const AREAS: [(&str, &str); 30] = [
     ("services", "Services"),
     ("containers", "Containers"),
     ("containers-machine", "The machine's containers"),
@@ -26,6 +26,7 @@ pub const AREAS: [(&str, &str); 29] = [
     ("reliability", "Reliability"),
     ("storage", "Storage"),
     ("encryption", "Disk encryption"),
+    ("key-server", "Key server"),
     ("snapshots", "Snapshots"),
     ("backups", "Backups"),
     ("network", "Networking"),

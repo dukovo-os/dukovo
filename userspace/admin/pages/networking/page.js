@@ -39,6 +39,7 @@ function cardNamed(rest) {
 const whatWords = (card) => (card === null ? 'The network settings are being tried.' : `The network settings of ${card} are being tried.`);
 
 export async function show(view) {
+  if (view.rest === 'key-server') return (await import('./key-server.js')).show(view);
   const name = cardNamed(view.rest);
 
   let latest = 0;
@@ -91,6 +92,9 @@ export async function show(view) {
     ? { title: 'Networking', commands: true, buttons: adds }
     : { title: name, crumbs: [{ title: 'Networking', path: '/networking' }], commands: true });
   view.main.append(banner.element, content);
+  if (name === null && view.session.admin) {
+    view.main.append(h('p', {}, h('a', { href: '/networking/key-server' }, 'Key server for other computers\' disks')));
+  }
   fill(content, name === null ? [frame('Cards')] : [frame(name)]);
 
   /** Draws `answer`: the cards, or the editor of one. */
