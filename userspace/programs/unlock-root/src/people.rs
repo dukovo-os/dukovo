@@ -5,11 +5,17 @@
 //! at the screen, and at each serial console. Each place is a thread of its
 //! own that shows what it is told and sends what is typed there. The first
 //! right answer counts, wherever it comes from.
+//!
+//! The places ([`crate::screen`], [`crate::serial`]) are made when somebody
+//! is first asked, so that a start the TPM opens opens no display and no
+//! line.
 
+use std::fmt;
 use std::io::{self, PipeReader, PipeWriter, Read as _, Write as _};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
+use std::time::Duration;
 
 use zeroize::Zeroizing;
 
@@ -52,12 +58,48 @@ pub enum Tell {
 }
 
 /// What was typed.
-#[derive(Debug)]
 pub enum Reply {
     /// An answer to what was asked.
     Secret(Zeroizing<String>),
     /// The other of passphrase and PIN is wanted instead.
     Other,
+    /// The computer is to be turned off.
+    PowerOff,
+}
+
+/// What was typed is never written out.
+impl fmt::Debug for Reply {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Reply::Secret(_) => "Secret(..)",
+            Reply::Other => "Other",
+            Reply::PowerOff => "PowerOff",
+        })
+    }
+}
+
+/// How the places are told, once they are, that they have to be gone: long
+/// enough for a serial line to send its last words, and for the voice to
+/// say that the disk is open.
+const ENDING: Duration = Duration::from_secs(5);
+
+/// The error of [`People::ask`] when somebody asked for the computer to be
+/// turned off.
+#[derive(Debug)]
+struct PoweredOff;
+
+impl fmt::Display for PoweredOff {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the computer is to be turned off")
+    }
+}
+
+impl std::error::Error for PoweredOff {}
+
+/// Whether `err` says that somebody asked for the computer to be turned off.
+#[must_use]
+pub fn is_power_off(err: &io::Error) -> bool {
+    err.get_ref().is_some_and(<dyn std::error::Error + Send + Sync>::is::<PoweredOff>)
 }
 
 /// What came from a place.
@@ -118,13 +160,20 @@ impl AsFd for Ear {
     }
 }
 
+/// Makes the places, when somebody is first asked.
+type Places = Box<dyn FnOnce(&mut Everywhere)>;
+
 /// Every place, each in its thread.
-#[derive(Debug)]
 pub struct Everywhere {
     places: Vec<(Sender<Tell>, PipeWriter)>,
     answers: Receiver<Answer>,
     /// Kept for [`Everywhere::add`].
     answer: Option<Sender<Answer>>,
+    later: Option<Places>,
+    /// Each place's thread holds one of `running` while it runs, and
+    /// `ended` fails once none does.
+    running: Option<Sender<()>>,
+    ended: Receiver<()>,
 }
 
 impl Everywhere {
@@ -132,7 +181,15 @@ impl Everywhere {
     #[must_use]
     pub fn new() -> Everywhere {
         let (answer, answers) = mpsc::channel();
-        Everywhere { places: Vec::new(), answers, answer: Some(answer) }
+        let (running, ended) = mpsc::channel();
+        let (answer, running) = (Some(answer), Some(running));
+        Everywhere { places: Vec::new(), answers, answer, later: None, running, ended }
+    }
+
+    /// No place yet, and `places` makes them when somebody is first asked.
+    #[must_use]
+    pub fn when_asked(places: impl FnOnce(&mut Everywhere) + 'static) -> Everywhere {
+        Everywhere { later: Some(Box::new(places)), ..Everywhere::new() }
     }
 
     /// Adds a place: `run` shows what its [`Ear`] is told and sends what is
@@ -147,12 +204,15 @@ impl Everywhere {
         name: &str,
         run: impl FnOnce(Ear, Sender<Answer>) + Send + 'static,
     ) -> io::Result<()> {
-        let Some(answer) = self.answer.clone() else { return Ok(()) };
+        let (Some(answer), Some(running)) = (self.answer.clone(), self.running.clone()) else {
+            return Ok(());
+        };
         let (tell, told) = mpsc::channel();
         let (bell, ring) = io::pipe()?;
-        thread::Builder::new()
-            .name(name.to_owned())
-            .spawn(move || run(Ear { told, bell }, answer))?;
+        thread::Builder::new().name(name.to_owned()).spawn(move || {
+            run(Ear { told, bell }, answer);
+            drop(running);
+        })?;
         self.places.push((tell, ring));
         Ok(())
     }
@@ -166,13 +226,20 @@ impl Default for Everywhere {
 
 impl People for Everywhere {
     fn ask(&mut self, question: &Question) -> io::Result<Answer> {
+        if let Some(places) = self.later.take() {
+            places(self);
+        }
         // From here on the places alone keep the channel: once all have
         // ended, waiting for an answer fails instead of lasting for good.
         self.answer = None;
         self.tell(&Tell::Ask(question.clone()));
-        self.answers.recv().map_err(|_| {
+        let answer = self.answers.recv().map_err(|_| {
             io::Error::new(io::ErrorKind::NotFound, "there is no keyboard and no line to ask on")
-        })
+        })?;
+        match answer.reply {
+            Reply::PowerOff => Err(io::Error::other(PoweredOff)),
+            _ => Ok(answer),
+        }
     }
 
     fn tell(&mut self, what: &Tell) {
@@ -180,6 +247,13 @@ impl People for Everywhere {
         self.places.retain_mut(|(tell, ring)| {
             tell.send(what.clone()).is_ok() && ring.write_all(&[0]).is_ok()
         });
+        // The program ends after this: the screen is let go of and the
+        // lines have sent their words first. A line held back by XOFF for
+        // good is not waited for.
+        if matches!(what, Tell::Open(_)) {
+            self.running = None;
+            let _ = self.ended.recv_timeout(ENDING);
+        }
     }
 }
 
@@ -229,6 +303,40 @@ mod tests {
         people.tell(&open);
         let heard: Vec<Tell> = hears.iter().collect();
         assert_eq!(heard, [Tell::Ask(question(What::Pin)), open.clone(), open]);
+    }
+
+    #[test]
+    fn the_places_are_made_by_the_first_question_and_waited_for_once_open() {
+        let (heard, hears) = mpsc::channel();
+        let (made, making) = mpsc::channel();
+        let mut people = Everywhere::when_asked(move |people| {
+            made.send(()).unwrap();
+            people.add("one", place("one", heard)).unwrap();
+        });
+        assert!(making.try_recv().is_err());
+        people.ask(&question(What::Passphrase)).unwrap();
+        assert!(making.try_recv().is_ok());
+        people.tell(&Tell::Open(None));
+        // The place has ended by now, so nothing is left to hear.
+        assert_eq!(hears.try_iter().collect::<Vec<_>>(), [Tell::Open(None)]);
+        assert!(matches!(hears.recv(), Err(mpsc::RecvError)));
+    }
+
+    #[test]
+    fn turning_off_ends_the_asking_and_a_typed_answer_is_not_written_out() {
+        let mut people = Everywhere::new();
+        people
+            .add("one", |mut ear, answers| {
+                while ear.next().is_ok_and(|tell| tell.is_none()) {}
+                let _ = answers.send(Answer { place: "x".into(), reply: Reply::PowerOff });
+            })
+            .unwrap();
+        let err = people.ask(&question(What::Pin)).unwrap_err();
+        assert!(is_power_off(&err));
+        assert!(!is_power_off(&io::Error::other("no")));
+        let typed = Reply::Secret(Zeroizing::new("hunter2".into()));
+        let answer = Answer { place: "at the screen".into(), reply: typed };
+        assert!(!format!("{answer:?}").contains("hunter2"));
     }
 
     #[test]
