@@ -127,8 +127,8 @@ test('security keys are listed with how each opens the disk, and one is removed 
     'encryption.security-key-remove': { ok: true, result: { done: true, output: [] } },
   });
   const card = page.card('disk');
-  assert.match(card.textContent, /Security key 1 added Nov 24, 2025, opens it with its PIN/);
-  assert.match(card.textContent, /Security key 2 added by Linux, not used, as it asks for no PIN Remove it and add it again\./);
+  assert.match(card.textContent, /Security key 1Added Nov 24, 2025, opens it with its PIN/);
+  assert.match(card.textContent, /Security key 2Added by Linux, not used, as it asks for no PIN Remove it and add it again\./);
   assert.match(card.textContent, /elevate encrypt security-key add/);
   control(card, 'encryption-security-key-remove').click();
   await settle();

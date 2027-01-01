@@ -8,6 +8,7 @@
 // it again while it is shown, so that the progress moves.
 
 import { h, icon, sheet } from '../../dom.js';
+import { capital } from '../../lib/hold-words.js';
 import { adminReader, makeCard, unlocked } from '../security/card.js';
 import {
   keyServersOf, opensIt, progressOf, securityKeysOf, stateWords,
@@ -70,6 +71,17 @@ export async function show(view) {
     ];
   }
 
+  /** What opens the disk besides the passphrase, each with its words, what is wrong with it if anything is, and Remove. */
+  function openers(caption, rows) {
+    return h('div', { class: 'tbl-box' }, h('table', { class: 'tbl' },
+      h('caption', { class: 'sr-only' }, caption),
+      h('tbody', {}, rows.map(({ name, words, problem, action, remove }) => h('tr', {},
+        h('td', {}, h('b', {}, name), h('small', {}, words), problem && h('small', { class: 'warn' }, icon('warn'), ` ${problem}`)),
+        h('td', { class: 'end' }, h('button', {
+          class: 'btn small', type: 'button', 'data-action': action, 'aria-label': `Remove ${name}`, onclick: remove,
+        }, 'Remove…')))))));
+  }
+
   function keyServerRows(report) {
     const servers = keyServersOf(report);
     return [
@@ -77,12 +89,13 @@ export async function show(view) {
       h('p', {}, servers.length
         ? 'While one of them answers, the disk opens at the start without a passphrase.'
         : 'Another computer on the wired network can open the disk at the start. It then needs no passphrase while that computer answers.'),
-      ...servers.map(([url, words, silent]) => h('div', { class: 'btns' },
-        h('span', {}, h('b', {}, url), ' ', h('span', { class: 'muted' }, words)),
-        silent && h('span', {}, icon('warn'), ' It has not answered for a week.'),
-        h('button', {
-          class: 'btn', type: 'button', 'data-action': 'encryption-key-server-remove', 'aria-label': `Remove ${url}`, onclick: opening('remove a key server', (d, where) => d.removeKeyServer(view, reader, url, where)),
-        }, 'Remove…'))),
+      servers.length > 0 && openers('Key servers', servers.map(([url, words, silent]) => ({
+        name: url,
+        words,
+        problem: silent && 'It has not answered for a week.',
+        action: 'encryption-key-server-remove',
+        remove: opening('remove a key server', (d, where) => d.removeKeyServer(view, reader, url, where)),
+      }))),
       h('div', { class: 'btns' }, button('encryption-key-server-add', 'Add a key server…', 'add a key server', (d) => d.openKeyServer(view, reader))),
     ];
   }
@@ -95,12 +108,13 @@ export async function show(view) {
       h('p', {}, keys.length
         ? 'With one of them plugged in, the start asks for its PIN and a touch instead of the passphrase.'
         : 'A security key and its PIN can open the disk at the start instead of the passphrase.'),
-      ...keys.map((key) => h('div', { class: 'btns' },
-        h('span', {}, h('b', {}, key.name), ' ', h('span', { class: 'muted' }, key.words)),
-        key.idle && h('span', {}, icon('warn'), ' Remove it and add it again.'),
-        h('button', {
-          class: 'btn', type: 'button', 'data-action': 'encryption-security-key-remove', 'aria-label': `Remove ${key.name}`, onclick: opening('remove a security key', (d, where) => d.removeSecurityKey(view, reader, key, where)),
-        }, 'Remove…'))),
+      keys.length > 0 && openers('Security keys', keys.map((key) => ({
+        name: key.name,
+        words: capital(key.words),
+        problem: key.idle && 'Remove it and add it again.',
+        action: 'encryption-security-key-remove',
+        remove: opening('remove a security key', (d, where) => d.removeSecurityKey(view, reader, key, where)),
+      }))),
       h('p', { class: 'muted' }, 'To add one, plug it into this computer and run this in a terminal there:'),
       copyBox(KEY_COMMAND, 'The command that adds a security key'),
     ];
