@@ -515,10 +515,7 @@ impl SecurityKeys {
 
     /// Whether one of the accounts numbered `accounts` signs in with a key.
     fn anyone_signs_in(&self, mut accounts: impl Iterator<Item = u32>) -> bool {
-        accounts.any(|account| {
-            let kept = Kept::read(&self.folder, account).ok().flatten();
-            kept.is_some_and(|kept| kept.keys.iter().any(|key| key.uses.contains(&KeyUse::SignIn)))
-        })
+        accounts.any(|account| self.has_one_for(account, KeyUse::SignIn))
     }
 
     /// Removes key `number` of `account`, which it returns.
@@ -535,6 +532,18 @@ impl SecurityKeys {
         kept.write(&self.folder, account.number)?;
         self.tickets.forget(account.number);
         Ok(key.shown())
+    }
+
+    /// Whether the account numbered `account` has a key for `purpose`. One
+    /// whose keys do not read has its password, and the log says why.
+    fn has_one_for(&self, account: u32, purpose: KeyUse) -> bool {
+        match Kept::read(&self.folder, account) {
+            Ok(kept) => kept.is_some_and(|k| k.keys.iter().any(|key| key.uses.contains(&purpose))),
+            Err(why) => {
+                audit!("the security keys of user {account} are not used: {why}");
+                false
+            }
+        }
     }
 
     /// Forgets the account numbered `account`, which is removed.

@@ -11,7 +11,9 @@ use std::fmt::Write as _;
 
 use accounts::User;
 use accounts::request::{Answer, Request};
-use accounts::security_keys::{KeyKind, KeyUse, KeysShown, LABEL_MAX, label_ok};
+use accounts::security_keys::{
+    KeyKind, KeyUse, KeysShown, LABEL_MAX, label_ok, words as key_proof,
+};
 use keysd::client::Client;
 use keysd::protocol::{Line, Request as Asked};
 use serde::Serialize;
@@ -107,11 +109,7 @@ fn chosen(lines: Vec<Line>) -> Result<Vec<u8>, String> {
 /// `user key add --security-key` and `--card`, for `user`.
 pub(super) fn add(user: &User, kind: KeyKind, adding: Adding, json: bool) -> Result<i32, Fail> {
     let (label, prompt, next) = match kind {
-        KeyKind::SecurityKey => (
-            "Security key",
-            "PIN of the security key, or Enter to use its fingerprint reader: ",
-            "Plug in your security key if it is not, and touch it when it blinks.",
-        ),
+        KeyKind::SecurityKey => ("Security key", key_proof::PIN, key_proof::TOUCH),
         KeyKind::Card => ("Card", "PIN of the card: ", "Leave the card in the reader."),
     };
     let label = adding.label.unwrap_or_else(|| label.into());

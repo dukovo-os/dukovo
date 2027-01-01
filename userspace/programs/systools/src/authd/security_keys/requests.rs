@@ -483,6 +483,13 @@ impl Authd {
             .map_err(|(answer, at, _)| (answer, at))
     }
 
+    /// Whether the person `name` may elevate with a security key or card.
+    pub(in super::super) fn elevates_by_key(&self, name: &str) -> bool {
+        let files = Files::read();
+        let user = files.as_ref().ok().and_then(|files| files.user(name));
+        user.is_some_and(|user| self.security_keys.has_one_for(user.uid, KeyUse::Elevate))
+    }
+
     /// Has a ticket in `typed`, which the trusted prompt `prompter` brought
     /// for a request of `asker`'s, be good for that request.
     pub(in super::super) fn hand_over_ticket(&mut self, typed: &[u8], prompter: Peer, asker: Peer) {

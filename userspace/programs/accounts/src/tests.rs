@@ -1325,6 +1325,7 @@ fn prompt_lines() {
     assert_eq!(Prompt::decode(&unlock.encode()), Some(unlock));
     assert_eq!(Prompt::decode("done 4\n"), Some(Prompt::Done { id: 4 }));
     assert_eq!(Prompt::Done { id: 9 }.encode(), "done 9\n");
+    assert_eq!(Prompt::decode(&Prompt::Key { id: 9 }.encode()), Some(Prompt::Key { id: 9 }));
     // A control character in the command, or a space in a name, cannot
     // make a line of its own or move a field.
     let odd = Prompt::Ask {

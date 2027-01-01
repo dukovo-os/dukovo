@@ -4194,6 +4194,13 @@ pub enum Prompt {
         /// Its words, one line of at most [`PROMPT_SHOWN_MAX`] characters.
         text: String,
     },
+    /// Prompt `id`, whose line comes next, may be answered with a security
+    /// key or card as well as with the password (ADR 0990): the prompter has
+    /// [`Request::KeyProof`] ask it, and answers with the ticket it gets.
+    Key {
+        /// The prompt's number.
+        id: u64,
+    },
     /// Prompt `id` is no longer wanted: its asker went away.
     Done {
         /// The prompt's number.
@@ -4245,6 +4252,7 @@ impl Prompt {
                 let (name, question, text) = (word(name), question.word(), line(text));
                 format!("screen-choose {id} {session} {name} {question} {text}\n")
             }
+            Prompt::Key { id } => format!("key {id}\n"),
             Prompt::Done { id } => format!("done {id}\n"),
         }
     }
@@ -4325,6 +4333,7 @@ impl Prompt {
                 let text = fields.next().filter(|t| !t.is_empty())?.to_string();
                 Some(Prompt::ScreenChoose { id, session, name, question, text })
             }
+            "key" => Some(Prompt::Key { id: rest.parse().ok()? }),
             "done" => Some(Prompt::Done { id: rest.parse().ok()? }),
             _ => None,
         }

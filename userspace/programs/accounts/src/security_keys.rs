@@ -179,6 +179,21 @@ impl KeyShown {
     }
 }
 
+/// The words of every prompt that a security key or card answers, so that they
+/// are the same wherever somebody is asked.
+pub mod words {
+    /// Asks for the PIN in a terminal.
+    pub const PIN: &str = "Security key PIN, or Enter to use its fingerprint reader: ";
+    /// What to do once the PIN was typed.
+    pub const TOUCH: &str = "Plug in your security key if it is not, and touch it when it blinks.";
+    /// Goes from the password to the key.
+    pub const USE_KEY: &str = "Use a security key";
+    /// Goes back from the key to the password.
+    pub const USE_PASSWORD: &str = "Use your password";
+    /// The field of the PIN.
+    pub const FIELD: &str = "Security key PIN";
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

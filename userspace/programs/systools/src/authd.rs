@@ -296,6 +296,8 @@ struct Asked {
     until: Instant,
     /// Its line.
     prompt: Prompt,
+    /// Whether a security key or card answers it as well as the password.
+    by_key: bool,
     /// Whether the prompter it is for has its line: a secure screen's is
     /// told again to a sessiond that starts after it was asked.
     told: bool,
@@ -309,10 +311,17 @@ impl Asked {
             | Prompt::ScreenFiles { session, .. }
             | Prompt::ScreenDrive { session, .. }
             | Prompt::ScreenChoose { session, .. } => (Prompter::Screen, Some(session)),
-            Prompt::Ask { .. } | Prompt::Choose { .. } | Prompt::Done { .. } => {
-                (Prompter::Console, None)
-            }
+            Prompt::Ask { .. }
+            | Prompt::Choose { .. }
+            | Prompt::Key { .. }
+            | Prompt::Done { .. } => (Prompter::Console, None),
         }
+    }
+
+    /// The lines that ask it.
+    fn lines(&self) -> String {
+        let key = self.by_key.then(|| Prompt::Key { id: self.id }.encode());
+        key.unwrap_or_default() + &self.prompt.encode()
     }
 }
 
@@ -1593,12 +1602,12 @@ impl Authd {
         self.clients.iter().any(|c| c.prompter == Some(kind) && !c.done)
     }
 
-    /// Has the line `prompt` go to the program of `kind` that asks for
-    /// passwords; whether there is one.
-    fn tell_prompter(&mut self, kind: Prompter, prompt: &Prompt, now: Instant) -> bool {
+    /// Has `lines` go to the program of `kind` that asks for passwords;
+    /// whether there is one.
+    fn tell_prompter(&mut self, kind: Prompter, lines: &str, now: Instant) -> bool {
         match self.clients.iter_mut().find(|c| c.prompter == Some(kind) && !c.done) {
             Some(prompter) => {
-                prompter.tell(prompt.encode().as_bytes(), now);
+                prompter.tell(lines.as_bytes(), now);
                 true
             }
             None => false,
@@ -1610,6 +1619,12 @@ impl Authd {
     fn ask(&mut self, i: usize, request: Request, prompting: Prompting, now: Instant) {
         let id = self.next_prompt;
         self.next_prompt += 1;
+        let by_key = match &prompting {
+            Prompting::Password { name, .. } | Prompting::Files { name, .. } => {
+                self.elevates_by_key(name)
+            }
+            _ => false,
+        };
         let prompt = match prompting {
             Prompting::Password { at: Asking::Console(terminal), name, shown, .. } => {
                 Prompt::Ask { id, terminal, name, shown }
@@ -1632,8 +1647,8 @@ impl Authd {
             }
         };
         let until = now + PROMPT_TIME;
-        let mut asked = Asked { id, request, until, prompt, told: false };
-        asked.told = self.tell_prompter(asked.on().0, &asked.prompt, now);
+        let mut asked = Asked { id, request, until, prompt, by_key, told: false };
+        asked.told = self.tell_prompter(asked.on().0, &asked.lines(), now);
         let client = &mut self.clients[i];
         client.asked = Some(asked);
         client.deadline = until + REQUEST_TIME;
@@ -1760,14 +1775,14 @@ impl Authd {
                 client.answer(&answer, now, now);
             } else if from == Prompter::Screen && screen && !asked.told {
                 asked.told = true;
-                untold.push(asked.prompt.clone());
+                untold.push(asked.lines());
             }
         }
-        for prompt in untold {
-            self.tell_prompter(Prompter::Screen, &prompt, now);
+        for lines in untold {
+            self.tell_prompter(Prompter::Screen, &lines, now);
         }
         for (from, id) in gone {
-            self.tell_prompter(from, &Prompt::Done { id }, now);
+            self.tell_prompter(from, &Prompt::Done { id }.encode(), now);
         }
     }
 
