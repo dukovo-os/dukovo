@@ -1026,7 +1026,8 @@ pub trait IntoElement<C>: Sized {
     /// ```
     /// # use dukui::prelude::*;
     /// # fn page<C: 'static>() -> Element<C> {
-    /// col![text("Backups"), text("The last one was today.")].help("backup(8)")
+    /// # let (title, last) = (Text::verbatim("Backups"), Text::verbatim("Today"));
+    /// col![text(title), text(last)].help("backup(8)")
     /// # }
     /// ```
     #[track_caller]

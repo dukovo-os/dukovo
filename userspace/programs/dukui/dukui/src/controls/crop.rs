@@ -78,7 +78,7 @@ pub struct CropFrame<C> {
 /// # use dukui::layout::Rect;
 /// # #[derive(Commands)]
 /// # enum ShotCommand {
-/// #     /// Sets the part to keep.
+/// #     #[command(internal)]
 /// #     Keep(Rect),
 /// # }
 /// # fn view(picture: Element<ShotCommand>, keep: Rect) -> Element<ShotCommand> {
