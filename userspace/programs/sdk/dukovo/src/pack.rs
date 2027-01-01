@@ -561,7 +561,7 @@ fn pack(env: &Env, given: &Given) -> Result<()> {
         Some(file) => env.here.join(file),
         None => staged.builds.join(file_name(&staged.project, version)),
     };
-    sign_and_pack(&staged.folder, bundle, key.secret(), &out)?;
+    sign_and_pack(&staged.folder, bundle, &key, &out)?;
 
     let size = std::fs::metadata(&out).context(|| format!("reading {}", out.display()))?.len();
     let more = match &staged.before {

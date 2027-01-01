@@ -273,6 +273,17 @@ pub fn entry(name: &str) -> Result<Option<Vec<u8>>, String> {
     request::unhex(&hexed).map(Some).ok_or_else(|| format!("authd answered `{hexed}`"))
 }
 
+/// Removes your entry `name`, if there is one; or authd's refusal.
+pub fn forget(name: &str) -> Result<(), String> {
+    if entry(name)?.map(|mut secret| wipe(&mut secret)).is_none() {
+        return Ok(());
+    }
+    match ask(&Request::KeyringRemove { name: name.into() }).map_err(|fail| fail.message)? {
+        Answer::Done(_) => Ok(()),
+        Answer::Refused(why) => Err(why),
+    }
+}
+
 /// Keeps `secret` as your entry `name`, in place of what it held; or
 /// authd's refusal.
 pub fn keep(name: &str, secret: &[u8]) -> Result<(), String> {

@@ -70,6 +70,10 @@ the computer can still open them: only an encrypted disk keeps that out
 (*encrypt*(8)). On a computer whose system disk is encrypted, the secrets
 are encrypted already and are not sealed.
 
+Plain copies from before they were sealed stay on the disk, in its
+snapshots and in its free space. Change afterwards the secrets that matter
+most.
+
 If the TPM is cleared or changed, or the disk is moved to another
 computer, the sealed secrets are lost and have to be set again. The
 recovery key of each backup destination still reads its backups. A backup

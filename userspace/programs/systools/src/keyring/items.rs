@@ -53,10 +53,13 @@ pub fn keep(
     name: &str,
     kind: Kind,
     details: BTreeMap<String, String>,
-    secret: Vec<u8>,
+    mut secret: Vec<u8>,
 ) -> Result<(), Fail> {
     let about = About { kind, details, ..About::default() };
-    about.check().map_err(fail)?;
+    if let Err(why) = about.check() {
+        wipe(&mut secret);
+        return Err(fail(why));
+    }
     let request = Request::KeyringItemSet { name: name.into(), about, secret: Some(secret) };
     answered(ask(&request)?)?;
     Ok(())

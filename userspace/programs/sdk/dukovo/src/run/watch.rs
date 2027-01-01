@@ -26,7 +26,7 @@ use std::time::{Duration, Instant, SystemTime};
 use app_build::bundle::{Bundle, Kind};
 use app_build::{Context, Result};
 use app_watch::{Level, News, Problem, Wanted, Watch};
-use dkv::developer::Key;
+use dkv::minisign::SecretKey;
 use serde_json::json;
 
 use super::log::Log;
@@ -78,7 +78,7 @@ pub fn run(
     folder: &Path,
     bundle: &Bundle,
     options: &Options<'_>,
-    key: &Key,
+    key: &SecretKey,
 ) -> Result<Option<u8>> {
     let (events, heard) = sync_channel(EVENTS);
     // Signing in to a computer may ask for a passphrase, which must not be
@@ -113,7 +113,7 @@ pub fn run(
         drop(behind.take());
         let staged = again.stage(env, program)?;
         behind = offers::behind(env, &staged, "")?;
-        pack::sign(&staged.folder, key.secret(), times::now())?;
+        pack::sign(&staged.folder, key, times::now())?;
         let asked = permissions::asked(&permissions::read_bundle(folder)?);
         let bundle = staged.project.bundle.clone();
         Ok((app_of(staged, &bundle, Some(asked))?, making))

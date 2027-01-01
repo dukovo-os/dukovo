@@ -183,10 +183,7 @@ impl SecretKey {
         let bytes = secret_bytes(text)?;
         match &bytes[2..4] {
             [0, 0] => SecretKey::from_bytes(&bytes),
-            b"Sc" => Err("this key has a password, which bundle does not read: make a key \
-                          without one with `minisign -G -W`, or sign with the developer key \
-                          bundle makes"
-                .into()),
+            b"Sc" => Err("this key is locked with a password".into()),
             _ => Err("not a minisign secret key file".into()),
         }
     }
@@ -257,7 +254,8 @@ impl SecretKey {
         self.locked_with(comment, salt, password, LOCK_OPSLIMIT, LOCK_MEMLIMIT)
     }
 
-    fn locked_with(
+    /// The same with scrypt's limits, which a test sets lower.
+    pub(crate) fn locked_with(
         &self,
         comment: &str,
         salt: &[u8; 32],

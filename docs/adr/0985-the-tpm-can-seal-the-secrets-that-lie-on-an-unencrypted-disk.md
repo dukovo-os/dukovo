@@ -32,7 +32,10 @@ protect nothing.
 
 ## Consequences
 
-- A disk that was taken out holds no secrets. Somebody who starts another
+- A disk that was taken out holds no secret that was set while they are
+  sealed. Plain copies from before stay in the disk's snapshots and free
+  space, which nothing here can wipe on an SSD; `on` says so, and to change
+  the secrets that matter most. Somebody who starts another
   system on the same computer can have the TPM open them; only an
   encrypted disk keeps that out.
 - A cleared or changed TPM, or a moved disk, loses them. They are set

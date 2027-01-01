@@ -102,6 +102,7 @@ const USAGE: &str =
        bundle key [--json]
        bundle key copy FILE
        bundle key use FILE [--replace]
+       bundle key password [--remove | --keyring]
        bundle key rollover --id ID --from OLD-SECRET-KEY-FILE --to NEW-PUBLIC-KEY
                            [--add-to FILE]
        bundle sign [FOLDER] [--key SECRET-KEY-FILE]
@@ -198,6 +199,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     let mut days = None;
     let mut unsigned = false;
     let mut zstd = false;
+    let (mut without, mut keyring) = (false, false);
     let mut json = false;
     let mut replace = false;
     let mut sha256 = None;
@@ -222,6 +224,8 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
             Arg::Long(l) if l == "for-everyone" => everyone = true,
             Arg::Long(l) if l == "unsigned" => unsigned = true,
             Arg::Long(l) if l == "zstd" => zstd = true,
+            Arg::Long(l) if l == "remove" => without = true,
+            Arg::Long(l) if l == "keyring" => keyring = true,
             Arg::Long(l) if l == "yes" => yes = true,
             Arg::Short('y') => yes = true,
             Arg::Long(l) if l == "keep-data" && data.is_none() => data = Some(false),
@@ -269,6 +273,10 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         || !json;
     let replace_ok =
         (sub == Some("key") && operands.len() == 2 && operands[0] == "use") || !replace;
+    let password_ok = match (without, keyring) {
+        (false, false) => true,
+        (one, other) => one != other && sub == Some("key") && operands == ["password"],
+    };
     if sub != Some("hold") && why.is_some() {
         return Err(usage(USAGE.into()));
     }
@@ -282,6 +290,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         || !unsigned_ok
         || !json_ok
         || !replace_ok
+        || !password_ok
         || (confined && (sub != Some("unpack") || !operands.is_empty()))
     {
         return Err(usage(USAGE.into()));
@@ -340,6 +349,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         (Some("key"), []) => key::show(),
         (Some("key"), [word, file]) if word == "copy" => key::copy(file),
         (Some("key"), [word, file]) if word == "use" => key::take(file, replace),
+        (Some("key"), [word]) if word == "password" => key::password(without, keyring),
         (Some("key"), [_]) if rolling => {
             let (Some(id), Some(from), Some(to)) = (&id, &from, &to) else {
                 return Err(usage(USAGE.into()));
@@ -744,10 +754,7 @@ fn upgraded_text(text: &str) -> Option<String> {
 /// The key to sign with: the file `--key` names, or the developer key.
 fn signing_key(file: Option<&str>) -> Result<SecretKey, Fail> {
     match file {
-        Some(path) => {
-            let text = fs::read_to_string(path).map_err(|e| util::failed(&path, e))?;
-            SecretKey::read(&text).map_err(|why| fail(format!("{path}: {why}")))
-        }
+        Some(path) => key::of_file(path),
         None => {
             let (own, made) = key::own()?;
             if made {
@@ -756,7 +763,7 @@ fn signing_key(file: Option<&str>) -> Result<SecretKey, Fail> {
                     own.path.display()
                 );
             }
-            Ok(own.into_secret())
+            key::secret_of(&own)
         }
     }
 }
@@ -766,8 +773,7 @@ fn signing_key(file: Option<&str>) -> Result<SecretKey, Fail> {
 /// with `add_to`, added to that file of links.
 fn key_rollover(id: &str, from: &str, to: &str, add_to: Option<&str>) -> Result<i32, Fail> {
     bundle::check_id(id).map_err(|why| usage(format!("--id: {why}")))?;
-    let text = fs::read_to_string(from).map_err(|e| util::failed(&from, e))?;
-    let secret = SecretKey::read(&text).map_err(|why| fail(format!("{from}: {why}")))?;
+    let secret = key::of_file(from)?;
     let to =
         public_key(to).map_err(|_| usage("--to: the new key, RW..., or a file with it".into()))?;
     let Some(file) = add_to else {

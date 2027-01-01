@@ -209,7 +209,7 @@ struct Hands {
     ended: Mutex<mpsc::Receiver<()>>,
     desk: Arc<Desk>,
     folder: PathBuf,
-    key: Key,
+    key: SecretKey,
     /// Whether the bundle's folder cannot be made.
     unfit: AtomicBool,
 }
@@ -266,7 +266,7 @@ impl Hands {
         let file = bundle.join(name);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, text).unwrap();
-        pack::sign(&bundle, self.key.secret(), 0).unwrap();
+        pack::sign(&bundle, &self.key, 0).unwrap();
     }
 
     /// What the runs so far were asked of their past.
@@ -365,7 +365,7 @@ fn follow(
         ended: Mutex::new(ended),
         desk: Arc::clone(&desk),
         folder: folder.into(),
-        key: crate::key::get(&bench.env).unwrap(),
+        key: crate::key::signing(&bench.env).unwrap(),
         unfit: AtomicBool::new(false),
     };
     let mut stage = |program: &Path| {

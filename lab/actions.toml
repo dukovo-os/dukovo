@@ -2481,6 +2481,8 @@ runs = "as-administrator"
 long = false
 compares = false
 tests = { checks = "admind::actions::encryption::tests", route = "admin-storage", same_as_command = "admin-storage", browser = "web-console/encryption", ansible = "web-console/ansible" }
+
+[[action]]
 id = "key-server.show"
 title = "Show the key server and its keys"
 area = "key-server"
@@ -2539,6 +2541,8 @@ runs = "as-administrator"
 long = false
 compares = false
 tests = { checks = "admind::actions::key_server::tests", route = "admin-actions", same_as_command = "admin-actions", browser = "web-console/actions", ansible = "web-console/ansible" }
+
+[[action]]
 id = "encryption.secrets"
 title = "Show whether the TPM seals the secrets"
 area = "encryption"

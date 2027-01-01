@@ -111,30 +111,35 @@ fn serve(listener: &UnixListener) -> io::Result<()> {
             }
             Err(err) => return Err(err),
         };
-        let mut held = lock(&state);
-        if held.connections >= CONNECTIONS_MAX {
-            continue;
-        }
-        held.connections += 1;
-        drop(held);
-        let state = Arc::clone(&state);
-        let served = std::thread::Builder::new().spawn({
-            let state = Arc::clone(&state);
-            move || {
-                connection(stream, &state);
-                closed(&state);
-            }
-        });
-        if served.is_err() {
-            closed(&state);
+        if let Some(counted) = Counted::new(&state) {
+            // Without a thread for it, the connection is closed.
+            let _ = std::thread::Builder::new().spawn(move || connection(stream, &counted.0));
         }
     }
 }
 
-fn closed(state: &Shared) {
-    let mut state = lock(state);
-    state.connections -= 1;
-    state.last = Some(Instant::now());
+/// A connection that the state counts until this is dropped: also when its
+/// thread panics or never starts.
+struct Counted(Shared);
+
+impl Counted {
+    /// Counts one more, if there is room.
+    fn new(state: &Shared) -> Option<Counted> {
+        let mut held = lock(state);
+        if held.connections >= CONNECTIONS_MAX {
+            return None;
+        }
+        held.connections += 1;
+        Some(Counted(Arc::clone(state)))
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        let mut state = lock(&self.0);
+        state.connections -= 1;
+        state.last = Some(Instant::now());
+    }
 }
 
 /// Whether the program at the other end of `stream` is the person's own,

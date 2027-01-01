@@ -737,7 +737,7 @@ developer-tools ports/git/ tools/xtask/src/ports.rs tools/xtask/src/bundles.rs t
 developer-tools userspace/programs/dkv/ userspace/programs/manifest/ userspace/programs/systools/src/rdisk.rs
 developer-tools userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles/
 developer-tools ports/pkgconf/ ports/m4/ ports/make/ ports/gawk/ ports/bison/ ports/flex/ ports/scdoc/
-dhcp kernel/net/ userspace/posix/dhcp.c userspace/programs/systools/src/dhcp.rs
+dhcp kernel/net/ userspace/posix/dhcp.c userspace/programs/netproto/src/dhcp.rs
 dhcp userspace/programs/systools/src/dhcp6.rs userspace/programs/systools/src/ip.rs
 dhcp userspace/programs/systools/src/netd.rs userspace/spark/tests/services/dhcp/
 disc-burn kernel/drivers/scsi/ kernel/drivers/usb/ kernel/drivers/xhci/ kernel/fs/iso9660/ kernel/fs/udf/
@@ -1218,7 +1218,7 @@ netcheck kernel/radix/src/fs/sysfs/net.rs kernel/radix/src/net/mod.rs userspace/
 network-capture kernel/net/ ports/libpcap/ ports/tcpdump/ userspace/posix/capturetest.c
 network-cards kernel/drivers/intel/ kernel/drivers/nic/ kernel/drivers/realtek/
 network-cards kernel/drivers/virtio/ kernel/drivers/vmxnet3/ kernel/net/ userspace/posix/nics.c
-network-cards userspace/programs/systools/src/dhcp.rs userspace/programs/systools/src/dhcp6.rs
+network-cards userspace/programs/netproto/src/dhcp.rs userspace/programs/systools/src/dhcp6.rs
 network-cards userspace/programs/systools/src/netd.rs userspace/spark/tests/services/dhcp/
 network-discovery kernel/net/ userspace/posix/discotest.c userspace/programs/netproto/
 network-discovery userspace/programs/systools/src/discover.rs
@@ -1231,7 +1231,7 @@ network-pair userspace/programs/sshd/ userspace/programs/systools/src/firewall.r
 network-pair userspace/programs/systools/src/netd.rs userspace/spark/tests/services/pair/
 network-serve kernel/net/ ports/openssl/ userspace/defaults/spark/services/netd.toml
 network-serve userspace/defaults/spark/services/timed.toml userspace/posix/networkservetest.c
-network-serve userspace/programs/netproto/ userspace/programs/systools/src/dhcp.rs
+network-serve userspace/programs/netproto/ userspace/programs/netproto/src/dhcp.rs
 network-serve userspace/programs/systools/src/dhcp_server.rs userspace/programs/systools/src/netd.rs
 network-serve userspace/programs/systools/src/timed.rs userspace/programs/systools/src/timed/
 network-serve userspace/programs/systools/src/timedatectl.rs
@@ -1828,7 +1828,7 @@ usb-devices userspace/programs/systools/src/lsusb.rs
 usb-ehci kernel/drivers/usb/ kernel/drivers/usbhc/ kernel/drivers/xhci/ ports/usbids/
 usb-ehci userspace/programs/systools/src/lsusb.rs
 usb-ethernet kernel/drivers/nic/ kernel/drivers/usb/ kernel/drivers/usbhc/ kernel/drivers/xhci/
-usb-ethernet kernel/net/ userspace/posix/nics.c userspace/programs/systools/src/dhcp.rs
+usb-ethernet kernel/net/ userspace/posix/nics.c userspace/programs/netproto/src/dhcp.rs
 usb-ethernet userspace/programs/systools/src/dhcp6.rs userspace/programs/systools/src/netd.rs
 usb-ethernet userspace/spark/tests/services/dhcp/
 usb-input kernel/drivers/usb/ kernel/drivers/usbhc/ kernel/drivers/xhci/ kernel/lib/hid/
@@ -1867,3 +1867,5 @@ encrypted-mirror-second userspace/programs/installer/ userspace/spark/src/encryp
 encrypted-rescue userspace/programs/unlock-root/ userspace/programs/root-encryption/ userspace/programs/luks/
 encrypted-rescue userspace/programs/systools/src/rescue.rs userspace/programs/installer/
 admin-storage userspace/programs/systools/src/encrypt.rs userspace/programs/systools/src/encrypt/
+key-server userspace/programs/key-server/ userspace/programs/systools/src/key_server.rs userspace/programs/systools/src/key_server/
+key-server userspace/programs/systools/src/encrypt/key_servers.rs userspace/programs/unlock-root/src/network.rs userspace/programs/netproto/

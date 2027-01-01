@@ -149,8 +149,6 @@ fn with_port(text: &str, port: u16) -> Result<String, Fail> {
     let changed = settings_edit::edited(text, |document| {
         let words = ["--serve", "--port", &port.to_string()].map(String::from);
         settings_edit::set_strings(document.as_table_mut(), "arguments", &words);
-        let mut listen = toml_edit::Array::new();
-        listen.push(i64::from(port));
         let network = settings_edit::table(document, "permissions")
             .and_then(|permissions| permissions.get_mut("network"))
             .and_then(|network| network.as_table_like_mut())

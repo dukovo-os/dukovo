@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use app_build::bundle::Kind;
 use app_build::{Context, Error, Result};
 use dkv::develop::FromFolder;
-use dkv::developer::Key;
+use dkv::minisign::SecretKey;
 use dkv::signed::{self, Checked};
 use manifest::bundle::Manifest;
 use serde_json::json;
@@ -41,7 +41,7 @@ pub fn run(env: &Env, given: &Given, file: &Path) -> Result<Option<u8>> {
     let sdk = packages::chosen(env)?;
     let place = Where::of(env, given, &sdk, std::env::consts::OS)?;
     let options = Options::of(env, given)?;
-    let key = key::get(env)?;
+    let key = key::signing(env)?;
     let (making, package) = Package::unpack(env, &key, file)?;
     if package.kind == Kind::Files {
         return Err(Error::new(format!("{} holds files alone: it has nothing to run", package.id))
@@ -52,7 +52,7 @@ pub fn run(env: &Env, given: &Given, file: &Path) -> Result<Option<u8>> {
             .hint("A package that you did not sign runs apart from every other app."));
     }
     let shown = format!("{} {} ({})", package.name, package.version, package.id);
-    let signer = signer_words(package.signer.as_deref(), &key.public.encoded());
+    let signer = signer_words(package.signer.as_deref(), &key.public().encoded());
     env.say.news(
         Tone::Notice,
         "package",
@@ -70,7 +70,7 @@ pub fn run(env: &Env, given: &Given, file: &Path) -> Result<Option<u8>> {
     }
     signed::sign_folder(
         &package.folder,
-        key.secret(),
+        &key,
         i64::try_from(times::now()).unwrap_or(i64::MAX),
         &times::rfc3339(times::now()),
     )
@@ -137,7 +137,7 @@ impl Package {
     /// that nobody signed is signed with `key` first, so that it goes
     /// through the same checks. No other run of the same app unpacks it
     /// while the file it gives is kept ([`making`]).
-    fn unpack(env: &Env, key: &Key, file: &Path) -> Result<(File, Package)> {
+    fn unpack(env: &Env, key: &SecretKey, file: &Path) -> Result<(File, Package)> {
         let runs = env.home.data().join("run");
         fs::create_dir_all(&runs).context(|| format!("making {}", runs.display()))?;
         let source = File::open(file).context(|| format!("reading {}", file.display()))?;
@@ -152,7 +152,7 @@ impl Package {
             Err(why) => return Err(refused(why)),
         };
         let what = match &signer {
-            Some(signer) if *signer == key.public.encoded() => FromFolder::Build,
+            Some(signer) if *signer == key.public().encoded() => FromFolder::Build,
             _ => FromFolder::Package,
         };
         let unpacked = match &signed_file {
@@ -183,11 +183,11 @@ impl Package {
 }
 
 /// Signs the unsigned `source` with `key` into the file `out`.
-fn sign_archive(key: &Key, source: &File, out: &Path) -> Result<(), String> {
+fn sign_archive(key: &SecretKey, source: &File, out: &Path) -> Result<(), String> {
     let time = times::now();
     let file = File::create(out).map_err(|why| format!("{}: {why}", out.display()))?;
     let signed_at = i64::try_from(time).unwrap_or(i64::MAX);
-    signed::sign_archive(source, key.secret(), signed_at, &times::rfc3339(time), file)?;
+    signed::sign_archive(source, key, signed_at, &times::rfc3339(time), file)?;
     Ok(())
 }
 

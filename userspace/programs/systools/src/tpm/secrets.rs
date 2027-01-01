@@ -32,7 +32,8 @@ const WARNING: &str = "The TPM will seal them: a disk taken out, sold or thrown 
                        still open them: only an encrypted disk keeps that out. If the TPM is \
                        cleared or changed, or the disk is moved to another computer, they are \
                        lost and have to be set again. The recovery sheets of backups still open \
-                       the backups.";
+                       the backups. Plain copies from before stay on the disk, in its snapshots \
+                       and its free space: change afterwards the secrets that matter most.";
 
 const OLDER: &str = "The previous version of the system cannot read sealed secrets: going back to \
                      it leaves the services above without them, and backups do not run.";

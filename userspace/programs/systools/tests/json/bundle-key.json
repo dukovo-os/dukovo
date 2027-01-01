@@ -3,5 +3,6 @@
   "key": "RWQAAAA",
   "path": "/users/alex/.local/share/bundle/developer.key",
   "since": "2026-12-20T12:00:00Z",
-  "copied": null
+  "copied": null,
+  "locked": false
 }

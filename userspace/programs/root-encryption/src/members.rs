@@ -294,10 +294,12 @@ pub fn add_with<S: Store>(
     secret: &[u8],
     token: impl FnOnce(u32) -> Token,
 ) -> Result<(), Error> {
+    // Nothing a person types, so this is not looked at.
     let choice = KdfChoice::Timed { target: Duration::ZERO, memory_kib: 0 };
     let keyslot = volume.add_slot(store, key, Secret::Random(secret), &choice)?;
     let written = volume.set_token(store, None, token(keyslot).write());
     if let Err(err) = written {
+        // A keyslot that no token names would count as a person's.
         volume.remove_slot(store, keyslot)?;
         return Err(err.into());
     }
@@ -321,6 +323,8 @@ pub fn remove_with<S: Store>(
         if !which(&token) {
             continue;
         }
+        // The keyslot first: a token that names none opens nothing, and goes
+        // the next time.
         if let Some(keyslot) = token.keyslot()
             && volume.slots().iter().any(|slot| slot.id == keyslot)
         {

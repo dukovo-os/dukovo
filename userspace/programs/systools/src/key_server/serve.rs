@@ -109,6 +109,19 @@ impl Open {
     }
 }
 
+/// A connection that [`Open`] counts, until this is dropped: also when its
+/// thread panics or never starts.
+struct Counted {
+    server: Arc<Server>,
+    address: IpAddr,
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        lock(&self.server.open).leave(self.address);
+    }
+}
+
 /// What the threads share.
 struct Server {
     folder: PathBuf,
@@ -241,14 +254,9 @@ impl Server {
             if !lock(&self.open).admit(address) {
                 continue;
             }
-            let server = Arc::clone(self);
-            let started = thread::Builder::new().spawn(move || {
-                server.talk(stream, address);
-                lock(&server.open).leave(address);
-            });
-            if started.is_err() {
-                lock(&self.open).leave(address);
-            }
+            let counted = Counted { server: Arc::clone(self), address };
+            // Without a thread for it, the connection is closed.
+            let _ = thread::Builder::new().spawn(move || counted.server.talk(stream, address));
         }
     }
 }

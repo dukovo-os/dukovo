@@ -193,7 +193,9 @@ elevate tpm secrets on
 The web console has the same on its Encryption page, under "Secrets on
 this disk". A disk that was taken out, sold or thrown away then does not
 hold the secrets. Somebody who starts another system on this computer can
-still open them, so use disk encryption if that matters.
+still open them, so use disk encryption if that matters. Plain copies from
+before you sealed them stay on the disk, in its snapshots and its free space:
+change the secrets that matter most afterwards.
 
 Clearing or changing the TPM, or moving the disk to another computer,
 loses the secrets. Set them again then (`elevate tpm secrets off

@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The files of a developer's own key: a minisign key without a password in
-//! `developer.key`, its public half in `developer.pub`, and in
-//! `developer.copied` the public half of the key that a copy was made of.
+//! The files of a developer's own key: a minisign key in `developer.key`,
+//! with a password only if the developer sets one, its public half in
+//! `developer.pub`, and in `developer.copied` the public half of the key that
+//! a copy was made of.
 //! bundle(1) and `dukovo` keep them, each in the folder that is its own to
 //! choose, and on Dukovo that is one folder.
 //!
@@ -13,6 +14,9 @@
 //! a password locks. A file of a key is whole under its name or not there
 //! ([`secret_file`]), and none is ever written over: the key that another
 //! takes the place of is kept in a file of its own first.
+//!
+//! A password hides which key a file holds, so the public half beside it is
+//! what says so until it is opened, and is checked then.
 //!
 //! What fails names the file, in words for the person.
 
@@ -42,7 +46,6 @@ const COMMENT: &str = "Dukovo developer key: it signs your own builds; keep it t
 const FILE_MAX: u64 = 4096;
 
 /// A developer key that is in its file.
-#[derive(Debug)]
 pub struct Key {
     /// Its public half.
     pub public: PublicKey,
@@ -52,7 +55,20 @@ pub struct Key {
     pub copied: bool,
     /// When its file was made, as the file system says.
     pub made: Option<SystemTime>,
-    secret: SecretKey,
+    half: Half,
+}
+
+/// The secret half as its file has it.
+enum Half {
+    Open(SecretKey),
+    /// The file's text, which a password opens.
+    Locked(Zeroizing<String>),
+}
+
+impl fmt::Debug for Key {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Key({} in {})", self.public.encoded(), self.path.display())
+    }
 }
 
 /// Why a key was not taken as the developer's.
@@ -99,21 +115,46 @@ pub fn text_of(path: &Path) -> Result<Option<Zeroizing<String>>, String> {
     Ok(Some(text))
 }
 
+/// The public half of the key in the file `path`, which stands beside it.
+fn public_beside(path: &Path) -> PathBuf {
+    path.with_extension("pub")
+}
+
+/// The key in the file `path`, if there is one, as far as it reads without a
+/// password.
+fn halves(path: &Path) -> Result<Option<(PublicKey, Half)>, String> {
+    let Some(text) = text_of(path)? else { return Ok(None) };
+    if !SecretKey::is_locked(&text) {
+        let secret = SecretKey::read(&text).map_err(|why| format!("{}: {why}", path.display()))?;
+        return Ok(Some((secret.public(), Half::Open(secret))));
+    }
+    let beside = public_beside(path);
+    let public = text_of(&beside)?.and_then(|text| PublicKey::read(&text).ok());
+    let public = public.ok_or_else(|| {
+        format!(
+            "{} is locked with a password, and {}, which says whose key it is, does not hold a \
+             public key: put it back",
+            path.display(),
+            beside.display()
+        )
+    })?;
+    Ok(Some((public, Half::Locked(text))))
+}
+
 impl Key {
-    /// The key in `folder`, if there is one.
+    /// The key in `folder`, if there is one; what a password locks is not
+    /// opened.
     ///
     /// # Errors
     ///
     /// When there is one that does not read.
     pub fn read(folder: &Path) -> Result<Option<Key>, String> {
         let path = folder.join(SECRET);
-        let Some(text) = text_of(&path)? else { return Ok(None) };
-        let secret = SecretKey::read(&text).map_err(|why| format!("{}: {why}", path.display()))?;
-        let public = secret.public();
+        let Some((public, half)) = halves(&path)? else { return Ok(None) };
         let copied = text_of(&folder.join(COPIED))?;
         let copied = copied.is_some_and(|text| text.trim() == public.encoded());
         let made = fs::metadata(&path).and_then(|meta| meta.modified()).ok();
-        Ok(Some(Key { public, path, copied, made, secret }))
+        Ok(Some(Key { public, path, copied, made, half }))
     }
 
     /// The key in `folder` whose public half `is_wanted` picks: the
@@ -135,9 +176,8 @@ impl Key {
             entries.flatten().filter(|entry| entry.file_name().to_str().is_some_and(is_kept));
         let mut kept = kept.filter_map(|entry| {
             // One that does not read is not the one looked for.
-            let secret = SecretKey::read(&text_of(&entry.path()).ok()??).ok()?;
-            let public = secret.public();
-            Some(Key { public, path: entry.path(), copied: false, made: None, secret })
+            let (public, half) = halves(&entry.path()).ok()??;
+            Some(Key { public, path: entry.path(), copied: false, made: None, half })
         });
         Ok(kept.find(|key| is_wanted(&key.public)))
     }
@@ -154,23 +194,68 @@ impl Key {
         make_folder(folder)?;
         let path = folder.join(SECRET);
         match secret_file::write(&path, &secret.file(COMMENT, salt)) {
-            Ok(()) => write_public(folder, &secret.public())?,
+            Ok(()) => write_public(&path, &secret.public())?,
             Err(why) if why.kind() == io::ErrorKind::AlreadyExists => {}
             failed => at(failed, "writing", &path)?,
         }
         Key::read(folder)?.ok_or_else(|| format!("{} was not made", path.display()))
     }
 
-    /// The secret half, to sign with.
+    /// Whether a password locks it.
     #[must_use]
-    pub fn secret(&self) -> &SecretKey {
-        &self.secret
+    pub fn is_locked(&self) -> bool {
+        matches!(self.half, Half::Locked(_))
     }
 
-    /// The secret half alone.
-    #[must_use]
-    pub fn into_secret(self) -> SecretKey {
-        self.secret
+    /// The secret half, to sign with, opened with `password` if one locks
+    /// it, which takes about a second.
+    ///
+    /// # Errors
+    ///
+    /// When the password is wrong, or the file holds another key than the
+    /// public half beside it says.
+    pub fn secret(&self, password: &[u8]) -> Result<SecretKey, String> {
+        let text = match &self.half {
+            Half::Open(secret) => return Ok(secret.clone()),
+            Half::Locked(text) => text,
+        };
+        let secret = SecretKey::read_locked(text, password)?;
+        if secret.public() != self.public {
+            return Err(format!(
+                "{} holds the key {}, and {} says {}: put the right one there",
+                self.path.display(),
+                secret.public().encoded(),
+                public_beside(&self.path).display(),
+                self.public.encoded()
+            ));
+        }
+        Ok(secret)
+    }
+
+    /// Writes its file again, locked with `password`, or with none for
+    /// `None`. `secret` is its secret half, and `salt` is random.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot be written; the file is then as it was.
+    pub fn lock(
+        &self,
+        secret: &SecretKey,
+        password: Option<&[u8]>,
+        salt: &[u8; 32],
+    ) -> Result<(), String> {
+        let text = match password {
+            Some(password) => Zeroizing::new(secret.locked_file(COMMENT, salt, password)?),
+            None => secret.file(COMMENT, salt),
+        };
+        self.lock_text(&text)
+    }
+
+    /// Writes `text`, which is this key, as its file.
+    fn lock_text(&self, text: &str) -> Result<(), String> {
+        // First, as it alone says which key a locked file holds.
+        write_public(&self.path, &self.public)?;
+        move_over(&self.path, text)
     }
 
     /// When a copy of it was last written, if one was.
@@ -181,13 +266,20 @@ impl Key {
     }
 
     /// Writes a copy of it, locked with `password`, to `file`, which must
-    /// not be there, and notes that there is one. `salt` is random.
+    /// not be there, and notes that there is one. `secret` is its secret
+    /// half, and `salt` is random.
     ///
     /// # Errors
     ///
     /// When it cannot be written.
-    pub fn copy(&self, file: &Path, password: &[u8], salt: &[u8; 32]) -> Result<(), String> {
-        self.copy_text(file, &self.secret.locked_file(COMMENT, salt, password)?)
+    pub fn copy(
+        &self,
+        secret: &SecretKey,
+        file: &Path,
+        password: &[u8],
+        salt: &[u8; 32],
+    ) -> Result<(), String> {
+        self.copy_text(file, &secret.locked_file(COMMENT, salt, password)?)
     }
 
     /// Writes `locked`, which is a copy of it, to `file`, and notes that.
@@ -216,7 +308,7 @@ pub fn take(
         if old.public == secret.public() {
             // Its public half may be missing, from a time that could not
             // write it.
-            write_public(folder, &old.public).map_err(NotTaken::Failed)?;
+            write_public(&old.path, &old.public).map_err(NotTaken::Failed)?;
             return Ok(None);
         }
         if !replace {
@@ -236,20 +328,23 @@ fn put(
 ) -> Result<Option<PathBuf>, String> {
     let kept = old.map(|old| keep(folder, old)).transpose()?;
     make_folder(folder)?;
-    // Written beside the old one and moved over it, so that there is a
-    // whole key at every moment.
     let path = folder.join(SECRET);
-    let fresh = folder.join(format!("{SECRET}.{}.next", std::process::id()));
+    move_over(&path, &secret.file(COMMENT, salt))?;
+    write_public(&path, &secret.public())?;
+    Ok(kept)
+}
+
+/// Writes `text` as the key's file `path`, in place of the one there: beside
+/// it, then moved over it, so that there is a whole key at every moment.
+fn move_over(path: &Path, text: &str) -> Result<(), String> {
+    let fresh = path.with_extension(format!("key.{}.next", std::process::id()));
     let _ = fs::remove_file(&fresh);
-    let moved = secret_file::write(&fresh, &secret.file(COMMENT, salt))
-        .and_then(|()| fs::rename(&fresh, &path));
+    let moved = secret_file::write(&fresh, text).and_then(|()| fs::rename(&fresh, path));
     if moved.is_err() {
         // The first failure is what is told, whether or not this works.
         let _ = fs::remove_file(&fresh);
     }
-    at(moved, "writing", &path)?;
-    write_public(folder, &secret.public())?;
-    Ok(kept)
+    at(moved, "writing", path)
 }
 
 /// Keeps `old`, the key in `folder`, in a file of its own there, which it
@@ -257,10 +352,13 @@ fn put(
 fn keep(folder: &Path, old: &Key) -> Result<PathBuf, String> {
     let beside = folder.join(format!("{}{}{}", KEPT.0, old.public.id, KEPT.1));
     let text = text_of(&old.path)?.unwrap_or_default();
+    if old.is_locked() {
+        write_public(&beside, &old.public)?;
+    }
     match secret_file::write(&beside, &text) {
         Err(why) if why.kind() == io::ErrorKind::AlreadyExists => {
-            let found = text_of(&beside)?.and_then(|text| SecretKey::read(&text).ok());
-            if found.is_none_or(|found| found.public() != old.public) {
+            let found = halves(&beside).ok().flatten();
+            if found.is_none_or(|(found, _)| found != old.public) {
                 return Err(format!(
                     "{} is there and does not hold the key you have, which would be lost: move \
                      that file elsewhere, and run this again",
@@ -273,8 +371,9 @@ fn keep(folder: &Path, old: &Key) -> Result<PathBuf, String> {
     Ok(beside)
 }
 
-fn write_public(folder: &Path, public: &PublicKey) -> Result<(), String> {
-    let path = folder.join(PUBLIC);
+/// Writes `public` beside the key's file `key`.
+fn write_public(key: &Path, public: &PublicKey) -> Result<(), String> {
+    let path = public_beside(key);
     at(fs::write(&path, public.file()), "writing", &path)
 }
 
@@ -412,11 +511,49 @@ mod tests {
     }
 
     #[test]
+    fn a_locked_key_says_whose_it_is_and_signs_only_with_its_password() {
+        let folder = scratch("locked");
+        let key = made(&folder.0);
+        let secret = key.secret(&[]).unwrap();
+        // With limits that are quick; `lock` itself only sets higher ones.
+        let text = secret.locked_with(COMMENT, &SALT, b"open up", 32_768, 16 << 20).unwrap();
+        key.lock_text(&text).unwrap();
+        let locked = Key::read(&folder.0).unwrap().unwrap();
+        assert!(locked.is_locked() && !key.is_locked());
+        assert_eq!(locked.public, key.public);
+        assert!(locked.secret(b"let me in").unwrap_err().contains("wrong"));
+        assert_eq!(locked.secret(b"open up").unwrap().public(), key.public);
+
+        // Another takes its place: it is kept locked, and still found.
+        let other = SecretKey::generate(&[7; 40]).unwrap();
+        let kept = take(&folder.0, &other, &SALT, true).unwrap().unwrap();
+        assert_eq!(fs::read_to_string(&kept).unwrap(), text);
+        let found = Key::find(&folder.0, |public| *public == key.public).unwrap().unwrap();
+        assert!(found.is_locked() && found.path == kept);
+
+        // The public half of another key, or none, is not taken for its own.
+        fs::write(kept.with_extension("pub"), other.public().file()).unwrap();
+        let swapped = Key::find(&folder.0, |public| *public == other.public()).unwrap().unwrap();
+        assert!(!swapped.is_locked(), "the developer key comes first");
+        fs::rename(&kept, folder.0.join(SECRET)).unwrap();
+        let swapped = Key::read(&folder.0).unwrap().unwrap();
+        assert!(swapped.secret(b"open up").unwrap_err().contains("holds the key"));
+        fs::remove_file(folder.0.join(PUBLIC)).unwrap();
+        assert!(Key::read(&folder.0).unwrap_err().contains(PUBLIC));
+
+        // Without a password again.
+        fs::write(folder.0.join(PUBLIC), key.public.file()).unwrap();
+        let locked = Key::read(&folder.0).unwrap().unwrap();
+        locked.lock(&secret, None, &SALT).unwrap();
+        assert!(!Key::read(&folder.0).unwrap().unwrap().is_locked());
+    }
+
+    #[test]
     fn taking_the_same_key_again_puts_its_public_half_right() {
         let folder = scratch("public");
         let key = made(&folder.0);
         fs::write(folder.0.join(PUBLIC), "another").unwrap();
-        assert_eq!(take(&folder.0, key.secret(), &SALT, false), Ok(None));
+        assert_eq!(take(&folder.0, &key.secret(&[]).unwrap(), &SALT, false), Ok(None));
         let public = fs::read_to_string(folder.0.join(PUBLIC)).unwrap();
         assert_eq!(PublicKey::read(&public).unwrap(), key.public);
     }

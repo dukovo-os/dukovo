@@ -6060,6 +6060,7 @@ fn run_case(
         args.remove(0);
         std::fs::write(&peer_image, with_cmdline(base, &cmdline)?)
             .map_err(|err| format!("writing {}: {err}", peer_image.display()))?;
+        append_own(case, &peer_image, root, live)?;
     }
     let peer_machine = |extra: &[String]| -> Result<Machine, String> {
         Ok(Machine {

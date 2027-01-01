@@ -372,6 +372,13 @@ app's name, version and SDK.
 	Takes over the key of _file_, such as a copy from another computer.
 	With *--replace* it takes the place of the key there is.
 
+*key password* [*--remove*]
+	Locks the key with a password, in place of the one it has, or with
+	*--remove* has it without one. Each command that signs then asks for
+	it once. On Dukovo it is not asked for while your keyring has it, which
+	*bundle key password --keyring* does. Without the password the key is
+	lost; copies keep the password they were written with.
+
 *key move*
 	Moves the app at hand from the key it is published with to your
 	developer key, or to a new one if that is it. The old key signs a link
