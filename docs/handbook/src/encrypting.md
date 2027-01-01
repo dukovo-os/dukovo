@@ -117,6 +117,30 @@ passphrase or the recovery key, opens the disk and goes on as usual. If
 Rescue writes the startup files again, the next start asks for the
 passphrase once.
 
+## Secrets on this computer
+
+Services keep secrets, such as database passwords, and backups keep keys.
+Only root can read these files, but somebody who takes the disk can read
+them too, unless the disk is encrypted.
+
+If the disk is not encrypted and the computer has a TPM, you can have the
+TPM seal them:
+
+```
+elevate tpm secrets on
+```
+
+The web console has the same on its Encryption page, under "Secrets on
+this disk". A disk that was taken out, sold or thrown away then does not
+hold the secrets. Somebody who starts another system on this computer can
+still open them, so use disk encryption if that matters.
+
+Clearing or changing the TPM, or moving the disk to another computer,
+loses the secrets. Set them again then (`elevate tpm secrets off
+--forget`, then `service secret set` and `backup add`). Keep the recovery
+key of each backup: it still reads the backups. `tpm secrets status` shows
+whether they are sealed. The full reference is tpm(8).
+
 ## Moving the disk to another computer
 
 The other computer's TPM has no key for the disk, so its first start asks

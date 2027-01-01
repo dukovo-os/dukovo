@@ -63,7 +63,7 @@
 //! an EFI system partition (ADR 0306); `efiboot`, and `efibootmgr` by
 //! its name, lists and changes the firmware's boot entries (ADR 0313).
 //! `tpm` shows the TPM, its registers and what the start measured into them
-//! (ADR 0973).
+//! (ADR 0973), and has it seal the secrets on the disk (ADR 0985).
 //! `changes` says what changed between two starts, from the record the
 //! health check keeps of each (ADR 0500).
 //! `hardware` checks the memory, the disks, the processors, the sensors,
