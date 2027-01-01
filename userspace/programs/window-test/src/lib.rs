@@ -1584,7 +1584,8 @@ impl Client {
     /// # Errors
     ///
     /// When no window shows, no button was pressed for a popup that
-    /// grabs, or the window server is gone or does not answer.
+    /// grabs, or the window server ends the popup before it shows, is gone
+    /// or does not answer.
     pub fn popup(
         &mut self,
         (width, height): (u32, u32),
@@ -1630,6 +1631,9 @@ impl Client {
         surface.commit();
         let until = Instant::now() + Duration::from_secs(10);
         while self.told.popup_configured.is_none() {
+            if self.told.heard.contains(&Heard::PopupDone) {
+                return Err("the window server ended the popup before it showed".into());
+            }
             if Instant::now() >= until {
                 return Err("the window server did not configure the popup".into());
             }
