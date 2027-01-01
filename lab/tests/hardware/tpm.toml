@@ -10,3 +10,13 @@ expect = "1"
 [[step]]
 run = "tpm --json"
 expect = '"present":'
+# The secrets of services: plain files unless somebody has the TPM seal them.
+# The service that opens them at the start ends at once then.
+[[step]]
+run = "tpm secrets status"
+root = true
+expect = "Secrets: "
+[[step]]
+run = "sh -c 'service secrets status; true'"
+root = true
+expect = "secrets"

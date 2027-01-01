@@ -1,0 +1,30 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+about = "The key server is turned on, tells its keys as Tang does, makes new ones, and is turned off again"
+time = "1m"
+
+[[step]]
+run = "sh -c 'key-server on && key-server status'"
+root = true
+expect = ["The key server is on, now and at each start.", "Address to give another computer:", "compare this with what the other computer shows"]
+[[step]]
+run = "sh -c 'service key-server status'"
+root = true
+expect = "key-server"
+# What Clevis and another Dukovo ask it for: its keys, signed.
+[[step]]
+run = "curl -fsS http://localhost:7500/adv | grep -o '\"payload\"\\|\"signatures\\?\"' | sort -u"
+expect = ["\"payload\"", "\"signature"]
+# The old key still answers, until no computer needs it.
+[[step]]
+run = "sh -c 'key-server rotate && key-server status && key-server forget'"
+root = true
+expect = ["Made new keys.", "Old keys that still answer"]
+[[step]]
+run = "sh -c 'key-server off; key-server status'"
+root = true
+expect = "The key server is off."
+[[step]]
+run = "curl -fsS -m 5 http://localhost:7500/adv || echo nobody-answers"
+expect = "nobody-answers"

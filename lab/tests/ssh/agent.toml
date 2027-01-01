@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+about = "A person's SSH agent, ssh-agent-keyring, runs when it is first asked, keeps a key that ssh-add gives it, and forgets it again"
+time = "1m"
+
+[[step]]
+run = "rm -f ~/lab-agent-key ~/lab-agent-key.pub; ssh-keygen -q -t ed25519 -N '' -C lab-agent-key -f ~/lab-agent-key && ssh-add -q ~/lab-agent-key && ssh-add -l"
+expect = "lab-agent-key (ED25519)"
+[[step]]
+run = "ps -ef | grep -c '[s]sh-agent-keyring'"
+expect = "1"
+[[step]]
+run = "ssh-add -q -d ~/lab-agent-key; ssh-add -l; rm -f ~/lab-agent-key ~/lab-agent-key.pub; echo removed"
+expect = ["The agent has no identities.", "removed"]
+# The system starts it, and no one else.
+[[step]]
+run = "ssh-agent-keyring"
+exit = 1
+expect = "the system starts it"
