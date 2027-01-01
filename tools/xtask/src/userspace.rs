@@ -577,6 +577,13 @@ pub const TEST_INSTALL_DIR: &str = "system/tests/install";
 /// they go.
 pub const POSIX_SOURCES: &str = "userspace/posix";
 pub const POSIX_DIR: &str = "system/tests/posix";
+/// The C test programs that load a library with dlopen, which only a
+/// dynamically linked program can.
+const POSIX_DYNAMIC: &[&str] = &["pkcs11test"];
+/// The sources of the PKCS #11 module for smart cards (dukovo-pkcs11(7)),
+/// and where it is installed.
+const PKCS11_SOURCES: &str = "userspace/posix/pkcs11";
+const PKCS11_MODULE: &str = "system/libraries/pkcs11/dukovo-cards.so";
 
 /// The user programs, built: the test image, the boot archive and the
 /// startup archive.
@@ -1154,6 +1161,7 @@ pub fn build_for(ctx: &Ctx, profile: Profile, lab: bool) -> Result<Programs> {
     install_headers(ctx)?;
     let ports = ports::build_all(ctx, &[])?;
     let mut files = build_posix(ctx, &ports.toolchain)?;
+    files.push(build_pkcs11(ctx, &ports.toolchain)?);
     install_tree(ctx, DEFAULTS, DEFAULTS_DIR, &[], &mut files)?;
     install_tree(ctx, EARLIER, EARLIER_DIR, &[], &mut files)?;
     install_tree(ctx, FEATURES, FEATURES_DIR, &[], &mut files)?;
@@ -1717,11 +1725,45 @@ fn build_posix(ctx: &Ctx, toolchain: &ports::Toolchain) -> Result<Vec<(String, P
             .arg("-o")
             .arg(&program)
             .arg(&source);
+        if POSIX_DYNAMIC.contains(&name.as_str()) {
+            cmd.arg("-dynamic");
+        }
         process::run(ctx, &mut cmd)?;
         files.push((format!("{POSIX_DIR}/{name}"), program));
     }
     files.extend(build_dynamic(ctx, toolchain)?);
     Ok(files)
+}
+
+/// The `.c` files of the folder `sources`, in the order of their names.
+fn c_sources(sources: &Path) -> Result<Vec<PathBuf>> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(sources)
+        .context(|| format!("reading {}", sources.display()))?
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|path| path.extension().is_some_and(|e| e == "c"))
+        .collect();
+    files.sort();
+    Ok(files)
+}
+
+/// Builds the PKCS #11 module, a shared library that needs the C library
+/// alone and exports `C_GetFunctionList` only, and returns its place in the
+/// boot archive and file.
+fn build_pkcs11(ctx: &Ctx, toolchain: &ports::Toolchain) -> Result<(String, PathBuf)> {
+    let module = ctx.out.join("sysroot").join(PKCS11_MODULE);
+    if let Some(parent) = module.parent() {
+        process::create_dir(parent)?;
+    }
+    step("Building the PKCS #11 module for smart cards");
+    let mut cmd = Command::new(toolchain.cc());
+    cmd.args(["-shared", "-std=c11", "-D_GNU_SOURCE", "-O2", "-g"])
+        .args(["-Wall", "-Wextra", "-Wconversion", "-Werror"])
+        .args(["-fPIC", "-fvisibility=hidden", "-Wl,-soname,dukovo-cards.so"])
+        .arg("-o")
+        .arg(&module)
+        .args(c_sources(&ctx.root.join(PKCS11_SOURCES))?);
+    process::run(ctx, &mut cmd)?;
+    Ok((PKCS11_MODULE.to_string(), module))
 }
 
 /// How many plugins `many.c` is built as, `many0.so` and on: the eight
@@ -2146,6 +2188,35 @@ mod tests {
         std::fs::create_dir_all(program.parent().unwrap()).unwrap();
         std::fs::write(&program, "program").unwrap();
         program
+    }
+
+    /// The module's tests are C (pkcs11/tests/unit.c): the host's compiler
+    /// builds them with the sanitizers, and they run against a keysd of
+    /// their own.
+    #[test]
+    fn the_pkcs11_module_passes_its_own_tests() {
+        let cc = process::find_program("cc").expect("a C compiler of the host");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let sources = root.join(PKCS11_SOURCES);
+        let folder = std::env::temp_dir().join(format!("ob-pkcs11-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let built = Command::new(cc)
+            .args(["-std=c11", "-D_GNU_SOURCE", "-O1", "-g", "-Wall", "-Wextra", "-Werror"])
+            .args(["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-pthread"])
+            // A short name in the folder it runs in: a socket's path has room
+            // for 107 bytes.
+            .arg("-DKEYSD_SOCKET=\"unit.sock\"")
+            .args(c_sources(&sources).unwrap())
+            .arg(sources.join("tests/unit.c"))
+            .arg("-o")
+            .arg(folder.join("unit"))
+            .status()
+            .unwrap();
+        assert!(built.success(), "unit.c does not build");
+        let ran = Command::new(folder.join("unit")).current_dir(&folder).output().unwrap();
+        let _ = std::fs::remove_dir_all(&folder);
+        let said = String::from_utf8_lossy(&ran.stdout);
+        assert!(ran.status.success(), "{said}{}", String::from_utf8_lossy(&ran.stderr));
     }
 
     #[test]
