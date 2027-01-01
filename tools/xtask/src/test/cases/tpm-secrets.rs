@@ -49,8 +49,8 @@ const SERVICE: &str = "service_version = 2\\nprogram = \"/system/commands/cat\"\
 fn read(vm: &mut Vm) -> Result<(), String> {
     run(
         vm,
-        "i=0; while [ $i -lt 60 ] && ! service keeper log | grep -q 'hunter24[2]'; do sleep 1; \
-         i=$((i + 1)); done; service keeper log | grep 'hunter24[2]'",
+        "i=0; while [ $i -lt 60 ] && ! service keeper logs | grep -q 'hunter24[2]'; do sleep 1; \
+         i=$((i + 1)); done; service keeper logs | grep 'hunter24[2]'",
         &["hunter242"],
     )
 }
