@@ -1,0 +1,19 @@
+{
+  "disks": [
+    "sda3",
+    "sdb3"
+  ],
+  "state": "encrypting",
+  "refusal": null,
+  "progress": {
+    "left": 322122547200,
+    "all": 429496729600,
+    "seconds_left": 7260,
+    "stopped": null
+  },
+  "passphrases": 1,
+  "recovery_key": true,
+  "tpm": true,
+  "pin": true,
+  "tpm_problem": null
+}

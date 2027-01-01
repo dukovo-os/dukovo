@@ -11,12 +11,13 @@ use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::FileExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use radix_abi::errors::{File as FileError, Kernel};
 use radix_abi::{Status, directory};
 
 use crate::args::{Arg, Args};
+use crate::encrypt;
 use crate::sys::{self, SYS};
 use crate::util::{self, Fail};
 
@@ -75,6 +76,13 @@ fn add(dir: &File, disk: &OsString, force: bool, path: &str) -> Result<(), Fail>
              force overwrite of {shown}"
         )));
     }
+    let joins = encrypt::joining(Path::new(path), disk)?;
+    let file = if joins == *disk {
+        file
+    } else {
+        let opened = OpenOptions::new().read(true).write(true).open(&joins);
+        opened.map_err(|e| util::failed(&shown, e))?
+    };
     let (dir_slot, disk_slot) = (sys::slot_of(dir.as_raw_fd()), sys::slot_of(file.as_raw_fd()));
     directory::add_disk(&SYS, dir_slot, disk_slot)
         .map_err(|status| util::fail(message(status, &shown, path)))?;

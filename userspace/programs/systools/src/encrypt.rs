@@ -7,6 +7,11 @@
 //! The header is the `luks` crate's work; [`crate::unlock`] opens the
 //! volumes.
 //!
+//! With `system` in place of a device they are about the disks the running
+//! system is on: [`in_place`] encrypts them where they are, [`system`]
+//! changes what opens them at the start, and [`keeper`] is the service that
+//! keeps them.
+//!
 //! Everything here is root's. What would lose data, `format` and `header
 //! restore`, is refused on a device in use and asks for its name to be
 //! typed.
@@ -29,13 +34,29 @@ use crate::secureboot::passphrase::Passphrase;
 use crate::util::{self, Fail, fail, usage};
 use crate::{json, probe, unlock};
 
+mod disks;
+mod in_place;
+mod keeper;
+mod system;
+
+pub(crate) use disks::joining;
+pub(crate) use keeper::follow;
+use system::SYSTEM;
+
 const USAGE: &str = "usage: encrypt format DEVICE [--label LABEL] [--passphrase-file FILE] [--yes]\n       \
                      encrypt status [DEVICE] [--json]\n       \
                      encrypt passphrase add|change DEVICE [--passphrase-file FILE] \
                      [--new-passphrase-file FILE]\n       \
                      encrypt passphrase remove DEVICE [--slot N] [--passphrase-file FILE]\n       \
                      encrypt header save DEVICE FILE\n       \
-                     encrypt header restore DEVICE FILE [--yes]";
+                     encrypt header restore DEVICE FILE [--yes]\n       \
+                     encrypt system [--tpm|--no-tpm] [--passphrase-file FILE] [--yes] \
+                     [--json]\n       \
+                     encrypt system --cancel\n       \
+                     encrypt tpm on [--pin|--pin-file FILE]\n       \
+                     encrypt tpm off\n       \
+                     encrypt recovery-key [--passphrase-file FILE] [--yes] [--json]\n\
+                     DEVICE is system for the disks the running system is on.";
 
 /// How long a new passphrase's key derivation takes, as Linux's cryptsetup
 /// has it.
@@ -52,6 +73,13 @@ struct Options {
     slot: Option<u32>,
     yes: bool,
     json: bool,
+    cancel: bool,
+    /// Whether the TPM is to open the system's disk, if that is said.
+    tpm: Option<bool>,
+    pin: bool,
+    pin_file: Option<PathBuf>,
+    /// Whether this is the service.
+    serve: bool,
     operands: Vec<OsString>,
 }
 
@@ -65,6 +93,20 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         return Err(fail("only root encrypts disks: run it with elevate".into()));
     }
     match words.as_slice() {
+        [] if options.serve => keeper::serve(),
+        [SYSTEM] if options.cancel => in_place::cancel(),
+        [SYSTEM] => in_place::begin(&options),
+        ["tpm", "on"] => system::tpm(true, &options),
+        ["tpm", "off"] => system::tpm(false, &options),
+        ["recovery-key"] => system::recovery_key(&options),
+        ["status", SYSTEM] => system::status(options.json),
+        ["passphrase", what @ ("add" | "change" | "remove"), SYSTEM] => {
+            system::change_passphrase(what, &options)
+        }
+        ["passphrase", _, device] if system::is_the_systems(device) => Err(fail(format!(
+            "{device} is the system's disk: say `system` in its place, which changes all of its \
+             disks"
+        ))),
         ["format", device] => format(device, &options),
         ["status"] => status(None, options.json),
         ["status", device] => status(Some(device), options.json),
@@ -92,6 +134,12 @@ fn options(args: &mut Args) -> Result<Options, Fail> {
             Arg::Long(long) if long == "slot" => found.slot = Some(args.number()?),
             Arg::Long(long) if long == "yes" => found.yes = true,
             Arg::Long(long) if long == "json" => found.json = true,
+            Arg::Long(long) if long == "cancel" => found.cancel = true,
+            Arg::Long(long) if long == "tpm" => found.tpm = Some(true),
+            Arg::Long(long) if long == "no-tpm" => found.tpm = Some(false),
+            Arg::Long(long) if long == "pin" => found.pin = true,
+            Arg::Long(long) if long == "pin-file" => found.pin_file = Some(args.value()?.into()),
+            Arg::Long(long) if long == "serve" => found.serve = true,
             other => return Err(args.unknown(&other)),
         }
     }
@@ -243,7 +291,7 @@ fn format(device: &str, options: &Options) -> Result<i32, Fail> {
     // Another program may have taken it while the questions waited.
     refuse_in_use(&opened, false)?;
     let label = options.label.clone().unwrap_or_default();
-    let luks_options = luks::Options { label, unit: None };
+    let luks_options = luks::Options { label, ..luks::Options::default() };
     let (mut volume, key) =
         Volume::create(&opened.file, &luks_options).map_err(|err| problem(&opened, &err))?;
     volume
@@ -568,7 +616,7 @@ mod tests {
     /// A volume with a keyslot of each kind.
     fn volume() -> Volume {
         let store = luks::Memory::from(vec![0u8; (16 << 20) + 4096]);
-        let options = luks::Options { label: "backup".into(), unit: None };
+        let options = luks::Options { label: "backup".into(), ..luks::Options::default() };
         let (mut volume, key) = Volume::create(&store, &options).unwrap();
         let argon2 = Kdf::Argon2 { variant: Variant::Id, time: 4, memory_kib: 64, lanes: 4 };
         volume

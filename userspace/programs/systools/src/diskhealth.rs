@@ -755,7 +755,7 @@ pub(crate) fn kind_of(record: &Record, rotational: Option<bool>) -> DiskKind {
 }
 
 /// Whether the kernel says disk `name` spins.
-fn rotational(name: &str) -> Option<bool> {
+pub(crate) fn rotational(name: &str) -> Option<bool> {
     if raid::is_member_name(name) {
         let (_, disk) = raid::member(Path::new(raid::ROOT), name)?;
         return match disk.media.as_deref() {

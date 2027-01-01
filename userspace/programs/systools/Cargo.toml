@@ -232,6 +232,9 @@ jiff = { version = "0.2.43", default-features = false, features = ["std"] }
 measured = { path = "../../../boot/measured" }
 # The TPM itself, for tpm(8).
 tpm2 = { path = "../tpm2" }
+# The system's own encrypted disks, for encrypt(8).
+root-encryption = { path = "../root-encryption" }
+zeroize = "1.9.1"
 # The network stack's DHCP messages (0BSD), which netd(8) reads and
 # writes with it (ADR 0191); the socket feature only for the crate to
 # build.

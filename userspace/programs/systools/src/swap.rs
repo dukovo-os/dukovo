@@ -557,27 +557,40 @@ pub fn swapoff(args: &mut Args) -> Result<i32, Fail> {
     Ok(status)
 }
 
+/// The devices of the areas that are on.
+pub(crate) fn areas() -> Result<Vec<String>, Fail> {
+    Ok(listed()?.into_iter().map(|area| area.name).collect())
+}
+
+/// Turns off the area on `name`.
+///
+/// # Errors
+///
+/// Why not, with swapoff(8)'s exit status.
+pub(crate) fn off(name: &str) -> Result<(), Fail> {
+    let device = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(name)
+        .map_err(|e| util::fail_with(OFF_FAILED, util::strip_os_error(&e)))?;
+    control(&device, block::SWAP_OFF, &mut []).map_err(|s| match Kernel::from_status(s) {
+        Some(Kernel::InvalidArgument) => util::fail_with(OFF_FAILED, "Invalid argument".into()),
+        Some(Kernel::NoMemory) => {
+            util::fail_with(OFF_NO_MEMORY, util::strip_os_error(&sys::io_error(s)))
+        }
+        _ => util::fail_with(OFF_FAILED, util::strip_os_error(&sys::io_error(s))),
+    })
+}
+
 /// Turns off the area on `name`: the exit status of a failure, which it
 /// reports.
 fn turn_off(name: &str, verbose: bool) -> Option<i32> {
     if verbose {
         println!("swapoff {name}");
     }
-    let device = match OpenOptions::new().read(true).write(true).open(name) {
-        Ok(device) => device,
-        Err(e) => {
-            eprintln!("swapoff: {name}: swapoff failed: {}", util::strip_os_error(&e));
-            return Some(OFF_FAILED);
-        }
-    };
-    let Err(s) = control(&device, block::SWAP_OFF, &mut []) else { return None };
-    let reason = if Kernel::from_status(s) == Some(Kernel::InvalidArgument) {
-        "Invalid argument".to_string()
-    } else {
-        util::strip_os_error(&sys::io_error(s))
-    };
-    eprintln!("swapoff: {name}: swapoff failed: {reason}");
-    Some(if Kernel::from_status(s) == Some(Kernel::NoMemory) { OFF_NO_MEMORY } else { OFF_FAILED })
+    let why = off(name).err()?;
+    eprintln!("swapoff: {name}: swapoff failed: {}", why.message);
+    Some(why.code)
 }
 
 #[cfg(test)]

@@ -8,14 +8,22 @@
 //! put in place of the old one's, and nothing is foretold from a log that
 //! does not lead to what the registers hold: that is a firmware that
 //! measures more than it says.
+//!
+//! What starts is taken from the slots on the encrypted root, never from
+//! the EFI system partition, which anyone with the disk can write: a
+//! secret sealed to what lies there would be sealed to whatever program
+//! was put there in a moment nobody watched.
 
 use std::fmt;
+use std::path::PathBuf;
 
 use authenticode::pe;
 use measured::log::{self, Algorithm, EV_NO_ACTION, Event, Log};
 use measured::parts;
+use slots::Slot;
 use startup_image::pe::{Layout, sections};
 
+use crate::seal::Wanted;
 use crate::tokens::Values;
 
 /// The firmware started a program (TCG PC Client Platform Firmware
@@ -24,6 +32,13 @@ const STARTED_PROGRAM: u32 = 0x8000_0003;
 /// It read a variable of Secure Boot's: its data is the variable as
 /// `UEFI_VARIABLE_DATA` has it, and its digest the hash of that.
 const READ_VARIABLE: u32 = 0x8000_0001;
+
+/// A slot's boot manager, startup image, and the program its startup
+/// archive has to open an encrypted root with, which a release from before
+/// that had any lacks.
+const MANAGER: &str = "boot/dukovo/boot.efi";
+const IMAGE: &str = "startup/dukovo.efi";
+const UNLOCKER: &str = "commands/unlock-root";
 
 /// The bytes of `UEFI_VARIABLE_DATA` before the name: the vendor, and the
 /// lengths of the name in characters and of the value in bytes.
@@ -44,6 +59,8 @@ pub enum NotPredicted {
     Programs,
     /// The boot manager or the startup image is no such program.
     Image(String),
+    /// No slot can start from an encrypted disk.
+    Slots,
     /// This variable changed, and the firmware measures it in a way that is
     /// not known, or it cannot be read.
     Variable(String),
@@ -61,6 +78,7 @@ impl fmt::Display for NotPredicted {
                 f.write_str("the firmware's log does not say which programs started the computer")
             }
             NotPredicted::Image(why) => write!(f, "a startup file cannot be measured: {why}"),
+            NotPredicted::Slots => f.write_str("no system slot can start from an encrypted disk"),
             NotPredicted::Variable(name) => {
                 write!(f, "how the firmware will measure its variable {name} is not known")
             }
@@ -69,6 +87,39 @@ impl fmt::Display for NotPredicted {
 }
 
 impl std::error::Error for NotPredicted {}
+
+/// The system in `slot`, whose files are in `folder`.
+#[derive(Clone, Debug)]
+pub struct Installed {
+    /// The slot.
+    pub slot: Slot,
+    /// Its folder on the root.
+    pub folder: PathBuf,
+}
+
+impl Installed {
+    /// Whether it can start from an encrypted disk.
+    #[must_use]
+    pub fn unlocks(&self) -> bool {
+        self.folder.join(UNLOCKER).exists()
+    }
+
+    fn read(&self, path: &str) -> Result<Vec<u8>, NotPredicted> {
+        let path = self.folder.join(path);
+        std::fs::read(&path)
+            .map_err(|err| NotPredicted::Image(format!("{}: {err}", path.display())))
+    }
+}
+
+/// What the boot manager or startup image `file` is measured as: its
+/// Authenticode hash, which its signatures are no part of.
+///
+/// # Errors
+///
+/// [`NotPredicted::Image`] if it is no such program.
+pub fn program(file: &[u8]) -> Result<[u8; 32], NotPredicted> {
+    pe::image_hash(file).map_err(|err| NotPredicted::Image(err.to_string()))
+}
 
 /// This start, as the firmware's log has it.
 #[derive(Debug)]
@@ -95,24 +146,66 @@ impl<'a> Start<'a> {
         Ok(Start { log })
     }
 
-    /// What the registers will hold when the boot manager `manager` starts
-    /// the startup image `image` with nothing odd in the request, and
-    /// Secure Boot's variables are as `variable` gives them.
+    /// What the boot manager of this start was measured as: the program
+    /// that started the last one.
+    #[must_use]
+    pub fn manager(&self) -> Option<[u8; 32]> {
+        let started = self.of(4).filter(|event| event.kind == STARTED_PROGRAM);
+        let digests: Vec<_> = started.map(|event| event.digest(Algorithm::Sha256)).collect();
+        let [.., manager, _] = digests.as_slice() else { return None };
+        manager.copied()
+    }
+
+    /// What the registers will hold when each of `installed` that can start
+    /// from an encrypted disk starts, by the boot manager of any of them or
+    /// by the one that `also` is the measure of: the firmware's entry and
+    /// its fallback path are not always of one release.
+    ///
+    /// # Errors
+    ///
+    /// The first [`NotPredicted`], or [`NotPredicted::Slots`].
+    pub fn wanted(
+        &self,
+        installed: &[Installed],
+        also: Option<[u8; 32]>,
+        variable: &Variable<'_>,
+    ) -> Result<Vec<Wanted>, NotPredicted> {
+        let installed = installed.iter().filter(|installed| installed.unlocks());
+        let mut managers: Vec<[u8; 32]> = also.into_iter().collect();
+        for installed in installed.clone() {
+            let manager = program(&installed.read(MANAGER)?)?;
+            if !managers.contains(&manager) {
+                managers.push(manager);
+            }
+        }
+        let mut wanted = Vec::new();
+        for installed in installed {
+            let image = installed.read(IMAGE)?;
+            for manager in &managers {
+                let values = self.predict(manager, &image, variable)?;
+                wanted.push(Wanted { slot: installed.slot, values });
+            }
+        }
+        if wanted.is_empty() { Err(NotPredicted::Slots) } else { Ok(wanted) }
+    }
+
+    /// What the registers will hold when the boot manager measured as
+    /// `manager` starts the startup image `image` with nothing odd in the
+    /// request, and Secure Boot's variables are as `variable` gives them.
     ///
     /// # Errors
     ///
     /// The other [`NotPredicted`]s.
     pub fn predict(
         &self,
-        manager: &[u8],
+        manager: &[u8; 32],
         image: &[u8],
         variable: &Variable<'_>,
     ) -> Result<Values, NotPredicted> {
-        let damaged = |err: &dyn fmt::Display| NotPredicted::Image(err.to_string());
-        let hash = |file| pe::image_hash(file).map_err(|err| damaged(&err));
-        let parts = sections(image, Layout::File).map_err(|err| damaged(&err))?;
+        let parts =
+            sections(image, Layout::File).map_err(|err| NotPredicted::Image(err.to_string()))?;
         Ok(Values([
-            self.programs([hash(manager)?, hash(image)?])?,
+            self.programs([*manager, program(image)?])?,
             self.secure_boot(variable)?,
             parts::expected(&parts, ""),
         ]))

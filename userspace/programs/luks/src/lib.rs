@@ -133,6 +133,7 @@ impl fmt::Debug for Secret<'_> {
 pub const RANDOM_ITERATIONS: u32 = 1000;
 
 /// A volume's key, wiped when dropped.
+#[derive(Clone)]
 pub struct VolumeKey(Zeroizing<Vec<u8>>);
 
 impl VolumeKey {

@@ -148,13 +148,13 @@ impl<S: Store> Member<S> {
         self.key.is_some()
     }
 
-    /// Opens it with `secret`.
+    /// Opens it with `secret`, and gives the keyslot that did.
     ///
     /// # Errors
     ///
     /// As [`Volume::open`].
-    pub fn open(&mut self, secret: Secret<'_>, memory_kib: u64) -> Result<(), luks::Error> {
-        let (key, _) = self.volume.open(&self.store, secret, memory_kib)?;
+    pub fn open(&mut self, secret: Secret<'_>, memory_kib: u64) -> Result<u32, luks::Error> {
+        let (key, keyslot) = self.volume.open(&self.store, secret, memory_kib)?;
         if self.volume.is_converting() {
             let record = convert::record(&self.store, &key)?;
             if record.is_some_and(|record| record.phase != Phase::Whole) {
@@ -162,7 +162,7 @@ impl<S: Store> Member<S> {
             }
         }
         self.key = Some(key);
-        Ok(())
+        Ok(keyslot)
     }
 
     /// Writes `root` into its header, if it says something else.
@@ -178,6 +178,18 @@ impl<S: Store> Member<S> {
         let token = Token::Root(root.clone()).write();
         self.volume.set_token(&self.store, old.map(|(id, _)| id), token)?;
         self.root = root;
+        Ok(())
+    }
+
+    /// Adds a keyslot for a person's passphrase, whose key is derived as
+    /// `choice` says.
+    ///
+    /// # Errors
+    ///
+    /// If the volume was not opened, has no room or cannot be written.
+    pub fn add_passphrase(&mut self, passphrase: &[u8], choice: &KdfChoice) -> Result<(), Error> {
+        let key = self.key.as_ref().ok_or_else(|| Error::Locked(self.name.clone()))?;
+        self.volume.add_slot(&self.store, key, Secret::Passphrase(passphrase), choice)?;
         Ok(())
     }
 
@@ -221,6 +233,26 @@ impl<S: Store> Member<S> {
             self.volume.remove_token(&self.store, id)?;
         }
         Ok(())
+    }
+
+    /// Makes `store`, the device `name`, a volume with the same header, for
+    /// a disk that joins the root: whatever opens this one opens it too,
+    /// passphrases among them, which nobody need type for it. So it has the
+    /// same key: who sees both disks may tell which blocks of the one and
+    /// the other are equal, as they are on a mirror anyway.
+    ///
+    /// # Errors
+    ///
+    /// If this volume was not opened, is being encrypted in place, or
+    /// either device cannot be read or written.
+    pub fn copied<T: Store>(&self, name: String, store: T) -> Result<Member<T>, Error> {
+        if self.volume.is_converting() {
+            let why = format!("/devices/{} is still being encrypted", self.name);
+            return Err(Error::Io(io::Error::new(io::ErrorKind::ResourceBusy, why)));
+        }
+        let key = self.key()?.clone();
+        let volume = Volume::restore(&store, &self.volume.backup(&self.store)?)?;
+        Ok(Member { name, store, volume, root: self.root.clone(), key: Some(key) })
     }
 
     /// What of its root is encrypted where, while it is encrypted in place;
@@ -277,7 +309,7 @@ pub fn open_all<S: Store>(
     let mut opened = 0;
     for member in members {
         match member.open(secret, memory_kib) {
-            Ok(()) => opened += 1,
+            Ok(_) => opened += 1,
             Err(luks::Error::WrongSecret) => {}
             Err(err) => why = err,
         }
@@ -325,4 +357,37 @@ pub fn open_request(
         value.extend_from_slice(part);
     }
     (block::OPEN_ENCRYPTED, value)
+}
+
+#[cfg(test)]
+mod tests {
+    use luks::{Hash, Kdf, Memory, Options};
+
+    use super::*;
+
+    const UUID: &str = "0f9e7c52-8f0a-4a5d-9e8c-1f2e3d4c5b6a";
+
+    #[test]
+    fn a_disk_that_joins_opens_with_what_opens_the_others() {
+        let fast = KdfChoice::Fixed(Kdf::Pbkdf2 { hash: Hash::Sha256, iterations: 1000 });
+        let old = Memory::from(vec![0; 32 << 20]);
+        let (mut volume, key) = Volume::create(&old, &Options::default()).unwrap();
+        volume.add_slot(&old, &key, Secret::Passphrase(b"one"), &fast).unwrap();
+        let root = Root { uuid: UUID.into(), ..Root::default() };
+        let mut first = Member::made("sda3".into(), old, volume, key, root).unwrap();
+        first.add(&[7; 32], Token::Machine).unwrap();
+
+        // A larger disk, which held something else.
+        let new = Memory::from(vec![0xa5; 40 << 20]);
+        let second = first.copied("sdb3".into(), new).unwrap();
+        assert_eq!(second.key().unwrap().bytes(), first.key().unwrap().bytes());
+        let mut read = Member::read("sdb3".into(), second.store).unwrap();
+        assert_eq!((read.root.clone(), read.tokens()), (first.root.clone(), first.tokens()));
+        for secret in [Secret::Passphrase(b"one"), Secret::Random(&[7; 32])] {
+            read.open(secret, 1 << 20).unwrap();
+        }
+        let size = read.volume.segment().size;
+        assert_eq!(size, 0, "its data ends with the larger disk");
+        assert!(read.copied("sdc3".into(), Memory::from(vec![0; 1 << 20])).is_err());
+    }
 }

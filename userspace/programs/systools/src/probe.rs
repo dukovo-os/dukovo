@@ -635,7 +635,7 @@ mod tests {
     #[test]
     fn finds_luks_by_either_header() {
         let store = ::luks::Memory::from(vec![0u8; (16 << 20) + 4096]);
-        let options = ::luks::Options { label: "backup".into(), unit: None };
+        let options = ::luks::Options { label: "backup".into(), ..::luks::Options::default() };
         let (volume, _) = ::luks::Volume::create(&store, &options).unwrap();
         let mut image = store.bytes();
         for damaged in [false, true] {

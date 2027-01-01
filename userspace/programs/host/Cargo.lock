@@ -9349,6 +9349,7 @@ dependencies = [
  "radix-spd",
  "rcgen",
  "ring",
+ "root-encryption",
  "rsa",
  "rusqlite",
  "rustc-demangle",
@@ -9375,6 +9376,7 @@ dependencies = [
  "tpm2",
  "tuf",
  "x509-cert",
+ "zeroize",
  "zstd",
 ]
 

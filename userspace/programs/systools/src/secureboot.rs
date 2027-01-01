@@ -107,9 +107,9 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     };
     match action.to_str().unwrap_or_default() {
         "status" => status(args),
-        "add-microsoft-2023" => add_microsoft(args),
-        "update-dbx" => update_dbx(args),
-        "enroll" => enroll(args),
+        "add-microsoft-2023" => reseal(add_microsoft(args)),
+        "update-dbx" => reseal(update_dbx(args)),
+        "enroll" => reseal(enroll(args)),
         "keys" => keys(args),
         "sign" => sign(args),
         "--help" | "-h" => {
@@ -516,6 +516,18 @@ fn sign(args: &mut Args) -> Result<i32, Fail> {
         );
     }
     Ok(0)
+}
+
+/// Has the TPM open an encrypted system's disk with the keys as they are
+/// now, after an action that may have changed some of them, also one that
+/// failed on its way.
+fn reseal(done: Result<i32, Fail>) -> Result<i32, Fail> {
+    if let Ok(root) = place::root()
+        && let Some(why) = crate::encrypt::follow(&root)
+    {
+        eprintln!("secureboot: {why}");
+    }
+    done
 }
 
 /// What `sign` says of the Rescue that waited, from its write: written, or

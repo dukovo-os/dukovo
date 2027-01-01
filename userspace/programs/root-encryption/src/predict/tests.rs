@@ -112,7 +112,7 @@ impl Machine {
     fn foretell(&self, next: &Machine) -> Result<Values, NotPredicted> {
         let log = self.log();
         let start = Start::read(&log, &self.values()).unwrap();
-        start.predict(&next.manager, &next.image, &|_, name| next.variable(name))
+        start.predict(&super::program(&next.manager)?, &next.image, &|_, name| next.variable(name))
     }
 }
 
@@ -164,7 +164,8 @@ fn what_is_not_understood_foretells_nothing() {
         let parsed = Log::parse(log).unwrap();
         let of = |pcr| parsed.replay(pcr, Algorithm::Sha256, &|_| None);
         let held = Values([of(4), of(7), [0; 32]]);
-        Start::read(log, &held).unwrap().predict(&now.manager, &now.image, variable)
+        let manager = super::program(&now.manager).unwrap();
+        Start::read(log, &held).unwrap().predict(&manager, &now.image, variable)
     };
     let same = |_: &[u8; 16], name: &str| now.variable(name);
 
@@ -193,8 +194,54 @@ fn what_is_not_understood_foretells_nothing() {
 
     let log = now.log();
     let start = Start::read(&log, &now.values()).unwrap();
-    for (manager, image) in [(&b"MZ"[..], &now.image[..]), (&now.manager, b"no program")] {
-        let none = start.predict(manager, image, &same);
-        assert!(matches!(none, Err(NotPredicted::Image(_))));
+    let manager = super::program(&now.manager).unwrap();
+    assert!(matches!(start.predict(&manager, b"no program", &same), Err(NotPredicted::Image(_))));
+    assert!(matches!(super::program(b"MZ"), Err(NotPredicted::Image(_))));
+}
+
+/// A slot's files in a new folder; one without `unlocks` is from before a
+/// root could be encrypted.
+fn installed(slot: Slot, manager: &[u8], image: &[u8], unlocks: bool) -> Installed {
+    let name = format!("predict-{}-{}", std::process::id(), slot.letter());
+    let folder = std::env::temp_dir().join(name);
+    let mut files = vec![(MANAGER, manager), (IMAGE, image)];
+    if unlocks {
+        files.push((UNLOCKER, b"program"));
+    }
+    for (path, bytes) in files {
+        let path = folder.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+    Installed { slot, folder }
+}
+
+#[test]
+fn each_slot_is_foretold_with_each_boot_manager_that_may_start_it() {
+    let now = Machine { manager: program(1), image: program(2), dbx: None, diagnostics: true };
+    let log = now.log();
+    let start = Start::read(&log, &now.values()).unwrap();
+    assert_eq!(start.manager(), Some(super::program(&now.manager).unwrap()));
+
+    // The firmware's entry still has the boot manager from before A's.
+    let a = installed(Slot::A, &program(3), &now.image, true);
+    let b = installed(Slot::B, &program(4), &program(5), true);
+    let wanted = start.wanted(&[a.clone(), b.clone()], start.manager(), &|_, n| now.variable(n));
+    let wanted = wanted.unwrap();
+    for (slot, image) in [(Slot::A, 2), (Slot::B, 5)] {
+        for manager in [1, 3, 4] {
+            let next = Machine { manager: program(manager), image: program(image), ..now.clone() };
+            assert!(wanted.contains(&Wanted { slot, values: next.values() }), "{manager}, {image}");
+        }
+    }
+    assert_eq!(wanted.len(), 6);
+
+    std::fs::remove_file(b.folder.join(UNLOCKER)).unwrap();
+    let wanted = start.wanted(&[a.clone(), b.clone()], None, &|_, name| now.variable(name));
+    assert_eq!(wanted.unwrap().len(), 1);
+    let none = start.wanted(std::slice::from_ref(&b), None, &|_, name| now.variable(name));
+    assert!(matches!(none, Err(NotPredicted::Slots)));
+    for installed in [a, b] {
+        std::fs::remove_dir_all(installed.folder).unwrap();
     }
 }
