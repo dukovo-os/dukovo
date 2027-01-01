@@ -170,8 +170,10 @@ pub fn open_swap(root: &Dir, name: &str) -> Result<String, String> {
     opened.map_err(|status| format!("the kernel did not encrypt it ({:#x})", status.0))?;
 
     let opened = format!("{name}{UNLOCKED}");
+    // Synced, as the kernel reads the header from the device itself when it
+    // turns the area on, past what a cache still holds.
     root.open(&format!("devices/{opened}"), OpenFlags::NONE, rights)
-        .and_then(|device| device.write_all_at(0, &area.header))
+        .and_then(|device| device.write_all_at(0, &area.header).and_then(|()| device.sync()))
         .map_err(|err| format!("cannot write to it once encrypted: {err}"))?;
     Ok(opened)
 }
