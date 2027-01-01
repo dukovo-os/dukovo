@@ -733,7 +733,7 @@ const DEV_TOOLS_FILES: u8 = 67;
 /// [`Disk::fat`] for a [`BUNDLE_FILES`] disk that holds the bundles of the
 /// catalog's build tools and of those they use, with the script of checks,
 /// for the `build-tools` test ([`cases::build_tools::make_disk`]).
-const BUILD_TOOLS_FILES: u8 = 86;
+const BUILD_TOOLS_FILES: u8 = 88;
 
 /// [`Disk::fat`] for a disk of zeros, sparse on the host, that a test makes
 /// a Btrfs on and fills, which the host then checks with `btrfs check`
