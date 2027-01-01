@@ -27,11 +27,9 @@ use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, NONCE_LEN, Nonce, UnboundK
 use ring::rand::{SecureRandom, SystemRandom};
 use zeroize::Zeroizing;
 
-/// The folder of the plain copies, in memory.
-pub const LIVE: &str = "/system/live/secrets";
-
-/// The key, sealed by the TPM: there while the secrets are sealed.
-pub const SEALED_KEY: &str = "/system/state/secrets/key";
+/// The folder of the plain copies, in memory, and the key, sealed by the
+/// TPM: there while the secrets are sealed. Spark reads both too.
+pub use manifest::service::{LIVE_SECRETS as LIVE, SEALED_KEY};
 
 /// The name of the key in [`LIVE`], which no path of a secret has, as each
 /// has a folder.
@@ -173,6 +171,26 @@ impl SecretFiles {
         fs::remove_file(self.at(SEALED_KEY))?;
         sync_folder(&self.at(SEALED_KEY))?;
         fs::remove_dir_all(self.at(LIVE))
+    }
+
+    /// Stops sealing when the TPM no longer opens the key: removes the
+    /// files of `paths` that are sealed, which nothing can read again.
+    ///
+    /// # Errors
+    ///
+    /// If a file cannot be removed.
+    pub fn forget(&self, paths: &[String]) -> io::Result<()> {
+        for path in paths {
+            if fs::read(self.at(path))?.starts_with(MARK) {
+                fs::remove_file(self.at(path))?;
+            }
+        }
+        fs::remove_file(self.at(SEALED_KEY))?;
+        sync_folder(&self.at(SEALED_KEY))?;
+        match fs::remove_dir_all(self.at(LIVE)) {
+            Err(err) if err.kind() != io::ErrorKind::NotFound => Err(err),
+            _ => Ok(()),
+        }
     }
 
     /// Opens the secrets `paths` as the system starts: `unseal` has the TPM
@@ -368,7 +386,7 @@ mod tests {
 
     /// A TPM that hides nothing.
     fn seal(key: &Key) -> io::Result<String> {
-        Ok(key.iter().map(|byte| format!("{byte:02x}")).collect())
+        Ok(key.map(|byte| format!("{byte:02x}")).concat())
     }
 
     fn unseal(text: &str) -> io::Result<Key> {
@@ -435,6 +453,18 @@ mod tests {
         assert_eq!(read(&files, WEB), "hunter2");
         files.turn_on(&paths(), seal).unwrap();
         assert_eq!(read(&files, WEB), "hunter2");
+    }
+
+    #[test]
+    fn what_a_cleared_tpm_lost_is_removed_and_the_rest_stays() {
+        let tree = Tree::new("lost");
+        let files = tree.files();
+        files.turn_on(&paths(), seal).unwrap();
+        fs::write(files.at(NAS), "set by hand").unwrap();
+        tree.starts_again();
+        files.forget(&paths()).unwrap();
+        assert!(!files.are_sealed() && !files.at(WEB).exists());
+        assert_eq!(read(&files, NAS), "set by hand");
     }
 
     #[test]
