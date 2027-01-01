@@ -19,7 +19,7 @@
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -62,6 +62,9 @@ const USAGE: &str = "usage: encrypt format DEVICE [--label LABEL] [--passphrase-
 /// How long a new passphrase's key derivation takes, as Linux's cryptsetup
 /// has it.
 const UNLOCKING_TAKES: Duration = Duration::from_secs(2);
+
+/// The most a passphrase on the standard input is read for.
+const LONGEST_LINE: u64 = 4096;
 
 /// The most a header backup is read for.
 const LONGEST_BACKUP: u64 = 256 << 20;
@@ -174,7 +177,7 @@ fn problem(opened: &Opened, err: &luks::Error) -> Fail {
 /// The passphrase in `file`, or asked with `question`.
 fn passphrase(file: Option<&Path>, question: &str) -> Result<Passphrase, Fail> {
     match file {
-        Some(path) => Passphrase::from_file(path, 0),
+        Some(path) => from_file(path),
         None => Passphrase::new(asked(question)?),
     }
     .map_err(fail)
@@ -183,7 +186,7 @@ fn passphrase(file: Option<&Path>, question: &str) -> Result<Passphrase, Fail> {
 /// The new passphrase in `file`, or asked twice.
 fn new_passphrase(file: Option<&Path>, name: &str) -> Result<Passphrase, Fail> {
     match file {
-        Some(path) => Passphrase::from_file(path, 0),
+        Some(path) => from_file(path),
         None => {
             let first = asked(&format!("New passphrase for {name}: "))?;
             let second = asked("The same again: ")?;
@@ -191,6 +194,27 @@ fn new_passphrase(file: Option<&Path>, name: &str) -> Result<Passphrase, Fail> {
         }
     }
     .map_err(fail)
+}
+
+/// The first line of the file `path`, or with `-` the next line of the
+/// standard input, which is how a program hands one over without writing
+/// it anywhere.
+fn from_file(path: &Path) -> Result<Passphrase, String> {
+    if path == Path::new("-") {
+        return line_of(&mut io::stdin().lock());
+    }
+    Passphrase::from_file(path, 0)
+}
+
+/// The next line of `input`, as a passphrase.
+fn line_of(input: &mut impl BufRead) -> Result<Passphrase, String> {
+    let mut line = Vec::new();
+    let read = input.take(LONGEST_LINE).read_until(b'\n', &mut line);
+    read.map_err(|err| format!("standard input: {err}"))?;
+    if line.last() == Some(&b'\n') {
+        line.pop();
+    }
+    Passphrase::new(line).map_err(|why| format!("standard input: {why}"))
 }
 
 /// A line typed with the echo off.
@@ -638,6 +662,16 @@ mod tests {
         luks_entry(&mut entry, &volume());
         entry.uuid = Some("00112233-4455-4677-8899-aabbccddeeff".into());
         entry
+    }
+
+    #[test]
+    fn a_passphrase_for_each_line_of_the_input_without_its_end() {
+        let mut input = &b"the old one\nthe new one\n\nlast"[..];
+        assert_eq!(line_of(&mut input).unwrap().bytes(), b"the old one");
+        assert_eq!(line_of(&mut input).unwrap().bytes(), b"the new one");
+        assert!(line_of(&mut input).is_err(), "an empty line protects nothing");
+        assert_eq!(line_of(&mut input).unwrap().bytes(), b"last");
+        assert!(line_of(&mut input).is_err(), "the input has ended");
     }
 
     #[test]

@@ -2058,6 +2058,7 @@ dependencies = [
  "radix-bootfs",
  "radix-btrfs",
  "radix-cpuflaws",
+ "radix-crypt",
  "radix-elf",
  "radix-fat",
  "radix-fbcon",

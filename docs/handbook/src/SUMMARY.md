@@ -37,6 +37,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 - [Braille displays](braille-displays.md)
 - [Updates, snapshots, backups and recovery](updates.md)
 - [Secure Boot](secure-boot.md)
+- [Encrypting the disk](encrypting.md)
 - [The Dukovo Admin web console](web-console.md)
 - [Running services: web, databases and certificates](services.md)
 - [Certificates](certificates.md)

@@ -22,6 +22,10 @@ encrypted with BitLocker To Go (ADR 0240). The _device_ is a disk or
 partition in _/devices_, named as there (*sdb*, *nvme0n1p3*) or by its
 path.
 
+The running system's own encrypted disks are opened at each start by
+*unlock-root*(8), and unlock refuses to open or lock them; *encrypt*(8)
+changes what opens them.
+
 For a LUKS volume it asks for a passphrase, and tries every keyslot with
 it. A volume of AES-XTS is opened; one of another cipher, with integrity
 protection, or that Linux's cryptsetup is in the middle of re-encrypting
@@ -83,6 +87,6 @@ for a mistake in the command line.
 
 # SEE ALSO
 
-*encrypt*(8), *volumed*(8), *authd*(8), *eject*(1), *blkid*(8), *elevate*(8),
+*encrypt*(8), *unlock-root*(8), *volumed*(8), *authd*(8), *eject*(1), *blkid*(8), *elevate*(8),
 *radix-block*(2),
 *systools*(1)

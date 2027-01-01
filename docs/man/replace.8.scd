@@ -35,6 +35,10 @@ Until then the new disk has no superblock: if the machine stops in
 the middle, the next mount finds the old disk missing still, and the
 replace is started again.
 
+On the root of a system whose disk is encrypted (*encrypt*(8)), the new
+disk is encrypted first, as the others are, so that the next start opens it
+with them.
+
 When it is done, replace prints when it started and finished, and how
 many sectors no copy could mend.
 
@@ -75,4 +79,4 @@ gets no superblock), or for a mistake in the command line.
 
 # SEE ALSO
 
-*radix-directory*(2), *radix-files*(7), *scrub*(8), *systools*(1)
+*radix-directory*(2), *radix-files*(7), *encrypt*(8), *scrub*(8), *systools*(1)

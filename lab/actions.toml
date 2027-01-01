@@ -2375,6 +2375,90 @@ compares = false
 tests = { checks = "admind::actions::storage_raid::tests", route = "admin-storage", same_as_command = "admin-storage", browser = "web-console/storage", ansible = "web-console/ansible" }
 
 [[action]]
+id = "encryption.show"
+title = "Show how this computer's disk is encrypted"
+area = "encryption"
+changes = false
+method = "GET"
+path = "/api/1/encryption"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::encryption::tests", route = "admin-storage", same_as_command = "admin-storage", browser = "web-console/encryption", ansible = "web-console/ansible" }
+
+[[action]]
+id = "encryption.encrypt"
+title = "Encrypt this computer's disk"
+area = "encryption"
+changes = true
+method = "POST"
+path = "/api/1/encryption/encrypt"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::encryption::tests", route = "admin-storage", same_as_command = "admin-storage", browser = "web-console/encryption", ansible = "web-console/ansible" }
+
+[[action]]
+id = "encryption.cancel"
+title = "Do not encrypt the disk after all"
+area = "encryption"
+changes = true
+method = "POST"
+path = "/api/1/encryption/cancel"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::encryption::tests", route = "admin-storage", same_as_command = "admin-storage", browser = "web-console/encryption", ansible = "web-console/ansible" }
+
+[[action]]
+id = "encryption.tpm-on"
+title = "Have the TPM open the disk"
+area = "encryption"
+changes = true
+method = "POST"
+path = "/api/1/encryption/tpm/on"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::encryption::tests", route = "admin-storage", same_as_command = "admin-storage", browser = "web-console/encryption", ansible = "web-console/ansible" }
+
+[[action]]
+id = "encryption.tpm-off"
+title = "Have the start ask for the passphrase"
+area = "encryption"
+changes = true
+method = "POST"
+path = "/api/1/encryption/tpm/off"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::encryption::tests", route = "admin-storage", same_as_command = "admin-storage", browser = "web-console/encryption", ansible = "web-console/ansible" }
+
+[[action]]
+id = "encryption.recovery-key"
+title = "Make a new recovery key"
+area = "encryption"
+changes = true
+method = "POST"
+path = "/api/1/encryption/recovery-key"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::encryption::tests", route = "admin-storage", same_as_command = "admin-storage", browser = "web-console/encryption", ansible = "web-console/ansible" }
+
+[[action]]
+id = "encryption.passphrase"
+title = "Change the disk's passphrase"
+area = "encryption"
+changes = true
+method = "POST"
+path = "/api/1/encryption/passphrase"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::encryption::tests", route = "admin-storage", same_as_command = "admin-storage", browser = "web-console/encryption", ansible = "web-console/ansible" }
+
+[[action]]
 id = "snapshots.list"
 title = "List the snapshots"
 area = "snapshots"

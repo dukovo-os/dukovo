@@ -67,7 +67,7 @@ const GUIDED: &[&str] = &["bios-boot", "efi", "swap", "dukovo-root"];
 const INSTALL_SECONDS: u64 = 300;
 
 /// What the kernel says as it mounts the root with the first disk gone.
-const ONE_MISSING: &str = "1 of its 2 disks missing; mounted from the copies on the others";
+pub const ONE_MISSING: &str = "1 of its 2 disks missing; mounted from the copies on the others";
 
 /// The first boot, from the stick: the install onto both disks.
 fn install(vm: &mut Vm, _case: &Case) -> Result<(), String> {
@@ -109,7 +109,7 @@ fn install(vm: &mut Vm, _case: &Case) -> Result<(), String> {
 /// second goes in its place, with a blank disk where it was. The second
 /// boot starts from the case's first disk, which now holds what the
 /// second did.
-fn first_disk_dies(_case: &Case, disks: &[DiskImage]) -> Result<(), String> {
+pub fn first_disk_dies(_case: &Case, disks: &[DiskImage]) -> Result<(), String> {
     let [first, second] = disks else { return Err("the case has two disks".into()) };
     std::fs::rename(&second.path, &first.path)
         .and_then(|()| std::fs::File::create(&second.path))

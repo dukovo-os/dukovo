@@ -1,0 +1,126 @@
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+
+# Encrypting the disk
+
+Dukovo can encrypt the disk it is installed on, so that nobody who takes
+the computer, or the disk out of it, can read it without the passphrase.
+Encryption is off unless you turn it on, at the install or later. This
+chapter says what it protects from, how to turn it on, and what to do at
+a start that asks. The full references are encrypt(8) and unlock-root(8).
+
+## What it protects from, and what not
+
+It protects a computer that is turned off: one that is lost, stolen,
+sold or thrown away. It does not protect:
+
+- A computer that runs or sleeps. The disk is open then, and what runs on
+  it reads the files as ever. [Signing in](signing-in.md) and the screen
+  lock are what stand in the way there.
+- Old plain blocks on an SSD that was encrypted later. A solid-state disk
+  writes a changed block somewhere new, and the old one can stay in its
+  chips for a while. Encrypting at the install leaves nothing plain behind.
+- Which parts of the disk are empty. Freed sectors are passed on to the
+  disk, which keeps an SSD fast and shows how full it is.
+- With the TPM and no PIN, a computer in the hands of somebody with tools
+  at the TPM's wires, who may read the key as it passes. A PIN closes that.
+- The boot programs, which lie on the EFI system partition in the clear. A
+  change to them is noticed by [Secure Boot](secure-boot.md), or by the
+  TPM, which then gives no key and lets the start ask you.
+
+It needs a computer that starts with UEFI. A computer that starts with
+BIOS cannot have its system disk encrypted. To encrypt a USB disk or
+another data disk, use `unlock` and `encrypt format` (unlock(8),
+encrypt(8)).
+
+## At the install
+
+On the installer's disk step, answer *Encrypt this computer's disk?* with
+yes, and type a passphrase twice, of at least 8 characters. If the
+computer has a TPM, you can also let it open the disk without asking at
+each start, with or without a PIN. An install from an
+[answers file](installing.md#writing-the-answers) says the same in its `encryption` object.
+
+After the disks are written, the installer shows the **recovery key**: 48
+digits that open the disk when the passphrase is forgotten or the TPM
+gives no key. Write it down or take a picture of its QR code, keep it away
+from the computer, and type its last six digits back. It is shown only
+then. An unattended install makes none; make one with
+`elevate encrypt recovery-key`.
+
+## On an installed computer
+
+Make a [backup](updates.md#backups) first. Then, as an administrator:
+
+```sh
+elevate encrypt system
+sync && restart
+```
+
+The command asks for the passphrase twice, shows the recovery key and has
+you type its last six digits back. The next start asks for the passphrase,
+and then the disk is encrypted while you use the computer.
+`encrypt status system` says how far it is. You may turn the computer off
+meanwhile; it goes on at the next start. Until the restart,
+`elevate encrypt system --cancel` takes it back. There is no way to turn
+encryption off afterwards, short of restoring a backup to a plain install.
+
+The web console's *Storage* page links to *Encryption*, which does the
+same and shows the progress.
+
+## The TPM and a PIN
+
+```sh
+elevate encrypt tpm on          # the TPM opens the disk, asking nothing
+elevate encrypt tpm on --pin    # or only with a PIN, of at least 6 characters
+elevate encrypt tpm off         # each start asks for the passphrase
+```
+
+The TPM gives the key only to a computer that starts the way it did when
+the TPM was told it. Updates prepare the TPM for the new version before
+the restart, so they start as usual. After too many wrong PINs the TPM
+takes none for a while; type the passphrase then.
+
+## When the start asks
+
+The start asks on the screen and on every serial console, and takes the
+passphrase or the recovery key. The own keyboard layouts in
+`/system/settings/keymaps` lie on the encrypted disk, so the start uses
+`us` in their place; choose a passphrase you can type with it.
+
+When the TPM should have opened the disk, the question says why it did
+not: the Secure Boot settings changed, the startup files changed or the
+computer was started with other options (a word typed at the boot menu, or
+the password reset of *Startup trouble*), or the TPM was cleared, replaced
+or turned off. Type the passphrase or the recovery key. Once the system
+has started as it usually does, the TPM is told the new start, and the
+next one asks nothing. If it still asks, `encrypt status system` says why.
+
+## Passphrases and recovery keys
+
+```sh
+elevate encrypt passphrase change system   # or add, remove
+elevate encrypt recovery-key               # a new one; the old stops working
+```
+
+Keep at least one passphrase or recovery key you can find. Without either,
+and without a TPM that still gives the key, nobody can read the disk.
+
+## Rescue
+
+[Rescue](updates.md#rescue) does not use the TPM. It asks for the
+passphrase or the recovery key, opens the disk and goes on as usual. If
+Rescue writes the startup files again, the next start asks for the
+passphrase once.
+
+## Moving the disk to another computer
+
+The other computer's TPM has no key for the disk, so its first start asks
+for the passphrase or the recovery key. Once the system has started, that
+TPM is told the key, if the disk was set up for a TPM.
+
+Linux opens the disk with `cryptsetup`, with the passphrase or the
+recovery key typed with its hyphens (unlock-root(8)). A disk that is still
+being encrypted is refused there; let it finish on Dukovo first.

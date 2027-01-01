@@ -1849,3 +1849,17 @@ volumes userspace/posix/volumetest.c userspace/programs/systools/src/nvme.rs
 volumes userspace/programs/systools/src/volumed.rs
 watchdog kernel/drivers/watchdog/ userspace/programs/systools/src/watchdog.rs
 watchdog-tco kernel/drivers/watchdog/ userspace/programs/systools/src/watchdog.rs
+encrypted-root userspace/programs/unlock-root/ userspace/programs/root-encryption/ userspace/programs/luks/
+encrypted-root userspace/programs/systools/src/encrypt.rs userspace/programs/systools/src/encrypt/
+encrypted-root userspace/programs/installer/ userspace/spark/src/encrypted.rs userspace/programs/tpm2/
+encrypted-root userspace/programs/systools/src/sysupdate.rs userspace/programs/systools/src/sysupdate/
+encrypt-in-place userspace/programs/unlock-root/ userspace/programs/root-encryption/ userspace/programs/luks/
+encrypt-in-place userspace/programs/systools/src/encrypt.rs userspace/programs/systools/src/encrypt/
+encrypt-in-place kernel/fs/crypt/ userspace/spark/src/encrypted.rs
+encrypted-mirror userspace/programs/unlock-root/ userspace/programs/root-encryption/ userspace/programs/luks/
+encrypted-mirror userspace/programs/installer/ userspace/spark/src/encrypted.rs
+encrypted-mirror-second userspace/programs/unlock-root/ userspace/programs/root-encryption/ userspace/programs/luks/
+encrypted-mirror-second userspace/programs/installer/ userspace/spark/src/encrypted.rs
+encrypted-rescue userspace/programs/unlock-root/ userspace/programs/root-encryption/ userspace/programs/luks/
+encrypted-rescue userspace/programs/systools/src/rescue.rs userspace/programs/installer/
+admin-storage userspace/programs/systools/src/encrypt.rs userspace/programs/systools/src/encrypt/

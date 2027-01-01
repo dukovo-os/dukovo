@@ -54,6 +54,7 @@ const keptOrNone = (error) => {
 };
 
 export async function show(view) {
+  if (view.rest === 'encryption') return (await import('./encryption.js')).show(view);
   const name = diskNamed(view.rest);
   const links = { hardware: hasPage('hardware'), backups: hasPage('snapshots') };
   let answer = null;
@@ -113,6 +114,9 @@ export async function show(view) {
   const list = h('div', { class: 'sto-list' }, disks.element);
   const content = h('div', { class: `sto${name === null ? '' : ' sto-opened'}` });
   view.main.append(content);
+  if (name === null && view.session.admin) {
+    view.main.append(h('p', {}, h('a', { href: '/storage/encryption' }, 'Encryption of the system\'s disk')));
+  }
   use.frame();
   disks.frame();
   fill(content, banner, h('div', { class: 'sto-top' }, use.element), raidSlot, name === null ? list : h('div', { class: 'sto-split' }, list, side), logCard);

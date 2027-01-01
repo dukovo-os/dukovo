@@ -149,6 +149,9 @@ SET_UP = {
     "hardware.memtest", "hardware.memtest-cancel", "hardware.identify", "power.sleep",
     "reports.send", "reports.retry", "reports.delete",
     "hardware.profile-send", "hardware.profile-delete",
+    # They would encrypt the lab's disk, or need one that is.
+    "encryption.encrypt", "encryption.cancel", "encryption.tpm-on", "encryption.tpm-off",
+    "encryption.recovery-key", "encryption.passphrase",
 }
 # apps.install installs an app from the catalogs, and its example names an app that no catalog of this
 # machine lists, so each example would end as a task that failed (APP-101): the browser test web-console/add-app

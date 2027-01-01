@@ -1,0 +1,95 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+// The Encryption page: what it offers in each state, encrypting with its
+// recovery key typed back, and that no passphrase stays in the page.
+
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import {
+  buttonOf, control, fieldOf, openSecurity, settle, type,
+} from './security-view.mjs';
+
+const KEY = '100001-200002-300003-400004-500005-600006-700007-712345';
+
+const status = (more) => ({
+  ok: true,
+  result: {
+    disks: ['sda3'], state: 'plain', refusal: null, progress: null, passphrases: 0, recovery_key: false, tpm: false, pin: false, tpm_problem: null, ...more,
+  },
+});
+
+/** Opens the page; the dialog of a form watches its errors, which the fake page has no observer for. */
+const open = (context, answers, options = {}) => {
+  globalThis.MutationObserver = class {
+    observe() {}
+  };
+  context.after(() => {
+    delete globalThis.MutationObserver;
+  });
+  return openSecurity(context, {
+    unlocked: true, module: '../pages/storage/encryption.js', world: { answers }, ...options,
+  });
+};
+
+const everything = (page) => [page.view.main, ...page.document.body.querySelectorAll('dialog')]
+  .flatMap((node) => [node, ...node.descendants])
+  .flatMap((node) => [...node.attributes.values(), node.textContent]);
+
+test('a plain disk offers to encrypt, and one that cannot be says why and offers nothing', async (context) => {
+  const page = await open(context, { 'encryption.show': status() });
+  assert.match(page.card('disk').textContent, /Not encrypted \(sda3\)/);
+  assert.ok(control(page.card('disk'), 'encryption-encrypt'));
+  const bios = await open(context, { 'encryption.show': status({ refusal: 'only a computer that starts with UEFI' }) });
+  assert.match(bios.card('disk').textContent, /It stays so: only a computer that starts with UEFI/);
+  assert.equal(control(bios.card('disk'), 'encryption-encrypt'), null);
+});
+
+test('a disk being encrypted shows the bar and what opens it, and a TPM that will not at the next start says why', async (context) => {
+  const page = await open(context, {
+    'encryption.show': status({
+      state: 'encrypting', progress: { left: 1e9, all: 4e9, seconds_left: 120, stopped: null }, passphrases: 1, recovery_key: true, tpm: true, pin: true, tpm_problem: 'the startup files changed',
+    }),
+  });
+  const card = page.card('disk');
+  assert.match(card.textContent, /75 percent done, 1\.0 GB left, about 2 min/);
+  assert.match(card.textContent, /Opens it at each start, with a PIN/);
+  assert.match(card.textContent, /The next start asks for the passphrase: the startup files changed/);
+  assert.ok(control(card, 'encryption-tpm-off'));
+  assert.equal(control(card, 'encryption-encrypt'), null);
+});
+
+test('a locked administrator sees nothing of the disk', async (context) => {
+  const page = await open(context, {}, { unlocked: false });
+  assert.match(page.card('disk').textContent, /Unlock to see how the disk is encrypted\./);
+  assert.equal(page.ran('encryption.show').length, 0);
+});
+
+test('encrypting sends the passphrase once, holds the recovery key until its last digits are typed, and keeps neither', async (context) => {
+  const page = await open(context, {
+    'encryption.show': status(),
+    'encryption.encrypt': { ok: true, result: { done: true, output: [`{"format":1,"recovery_key":"${KEY}"}`] } },
+  });
+  control(page.card('disk'), 'encryption-encrypt').click();
+  await settle();
+  let dialog = page.dialog();
+  type(fieldOf(dialog, 'Passphrase'), 'a long passphrase');
+  type(fieldOf(dialog, 'Passphrase, again'), 'a long passphrase');
+  buttonOf(dialog, 'Encrypt').click();
+  await settle();
+  assert.deepEqual(page.ran('encryption.encrypt'), [{ passphrase: 'a long passphrase', tpm: false }]);
+  dialog = page.dialog();
+  assert.match(dialog.textContent, /500005-600006-700007-712345/);
+  assert.ok(!everything(page).some((text) => text.includes('a long passphrase')));
+  const kept = buttonOf(dialog, 'I have kept it');
+  assert.equal(kept.disabled, true);
+  type(fieldOf(dialog, 'Type its last six digits'), '712346');
+  assert.equal(kept.disabled, true);
+  type(fieldOf(dialog, 'Type its last six digits'), '712345');
+  assert.equal(kept.disabled, false);
+  kept.click();
+  await settle();
+  assert.equal(page.dialog(), null);
+  assert.ok(!everything(page).some((text) => text.includes('712345')));
+});

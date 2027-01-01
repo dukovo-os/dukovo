@@ -303,6 +303,13 @@ fn permit_session(shared: &Rc<Shared>, prepared: &Prepared, live: &Live) -> Resu
 ///
 /// As [`actions::authorize`].
 fn permit_token(prepared: &Prepared, token: &TokenCall) -> Result<(), Failure> {
+    if prepared.action.person_only() {
+        let why = format!(
+            "{} is for a person signed in to the console: no API token may ask for it",
+            prepared.action.id()
+        );
+        return Err(Failure::new(Kind::ClientMayNot, why));
+    }
     let caller = Caller::Token { name: &token.name, scopes: &token.scopes };
     actions::authorize(&caller, prepared.action)
 }
@@ -334,12 +341,14 @@ async fn for_session(
     let (argv, input) = (&prepared.argv, prepared.input.as_ref());
     match prepared.action.runs() {
         Runs::AsAdministrator => {
-            let command = run::elevated(shared, session_elevator(live), argv, input, run::RUN_TIME);
+            let command =
+                run::elevated(shared, session_elevator(live), argv, input, prepared.action.time());
             probed(shared, prepared, &probes, command).await
         }
         Runs::InSession => {
             let by = session_elevator(live);
-            let command = run::in_session(shared, &live.name, by, argv, input, run::RUN_TIME);
+            let command =
+                run::in_session(shared, &live.name, by, argv, input, prepared.action.time());
             probed(shared, prepared, &probes, command).await
         }
         Runs::AsThePerson => {
@@ -363,12 +372,13 @@ async fn for_token(
     match prepared.action.runs() {
         Runs::AsAdministrator => {
             let by = token_elevator(prepared, token);
-            let command = run::elevated(shared, by, argv, input, run::RUN_TIME);
+            let command = run::elevated(shared, by, argv, input, prepared.action.time());
             probed(shared, prepared, &probes, command).await
         }
         Runs::InSession => {
             let by = token_elevator(prepared, token);
-            let command = run::in_session(shared, &token.owner, by, argv, input, run::RUN_TIME);
+            let command =
+                run::in_session(shared, &token.owner, by, argv, input, prepared.action.time());
             probed(shared, prepared, &probes, command).await
         }
         Runs::AsThePerson => {

@@ -32,5 +32,17 @@ wait = "5s"
 run = "sh -c 'echo kept > /volumes/OPENED/file && cat /volumes/OPENED/file && umount /volumes/OPENED && unlock --lock $(cat /users/lab/lab-stick)'"
 root = true
 expect = ["kept", "is locked"]
+# The start's unlocker, run on the installed system: the root is plain and no
+# disk says it holds it, so it ends at once and asks nothing.
+[[step]]
+run = "sh -c 'unlock-root && echo nothing-to-unlock'"
+root = true
+expect = "nothing-to-unlock"
+# The service of the system disk's encryption ends at once on a system
+# whose disk is plain.
+[[step]]
+run = "sh -c 'service encryption status; log encryption | tail -3'"
+root = true
+expect = "nothing to keep"
 [[step]]
 usb = "unplug"
