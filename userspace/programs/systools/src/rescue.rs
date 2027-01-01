@@ -7,7 +7,9 @@
 //! that were not seen through, or when no slot can be read. Every console
 //! runs this program in place of a sign-in, again whenever it ends.
 //!
-//! It mounts the Dukovo root the boot menu named, asks for an
+//! It mounts the Dukovo root the boot menu named, first asking for the
+//! passphrase or the recovery key if its disk is encrypted ([`disks`]),
+//! asks for an
 //! administrator's name and password when the root's settings can be
 //! read, and offers the repairs: reinstalling the system from Rescue's
 //! own copy of the release, from the update server or from an update
@@ -35,6 +37,8 @@
 //! Each repair says what it did, or why it could not, in one line;
 //! `/system/state/log` keeps Rescue's log until it restarts.
 
+mod disks;
+
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read as _, Write as _};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
@@ -44,6 +48,7 @@ use std::process::Command;
 use accounts::rescue::{ROOT, SSHD_COPIES, SSHD_FILES};
 use accounts::{Group, Password, Table, User};
 use manifest::service as service_file;
+use root_encryption::predict::Installed;
 use slots::{Slot, State};
 use system_release::list::Release;
 use system_release::store::Store;
@@ -391,11 +396,13 @@ fn btrfs_uuid(name: &str) -> Option<String> {
 /// starts again on a console. Rescue holds the whole tree and no Spark
 /// has recorded the root, so it reads the disks for it.
 fn mount_root(uuid: &str) -> Result<Root, String> {
+    let plain = disks::open(uuid)?;
     let devices = probe::devices().map_err(|err| format!("the disks cannot be listed: {err}"))?;
     let partitions: Vec<String> = devices
         .into_iter()
         .map(|(name, _)| name)
-        .filter(|name| btrfs_uuid(name).as_deref() == Some(uuid))
+        // One with a header and nothing encrypted yet is still told by it.
+        .filter(|name| plain.contains(name) || btrfs_uuid(name).as_deref() == Some(uuid))
         .collect();
     let disk = partitions.first().ok_or("no disk here holds it")?.clone();
     let top = Path::new("/volumes").join(&disk);
@@ -830,6 +837,12 @@ fn reinstall(root: &Root) -> Result<String, String> {
          apps and files are as they were. Restart to start it.",
         release.version
     );
+    if probe::under(&root.disk).is_some() {
+        // The TPM's secrets are sealed to the startup files that were there.
+        done.push_str(
+            " The next start asks for the disk's passphrase or recovery key, and not the TPM.",
+        );
+    }
     if owner_signs(&root.path("")) {
         done.push_str(
             " This computer starts only what your own Secure Boot key signed, and the startup \
@@ -1142,6 +1155,14 @@ fn build_slot(
         }
     };
     stage::check(&building, release).map_err(|why| why.message)?;
+    let installed = Installed { slot: root.running, folder: building.clone() };
+    if probe::under(&root.disk).is_some() && !installed.unlocks() {
+        subvolume::remove(&building).map_err(|why| why.message)?;
+        return Err(format!(
+            "Dukovo {} cannot start from an encrypted disk, so the slot is left as it was",
+            release.version
+        ));
+    }
     if slot.exists() {
         subvolume::remove(&slot).map_err(|why| why.message)?;
     }

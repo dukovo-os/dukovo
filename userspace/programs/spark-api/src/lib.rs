@@ -8,7 +8,8 @@
 //! bundled(8) and the web console read; settings tried with an undo
 //! ([`trial`], ADR 0472); and the record of the root Spark started
 //! ([`root`], ADR 0473); the services a try of changes bisect leaves
-//! out ([`bisect`], ADR 0475); and the request that runs a program once as
+//! out ([`bisect`], ADR 0475); the encrypted swap that it and swapon(8) make
+//! ([`swap`], ADR 0978); and the request that runs a program once as
 //! a process of a service's own ([`run`], ADR 0569); and what is said about
 //! the machine's sleep ([`power`], ADR 1182). Three modules turn
 //! the document into words: [`explain`] says why a service is in its
@@ -36,5 +37,6 @@ pub mod ready;
 pub mod root;
 pub mod run;
 pub mod show;
+pub mod swap;
 pub mod trial;
 pub mod words;

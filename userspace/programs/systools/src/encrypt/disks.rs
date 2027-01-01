@@ -42,7 +42,7 @@ pub(super) fn is_encrypted(root: &Root) -> bool {
 
 /// The partition that `device`, `sda3-unlocked` or `sda3`, is on.
 pub(super) fn partition(device: &str) -> &str {
-    device.strip_suffix(UNLOCKED).unwrap_or(device)
+    mounts::under(device).unwrap_or(device)
 }
 
 /// The encrypted disks of the root, while no other program changes their

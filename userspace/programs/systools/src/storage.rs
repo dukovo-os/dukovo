@@ -118,11 +118,13 @@ impl Block {
     }
 }
 
-/// A disk with its partitions, in the order of their numbers.
+/// A disk with its partitions, in the order of their numbers, and what is
+/// unlocked on it or on one of them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Group {
     disk: Block,
     partitions: Vec<Block>,
+    unlocked: Vec<Block>,
 }
 
 impl Group {
@@ -145,7 +147,7 @@ fn number_of(root: &Path, name: &str, what: &str) -> Option<u64> {
 }
 
 /// The disks `root` lists, in the order of their names, each with its
-/// partitions. An entry whose size is not given is left out, as is a
+/// partitions and unlocked devices. An entry whose size is not given is left out, as is a
 /// partition that does not say where it begins or that is on no disk
 /// listed: the kernel always gives these, so what lacks them is not a
 /// device this can describe.
@@ -153,12 +155,16 @@ fn layout(root: &Path) -> Vec<Group> {
     let Ok(entries) = fs::read_dir(root) else { return Vec::new() };
     let mut disks = Vec::new();
     let mut partitions = Vec::new();
+    let mut unlocked = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         let Some(sectors) = number_of(root, &name, "size") else { continue };
         let size = sectors.saturating_mul(SECTOR);
         match number_of(root, &name, "partition") {
-            None => disks.push(Block { name, size, start: 0, number: None }),
+            None => {
+                let list = if probe::under(&name).is_some() { &mut unlocked } else { &mut disks };
+                list.push(Block { name, size, start: 0, number: None });
+            }
             Some(number) => {
                 let (Ok(number), Some(start)) =
                     (u32::try_from(number), number_of(root, &name, "start"))
@@ -172,15 +178,16 @@ fn layout(root: &Path) -> Vec<Group> {
     }
     disks.sort_by(|a, b| a.name.cmp(&b.name));
     partitions.sort_by_key(|part| part.number);
+    unlocked.sort_by(|a, b| a.name.cmp(&b.name));
     disks
         .into_iter()
         .map(|disk| {
-            let own = partitions
-                .iter()
-                .filter(|part| probe::disk_of(&part.name) == disk.name)
-                .cloned()
-                .collect();
-            Group { disk, partitions: own }
+            let on_it = |block: &&Block| probe::disk_of(&block.name) == disk.name;
+            Group {
+                partitions: partitions.iter().filter(on_it).cloned().collect(),
+                unlocked: unlocked.iter().filter(on_it).cloned().collect(),
+                disk,
+            }
         })
         .collect()
 }

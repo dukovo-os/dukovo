@@ -701,6 +701,41 @@ impl Backed {
     }
 }
 
+/// The system state, whose snapshots are backed up without the keys of the
+/// encrypted disks.
+const STATE_PLACE: &str = "/system/state";
+
+/// The folder of those keys in the system state (ADR 0978).
+const KEYS: &str = "encryption";
+
+/// Makes the snapshot of time `time` that backups of `backed` are made from.
+fn take_snapshot(backed: &Backed, time: &str) -> Result<(), Fail> {
+    let snapshot = backed.snapshot(time);
+    if !holds_keys(&backed.place.top, Path::new(STATE_PLACE)) {
+        return subvolume::snapshot_to(&backed.place.top, &snapshot, true);
+    }
+    // A backup would hold what opens the disk: the keys are taken out of a
+    // copy that can be written, and the backups are made from a snapshot of
+    // that.
+    let writable = backed.place.folder.join(format!(".{PREFIX}{time}"));
+    subvolume::snapshot_to(&backed.place.top, &writable, false)?;
+    let made =
+        leave_out_keys(&writable).and_then(|()| subvolume::snapshot_to(&writable, &snapshot, true));
+    subvolume::remove(&writable).and(made)
+}
+
+/// Whether the place at `top` is the system state at `state`, with keys in it.
+fn holds_keys(top: &Path, state: &Path) -> bool {
+    let id = |path: &Path| fs::metadata(path).map(|m| (m.dev(), m.ino())).ok();
+    id(top).is_some_and(|top| id(state) == Some(top)) && state.join(KEYS).exists()
+}
+
+/// Removes the keys from `copy`, a copy of the system state.
+fn leave_out_keys(copy: &Path) -> Result<(), Fail> {
+    let keys = copy.join(KEYS);
+    fs::remove_dir_all(&keys).map_err(|e| util::failed(&keys.display(), e))
+}
+
 /// Encrypts the stream of the snapshot `snapshot`, whole or as its
 /// changes from `parent`, to `recipients`, as the backup of time `time`
 /// in `folder` of `store`; how many bytes it took.
@@ -1212,7 +1247,7 @@ fn round(dests: Vec<Destination>, out: &mut dyn Write, progress: bool) -> Result
     for path in &paths {
         let snapshot = Backed::new(path).and_then(|backed| {
             snap::make_folder(&backed.place)?;
-            subvolume::snapshot_to(&backed.place.top, &backed.snapshot(&time), true)?;
+            take_snapshot(&backed, &time)?;
             Ok(backed)
         });
         match snapshot {
@@ -1900,7 +1935,7 @@ const VOLUMES: &str = "/volumes";
 /// plugged in and out, among `mounts`.
 fn removable_volume(mounts: &[Mount], volume: &Path) -> bool {
     mounts.iter().find(|mount| df::mount_path(mount) == volume).is_some_and(|mount| {
-        let name = mount.source.strip_suffix("-unlocked").unwrap_or(&mount.source);
+        let name = probe::under(&mount.source).unwrap_or(&mount.source);
         let disk = match probe::block_text(name, "partition") {
             Some(_) => probe::disk_of(name),
             None => name,
@@ -2955,6 +2990,25 @@ mod tests {
             BTreeMap::from([("users".to_string(), 412)])
         );
         assert!(bytes_of(&places, &State::default(), "2026-11-14-013000").is_empty());
+    }
+
+    #[test]
+    fn only_the_system_state_is_backed_up_without_its_encryption_folder() {
+        let dir = std::env::temp_dir().join(format!("backup-keys-{}", std::process::id()));
+        let (state, users) = (dir.join("state"), dir.join("users"));
+        for made in [&state.join("encryption"), &users.join("encryption")] {
+            fs::create_dir_all(made).unwrap();
+        }
+        fs::write(state.join("encryption/machine.key"), "key").unwrap();
+        fs::write(state.join("host"), "atlas").unwrap();
+        // Named another way, it is the same folder; another place's folder of
+        // that name is a person's own.
+        assert!(holds_keys(&dir.join("users/../state"), &state));
+        assert!(!holds_keys(&users, &state));
+        leave_out_keys(&state).unwrap();
+        assert!(!state.join("encryption").exists() && state.join("host").exists());
+        assert!(!holds_keys(&state, &state));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

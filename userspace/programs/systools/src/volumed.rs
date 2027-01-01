@@ -83,6 +83,7 @@ use crate::drives::{Changed, Listed};
 use crate::probe::{self, BLOCKS};
 use crate::proc::{self, Mount};
 use crate::sys::{self, SYS};
+use crate::sysupdate::place;
 use crate::util::{self, Fail};
 use crate::{drives, eject, links};
 
@@ -767,7 +768,8 @@ fn unmount_gone(gone: &[&Mount]) -> Vec<String> {
 /// there before, in `known`: one made by partitioning the disk again.
 fn repartitioned(name: &str, known: &BTreeSet<String>) -> bool {
     let disk = probe::disk_of(name);
-    disk != name && known.contains(disk)
+    // An unlocked device is new because somebody unlocked it.
+    probe::under(name).is_none() && disk != name && known.contains(disk)
 }
 
 /// The drives in `now` whose count moved since `known`: one new to `now`
@@ -935,6 +937,9 @@ fn look(
         .iter()
         .filter(|name| !known.names.contains(*name) || on_swapped(name))
         .filter(|name| is_volume(name, &now.names))
+        // The system's own are Spark's and the system's to mount: a disk
+        // that joins its mirror comes unlocked while the system runs.
+        .filter(|name| !place::holds_the_root(name))
         .collect();
     // A volume that came and is mounted already, as floppy(1) mounts the
     // disk it formats, is left as it is.

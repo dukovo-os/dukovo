@@ -11,8 +11,9 @@
 use std::fmt::Write;
 use std::fs::{self, File};
 use std::os::unix::fs::FileExt;
+use std::path::Path;
 
-pub use sysapi::mounts::disk_of;
+pub use sysapi::mounts::{disk_of, under};
 
 /// Where the kernel lists the disks and partitions (radix-sysfs(5)).
 pub const BLOCKS: &str = "/kernel/block";
@@ -577,25 +578,41 @@ pub fn block_text(name: &str, what: &str) -> Option<String> {
 }
 
 /// Every disk and partition, each disk followed by its partitions in
-/// order of their numbers: (name, whether it is a partition).
+/// order of their numbers, and each of these by its unlocked device if it
+/// has one: (name, whether it is on another, as a partition or an unlocked
+/// device is).
 pub fn devices() -> std::io::Result<Vec<(String, bool)>> {
+    devices_in(Path::new(BLOCKS))
+}
+
+/// [`devices`], of those `blocks` lists.
+fn devices_in(blocks: &Path) -> std::io::Result<Vec<(String, bool)>> {
     let mut names: Vec<String> = Vec::new();
-    for entry in fs::read_dir(BLOCKS)? {
+    for entry in fs::read_dir(blocks)? {
         names.push(entry?.file_name().to_string_lossy().into_owned());
     }
-    let number = |name: &str| block_text(name, "partition").and_then(|n| n.parse::<u32>().ok());
-    let mut disks: Vec<&String> = names.iter().filter(|n| number(n).is_none()).collect();
-    disks.sort();
+    names.sort();
+    let number = |name: &str| {
+        let text = fs::read_to_string(blocks.join(name).join("partition")).ok()?;
+        text.trim().parse::<u32>().ok()
+    };
+    let is_disk = |name: &&String| {
+        number(name).is_none() && !under(name).is_some_and(|on| names.iter().any(|n| n == on))
+    };
     let mut out = Vec::new();
-    for disk in disks {
-        out.push((disk.clone(), false));
+    for disk in names.iter().filter(is_disk) {
         let mut parts: Vec<(u32, &String)> = names
             .iter()
             .filter_map(|n| Some((number(n)?, n)))
             .filter(|(_, n)| disk_of(n) == disk.as_str())
             .collect();
         parts.sort();
-        out.extend(parts.into_iter().map(|(_, n)| (n.clone(), true)));
+        let its = std::iter::once((disk, false)).chain(parts.into_iter().map(|(_, n)| (n, true)));
+        for (name, is_partition) in its {
+            out.push((name.clone(), is_partition));
+            let opened = names.iter().find(|n| under(n) == Some(name));
+            out.extend(opened.map(|opened| (opened.clone(), true)));
+        }
     }
     Ok(out)
 }
@@ -822,5 +839,32 @@ mod tests {
         assert_eq!(disk_of("sda1"), "sda");
         assert_eq!(disk_of("vdb12"), "vdb");
         assert_eq!(disk_of("nvme0n1p3"), "nvme0n1");
+    }
+
+    #[test]
+    fn an_unlocked_device_is_listed_after_what_it_is_on() {
+        let blocks = std::env::temp_dir().join(format!("probe-blocks-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&blocks);
+        for name in ["nvme0n1", "nvme0n1-unlocked", "sda", "sda1", "sda3", "sda3-unlocked", "sdb"] {
+            fs::create_dir_all(blocks.join(name)).unwrap();
+        }
+        for (name, number) in [("sda1", "1\n"), ("sda3", "3\n")] {
+            fs::write(blocks.join(name).join("partition"), number).unwrap();
+        }
+        let listed = devices_in(&blocks).unwrap();
+        let listed: Vec<(&str, bool)> = listed.iter().map(|(n, p)| (n.as_str(), *p)).collect();
+        assert_eq!(
+            listed,
+            [
+                ("nvme0n1", false),
+                ("nvme0n1-unlocked", true),
+                ("sda", false),
+                ("sda1", true),
+                ("sda3", true),
+                ("sda3-unlocked", true),
+                ("sdb", false),
+            ]
+        );
+        fs::remove_dir_all(&blocks).unwrap();
     }
 }

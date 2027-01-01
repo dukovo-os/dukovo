@@ -14,12 +14,11 @@ use radix_abi::block;
 use radix_crypt::record::{Phase, Record};
 use zeroize::Zeroizing;
 
+use crate::recovery::{RecoveryKey, Wrong};
 use crate::tokens::{Root, Token};
 use crate::{Error, control, convert};
 
-/// What the kernel puts after the name of the device an unlocked volume is
-/// on.
-pub const UNLOCKED: &str = "-unlocked";
+pub use sysapi::mounts::UNLOCKED;
 
 /// A volume that an encrypted root is on.
 #[derive(Debug)]
@@ -269,6 +268,16 @@ impl<S: Store> Member<S> {
         Ok(convert::record(&self.store, self.key()?)?)
     }
 
+    /// Whether all of it is plain still, its encryption in place set up and
+    /// not begun; `None` if there is no record of one to say so.
+    ///
+    /// # Errors
+    ///
+    /// As [`Member::record`].
+    pub fn nothing_encrypted(&self) -> Result<Option<bool>, Error> {
+        Ok(self.record()?.map(|record| record.phase == Phase::Whole))
+    }
+
     /// The request that has the kernel make the unlocked device, and its
     /// argument (radix-block(2)).
     ///
@@ -315,6 +324,39 @@ pub fn open_all<S: Store>(
         }
     }
     if opened == 0 { Err(why) } else { Ok(opened) }
+}
+
+/// Opens `members` with what a person typed, a passphrase or the recovery
+/// key.
+///
+/// # Errors
+///
+/// What is wrong with it, in a sentence for that person.
+pub fn open_typed<S: Store>(
+    members: &mut [Member<S>],
+    typed: &str,
+    memory_kib: u64,
+) -> Result<(), String> {
+    let recovery = RecoveryKey::parse(typed);
+    let text = recovery.as_ref().ok().map(RecoveryKey::text);
+    // As it is typed first: a passphrase may look like a recovery key.
+    let tried = [Some(typed), text.as_ref().map(|text| text.as_str())];
+    let mut why = luks::Error::WrongSecret;
+    for secret in tried.into_iter().flatten() {
+        match open_all(members, Secret::Passphrase(secret.as_bytes()), memory_kib) {
+            Ok(_) => return Ok(()),
+            Err(luks::Error::WrongSecret) => {}
+            Err(err) => why = err,
+        }
+    }
+    Err(match (why, recovery) {
+        (luks::Error::WrongSecret, Err(Wrong::Group(group))) => {
+            format!("Group {group} of the recovery key is not right. Check its six digits.")
+        }
+        (luks::Error::WrongSecret, Ok(_)) => "That is not this computer's recovery key.".into(),
+        (luks::Error::WrongSecret, Err(Wrong::Form)) => "That passphrase is not right.".into(),
+        (err, _) => format!("The disk did not open: {err}."),
+    })
 }
 
 /// The request that has the kernel make the unlocked device of `volume`,

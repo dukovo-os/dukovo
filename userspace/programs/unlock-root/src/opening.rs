@@ -8,8 +8,7 @@ use std::io;
 use std::time::Duration;
 
 use luks::{Secret, Store};
-use root_encryption::members::{Member, open_all};
-use root_encryption::recovery::{RecoveryKey, Wrong};
+use root_encryption::members::{Member, open_all, open_typed};
 use root_encryption::seal::{self, Differs, Found};
 use root_encryption::tokens;
 use tpm2::Tpm;
@@ -179,7 +178,7 @@ impl Opening<'_> {
                 continue;
             }
             self.people.tell(&Tell::Trying);
-            match try_typed(members, &typed, self.memory_kib) {
+            match open_typed(members, &typed, self.memory_kib) {
                 Ok(()) => return Ok(By::Person(answer.place)),
                 Err(said) => wrong = Some(said),
             }
@@ -198,35 +197,6 @@ impl Opening<'_> {
         }
         self.people.ask(question)
     }
-}
-
-/// Opens `members` with what a person typed, a passphrase or the recovery
-/// key; otherwise says what is wrong with it.
-fn try_typed<S: Store>(
-    members: &mut [Member<S>],
-    typed: &str,
-    memory_kib: u64,
-) -> Result<(), String> {
-    let recovery = RecoveryKey::parse(typed);
-    let text = recovery.as_ref().ok().map(RecoveryKey::text);
-    // As it is typed first: a passphrase may look like a recovery key.
-    let tried = [Some(typed), text.as_ref().map(|text| text.as_str())];
-    let mut why = luks::Error::WrongSecret;
-    for secret in tried.into_iter().flatten() {
-        match open_all(members, Secret::Passphrase(secret.as_bytes()), memory_kib) {
-            Ok(_) => return Ok(()),
-            Err(luks::Error::WrongSecret) => {}
-            Err(err) => why = err,
-        }
-    }
-    Err(match (why, recovery) {
-        (luks::Error::WrongSecret, Err(Wrong::Group(group))) => {
-            format!("Group {group} of the recovery key is not right. Check its six digits.")
-        }
-        (luks::Error::WrongSecret, Ok(_)) => "That is not this computer's recovery key.".into(),
-        (luks::Error::WrongSecret, Err(Wrong::Form)) => "That passphrase is not right.".into(),
-        (err, _) => format!("The disk did not open: {err}."),
-    })
 }
 
 /// Why this start gets nothing from the TPM.

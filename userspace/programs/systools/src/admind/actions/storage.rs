@@ -45,6 +45,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sysapi::mounts;
 
 use super::trial::refusal;
 use super::{Action, Args, Bad, Examples, Field, Nothing, Runs, Tests, Undo};
@@ -456,6 +457,7 @@ impl Action for Grow {
                     devices
                         .iter()
                         .filter_map(Value::as_str)
+                        .map(|device| mounts::under(device).unwrap_or(device))
                         .any(|device| names.iter().any(|n| n == device))
                 })
             })
@@ -1294,6 +1296,7 @@ mod tests {
         }
     }
 
+    // One volume is on an unlocked device, which counts as its partition.
     #[test]
     fn the_grow_s_probe_picks_the_disks_partitions_and_the_volumes_they_hold() {
         let output = |a: u64, b: u64, volume: u64, other: u64| {
@@ -1308,7 +1311,7 @@ mod tests {
                     {"name": "vdc", "partitions": [{"name": "vdc1", "size": b}]},
                 ],
                 "volumes": [
-                    {"uuid": "u-1", "devices": ["vdb2", "vdc1"], "size": volume},
+                    {"uuid": "u-1", "devices": ["vdb2-unlocked", "vdc1"], "size": volume},
                     {"uuid": "u-2", "devices": ["vda1"], "size": other},
                 ],
             })

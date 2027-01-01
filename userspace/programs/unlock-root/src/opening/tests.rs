@@ -7,6 +7,7 @@ use std::collections::VecDeque;
 
 use luks::{Hash, Kdf, KdfChoice, Memory, Options, Volume};
 use root_encryption::machine;
+use root_encryption::recovery::RecoveryKey;
 use root_encryption::seal::{Wanted, reseal};
 use root_encryption::tokens::{Root, Token};
 use slots::Slot;

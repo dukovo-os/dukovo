@@ -91,6 +91,30 @@ pub fn root() -> Result<Root, Fail> {
     from_record(Record::parse(&text), slots::cmdline::parse(&line).system())
 }
 
+/// Spark's record of the root, if this system has one.
+fn record() -> Option<Record> {
+    Record::parse(&std::fs::read_to_string(root::PATH).ok()?)
+}
+
+/// Whether the running system's root is on an encrypted disk.
+pub fn runs_encrypted() -> bool {
+    record().is_some_and(|record| record.partitions.iter().any(|on| probe::under(on).is_some()))
+}
+
+/// Whether the disk, partition or unlocked device `name` is, or holds, one
+/// that the running system's root is on.
+pub fn holds_the_root(name: &str) -> bool {
+    record().is_some_and(|record| is_of(&record, name))
+}
+
+fn is_of(record: &Record, name: &str) -> bool {
+    let name = probe::under(name).unwrap_or(name);
+    record.partitions.iter().any(|on| {
+        let on = probe::under(on).unwrap_or(on);
+        name == on || name == probe::disk_of(on)
+    })
+}
+
 /// The root `record` names, when `running` is the slot that runs.
 fn from_record(record: Option<Record>, running: Slot) -> Result<Root, Fail> {
     let Some(Record { disk, uuid, partitions }) = record else {
@@ -508,6 +532,21 @@ mod tests {
     use super::*;
 
     const UUID: &str = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0";
+
+    #[test]
+    fn the_root_s_partitions_and_their_disks_are_the_system_s_own() {
+        let record = Record {
+            disk: "sda3-unlocked".into(),
+            uuid: String::new(),
+            partitions: vec!["sda3-unlocked".into(), "nvme0n1p2-unlocked".into()],
+        };
+        for name in ["sda3", "sda3-unlocked", "sda", "nvme0n1p2", "nvme0n1"] {
+            assert!(is_of(&record, name), "{name}");
+        }
+        for name in ["sda1", "sda4", "sdb", "nvme0n1p3", "sdb3-unlocked"] {
+            assert!(!is_of(&record, name), "{name}");
+        }
+    }
 
     #[test]
     fn the_lock_says_whether_a_write_of_rescue_holds_it() {

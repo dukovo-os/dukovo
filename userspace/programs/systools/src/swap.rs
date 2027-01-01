@@ -5,25 +5,32 @@
 //! messages (ADR 0152): mkswap writes the header of a Linux swap area, and
 //! swapon and swapoff turn one on and off with radix-block(2)'s `SWAP_ON`
 //! and `SWAP_OFF` on its device, which `/processes/swaps` then lists.
+//!
+//! On a system whose root is encrypted, swapon never swaps to a partition
+//! as it is: it opens it with a new random key and swaps to the unlocked
+//! device, as Spark does at the start ([`spark_api::swap`]). swapoff takes
+//! the partition's name for that area.
 
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::FileTypeExt;
+use std::os::unix::fs::{FileExt as _, FileTypeExt};
+use std::path::Path;
 
 use radix_abi::errors::Kernel;
 use radix_abi::{Status, block, file};
+use spark_api::swap::{self, MAGIC, PAGE};
+use sysapi::mounts::UNLOCKED;
+use zeroize::Zeroizing;
 
 use crate::args::{Arg, Args};
+use crate::probe;
 use crate::sys::{self, SYS};
+use crate::sysupdate::place;
 use crate::util::{self, Fail};
 
-/// A page, the only size of page an area is made for.
-const PAGE: usize = 4096;
-
-/// What ends a swap area's first page, and where its fields are in it.
-const MAGIC: &[u8; 10] = b"SWAPSPACE2";
+/// Where the fields of a swap area's header are in it.
 const VERSION_AT: usize = 1024;
 const UUID_AT: usize = VERSION_AT + 12;
 const LABEL_AT: usize = UUID_AT + 16;
@@ -342,6 +349,57 @@ fn header_names(name: &str) -> (String, String) {
     (uuid_text(&page[UUID_AT..UUID_AT + 16]), String::from_utf8_lossy(&label[..len]).into_owned())
 }
 
+/// The name in `/devices` of the disk or partition that `path` leads to;
+/// `None` for a file.
+fn device_of(path: &Path) -> Option<String> {
+    let real = fs::canonicalize(path).ok()?;
+    let name = real.file_name()?.to_str()?.to_string();
+    (real.parent()? == Path::new("/devices")).then_some(name)
+}
+
+/// The device to swap to for the plain partition or disk `name`, opened
+/// as `device`, on a system whose root is encrypted: its unlocked one,
+/// made with a new key unless there is one already.
+fn encrypted_area(name: &str, device: &File) -> Result<File, String> {
+    let opened = format!("{name}{UNLOCKED}");
+    let path = format!("/devices/{opened}");
+    let words = |err: io::Error| util::strip_os_error(&err);
+    let open = || OpenOptions::new().read(true).write(true).open(&path);
+    if probe::block_text(&opened, "size").is_some() {
+        return open().map_err(words);
+    }
+    let sectors = probe::block_text(name, "size").and_then(|n| n.parse().ok()).unwrap_or(0);
+    let mut key = Zeroizing::new([0; 64]);
+    getrandom::fill(&mut *key).map_err(|err| format!("there is no random key for it: {err}"))?;
+    let mut area = swap::encrypted(sectors, &key).ok_or("it is too small to encrypt")?;
+    control(device, block::OPEN_ENCRYPTED, &mut area.request)
+        .map_err(|s| words(sys::io_error(s)))?;
+    let unlocked = open().map_err(words)?;
+    unlocked.write_all_at(&area.header, 0).map_err(words)?;
+    Ok(unlocked)
+}
+
+/// What swapon swaps to for `path`, opened as `device`: on a system whose
+/// root is encrypted, never a plain disk or partition itself.
+fn swapped_to(path: &Path, device: File) -> Result<File, String> {
+    let plain =
+        device_of(path).filter(|name| probe::under(name).is_none() && place::runs_encrypted());
+    match plain {
+        Some(name) => encrypted_area(&name, &device),
+        None => Ok(device),
+    }
+}
+
+/// The area that `swapoff name` turns off: that of the unlocked device of
+/// `name`, if that is among `areas` and `name` itself is not.
+fn area_of<'a>(name: &str, device: Option<&str>, areas: &'a [String]) -> Option<&'a String> {
+    let opened = format!("/devices/{}{UNLOCKED}", device?);
+    if areas.iter().any(|area| area == name) {
+        return None;
+    }
+    areas.iter().find(|area| **area == opened)
+}
+
 /// swapon(8).
 pub fn swapon(args: &mut Args) -> Result<i32, Fail> {
     let (mut priority, mut if_exists, mut verbose, mut summary) = (None, false, false, false);
@@ -431,6 +489,14 @@ pub fn swapon(args: &mut Args) -> Result<i32, Fail> {
         if verbose {
             println!("swapon {shown}");
         }
+        let device = match swapped_to(Path::new(&path), device) {
+            Ok(device) => device,
+            Err(why) => {
+                eprintln!("swapon: {shown}: it cannot be encrypted, so it stays off: {why}");
+                status = 1;
+                continue;
+            }
+        };
         let mut value = flags.to_le_bytes();
         if let Err(s) = control(&device, block::SWAP_ON, &mut value) {
             let reason = if Kernel::from_status(s) == Some(Kernel::InvalidArgument) {
@@ -537,7 +603,10 @@ pub fn swapoff(args: &mut Args) -> Result<i32, Fail> {
     }
     let mut failed = 0;
     let mut status = 0;
+    let areas_on = areas()?;
     for name in &devices {
+        let device = device_of(Path::new(name));
+        let name = area_of(name, device.as_deref(), &areas_on).unwrap_or(name);
         if let Some(code) = turn_off(name, verbose) {
             status |= code;
         }
@@ -613,6 +682,17 @@ mod tests {
             assert_eq!(human(bytes, false), one, "{bytes}");
             assert_eq!(human(bytes, true), three, "{bytes}");
         }
+    }
+
+    #[test]
+    fn swapoff_of_an_encrypted_partition_turns_off_its_unlocked_area() {
+        let on = ["/devices/sda2-unlocked".to_string(), "/devices/sdb1".to_string()];
+        let found = |name: &str, device| area_of(name, device, &on).map(String::as_str);
+        assert_eq!(found("/devices/sda2", Some("sda2")), Some("/devices/sda2-unlocked"));
+        // An area that is on by its own name, and a swap file.
+        assert_eq!(found("/devices/sdb1", Some("sdb1")), None);
+        assert_eq!(found("/users/swapfile", None), None);
+        assert_eq!(found("/devices/sda3", Some("sda3")), None);
     }
 
     #[test]
