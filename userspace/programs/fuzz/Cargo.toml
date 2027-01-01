@@ -65,6 +65,9 @@ phone-files = { path = "../phone-files", features = ["fake"] }
 png = "0.18.1"
 # The TPM's event log (ADR 0973).
 measured = { path = "../../../boot/measured" }
+# The headers of encrypted disks (ADRs 0975 and 0978).
+luks = { path = "../luks" }
+root-encryption = { path = "../root-encryption" }
 radix-abi = { path = "../../../kernel/abi" }
 radix-bpf = { path = "../../../kernel/lib/bpf" }
 radix-linux = { path = "../../../kernel/lib/linux" }
@@ -169,6 +172,13 @@ bench = false
 [[bin]]
 name = "event-log"
 path = "fuzz_targets/event-log.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "luks-header"
+path = "fuzz_targets/luks-header.rs"
 test = false
 doc = false
 bench = false

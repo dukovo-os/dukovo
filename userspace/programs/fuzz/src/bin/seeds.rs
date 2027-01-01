@@ -690,6 +690,118 @@ fn key_variables() -> (Vec<u8>, Vec<u8>) {
     (db, dbx)
 }
 
+/// An event of the TPM's log: into register `pcr`, of the type `kind`,
+/// with the digests `digests` and `data`.
+fn measured_event(pcr: u32, kind: u32, digests: &[u8], data: &[u8]) -> Vec<u8> {
+    let length = (data.len() as u32).to_le_bytes();
+    [&pcr.to_le_bytes()[..], &kind.to_le_bytes(), digests, &length, data].concat()
+}
+
+/// A log of the TPM's events with SHA-1 and SHA-256 digests: the firmware's
+/// version, and a part of Dukovo's startup image.
+fn event_log() -> Vec<u8> {
+    /// `EV_NO_ACTION`, which the first event is, and the two others' types.
+    const KINDS: [u32; 3] = [3, 8, 0xD];
+    let spec = b"Spec ID Event03\0\0\0\0\0\0\x02\0\x02\x02\0\0\0\x04\0\x14\0\x0b\0\x20\0\0";
+    let mut digests = b"\x02\0\0\0\x04\0".to_vec();
+    digests.extend([0xAA; 20]);
+    digests.extend([0x0b, 0]);
+    digests.extend([0x55; 32]);
+    [
+        measured_event(0, KINDS[0], &[0; 20], spec),
+        measured_event(0, KINDS[1], &digests, b"version"),
+        measured_event(11, KINDS[2], &digests, b".about\0"),
+    ]
+    .concat()
+}
+
+/// The JSON of a LUKS2 header as `luks-header` takes it: a keyslot of each
+/// key derivation and the tokens of an encrypted root.
+fn luks_header() -> serde_json::Value {
+    let salt = format!("{}=", "A".repeat(43));
+    let digits = "0".repeat(64);
+    let keyslot = |at: u32, kdf: serde_json::Value| {
+        json!({
+            "type": "luks2",
+            "key_size": 64,
+            "af": { "type": "luks1", "stripes": 4000, "hash": "sha256" },
+            "area": {
+                "type": "raw",
+                "offset": (32_768 + at * 258_048).to_string(),
+                "size": "258048",
+                "encryption": "aes-xts-plain64",
+                "key_size": 64,
+            },
+            "kdf": kdf,
+        })
+    };
+    let argon2 = json!({
+        "type": "argon2id", "time": 1, "memory": 32, "cpus": 4, "salt": salt,
+    });
+    let pbkdf2 = json!({ "type": "pbkdf2", "hash": "sha256", "iterations": 2, "salt": salt });
+    json!({
+        "keyslots": { "0": keyslot(0, argon2), "1": keyslot(1, pbkdf2.clone()),
+            "2": keyslot(2, pbkdf2) },
+        "tokens": {
+            "0": {
+                "type": "dukovo-root", "keyslots": [],
+                "root": "0f9e7c52-8f0a-4a5d-9e8c-1f2e3d4c5b6a", "layout": "us",
+                "text_size": "", "high_contrast": false, "speech": false,
+            },
+            "1": { "type": "dukovo-recovery", "keyslots": ["1"] },
+            "2": {
+                "type": "dukovo-tpm", "keyslots": ["2"], "slot": "a",
+                "values": { "4": digits, "7": digits, "11": digits },
+                "public": "AQI=", "private": "Aw==", "storage": "BA==",
+            },
+            "3": {
+                "type": "systemd-fido2", "keyslots": ["1"], "fido2-credential": "AQI=",
+                "fido2-salt": salt, "fido2-rp": "io.systemd.cryptsetup",
+                "fido2-clientPin-required": true, "fido2-up-required": true,
+                "fido2-uv-required": false,
+            },
+        },
+        "segments": { "0": {
+            "type": "crypt", "offset": "1048576", "size": "dynamic", "iv_tweak": "0",
+            "encryption": "aes-xts-plain64", "sector_size": 4096,
+        } },
+        "digests": { "0": {
+            "type": "pbkdf2", "keyslots": ["0", "1", "2"], "segments": ["0"],
+            "hash": "sha256", "iterations": 2, "salt": salt, "digest": salt,
+        } },
+        "config": { "json_size": "12288", "keyslots_size": "774144" },
+    })
+}
+
+/// A LUKS1 header with one keyslot of two rounds.
+fn luks1_header() -> Vec<u8> {
+    let mut header = vec![0; 592];
+    for (at, text) in [
+        (0, &b"LUKS\xba\xbe\0\x01"[..]),
+        (8, b"aes"),
+        (40, b"xts-plain64"),
+        (72, b"sha256"),
+        (168, b"0f9e7c52-8f0a-4a5d-9e8c-1f2e3d4c5b6a"),
+    ] {
+        header[at..at + text.len()].copy_from_slice(text);
+    }
+    let mut word = |at: usize, value: u32| {
+        header[at..at + 4].copy_from_slice(&value.to_be_bytes());
+    };
+    // Where the data starts, the key's length and its digest's rounds.
+    word(104, 8 + 504 * 8);
+    word(108, 64);
+    word(164, 2);
+    for slot in 0..8 {
+        let at = 208 + 48 * slot;
+        word(at, if slot == 0 { 0x00ac_71f3 } else { 0xdead });
+        word(at + 4, 2);
+        word(at + 40, 8 + 504 * slot as u32);
+        word(at + 44, 4000);
+    }
+    header
+}
+
 fn main() {
     put("release-list", "empty", &release("0.15.0", Vec::new()).to_bytes());
     let files = vec![
@@ -699,6 +811,10 @@ fn main() {
     ];
     put("release-list", "tree", &release("0.15.1", files).to_bytes());
     put("release-list", "newer-format", br#"{"format": 2, "version": "1.0.0"}"#);
+
+    put("event-log", "log", &event_log());
+    put("luks-header", "luks2", luks_header().to_string().as_bytes());
+    put("luks-header", "luks1", &luks1_header());
 
     put("tuf-root", "root", &root());
     put("tuf-root", "next-root", &root_of_version(2));
