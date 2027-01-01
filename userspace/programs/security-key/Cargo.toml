@@ -25,6 +25,8 @@ getrandom = "0.4.3"
 # The requests of the keys' files.
 radix-abi = { path = "../../../kernel/abi" }
 sysapi = { path = "../sysapi" }
+# The events that `poll` waits for on a key's file.
+libc = "0.2.191"
 
 [dev-dependencies]
 virtual-key = { path = "../virtual-key" }

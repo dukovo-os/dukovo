@@ -84,11 +84,20 @@ impl Shared {
     /// [`Error::Answer`] if `theirs` is not on the curve, and the error of a
     /// kernel that has no random bytes.
     pub fn agree(protocol: Protocol, theirs: &Point) -> Result<(Shared, Point), Error> {
+        Shared::agree_with(protocol, theirs, &one_time_key()?)
+    }
+
+    /// [`Shared::agree`] with this side's key pair given, as the tests give
+    /// one to compare with another's.
+    fn agree_with(
+        protocol: Protocol,
+        theirs: &Point,
+        once: &SecretKey,
+    ) -> Result<(Shared, Point), Error> {
         let mut sec1 = [4; 65];
         sec1[1..33].copy_from_slice(&theirs.x);
         sec1[33..].copy_from_slice(&theirs.y);
         let theirs = PublicKey::from_sec1_bytes(&sec1).map_err(|_| Error::Answer)?;
-        let once = one_time_key()?;
         let agreed = p256::ecdh::diffie_hellman(once.to_nonzero_scalar(), theirs.as_affine());
         let agreed = agreed.raw_secret_bytes();
         let (proof, encryption) = match protocol {
@@ -260,3 +269,6 @@ fn one_time_key() -> Result<SecretKey, Error> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
