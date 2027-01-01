@@ -30,11 +30,16 @@ use accounts::screens::ScreenEvent;
 use screen_loan::Retry;
 use sysapi::net;
 
+use crate::by_key::KeyFor;
 use crate::sessions::Number;
 
 /// How long authd has to answer a request, in nanoseconds: a password
 /// takes it a moment to check, and a wrong one longer.
 const ANSWER_WITHIN: u64 = 30_000_000_000;
+
+/// The same for a security key, which somebody has to find and touch: a
+/// little longer than authd itself waits for it.
+const KEY_WITHIN: u64 = 100_000_000_000;
 
 /// The longest answer or event line, with its newline.
 const LINE_MAX: usize = 64 * 1024;
@@ -70,6 +75,8 @@ pub enum For {
     Passwd(String),
     /// What was typed or chosen at prompt `id`.
     Prompted(u64),
+    /// A security key's proof for this.
+    Key(KeyFor),
     /// The password given to confirm the person, at confirming `id` of
     /// session `number`.
     Verify(Number, u32),
@@ -140,6 +147,14 @@ impl For {
             For::AiService(_) => 2,
             For::Notifications(_) => 1,
             _ => 0,
+        }
+    }
+
+    /// How long its answer may take.
+    fn within(&self) -> u64 {
+        match self {
+            For::Key(_) => KEY_WITHIN,
+            _ => ANSWER_WITHIN,
         }
     }
 }
@@ -219,7 +234,7 @@ impl Authd {
         drop(request);
         match written {
             Ok(stream) => {
-                let until = now.saturating_add(ANSWER_WITHIN);
+                let until = now.saturating_add(asked.within());
                 self.asking.push(Asking {
                     stream,
                     asked,
@@ -251,6 +266,15 @@ impl Authd {
         sent.map_err(unreachable)?;
         stream.shutdown(Shutdown::Write).map_err(unreachable)?;
         Ok(stream)
+    }
+
+    /// A security key is asked for `what` alone, or for nothing: authd hears
+    /// that nobody waits for another, and lets go of it.
+    pub fn asks_key_for(&mut self, what: Option<&KeyFor>) {
+        self.asking.retain(|asking| match &asking.asked {
+            For::Key(other) => Some(other) == what,
+            _ => true,
+        });
     }
 
     /// The connections to wait on: the requests', the events' and the
@@ -514,6 +538,23 @@ mod tests {
         assert_eq!(authd.heard(ANSWER_WITHIN - 1), []);
         let heard = authd.heard(ANSWER_WITHIN);
         assert!(matches!(&heard[..], [Heard::Answer(For::Tiles, Answer::Refused(_))]), "{heard:?}");
+    }
+
+    #[test]
+    fn a_key_nobody_waits_for_is_let_go_of() {
+        let (mut authd, listener) = authd_at("key");
+        (authd.events.first, authd.prompts.first) = (false, false);
+        let (ana, lock) = (KeyFor::SignIn("ana".into()), KeyFor::Unlock(40));
+        authd.ask(Request::Tiles, &[], For::Key(ana.clone()), 0);
+        assert_eq!(authd.due(), Some(KEY_WITHIN), "somebody looks for their key");
+        let (mut asked, _) = listener.accept().unwrap();
+        authd.asks_key_for(Some(&ana));
+        assert_eq!(authd.waited_on().len(), 1);
+        authd.asks_key_for(Some(&lock));
+        assert!(authd.waited_on().is_empty());
+        let mut request = Vec::new();
+        asked.read_to_end(&mut request).unwrap();
+        assert!(asked.write_all(b"ok x\n").is_err());
     }
 
     #[test]

@@ -514,6 +514,7 @@ fn tiles(mut people: Vec<(&User, Option<i64>, Option<u64>)>, guest: Option<u32>)
             signed_in,
             guest: is_guest(user),
             open: false,
+            key: false,
         })
         .collect()
 }
@@ -671,6 +672,7 @@ impl Authd {
         let mut tiles = tiles(people, guest);
         // An empty hash is an empty password; a disabled one is marked.
         for tile in &mut tiles {
+            tile.key = files.user(&tile.name).is_some_and(|user| self.signs_in_by_key(user.uid));
             tile.open = files.passwords.entries().any(|p| p.name == tile.name && p.hash.is_empty());
         }
         Answer::Done(Tile::encode_all(&tiles))

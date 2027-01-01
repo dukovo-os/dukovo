@@ -483,6 +483,12 @@ impl Authd {
             .map_err(|(answer, at, _)| (answer, at))
     }
 
+    /// Whether the person numbered `user` signs in with a security key or card
+    /// too.
+    pub(in super::super) fn signs_in_by_key(&self, user: u32) -> bool {
+        self.security_keys.has_one_for(user, KeyUse::SignIn)
+    }
+
     /// Whether the person `name` may elevate with a security key or card.
     pub(in super::super) fn elevates_by_key(&self, name: &str) -> bool {
         let files = Files::read();
