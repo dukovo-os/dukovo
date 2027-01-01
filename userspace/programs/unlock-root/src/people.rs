@@ -4,11 +4,12 @@
 //! Asking whoever is at the computer, in every place where someone may be:
 //! at the screen, and at each serial console. Each place is a thread of its
 //! own that shows what it is told and sends what is typed there. The first
-//! right answer counts, wherever it comes from.
+//! right answer counts, wherever it comes from. The network is such a place
+//! as well, where nobody types and a key server answers.
 //!
-//! The places ([`crate::screen`], [`crate::serial`]) are made when somebody
-//! is first asked, so that a start the TPM opens opens no display and no
-//! line.
+//! The places ([`crate::screen`], [`crate::serial`], [`crate::network`]) are
+//! made when somebody is first asked, so that a start the TPM opens opens no
+//! display, no line and no network.
 
 use std::fmt;
 use std::io::{self, PipeReader, PipeWriter, Read as _, Write as _};
@@ -61,6 +62,8 @@ pub enum Tell {
 pub enum Reply {
     /// An answer to what was asked.
     Secret(Zeroizing<String>),
+    /// What opens a disk, from a key server, whatever was asked.
+    Key(Zeroizing<Vec<u8>>),
     /// The other of passphrase and PIN is wanted instead.
     Other,
     /// The computer is to be turned off.
@@ -72,6 +75,7 @@ impl fmt::Debug for Reply {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Reply::Secret(_) => "Secret(..)",
+            Reply::Key(_) => "Key(..)",
             Reply::Other => "Other",
             Reply::PowerOff => "PowerOff",
         })
@@ -106,7 +110,7 @@ pub fn is_power_off(err: &io::Error) -> bool {
 #[derive(Debug)]
 pub struct Answer {
     /// The place, as the others are told of it: `at the screen`, `on the
-    /// serial console ttyS0`.
+    /// serial console ttyS0`, `by the key server at 10.0.0.7`.
     pub place: String,
     /// What was typed.
     pub reply: Reply,
@@ -131,6 +135,8 @@ pub trait People {
 pub struct Ear {
     told: Receiver<Tell>,
     bell: PipeReader,
+    /// Whether [`Ear::is_over`] heard that it is.
+    over: bool,
 }
 
 impl Ear {
@@ -151,6 +157,21 @@ impl Ear {
             Err(TryRecvError::Empty) => Ok(None),
             Err(TryRecvError::Disconnected) => Err(io::ErrorKind::BrokenPipe.into()),
         }
+    }
+}
+
+impl Ear {
+    /// Whether the place is to end: the disk is open, or nobody tells it
+    /// anything any more. For one that shows nothing of what it is told.
+    pub fn is_over(&mut self) -> bool {
+        while !self.over {
+            match self.next() {
+                Ok(None) => return false,
+                Ok(Some(Tell::Open(_))) | Err(_) => self.over = true,
+                Ok(Some(_)) => {}
+            }
+        }
+        true
     }
 }
 
@@ -210,7 +231,7 @@ impl Everywhere {
         let (tell, told) = mpsc::channel();
         let (bell, ring) = io::pipe()?;
         thread::Builder::new().name(name.to_owned()).spawn(move || {
-            run(Ear { told, bell }, answer);
+            run(Ear { told, bell, over: false }, answer);
             drop(running);
         })?;
         self.places.push((tell, ring));

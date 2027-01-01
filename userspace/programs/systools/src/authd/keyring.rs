@@ -22,6 +22,11 @@
 //! the entries as they were. No one else holds the key, so a password
 //! forgotten and reset loses the keyring, and authd says so.
 //!
+//! What is known of an entry beside its secret, its kind, its details and
+//! its dates (ADR 0986), is in an entry of its own among the sealed ones,
+//! [`ABOUT`], which is never listed as one. So the release before, which an
+//! update can go back to, still reads every secret.
+//!
 //! authd opens a person's keyring when they sign in with their password,
 //! at a console or over SSH, or ask with `keyring unlock`, and makes it
 //! then if they have none. It holds it open, in its own memory, while one
@@ -36,10 +41,11 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use accounts::User;
 use accounts::hash::{self, Cost};
+use accounts::item::{About, EARLIER_MAX, Earlier, Kind};
 use accounts::request::{self, Answer, Request};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD_NO_PAD as BASE64;
@@ -64,8 +70,13 @@ const FORMAT: &str = "dukovo-keyring 1";
 const KEY: usize = 32;
 const SALT: usize = 16;
 
-/// The most entries a keyring holds.
-const ENTRIES_MAX: usize = 1024;
+/// The most entries a keyring holds: more than other password managers'
+/// exports hold.
+const ENTRIES_MAX: usize = 8192;
+
+/// The name of the entry that holds what is known of the others. Nobody can
+/// keep one of that name.
+const ABOUT: &str = "dukovo: what the entries are";
 
 /// What a keyring request is refused with while the keyring is closed.
 const CLOSED: &str = "your keyring is locked: it opens when you sign in with your password, or \
@@ -97,6 +108,8 @@ pub struct Keyring {
     sealed_key: String,
     /// The secrets, by their entries' names.
     entries: BTreeMap<String, Vec<u8>>,
+    /// What is known of them; nothing of one that an older release kept.
+    about: BTreeMap<String, About>,
     /// Whether it has a file: the guest's has none, and is lost at its
     /// sign-out (ADR 1126).
     on_disk: bool,
@@ -204,14 +217,55 @@ fn seal_key(key: &Key, owner: u32, password: &[u8], cost: Cost) -> Result<String
 fn entries_text(entries: &BTreeMap<String, Vec<u8>>) -> Vec<u8> {
     let mut text = Vec::new();
     for (name, secret) in entries {
-        text.extend_from_slice(name.as_bytes());
-        text.push(b'\t');
-        let mut hexed = request::hex(secret).into_bytes();
-        text.extend_from_slice(&hexed);
-        accounts::wipe(&mut hexed);
-        text.push(b'\n');
+        let mut line = entry_line(name, secret);
+        text.extend_from_slice(&line);
+        accounts::wipe(&mut line);
     }
     text
+}
+
+/// The line of one entry.
+fn entry_line(name: &str, secret: &[u8]) -> Vec<u8> {
+    let mut hexed = request::hex(secret).into_bytes();
+    let line = [name.as_bytes(), b"\t", &hexed, b"\n"].concat();
+    accounts::wipe(&mut hexed);
+    line
+}
+
+/// What is known of the entries, as [`ABOUT`] holds it: a line for each,
+/// its name, a tab and [`About::whole_text`].
+fn about_text(about: &BTreeMap<String, About>) -> Vec<u8> {
+    let mut text = Vec::new();
+    for (name, about) in about {
+        let mut whole = about.whole_text().into_bytes();
+        for part in [name.as_bytes(), b"\t", &whole, b"\n"] {
+            text.extend_from_slice(part);
+        }
+        accounts::wipe(&mut whole);
+    }
+    text
+}
+
+/// What [`about_text`] wrote.
+fn parse_about(text: &[u8]) -> Option<BTreeMap<String, About>> {
+    std::str::from_utf8(text)
+        .ok()?
+        .lines()
+        .map(|line| {
+            let (name, about) = line.split_once('\t')?;
+            Some((name.to_owned(), About::parse(about)?))
+        })
+        .collect()
+}
+
+/// What is said of an entry that nothing is known of.
+fn unknown() -> String {
+    About::default().text()
+}
+
+/// The time, in seconds since 1970.
+fn now() -> u64 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |since| since.as_secs())
 }
 
 /// The entries in `text`, as [`entries_text`] wrote them.
@@ -234,20 +288,27 @@ impl Keyring {
     pub fn make(owner: u32, password: &[u8], cost: Cost) -> Result<Keyring, String> {
         let key = Key(random::<KEY>()?);
         let sealed_key = seal_key(&key, owner, password, cost)?;
-        Ok(Keyring { owner, key, sealed_key, entries: BTreeMap::new(), on_disk: true })
+        let mut keyring = Keyring::empty(owner, key, true);
+        keyring.sealed_key = sealed_key;
+        Ok(keyring)
     }
 
     /// A new, empty keyring for `owner` that lives in authd's memory
     /// alone: the guest's, which no password seals.
     pub fn in_memory(owner: u32) -> Result<Keyring, String> {
-        let key = Key(random::<KEY>()?);
-        Ok(Keyring {
+        Ok(Keyring::empty(owner, Key(random::<KEY>()?), false))
+    }
+
+    /// `owner`'s keyring of the key `key`, with nothing in it.
+    fn empty(owner: u32, key: Key, on_disk: bool) -> Keyring {
+        Keyring {
             owner,
             key,
             sealed_key: String::new(),
             entries: BTreeMap::new(),
-            on_disk: false,
-        })
+            about: BTreeMap::new(),
+            on_disk,
+        }
     }
 
     /// Opens `owner`'s keyring, from its file's `text`, with `password`.
@@ -283,8 +344,20 @@ impl Keyring {
             .ok_or_else(|| broken("its entries do not open with its key: the file was changed"))?;
         let entries = parse_entries(&plain);
         accounts::wipe(&mut plain);
-        let entries = entries.ok_or_else(|| broken("its entries are not names and secrets"))?;
-        Ok(Keyring { owner, key, sealed_key: key_line.to_string(), entries, on_disk: true })
+        let mut entries = entries.ok_or_else(|| broken("its entries are not names and secrets"))?;
+        let mut about = BTreeMap::new();
+        if let Some(mut text) = entries.remove(ABOUT) {
+            let read = parse_about(&text);
+            accounts::wipe(&mut text);
+            about = read.ok_or_else(|| broken("what its entries are does not read"))?;
+            // The release before removes an entry without it.
+            about.retain(|name, _| entries.contains_key(name));
+        }
+        let mut keyring = Keyring::empty(owner, key, true);
+        key_line.clone_into(&mut keyring.sealed_key);
+        keyring.entries = entries;
+        keyring.about = about;
+        Ok(keyring)
     }
 
     /// Seals the keyring's key again under `password`, at `cost`, as a
@@ -297,6 +370,10 @@ impl Keyring {
     /// The text of its file.
     pub fn text(&self) -> Result<String, String> {
         let mut plain = entries_text(&self.entries);
+        let mut about = about_text(&self.about);
+        let mut line = entry_line(ABOUT, &about);
+        accounts::wipe(&mut about);
+        plain.append(&mut line);
         let sealed = seal(&self.key, "entries", self.owner, &plain);
         accounts::wipe(&mut plain);
         Ok(format!("{FORMAT}\nkey {}\nentries {}\n", self.sealed_key, sealed?))
@@ -307,19 +384,68 @@ impl Keyring {
         self.entries.get(name).map(Vec::as_slice)
     }
 
-    /// Keeps `secret` as the entry `name`, in place of one of that name.
+    /// Keeps `secret` as the entry `name`, in place of one of that name,
+    /// whose kind and details stay.
     pub fn set(&mut self, name: &str, secret: &[u8]) -> Result<(), String> {
-        if !self.entries.contains_key(name) && self.entries.len() >= ENTRIES_MAX {
+        let about = self.about(name);
+        self.set_item(name, &about, Some(secret), now())
+    }
+
+    /// Keeps the entry `name` at `now`, with the kind and the details of
+    /// `about`, and `secret`, or the one it has.
+    fn set_item(
+        &mut self,
+        name: &str,
+        about: &About,
+        secret: Option<&[u8]>,
+        now: u64,
+    ) -> Result<(), String> {
+        if !request::keyring_name(name) || name == ABOUT {
+            return Err(format!(
+                "an entry's name is 1 to {} bytes of text, with no control characters",
+                request::KEYRING_NAME_MAX
+            ));
+        }
+        about.check()?;
+        let old = self.entries.get(name);
+        if old.is_none() && self.entries.len() >= ENTRIES_MAX {
             return Err(format!("a keyring holds at most {ENTRIES_MAX} entries"));
         }
-        if let Some(mut old) = self.entries.insert(name.to_string(), secret.to_vec()) {
+        let mut next = match self.about.remove(name) {
+            Some(had) => had,
+            None if old.is_none() => About::new(about.kind, now),
+            None => About::default(),
+        };
+        next.kind = about.kind;
+        next.details.clone_from(&about.details);
+        match (old, secret) {
+            (None, None) => return Err(format!("{name} is new: give its secret too")),
+            (Some(old), Some(secret)) if old != secret => {
+                if next.kind == Kind::Password {
+                    next.earlier.insert(0, Earlier { until: now, secret: old.clone() });
+                    next.earlier.truncate(EARLIER_MAX);
+                }
+                next.changed = now;
+            }
+            _ => {}
+        }
+        if let Some(secret) = secret
+            && let Some(mut old) = self.entries.insert(name.to_string(), secret.to_vec())
+        {
             accounts::wipe(&mut old);
         }
+        self.about.insert(name.to_string(), next);
         Ok(())
+    }
+
+    /// What is known of the entry `name`.
+    pub fn about(&self, name: &str) -> About {
+        self.about.get(name).cloned().unwrap_or_default()
     }
 
     /// Removes the entry `name`; whether there was one.
     pub fn remove(&mut self, name: &str) -> bool {
+        self.about.remove(name);
         self.entries.remove(name).map(|mut secret| accounts::wipe(&mut secret)).is_some()
     }
 
@@ -522,17 +648,28 @@ impl Authd {
                 None => Answer::Refused(missing(name)),
             },
             Request::KeyringList => Answer::Done(keyring.names().collect::<Vec<_>>().join("\t")),
-            Request::KeyringSet { name, secret } => {
-                if !request::keyring_name(name) {
-                    return Answer::Refused(format!(
-                        "an entry's name is 1 to {} bytes of text, with no control characters",
-                        request::KEYRING_NAME_MAX
-                    ));
+            Request::KeyringItems => {
+                let items = keyring.names().flat_map(|name| {
+                    [name.to_owned(), keyring.about.get(name).map_or_else(unknown, About::text)]
+                });
+                Answer::Done(items.collect::<Vec<_>>().join("\t"))
+            }
+            Request::KeyringItem { name } => match keyring.get(name) {
+                Some(secret) => {
+                    let about = keyring.about.get(name).map_or_else(unknown, About::whole_text);
+                    Answer::Done(format!("{about}\t{}", request::hex(secret)))
                 }
-                if let Err(why) = keyring.set(name, secret) {
-                    return Answer::Refused(why);
+                None => Answer::Refused(missing(name)),
+            },
+            Request::KeyringSet { name, secret } => match keyring.set(name, secret) {
+                Ok(()) => written(keyring),
+                Err(why) => Answer::Refused(why),
+            },
+            Request::KeyringItemSet { name, about, secret } => {
+                match keyring.set_item(name, about, secret.as_deref(), now()) {
+                    Ok(()) => written(keyring),
+                    Err(why) => Answer::Refused(why),
                 }
-                written(keyring)
             }
             Request::KeyringRemove { name } => {
                 if !keyring.remove(name) {
@@ -710,6 +847,71 @@ mod tests {
     /// The guest's keyring keeps entries while it is open, and writes no
     /// file: its write succeeds without reaching authd's folder, which a
     /// test cannot write.
+    /// A password for a site, as a person adds one.
+    fn password(site: &str) -> About {
+        let details = [("site".to_owned(), site.to_owned())].into();
+        About { details, ..About::new(Kind::Password, 0) }
+    }
+
+    #[test]
+    fn a_password_keeps_its_details_its_dates_and_its_earlier_ones() {
+        let mut keyring = alice();
+        let site = password("example.org");
+        assert!(keyring.set_item("mail", &site, None, 5).is_err(), "a new one has a secret");
+        keyring.set_item("mail", &site, Some(b"first"), 10).unwrap();
+        keyring.set_item("mail", &site, Some(b"first"), 20).unwrap();
+        keyring.set_item("mail", &site, Some(b"second"), 30).unwrap();
+        // A program that knows no kinds changes the secret alone.
+        keyring.set("mail", b"third").unwrap();
+        keyring.set_item("mail", &password("example.com"), None, 40).unwrap();
+
+        let opened = Keyring::open(ALICE, &keyring.text().unwrap(), b"queen of hearts").unwrap();
+        let about = opened.about("mail");
+        assert_eq!((opened.get("mail"), about.kind), (Some(&b"third"[..]), Kind::Password));
+        assert_eq!((about.detail("site"), about.made), ("example.com", 10));
+        let earlier: Vec<&[u8]> = about.earlier.iter().map(|one| &one.secret[..]).collect();
+        assert_eq!(earlier, [&b"second"[..], b"first"]);
+        assert_eq!(about.earlier[1].until, 30);
+
+        for at in 0..2 * EARLIER_MAX {
+            keyring.set("mail", format!("{at}").as_bytes()).unwrap();
+        }
+        assert_eq!(keyring.about("mail").earlier.len(), EARLIER_MAX);
+        assert!(keyring.remove("mail") && keyring.about("mail") == About::default());
+    }
+
+    #[test]
+    fn the_release_before_reads_each_secret_and_what_it_leaves_is_read_here() {
+        let mut keyring = alice();
+        keyring.set_item("mail", &password("example.org"), Some(b"secret"), 10).unwrap();
+        keyring.set("token", b"abc").unwrap();
+        // It knows one list of entries, in which the details are one more.
+        let text = keyring.text().unwrap();
+        let sealed = text.lines().nth(2).unwrap().strip_prefix("entries ").unwrap();
+        let (nonce, sealed) = sealed.split_once(' ').unwrap();
+        let plain = unseal(&keyring.key, "entries", ALICE, nonce, sealed).unwrap();
+        let mut before = parse_entries(&plain).unwrap();
+        assert_eq!(before["mail"], b"secret");
+        assert_eq!(before.len(), 3);
+        // It removes one and adds one.
+        before.remove("mail");
+        before.insert("drive".into(), b"key".to_vec());
+        let written = seal(&keyring.key, "entries", ALICE, &entries_text(&before)).unwrap();
+        let text = format!("{FORMAT}\nkey {}\nentries {written}\n", keyring.sealed_key);
+        let opened = Keyring::open(ALICE, &text, b"queen of hearts").unwrap();
+        assert_eq!(opened.names().collect::<Vec<_>>(), ["drive", "token"]);
+        assert!(opened.about("drive") == About::default());
+        assert!(!opened.about.contains_key("mail"));
+    }
+
+    #[test]
+    fn the_entry_that_describes_the_others_is_nobody_s() {
+        let mut keyring = alice();
+        assert!(keyring.set(ABOUT, b"x").is_err());
+        let opened = Keyring::open(ALICE, &keyring.text().unwrap(), b"queen of hearts").unwrap();
+        assert!(opened.get(ABOUT).is_none() && !opened.names().any(|name| name == ABOUT));
+    }
+
     #[test]
     fn the_guests_keyring_lives_in_memory_alone() {
         let mut keyring = Keyring::in_memory(59_001).unwrap();

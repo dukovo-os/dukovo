@@ -39,6 +39,7 @@ pub mod alloc_count;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod alloc_limit;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
+pub mod cards;
 pub mod clock;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod deadline;

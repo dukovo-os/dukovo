@@ -15,8 +15,9 @@
 //!   Spark alone can do.
 //!
 //! The order is the TPM, then whoever is at the computer, in every place at
-//! once ([`opening`], [`people`], [`screen`], [`serial`]). While it waits for them the start takes
-//! none of an update's tries ([`tries`]). When a header names no key of the
+//! once ([`opening`], [`people`], [`screen`], [`serial`]), beside the key
+//! servers that the disks are bound to ([`network`], ADR 0983). While it
+//! waits for them the start takes none of an update's tries ([`tries`]). When a header names no key of the
 //! machine's own yet, one is made and left in [`HANDED`] for Spark to put on
 //! the root, which is not mounted yet.
 //!
@@ -38,10 +39,12 @@ use root_encryption::members::{self, Member, UNLOCKED};
 use root_encryption::{convert, machine};
 use tpm2::Tpm;
 
+use crate::network::Servers;
 use crate::opening::{By, Opening};
 use crate::people::Everywhere;
 use crate::tries::OnDisk;
 
+mod network;
 mod opening;
 mod people;
 mod screen;
@@ -98,15 +101,21 @@ fn run() -> Result<(), Ended> {
 
     let mut tpm = Tpm::open();
     let asking = members[0].root.clone();
+    let servers = Servers::of(&members);
+    let also = servers.as_ref().map(Servers::said);
     let mut people = Everywhere::when_asked(move |people| {
         screen::add(people, asking);
         serial::add(people, &line);
+        if let Some(servers) = servers {
+            network::add(people, servers);
+        }
     });
     let by = Opening {
         people: &mut people,
         tries: &mut OnDisk::beside(&names),
         memory_kib: memory_kib(),
         delays: DELAYS,
+        also,
         asked: false,
     }
     .open(&mut members, tpm.as_mut().map_err(|err| &*err))

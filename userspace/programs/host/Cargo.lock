@@ -5600,6 +5600,7 @@ name = "netproto"
 version = "1.0.0-alpha.2"
 dependencies = [
  "aes-siv",
+ "smoltcp",
 ]
 
 [[package]]
@@ -7678,8 +7679,10 @@ dependencies = [
  "authenticode",
  "base64 0.22.1",
  "getrandom 0.4.3",
+ "key-server",
  "luks",
  "measured",
+ "netproto",
  "pbkdf2 0.13.0",
  "radix-abi",
  "radix-crypt",
@@ -10069,15 +10072,18 @@ dependencies = [
  "disk",
  "display",
  "input",
+ "key-server",
  "keymap",
  "libc",
  "luks",
+ "netproto",
  "png",
  "radix-abi",
  "radix-crypt",
  "root-encryption",
  "session-screens",
  "slots",
+ "socket2",
  "sysapi",
  "tpm2",
  "window-frame",

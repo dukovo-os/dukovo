@@ -436,6 +436,8 @@ struct Authd {
     shares: shared::Shares,
     /// The folders that a program serves in each person's view.
     served: served::ServedFolders,
+    /// The SSH agents of the people with sessions (ADR 0987).
+    ssh_agents: ssh_agents::SshAgents,
     /// What is being done with drives (ADR 1223).
     drive_jobs: drives::Jobs,
     /// The work for the desktop under way (ADR 1209).
@@ -549,6 +551,7 @@ mod keyring;
 pub(crate) mod lifecycle;
 mod managed;
 pub(crate) mod managing;
+mod on_demand;
 mod password_policy;
 mod people;
 mod pictures;
@@ -560,6 +563,7 @@ mod screens;
 mod served;
 mod shared;
 mod sign_in_check;
+mod ssh_agents;
 mod yes;
 
 /// Whether the first sign-in since authd started was noted.
@@ -1246,9 +1250,13 @@ impl Authd {
                 Request::KeyringSet { .. }
                 | Request::KeyringGet { .. }
                 | Request::KeyringList
+                | Request::KeyringItems
+                | Request::KeyringItem { .. }
+                | Request::KeyringItemSet { .. }
                 | Request::KeyringRemove { .. }
                 | Request::KeyringUnlock { .. }
                 | Request::KeyringLock => self.keyring(&files, &request, peer, now),
+                Request::SshAgentServes { process } => (self.ssh_agent_serves(*process), now),
                 Request::Console(asked) => self.console(i, &files, asked, peer, now),
                 Request::KerberosTickets { uid } => {
                     (self.kerberos_tickets(&files, *uid, peer), now)
@@ -1936,6 +1944,7 @@ impl Authd {
             if self.screen_process_ended(process, ended)
                 || self.file_service_ended(process, ended, now)
                 || self.server_ended(process, ended, now)
+                || self.ssh_agent_ended(process, ended, now)
                 || self.drive_job_ended(process, now)
                 || self.tune_ended(process, ended)
                 || self.sign_in_check_ended(process, ended, now)
@@ -4493,6 +4502,7 @@ impl Authd {
             let guest_next = self.keep_guest(now);
             let files_next = self.keep_file_services(now);
             let served_next = self.keep_served_folders(now);
+            let agents_next = self.keep_ssh_agents(now);
             let check_next = self.keep_sign_in_check(now);
             let listening = self.clients.len() < CLIENTS_MAX;
             let mut fds = vec![
@@ -4530,9 +4540,15 @@ impl Authd {
                 fds.push(PollFd::new(listener.as_fd(), libc::POLLIN));
             }
             // Then the served folders that have no server.
-            let waiting = self.served.waiting();
+            let waiting = self.served.waiting(now);
             let folders: Vec<_> = waiting.iter().map(|&(which, waits, _)| (which, waits)).collect();
             fds.extend(waiting.into_iter().map(|(_, _, fd)| PollFd::new(fd, libc::POLLIN)));
+            // Then the sockets of the SSH agents that are not started.
+            let waiting = self.ssh_agents.waiting();
+            let agents: Vec<u32> = waiting.iter().map(|(uid, _)| *uid).collect();
+            for (_, listener) in waiting {
+                fds.push(PollFd::new(listener.as_fd(), libc::POLLIN));
+            }
             // Then what tells of phones, and of who is at the screen.
             let wakes = self.served.phones.wakes();
             fds.extend(wakes.map(|fd| PollFd::optional(fd, libc::POLLIN)));
@@ -4564,6 +4580,7 @@ impl Authd {
                 .chain(guest_next)
                 .chain(files_next)
                 .chain(served_next)
+                .chain(agents_next)
                 .chain(check_next)
                 .chain(self.screens.held_until())
                 .chain(self.screens.ending_look())
@@ -4611,6 +4628,11 @@ impl Authd {
             for (&(which, waits), &events) in folders.iter().zip(rest.by_ref()) {
                 if events != 0 {
                     self.served_folder_asked(which, waits, now);
+                }
+            }
+            for (&uid, &events) in agents.iter().zip(rest.by_ref()) {
+                if events != 0 {
+                    self.start_ssh_agent(uid, now);
                 }
             }
             if rest.take(2).any(|&events| events != 0) {
@@ -4760,6 +4782,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     own_dir(console::clients::FOLDER, 0o700)?;
     // The screen sessions' sockets, each in a folder of root's (ADR 1120).
     own_dir(signin::SCREENS, 0o755)?;
+    own_dir(signin::SSH_AGENTS, 0o755)?;
     // Which app each runner on a desktop is of (ADR 1098): authd is
     // asked by those that run on from before it started again.
     own_dir(run_notes::FOLDER, 0o700)?;
@@ -4854,6 +4877,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         file_services: file_service::FileServices::default(),
         shares: shared::Shares::default(),
         served: served::ServedFolders::default(),
+        ssh_agents: ssh_agents::SshAgents::default(),
         drive_jobs: drives::Jobs::default(),
         desktop: desktop::Desktop::default(),
     };

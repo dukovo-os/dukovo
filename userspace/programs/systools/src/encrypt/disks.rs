@@ -95,7 +95,8 @@ impl Disks {
     /// Writes how the start asks for the passphrase into the headers.
     fn keep_asking(&mut self) -> Result<(), root_encryption::Error> {
         for member in &mut self.members {
-            let root = asking(&member.root.uuid);
+            let network = member.root.network.clone();
+            let root = tokens::Root { network, ..asking(&member.root.uuid) };
             member.keep_root(root)?;
         }
         Ok(())
@@ -154,6 +155,7 @@ pub(super) fn asking(uuid: &str) -> tokens::Root {
         text_size: if size.is_empty() || size == "normal" { larger } else { size }.into(),
         high_contrast: aid("high-contrast"),
         speech: aid("screen-reader") || reader.get("on").and_then(Value::as_bool) == Some(true),
+        network: None,
     }
 }
 

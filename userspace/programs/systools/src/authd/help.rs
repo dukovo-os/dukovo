@@ -340,6 +340,9 @@ impl Authd {
             Request::KeyringSet { .. }
             | Request::KeyringGet { .. }
             | Request::KeyringList
+            | Request::KeyringItems
+            | Request::KeyringItem { .. }
+            | Request::KeyringItemSet { .. }
             | Request::KeyringRemove { .. }
             | Request::KeyringUnlock { .. }
             | Request::KeyringLock => KEYRING_SHUT,

@@ -4,6 +4,8 @@
 //! The client: a server's advertisement checked, a secret bound to one of
 //! its keys, and had again with the server's help.
 
+use std::fmt;
+
 use p521::PublicKey;
 use serde_json::{Map, Value, json};
 use zeroize::Zeroizing;
@@ -114,6 +116,22 @@ pub struct Binding {
     name: String,
     /// The server's signing keys as they were.
     trusted: Vec<Jwk>,
+}
+
+/// The same secret, bound the same way.
+impl PartialEq for Binding {
+    fn eq(&self, other: &Binding) -> bool {
+        self.encrypted == other.encrypted
+    }
+}
+
+impl Eq for Binding {}
+
+/// Where the server is: the rest says nothing to a person.
+impl fmt::Debug for Binding {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Binding").field("url", &self.url).finish_non_exhaustive()
+    }
 }
 
 impl Binding {

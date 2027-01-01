@@ -155,7 +155,6 @@ mod devbox;
 mod device;
 mod device_changes;
 mod df;
-mod dhcp;
 mod dhcp6;
 mod dhcp_server;
 mod dig;
@@ -269,6 +268,7 @@ mod rtrace;
 mod script;
 mod scrub;
 mod search;
+mod secret_files;
 mod secureboot;
 mod selftest;
 mod sendmail;
@@ -335,6 +335,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use args::Args;
+use netproto::dhcp;
 use sysapi::prompt;
 use util::Fail;
 

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 use super::group::Members;
+use super::item::{self, About};
 use super::lifecycle::{Day, Expiry, LifecycleChange};
 use super::managed::{AiActions, Allows, Installs, Places, RulesChange, Window};
 use super::request::{
@@ -720,6 +721,22 @@ fn requests_go_and_come_back() {
         },
         Request::SshEnded { ticket: vec![0xcd; request::SSH_TICKET_LENGTH] },
         Request::KeyringSet { name: "git https://example.org".into(), secret: vec![0, 1, 255] },
+        Request::KeyringItems,
+        Request::SshAgentServes { process: 1 << 40 },
+        Request::KeyringItem { name: "a password".into() },
+        Request::KeyringItemSet {
+            name: "a password".into(),
+            about: About {
+                details: [("site".to_owned(), "example.org".to_owned())].into(),
+                ..About::new(item::Kind::Password, 0)
+            },
+            secret: Some(vec![0, 1, 255]),
+        },
+        Request::KeyringItemSet {
+            name: "a note".into(),
+            about: About::new(item::Kind::Note, 0),
+            secret: None,
+        },
         Request::KeyringGet { name: "x".into() },
         Request::KeyringList,
         Request::KeyringRemove { name: "x".into() },

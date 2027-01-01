@@ -19,7 +19,7 @@ use radix_rt::fs::Dir;
 use radix_rt::{SYS, println};
 use spark_api::swap;
 
-use crate::{Given, POWER, run_posix};
+use crate::{Given, NETWORK, POWER, run_posix};
 
 /// The program, in the startup archive.
 const UNLOCKER: &str = "/system/commands/unlock-root";
@@ -52,7 +52,8 @@ pub fn unlock(root: &Dir) {
     if !any_luks2(root) {
         return;
     }
-    let given = Given { network: None, names: None, firewall: None, jit: None };
+    // For the key servers the disks may be bound to (ADR 0983).
+    let given = Given { network: Some(NETWORK), names: None, firewall: None, jit: None };
     match run_posix(root, UNLOCKER, &[UNLOCKER], given) {
         Ok(program) => match program.finish() {
             Ok(0) => {}

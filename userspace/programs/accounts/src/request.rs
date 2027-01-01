@@ -164,6 +164,7 @@
 
 use crate::console::Console;
 use crate::group::Members;
+use crate::item::About;
 use crate::lifecycle::LifecycleChange;
 use crate::managed::{self, AiActions, Allows, Installs, Places, RulesChange};
 use crate::policy::{self, Policy};
@@ -776,6 +777,35 @@ pub enum Request {
     /// The names of the entries in the asker's keyring: the answer is
     /// `ok` and the names, separated by tabs.
     KeyringList,
+    /// What the entries in the asker's keyring are (ADR 0986): the answer is
+    /// `ok`, and for each entry its name and what
+    /// [`About::text`](crate::item::About::text) says of it, all separated
+    /// by tabs. No secret is among it.
+    KeyringItems,
+    /// The entry `name` of the asker's keyring, whole: the answer is `ok`,
+    /// what [`About::whole_text`](crate::item::About::whole_text) says of
+    /// it, a tab, and the secret in hexadecimal.
+    KeyringItem {
+        /// The entry.
+        name: String,
+    },
+    /// Keep the entry `name` in the asker's keyring with its kind and its
+    /// details. authd keeps its dates and a password's earlier ones.
+    KeyringItemSet {
+        /// The entry's name, as [`Request::KeyringSet`]'s.
+        name: String,
+        /// Its kind and its details; the rest of it is not looked at.
+        about: About,
+        /// Its secret, or `None` to leave the one it has.
+        secret: Option<Vec<u8>>,
+    },
+    /// Whether the asker's SSH agent may serve the program `process` of
+    /// theirs (ADR 0987), which may not be one in a help screen, as the
+    /// keyring is shut there.
+    SshAgentServes {
+        /// The program's number, from its connection.
+        process: u64,
+    },
     /// Remove the entry `name` from the asker's keyring.
     KeyringRemove {
         /// The entry.
@@ -2419,6 +2449,21 @@ impl Request {
             }
             Request::KeyringGet { name } => vec![b"keyring-get", name.as_bytes()],
             Request::KeyringList => vec![b"keyring-list"],
+            Request::KeyringItems => vec![b"keyring-items"],
+            Request::SshAgentServes { process } => {
+                hexed = [process.to_string(), String::new(), String::new()];
+                vec![b"ssh-agent-serves", hexed[0].as_bytes()]
+            }
+            Request::KeyringItem { name } => vec![b"keyring-item", name.as_bytes()],
+            Request::KeyringItemSet { name, about, secret } => {
+                hexed = [about.text(), String::new(), String::new()];
+                let mut fields = vec![b"keyring-item-set", name.as_bytes(), hexed[0].as_bytes()];
+                if let Some(secret) = secret {
+                    secret_hex = hex(secret).into_bytes();
+                    fields.push(&secret_hex);
+                }
+                fields
+            }
             Request::KeyringRemove { name } => vec![b"keyring-remove", name.as_bytes()],
             Request::KeyringUnlock { password } => vec![b"keyring-unlock", password],
             Request::KeyringLock => vec![b"keyring-lock"],
@@ -2998,6 +3043,26 @@ impl Request {
             }
             [b"keyring-get", name] => Ok(Request::KeyringGet { name: text(name)? }),
             [b"keyring-list"] => Ok(Request::KeyringList),
+            [b"keyring-items"] => Ok(Request::KeyringItems),
+            [b"ssh-agent-serves", process] => {
+                let process = text(process)?.parse().map_err(|_| malformed())?;
+                Ok(Request::SshAgentServes { process })
+            }
+            [b"keyring-item", name] => Ok(Request::KeyringItem { name: text(name)? }),
+            [b"keyring-item-set", name, about, ref secret @ ..] => {
+                let about = std::str::from_utf8(about).ok().and_then(About::parse);
+                let about = about.ok_or_else(malformed)?;
+                let secret = match secret {
+                    [] => None,
+                    [secret] => {
+                        let secret = std::str::from_utf8(secret).ok().and_then(unhex);
+                        let fits = |secret: &Vec<u8>| secret.len() <= KEYRING_SECRET_MAX;
+                        Some(secret.filter(fits).ok_or_else(malformed)?)
+                    }
+                    _ => return Err(malformed()),
+                };
+                Ok(Request::KeyringItemSet { name: text(name)?, about, secret })
+            }
             [b"keyring-remove", name] => Ok(Request::KeyringRemove { name: text(name)? }),
             [b"keyring-unlock", password] => {
                 Ok(Request::KeyringUnlock { password: password.to_vec() })
@@ -3324,7 +3389,8 @@ impl Request {
             }
             Request::SshSession { proof: SshProof::Ticket(ticket), .. }
             | Request::SshEnded { ticket } => wipe(ticket),
-            Request::KeyringSet { secret, .. } => wipe(secret),
+            Request::KeyringSet { secret, .. }
+            | Request::KeyringItemSet { secret: Some(secret), .. } => wipe(secret),
             Request::HelpStart { password, .. } | Request::HelpAllowElevate { password } => {
                 wipe(password);
             }
@@ -3336,6 +3402,10 @@ impl Request {
             | Request::Forget
             | Request::KeyringGet { .. }
             | Request::KeyringList
+            | Request::KeyringItems
+            | Request::SshAgentServes { .. }
+            | Request::KeyringItem { .. }
+            | Request::KeyringItemSet { secret: None, .. }
             | Request::KeyringRemove { .. }
             | Request::KeyringLock
             | Request::KerberosTickets { .. }
@@ -3547,6 +3617,14 @@ impl std::fmt::Debug for Request {
             Request::KeyringSet { name, .. } => write!(f, "KeyringSet {{ name: {name:?} }}"),
             Request::KeyringGet { name } => write!(f, "KeyringGet {{ name: {name:?} }}"),
             Request::KeyringList => write!(f, "KeyringList"),
+            Request::KeyringItems => write!(f, "KeyringItems"),
+            Request::SshAgentServes { process } => {
+                write!(f, "SshAgentServes {{ process: {process} }}")
+            }
+            Request::KeyringItem { name } => write!(f, "KeyringItem {{ name: {name:?} }}"),
+            Request::KeyringItemSet { name, about, .. } => {
+                write!(f, "KeyringItemSet {{ name: {name:?}, kind: {:?} }}", about.kind)
+            }
             Request::KeyringRemove { name } => write!(f, "KeyringRemove {{ name: {name:?} }}"),
             Request::KeyringUnlock { .. } => write!(f, "KeyringUnlock"),
             Request::KeyringLock => write!(f, "KeyringLock"),

@@ -18,7 +18,7 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::os::fd::{AsFd, OwnedFd};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::process::ExitStatus;
@@ -32,6 +32,7 @@ use file_work::allow::{self, Asked, END_SECONDS, Refused, Running, Socket, Told}
 use file_work::lines;
 use radix_abi::process::LoginKind;
 
+use super::on_demand::{self, Rests, SOON};
 use super::{Authd, Files, Peer, ai_store, everyone, guest, runs, screens};
 use crate::proc::{self, Process};
 use crate::{signin, util};
@@ -48,13 +49,6 @@ pub(super) const FOLDER: &str = "/system/live/authd/files";
 /// The file in a person's folder that has the number of their docd's
 /// process.
 const NOTE: &str = "docd";
-
-/// A docd that ended sooner than this after its start did nothing.
-const SOON: Duration = Duration::from_secs(10);
-
-/// The longest rest after such an end: the first is a second, and each next
-/// one in a row twice as long.
-const REST_MAX: Duration = Duration::from_secs(30);
 
 /// How often authd looks for the end of what is no child of its own.
 const LOOK_AGAIN: Duration = Duration::from_secs(5);
@@ -82,10 +76,7 @@ struct Service {
     /// an earlier authd started has them.
     listeners: Option<Vec<UnixListener>>,
     docd: Option<Docd>,
-    /// How many ended soon after their start, in a row, and until when none
-    /// is started.
-    short: u32,
-    rest: Option<Instant>,
+    rests: Rests,
     /// What docd says it does.
     running: Option<Running>,
     /// What sessiond was told of that: for which screen session, and when.
@@ -147,8 +138,7 @@ impl Service {
             name: name.to_owned(),
             listeners,
             docd: None,
-            short: 0,
-            rest: None,
+            rests: Rests::default(),
             running: None,
             told: None,
             told_at: None,
@@ -157,7 +147,7 @@ impl Service {
 
     /// Whether authd waits for a connection to start docd at.
     fn waits(&self, now: Instant) -> bool {
-        self.docd.is_none() && self.rest.is_none_or(|until| until <= now)
+        self.docd.is_none() && self.rests.until(now).is_none()
     }
 
     /// Its docd ended, or could not be started, after it ran for `ran`.
@@ -165,11 +155,10 @@ impl Service {
         let was_told = self.docd.take().is_some_and(|docd| docd.ends.is_some());
         self.running = None;
         if was_told || ran >= SOON {
-            (self.short, self.rest) = (0, None);
+            self.rests.forget();
             return;
         }
-        let rest = Duration::from_secs(1 << self.short.min(5)).min(REST_MAX);
-        (self.short, self.rest) = (self.short + 1, Some(now + rest));
+        self.rests.ended(ran, now);
         // Whoever waits hears that nobody comes: their connections go with
         // the sockets, and the next docd gets others. None is taken from
         // these, since docd had them too: a program of the person's that
@@ -281,7 +270,7 @@ fn bind(user: &User) -> io::Result<Vec<UnixListener>> {
         }
     }
     let bound = |socket: Socket| {
-        let listener = bind_at(&socket.path(user.uid), user)?;
+        let listener = on_demand::bind(&socket.path(user.uid), user)?;
         if socket == Socket::Apps {
             // The first app connects before there is a docd to ask for it.
             sysapi::lineage::keep(&listener)?;
@@ -289,20 +278,6 @@ fn bind(user: &User) -> io::Result<Vec<UnixListener>> {
         Ok(listener)
     };
     Socket::ALL.into_iter().map(bound).collect()
-}
-
-/// Makes the socket of `user`'s at `path`.
-fn bind_at(path: &str, user: &User) -> io::Result<UnixListener> {
-    match fs::remove_file(path) {
-        Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
-        _ => {}
-    }
-    let listener = UnixListener::bind(path)?;
-    // Root's alone until here, as nobody else may write to it.
-    std::os::unix::fs::lchown(path, Some(user.uid), Some(user.gid))?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-    listener.set_nonblocking(true)?;
-    Ok(listener)
 }
 
 /// The number of the docd of the account `uid` by the note in its folder,
@@ -344,14 +319,17 @@ impl Authd {
         let before = self.file_services.before.clone();
         for user in files.users.entries().filter(|u| before.iter().any(|(uid, _)| *uid == u.uid)) {
             self.open_file_service(user);
+            self.open_ssh_agent(user);
         }
     }
 
     /// Makes what the programs of a session of `user`'s find in their view:
-    /// the sockets of their file service, and their served folders. Each way
-    /// to sign in does this before the first of the programs starts.
+    /// the sockets of their file service and of their SSH agent, and their
+    /// served folders. Each way to sign in does this before the first of the
+    /// programs starts.
     pub(super) fn open_for_session(&mut self, user: &User) {
         self.open_file_service(user);
+        self.open_ssh_agent(user);
         self.open_served_folders(user);
     }
 
@@ -478,11 +456,11 @@ impl Authd {
                     Ok(listeners) => service.listeners = Some(listeners),
                     Err(why) => {
                         eprintln!("authd: {why}");
-                        service.rest = Some(now + REST_MAX);
+                        service.rests.no_socket(now);
                     }
                 }
             }
-            service.rest.filter(|&until| until > now).into_iter().for_each(&mut later);
+            service.rests.until(now).into_iter().for_each(&mut later);
             match service.tell(screen, !elsewhere, now) {
                 Telling::Nothing => {}
                 Telling::Later(at) => later(at),

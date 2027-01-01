@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The DHCPv4 client of netd(8) (RFC 2131, ADR 0191): what a card says to
+//! The DHCPv4 client of netd(8), and of unlock-root(8) for a key server
+//! (RFC 2131, ADR 0191): what a card says to
 //! DHCP servers and when, with no I/O of its own, so that the tests can
 //! drive it with time of their own.
 //!
@@ -26,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use smoltcp::wire::{DhcpMessageType, DhcpOption, DhcpPacket, DhcpRepr, EthernetAddress};
 
-use crate::ip::Cidr;
+use crate::cidr::Cidr;
 
 /// The options a client asks servers for: the subnet mask, the router,
 /// the DNS servers, the domain name, the lease's times and the server's
@@ -66,7 +67,9 @@ const RETRY_MIN: Duration = Duration::from_secs(60);
 /// What a lease gives a card.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Lease {
+    /// The card's address and its network.
     pub address: Cidr,
+    /// The router to other networks.
     pub router: Option<Ipv4Addr>,
     /// Its DNS servers, at most three.
     pub dns: Vec<Ipv4Addr>,
@@ -74,10 +77,11 @@ pub struct Lease {
     pub domain: Option<String>,
     /// The server that gave it.
     pub server: Ipv4Addr,
-    /// How many seconds it lasts, [`FOREVER`] for ever, and after how
-    /// many it is renewed and rebound.
+    /// How many seconds it lasts; `u32::MAX` for ever.
     pub seconds: u32,
+    /// After how many its server is asked for more time.
     pub renew: u32,
+    /// After how many any server is.
     pub rebind: u32,
     /// Whether the server says the connection is metered: its option 43
     /// holds [`ANDROID_METERED`].
@@ -87,7 +91,7 @@ pub struct Lease {
 impl Lease {
     /// When it ends, in seconds since 1970, if it was given at `obtained`:
     /// none for a lease that lasts forever.
-    pub(crate) fn ends(&self, obtained: u64) -> Option<u64> {
+    pub fn ends(&self, obtained: u64) -> Option<u64> {
         (self.seconds != FOREVER).then(|| obtained + u64::from(self.seconds))
     }
 
@@ -124,7 +128,12 @@ pub enum Phase {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     /// Send `message` to port 67 of `to`: a server, or 255.255.255.255.
-    Send { to: Ipv4Addr, message: Vec<u8> },
+    Send {
+        /// The address it goes to.
+        to: Ipv4Addr,
+        /// The bytes of the message.
+        message: Vec<u8>,
+    },
     /// Give the card the lease's address, router and DNS servers, in
     /// place of an earlier lease's.
     Bind(Lease),
@@ -239,6 +248,7 @@ impl Client {
         client
     }
 
+    /// Where it is among them.
     pub fn phase(&self) -> Phase {
         self.phase
     }

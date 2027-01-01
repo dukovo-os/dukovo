@@ -13,9 +13,13 @@ publish.workspace = true
 [dependencies]
 # The hash that firmware measures of a program it starts.
 authenticode = { path = "../authenticode" }
+# The bindings to key servers, as Clevis has them.
+key-server = { path = "../key-server" }
 luks = { path = "../luks" }
 # What the startup image measures, and the log of it.
 measured = { path = "../../../boot/measured" }
+# An address with its network.
+netproto = { path = "../netproto" }
 radix-abi = { path = "../../../kernel/abi" }
 # The record of an encryption in place.
 radix-crypt = { path = "../../../kernel/fs/crypt" }

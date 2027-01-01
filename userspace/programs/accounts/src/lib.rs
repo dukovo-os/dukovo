@@ -31,6 +31,7 @@ pub mod group;
 pub mod guest;
 #[cfg(feature = "hash")]
 pub mod hash;
+pub mod item;
 pub mod lifecycle;
 pub mod managed;
 #[cfg(feature = "ntlm")]

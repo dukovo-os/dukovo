@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! How the volumes of the root come open: the TPM first, and then whoever
-//! is at the computer.
+//! is at the computer, or a key server on the network.
 
 use std::io;
 use std::time::Duration;
@@ -30,7 +30,7 @@ pub trait Tries {
 pub enum By {
     /// The TPM alone.
     Tpm,
-    /// What someone typed, in the place named.
+    /// What someone typed, in the place named, or a key server's answer.
     Person(String),
 }
 
@@ -45,8 +45,32 @@ pub struct Opening<'a> {
     /// How long the first answer waits that comes after too many wrong
     /// ones, and how long any does at most.
     pub delays: (Duration, Duration),
+    /// Who is asked besides the person, in a sentence for them.
+    pub also: Option<String>,
     /// Whether anyone was asked yet.
     pub asked: bool,
+}
+
+/// What comes of a question.
+enum Said {
+    /// This was typed, in the place named.
+    Typed(Zeroizing<String>, String),
+    /// The other of passphrase and PIN is wanted instead.
+    Other,
+    /// A key server opened all of the disks: the place named.
+    Open(String),
+}
+
+/// What comes of asking for the TPM's PIN.
+enum WithPin {
+    /// The secret the TPM gave for it, and where it was typed.
+    Secret(Zeroizing<Vec<u8>>, String),
+    /// The TPM takes none.
+    Failed(tpm2::Error),
+    /// The passphrase is wanted instead.
+    Passphrase,
+    /// As [`Said::Open`].
+    Open(String),
 }
 
 /// How many wrong answers are told at once; after those each takes twice as
@@ -108,12 +132,14 @@ impl Opening<'_> {
         for secret in &secrets {
             let unsealed = match secret.pin_salt {
                 None => seal::unseal(tpm, secret, ""),
-                Some(_) => match self.ask_pin(tpm, secret)? {
-                    None => return Ok(Err(None)),
-                    Some(done) => done.map(|(secret, place)| {
+                Some(_) => match self.ask_pin(members, tpm, secret)? {
+                    WithPin::Secret(secret, place) => {
                         by = By::Person(place);
-                        secret
-                    }),
+                        Ok(secret)
+                    }
+                    WithPin::Failed(err) => Err(err),
+                    WithPin::Passphrase => return Ok(Err(None)),
+                    WithPin::Open(place) => return Ok(Ok(By::Person(place))),
                 },
             };
             match unsealed {
@@ -130,29 +156,31 @@ impl Opening<'_> {
         Ok(Err(Some("This computer's TPM did not open all of its disks.".into())))
     }
 
-    /// The secret that the TPM gives for a PIN, and where that was typed;
-    /// `None` if the passphrase is wanted instead.
-    #[expect(clippy::type_complexity, reason = "three ends, each used once")]
-    fn ask_pin(
+    /// The secret that the TPM gives for a PIN.
+    fn ask_pin<S: Store>(
         &mut self,
+        members: &mut [Member<S>],
         tpm: &mut Tpm,
         secret: &tokens::Secret,
-    ) -> io::Result<Option<Result<(Zeroizing<Vec<u8>>, String), tpm2::Error>>> {
+    ) -> io::Result<WithPin> {
         let mut wrong = None;
         // No delays here: the TPM itself counts wrong PINs.
         loop {
             let question =
                 Question { what: What::Pin, why: None, wrong: wrong.take(), other: true };
-            let answer = self.ask(&question)?;
-            let Reply::Secret(pin) = answer.reply else { return Ok(None) };
+            let (pin, place) = match self.ask(members, question)? {
+                Said::Typed(pin, place) => (pin, place),
+                Said::Other => return Ok(WithPin::Passphrase),
+                Said::Open(place) => return Ok(WithPin::Open(place)),
+            };
             if pin.is_empty() {
                 continue;
             }
             self.people.tell(&Tell::Trying);
             match seal::unseal(tpm, secret, &pin) {
-                Ok(secret) => return Ok(Some(Ok((secret, answer.place)))),
+                Ok(secret) => return Ok(WithPin::Secret(secret, place)),
                 Err(tpm2::Error::Pin) => wrong = Some("That PIN is not right.".to_owned()),
-                Err(err) => return Ok(Some(Err(err))),
+                Err(err) => return Ok(WithPin::Failed(err)),
             }
         }
     }
@@ -172,14 +200,17 @@ impl Opening<'_> {
                 wrong: wrong.take(),
                 other: false,
             };
-            let answer = self.ask(&question)?;
-            let Reply::Secret(typed) = answer.reply else { continue };
+            let (typed, place) = match self.ask(members, question)? {
+                Said::Typed(typed, place) => (typed, place),
+                Said::Other => continue,
+                Said::Open(place) => return Ok(By::Person(place)),
+            };
             if typed.is_empty() {
                 continue;
             }
             self.people.tell(&Tell::Trying);
             match open_typed(members, &typed, self.memory_kib) {
-                Ok(()) => return Ok(By::Person(answer.place)),
+                Ok(()) => return Ok(By::Person(place)),
                 Err(said) => wrong = Some(said),
             }
             times += 1;
@@ -190,12 +221,38 @@ impl Opening<'_> {
         }
     }
 
-    fn ask(&mut self, question: &Question) -> io::Result<crate::people::Answer> {
+    /// Asks `question`, with who is asked besides, and tries on `members`
+    /// what a key server gives meanwhile. That may open one disk of a mirror
+    /// whose other has another key.
+    fn ask<S: Store>(
+        &mut self,
+        members: &mut [Member<S>],
+        mut question: Question,
+    ) -> io::Result<Said> {
         if !self.asked {
             self.tries.waiting();
             self.asked = true;
         }
-        self.people.ask(question)
+        let why = [question.why.take(), self.also.clone()];
+        question.why = why.into_iter().flatten().reduce(|one, other| format!("{one} {other}"));
+        loop {
+            let answer = self.people.ask(&question)?;
+            match answer.reply {
+                Reply::Secret(typed) => return Ok(Said::Typed(typed, answer.place)),
+                Reply::Other | Reply::PowerOff => return Ok(Said::Other),
+                Reply::Key(key) => {
+                    let opened = open_all(members, Secret::Random(&key), self.memory_kib);
+                    if members.iter().all(Member::is_open) {
+                        return Ok(Said::Open(answer.place));
+                    }
+                    if let Err(err) = opened {
+                        println!("unlock-root: no disk opens {}: {err}", answer.place);
+                    }
+                    // What was wrong with an answer was said once.
+                    question.wrong = None;
+                }
+            }
+        }
     }
 }
 

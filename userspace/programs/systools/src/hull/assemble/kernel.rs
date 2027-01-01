@@ -35,6 +35,7 @@ use radix_abi::network_space::{self, SpaceProtocol};
 use radix_abi::process::{self, ExecFilterFlags, LimitKind, NamespaceKind, PipeFlags};
 use radix_abi::resource_domain::{self, OomClass};
 use radix_abi::{Status, number_space, startup};
+use sysapi::cards::through_slots;
 use sysapi::kernel::{io_error, new_descriptor, slot_of};
 
 use super::{Failed, GIVEN, NotRun, READ_ONLY, Spaces, System};
@@ -43,7 +44,6 @@ use crate::hull::places::{self, Link, PlaceSpec, Route, SegmentSpec};
 use crate::hull::plan::{CpuCap, Protocol, Publish};
 use crate::hull::stats::Figures;
 use crate::hull::top::{Files, Record};
-use crate::ip::through_slots;
 use crate::proc;
 use crate::signin::{self, Spares};
 use crate::sys::{SYS, status_name};

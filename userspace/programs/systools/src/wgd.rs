@@ -50,6 +50,7 @@ use boringtun::x25519;
 use radix_abi::Status;
 use radix_abi::network::{self, Ipv6Flags, Ipv6Settings, LinkKind};
 use radix_abi::process::PipeFlags;
+use sysapi::cards::through_slots;
 use sysapi::poll::PollFd;
 use sysapi::signal::{self, Caught};
 
@@ -341,7 +342,7 @@ fn make_tunnel(name: &str) -> Result<u32, String> {
 fn open_tunnel(index: u32) -> Result<File, String> {
     let flags = PipeFlags(PipeFlags::NON_BLOCKING.bits() | PipeFlags::CLOSE_ON_EXEC.bits());
     let opened = sysapi::kernel::new_descriptor(|slot| {
-        ip::through_slots(|via| network::open_tunnel(&SYS, via, slot, index, flags))
+        through_slots(|via| network::open_tunnel(&SYS, via, slot, index, flags))
     });
     match opened {
         Ok(fd) => Ok(File::from(fd)),

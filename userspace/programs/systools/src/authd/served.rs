@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::ExitStatus;
 use std::time::{Duration, Instant};
@@ -34,6 +34,7 @@ use file_work::served::{END_SECONDS, Folder, Told};
 use file_work::shared::Off;
 use radix_abi::{directory, startup};
 
+use super::on_demand::{self, Rests, SOON, remove_socket};
 use super::{Authd, Files, guest, managing};
 use crate::sys::SYS;
 use crate::{signin, util};
@@ -41,13 +42,6 @@ use crate::{signin, util};
 mod asked;
 mod connection;
 mod phones;
-
-/// A server that ended sooner than this after its start did nothing.
-const SOON: Duration = Duration::from_secs(10);
-
-/// The longest rest after such an end: the first is a second, and each next
-/// one in a row twice as long.
-const REST_MAX: Duration = Duration::from_secs(30);
 
 /// The served folders of the people who are signed in.
 #[derive(Default)]
@@ -68,10 +62,7 @@ struct Served {
     server: Option<Server>,
     /// How many servers it had.
     servers: u64,
-    /// How many of them ended soon after their start, in a row, and until
-    /// when none is started.
-    short: u32,
-    rest: Option<Instant>,
+    rests: Rests,
 }
 
 /// A program that serves a folder, a child of authd's.
@@ -175,21 +166,20 @@ impl Served {
         connection::begin(&connection, &root, (user.uid, user.gid))?;
         let listener = bind(user, folder)?;
         signin::served::place(user.uid, folder.name(), root);
-        let (server, rest) = (None, None);
         let person = user.name.clone();
         Ok(Served {
             person,
             connection,
             listener: Some(listener),
-            server,
+            server: None,
             servers: 0,
-            short: 0,
-            rest,
+            rests: Rests::default(),
         })
     }
 
+    /// Whether no server is started yet, as the last ones ended so soon.
     fn rests(&self, now: Instant) -> bool {
-        self.rest.is_some_and(|until| until > now)
+        self.rests.until(now).is_some()
     }
 
     /// Its server ended, or could not be started, after it ran for `ran`.
@@ -197,17 +187,12 @@ impl Served {
     fn ended(&mut self, ran: Duration, in_peace: bool, now: Instant) -> io::Result<()> {
         self.server = None;
         if in_peace {
-            (self.short, self.rest) = (0, None);
+            self.rests.forget();
         } else {
             // Who waits at its socket hears that nobody comes, and the next
             // server gets another socket.
             self.listener = None;
-            if ran >= SOON {
-                (self.short, self.rest) = (0, None);
-            } else {
-                let rest = Duration::from_secs(1 << self.short.min(5)).min(REST_MAX);
-                (self.short, self.rest) = (self.short + 1, Some(now + rest));
-            }
+            self.rests.ended(ran, now);
         }
         // What the server was asked and did not answer.
         connection::resend(&self.connection)
@@ -220,33 +205,19 @@ fn bind(user: &User, folder: Folder) -> io::Result<UnixListener> {
         Err(err) if err.kind() != io::ErrorKind::AlreadyExists => return Err(err),
         _ => {}
     }
-    let path = folder.socket(user.uid);
-    remove_socket(&path)?;
-    let listener = UnixListener::bind(&path)?;
-    // Root's alone until here, as nobody else may write to it.
-    std::os::unix::fs::lchown(&path, Some(user.uid), Some(user.gid))?;
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-    listener.set_nonblocking(true)?;
-    Ok(listener)
-}
-
-fn remove_socket(path: &str) -> io::Result<()> {
-    match fs::remove_file(path) {
-        Err(err) if err.kind() != io::ErrorKind::NotFound => Err(err),
-        _ => Ok(()),
-    }
+    on_demand::bind(&folder.socket(user.uid), user)
 }
 
 impl ServedFolders {
     /// What authd waits on now, in order. While a folder rests its calls
     /// are taken all the same, to fail them.
-    pub(super) fn waiting(&self) -> Vec<((u32, Folder), Waits, BorrowedFd<'_>)> {
+    pub(super) fn waiting(&self, now: Instant) -> Vec<((u32, Folder), Waits, BorrowedFd<'_>)> {
         let all = self.of.iter().flat_map(|(&which, served)| {
             if let Some(server) = &served.server {
                 let link = server.is_heard.then(|| (which, Waits::Link, server.link.as_fd()));
                 return [link, None];
             }
-            let listener = served.listener.as_ref().filter(|_| served.rest.is_none());
+            let listener = served.listener.as_ref().filter(|_| !served.rests(now));
             let socket = listener.map(|listener| (which, Waits::Socket, listener.as_fd()));
             [Some((which, Waits::Connection, served.connection.as_fd())), socket]
         });
@@ -425,18 +396,16 @@ impl Authd {
                 let _ = remove_socket(&folder.socket(uid));
                 return false;
             }
-            if served.rests(now) {
-                served.rest.into_iter().for_each(&mut later);
+            if let Some(until) = served.rests.until(now) {
+                later(until);
                 return true;
             }
-            served.rest = None;
             if served.listener.is_none() {
                 match bind_for(uid, folder) {
                     Ok(listener) => served.listener = Some(listener),
                     Err(why) => {
                         eprintln!("authd: the socket {}: {why}", folder.socket(uid));
-                        served.rest = Some(now + REST_MAX);
-                        later(now + REST_MAX);
+                        later(served.rests.no_socket(now));
                     }
                 }
             }

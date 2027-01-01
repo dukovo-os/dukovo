@@ -21,6 +21,8 @@ const ROOT: &str = "0f9e7c52-8f0a-4a5d-9e8c-1f2e3d4c5b6a";
 /// Answers in turn with what it has, and keeps what it was asked and told.
 #[derive(Default)]
 struct Script {
+    /// What a key server gives before anybody types.
+    keys: VecDeque<&'static [u8]>,
     replies: VecDeque<Option<String>>,
     asked: Vec<Question>,
     told: Vec<Tell>,
@@ -29,6 +31,10 @@ struct Script {
 impl People for Script {
     fn ask(&mut self, question: &Question) -> io::Result<Answer> {
         self.asked.push(question.clone());
+        if let Some(key) = self.keys.pop_front() {
+            let reply = Reply::Key(Zeroizing::new(key.to_vec()));
+            return Ok(Answer { place: "by the key server".into(), reply });
+        }
         let reply = match self.replies.pop_front().ok_or(io::ErrorKind::NotFound)? {
             Some(text) => Reply::Secret(Zeroizing::new(text)),
             None => Reply::Other,
@@ -75,6 +81,7 @@ struct Start {
     members: Vec<Member<Memory>>,
     people: Script,
     count: Count,
+    also: Option<String>,
 }
 
 impl Start {
@@ -85,6 +92,7 @@ impl Start {
             members: members.into_iter().map(read).collect(),
             people: Script { replies, ..Script::default() },
             count: Count::default(),
+            also: None,
         }
     }
 
@@ -94,6 +102,7 @@ impl Start {
             tries: &mut self.count,
             memory_kib: 1 << 20,
             delays: (Duration::ZERO, Duration::ZERO),
+            also: self.also.clone(),
             asked: false,
         };
         opening.open(&mut self.members, tpm)
@@ -150,6 +159,28 @@ fn a_passphrase_is_asked_for_until_it_is_right() {
     }
     let mut start = Start::of(start.members, &[]);
     assert!(start.open(Err(&absent)).is_err() && !start.is_open());
+}
+
+#[test]
+fn a_key_server_opens_every_disk_beside_whoever_types() {
+    let mut disks = disks().0;
+    let absent = tpm2::Error::Absent;
+    // Recovery's token stands for any that names a keyslot.
+    disks[0].add(b"first", Token::Recovery).unwrap();
+    disks[1].add(b"second", Token::Recovery).unwrap();
+    let mut start = Start::of(disks, &[]);
+    start.also = Some("The key server is asked, too.".into());
+    start.people.keys = [&b"another"[..], b"first", b"second"].into();
+    assert_eq!(start.open(Err(&absent)).unwrap(), By::Person("by the key server".into()));
+    assert!(start.is_open());
+    assert_eq!(start.whys(), [Some("The key server is asked, too."); 3]);
+    assert_eq!(start.wrongs(), [None; 3]);
+
+    // One that opens half of the mirror leaves the rest to the passphrase.
+    let mut start = Start::of(start.members, &[Some("one")]);
+    start.people.keys = [&b"first"[..]].into();
+    assert_eq!(start.open(Err(&absent)).unwrap(), here());
+    assert!(start.is_open());
 }
 
 #[test]
@@ -214,6 +245,15 @@ fn a_pin_is_asked_for_and_can_be_done_without() {
     let whats: Vec<What> = start.people.asked.iter().map(|asked| asked.what).collect();
     assert_eq!(whats, [What::Pin, What::Passphrase]);
     assert_eq!(start.count.0, ["waiting", "going on"]);
+
+    // A key server answers while the PIN is asked for.
+    for member in &mut start.members {
+        member.add(b"key", Token::Recovery).unwrap();
+    }
+    let mut start = Start::of(start.members, &[]);
+    start.people.keys = [&b"key"[..]].into();
+    assert_eq!(start.open(Ok(&mut tpm)).unwrap(), By::Person("by the key server".into()));
+    assert!(start.is_open() && start.people.asked[0].what == What::Pin);
 
     // Until the TPM takes no more: the passphrase still opens it.
     let mut start = Start::of(start.members, &[Some("1"), Some("1"), Some("1"), Some("one")]);
