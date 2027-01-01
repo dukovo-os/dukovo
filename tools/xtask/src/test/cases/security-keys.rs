@@ -95,7 +95,7 @@ fn converse(
         }
         // The prompt as `answer_prompt` reads it, and how far down it is: a
         // question already answered is not answered again.
-        let (waits, last) = prompt_waits(&screen, ":");
+        let (waits, last) = prompt_waits(&without_hint(&screen), ":");
         let question = (shown.len(), last.to_lowercase());
         if waits
             && question != answered
@@ -110,6 +110,16 @@ fn converse(
         }
         std::thread::sleep(Duration::from_millis(300));
     }
+}
+
+/// The lines of `screen` without the hint that a password question has
+/// beside it while a security key would answer as well.
+fn without_hint(screen: &[String]) -> Vec<String> {
+    let before = |line: &String| match line.split_once(words::TAB_FOR_KEY) {
+        Some((question, _)) => question.to_string(),
+        None => line.clone(),
+    };
+    screen.iter().map(before).collect()
 }
 
 /// The number that follows `prefix` at the start of `line`.
