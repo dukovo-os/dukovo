@@ -63,3 +63,6 @@ dialog.sheet .dialog-head { border-radius: 0; }
 @media (prefers-reduced-motion: reduce) {
   .dk .meter.wait i { margin-left: 0; width: 100%; }
 }
+/* What an app asks for (ADR 1430): the warning's words in its colour, and an ID that wraps. */
+.permission-asks { color: var(--warn); overflow-wrap: anywhere; }
+.dialog-body > .rows dd { overflow-wrap: anywhere; }

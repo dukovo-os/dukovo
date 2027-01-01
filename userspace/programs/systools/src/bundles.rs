@@ -92,6 +92,7 @@ use self::minisign::{PublicKey, SecretKey};
 use self::protocol::{Answer, Available, Request, Shown};
 use self::registry::Place;
 use crate::args::{Arg, Args};
+use crate::authd::console::permission as from_console;
 use crate::util::{self, Fail, fail, usage};
 
 const USAGE: &str =
@@ -409,6 +410,10 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         (Some("history"), [id]) => history(Some(checked(id)?)),
         (Some("grant"), [id, permission, words @ ..]) => grant(id, permission, words),
         (Some("revoke"), [id, permission]) => revoke(id, permission),
+        (Some(from_console::WORDS), [uid, id, permission]) => permission_words(uid, id, permission),
+        (Some(from_console::GIVE), [uid, id, permission, list]) => {
+            permission_give(uid, id, permission, list)
+        }
         _ => Err(usage(USAGE.into())),
     }
 }
@@ -1745,7 +1750,45 @@ fn revoke(id: &str, permission: &str) -> Result<i32, Fail> {
     said(&Request::Revoke { id: id.into(), permission: permission.into() })
 }
 
-/// Sends a grant or a revoke, and says what came of it.
+/// `bundle permission-words UID ID PERMISSION`, which authd(8) runs for the
+/// web console: prints what the question whether an app may have a
+/// permission says to an account, as one JSON document (ADR 1430).
+fn permission_words(uid: &str, id: &str, permission: &str) -> Result<i32, Fail> {
+    let uid = account_number(uid)?;
+    let request = Request::PermissionWords { uid, id: id.into(), permission: permission.into() };
+    let (_stream, mut input) = ask(&request, None).map_err(fail)?;
+    loop {
+        match answer(&mut input)? {
+            Answer::Document(text) => println!("{text}"),
+            Answer::Ok(_) => return Ok(0),
+            Answer::Error(why) => {
+                eprintln!("bundle: {why}");
+                return Ok(1);
+            }
+            _ => return Err(fail("bundled answered out of turn".into())),
+        }
+    }
+}
+
+/// `bundle permission-give UID ID PERMISSION LIST`, which authd(8) runs once
+/// a person proved in the web console that they allow this: has bundled
+/// keep it. Run by anybody else it gives nothing, as bundled asks authd
+/// whether it started this very process for it.
+fn permission_give(uid: &str, id: &str, permission: &str, list: &str) -> Result<i32, Fail> {
+    said(&Request::PermissionGive {
+        uid: account_number(uid)?,
+        id: id.into(),
+        permission: permission.into(),
+        list: list.into(),
+    })
+}
+
+/// The account's number that `text` is.
+fn account_number(text: &str) -> Result<u32, Fail> {
+    text.parse().map_err(|_| usage(format!("{text} is no account's number")))
+}
+
+/// Sends a grant, a yes or a revoke, and says what came of it.
 fn said(request: &Request) -> Result<i32, Fail> {
     let (_stream, mut input) = ask(request, None).map_err(fail)?;
     match answer(&mut input)? {

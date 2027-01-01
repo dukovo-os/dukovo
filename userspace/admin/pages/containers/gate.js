@@ -8,10 +8,6 @@
 
 import { h, icon } from '../../dom.js';
 import { askToUnlock, isUnlocked } from '../../unlock.js';
-import { copyBox } from '../services/cards.js';
-
-/** The command that lets an account run Podman; it is asked at the machine's own console alone. */
-export const GRANT_COMMAND = 'bundle grant io.podman.podman runs-with-your-access';
 
 /** The page of the Podman bundle, where it is installed. */
 export const PODMAN_PAGE = '/apps/io.podman.podman';
@@ -22,8 +18,9 @@ export const isPodmanError = (error) => error?.id === 'CTR-101' || error?.id ===
 /** Whether the machine's containers may be read now by `session`. */
 export const mayReadMachine = (session) => session.admin === true && isUnlocked();
 
-/** The words and the way out for a CTR-101 or CTR-102 `error`, for `session`. */
-export function podmanWords(error, session) {
+/** The words and the way out for a CTR-101 or CTR-102 `error`, about the containers of `whose`: 'mine' or 'machine'. */
+export function podmanWords(error, view, whose) {
+  const { session } = view;
   if (error.id === 'CTR-101') {
     return h('div', { class: 'ct-podman' },
       h('p', {}, 'Podman is not installed for everyone on this machine, so there are no containers to show.'),
@@ -31,9 +28,20 @@ export function podmanWords(error, session) {
         ? h('a', { class: 'btn small default', href: PODMAN_PAGE }, 'Install Podman')
         : 'An administrator can install it on the Apps page.'));
   }
-  return h('div', { class: 'ct-podman' },
-    h('p', {}, 'This account is not allowed to run Podman with its access yet. The question is asked only at the machine\'s own console: sign in there and run this once.'),
-    copyBox(GRANT_COMMAND, 'At the machine\'s own console'));
+  const machine = whose === 'machine';
+  const sentence = `Podman needs your permission before it first runs with ${machine ? 'the machine\'s' : 'your'} access.`;
+  // Root's access is an administrator's to give.
+  if (machine && !session.admin) return h('div', { class: 'ct-podman' }, h('p', {}, 'An administrator has not yet let Podman run with the machine\'s access.'));
+  const button = h('button', { class: 'btn small default', type: 'button', 'data-focus': `allow:${whose}` }, 'Allow Podman…');
+  button.addEventListener('click', async () => {
+    const { askPermission } = await import('../../permission.js');
+    const asked = { whose, id: 'io.podman.podman', permission: 'runs-with-your-access', name: 'Podman' };
+    if (await askPermission(view, asked)) {
+      const here = globalThis.location;
+      view.go(here ? `${here.pathname}${here.search}` : view.path, { replace: true });
+    }
+  });
+  return h('div', { class: 'ct-podman' }, h('p', {}, sentence), button);
 }
 
 /** The line that stands for the machine's containers while the console is locked, with the button that unlocks it. */

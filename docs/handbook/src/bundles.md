@@ -230,6 +230,10 @@ holds it now. `bundle grant` gives one back, or gives less than the app
 asks, such as your documents to read only; it asks you on the console
 first, so no program can give itself anything.
 
+Where there is no screen to ask on, such as over SSH, the web console can allow
+what an app asks on first use or with a warning (see
+[Allowing an app](web-console.md#allowing-an-app)).
+
 Command-line tools such as ripgrep run with your own access, as on
 Linux, because searching your files is their job. The sheet says so
 plainly, and the first run of such a command asks, with a warning,

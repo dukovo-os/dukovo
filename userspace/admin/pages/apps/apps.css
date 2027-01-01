@@ -20,7 +20,7 @@
 /* The line over the table, and a button with the command under it */
 .apps-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .571rem 1.143rem; }
 .apps-tools p { margin: 0; }
-.apps-action { display: flex; flex-direction: column; gap: .286rem; align-items: flex-start; min-width: 0; }
+.apps-action, .apps-permission { display: flex; flex-direction: column; gap: .286rem; align-items: flex-start; min-width: 0; }
 .apps-empty { margin: 0; padding: 1.143rem; border: 1px dashed var(--border); border-radius: .429rem; }
 
 /* The table: an app's mark, its name and ID, and what is to be done about it */
@@ -53,6 +53,11 @@ a.apps-who:hover b, a.apps-who:focus-visible b { text-decoration: underline; }
 .apps-panel h3 { font: 600 .929rem var(--font-ui); margin: 0; }
 .apps-panel .rows dd { overflow-wrap: anywhere; }
 .apps-lines { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: .143rem; }
+.apps-permission:empty { display: none; }
+.apps-permission + .apps-permission { margin-top: .571rem; }
+/* The gap is the line's, so that a button on the next line starts where the text does. */
+.apps-permission .btn.link { padding: 0; }
+.apps-gap { word-spacing: .429rem; }
 .apps-lines code { font: .893rem var(--font-mono); }
 .apps-sheet { margin: 0; padding: .571rem .714rem; max-height: 14rem; overflow: auto; border: 1px solid var(--border); border-radius: .357rem; background: var(--sunken); }
 .apps-buttons { display: flex; flex-direction: column; gap: .571rem; }

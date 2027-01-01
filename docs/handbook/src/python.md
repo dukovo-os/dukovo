@@ -19,7 +19,8 @@ $ elevate bundle install --for-everyone org.python.python
 Its commands are `python3` and `pip3`, also named `python` and `pip`.
 The first time you run one, Dukovo asks whether it may run with your
 access, as for any command of the catalog's that does; answer `A` to
-allow it always.
+allow it always. Over SSH, allow it first in the web console (see
+[Allowing an app](web-console.md#allowing-an-app)).
 
 ```
 $ python3 -c 'import sys; print(sys.platform, sys.version)'
@@ -67,9 +68,9 @@ ansible-core 2.22 on, the first release whose modules run under Python
 3.15. Give it the path of the line,
 `ansible_python_interpreter=/applications/python@3.15/bin/python3`,
 in its inventory, for Python installed for everyone. Run by its path,
-`python3` asks nothing; by its name, its first run asks at a console
-whether it may run with your access, and Ansible's SSH session has no
-console to ask at.
+`python3` asks nothing; by its name, its first run asks whether it may run
+with your access, and Ansible's SSH session cannot be asked. Allow it first in
+the web console, or at the machine's own screen.
 
 ## Installing packages
 

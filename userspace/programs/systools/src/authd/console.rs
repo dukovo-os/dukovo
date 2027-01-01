@@ -67,7 +67,7 @@ use std::os::fd::OwnedFd;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use accounts::User;
-use accounts::console::{Assertion, Console, Proof, Purpose, from_hex};
+use accounts::console::{Allowing, Assertion, Console, Proof, Purpose, from_hex};
 use accounts::request::{self, Answer, hex};
 use accounts::signins::{self, Event, Seat};
 use ring::digest;
@@ -167,6 +167,8 @@ pub(super) struct State {
     /// The passes given to the MCP clients that connect over SSH
     /// (ADR 0690).
     passes: clients::Passes,
+    /// The yeses to apps' permissions that were proved (ADR 1430).
+    yeses: permission::Yeses,
 }
 
 /// A sign-in under way: whose, from where, for which admind, and how far.
@@ -243,8 +245,29 @@ enum For {
     Alone(String),
     /// Unlocking the session with this ID.
     Unlock(String),
+    /// Allowing an app a permission from the session with this ID.
+    Permission(String, Allowing),
     /// Adding a passkey to this account.
     Adding(String),
+}
+
+impl For {
+    /// What it is for, in the audit log's words, before "of NAME's".
+    fn for_what(&self) -> String {
+        match self {
+            For::SignIn(_) | For::Alone(_) => "for a web console sign-in".into(),
+            For::Unlock(session) => {
+                format!("to unlock the web console session {}", short(session))
+            }
+            For::Permission(session, allowing) => format!(
+                "to allow {} {} in the web console session {}",
+                shown(&allowing.id),
+                shown(&allowing.permission),
+                short(session)
+            ),
+            For::Adding(_) => "to add one to the account".into(),
+        }
+    }
 }
 
 /// A passkey challenge given out.
@@ -254,6 +277,13 @@ struct Challenge {
     /// The process it was given to, which alone may answer it.
     process: u64,
     given: Instant,
+}
+
+impl Challenge {
+    /// Whether it was given for `purpose`, for a browser at `relying_party`.
+    fn answers(&self, purpose: &For, relying_party: &str) -> bool {
+        self.purpose == *purpose && self.relying_party == relying_party
+    }
 }
 
 /// An authenticator app being added: its secret, until its first code
@@ -336,9 +366,10 @@ impl State {
             Console::Code { ticket, .. } => {
                 self.sign_ins.get(ticket).map(|s| (s.name.clone(), web_source(&s.from)))
             }
-            Console::Unlock { session, proof: Proof::Password(_) | Proof::Code(_) } => {
-                self.live.get(session).map(|l| (l.name.clone(), web_source(&l.from)))
-            }
+            Console::Unlock { session, proof: Proof::Password(_) | Proof::Code(_) }
+            | Console::PermissionGive {
+                session, proof: Proof::Password(_) | Proof::Code(_), ..
+            } => self.live.get(session).map(|l| (l.name.clone(), web_source(&l.from))),
             Console::Token { token, from } => {
                 Some((token_owner(token).map_or("", |(owner, _)| owner).into(), web_source(from)))
             }
@@ -1095,7 +1126,7 @@ impl Authd {
                 self.console_new_password(files, ticket, password, peer, now)
             }
             Console::Challenge { purpose, relying_party } => {
-                self.console_challenge(purpose, relying_party, peer, now)
+                self.console_challenge(files, purpose, relying_party, peer, now)
             }
             Console::Passkey { purpose, assertion } => {
                 self.console_passkey(files, purpose, assertion, peer, now)
@@ -1189,6 +1220,22 @@ impl Authd {
             Console::ClientStart { token } => self.console_client_start(i, files, token, now),
             Console::ClientRead { token, action, arguments } => {
                 self.console_client_read(i, files, token, action, arguments, now)
+            }
+            Console::PermissionWords { session, machine, id, permission } => {
+                let what = (*machine, id.as_str(), permission.as_str());
+                self.console_permission_words(i, files, session, what, now)
+            }
+            Console::PermissionGive { session, allowing, proof } => {
+                self.console_permission_give(i, files, session, allowing, proof, peer, now)
+            }
+            Console::PermissionProven { process, uid, id, permission, list } => {
+                let allowing = Allowing {
+                    machine: *uid == 0,
+                    id: id.clone(),
+                    permission: permission.clone(),
+                    list: list.clone(),
+                };
+                self.console_permission_proven(*process, *uid, &allowing, now)
             }
             Console::ClientsAll => Self::console_clients_all(now),
             Console::ClientRemoveOf { owner, name } => {
@@ -1429,6 +1476,7 @@ impl Authd {
     /// known.
     fn console_challenge(
         &mut self,
+        files: &Files,
         purpose: &Purpose,
         relying_party: &str,
         peer: Peer,
@@ -1453,6 +1501,12 @@ impl Authd {
                 Some(live) => (For::Unlock(session.clone()), Some(live.name.clone())),
                 None => return no(NO_SESSION, now),
             },
+            Purpose::Permission(session, allowing) => {
+                match self.permission_challenge(files, session, allowing, now) {
+                    Ok((purpose, name)) => (purpose, Some(name)),
+                    Err(why) => return no(why, now),
+                }
+            }
         };
         let mut words = Vec::new();
         if let Some(name) = name {
@@ -1752,71 +1806,10 @@ impl Authd {
         if !files.user(&name).is_some_and(|user| accounts::is_admin(user, &files.groups)) {
             return no(format!("{name} is not an administrator, and makes no changes"), now);
         }
-        let how = match proof {
-            Proof::Password(password) => {
-                let source = web_source(&from);
-                if let Err(refused) =
-                    self.check_password_from(files, &name, password, source, peer, now)
-                {
-                    return refused;
-                }
-                "password".to_string()
-            }
-            Proof::Code(code) => {
-                let mut store = match Store::read(&name) {
-                    Ok(store) => store,
-                    Err(why) => return no(why, now),
-                };
-                let typed = std::str::from_utf8(code).unwrap_or_default();
-                match store.take_code(typed, unix_now(), false) {
-                    Ok(how) => {
-                        if let Err(why) = store.write(&name) {
-                            return no(why, now);
-                        }
-                        self.wrong.remove(&(name.clone(), web_source(&from)));
-                        how
-                    }
-                    Err(CodeRefusal::NotACode) => {
-                        return no("unlocking takes the app's 6 digits", now);
-                    }
-                    Err(_) => {
-                        let (count, next) = self.counted(&name, web_source(&from), now);
-                        audit!(
-                            "a wrong app code to unlock {name}'s web console session {}; {count} \
-                             in a row",
-                            short(session)
-                        );
-                        return (Answer::Refused("that code is not right".into()), next);
-                    }
-                }
-            }
-            Proof::Passkey(assertion) => {
-                let Some(challenge) = self.console.take_challenge(&assertion.challenge, peer, now)
-                else {
-                    return no(NO_CHALLENGE, now);
-                };
-                if challenge.purpose != For::Unlock(session.into())
-                    || challenge.relying_party != assertion.relying_party
-                {
-                    return no(NOT_FOR_THIS, now);
-                }
-                let mut store = match Store::read(&name) {
-                    Ok(store) => store,
-                    Err(why) => return no(why, now),
-                };
-                match store.use_passkey(assertion, true, unix_now()) {
-                    Ok(passkey) => {
-                        if let Err(why) = store.write(&name) {
-                            return no(why, now);
-                        }
-                        format!("passkey \"{}\"", shown(&passkey))
-                    }
-                    Err(why) => {
-                        audit!("refused a passkey of {name}'s to unlock: {why}");
-                        return no(why, now);
-                    }
-                }
-            }
+        let purpose = For::Unlock(session.into());
+        let how = match self.proved(files, (&name, &from), &purpose, proof, peer, now) {
+            Ok(how) => how,
+            Err(refused) => return refused,
         };
         let until = now + elevate::UNLOCKED_FOR;
         if let Some(live) = self.console.live.get_mut(session) {
@@ -1824,6 +1817,69 @@ impl Authd {
         }
         audit!("{name} unlocked the web console session {} for 15 minutes ({how})", short(session));
         (Answer::Done(unix_at(now, until).to_string()), now)
+    }
+
+    /// Checks `proof` that `name`, whose console session came `from` its
+    /// address, is there, for `purpose`: how they proved it, for the audit
+    /// log. A wrong password or code counts as one at a sign-in, and a
+    /// passkey answers only a challenge given for the same purpose.
+    ///
+    /// # Errors
+    ///
+    /// The refusal, and when it is told.
+    fn proved(
+        &mut self,
+        files: &Files,
+        (name, from): (&str, &str),
+        purpose: &For,
+        proof: &Proof,
+        peer: Peer,
+        now: Instant,
+    ) -> Result<String, (Answer, Instant)> {
+        match proof {
+            Proof::Password(password) => {
+                self.check_password_from(files, name, password, web_source(from), peer, now)?;
+                Ok("password".into())
+            }
+            Proof::Code(code) => {
+                let mut store = Store::read(name).map_err(|why| no(why, now))?;
+                let typed = std::str::from_utf8(code).unwrap_or_default();
+                match store.take_code(typed, unix_now(), false) {
+                    Ok(how) => {
+                        store.write(name).map_err(|why| no(why, now))?;
+                        self.wrong.remove(&(name.into(), web_source(from)));
+                        Ok(how)
+                    }
+                    Err(CodeRefusal::NotACode) => {
+                        Err(no("this takes the 6 digits of the app's code", now))
+                    }
+                    Err(_) => {
+                        let (count, next) = self.counted(name, web_source(from), now);
+                        audit!(
+                            "a wrong app code {} of {name}'s; {count} in a row",
+                            purpose.for_what()
+                        );
+                        Err((Answer::Refused("that code is not right".into()), next))
+                    }
+                }
+            }
+            Proof::Passkey(assertion) => {
+                let challenge = self
+                    .console
+                    .take_challenge(&assertion.challenge, peer, now)
+                    .ok_or_else(|| no(NO_CHALLENGE, now))?;
+                if !challenge.answers(purpose, &assertion.relying_party) {
+                    return Err(no(NOT_FOR_THIS, now));
+                }
+                let mut store = Store::read(name).map_err(|why| no(why, now))?;
+                let passkey = store.use_passkey(assertion, true, unix_now()).map_err(|why| {
+                    audit!("refused a passkey {} of {name}'s: {why}", purpose.for_what());
+                    no(why, now)
+                })?;
+                store.write(name).map_err(|why| no(why, now))?;
+                Ok(format!("passkey \"{}\"", shown(&passkey)))
+            }
+        }
     }
 
     /// `console-token`: whether a call's API token is one, and what it
@@ -2382,6 +2438,7 @@ pub(super) fn token_remove_of(files: &Files, name: &str, token: &str, peer: Peer
 
 pub(crate) mod clients;
 mod follow;
+pub(crate) mod permission;
 mod run;
 mod terminal;
 

@@ -140,31 +140,44 @@ fn missing(what: &str) -> Failure {
     Failure::new(Kind::BadRequest, format!("give the {what}"))
 }
 
+/// The proof of a request that the person makes again: a password, the
+/// app's code, or a passkey's answer.
+#[derive(Deserialize)]
+pub(super) struct Proving {
+    kind: Way,
+    password: Option<Text>,
+    code: Option<Text>,
+    credential: Option<Credential>,
+}
+
+impl Proving {
+    /// The proof as authd takes it, and what it is a try of.
+    ///
+    /// # Errors
+    ///
+    /// ADM-108 when what its kind needs was left out or does not read.
+    pub(super) fn proof(self, cx: &Context<'_>) -> Result<(Proof, Attempt), Failure> {
+        Ok(match self.kind {
+            Way::Password => {
+                let password = self.password.ok_or_else(|| missing("password"))?;
+                (Proof::Password(password.as_bytes().to_vec()), Attempt::Password)
+            }
+            Way::Code => {
+                let code = self.code.ok_or_else(|| missing("code"))?;
+                (Proof::Code(code.as_bytes().to_vec()), Attempt::Code)
+            }
+            Way::Passkey => {
+                let credential = self.credential.ok_or_else(|| missing("credential"))?;
+                let assertion = webauthn::assertion(&credential, &cx.origin, &cx.host)?;
+                (Proof::Passkey(assertion), Attempt::Passkey)
+            }
+        })
+    }
+}
+
 /// `POST /api/1/unlock`: the proof, and authd's word on it.
 pub async fn unlock(cx: &Context<'_>, live: &Live) -> Outcome {
-    #[derive(Deserialize)]
-    struct Body {
-        kind: Way,
-        password: Option<Text>,
-        code: Option<Text>,
-        credential: Option<Credential>,
-    }
-    let body: Body = cx.json()?;
-    let (proof, attempt) = match body.kind {
-        Way::Password => {
-            let password = body.password.ok_or_else(|| missing("password"))?;
-            (Proof::Password(password.as_bytes().to_vec()), Attempt::Password)
-        }
-        Way::Code => {
-            let code = body.code.ok_or_else(|| missing("code"))?;
-            (Proof::Code(code.as_bytes().to_vec()), Attempt::Code)
-        }
-        Way::Passkey => {
-            let credential = body.credential.ok_or_else(|| missing("credential"))?;
-            let assertion = webauthn::assertion(&credential, &cx.origin, &cx.host)?;
-            (Proof::Passkey(assertion), Attempt::Passkey)
-        }
-    };
+    let (proof, attempt) = cx.json::<Proving>()?.proof(cx)?;
     let console = Console::Unlock { session: live.authd.clone(), proof };
     let what = format!("to unlock {}'s session", shown(&live.name));
     let text = ask(cx, console, attempt, &what).await?;

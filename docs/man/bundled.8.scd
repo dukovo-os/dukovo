@@ -504,7 +504,20 @@ its session's, from _/processes_, and asks *authd*(8) to have
 draws, reads or answers. *bundle grant* asks the same way, *Y* or *N*.
 An answer for good is recorded, and every answer is a security event of
 the audit log. A terminal that is not a console's is answered
-*elsewhere*, and nothing is given. Taking a permission away needs no
+*elsewhere*, and nothing is given.
+
+The web console asks the same questions for a server without a screen
+(ADR 1430). For it *authd*(8) starts, as root, a command that asks
+bundled for the words of a question (*permission-words*), or one that
+records a yes (*permission-give*). The words come from the sealed
+manifest, with the SHA-256 of the app's signed list. bundled records a
+yes only for the installed list with that SHA-256, and only once
+*authd* has answered that the process that asks was started for a yes
+that a person proved, for just that account, app, permission and list
+(*permission-proven*, *authd*(8)). Run by hand, the command gives
+nothing.
+
+Taking a permission away needs no
 question: bundled records it, and tells each run of the bundle that
 watches, on the *watch* connection its runner keeps, at once. It follows
 256 such connections of a person at most and drops the oldest past that, of

@@ -1019,6 +1019,140 @@ impl Action for Install {
     }
 }
 
+/// The tests of the two that take a permission away.
+const REVOKE_TESTS: Tests =
+    Tests { route: "admin-permission", same_as_command: "admin-permission", ..TESTS };
+
+/// A permission to take away from an app.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Revoking {
+    pub id: String,
+    /// The permission, as the app's sheet names it.
+    pub permission: String,
+}
+
+impl Args for Revoking {
+    const FIELDS: &'static [Field] = &[
+        ID,
+        Field::text(
+            "permission",
+            "The permission to take away, as the app's sheet names it: runs-with-your-access.",
+            1,
+            64,
+            Some("^[a-z0-9.-]+$"),
+        ),
+    ];
+
+    /// Whether there is such a permission is `bundle`'s to say, which names
+    /// those there are.
+    fn check(&self) -> Result<(), Bad> {
+        check_id("id", &self.id)?;
+        let is_name = (1..=64).contains(&self.permission.len())
+            && self
+                .permission
+                .bytes()
+                .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'-'));
+        if is_name {
+            return Ok(());
+        }
+        Err(Bad {
+            field: "permission",
+            why: "A permission's name has small letters, digits, dots and hyphens.".into(),
+        })
+    }
+}
+
+/// `bundle revoke ID PERMISSION`.
+fn revoke_argv(args: &Revoking) -> Vec<String> {
+    vec!["bundle".into(), "revoke".into(), args.id.clone(), args.permission.clone()]
+}
+
+/// Examples for the two actions that take a permission away. Nothing here
+/// gives it back: a person does, with a proof of their own (ADR 1430).
+fn revoking_examples() -> Examples<Revoking> {
+    let permission = "runs-with-your-access";
+    Examples {
+        good: vec![Revoking { id: EXAMPLE.into(), permission: permission.into() }],
+        bad: vec![
+            json!({ "id": "../x", "permission": permission }),
+            json!({ "id": EXAMPLE }),
+            json!({ "id": EXAMPLE, "permission": "Every Thing" }),
+        ],
+        undo: None,
+    }
+}
+
+/// `bundle revoke ID PERMISSION` as the person: takes what they allowed an
+/// app away from it, now and from now on.
+pub struct Revoke;
+
+impl Action for Revoke {
+    const ID: &'static str = "apps.revoke";
+    const AREA: &'static str = AREA;
+    const CHANGES: bool = true;
+    const PATH: &'static str = "/api/1/apps/{id}/revoke";
+    const RUNS: Runs = Runs::InSession;
+    const TESTS: Tests = REVOKE_TESTS;
+    const TITLE: &'static str = "Take a permission away";
+    type Args = Revoking;
+
+    fn argv(args: &Revoking) -> Vec<String> {
+        revoke_argv(args)
+    }
+
+    fn subject(args: &Revoking) -> Option<String> {
+        Some(args.id.clone())
+    }
+
+    fn probe(args: &Revoking) -> Option<Vec<String>> {
+        Some(vec!["bundle".into(), "info".into(), args.id.clone(), "--json".into()])
+    }
+
+    /// What the person said of the permission: `allow`, `never` or `none`.
+    fn probed(args: &Revoking, output: &str) -> Option<String> {
+        let document: Value = serde_json::from_str(output).ok()?;
+        let of_it = |grant: &&Value| grant["permission"].as_str() == Some(&args.permission);
+        let grant = document.get("grants")?.as_array()?.iter().find(of_it);
+        Some(grant.and_then(|grant| grant["said"].as_str()).unwrap_or("none").into())
+    }
+
+    fn settled(_: &Revoking, now: &str) -> Option<bool> {
+        Some(now == "never")
+    }
+
+    fn examples() -> Examples<Revoking> {
+        revoking_examples()
+    }
+}
+
+/// `bundle revoke ID PERMISSION` as root: takes away what an administrator
+/// allowed an app for the machine, as Podman for its containers.
+pub struct RevokeMachine;
+
+impl Action for RevokeMachine {
+    const ID: &'static str = "apps.revoke-machine";
+    const AREA: &'static str = AREA;
+    const CHANGES: bool = true;
+    const PATH: &'static str = "/api/1/apps/{id}/revoke-machine";
+    const RUNS: Runs = Runs::AsAdministrator;
+    const TESTS: Tests = REVOKE_TESTS;
+    const TITLE: &'static str = "Take the machine's permission away";
+    type Args = Revoking;
+
+    fn argv(args: &Revoking) -> Vec<String> {
+        revoke_argv(args)
+    }
+
+    fn subject(args: &Revoking) -> Option<String> {
+        Some(args.id.clone())
+    }
+
+    fn examples() -> Examples<Revoking> {
+        revoking_examples()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{Caller, Found, REGISTRY, Registered, authorize, find};
@@ -1673,5 +1807,23 @@ mod tests {
         for args in bad {
             assert!(action("apps.update-all").prepare(args.clone()).is_err(), "{args}");
         }
+    }
+
+    #[test]
+    fn a_permission_is_taken_away_by_the_person_or_for_the_machine_and_given_back_by_neither() {
+        let args = Revoking { id: EXAMPLE.into(), permission: "runs-with-your-access".into() };
+        let argv = ["bundle", "revoke", EXAMPLE, "runs-with-your-access"];
+        assert_eq!(Revoke::argv(&args), argv);
+        assert_eq!(RevokeMachine::argv(&args), argv);
+        assert_eq!((Revoke::RUNS, RevokeMachine::RUNS), (Runs::InSession, Runs::AsAdministrator));
+        assert!(Revoke::examples().undo.is_none() && RevokeMachine::examples().undo.is_none());
+        let said = |grants: Value| Revoke::probed(&args, &json!({ "grants": grants }).to_string());
+        let grant = |said: &str| json!([{ "permission": "runs-with-your-access", "said": said }]);
+        assert_eq!(said(grant("allow")).as_deref(), Some("allow"));
+        assert_eq!(Revoke::settled(&args, &said(grant("never")).unwrap()), Some(true));
+        assert_eq!(Revoke::settled(&args, &said(grant("allow")).unwrap()), Some(false));
+        let other = json!([{ "permission": "network.listen", "said": "never" }]);
+        assert_eq!(said(other).as_deref(), Some("none"));
+        assert_eq!(Revoke::probed(&args, "{}"), None);
     }
 }

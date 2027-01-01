@@ -189,7 +189,40 @@ export function permissionLine(permission) {
 export const isPermission = (permission) => Boolean(permission) && (isText(permission.lets) || isText(permission.name));
 
 /** What the permissions of the app let it do, each a line of the "May use" row. */
-export const mayUseOf = (info) => listOf(info.permissions).filter(isPermission).map(permissionLine);
+export const mayUseOf = (info) => {
+  const named = listOf(info.permissions).filter(isPermission);
+  const lines = named.map(permissionLine);
+  // A command that runs with a person's access needs no permission in the list to reach all of it.
+  return reachesAll(info) && !named.some((one) => one.name === YOUR_ACCESS)
+    ? ['run with your access: everything you can reach, without a sandbox', ...lines]
+    : lines;
+};
+
+const YOUR_ACCESS = 'runs-with-your-access';
+
+/** Whether the app has commands that run with the access of whoever runs them. */
+export const reachesAll = (info) => listOf(info.commands_with_your_access).length > 0;
+
+/** The permissions a person is asked about, `{name, title}`; none for an app run from a folder, which asks as it runs. */
+export function askedOf(info) {
+  if (info.developed) return [];
+  const names = listOf(info.permissions).filter((one) => isText(one?.name) && one.asked === true);
+  const asked = names.map((one) => ({ name: one.name, title: capital(isText(one.lets) ? one.lets : one.name) }));
+  if (reachesAll(info) && !asked.some((one) => one.name === YOUR_ACCESS)) asked.unshift({ name: YOUR_ACCESS, title: '' });
+  return asked.map((one) => (one.name === YOUR_ACCESS ? { ...one, title: 'Run with your access' } : one));
+}
+
+/** Whether the machine's access is a question of its own for this app: root's runs of its commands, where everyone has it. */
+export const asksMachine = (info) => reachesAll(info) && info.for_everyone !== false && !info.developed;
+
+/** What was said of a permission and when: "allowed today, 4:42 PM", "not allowed since Nov 16, 4:42 PM" (refused, or taken away), or "not asked yet". `ms` may be missing. */
+export function saidWords(said, ms, time) {
+  if (said !== 'allow' && said !== 'never') return 'not asked yet';
+  const word = said === 'allow' ? 'allowed' : 'not allowed';
+  if (!Number.isFinite(ms)) return word;
+  const when = atWords(ms, time).replace(/^on /, '').replace(' at ', ', ');
+  return `${word}${said === 'never' ? ' since' : ''} ${when}`;
+}
 
 /** What an interface or a socket that the app provides or uses is called: "fastcgi at /run/php-fpm.sock". */
 export const linkWords = (link) => [link?.interface, link?.socket && `at ${link.socket}`].filter(isText).join(' ');

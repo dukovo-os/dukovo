@@ -480,6 +480,9 @@ folder and as a _.dkv_ file, which is a zip of the folder.
 	account back its number, so the data is its own again. Kept data is
 	picked up by a later version from the same publisher; what you said
 	of its permissions goes with its data and stays with kept data.
+	*--for-everyone --purge* deletes its services' data and forgets what
+	root said of its permissions; what each person keeps of it stays,
+	with what they said.
 	The ID stays bound to its publisher's key and catalog: *forget*.
 
 *forget* _id_ [*--for-everyone*]
@@ -939,8 +942,13 @@ One that reaches much, such as all of your files or other apps' data, says
 *[warning]*, in white on red. On a narrow console the words are cut,
 never the keys. A program that requires a permission you did not allow
 does not run, saying how to give it; one that asks for it as optional
-runs without it. Only the consoles ask: on another terminal, give it
-with *bundle grant* at a console first. A program of the system's that
+runs without it. Over SSH, on a serial line and in a terminal of the web
+console nobody can be asked there. For a permission that is asked on
+first use or with a warning, allow the app in the web console (*Apps*,
+the app, *Allow*), which asks for your password, app code or passkey,
+or run *bundle grant* at the machine's own screen; then run the program
+again. Any other permission that you took away is given back by *bundle
+grant* alone. A program of the system's that
 runs a command of a bundle installed for everyone as its own, as
 *database restore* runs PostgreSQL's *pg\_restore*, checks the bundle as
 *bundle run* does and asks nobody: an administrator asked for what it
@@ -1494,7 +1502,9 @@ sign such apps of yours, this computer's own first:
 *permissions*
 	Each permission it asks for, an object: *name*; *lets*, what it
 	lets the bundle do, in the system's words; *tier*, when it is
-	asked; *need*, *required* or *optional*; *folders*, each with
+	asked; *asked*, whether a person who runs the app is asked for it,
+	which is *false* for one given at install and for one that only the
+	app's services use; *need*, *required* or *optional*; *folders*, each with
 	*folder* and *access*; *ports*; *apps*; and *why*, in the bundle's
 	own words, or *null*.
 
