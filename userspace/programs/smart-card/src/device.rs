@@ -78,14 +78,27 @@ pub struct Device {
 /// Why the file did not open (another program may have it), and what
 /// [`Reader::new`] says of the reader.
 pub fn open(path: &Path) -> Result<Reader<Device>, Error> {
-    let file = OpenOptions::new().read(true).write(true).open(path)?;
-    let device = Device { file };
-    let mut descriptor = [0; DESCRIPTOR_MAX];
-    let length = device.ask(CLASS_DESCRIPTOR, 0, &mut descriptor)?;
-    Reader::new(device, &descriptor[..length.min(DESCRIPTOR_MAX)])
+    let (device, descriptor) = Device::open(path)?;
+    Reader::new(device, &descriptor)
 }
 
 impl Device {
+    /// Opens the file `path` and asks for the reader's class descriptor, for
+    /// a caller that puts something of its own between it and the
+    /// [`Reader`].
+    ///
+    /// # Errors
+    ///
+    /// Why the file did not open or did not say.
+    pub fn open(path: &Path) -> io::Result<(Device, Vec<u8>)> {
+        let file = OpenOptions::new().read(true).write(true).open(path)?;
+        let device = Device { file };
+        let mut descriptor = vec![0; DESCRIPTOR_MAX];
+        let length = device.ask(CLASS_DESCRIPTOR, 0, &mut descriptor)?;
+        descriptor.truncate(length);
+        Ok((device, descriptor))
+    }
+
     fn ask(&self, request: u32, argument: u64, bytes: &mut [u8]) -> io::Result<usize> {
         let count =
             kernel::control(&self.file, request, argument, bytes).map_err(kernel::io_error)?;

@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The PIV application (NIST SP 800-73-4): keys on P-256 in slots 9A, to
-//! sign, and 9D, to agree on a secret, each with a certificate, behind a PIN
-//! of 3 tries. It also answers GET VERSION, which YubiKeys add and their
+//! sign, and 9D, to agree on a secret, and if asked for in 9C, to sign with
+//! the PIN before each signature, each with a certificate, behind a PIN of 3
+//! tries. It also answers GET VERSION, which YubiKeys add and their
 //! library asks first.
 
 use p256::{PublicKey, SecretKey};
@@ -41,7 +42,10 @@ pub struct Piv {
     tries: u8,
     selected: bool,
     verified: bool,
-    slots: [Slot; 2],
+    /// Whether the command before this one gave the right PIN, which the key
+    /// of slot 9C wants each time.
+    fresh: bool,
+    slots: Vec<Slot>,
     /// The card holder's unique identifier.
     guid: [u8; 16],
 }
@@ -93,7 +97,8 @@ impl Piv {
             tries: TRIES,
             selected: false,
             verified: false,
-            slots: [
+            fresh: false,
+            slots: vec![
                 // digitalSignature, and keyAgreement.
                 slot(0x9a, [0x5f, 0xc1, 0x05], "Virtual key authentication", [7, 0x80]),
                 slot(0x9d, [0x5f, 0xc1, 0x0b], "Virtual key management", [3, 0x08]),
@@ -102,21 +107,31 @@ impl Piv {
         }
     }
 
+    /// Adds the key of digital signatures, of digitalSignature and
+    /// nonRepudiation.
+    pub fn add_signature_key(&mut self) {
+        let name = "Virtual key signature";
+        self.slots.push(slot(0x9c, [0x5f, 0xc1, 0x0a], name, [6, 0xc0]));
+    }
+
     /// Power was lost or the card reset: nothing is selected or verified.
     pub fn reset(&mut self) {
         self.selected = false;
         self.verified = false;
+        self.fresh = false;
     }
 
     /// The response data and status word of a command, its chain put
     /// together.
     pub fn command(&mut self, instruction: u8, p1: u8, p2: u8, data: &[u8]) -> (Vec<u8>, u16) {
+        let fresh = std::mem::take(&mut self.fresh);
         let result = match instruction {
             SELECT => self.select(p1, p2, data),
             _ if !self.selected => Err(sw::NO_INSTRUCTION),
             GET_DATA => self.get_data(p1, p2, data),
             VERIFY => self.verify(p1, p2, data),
             CHANGE_REFERENCE_DATA => self.change_pin(p1, p2, data),
+            GENERAL_AUTHENTICATE if p2 == 0x9c && !fresh => Err(sw::NOT_SATISFIED),
             GENERAL_AUTHENTICATE => self.authenticate(p1, p2, data),
             GET_VERSION if p1 == 0 && p2 == 0 => Ok(vec![5, 2, 7]),
             _ => Err(sw::NO_INSTRUCTION),
@@ -189,6 +204,7 @@ impl Piv {
             (0, 0) => Err(0x63c0 | u16::from(self.tries)),
             (0, PIN_LENGTH) => self.try_pin(data).map(|()| {
                 self.verified = true;
+                self.fresh = true;
                 Vec::new()
             }),
             (0xff, 0) => {
@@ -254,7 +270,7 @@ impl Piv {
             template = rest;
         }
         let output = match (given.filter(|_| asked), slot.number) {
-            (Some((0x81, hash)), 0x9a) if (1..=32).contains(&hash.len()) => {
+            (Some((0x81, hash)), 0x9a | 0x9c) if (1..=32).contains(&hash.len()) => {
                 // A shorter hash is the same number with zeroes before it.
                 let mut number = [0; 32];
                 number[32 - hash.len()..].copy_from_slice(hash);

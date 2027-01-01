@@ -5084,7 +5084,11 @@ name = "keysd"
 version = "1.0.0-alpha.2"
 dependencies = [
  "base64 0.22.1",
+ "libc",
+ "p256",
+ "radix-abi",
  "security-key",
+ "sha2 0.11.1",
  "smart-card",
  "sysapi",
  "virtual-key",

@@ -295,9 +295,10 @@ fn an_rsa_key_is_given_the_padded_digest_info_and_a_curve_the_digest() {
     ] {
         let digest = vec![0xab; length];
         let block = prepared(Algorithm::Rsa3072, hash, &digest).unwrap();
-        let text: String = block.iter().map(|byte| format!("{byte:02x}")).collect();
-        let padding = "ff".repeat(384 - 3 - 19 - length);
-        assert_eq!(text, format!("0001{padding}00{info}{}", "ab".repeat(length)));
+        let byte = |at| u8::from_str_radix(&info[at..at + 2], 16).unwrap();
+        let info: Vec<u8> = (0..info.len()).step_by(2).map(byte).collect();
+        let padding = vec![0xff; 384 - 3 - 19 - length];
+        assert_eq!(block, [&[0, 1], &padding[..], &[0], &info, &digest].concat());
         assert_eq!(prepared(Algorithm::P256, hash, &digest).unwrap(), digest);
         for (algorithm, digest) in
             [(Algorithm::Ed25519, &digest[..]), (Algorithm::Rsa2048, &digest[1..])]

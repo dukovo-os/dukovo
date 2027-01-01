@@ -48,9 +48,11 @@ impl Client {
     ///
     /// keysd's refusal, and a [`Why::Failed`] if it cannot be asked.
     pub fn ask(&mut self, request: &Request, line: &mut dyn FnMut(Line)) -> Result<Done, No> {
-        self.stream.get_mut().write_all(request.line().as_bytes()).map_err(|err| broken(&err))?;
+        // A keysd with no room for a connection says so and closes it, which
+        // may be before the request is written.
+        let sent = self.stream.get_mut().write_all(request.line().as_bytes());
         loop {
-            let said = self.line().map_err(|err| broken(&err))?;
+            let said = self.line().map_err(|err| broken(sent.as_ref().err().unwrap_or(&err)))?;
             match Reply::parse(&said).map_err(|err| broken(&err))? {
                 Reply::Line(said) => line(said),
                 Reply::Ok(ok) => return Done::parse(request, &ok).map_err(|err| broken(&err)),

@@ -92,6 +92,10 @@ impl Reader {
         }
     }
 
+    pub fn add_signature_key(&mut self) {
+        self.card.add_signature_key();
+    }
+
     pub fn power_lost(&mut self) {
         self.power_off();
         self.parameters = default_parameters(self.level);

@@ -12,12 +12,18 @@ publish.workspace = true
 
 [dependencies]
 base64 = "0.22.1"
+libc = "0.2.191"
+radix-abi = { path = "../../../kernel/abi" }
 security-key = { path = "../security-key" }
+# The names of the cards' keys, and what of a message a card signs.
+sha2 = { version = "0.11.1", default-features = false }
 smart-card = { path = "../smart-card" }
 sysapi = { path = "../sysapi" }
 zeroize = "1.9.1"
 
 [dev-dependencies]
+# What a card signed, checked.
+p256 = { version = "0.14.0", default-features = false, features = ["alloc", "ecdsa", "pkcs8"] }
 virtual-key = { path = "../virtual-key" }
 
 [lints]

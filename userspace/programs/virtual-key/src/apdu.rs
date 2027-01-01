@@ -100,6 +100,10 @@ impl Card {
         Card { piv: Piv::new(pin), chain: None, pending: Vec::new() }
     }
 
+    pub fn add_signature_key(&mut self) {
+        self.piv.add_signature_key();
+    }
+
     pub fn reset(&mut self) {
         self.piv.reset();
         self.chain = None;
