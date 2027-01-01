@@ -754,6 +754,23 @@ const PHONE: &[Kind] = &[
     Kind::Internal,
 ];
 
+/// What allowing an app a permission can answer with besides (ADR 1430):
+/// the machine's access, asked by one who is not an administrator, bundled's
+/// refusal, as the command's own, and too many at once.
+const PERMISSION: &[Kind] = &[
+    Kind::BadRequest,
+    Kind::WrongPassword,
+    Kind::WrongCode,
+    Kind::PasskeyRefused,
+    Kind::NotAllowed,
+    Kind::NotAdmin,
+    Kind::Refused,
+    Kind::CommandFailed,
+    Kind::Wait,
+    Kind::AuthdSilent,
+    Kind::Internal,
+];
+
 /// What the routes of the page for AI clients can answer with besides
 /// (ADR 0690): they are an administrator's.
 const CLIENTS: &[Kind] = &[Kind::NotAdmin, Kind::Internal];
@@ -828,6 +845,9 @@ fn own_kinds(route: Route) -> &'static [Kind] {
         Route::Picture => PICTURE,
         Route::PictureSet | Route::PictureRemove => PICTURE_SET,
         Route::Phone => PHONE,
+        Route::PermissionQuestion | Route::PermissionAnswer | Route::PermissionPasskeyOptions => {
+            PERMISSION
+        }
         // A link used, or none, in plain words for a phone; too many tries
         // from its address.
         Route::Once | Route::OnceHead => &[Kind::OnceGone, Kind::NoRoute, Kind::Wait],
@@ -1262,6 +1282,15 @@ fn summary(route: Route) -> &'static str {
         Route::UnlockPasskeyOptions => "Asks what a passkey is to answer, to unlock.",
         Route::UnlockExtend => "Keeps an unlocked session unlocked a while longer.",
         Route::Lock => "Locks the session again.",
+        Route::PermissionQuestion => {
+            "Gives what to ask a person before an app may have a permission."
+        }
+        Route::PermissionAnswer => {
+            "Allows an app a permission, with a proof that the person is there."
+        }
+        Route::PermissionPasskeyOptions => {
+            "Asks what a passkey is to answer, to allow an app a permission."
+        }
         Route::Events => "Opens a tab's stream of events.",
         Route::Steps => "Lists the second steps the account has.",
         Route::AppBegin => "Makes a new secret for an authenticator app.",

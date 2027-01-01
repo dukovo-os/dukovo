@@ -514,8 +514,15 @@ async function signedIn(t, name) {
 async function reader(t) {
   const { page } = await signedIn(t, READER);
   await go(t, page, "/containers", "Containers");
-  await t.see(page.getByText("This account is not allowed to run Podman with its access yet.", { exact: false }));
-  await t.see(page.getByText("bundle grant io.podman.podman runs-with-your-access", { exact: false }));
+  await t.see(page.getByText("Podman needs your permission before it first runs with your access.", { exact: true }));
+  // The question is read from the server and left unanswered, as the steps that follow expect.
+  await buttonOf(page, "Allow Podman…").click();
+  const question = dialogOf(page, "Let Podman run with your access?");
+  await t.see(question.getByText("io.podman.podman", { exact: false }));
+  await t.see(question.getByLabel("Your password, to show that it is you", { exact: true }));
+  await lookAll(t, page, "containers-question");
+  await buttonOf(question, "Cancel").click();
+  await t.gone(question);
   ensure((await page.getByText("The machine's", { exact: true }).count()) === 0, "a reader sees the machine's group");
   mustBe(await fetchAsPage(page, "GET", OWNERS[1].base), 403, "ADM-122", "the machine's list to a reader");
   mustBe(await fetchAsPage(page, "POST", `${OWNERS[1].base}/run`, { spec: JSON.stringify({ image: NGINX }) }), 403, "ADM-122", "a run of the machine's by a reader");

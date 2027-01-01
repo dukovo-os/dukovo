@@ -217,7 +217,7 @@ OTHERS_SET_UP = {
     "security.unblock", "private.add", "private.remove",
     "updates.apply", "updates.unstage", "updates.undo", "updates.hold", "updates.unhold", "updates.later",
     "apps.update", "apps.update-all", "apps.tonight", "apps.tonight-all", "apps.not-tonight",
-    "apps.rollback", "apps.hold", "apps.unhold", "apps.remove",
+    "apps.rollback", "apps.hold", "apps.unhold", "apps.remove", "apps.revoke", "apps.revoke-machine",
     "console.client-remove",
 }
 # The changes of the RAID controllers. Their examples name controller 0, volume 0 and the first bays,

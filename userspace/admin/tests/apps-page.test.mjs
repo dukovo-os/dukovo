@@ -649,3 +649,81 @@ test('a locked administrator is asked to unlock, in words that name the change, 
   assert.ok(app.dialog().textContent.includes('You are about to remove Valkey.'));
   assert.equal(app.ran('apps.remove').length, 0);
 });
+
+// ---- permissions (ADR 1430) ----
+
+const PYTHON = 'org%2Epython%2Epython';
+const ACCESS = 'runs-with-your-access';
+
+/** Python as `bundle info` has it, and what root is answered to have said of it. */
+async function openPython(context, { grants = [], session = {}, root = { said: null, since: null } } = {}) {
+  const asked = [];
+  context.mock.method(globalThis, 'fetch', async (path, { body }) => {
+    asked.push([path, JSON.parse(body)]);
+    return new Response(JSON.stringify(root), { status: 200 });
+  });
+  const info = plain('org.python.python', 'Python', '3.15.2', { commands_with_your_access: ['python3'], grants });
+  const app = await openApps(context, { rest: PYTHON, session, world: { reads: { '/api/1/apps/org.python.python': info } } });
+  await settle();
+  const fact = (name) => {
+    const at = app.view.main.querySelectorAll('.apps-panel dl dt').findIndex((term) => term.textContent === name);
+    return app.view.main.querySelectorAll('.apps-panel dl dd')[at];
+  };
+  return { ...app, asked, fact };
+}
+
+test('a command-line tool says that it may reach everything, and asks for the person and for the machine', async (context) => {
+  const app = await openPython(context);
+  assert.equal(app.fact('May use').textContent, 'run with your access: everything you can reach, without a sandbox');
+  const row = app.fact('Permissions');
+  assert.ok(row.textContent.includes('Run with your access'));
+  assert.ok(row.textContent.includes('You (chase): not asked yet'));
+  assert.ok(row.textContent.includes('The machine (root): not asked yet'));
+  assert.ok(control(row, `allow-mine-${ACCESS}`));
+  assert.ok(control(row, `allow-machine-${ACCESS}`));
+  assert.deepEqual(app.asked, [['/api/1/permissions/question', { whose: 'machine', id: 'org.python.python', permission: ACCESS }]]);
+});
+
+test('a yes is said with when it was given, and Take away takes it from the person or from the machine', async (context) => {
+  const app = await openPython(context, {
+    grants: [{ permission: ACCESS, said: 'allow', since: new Date(NOW).toISOString(), given: [] }],
+    root: { said: 'allow', since: NOW / 1000 },
+  });
+  const row = () => app.fact('Permissions');
+  assert.match(row().textContent, /You \(chase\): allowed today, \d{1,2}:\d{2} [AP]M/);
+  assert.match(row().textContent, /The machine \(root\): allowed today,/);
+  await app.press(control(row(), `take-mine-${ACCESS}`));
+  assert.deepEqual(app.ran('apps.revoke'), [{ id: 'org.python.python', permission: ACCESS }]);
+  await app.press(control(row(), `take-machine-${ACCESS}`));
+  assert.deepEqual(app.ran('apps.revoke-machine'), [{ id: 'org.python.python', permission: ACCESS }]);
+});
+
+test('the notice that a permission is gone goes once it is allowed again', async (context) => {
+  const root = {
+    said: 'allow', since: NOW / 1000, id: 'org.python.python', name: 'Python', list: 'aa11', warning: true, asks_to: 'run',
+  };
+  const app = await openPython(context, { root, session: { kinds: [] } });
+  const shown = [];
+  app.view.notice = (words, { kind }) => {
+    shown.push([words, kind]);
+    return () => shown.pop();
+  };
+  root.said = 'never';
+  await app.press(control(app.fact('Permissions'), `take-machine-${ACCESS}`));
+  assert.deepEqual(shown, [['Python no longer has the permission.', 'ok']]);
+
+  await app.press(control(app.fact('Permissions'), `allow-machine-${ACCESS}`));
+  app.dialog().querySelector('input').value = 'open sesame';
+  root.said = 'allow';
+  await app.submit();
+  assert.ok(app.asked.some(([path]) => path === '/api/1/permissions/answer'));
+  assert.ok(control(app.fact('Permissions'), `take-machine-${ACCESS}`));
+  assert.deepEqual(shown, []);
+});
+
+test('a reader answers for their own account and is shown nothing of the machine\'s', async (context) => {
+  const app = await openPython(context, { session: { admin: false } });
+  assert.ok(control(app.fact('Permissions'), `allow-mine-${ACCESS}`));
+  assert.ok(!app.fact('Permissions').textContent.includes('The machine'));
+  assert.deepEqual(app.asked, []);
+});

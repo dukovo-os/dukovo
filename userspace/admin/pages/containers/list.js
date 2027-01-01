@@ -157,7 +157,7 @@ export async function show(view) {
     if (found.error) {
       // A missing Podman is one and the same for both owners, and said once.
       if (one.key === 'machine' && found.error.id === 'CTR-101' && read.mine.error?.id === 'CTR-101' && query.owner === 'any') return null;
-      return h('tbody', {}, groupHead(one.words, 'not available'), wideLine(podmanWords(found.error, view.session)));
+      return h('tbody', {}, groupHead(one.words, 'not available'), wideLine(podmanWords(found.error, view, one.key)));
     }
     const rows = shown.filter((row) => row.group === one.key);
     if (rows.length === 0 && !found.failed) return null;
