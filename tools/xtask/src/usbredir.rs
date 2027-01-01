@@ -5,7 +5,9 @@
 //! `usb-redirection-protocol.md` describes it), from the side of the
 //! "usb-host", which has the device: QEMU's `usb-redir` is the
 //! "usb-guest", which plugs the device into the machine's USB bus and
-//! sends it the machine's transfers.
+//! sends it the machine's transfers. The tests' emulated CD drive
+//! ([`crate::disc_drive`]) and security key ([`crate::security_key`])
+//! speak it.
 //!
 //! Every packet starts with a header: its type, the length of what
 //! follows, and an id, which a reply carries back. All of it is
@@ -14,8 +16,17 @@
 //! 32-bit bulk lengths, endpoints' packet sizes) and the device's
 //! version in its connect packet, and no others: no filters, bulk
 //! streams or buffered bulk input.
+//!
+//! A bulk transfer is one packet each way. An interrupt endpoint in is
+//! different: the machine asks for its packets to start or stop, and the
+//! device then sends them as it has them.
 
 use std::io::{self, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::sync::mpsc::Sender;
+use std::thread;
+use std::time::{Duration, Instant};
 
 /// Packet types (the protocol's enum, in order from 0, data packets from
 /// 100).
@@ -32,9 +43,13 @@ pub mod kind {
     pub const SET_ALT_SETTING: u32 = 9;
     pub const GET_ALT_SETTING: u32 = 10;
     pub const ALT_SETTING_STATUS: u32 = 11;
+    pub const START_INTERRUPT_RECEIVING: u32 = 15;
+    pub const STOP_INTERRUPT_RECEIVING: u32 = 16;
+    pub const INTERRUPT_RECEIVING_STATUS: u32 = 17;
     pub const CANCEL_DATA_PACKET: u32 = 21;
     pub const CONTROL_PACKET: u32 = 100;
     pub const BULK_PACKET: u32 = 101;
+    pub const INTERRUPT_PACKET: u32 = 103;
 }
 
 /// Statuses of a reply.
@@ -43,6 +58,7 @@ pub mod status {
     pub const CANCELLED: u8 = 1;
     pub const INVAL: u8 = 2;
     pub const STALL: u8 = 4;
+    pub const BABBLE: u8 = 6;
 }
 
 /// Capabilities, as bits of the hello's first word.
@@ -91,6 +107,22 @@ pub enum Packet {
         length: u32,
         data: Vec<u8>,
     },
+    /// The machine reads the interrupt endpoint `endpoint` from here on.
+    StartInterrupt {
+        id: u64,
+        endpoint: u8,
+    },
+    /// It no longer reads it.
+    StopInterrupt {
+        id: u64,
+        endpoint: u8,
+    },
+    /// An interrupt transfer to the device.
+    Interrupt {
+        id: u64,
+        endpoint: u8,
+        data: Vec<u8>,
+    },
     /// QEMU no longer wants the reply to the data packet `id`.
     Cancel {
         id: u64,
@@ -114,8 +146,11 @@ pub struct Setup {
 pub struct Endpoint {
     /// Its address: the direction in bit 7.
     pub address: u8,
-    /// USB's transfer types: 0 control, 2 bulk.
+    /// USB's transfer types: 0 control, 2 bulk, 3 interrupt.
     pub kind: u8,
+    /// Its `bInterval`. QEMU unplugs a device with an interrupt endpoint
+    /// whose interval is 0.
+    pub interval: u8,
     pub interface: u8,
     pub max_packet: u16,
 }
@@ -222,20 +257,26 @@ impl<S: Read + Write> Wire<S> {
                 let data = body.get(size..).unwrap_or(&[]).to_vec();
                 Packet::Bulk { id, endpoint: byte(0), length, data }
             }
+            kind::START_INTERRUPT_RECEIVING => Packet::StartInterrupt { id, endpoint: byte(0) },
+            kind::STOP_INTERRUPT_RECEIVING => Packet::StopInterrupt { id, endpoint: byte(0) },
+            kind::INTERRUPT_PACKET => {
+                let data = body.get(4..).unwrap_or(&[]).to_vec();
+                Packet::Interrupt { id, endpoint: byte(0), data }
+            }
             other => Packet::Other(other),
         })
     }
 
-    /// Says what the device's endpoints are, then its interface, then
+    /// Says what the device's endpoints are, then its interfaces, then
     /// that it is there, as the protocol orders them.
     pub fn connect(
         &mut self,
         endpoints: &[Endpoint],
-        interface: [u8; 4],
+        interfaces: &[[u8; 4]],
         device: [u16; 3],
     ) -> io::Result<()> {
         self.endpoints(endpoints)?;
-        self.interface(interface)?;
+        self.interfaces(interfaces)?;
         let mut body = vec![2, 0, 0, 0];
         for value in device.iter().take(if self.device_version { 3 } else { 2 }) {
             body.extend(value.to_le_bytes());
@@ -254,13 +295,14 @@ impl<S: Read + Write> Wire<S> {
     /// 0 to 15 for those out and 16 to 31 for those in.
     pub fn endpoints(&mut self, endpoints: &[Endpoint]) -> io::Result<()> {
         let mut types = [0xffu8; 32];
-        let intervals = [0u8; 32];
+        let mut intervals = [0u8; 32];
         let mut interfaces = [0u8; 32];
         let mut sizes = [0u16; 32];
         for endpoint in endpoints {
             let number = usize::from(endpoint.address & 0xf);
             let at = if endpoint.address & 0x80 != 0 { 16 + number } else { number };
             types[at] = endpoint.kind;
+            intervals[at] = endpoint.interval;
             interfaces[at] = endpoint.interface;
             sizes[at] = endpoint.max_packet;
         }
@@ -276,15 +318,19 @@ impl<S: Read + Write> Wire<S> {
         self.send(kind::EP_INFO, 0, &body)
     }
 
-    /// The device's one interface: its number, class, subclass and
-    /// protocol.
-    pub fn interface(&mut self, [number, class, subclass, protocol]: [u8; 4]) -> io::Result<()> {
+    /// The device's interfaces, at most 32: each its number, class,
+    /// subclass and protocol.
+    pub fn interfaces(&mut self, interfaces: &[[u8; 4]]) -> io::Result<()> {
+        let count = interfaces.len().min(32);
         let mut body = vec![0u8; 4 + 4 * 32];
-        body[..4].copy_from_slice(&1u32.to_le_bytes());
-        body[4] = number;
-        body[4 + 32] = class;
-        body[4 + 64] = subclass;
-        body[4 + 96] = protocol;
+        body[..4].copy_from_slice(&(count as u32).to_le_bytes());
+        for (at, &[number, class, subclass, protocol]) in interfaces.iter().take(count).enumerate()
+        {
+            body[4 + at] = number;
+            body[4 + 32 + at] = class;
+            body[4 + 64 + at] = subclass;
+            body[4 + 96 + at] = protocol;
+        }
         self.send(kind::INTERFACE_INFO, 0, &body)
     }
 
@@ -355,11 +401,82 @@ impl<S: Read + Write> Wire<S> {
         self.send(kind::BULK_PACKET, id, &body)
     }
 
+    /// Says whether the packets of the interrupt endpoint in `endpoint`
+    /// start or stop, as the request `id` asked.
+    pub fn interrupt_receiving_status(
+        &mut self,
+        id: u64,
+        status: u8,
+        endpoint: u8,
+    ) -> io::Result<()> {
+        self.send(kind::INTERRUPT_RECEIVING_STATUS, id, &[status, endpoint])
+    }
+
+    /// Sends the packet `data` of the interrupt endpoint in `endpoint`.
+    /// The ids of these count up.
+    pub fn interrupt_in(&mut self, id: u64, endpoint: u8, data: &[u8]) -> io::Result<()> {
+        let mut body = vec![endpoint, status::SUCCESS];
+        body.extend((data.len() as u16).to_le_bytes());
+        body.extend_from_slice(data);
+        self.send(kind::INTERRUPT_PACKET, id, &body)
+    }
+
+    /// Replies to the interrupt transfer `id` to the device: its status
+    /// and the length moved.
+    pub fn interrupt_reply(
+        &mut self,
+        id: u64,
+        endpoint: u8,
+        status: u8,
+        length: u16,
+    ) -> io::Result<()> {
+        let mut body = vec![endpoint, status];
+        body.extend(length.to_le_bytes());
+        self.send(kind::INTERRUPT_PACKET, id, &body)
+    }
+
     fn send(&mut self, kind: u32, id: u64, body: &[u8]) -> io::Result<()> {
         let mut packet = header(kind, body.len(), id, self.long_ids);
         packet.extend_from_slice(body);
         self.stream.write_all(&packet)
     }
+}
+
+/// Connects to QEMU's `usb-redir` character device at `socket`, which
+/// QEMU listens on (trying for up to ten seconds, while QEMU starts), and
+/// exchanges hellos, this side's under the name `version`. Gives the wire
+/// to write on and the one to read from.
+pub fn open(socket: &Path, version: &str) -> io::Result<(Wire<UnixStream>, Wire<UnixStream>)> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let stream = loop {
+        match UnixStream::connect(socket) {
+            Ok(stream) => break stream,
+            Err(err) if Instant::now() >= deadline => return Err(err),
+            Err(_) => thread::sleep(Duration::from_millis(100)),
+        }
+    };
+    let reader = stream.try_clone()?;
+    let wire = Wire::hello(stream, version)?;
+    let packets = wire.sharing(reader);
+    Ok((wire, packets))
+}
+
+/// Starts a thread that sends `to` each packet QEMU sends, as `heard` of
+/// it, and `heard` of `None` once the connection closed or failed.
+pub fn forward<T: Send + 'static>(
+    mut packets: Wire<UnixStream>,
+    to: Sender<T>,
+    heard: fn(Option<Packet>) -> T,
+) {
+    thread::spawn(move || {
+        loop {
+            let packet = packets.read().ok();
+            let closed = packet.is_none();
+            if to.send(heard(packet)).is_err() || closed {
+                return;
+            }
+        }
+    });
 }
 
 /// A packet's header.
@@ -382,3 +499,6 @@ fn le32(bytes: &[u8]) -> u32 {
 fn invalid(why: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, why)
 }
+
+#[cfg(test)]
+mod tests;

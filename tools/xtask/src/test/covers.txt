@@ -302,7 +302,7 @@ aml-off kernel/lib/acpi/ userspace/programs/systools/src/power.rs
 audio-cd kernel/drivers/scsi/ kernel/drivers/usb/ kernel/drivers/xhci/ kernel/radix/src/fs/disk/optical.rs
 audio-cd kernel/radix/src/fs/disk/removable.rs kernel/radix/src/fs/disk/usb.rs tools/xtask/src/disc_drive/
 audio-cd tools/xtask/src/disc_drive.rs userspace/programs/audio/ userspace/programs/systools/src/audiocd.rs
-audio-cd userspace/programs/systools/src/sound.rs
+audio-cd userspace/programs/systools/src/sound.rs tools/xtask/src/usbredir.rs
 audio-hda kernel/drivers/hda/ kernel/lib/audio/ kernel/radix/src/audio/ userspace/programs/audio/
 audio-hda tools/xtask/src/test/cases/audio-virtio.rs userspace/programs/systools/src/sound.rs
 audio-hda-ich9 kernel/drivers/hda/ kernel/lib/audio/ kernel/radix/src/audio/
@@ -743,6 +743,7 @@ dhcp userspace/programs/systools/src/netd.rs userspace/spark/tests/services/dhcp
 disc-burn kernel/drivers/scsi/ kernel/drivers/usb/ kernel/drivers/xhci/ kernel/fs/iso9660/ kernel/fs/udf/
 disc-burn kernel/radix/src/fs/disk/optical.rs kernel/radix/src/fs/disk/removable.rs
 disc-burn kernel/radix/src/fs/disk/usb.rs tools/xtask/src/disc_drive.rs tools/xtask/src/disc_drive/
+disc-burn tools/xtask/src/usbredir.rs
 disc-burn userspace/programs/audio/ userspace/programs/disk/src/disc/ userspace/programs/systools/src/audiocd.rs
 disc-burn userspace/programs/systools/src/burn.rs userspace/programs/systools/src/burn/
 disc-burn userspace/programs/systools/src/eject.rs userspace/programs/systools/src/volumed.rs
@@ -1869,3 +1870,14 @@ encrypted-rescue userspace/programs/systools/src/rescue.rs userspace/programs/in
 admin-storage userspace/programs/systools/src/encrypt.rs userspace/programs/systools/src/encrypt/
 key-server userspace/programs/key-server/ userspace/programs/systools/src/key_server.rs userspace/programs/systools/src/key_server/
 key-server userspace/programs/systools/src/encrypt/key_servers.rs userspace/programs/unlock-root/src/network.rs userspace/programs/netproto/
+security-keys kernel/drivers/usb/ kernel/drivers/xhci/ kernel/radix/src/usb/ kernel/radix/src/fs/usb_packets.rs
+security-keys userspace/programs/security-key/ userspace/programs/smart-card/ userspace/programs/virtual-key/
+security-keys userspace/programs/keysd/ userspace/programs/accounts/ userspace/programs/systools/src/authd.rs
+security-keys userspace/programs/systools/src/authd/ userspace/programs/systools/src/account.rs
+security-keys userspace/programs/systools/src/account/ userspace/programs/systools/src/elevate.rs
+security-keys userspace/programs/systools/src/login.rs userspace/programs/consoled/
+security-keys tools/xtask/src/security_key.rs tools/xtask/src/security_key/ tools/xtask/src/usbredir.rs
+encrypted-key userspace/programs/security-key/ userspace/programs/virtual-key/ userspace/programs/unlock-root/
+encrypted-key userspace/programs/root-encryption/ userspace/programs/keysd/ userspace/programs/systools/src/encrypt.rs
+encrypted-key userspace/programs/systools/src/encrypt/ tools/xtask/src/security_key.rs
+encrypted-key tools/xtask/src/security_key/ tools/xtask/src/usbredir.rs

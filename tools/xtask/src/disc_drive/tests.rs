@@ -1,13 +1,9 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
-
 use super::disc::{self, DATA, Disc, Error, Mode, RAW, Sector};
 use super::mmc::{Check, Drive, sense};
 use super::record::Kind;
-use super::redir::{Packet, Wire, kind};
 use super::usb::{self, Device};
 
 /// Three seconds of audio, sector by sector the byte of its number, and
@@ -274,46 +270,6 @@ fn the_device_describes_itself_as_a_bulk_only_drive() {
     assert_eq!(String::from_utf16(&name).unwrap(), "Test Disc Drive");
     assert_eq!(device.control(0xa1, 0xfe, 0, 0, 1).unwrap(), [0]);
     assert_eq!(device.control(0x80, 6, 0x0400, 0, 9), Err(usb::Stall));
-}
-
-#[test]
-fn the_wire_says_hello_and_reads_qemus_packets() {
-    let (ours, mut qemu) = UnixStream::pair().unwrap();
-    // QEMU's hello: every capability up to buffered bulk input.
-    let mut hello = Vec::new();
-    hello.extend(kind::HELLO.to_le_bytes());
-    hello.extend(68u32.to_le_bytes());
-    hello.extend(0u32.to_le_bytes());
-    hello.extend([0u8; 64]);
-    hello.extend(0xffu32.to_le_bytes());
-    qemu.write_all(&hello).unwrap();
-    let mut wire = Wire::hello(ours, "test").unwrap();
-    let mut theirs = [0u8; 12 + 68];
-    qemu.read_exact(&mut theirs).unwrap();
-    assert_eq!(&theirs[..12], &[0, 0, 0, 0, 68, 0, 0, 0, 0, 0, 0, 0]);
-    assert_eq!(&theirs[12..16], b"test");
-    assert_eq!(&theirs[76..80], &0x72u32.to_le_bytes());
-    // A bulk transfer in of 70,000 bytes, its length in two halves, and a
-    // 64-bit id.
-    let mut bulk = Vec::new();
-    bulk.extend(kind::BULK_PACKET.to_le_bytes());
-    bulk.extend(10u32.to_le_bytes());
-    bulk.extend((1u64 << 40).to_le_bytes());
-    bulk.extend([0x81, 0]);
-    bulk.extend((70_000u32 as u16).to_le_bytes());
-    bulk.extend(0u32.to_le_bytes());
-    bulk.extend(((70_000u32 >> 16) as u16).to_le_bytes());
-    qemu.write_all(&bulk).unwrap();
-    assert_eq!(
-        wire.read().unwrap(),
-        Packet::Bulk { id: 1 << 40, endpoint: 0x81, length: 70_000, data: vec![] }
-    );
-    wire.bulk_reply(1 << 40, 0x81, 0, 3, &[1, 2, 3]).unwrap();
-    let mut reply = [0u8; 16 + 10 + 3];
-    qemu.read_exact(&mut reply).unwrap();
-    assert_eq!(&reply[..8], &[101, 0, 0, 0, 13, 0, 0, 0]);
-    assert_eq!(&reply[16..20], &[0x81, 0, 3, 0]);
-    assert_eq!(&reply[26..], &[1, 2, 3]);
 }
 
 // Recording (ADR 0449).
