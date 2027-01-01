@@ -19,8 +19,8 @@
 //! reads a locked drive. It says which
 //! keys the drive takes and tries those it is told, and none is ever in the
 //! program that asked. A key that the person has kept is in their keyring
-//! under the number that BitLocker gave the drive, and is tried before
-//! anything is asked. It is kept only once it opened the drive with that
+//! under the number that the drive was given when it was encrypted, and is
+//! tried before anything is asked. It is kept only once it opened the drive with that
 //! number, so a drive that pretends to be another gets no key of its own
 //! kept in the other's place.
 
@@ -64,9 +64,6 @@ const ANSWERS_IN: Duration = Duration::from_secs(60);
 /// takes has 256 characters.
 const KEY_LINE_MAX: u64 = 4096;
 
-/// The start of the names of drives' keys in a keyring.
-const KEPT: &str = "bitlocker ";
-
 /// The most drives that something is done with at once.
 const JOBS_MAX: usize = 8;
 
@@ -83,7 +80,8 @@ pub(super) type Jobs = HashMap<i32, String>;
 enum Said {
     /// The drive is open.
     Open,
-    /// It is locked: what opens it, and the number BitLocker gave it.
+    /// It is locked: what opens it, and the name its key has in a keyring,
+    /// [`entry`].
     Takes(DriveLock, String),
     /// The key does not open it.
     Wrong,
@@ -95,7 +93,7 @@ impl Said {
     fn line(&self) -> String {
         match self {
             Said::Open => "open\n".into(),
-            Said::Takes(lock, number) => format!("takes {} {number}\n", lock.word()),
+            Said::Takes(lock, entry) => format!("takes {} {entry}\n", lock.word()),
             Said::Wrong => "wrong\n".into(),
             Said::No(why) => format!("no {}\n", why.replace('\n', " ")),
         }
@@ -107,9 +105,12 @@ impl Said {
             None if line == "wrong" => Some(Said::Wrong),
             Some(("no", why)) => Some(Said::No(why.to_owned())),
             Some(("takes", rest)) => {
-                let (lock, number) = rest.split_once(' ')?;
-                let is_number = number.len() == 32 && number.bytes().all(|b| b.is_ascii_hexdigit());
-                is_number.then_some(Said::Takes(DriveLock::from_word(lock)?, number.to_owned()))
+                let (lock, entry) = rest.split_once(' ')?;
+                let (kind, number) = entry.split_once(' ')?;
+                let is_entry = matches!(kind, "bitlocker" | "luks")
+                    && number.len() == 32
+                    && number.bytes().all(|b| b.is_ascii_hexdigit());
+                is_entry.then_some(Said::Takes(DriveLock::from_word(lock)?, entry.to_owned()))
             }
             _ => None,
         }
@@ -149,7 +150,8 @@ pub(super) struct Unlocking {
     /// Whose request it is, and the screen session it is asked in.
     person: (u32, String),
     session: u64,
-    /// What opens it, and its number, once the helper said so.
+    /// What opens it, and its key's name in a keyring, once the helper said
+    /// so.
     takes: Option<(DriveLock, String)>,
     /// The key that the helper tries now.
     tried: Option<Tried>,
@@ -183,10 +185,10 @@ impl Unlocking {
         match (said, self.tried.take(), &self.takes) {
             (Said::Open, tried, _) => Next::Opened(tried),
             (Said::No(why), ..) => Next::Ends(Refused::Failed(why)),
-            (Said::Takes(lock, number), None, None) => {
-                let kept = keyring.and_then(|keyring| keyring.get(&entry(&number)));
+            (Said::Takes(lock, name), None, None) => {
+                let kept = keyring.and_then(|keyring| keyring.get(&name));
                 let kept = kept.map(|key| Tried { key: key.to_vec(), kept: true, keep: true });
-                self.takes = Some((lock, number));
+                self.takes = Some((lock, name));
                 kept.map_or(Next::Asks { lock, again: false }, Next::Tries)
             }
             (Said::Wrong, Some(tried), &Some((lock, _))) if tried.kept => {
@@ -208,9 +210,7 @@ impl Unlocking {
     /// the one it is of.
     fn keep(&self, tried: &Tried, keyring: &mut Keyring) -> Result<(), String> {
         match &self.takes {
-            Some((_, number)) if tried.keep && !tried.kept => {
-                keyring.keep(&entry(number), &tried.key)
-            }
+            Some((_, name)) if tried.keep && !tried.kept => keyring.keep(name, &tried.key),
             _ => Ok(()),
         }
     }
@@ -263,14 +263,16 @@ pub(super) fn too_late() -> Answer {
     failed("the drive does not answer")
 }
 
-/// The name of the keyring's entry for the drive with BitLocker's `number`.
-fn entry(number: &str) -> String {
-    format!("{KEPT}{number}")
+/// The name of the keyring's entry for the drive locked with `kind`,
+/// `BitLocker` or `LUKS`, and given `number` when it was.
+fn entry(kind: &str, number: &[u8]) -> String {
+    format!("{} {}", kind.to_ascii_lowercase(), request::hex(number))
 }
 
 /// The line about `drive` when its key is asked for.
 fn locked_words(drive: &Drive) -> String {
-    let what = format!("{}, locked with BitLocker.", size(drive.size));
+    let lock = drive.format.as_deref().unwrap_or("encryption");
+    let what = format!("{}, locked with {lock}.", size(drive.size));
     // Only what comes in by USB is given to the person at the screen.
     if drive.kind == Kind::Usb { what } else { format!("{what} Everyone here can read it then.") }
 }
@@ -628,7 +630,7 @@ impl Lock for Locked {
                 return Err("only the computer that locked it can open it".into());
             }
         };
-        Ok((lock, request::hex(&self.id()?)))
+        Ok((lock, entry(self.kind(), &self.id()?)))
     }
 
     fn opens_with(&mut self, key: &[u8]) -> Result<bool, String> {
@@ -646,7 +648,7 @@ trait Lock {
     /// anybody do: whether it did.
     fn opens_alone(&mut self) -> Result<bool, String>;
 
-    /// What opens it, and the number that BitLocker gave it.
+    /// What opens it, and the name its key has in a keyring.
     fn takes(&self) -> Result<(DriveLock, String), String>;
 
     /// Opens it with `key`, as typed: whether it did.
@@ -659,7 +661,7 @@ fn serve(drive: &mut impl Lock, link: &UnixStream) -> io::Result<()> {
     let say = |said: &Said| (&*link).write_all(said.line().as_bytes());
     let takes = match drive.opens_alone() {
         Ok(true) => Ok(Said::Open),
-        Ok(false) => drive.takes().map(|(lock, number)| Said::Takes(lock, number)),
+        Ok(false) => drive.takes().map(|(lock, name)| Said::Takes(lock, name)),
         Err(why) => Err(why),
     };
     let first = takes.unwrap_or_else(Said::No);
@@ -696,7 +698,7 @@ mod tests {
 
     use super::*;
 
-    const NUMBER: &str = "00112233445566778899aabbccddeeff";
+    const ENTRY: &str = "bitlocker 00112233445566778899aabbccddeeff";
 
     fn unlocking() -> (Unlocking, UnixStream) {
         let (helper, theirs) = Helper::played();
@@ -719,12 +721,12 @@ mod tests {
     }
 
     fn takes(lock: DriveLock) -> Said {
-        Said::Takes(lock, NUMBER.into())
+        Said::Takes(lock, ENTRY.into())
     }
 
     fn keyring(kept: &[u8]) -> Keyring {
         let mut keyring = Keyring::in_memory(1000).unwrap();
-        keyring.set(&entry(NUMBER), kept).unwrap();
+        keyring.set(ENTRY, kept).unwrap();
         keyring
     }
 
@@ -795,21 +797,21 @@ mod tests {
 
         // The old one may be right for the drive whose number this one has.
         unlocking.keep(&typed(b"new", false), &mut ring).unwrap();
-        assert_eq!(ring.get(&entry(NUMBER)), Some(&b"old"[..]));
+        assert_eq!(ring.get(ENTRY), Some(&b"old"[..]));
         unlocking.keep(&typed(b"new", true), &mut ring).unwrap();
-        assert_eq!(ring.get(&entry(NUMBER)), Some(&b"new"[..]));
+        assert_eq!(ring.get(ENTRY), Some(&b"new"[..]));
     }
 
     #[test]
     fn the_key_of_another_drive_is_not_touched() {
         let (mut unlocking, _theirs) = unlocking();
         let mut ring = keyring(b"theirs");
-        let other = Said::Takes(DriveLock::Either, "f".repeat(32));
+        let other = Said::Takes(DriveLock::Either, entry("LUKS", &[0xff; 16]));
         let next = unlocking.next(other, Some(&ring), &mut Tries::default());
         assert!(matches!(next, Next::Asks { again: false, .. }));
         unlocking.keep(&typed(b"mine", true), &mut ring).unwrap();
-        assert_eq!(ring.get(&entry(NUMBER)), Some(&b"theirs"[..]));
-        assert_eq!(ring.get(&entry(&"f".repeat(32))), Some(&b"mine"[..]));
+        assert_eq!(ring.get(ENTRY), Some(&b"theirs"[..]));
+        assert_eq!(ring.get(&format!("luks {}", "f".repeat(32))), Some(&b"mine"[..]));
     }
 
     #[test]
@@ -845,7 +847,7 @@ mod tests {
         }
 
         fn takes(&self) -> Result<(DriveLock, String), String> {
-            self.lock.map(|lock| (lock, NUMBER.into())).map_err(str::to_owned)
+            self.lock.map(|lock| (lock, ENTRY.into())).map_err(str::to_owned)
         }
 
         fn opens_with(&mut self, key: &[u8]) -> Result<bool, String> {
@@ -879,7 +881,7 @@ mod tests {
 
     #[test]
     fn the_helper_tries_the_keys_it_is_told_until_one_opens() {
-        let first = format!("takes password {NUMBER}\n");
+        let first = format!("takes password {ENTRY}\n");
         let password = Ok(DriveLock::Password);
         let (said, tried) = served(Some(b"two"), password, b"6f6e65\n74776f\n7468726565\n");
         assert_eq!(said, format!("{first}wrong\nopen\n"));
@@ -933,6 +935,7 @@ mod tests {
         assert!(words.heading.chars().count() < 80);
         assert_eq!(words.files, ["64 GB"]);
         assert!(words.warnings.is_empty());
+        stick.format = Some("BitLocker".into());
         assert_eq!(locked_words(&stick), "64 GB, locked with BitLocker.");
         // What is no stick is not for whoever plugs it in.
         for kind in [Kind::Card, Kind::Inside] {

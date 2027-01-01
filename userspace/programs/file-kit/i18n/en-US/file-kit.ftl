@@ -321,12 +321,16 @@ file-kit-drive-card = Memory card
 file-kit-drive-disc = Disc
 file-kit-drive-room = { $free } free of { $total }
 file-kit-drive-in-use = In use by { $name }
-file-kit-drive-locked = { $size }, locked with BitLocker
+file-kit-drive-locked = { $size }, locked with { $lock }
 file-kit-drive-unreadable = Cannot be read
 file-kit-drive-read-only = { $size }, can only be read
 file-kit-drive-nearly-full = Nearly full
 file-kit-drive-of-other = This drive was plugged in by { $name }. Only { $name } can open it
-file-kit-drive-is-locked = This drive is locked with BitLocker. Unlock it with its password or its recovery key
+file-kit-drive-is-locked =
+    { $lock ->
+        [LUKS] This drive is locked with LUKS. Unlock it with its password
+       *[BitLocker] This drive is locked with BitLocker. Unlock it with its password or its recovery key
+    }
 file-kit-drive-is-unreadable = Dukovo cannot read this drive. It may be new, or made for another system
 file-kit-drive-is-asleep = Windows left this drive asleep. Start Windows and shut it down fully to change files here
 file-kit-drive-is-disc = Files on a disc can only be read

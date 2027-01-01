@@ -384,15 +384,15 @@ impl Mounted {
 }
 
 /// Mounts the volume `name`, which is mounted nowhere, for whom `owner`
-/// says by its number, and says what came of it. A locked BitLocker volume
+/// says by its number, and says what came of it. A locked volume
 /// is left for unlock(8), whose unlocked device comes next, and is mounted
-/// then (ADR 0240).
+/// then (ADRs 0240 and 0975).
 pub(crate) fn mount_volume(name: &str, owner: impl FnOnce(Option<&str>) -> Option<u32>) -> Mounted {
     let found = probe::reader(name).and_then(|mut read| probe::filesystem(&mut read));
-    if found.as_ref().is_some_and(|found| found.kind == "BitLocker") {
+    if let Some(lock) = found.as_ref().and_then(probe::Filesystem::lock) {
         return Mounted::failed(
-            format!("{name} is a locked BitLocker volume; `unlock {name}` unlocks it"),
-            Some(format!("It is locked with BitLocker. `unlock {name}` in the terminal opens it.")),
+            format!("{name} is a locked {lock} volume; `unlock {name}` unlocks it"),
+            Some(format!("It is locked with {lock}. `unlock {name}` in the terminal opens it.")),
         );
     }
     let (label, number) = found.map_or_default(|found| (found.label, found.uuid));
