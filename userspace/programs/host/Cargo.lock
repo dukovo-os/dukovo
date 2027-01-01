@@ -8826,6 +8826,7 @@ name = "smart-card"
 version = "1.0.0-alpha.2"
 dependencies = [
  "libc",
+ "p256",
  "radix-abi",
  "sysapi",
  "virtual-key",

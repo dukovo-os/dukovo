@@ -5,3 +5,6 @@
 //! and what asks it.
 
 #![forbid(unsafe_code)]
+
+pub mod client;
+pub mod protocol;

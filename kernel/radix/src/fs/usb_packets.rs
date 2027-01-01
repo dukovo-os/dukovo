@@ -14,10 +14,10 @@
 //! One program at a time has a file open ([`Opened`]), with buffers of its
 //! own that the controller reads and writes: a program's memory would have
 //! to stay in place for as long as a device takes to answer, which is as long
-//! as somebody takes to touch it. One transfer or
-//! request goes at a time. It waits for its answer, and if a signal comes or
-//! its time is up first, has it stopped and waits for that, so that no
-//! transfer outlives the call that asked for it.
+//! as somebody takes to touch it. One transfer or request goes at a time. It
+//! waits for its answer, and if a signal comes or its time is up first, has
+//! it stopped and waits for that, so that no transfer outlives the call that
+//! asked for it.
 
 use alloc::vec::Vec;
 use core::any::Any;
@@ -44,8 +44,8 @@ use crate::usb::packets::{Kind as Interface, LinkRef, Shared};
 use crate::user::posix::poll::{self, Polled};
 use crate::user::posix::signal::{Restart, interrupted};
 
-/// What polls of every such file look at: a packet of an
-/// interrupt pipe, or a device unplugged, wakes them.
+/// What polls of every such file look at: a packet of an interrupt pipe, or
+/// a device unplugged, wakes them.
 pub static POLLED: Polled = Polled::new();
 
 /// The most pages of the buffers of a transfer, each one of its TRBs.

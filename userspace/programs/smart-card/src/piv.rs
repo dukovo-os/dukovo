@@ -251,6 +251,11 @@ impl<C: Card> Piv<C> {
         &mut self.card
     }
 
+    /// The card itself, which is not put out for it.
+    pub fn into_card(self) -> C {
+        self.card
+    }
+
     fn get(&mut self, object: &[u8]) -> Result<Option<Zeroizing<Vec<u8>>>, Error> {
         let list = tlv::object(0x5c, &[object]);
         let command = Apdu::new(0, GET_DATA, 0x3f, 0xff).data(&list).expect(ANSWER_MAX);

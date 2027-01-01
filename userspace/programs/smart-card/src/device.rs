@@ -16,7 +16,7 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use radix_abi::still_image::{PACKET_MAX, TAKE_EVENT, TIME_LIMIT};
+use radix_abi::still_image::{CLASS_DESCRIPTOR, PACKET_MAX, TAKE_EVENT, TIME_LIMIT};
 use sysapi::kernel;
 
 use crate::Error;
@@ -25,10 +25,7 @@ use crate::ccid::{Pipe, Reader, SlotChange, slot_change};
 /// Where the readers' files are.
 pub const FOLDER: &str = "/devices/keys";
 
-/// The request that writes the interface's class descriptor to the buffer and
-/// returns its length, as `radix_abi::still_image` numbers its requests.
-const CLASS_DESCRIPTOR: u32 = 0x5349_0008;
-/// The most bytes that request gives.
+/// The most bytes that [`CLASS_DESCRIPTOR`] gives.
 const DESCRIPTOR_MAX: usize = 72;
 
 /// The longest a reader takes to accept a message.
@@ -135,8 +132,9 @@ impl AsFd for Device {
 impl Pipe for Device {
     fn write(&mut self, message: &[u8]) -> io::Result<()> {
         self.limit(WRITE_LIMIT)?;
-        let count = self.file.write(message)?;
-        if count == message.len() { Ok(()) } else { Err(io::Error::from(io::ErrorKind::WriteZero)) }
+        // The kernel takes a longer message in parts of whole packets, which
+        // the reader sees as one.
+        self.file.write_all(message)
     }
 
     fn read(&mut self, into: &mut [u8], until: Instant) -> io::Result<usize> {

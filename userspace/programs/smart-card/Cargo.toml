@@ -18,6 +18,8 @@ sysapi = { path = "../sysapi" }
 zeroize = "1.9.1"
 
 [dev-dependencies]
+# What a card signed and agreed on, checked.
+p256 = { version = "0.14.0", default-features = false, features = ["alloc", "ecdh", "ecdsa", "pkcs8"] }
 virtual-key = { path = "../virtual-key" }
 
 [lints]
