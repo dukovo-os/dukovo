@@ -547,6 +547,8 @@ impl Devices for Arch {
             b"HEST" => &acpi.hest,
             b"BERT" => &acpi.bert,
             b"EINJ" => &acpi.einj,
+            b"TPM2" => &acpi.tpm2,
+            b"TCPA" => &acpi.tcpa,
             _ => return None,
         };
         table.as_ref().map(|sdt| sdt.bytes)

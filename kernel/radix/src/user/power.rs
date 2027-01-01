@@ -498,8 +498,8 @@ fn bring_about(end: End, patience: u32) {
     *UNDER_WAY.lock() = None;
 }
 
-/// Writes the filesystems back and quiets the disks and USB, before the
-/// machine ends.
+/// Writes the filesystems back, quiets the disks and USB and tells the TPM,
+/// before the machine ends.
 fn wind_down() {
     if let Some(vfs) = crate::fs::vfs()
         && let Err(err) = vfs.sync_all()
@@ -512,6 +512,8 @@ fn wind_down() {
     came_on();
     crate::usb::shutdown();
     crate::input::shutdown_mouse();
+    // No program is left to send the TPM anything after this.
+    crate::tpm::shutdown();
     // The screens are the log's again, whatever program held them, so the
     // last lines show.
     crate::display::shutdown();

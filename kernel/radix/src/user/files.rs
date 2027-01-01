@@ -4779,6 +4779,8 @@ enum Target<'a> {
     SupplyChanges,
     /// `/devices/ipmi0` (ADR 0661).
     Ipmi,
+    /// `/devices/tpm0` (ADR 0972).
+    Tpm,
     /// A phone's or camera's packets (ADR 1232).
     StillImage(&'a fs::still_image::Opened),
     /// An event counter (ADR 0613).
@@ -4826,6 +4828,8 @@ fn target(file: &FileObject) -> Target<'_> {
         Target::SupplyChanges
     } else if file.is_ipmi() {
         Target::Ipmi
+    } else if file.is_tpm() {
+        Target::Tpm
     } else if let Some(opened) = file.still_image() {
         Target::StillImage(opened)
     } else if let Some(counter) = file.counter() {
@@ -4943,6 +4947,7 @@ fn read_special(
         Target::TimerFile(timer) => timer.read(out, non_blocking).map(|n| n as u64),
         Target::SignalFile(signals) => signals.read(user, out, non_blocking).map(|n| n as u64),
         Target::StillImage(opened) => fs::still_image::read(opened, out).map(|n| n as u64),
+        Target::Tpm => fs::tpm::read(file, out).map(|n| n as u64),
         Target::ProcessFile | Target::Ipmi => Err(error(Kernel::InvalidArgument)),
         Target::Audio | Target::Node => Ok(0),
     }
@@ -5119,6 +5124,7 @@ fn write_special(
         | Target::SupplyChanges
         | Target::Watch
         | Target::Ipmi => Err(error(Kernel::InvalidArgument)),
+        Target::Tpm => fs::tpm::write(file, data).map(|n| n as u64),
         Target::StillImage(opened) => fs::still_image::write(opened, data).map(|n| n as u64),
         Target::Counter(counter) => counter.write(data, non_blocking).map(|n| n as u64),
         Target::TimerFile(_) | Target::SignalFile(_) | Target::ProcessFile => {

@@ -78,6 +78,10 @@
 //!   from 1 (ADR 0234), `Synopsys DesignWare I2C adapter` as on Linux,
 //!   and `i2c-<_HID>:<nn>/name` for each device the firmware names on
 //!   one, its ACPI name (`PNP0C50:00`, the `nn`th of its `_HID`);
+//! - `/kernel/tpm`, when the kernel drives a TPM 2.0 (ADR 0972): its
+//!   `version`, `maker`, `firmware`, `interface` (`crb` or `tis`) and
+//!   `held` (`1` while a program has `/devices/tpm0`), and `event-log`,
+//!   the firmware's log of what the start measured, root only;
 //! - `/kernel/raid/<n>`, for each RAID controller the kernel drives
 //!   (ADR 0664, [`raid`]): its `controller`, `volumes`, `disks`,
 //!   `battery`, `patrol`, `foreign` and `events`, as its firmware last
@@ -313,6 +317,9 @@ pub fn make() -> Result<FsRef> {
         i2c_bus(&bus)?;
     }
     raid::add(&root)?;
+    if let Some(found) = crate::tpm::found() {
+        tpm_dir(&root, found)?;
+    }
     let filesystems = root.add_dir("fs", next_id())?;
     let btrfs: radix_vfs::mem::KBox<dyn Listing> = mem::boxed(BtrfsVolumes)?;
     filesystems.add("btrfs", ListedDir::make(next_id(), btrfs)?)?;
@@ -661,6 +668,24 @@ fn firmware(root: &FixedDir) -> Result<()> {
     }
     acpi_tables::add(&firmware)?;
     Ok(())
+}
+
+/// `/kernel/tpm`: what the TPM said of itself, whether a program holds it,
+/// and the event log of the start (ADR 0972). Out of line, as [`firmware`]
+/// is.
+#[inline(never)]
+fn tpm_dir(root: &FixedDir, found: &'static crate::tpm::Found) -> Result<()> {
+    let dir = root.add_dir("tpm", next_id())?;
+    dir.add("version", value(|text| writeln!(text, "2.0"))?)?;
+    dir.add("maker", value(move |text| writeln!(text, "{}", found.maker.as_str()))?)?;
+    let [a, b, c, d] = found.firmware;
+    dir.add("firmware", value(move |text| writeln!(text, "{a}.{b}.{c}.{d}"))?)?;
+    dir.add("interface", value(move |text| writeln!(text, "{}", found.interface))?)?;
+    dir.add("held", value(|text| writeln!(text, "{}", u8::from(super::tpm::held())))?)?;
+    // Root's alone: the log names what the machine started.
+    let log: Generator = mem::boxed(|text: &mut Text| text.write_bytes(crate::tpm::event_log()))?;
+    let administrator = Access { owner: 0, group: 0, mode: 0o400 };
+    dir.add("event-log", Generated::with_access(next_id(), log, administrator)?)
 }
 
 /// `/kernel/class/watchdog/watchdog0`: the watchdog the kernel found, as

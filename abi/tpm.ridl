@@ -1,0 +1,27 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The TPM 2.0's interface (Phase 21, ADR 0972), as Linux's _/dev/tpm0_.
+//!
+//! _/devices/tpm0_ (radix-files(7)) is there on a machine whose TPM 2.0 the
+//! kernel drives. It is root's alone, mode 0600. It takes and gives the
+//! bytes of the TPM 2.0 library specification, so tpm2-tools work
+//! unchanged.
+//!
+//! A write takes one whole command, of COMMAND_MIN to COMMAND_MAX bytes,
+//! whose size field is the write's length, and fails with invalid_argument
+//! otherwise. It sends the command and waits for the answer, which a read
+//! gives, in pieces if the buffer is short. With no answer kept a read gives
+//! 0 bytes. A write drops an answer not yet read; `poll` finds the file
+//! readable while one waits. A TPM that does not answer in time fails the
+//! write with timed_out, and one that fails the exchange with io.
+//!
+//! The first description to write holds the TPM until it closes, and another
+//! one's write fails with busy.
+
+module tpm;
+
+/// The fewest bytes of a command: its tag, size and command code.
+const COMMAND_MIN: u32 = 10;
+/// The most bytes of a command, and of an answer.
+const COMMAND_MAX: u32 = 4096;

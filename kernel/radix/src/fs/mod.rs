@@ -64,6 +64,7 @@ pub mod socket;
 pub mod still_image;
 pub mod sysfs;
 pub mod timer_file;
+pub mod tpm;
 pub mod trace;
 pub mod tty;
 pub mod tunnel;
@@ -231,6 +232,8 @@ enum Special {
     SupplyChanges,
     /// `/devices/ipmi0` (ADR 0661).
     Ipmi,
+    /// `/devices/tpm0` (ADR 0972).
+    Tpm,
     /// A phone's or camera's packets, `/devices/image0` and on (ADR 1232).
     StillImage,
 }
@@ -563,6 +566,7 @@ impl FileObject {
                 Special::SupplyChanges
             }
             Kind::CharDevice if ipmi::is_ipmi(&at.node) => Special::Ipmi,
+            Kind::CharDevice if tpm::is_tpm(&at.node) => Special::Tpm,
             Kind::CharDevice if still_image::opened_of(&at.node).is_some() => Special::StillImage,
             _ => Special::No,
         };
@@ -831,6 +835,11 @@ impl FileObject {
         self.special == Special::Ipmi
     }
 
+    /// Whether it is of `/devices/tpm0`.
+    pub fn is_tpm(&self) -> bool {
+        self.special == Special::Tpm
+    }
+
     /// The open phone or camera it is, if it is one.
     pub fn still_image(&self) -> Option<&still_image::Opened> {
         if self.special == Special::StillImage {
@@ -875,6 +884,7 @@ impl Drop for FileObject {
             Special::Display => crate::display::closed(self),
             Special::Input => crate::input::closed(self),
             Special::Ipmi => ipmi::closed(self),
+            Special::Tpm => tpm::closed(self),
             _ => {}
         }
         if self.locked.load(Ordering::Acquire) {

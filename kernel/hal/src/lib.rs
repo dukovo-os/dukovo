@@ -789,8 +789,8 @@ pub trait Devices {
     /// Calls `found` with each PCI segment the firmware describes.
     fn pci_segments(found: &mut dyn FnMut(PciSegment));
 
-    /// The whole firmware table with `signature` (`HEST`, `BERT`, `EINJ`
-    /// or `MCFG`, as ACPI names them), header included, if the firmware
+    /// The whole firmware table with `signature` (`HEST`, `BERT`, `EINJ`,
+    /// `MCFG`, `TPM2` or `TCPA`, as ACPI names them), header included, if the firmware
     /// has one whose length and checksum are right. The tables are mapped
     /// for the rest of the kernel's life. `None` for any other signature,
     /// and on machines without ACPI.
