@@ -1856,6 +1856,7 @@ fn shown(tile: &Tile) -> String {
 
 #[cfg(test)]
 mod tests {
+    use accounts::security_keys::words;
     use display::screen_link::Behind;
 
     use super::*;
@@ -2390,7 +2391,7 @@ mod tests {
         ui.click(Control::Button(Button::UseSecurityKey));
         let view = panel_view(&ui);
         assert_eq!(view.password, Entry::Field(hidden(Field::KeyPin, &Secret::new())));
-        assert!(view.lines[0].words.contains("touch it when it blinks"));
+        assert_eq!(view.lines[0].words, words::FINGER);
         assert_eq!(view.other_way, Some(Button::UseYourPassword));
         let pin = Control::Field(Field::KeyPin);
         assert!(ui.take_spoken().ends_with(&[Speak::Focus(pin), Speak::Lines]));
@@ -2400,6 +2401,8 @@ mod tests {
         let given = Password::from(b"1234".to_vec());
         assert_eq!(asked, [Intent::AskKey { name: "ana".into(), what: what.clone(), pin: given }]);
         assert!(!format!("{asked:?}").contains("1234"));
+        assert_eq!(panel_view(&ui).lines[0].words, words::TOUCH);
+        assert_eq!(ui.take_spoken().last(), Some(&Speak::Lines));
         // While it blinks nothing is typed, and no answer of authd's to a
         // sign-in is waited for.
         assert_eq!((ui.asks_key(), ui.checking()), (Some(what.clone()), None));

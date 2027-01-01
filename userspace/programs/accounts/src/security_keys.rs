@@ -184,6 +184,8 @@ impl KeyShown {
 pub mod words {
     /// Asks for the PIN in a terminal.
     pub const PIN: &str = "Security key PIN, or only Enter for a key that reads your finger: ";
+    /// Said under the PIN's field on a screen.
+    pub const FINGER: &str = "If your key reads fingerprints, press only Enter.";
     /// What to do once the PIN was typed.
     pub const TOUCH: &str = "Plug in your security key if it is not, and touch it when it blinks.";
     /// Said when authd itself does not answer.

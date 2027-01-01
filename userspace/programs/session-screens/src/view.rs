@@ -241,7 +241,8 @@ pub enum Mark {
     /// Something went wrong: the password is not right, the account
     /// cannot sign in.
     Wrong,
-    /// A wait: the clock before `Wait 4 seconds: 4 wrong tries.`
+    /// A wait: the clock before `Wait 4 seconds: 4 wrong tries.`, and before
+    /// what a security key waits for.
     Wait,
     /// A warning: the triangle before `Caps Lock is on`.
     Warning,

@@ -70,10 +70,10 @@ says why in these words:
 
 A person who signs in with a security key or smart card too (*user*(8),
 *SECURITY KEYS AND CARDS*) has *Use a security key* under the field. It turns
-the field into *Security key PIN*, with *Plug in your security key if it is not,
-and touch it when it blinks.* under it, and *Use your password* leads back, also
-while the key blinks, as *Esc* does. Enter in the empty field uses the key's own
-fingerprint reader. *authd* has the key asked (*key-proof*), and sessiond gives
+the field into *Security key PIN*, and *Use your password* leads back, also while
+the key blinks, as *Esc* does. Enter in the empty field uses the key's own
+fingerprint reader. Once the PIN is typed the screen says *Plug in your security
+key if it is not, and touch it when it blinks.* *authd* has the key asked (*key-proof*), and sessiond gives
 its ticket where the password would have gone. Where the name is typed, the link
 shows for every name once anyone here signs in with a key. The lock screen has
 it in the same way, and so do the prompts for a password of a program and of

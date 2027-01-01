@@ -54,9 +54,15 @@ impl ByKey {
         }
     }
 
-    /// What to do with the key.
+    /// What to do now: the words for the key come once its PIN was typed, so
+    /// that they are new on the screen when it blinks.
     pub fn line(self) -> Option<Line> {
-        (self != ByKey::No).then(|| Line { mark: Mark::Plain, words: words::TOUCH.to_owned() })
+        let (mark, words) = match self {
+            ByKey::No => return None,
+            ByKey::Pin => (Mark::Plain, words::FINGER),
+            ByKey::Asked => (Mark::Wait, words::TOUCH),
+        };
+        Some(Line { mark, words: words.to_owned() })
     }
 
     /// What the link leads to.

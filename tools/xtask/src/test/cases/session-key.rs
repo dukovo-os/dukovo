@@ -137,7 +137,7 @@ fn signs_in(vm: &mut Vm, key: &SecurityKey, alice: u64) -> Result<(), String> {
     vm.press(&["ret"])?;
     vm.expect("sessiond: the screens show the panel of alice")?;
     gives_the_pin(vm, "sign-in", PIN)?;
-    // The key blinks: the panel says to touch it.
+    // The key blinks, and the panel now says to touch it.
     key.wait_for_touch(Duration::from_secs(30))?;
     std::thread::sleep(SHOWS);
     vm.keep_picture("sign-in-touch")?;
