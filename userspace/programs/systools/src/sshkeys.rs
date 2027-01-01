@@ -14,7 +14,9 @@
 //!
 //! The keys are those the C library's OpenSSH client makes and the
 //! SSH library sshd is built on checks, and that ring verifies: Ed25519,
-//! and ECDSA on P-256 and P-384. A line with options (`command=`,
+//! and ECDSA on P-256 and P-384; and both kinds that a security key holds
+//! for `ssh-keygen -t ed25519-sk` and `ecdsa-sk` (OpenSSH's PROTOCOL.u2f),
+//! whose signature says that somebody touched the key. A line with options (`command=`,
 //! `from=`, `restrict` and the rest) is passed over, with a word in the
 //! log, rather than taken without them: none is carried out yet.
 
@@ -38,6 +40,15 @@ pub const FILE_MAX: u64 = 1 << 20;
 
 /// The message a sign-in request is (RFC 4252 5).
 const USERAUTH_REQUEST: u8 = 50;
+
+/// What the application of a security key's SSH key starts with, as
+/// `ssh-keygen` has it. A browser lets no web page ask for a signature with
+/// such a name, so none of those a page gets is a sign-in.
+const SSH_APPLICATION: &[u8] = b"ssh:";
+
+/// The flag in a security key's signature that somebody touched it
+/// (WebAuthn 6.1, UP).
+const TOUCHED: u8 = 1;
 
 /// The longest session identifier: SHA-512's.
 const SESSION_ID_MAX: usize = 64;
@@ -125,54 +136,122 @@ pub fn read_signed(signed: &[u8]) -> Result<Signed<'_>, &'static str> {
 /// it is.
 pub fn verify<'a>(signed: &'a [u8], signature: &[u8]) -> Result<Signed<'a>, &'static str> {
     let request = read_signed(signed)?;
+    check(request.key, signed, signature)?;
+    Ok(request)
+}
+
+/// Checks that `signature`, as SSH carries it, is `key`'s over `message`.
+fn check(key: &[u8], message: &[u8], signature: &[u8]) -> Result<(), &'static str> {
     let wrong = "the signature is not the key's";
-    let mut key = Reader(request.key);
+    let mut key = Reader(key);
     let algorithm = key.text().ok_or(wrong)?;
     let mut sig = Reader(signature);
     if sig.text() != Some(algorithm) {
         return Err("the signature is of another algorithm than the key's");
     }
     let blob = sig.string().ok_or(wrong)?;
-    sig.end().ok_or(wrong)?;
-    let checked = match algorithm {
+    match algorithm {
         "ssh-ed25519" => {
-            let point = key.string().filter(|p| p.len() == 32).ok_or(wrong)?;
-            key.end().ok_or(wrong)?;
-            if blob.len() != 64 {
-                return Err(wrong);
-            }
-            UnparsedPublicKey::new(&signature::ED25519, point).verify(signed, blob)
+            let point = ed25519_point(&mut key).ok_or(wrong)?;
+            ended(&[&key, &sig]).ok_or(wrong)?;
+            ed25519(point, message, blob)
         }
         "ecdsa-sha2-nistp256" | "ecdsa-sha2-nistp384" => {
-            let (curve, size, check): (
-                &[u8],
-                usize,
-                &'static signature::EcdsaVerificationAlgorithm,
-            ) = if algorithm == "ecdsa-sha2-nistp256" {
-                (b"nistp256", 32, &signature::ECDSA_P256_SHA256_FIXED)
-            } else {
-                (b"nistp384", 48, &signature::ECDSA_P384_SHA384_FIXED)
-            };
-            if key.string() != Some(curve) {
-                return Err(wrong);
-            }
-            let point = key.string().ok_or(wrong)?;
-            key.end().ok_or(wrong)?;
-            // r and s, each an mpint (RFC 5656 3.1.2), made the fixed
-            // width ring takes.
-            let mut numbers = Reader(blob);
-            let mut fixed = Vec::with_capacity(2 * size);
-            for _ in 0..2 {
-                let number = mpint(numbers.string().ok_or(wrong)?, size).ok_or(wrong)?;
-                fixed.extend_from_slice(&number);
-            }
-            numbers.end().ok_or(wrong)?;
-            UnparsedPublicKey::new(check, point).verify(signed, &fixed)
+            let curve = if algorithm.ends_with("256") { &P256 } else { &P384 };
+            let point = curve.point(&mut key).ok_or(wrong)?;
+            ended(&[&key, &sig]).ok_or(wrong)?;
+            curve.check(point, message, blob)
+        }
+        "sk-ssh-ed25519@openssh.com" => {
+            let point = ed25519_point(&mut key).ok_or(wrong)?;
+            ed25519(point, &by_security_key(&mut key, &mut sig, message)?, blob)
+        }
+        "sk-ecdsa-sha2-nistp256@openssh.com" => {
+            let point = P256.point(&mut key).ok_or(wrong)?;
+            P256.check(point, &by_security_key(&mut key, &mut sig, message)?, blob)
         }
         _ => return Err("authd does not check signatures of this kind of key"),
-    };
-    checked.map_err(|_| wrong)?;
-    Ok(request)
+    }
+    .ok_or(wrong)
+}
+
+/// Whether nothing is left in any of `readers`.
+fn ended(readers: &[&Reader<'_>]) -> Option<()> {
+    readers.iter().try_for_each(|reader| reader.end())
+}
+
+fn ed25519_point<'a>(key: &mut Reader<'a>) -> Option<&'a [u8]> {
+    key.string().filter(|point| point.len() == 32)
+}
+
+/// Whether the Ed25519 signature `blob` is the key `point`'s over `message`.
+fn ed25519(point: &[u8], message: &[u8], blob: &[u8]) -> Option<()> {
+    if blob.len() != 64 {
+        return None;
+    }
+    UnparsedPublicKey::new(&signature::ED25519, point).verify(message, blob).ok()
+}
+
+/// What a security key signed in place of `message` (PROTOCOL.u2f): the
+/// digest of the application, which the rest of `key` names, the flags and
+/// the count, which are the rest of `sig`, and the message's digest.
+fn by_security_key(
+    key: &mut Reader<'_>,
+    sig: &mut Reader<'_>,
+    message: &[u8],
+) -> Result<Vec<u8>, &'static str> {
+    let wrong = "the signature is not the key's";
+    let application = application(key).ok_or("the security key's key is not one for SSH")?;
+    // The flags and the four bytes of the count, which goes into what was
+    // signed and is compared with nothing, as OpenSSH's server does.
+    let &[flags, _, _, _, _] = sig.0 else { return Err(wrong) };
+    if flags & TOUCHED == 0 {
+        return Err("nobody touched the security key");
+    }
+    let digest = |bytes: &[u8]| ring::digest::digest(&ring::digest::SHA256, bytes);
+    Ok([digest(application).as_ref(), sig.0, digest(message).as_ref()].concat())
+}
+
+/// The application of a security key's `key`, its last part, if it is SSH's.
+fn application<'a>(key: &mut Reader<'a>) -> Option<&'a [u8]> {
+    let application = key.string().filter(|name| name.starts_with(SSH_APPLICATION))?;
+    key.end()?;
+    Some(application)
+}
+
+/// A curve of ECDSA's.
+struct Curve {
+    name: &'static [u8],
+    /// The width of its numbers, in bytes.
+    size: usize,
+    check: &'static signature::EcdsaVerificationAlgorithm,
+}
+
+const P256: Curve =
+    Curve { name: b"nistp256", size: 32, check: &signature::ECDSA_P256_SHA256_FIXED };
+const P384: Curve =
+    Curve { name: b"nistp384", size: 48, check: &signature::ECDSA_P384_SHA384_FIXED };
+
+impl Curve {
+    /// The point that `key` goes on with, uncompressed, after this curve's
+    /// name (RFC 5656 3.1).
+    fn point<'a>(&self, key: &mut Reader<'a>) -> Option<&'a [u8]> {
+        key.string().filter(|name| *name == self.name)?;
+        key.string().filter(|point| point.len() == 2 * self.size + 1 && point[0] == 4)
+    }
+
+    /// Whether the signature `blob` is the key `point`'s over `message`.
+    fn check(&self, point: &[u8], message: &[u8], blob: &[u8]) -> Option<()> {
+        // r and s, each an mpint (RFC 5656 3.1.2), made the fixed width
+        // ring takes.
+        let mut numbers = Reader(blob);
+        let mut fixed = Vec::with_capacity(2 * self.size);
+        for _ in 0..2 {
+            fixed.extend_from_slice(&mpint(numbers.string()?, self.size)?);
+        }
+        numbers.end()?;
+        UnparsedPublicKey::new(self.check, point).verify(message, &fixed).ok()
+    }
 }
 
 /// A positive mpint (RFC 4251 5) as a number `size` bytes wide, big
@@ -225,21 +304,24 @@ pub fn names(text: &str, key: &[u8], mut skipped: impl FnMut(usize)) -> bool {
 
 /// Whether `key`, as SSH carries it, is whole for its algorithm: an
 /// Ed25519 key's 32 bytes, or an ECDSA key's curve and its point
-/// uncompressed, and nothing after (RFC 8709, RFC 5656 3.1). A key that is
-/// not would never sign anyone in.
+/// uncompressed, then the application of a security key's, and nothing after
+/// (RFC 8709, RFC 5656 3.1, PROTOCOL.u2f). A key that is not would never
+/// sign anyone in.
 pub(crate) fn whole(key: &[u8]) -> bool {
     let mut key = Reader(key);
-    let point = |key: &mut Reader<'_>, curve: &[u8], size: usize| {
-        key.string() == Some(curve)
-            && key.string().is_some_and(|point| point.len() == size && point[0] == 4)
+    let ends = match key.text() {
+        Some("ssh-ed25519") => ed25519_point(&mut key).and_then(|_| key.end()),
+        Some("ecdsa-sha2-nistp256") => P256.point(&mut key).and_then(|_| key.end()),
+        Some("ecdsa-sha2-nistp384") => P384.point(&mut key).and_then(|_| key.end()),
+        Some("sk-ssh-ed25519@openssh.com") => {
+            ed25519_point(&mut key).and_then(|_| application(&mut key)).map(|_| ())
+        }
+        Some("sk-ecdsa-sha2-nistp256@openssh.com") => {
+            P256.point(&mut key).and_then(|_| application(&mut key)).map(|_| ())
+        }
+        _ => None,
     };
-    let shaped = match key.text() {
-        Some("ssh-ed25519") => key.string().is_some_and(|point| point.len() == 32),
-        Some("ecdsa-sha2-nistp256") => point(&mut key, b"nistp256", 65),
-        Some("ecdsa-sha2-nistp384") => point(&mut key, b"nistp384", 97),
-        _ => false,
-    };
-    shaped && key.end().is_some()
+    ends.is_some()
 }
 
 /// The key a public key's `line` holds, as `ssh-keygen` writes it in a
@@ -484,6 +566,105 @@ mod tests {
                 assert!(verify(&signed, &wrong).is_err(), "{name}");
             }
         }
+    }
+
+    // What OpenSSH signed with its own test keys, for `ssh-keygen -Y verify`:
+    // regress/unittests/sshsig/testdata/{ed25519_sk,ecdsa_sk}.{pub,sig}.
+    const ED25519_SK: &str = "AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIJsaDYXQYruc6bilCYDIK4YSOeG+zmrRO2M9t03//7LH\
+        AAAABHNzaDo=";
+    const ED25519_SK_SIGNED: &str = "AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAQCL7t5ONb/4tDYz6wIP4oW0fWftUUUmif9JkWzE4PJXx\
+        xZOUUqPrXtizVSvlNXq5oRdCFyTysEDahAgdM8A0sg8BEjRWeA==";
+    const ECDSA_SK: &str = "AAAAInNrLWVjZHNhLXNoYTItbmlzdHAyNTZAb3BlbnNzaC5jb20AAAAIbmlzdHAyNTYAAABBBKDVa5jRcT5V7E6y\
+        smwVi7HJWh7p5D+hebLPakQcpnD2ajJZ6G/4WzuhlYWnclWY63JspDp299Rlhq5AT86/g8AAAAAEc3NoOg==";
+    const ECDSA_SK_SIGNED: &str = "AAAAInNrLWVjZHNhLXNoYTItbmlzdHAyNTZAb3BlbnNzaC5jb20AAABIAAAAIHohGwyy8iKT3zwd1TYA9V/Ioo7h\
+        /3zCJUtyq/Qigt/HAAAAIGzidTwq7D/kFa7Xjcp/KkdbIs4MfQpfAW/0OciajlpzARI0Vng=";
+
+    /// The message of those signatures (PROTOCOL.sshsig).
+    fn openssh_message() -> Vec<u8> {
+        let digest =
+            ring::digest::digest(&ring::digest::SHA512, b"This is a test, this is only a test");
+        let mut message = b"SSHSIG".to_vec();
+        for part in [&b"unittest"[..], b"", b"sha512", digest.as_ref()] {
+            string(&mut message, part);
+        }
+        message
+    }
+
+    #[test]
+    fn what_openssh_signed_with_a_security_key_is_right_and_nothing_near_it() {
+        let message = openssh_message();
+        for (key, signed) in [(ED25519_SK, ED25519_SK_SIGNED), (ECDSA_SK, ECDSA_SK_SIGNED)] {
+            let (key, signed) = (STANDARD.decode(key).unwrap(), STANDARD.decode(signed).unwrap());
+            assert!(whole(&key));
+            assert!(names(
+                &format!("{} {}", algorithm_of(&key).unwrap(), STANDARD.encode(&key)),
+                &key,
+                |_| panic!("passed over")
+            ));
+            assert_eq!(check(&key, &message, &signed), Ok(()));
+            assert!(check(&key, b"another", &signed).is_err());
+            // The flags, the count and the numbers are all signed.
+            for at in signed.len() - 40..signed.len() {
+                let mut other = signed.clone();
+                other[at] ^= 1;
+                assert!(check(&key, &message, &other).is_err(), "byte {at}");
+            }
+            // The application is, and is SSH's.
+            let end = key.len();
+            let mut other = key.clone();
+            other[end - 1] = b';';
+            assert!(check(&other, &message, &signed).is_err());
+            assert!(!whole(&other));
+            for (key, signed) in [
+                (&key[..], &signed[..signed.len() - 1]),
+                (&key, &[&signed[..], b"x"].concat()),
+                (&[&key[..], b"x"].concat(), &signed),
+                (&key[..end - 8], &signed),
+            ] {
+                assert!(check(key, &message, signed).is_err());
+            }
+        }
+    }
+
+    /// A key that a security key holds for `application`, and its signature
+    /// of `message` with `flags`.
+    fn by_a_security_key(application: &[u8], message: &[u8], flags: u8) -> (Vec<u8>, Vec<u8>) {
+        let pair = Ed25519KeyPair::from_seed_unchecked(&[5; 32]).unwrap();
+        let (mut key, mut signature) = (Vec::new(), Vec::new());
+        for part in [&b"sk-ssh-ed25519@openssh.com"[..], pair.public_key().as_ref(), application] {
+            string(&mut key, part);
+        }
+        let digest = |bytes: &[u8]| ring::digest::digest(&ring::digest::SHA256, bytes);
+        let end = [flags, 0, 0, 0, 9];
+        let signed = [digest(application).as_ref(), &end, digest(message).as_ref()].concat();
+        string(&mut signature, b"sk-ssh-ed25519@openssh.com");
+        string(&mut signature, pair.sign(&signed).as_ref());
+        signature.extend_from_slice(&end);
+        (key, signature)
+    }
+
+    #[test]
+    fn a_security_key_signs_somebody_in_only_when_it_was_touched_for_ssh() {
+        let algorithm = "sk-ssh-ed25519@openssh.com";
+        let signs_in = |application: &[u8], flags| {
+            let (key, _) = by_a_security_key(application, b"", flags);
+            let signed = request(&[9; 32], "alice", algorithm, &key);
+            let (_, signature) = by_a_security_key(application, &signed, flags);
+            verify(&signed, &signature).map(|request| request.user.to_string())
+        };
+        assert_eq!(signs_in(b"ssh:", 1), Ok("alice".into()));
+        assert_eq!(signs_in(b"ssh:work", 5), Ok("alice".into()));
+        // The PIN alone is no touch.
+        assert_eq!(signs_in(b"ssh:", 4), Err("nobody touched the security key"));
+        assert_eq!(signs_in(b"ssh:", 0), Err("nobody touched the security key"));
+        let elsewhere = Err("the security key's key is not one for SSH");
+        assert_eq!(signs_in(b"example.org", 1), elsewhere);
+        // A plain key's signature is not a security key's.
+        let (pair, key) = ed25519(5);
+        let signed = request(&[9; 32], "alice", "ssh-ed25519", &key);
+        let (_, sk) = by_a_security_key(b"ssh:", &signed, 1);
+        assert!(verify(&signed, &sk).is_err());
+        assert!(verify(&signed, &ed25519_signature(&pair, &signed)).is_ok());
     }
 
     #[test]

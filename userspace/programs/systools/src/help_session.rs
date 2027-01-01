@@ -923,10 +923,9 @@ mod tests {
                 .unwrap_err()
                 .contains("ecdsa-sha2-nistp521 keys")
         );
-        assert!(
-            key_from_line("sk-ssh-ed25519@openssh.com AAAA")
-                .unwrap_err()
-                .contains("sk-ssh-ed25519@openssh.com keys")
+        assert_eq!(
+            key_from_line("sk-ssh-ed25519@openssh.com AAAA").unwrap_err(),
+            "the sk-ssh-ed25519@openssh.com key's text is damaged"
         );
     }
 

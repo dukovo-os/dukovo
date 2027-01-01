@@ -217,9 +217,14 @@ pub const JOB_TEXT_MAX: usize = 160 * 1024;
 pub const SSH_COMMAND_MAX: usize = 32 * 1024;
 
 /// The kinds of key whose signatures authd checks for an SSH sign-in
-/// (ADR 0347).
-pub const SSH_KEY_ALGORITHMS: &[&str] =
-    &["ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384"];
+/// (ADR 0347). The last two are a security key's (ADR 0990).
+pub const SSH_KEY_ALGORITHMS: &[&str] = &[
+    "ssh-ed25519",
+    "ecdsa-sha2-nistp256",
+    "ecdsa-sha2-nistp384",
+    "sk-ssh-ed25519@openssh.com",
+    "sk-ecdsa-sha2-nistp256@openssh.com",
+];
 
 /// The longest value of a language setting an SSH session takes.
 pub const SSH_SETTING_MAX: usize = 256;

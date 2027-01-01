@@ -2225,11 +2225,11 @@ fn a_password_typed_at_a_prompt_goes_with_its_request() {
 #[test]
 fn a_request_for_a_key_names_a_kind_and_uses_there_are() {
     for malformed in [
-        b"security-key-add\0bob\0pw\0tag\0x\0elevate\01234\0\0".as_slice(),
-        b"security-key-add\0bob\0pw\0card\0x\0\01234\0\0",
-        b"security-key-add\0bob\0pw\0card\0x\0elevate\01234\0zz\0",
+        b"security-key-add\0bob\0pw\0tag\0x\0elevate\0pin4\0\0".as_slice(),
+        b"security-key-add\0bob\0pw\0card\0x\0\0pin4\0\0",
+        b"security-key-add\0bob\0pw\0card\0x\0elevate\0pin4\0zz\0",
         b"security-key-remove\0bob\0-1\0",
-        b"key-proof\0bob\0ssh\01234\0",
+        b"key-proof\0bob\0ssh\0pin4\0",
         b"key-proof\0bob\0elevate\0",
     ] {
         assert!(Request::decode(malformed).is_err(), "{malformed:?}");

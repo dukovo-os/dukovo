@@ -400,12 +400,11 @@ mod tests {
         ] {
             assert_eq!(check_line(line).unwrap_err(), why, "{line:?}");
         }
-        // A key of a kind that authd does not sign in with.
+        // A security key's is taken, unless it is for something else than SSH.
         let sk = "sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4fAAAABHNzaDo=";
-        assert_eq!(
-            check_line(sk).unwrap_err(),
-            "keys of the kind sk-ssh-ed25519@openssh.com are not taken"
-        );
+        assert!(check_line(sk).is_ok());
+        let web = sk.replace("AAAABHNzaDo=", "AAAABHdlYjo=");
+        assert_eq!(check_line(&web).unwrap_err(), "that key is not whole: copy the line again");
     }
 
     #[test]
