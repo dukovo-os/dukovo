@@ -1149,7 +1149,7 @@ ls-grants userspace/programs/systools/src/bundles/ userspace/programs/systools/s
 ls-grants userspace/programs/systools/src/reach.rs userspace/programs/systools/src/reach/
 ls-grants userspace/programs/systools/src/signin.rs
 ls-views ports/git/ ports/uutils-coreutils/ userspace/defaults/nukesh/colors.toml
-ls-views userspace/programs/nukesh/src/colors.rs
+ls-views userspace/programs/nukesh/src/colors.rs userspace/programs/nukesh/src/git.rs
 machine-check kernel/lib/mca/
 machine-check-program kernel/lib/mca/ userspace/posix/memfail.c
 machine-restore kernel/fs/btrfs/ kernel/fs/exfat/ userspace/programs/slots/src/machine.rs

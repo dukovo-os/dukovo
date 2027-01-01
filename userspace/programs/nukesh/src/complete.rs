@@ -830,8 +830,12 @@ fn split_line(line: &str) -> (Vec<(usize, String)>, bool) {
     (words, open || quote.is_some())
 }
 
-/// Backslashes before the characters the shell would take as syntax.
+/// Backslashes before the characters the shell would take as syntax, or
+/// `$'...'` around a name with characters that do not print.
 fn quote_completion(s: &str) -> String {
+    if s.chars().any(char::is_control) {
+        return crate::expand::quote_always(s);
+    }
     let mut out = String::new();
     for c in s.chars() {
         if " \t\n\\'\"`$&|;()<>!{}*?[]#~=%".contains(c) {

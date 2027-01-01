@@ -10,7 +10,8 @@
 //! *--icons* alone puts none into a pipe. *--tree* draws a folder's
 //! insides beneath it and counts them, *--level* stops it, *--total-size*
 //! gives a folder the size of what it holds, and *--git* gives each file
-//! its letters in a repository.
+//! its letters in a repository, without the programs the repository's own
+//! settings name (ADR 1480), as Nukesh's prompt there counts its files.
 
 use super::super::*;
 
@@ -88,6 +89,24 @@ fn ls_views(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     vm.expect_screen(&["ready: 44"])?;
     vm.type_text("ls -l --git /tmp/t | cat\n")?;
     vm.expect_screen(&["D- a", "-M e.txt", "-N n.txt"])?;
+
+    // A watcher and a filter that the repository sets up make /tmp/ran when
+    // they run: for a git command, and not for the prompt or the letters
+    // (ADR 1480). c.txt has a new time, so that git has to read it.
+    vm.type_text(
+        "printf '#!/bin/sh\\ntouch /tmp/ran\\ncat\\n' > /tmp/p && chmod +x /tmp/p && git config \
+         core.fsmonitor /tmp/p && git config filter.p.clean /tmp/p && echo '* filter=p' > \
+         .git/info/attributes && touch a/b/c.txt && echo \"set: $((40 + 5))\"\n",
+    )?;
+    vm.expect_screen(&["set: 45"])?;
+    vm.type_text("echo \"by the prompt: $(ls /tmp | grep -cx ran)\"\n")?;
+    vm.expect_screen(&["by the prompt: 0"])?;
+    vm.type_text("ls -l --git /tmp/t | cat; echo \"by ls: $(ls /tmp | grep -cx ran)\"\n")?;
+    vm.expect_screen(&["-M e.txt", "by ls: 0"])?;
+    vm.type_text(
+        "git status < /dev/null > /dev/null; echo \"by git: $(ls /tmp | grep -cx ran)\"\n",
+    )?;
+    vm.expect_screen(&["by git: 1"])?;
 
     vm.type_text("poweroff\n")?;
     vm.expect("spark: asked to power off the machine")?;
