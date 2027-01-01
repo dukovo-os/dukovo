@@ -16,7 +16,7 @@ expect = "keysd"
 [[step]]
 run = "security-key lock"
 exit = 1
-expect = "computer"
+expect = "work only for the person at this computer"
 # The accounts' keys are kept by authd, and none is there.
 [[step]]
 run = "user key list --json"
