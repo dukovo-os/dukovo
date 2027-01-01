@@ -618,7 +618,7 @@ impl Ui {
     pub fn key_refused(&mut self, what: &KeyFor, words: &str) {
         if self.asks_key().as_ref() == Some(what) {
             self.leave_key();
-            self.set_lines(vec![wrong(words)]);
+            self.set_lines(vec![wrong(&format!("{words}."))]);
         }
     }
 
@@ -2426,7 +2426,7 @@ mod tests {
         assert_eq!(ui.asks_key(), Some(what.clone()));
         ui.key_refused(&what, "That PIN is wrong");
         let view = panel_view(&ui);
-        assert_eq!(view.lines[0], wrong("That PIN is wrong"));
+        assert_eq!(view.lines[0], wrong("That PIN is wrong."));
         assert!(!view.checking);
         typed(&mut ui, "1");
         ui.press(Press::Enter, 0);

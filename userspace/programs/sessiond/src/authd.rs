@@ -27,6 +27,7 @@ use std::path::Path;
 
 use accounts::request::{Answer, Prompt, Request};
 use accounts::screens::ScreenEvent;
+use accounts::security_keys::words::NO_ANSWER;
 use screen_loan::Retry;
 use sysapi::net;
 
@@ -150,6 +151,18 @@ impl For {
         }
     }
 
+    /// The refusal for an answer that did not come, as `why` says. The person
+    /// whose key was to be asked reads it, so theirs says what to do.
+    fn failed(&self, why: String) -> Answer {
+        match self {
+            For::Key(_) => {
+                eprintln!("sessiond: no security key was asked: {why}");
+                Answer::Refused(NO_ANSWER.into())
+            }
+            _ => Answer::Refused(why),
+        }
+    }
+
     /// How long its answer may take.
     fn within(&self) -> u64 {
         match self {
@@ -248,7 +261,7 @@ impl Authd {
                 // Answered by the next hearing, so that the loop sees
                 // every answer in one place.
                 let Ok((ours, _)) = UnixStream::pair() else { return };
-                let answer = Answer::Refused(why).encode().into_bytes();
+                let answer = asked.failed(why).encode().into_bytes();
                 let given = Vec::new();
                 self.asking.push(Asking { stream: ours, asked, answer, given, until: now });
             }
@@ -411,23 +424,23 @@ fn read_answer(asking: &mut Asking, now: u64) -> Option<Answer> {
         match net::receive_with_fds(&asking.stream, &mut bytes, &mut asking.given, keep) {
             Ok(0) => break,
             Ok(read) if asking.answer.len() + read > LINE_MAX => {
-                return Some(Answer::Refused("authd answered with too long a line".into()));
+                return Some(asking.asked.failed("authd answered with too long a line".into()));
             }
             Ok(read) => asking.answer.extend_from_slice(&bytes[..read]),
             Err(err) if err.kind() == ErrorKind::Interrupted => {}
             Err(err) if err.kind() == ErrorKind::WouldBlock => {
                 if asking.until <= now {
-                    return Some(Answer::Refused("authd did not answer in time".into()));
+                    return Some(asking.asked.failed("authd did not answer in time".into()));
                 }
                 return None;
             }
-            Err(err) => return Some(Answer::Refused(format!("authd: {err}"))),
+            Err(err) => return Some(asking.asked.failed(format!("authd: {err}"))),
         }
     }
     let line = asking.answer.split(|&b| b == b'\n').next().unwrap_or_default();
     match str::from_utf8(line) {
         Ok(line) if !line.is_empty() => Some(Answer::decode(line)),
-        _ => Some(Answer::Refused("authd ended without an answer".into())),
+        _ => Some(asking.asked.failed("authd ended without an answer".into())),
     }
 }
 
@@ -538,6 +551,16 @@ mod tests {
         assert_eq!(authd.heard(ANSWER_WITHIN - 1), []);
         let heard = authd.heard(ANSWER_WITHIN);
         assert!(matches!(&heard[..], [Heard::Answer(For::Tiles, Answer::Refused(_))]), "{heard:?}");
+    }
+
+    #[test]
+    fn a_person_reads_no_word_of_authds_when_their_key_is_not_asked() {
+        let mut authd = Authd::at(Path::new("/nonexistent/authd/socket"));
+        (authd.events.first, authd.prompts.first) = (false, false);
+        let unlock = For::Key(KeyFor::Unlock(40));
+        authd.ask(Request::Tiles, &[], unlock.clone(), 0);
+        let refused = Answer::Refused(NO_ANSWER.into());
+        assert_eq!(authd.heard(0), [Heard::Answer(unlock, refused)]);
     }
 
     #[test]

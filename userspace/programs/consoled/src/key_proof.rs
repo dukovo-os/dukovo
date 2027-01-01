@@ -12,15 +12,13 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 
 use accounts::request::{Answer, Request};
+use accounts::security_keys::words::NO_ANSWER;
 use accounts::security_keys::{KeyUse, PIN_MAX};
 
 use crate::notices::connect_now;
 
 /// The most bytes of authd's answer.
 const ANSWER_MAX: usize = 4096;
-
-/// Said when authd does not answer.
-const NO_ANSWER: &str = "Security keys do not answer now. Use your password";
 
 /// How a password prompt is being answered.
 #[derive(Debug)]

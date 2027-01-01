@@ -155,7 +155,7 @@ impl Ask {
                 }
                 Way::Pin => field_cells(cols, &asked_words(words::FIELD, shown), TO_PASSWORD),
                 Way::Asked(_) => said_cells(cols, words::TOUCH, ""),
-                Way::Refused(why) => said_cells(cols, why, GO_ON),
+                Way::Refused(why) => said_cells(cols, &format!("{why}."), GO_ON),
             },
             Asking::Choose { question, text } => question_cells(cols, *question, text),
         }
@@ -977,7 +977,7 @@ mod tests {
         prompts.read_proof();
         assert!(prompts.proof_fd().is_none());
         let line = text(&prompts.shown(1).unwrap().cells(80));
-        assert!(line.starts_with(" That PIN is wrong   Enter: go on"), "{line}");
+        assert!(line.starts_with(" That PIN is wrong.   Enter: go on"), "{line}");
         prompts.key(1, b"\r");
         assert!(prompts.shown(1).unwrap().spoken().contains("Security key PIN"));
         let mut authd = asked(&mut prompts);

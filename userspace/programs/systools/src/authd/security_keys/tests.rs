@@ -721,3 +721,22 @@ fn a_ticket_from_the_trusted_prompt_is_for_the_program_that_asked() {
     let proof = authd.check_proof(&files, "alice", ticket.as_bytes(), elevate, PROGRAM, now);
     assert!(matches!(proof, Ok(Proof::Key)));
 }
+
+#[test]
+fn a_prompt_says_first_that_a_key_answers_it() {
+    let asked = |by_key| super::super::Asked {
+        id: 7,
+        request: accounts::request::Request::NeedsOwner,
+        until: Instant::now(),
+        prompt: accounts::request::Prompt::Ask {
+            id: 7,
+            terminal: "pts/0".into(),
+            name: "alice".into(),
+            shown: "ls".into(),
+        },
+        by_key,
+        told: false,
+    };
+    assert_eq!(asked(false).lines(), "ask 7 pts/0 alice ls\n");
+    assert_eq!(asked(true).lines(), "key 7\nask 7 pts/0 alice ls\n");
+}

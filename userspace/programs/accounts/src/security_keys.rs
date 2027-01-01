@@ -186,6 +186,8 @@ pub mod words {
     pub const PIN: &str = "Security key PIN, or Enter to use its fingerprint reader: ";
     /// What to do once the PIN was typed.
     pub const TOUCH: &str = "Plug in your security key if it is not, and touch it when it blinks.";
+    /// Said when authd itself does not answer.
+    pub const NO_ANSWER: &str = "Security keys do not answer now. Use your password";
     /// Goes from the password to the key.
     pub const USE_KEY: &str = "Use a security key";
     /// Goes back from the key to the password.
