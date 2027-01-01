@@ -14,7 +14,7 @@
 set -eu
 
 cd "$PORT_BUILD"
-x86_64-radix-configure "$PORT_SRC" CPPFLAGS="-I$SYSROOT/system/headers/libiconv" LIBS=-ltinfo \
+x86_64-radix-configure "$PORT_SRC" CPPFLAGS="-I$SYSROOT/system/include/libiconv" LIBS=-ltinfo \
 	--disable-shared --disable-libacl --disable-xattr --disable-lfa-flags --disable-projid \
 	--disable-libreadline --enable-libedit \
 	>configure.log 2>&1 || {

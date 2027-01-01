@@ -25,6 +25,6 @@ x86_64-radix-configure "$PORT_SRC" CPPFLAGS="-include stdc-predef.h" --disable-s
 	exit 1
 }
 
-mkdir -p "$SYSROOT/system/headers/libiconv"
+mkdir -p "$SYSROOT/system/include/libiconv"
 install -m 0644 lib/.libs/libiconv.a "$SYSROOT/system/libraries/libiconv.a"
-install -m 0644 include/iconv.h.inst "$SYSROOT/system/headers/libiconv/iconv.h"
+install -m 0644 include/iconv.h.inst "$SYSROOT/system/include/libiconv/iconv.h"

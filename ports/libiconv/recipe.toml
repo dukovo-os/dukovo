@@ -6,7 +6,7 @@
 # library does not have. A static library and its header in the sysroot,
 # for the ports that are told to use it; xorriso, which needs it for the
 # names on a disc, is the first. Its header is in a folder of its own,
-# /system/headers/libiconv, so that a port whose configure script looks
+# /system/include/libiconv, so that a port whose configure script looks
 # for iconv finds none unless its build.sh names that folder: what a port
 # is built with does not depend on the ports built before it. Nothing of
 # it reaches an image by itself.
