@@ -1625,7 +1625,8 @@ impl Ui {
             | Button::ShowAll
             | Button::UseRecoveryKey
             | Button::UsePassword
-            | Button::UsePin
+            | Button::UsePassphrase
+            | Button::UseSecurityKey
             | Button::Show
             | Button::Hide
             | Button::StopAnd(_)

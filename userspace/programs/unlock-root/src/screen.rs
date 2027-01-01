@@ -28,7 +28,7 @@ use window_frame::letters::{Fixed, Fonts, Letters};
 use window_frame::theme::{Chosen, Scheme, Size, Source, Theme};
 
 use crate::people::{Answer, Ear, Everywhere, Tell};
-use crate::voice::Voice;
+use crate::voice::{Saying, Voice};
 use asking::{Asking, Done};
 use display::Display;
 use keyboards::{Keyboards, Said};
@@ -184,12 +184,17 @@ impl Screen<'_> {
     /// Takes what the place is told; whether the place is done.
     fn told(&mut self, tell: Tell) -> bool {
         let open = matches!(tell, Tell::Open(_));
-        let saying = self.asking.told(tell);
-        if let (Some(voice), Some(saying)) = (&self.voice, saying) {
-            voice.say(saying);
+        if let Some(saying) = self.asking.told(tell) {
+            self.say(saying);
         }
         self.dirty = true;
         open
+    }
+
+    fn say(&self, saying: Saying) {
+        if let Some(voice) = &self.voice {
+            voice.say(saying);
+        }
     }
 
     fn heard(&mut self, said: Said) {
@@ -205,6 +210,7 @@ impl Screen<'_> {
         match self.asking.press(press) {
             Done::Nothing => {}
             Done::SwitchLayout => self.keys.switch(),
+            Done::Say(saying) => self.say(saying),
             Done::Send(reply) => {
                 // The others are gone when nobody listens.
                 let _ = self.answers.send(Answer { place: "at the screen".to_owned(), reply });

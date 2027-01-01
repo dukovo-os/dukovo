@@ -10,6 +10,7 @@
 //! - [`tokens`] is what each volume's header says besides its keyslots:
 //!   which root it holds, how to ask for the passphrase, and which keyslots
 //!   no person types something for.
+//! - [`fido`] is what a header says of a security key that opens it.
 //! - [`recovery`] is the recovery key, 48 digits.
 //! - [`machine`] is what the encrypted root keeps of its own encryption.
 //! - [`predict`] says what the TPM's registers will hold when a slot
@@ -31,6 +32,7 @@ use radix_abi::Status;
 
 pub mod asking;
 pub mod convert;
+pub mod fido;
 pub mod machine;
 pub mod members;
 pub mod predict;

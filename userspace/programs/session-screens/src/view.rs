@@ -493,6 +493,8 @@ pub enum Field {
     Passphrase,
     /// The PIN of the system's disk.
     Pin,
+    /// The PIN of a security key.
+    KeyPin,
 }
 
 impl Field {
@@ -510,6 +512,7 @@ impl Field {
             Field::RecoveryKey => "The 48 digits of the recovery key",
             Field::Passphrase => "Passphrase or recovery key",
             Field::Pin => "PIN",
+            Field::KeyPin => "Security key PIN",
         }
     }
 }
@@ -567,8 +570,11 @@ pub enum Button {
     UseRecoveryKey,
     /// Type a locked drive's password and not its recovery key.
     UsePassword,
-    /// Type the PIN of the system's disk and not its passphrase.
-    UsePin,
+    /// Type the passphrase of the system's disk, or its recovery key, and no
+    /// PIN.
+    UsePassphrase,
+    /// Use a security key and type no passphrase.
+    UseSecurityKey,
     /// Show what is typed.
     Show,
     /// Show dots again.
@@ -608,7 +614,8 @@ impl Button {
             Button::WhenDone(Leaving::Restart) => "Restart when done",
             Button::UseRecoveryKey => "Use the recovery key instead",
             Button::UsePassword => "Use the password instead",
-            Button::UsePin => "Use the PIN",
+            Button::UsePassphrase => "Use the passphrase instead",
+            Button::UseSecurityKey => "Use a security key",
             Button::Show => "Show",
             Button::Hide => "Hide",
         }

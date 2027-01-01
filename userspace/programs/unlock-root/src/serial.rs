@@ -8,8 +8,9 @@
 //! It is plain text with no cursor movement but backspace, so that any
 //! terminal or log of a BMC shows it. The line is read byte by byte with
 //! the terminal's own echo off: each character typed shows as `*`, and what
-//! was typed is written nowhere else. Ctrl-O asks for the other of PIN and
-//! passphrase, since any word typed instead could be an answer.
+//! was typed is written nowhere else. Ctrl-O asks for the passphrase in
+//! place of a PIN or a security key, and the other way round, since any word
+//! typed instead could be an answer.
 //!
 //! When a port has no prompt, the log says why in a line that begins with
 //! `unlock-root:`, and `serial` shows what was chosen at this start. The
@@ -26,7 +27,7 @@ use sysapi::serial_console::{self, Choice, Format};
 use sysapi::terminal::{self, When};
 use zeroize::{Zeroize as _, Zeroizing};
 
-use crate::people::{Answer, Ear, Everywhere, Question, Reply, Tell, What};
+use crate::people::{Answer, Ear, Everywhere, KEY_IS_THERE, Question, Reply, TOUCH, Tell, What};
 
 /// Where the kernel lists its serial ports.
 const TTY_CLASS: &str = "/kernel/class/tty";
@@ -122,6 +123,9 @@ fn serve(line: File, place: &str, mut ear: Ear, answers: &Sender<Answer>) {
 struct Console {
     line: File,
     question: Option<Question>,
+    /// What waits for the person to be done with `question`, which
+    /// [`Question::outlasts`] it, or to press Ctrl-O for it.
+    next: Option<Question>,
     /// An answer is being tried, and nothing typed counts.
     trying: bool,
     typed: Line,
@@ -131,7 +135,8 @@ struct Console {
 
 impl Console {
     fn new(line: File) -> Console {
-        Console { line, question: None, trying: false, typed: Line::new(), midline: false }
+        let (typed, trying, midline) = (Line::new(), false, false);
+        Console { line, question: None, next: None, trying, typed, midline }
     }
 
     /// Writes `text`. A line that takes nothing is left: there is nobody
@@ -174,14 +179,29 @@ impl Console {
     fn ask(&mut self, question: Question) {
         let same = self.question.as_ref() == Some(&question);
         if same && !self.trying {
+            // The key that could be used instead is gone again.
+            if self.next.take().is_some() {
+                self.prompt();
+            }
             return;
         }
-        let keeps = !self.trying
-            && question.wrong.is_none()
-            && self.question.as_ref().is_some_and(|old| old.what == question.what);
-        if !keeps {
+        let old = self.question.as_ref().filter(|_| !self.trying);
+        if self.typed.chars() > 0 && old.is_some_and(|old| old.outlasts(&question)) {
+            if self.next.replace(question).is_none() {
+                self.say(KEY_IS_THERE);
+                self.prompt();
+            }
+            return;
+        }
+        if !old.is_some_and(|old| old.what == question.what) {
             self.typed.clear();
         }
+        self.turn_to(question);
+    }
+
+    /// Asks `question`.
+    fn turn_to(&mut self, question: Question) {
+        self.next = None;
         self.trying = false;
         if let Some(wrong) = &question.wrong {
             self.say(wrong);
@@ -196,12 +216,20 @@ impl Console {
     fn prompt(&mut self) {
         let Some(question) = &self.question else { return };
         let (other, prompt) = match question.what {
-            What::Passphrase => ("the PIN", "Passphrase or recovery key: "),
-            What::Pin => ("the passphrase or the recovery key", "PIN: "),
+            What::Passphrase => ("use the security key", "Passphrase or recovery key: "),
+            What::Pin => ("type the passphrase or the recovery key", "PIN: "),
+            What::KeyPin => ("type the passphrase or the recovery key", "Security key PIN: "),
+            What::Touch => ("type the passphrase or the recovery key", ""),
         };
-        if question.other {
-            let hint = format!("Press Ctrl-O to type {other} instead.");
-            self.say(&hint);
+        let (touch, other) = (question.what == What::Touch, question.other.then_some(other));
+        if touch {
+            self.say(TOUCH);
+        }
+        if let Some(other) = other.or(self.next.as_ref().map(|_| "use the security key")) {
+            self.say(&format!("Press Ctrl-O to {other} instead."));
+        }
+        if touch {
+            return;
         }
         let start = if self.midline { "\n" } else { "" };
         let stars = "*".repeat(self.typed.chars());
@@ -228,22 +256,31 @@ impl Console {
     }
 
     fn key(&mut self, byte: u8, place: &str, answers: &Sender<Answer>) {
-        let other = self.question.as_ref().is_some_and(|question| question.other);
+        let Some(question) = &self.question else { return };
+        let (what, other) = (question.what, question.other);
         match self.typed.key(byte) {
+            Key::Other => {
+                if let Some(next) = self.next.take() {
+                    self.typed.clear();
+                    self.turn_to(next);
+                } else if other {
+                    self.typed.clear();
+                    self.write("\n");
+                    // The others are gone when nobody listens.
+                    let reply = Reply::Other(what);
+                    let _ = answers.send(Answer { place: place.to_owned(), reply });
+                }
+            }
+            // There is nothing to type while the key blinks.
+            _ if what == What::Touch => self.typed.clear(),
             Key::Added => self.write("*"),
             Key::Removed(stars) => self.write(&"\x08 \x08".repeat(stars)),
-            Key::Entered => self.enter(place, answers),
-            Key::Other if other => {
-                self.typed.clear();
-                self.write("\n");
-                // The others are gone when nobody listens.
-                let _ = answers.send(Answer { place: place.to_owned(), reply: Reply::Other });
-            }
-            Key::Other | Key::Nothing => {}
+            Key::Entered => self.enter(what, place, answers),
+            Key::Nothing => {}
         }
     }
 
-    fn enter(&mut self, place: &str, answers: &Sender<Answer>) {
+    fn enter(&mut self, what: What, place: &str, answers: &Sender<Answer>) {
         self.write("\n");
         if self.typed.chars() == 0 {
             self.prompt();
@@ -252,7 +289,7 @@ impl Console {
         match self.typed.take() {
             Some(secret) => {
                 self.trying = true;
-                let reply = Reply::Secret(secret);
+                let reply = Reply::Secret(what, secret);
                 let _ = answers.send(Answer { place: place.to_owned(), reply });
             }
             None => {

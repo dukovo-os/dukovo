@@ -31,6 +31,8 @@ luks = { path = "../luks" }
 netproto = { path = "../netproto" }
 radix-crypt = { path = "../../../kernel/fs/crypt" }
 root-encryption = { path = "../root-encryption" }
+# What asks a security key, as keysd(8) does once the system runs.
+security-key = { path = "../security-key" }
 slots = { path = "../slots" }
 # A DHCP client's socket (MIT OR Apache-2.0), as netd(8) has it.
 socket2 = "0.6.5"
@@ -42,6 +44,7 @@ zeroize = "1.9.1"
 [dev-dependencies]
 png = "0.18"
 tpm2 = { path = "../tpm2", features = ["swtpm"] }
+virtual-key = { path = "../virtual-key" }
 
 [lints]
 workspace = true

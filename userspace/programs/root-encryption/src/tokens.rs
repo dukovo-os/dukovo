@@ -3,7 +3,8 @@
 
 //! The tokens in the header of the system disk's volume (ADR 0979): JSON
 //! that LUKS2 keeps room for, which cryptsetup on Linux keeps and shows.
-//! One of a key server (ADR 0983) is as Clevis writes it on Linux.
+//! One of a key server (ADR 0983) is as Clevis writes it on Linux, and one
+//! of a security key ([`crate::fido`]) as systemd does.
 
 use std::net::{IpAddr, Ipv4Addr};
 
@@ -15,6 +16,8 @@ use serde_json::{Value, json};
 use slots::Slot;
 use tpm2::Digest;
 use tpm2::seal::Sealed;
+
+use crate::fido::{self, Fido};
 
 /// The registers a secret is sealed to (ADR 0979): the programs that the
 /// firmware and the boot manager started, Secure Boot's state and keys, and
@@ -88,6 +91,8 @@ pub enum Token {
     /// The keyslot that a secret opens which a key server helps to have
     /// again.
     KeyServer(u32, Box<Binding>),
+    /// The keyslot that a secret opens which a security key derives.
+    SecurityKey(u32, Box<Fido>),
 }
 
 /// The longest layout's or text size's name that is taken from a header.
@@ -189,6 +194,10 @@ impl Token {
                 let binding = Binding::read(value).ok()??;
                 Some(Token::KeyServer(keyslot(value)?, Box::new(binding)))
             }
+            fido::TYPE => {
+                let fido = Fido::read(value)?;
+                Some(Token::SecurityKey(keyslot(value)?, Box::new(fido)))
+            }
             _ => None,
         }
     }
@@ -239,6 +248,7 @@ impl Token {
                 token
             }
             Token::KeyServer(keyslot, binding) => binding.token(*keyslot),
+            Token::SecurityKey(keyslot, fido) => fido.token(*keyslot),
         }
     }
 
@@ -249,7 +259,7 @@ impl Token {
             Token::Root(_) => None,
             Token::Recovery(keyslot) | Token::Machine(keyslot) => Some(*keyslot),
             Token::Tpm(secret) => Some(secret.keyslot),
-            Token::KeyServer(keyslot, _) => Some(*keyslot),
+            Token::KeyServer(keyslot, _) | Token::SecurityKey(keyslot, _) => Some(*keyslot),
         }
     }
 }
@@ -308,7 +318,16 @@ mod tests {
         };
         let fixed = (Cidr::parse("10.0.0.5/24").unwrap(), Some(Ipv4Addr::new(10, 0, 0, 1)));
         let routed = (Cidr::parse("10.0.0.5/24").unwrap(), None);
+        let fido = Fido {
+            credential: vec![5; 64],
+            salt: [6; 32],
+            pin: true,
+            touch: true,
+            finger: true,
+            added: Some(1_798_761_600),
+        };
         vec![
+            Token::SecurityKey(4, Box::new(fido)),
             Token::Root(Root { network: Some(network(None)), ..root.clone() }),
             Token::Root(Root { network: Some(network(Some(fixed))), ..root.clone() }),
             Token::Root(Root { network: Some(network(Some(routed))), ..root.clone() }),

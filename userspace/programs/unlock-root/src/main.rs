@@ -15,15 +15,17 @@
 //!   Spark alone can do.
 //!
 //! The order is the TPM, then whoever is at the computer, in every place at
-//! once ([`opening`], [`people`], [`screen`], [`serial`]), beside the key
+//! once ([`opening`], [`people`], [`screen`], [`serial`]), with a security
+//! key if the disks have one ([`security_keys`], ADR 0990), beside the key
 //! servers that the disks are bound to ([`network`], ADR 0983). While it
-//! waits for them the start takes none of an update's tries ([`tries`]). When a header names no key of the
-//! machine's own yet, one is made and left in [`HANDED`] for Spark to put on
-//! the root, which is not mounted yet.
+//! waits for them the start takes none of an update's tries ([`tries`]).
+//! When a header names no key of the machine's own yet, one is made and left
+//! in [`HANDED`] for Spark to put on the root, which is not mounted yet.
 //!
 //! When a disk does not open: each step says what it did in the log, whose
 //! lines begin with `unlock-root:`, and the question says why it is asked.
-//! The boot tests `encrypted-root` and `encrypt-in-place` cover it.
+//! The boot tests `encrypted-root`, `encrypted-key` and `encrypt-in-place`
+//! cover it.
 
 #![forbid(unsafe_code)]
 
@@ -40,14 +42,16 @@ use root_encryption::{convert, machine};
 use tpm2::Tpm;
 
 use crate::network::Servers;
-use crate::opening::{By, Opening};
+use crate::opening::{By, Opening, Standing};
 use crate::people::Everywhere;
+use crate::security_keys::SecurityKeys;
 use crate::tries::OnDisk;
 
 mod network;
 mod opening;
 mod people;
 mod screen;
+mod security_keys;
 mod serial;
 mod tries;
 mod voice;
@@ -103,11 +107,16 @@ fn run() -> Result<(), Ended> {
     let asking = members[0].root.clone();
     let servers = Servers::of(&members);
     let also = servers.as_ref().map(Servers::said);
+    let keys = SecurityKeys::of(&members);
+    let security_key = keys.is_some().then_some(Standing::Absent);
     let mut people = Everywhere::when_asked(move |people| {
         screen::add(people, asking);
         serial::add(people, &line);
         if let Some(servers) = servers {
             network::add(people, servers);
+        }
+        if let Some(keys) = keys {
+            security_keys::add(people, keys);
         }
     });
     let by = Opening {
@@ -116,6 +125,7 @@ fn run() -> Result<(), Ended> {
         memory_kib: memory_kib(),
         delays: DELAYS,
         also,
+        security_key,
         asked: false,
     }
     .open(&mut members, tpm.as_mut().map_err(|err| &*err))
