@@ -17,6 +17,7 @@ use serde::ser::{Serialize, SerializeStruct, SerializeTuple, Serializer};
 
 use crate::layout::Transform;
 use crate::time::{Date, HourCycle, Time, TimeZone, Weekday};
+use crate::widget::KeyCode;
 use crate::{DateTime, Decimal, Keys, RelativePath, Url};
 
 /// A type the commands folder can name, as it is written where it leaves
@@ -181,6 +182,7 @@ by_text! {
     TimeZone: TimeZone::from_str, "the IANA name of a time zone, such as \"America/Denver\"";
     Weekday: Weekday::from_str, "the English name of a day of the week";
     HourCycle: HourCycle::from_str, "an hour cycle, \"H12\" or \"H23\"";
+    KeyCode: KeyCode::from_str, "the web's name of a key, such as \"KeyW\"";
     // CSS Color 4, so that the color space travels with it.
     Color: Color::parse, "the text of a color, such as \"#1e90ff\"";
 }

@@ -53,7 +53,7 @@
 //! console: its tests, windowd's and desktopd's have both.
 
 use super::super::*;
-use super::desktop_games::{MACHINE, said, shown};
+use super::games_play::{MACHINE, said, shown};
 use super::desktop_start::{alice_has_a_desktop, has_a_desktop};
 use super::desktop_windows::{point, press_right};
 use super::dukui_window::{LABEL, VOLUME, make_disk_with};
@@ -318,7 +318,7 @@ const TRIED: Duration = Duration::from_secs(10);
 
 const DISKS: &[Disk] = &[
     Disk { label: image::ROOT_LABEL, ..btrfs_disk(Bus::Virtio, 512, ROOT, root_checked) },
-    Disk { fat: DESKTOP_YOURS_FILES, ..dukui_files_disk(64 * 1024, LABEL) },
+    Disk { fat: DESKTOP_YOURS_FILES, ..dukui_files_disk(96 * 1024, LABEL) },
 ];
 
 /// The test.

@@ -16,6 +16,7 @@ pub mod editor;
 #[cfg(feature = "atlas")]
 pub mod file_service;
 pub mod files;
+pub mod game;
 pub mod hung;
 pub mod load;
 pub mod motion;
@@ -34,6 +35,9 @@ pub const CANVAS: &str = "org.dukovo.speed.canvas";
 
 /// The app ID of `speed-editor`.
 pub const EDITOR: &str = "org.dukovo.speed.editor";
+
+/// The app ID of `speed-game`.
+pub const GAME: &str = "org.dukovo.speed.game";
 
 /// The app ID of `speed-motion`.
 pub const MOTION: &str = "org.dukovo.speed.motion";

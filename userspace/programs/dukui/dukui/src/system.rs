@@ -19,7 +19,7 @@ pub use crate::network::current as network;
 pub use crate::permission::current as permission;
 pub use crate::power::current as power;
 pub use crate::subscription::events;
-pub use crate::time::settings::{now, time_settings, today};
+pub use crate::time::settings::{now, time_settings, today, week_of};
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -126,18 +126,31 @@ impl Answers {
 static REPORTED: RwLock<Answers> = RwLock::new(Answers(BTreeMap::new()));
 
 thread_local! {
-    /// Whether a view has read the window's class or idiom, which is when
-    /// a change of either builds every view again.
+    /// Whether a view has read something of [`WINDOW`], which is when a
+    /// change of it builds every view again.
     static READ: Cell<bool> = const { Cell::new(false) };
 
-    /// The size class and the idiom of the window whose view is being
-    /// built or laid out, as the runtime or the window host last put in
-    /// place.
-    static WINDOW: Cell<(SizeClass, Idiom)> = const { Cell::new((SizeClass::Regular, Idiom::Desk)) };
+    /// The window whose view is being built or laid out, as the runtime or
+    /// the window host last put in place.
+    static WINDOW: Cell<WindowTraits> = const { Cell::new(WindowTraits::PLAIN) };
 
     /// What the person's accessibility settings are for the windows of this
     /// thread: the UI thread, where the views run.
     static ACCESSIBILITY: Cell<Accessibility> = const { Cell::new(Accessibility::PLAIN) };
+}
+
+/// What a window is to the views in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct WindowTraits {
+    pub(crate) class: SizeClass,
+    pub(crate) idiom: Idiom,
+    pub(crate) full_screen: bool,
+}
+
+impl WindowTraits {
+    /// A window before its first layout says what it is.
+    pub(crate) const PLAIN: WindowTraits =
+        WindowTraits { class: SizeClass::Regular, idiom: Idiom::Desk, full_screen: false };
 }
 
 /// The person's accessibility settings that an app's own drawing or timers
@@ -206,7 +219,17 @@ pub fn accessibility() -> Accessibility {
 #[must_use]
 pub fn size_class() -> SizeClass {
     READ.with(|read| read.set(true));
-    WINDOW.with(|window| window.get().0)
+    WINDOW.with(|window| window.get().class)
+}
+
+/// Whether the window the component shows in is full screen, where no frame is
+/// around it and a game or a video has all of the screen: a view that puts its
+/// controls over the picture there reads this. It is built again when the
+/// window goes in or out of full screen, by the app or by the person.
+#[must_use]
+pub fn is_full_screen() -> bool {
+    READ.with(|read| read.set(true));
+    WINDOW.with(|window| window.get().full_screen)
 }
 
 /// How the person uses the machine: at a desk or from the couch. A view
@@ -214,7 +237,7 @@ pub fn size_class() -> SizeClass {
 #[must_use]
 pub fn idiom() -> Idiom {
     READ.with(|read| read.set(true));
-    WINDOW.with(|window| window.get().1)
+    WINDOW.with(|window| window.get().idiom)
 }
 
 /// Whether the window `id` is open, which `cx.open_window` returned: a
@@ -228,7 +251,7 @@ pub fn window_is_open(id: WindowId) -> bool {
 /// The idiom of the window of this thread, read by the window host, which
 /// is no view's reading.
 pub(crate) fn window_idiom() -> Idiom {
-    WINDOW.with(|window| window.get().1)
+    WINDOW.with(|window| window.get().idiom)
 }
 
 #[cfg(any(test, feature = "testing"))]
@@ -253,14 +276,14 @@ pub(crate) fn choose_idiom(idiom: Idiom) {
     CHOSEN.with(|chosen| chosen.set(idiom));
 }
 
-/// Puts the class and the idiom of the window whose view is built, laid
-/// out or handed input next in place for what reads them.
-pub(crate) fn enter_window(class: SizeClass, idiom: Idiom) {
-    WINDOW.with(|window| window.set((class, idiom)));
+/// Puts the window whose view is built, laid out or handed input next in
+/// place for what reads it.
+pub(crate) fn enter_window(traits: WindowTraits) {
+    WINDOW.with(|window| window.set(traits));
 }
 
-/// Whether a view has read a window's class or idiom, which is when a
-/// change of either builds that window's views again.
+/// Whether a view has read what its window is, which is when a change of
+/// that builds the window's views again.
 pub(crate) fn window_class_read() -> bool {
     READ.with(Cell::get)
 }
@@ -315,7 +338,6 @@ pub fn supports(feature: Feature) -> bool {
 }
 
 /// Records the platform's answer for `feature` for the whole process.
-#[expect(dead_code, reason = "the platform layer is the first caller")]
 pub(crate) fn report(feature: Feature, value: bool) {
     REPORTED.write().unwrap_or_else(PoisonError::into_inner).set(feature, value);
 }

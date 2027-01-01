@@ -39,10 +39,11 @@ app's name, version and SDK.
 	Writes a project that builds, runs and passes its test, in the new folder
 	_name_, and makes a Git repository of it, unless there is no Git or the
 	folder is in a repository already. _kind_ is *app* (a window, the
-	default), *command* (a program for the terminal), *service* (a network
-	service) or *files* (fonts, pictures and other files, with no program).
+	default), *game* (a small game in a window, with its rules and tests),
+	*command* (a program for the terminal), *service* (a network service) or
+	*files* (fonts, pictures and other files, with no program).
 	*--from* copies a sample instead: *counter*, *notes*, *tasks*,
-	*preferences*, *clock*, *pictures*, *markdown*, *wordcount* or
+	*preferences*, *clock*, *pictures*, *markdown*, *wordcount*, *comet* or
 	*hello-http*. *new --list* says what each kind and each sample is, and
 	writes nothing.
 	*--editor* adds tasks to run and test the app for *code* or *zed*,
@@ -57,7 +58,8 @@ app's name, version and SDK.
 *init* [*--kind* _kind_] [*--editor* _editor_] [*--github*] [*--id* _id_] [*--sdk* _number_]
 	Makes an app of the project in this folder: writes _bundle.toml_ and
 	_rust-toolchain.toml_, shows what it would add to _Cargo.toml_, and
-	changes no file without a yes. The options are those of *new*.
+	changes no file without a yes. The options are those of *new*, but
+	there is no _kind_ *game*.
 
 *preview* [_name_] [*--png* _folder_]
 	Opens a window with the app's previews: the functions marked
@@ -72,7 +74,7 @@ app's name, version and SDK.
 	written into _folder_ as a picture for each theme, language and size,
 	such as _editor-long_titles-dark.png_.
 
-*run* [*--watch*] [*--on* _machine_] [*--here*] [*--fresh*] [*--open* _file_]... [*--release-id*] [*--headless*] [*--name* _name_] [*--memory* _mb_] [*--cpus* _n_] [_file_.dkv] [*--* _words_]
+*run* [*--watch*] [*--text*] [*--on* _machine_] [*--here*] [*--fresh*] [*--open* _file_]... [*--release-id*] [*--headless*] [*--name* _name_] [*--memory* _mb_] [*--cpus* _n_] [_file_.dkv] [*--* _words_]
 	Builds the app and runs it from its folder on the test machine, which
 	starts while Cargo builds, or on the one *--on* names: a computer
 	*machine add* kept, or a test machine of another name. *--here* runs it
@@ -98,6 +100,16 @@ app's name, version and SDK.
 	is. Ctrl+C ends it, with what the app was refused in all its starts.
 	*Make a Test of This* in the app's inspector writes a test that begins
 	at the chosen step, with its recording in _tests/recordings/_.
+
+	*--text* is for an app that also works in a terminal, which
+	_bundle.toml_ says with *terminal* = _true_ in *[app]*
+	(*bundle.toml*(5)): the app is built and sent in the same way, and
+	then its standard input, output and error are those of this terminal,
+	on the test machine and wherever else *run* runs it. It is given
+	*--text* before the words after *--*, and *run* ends with its exit
+	status. No news of the run comes between: there is no log with times,
+	no advice and no report. *NO_COLOR* is passed to it. Without the key,
+	*run* says which lines to add.
 
 	*--fresh* begins with no data, and *--open* hands the app _file_, up to
 	32 of them, as the desktop does. The words after *--* go to the program.
@@ -153,7 +165,9 @@ app's name, version and SDK.
 	no Fluent file holds, and for what would keep the app from being packed
 	or installed. Then it shows every preview in each theme, size and
 	language, and says what a person could not read, reach or make out.
-	*dukovo-check*(7) has every rule. *--fix* corrects what has one right
+	*dukovo-check*(7) has every rule. An app that says it works in a
+	terminal is also started with no display and given *--help*, which it
+	must answer without a window. *--fix* corrects what has one right
 	answer, and says each change before it makes it. *--sarif* writes the
 	findings as SARIF, with the paths that the files have in the Git
 	repository, and code hosts show them beside the code. A check that ends

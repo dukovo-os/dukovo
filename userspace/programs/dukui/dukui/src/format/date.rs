@@ -14,9 +14,10 @@
 
 use fluent_bundle::types::FluentType;
 use fluent_bundle::{FluentArgs, FluentValue};
-use icu_datetime::fieldsets::{E, M, MD, T, YM, YMD, YMDE, YMDET, YMDT};
+use icu_datetime::fieldsets::{E, M, MD, MDE, T, YM, YMD, YMDE, YMDET, YMDT};
 use icu_datetime::input::{Date, DateTime, Time};
 use icu_datetime::options::{Alignment, Length, YearStyle};
+use icu_datetime::pattern::{DateTimePattern, FixedCalendarDateTimeNames, WeekdayNameLength};
 use icu_datetime::preferences::HourCycle as IcuHourCycle;
 use icu_datetime::{DateTimeFormatter, DateTimeFormatterPreferences, NoCalendarFormatter};
 use intl_memoizer::{IntlLangMemoizer, Memoizable};
@@ -24,6 +25,7 @@ use jiff::Timestamp;
 use std::borrow::Cow;
 use std::ops::Range;
 use unic_langid::LanguageIdentifier;
+use writeable::TryWriteable;
 
 use super::locale::{NoData, locale_of, writing};
 use crate::Text;
@@ -50,6 +52,9 @@ pub enum DateStyle {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Width {
+    /// As short as the language has it, one letter in most: `W`. Two days
+    /// can have the same, so only beside the others of a week.
+    Narrow,
     /// Abbreviated: `Wed`.
     Short,
     /// In full: `Wednesday`.
@@ -106,6 +111,7 @@ pub fn month_day(day: Day) -> Text {
 #[must_use]
 pub fn weekday(weekday: Weekday, width: Width) -> Text {
     let id = match width {
+        Width::Narrow => "dukui-format-weekday-narrow",
         Width::Short => "dukui-format-weekday-short",
         Width::Long => "dukui-format-weekday-long",
     };
@@ -132,6 +138,12 @@ pub fn long_month_day(day: Day) -> Text {
     Text::message("dukui-format-month-day-long").arg("when", midnight_utc(day))
 }
 
+/// As [`long_month_day`], with the weekday: `Wednesday, December 9`.
+#[must_use]
+pub fn full_month_day(day: Day) -> Text {
+    Text::message("dukui-format-month-day-full").arg("when", midnight_utc(day))
+}
+
 /// What a `DATETIME` call shows of its instant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Shape {
@@ -142,6 +154,7 @@ enum Shape {
     Month,
     MonthYear,
     MonthDay(Width),
+    MonthDayWithWeekday,
 }
 
 /// Whether a time shows seconds.
@@ -207,9 +220,9 @@ fn named<'a>(options: &'a FluentArgs, key: &str) -> Option<&'a str> {
     })
 }
 
-/// The shape the options of a `DATETIME` call ask for: a style of date
-/// and of time, a weekday alone, a year, month and day in digits, a month
-/// alone or with its year, or a month and day.
+/// The shape the options of a `DATETIME` call ask for: a style of date and
+/// of time, a weekday alone or before a month and day, a year, month and day
+/// in digits, a month alone or with its year, or a month and day.
 fn shape_of(options: &FluentArgs) -> Option<Shape> {
     let date_style = named(options, "dateStyle").and_then(|style| match style {
         "short" => Some(DateStyle::Short),
@@ -228,14 +241,16 @@ fn shape_of(options: &FluentArgs) -> Option<Shape> {
         (None, Some(precision)) => return Some(Shape::Time(precision)),
         (None, None) => {}
     }
+    let (month, day) = (named(options, "month"), named(options, "day"));
     if let Some(width) = named(options, "weekday") {
-        return match width {
-            "long" => Some(Shape::Weekday(Width::Long)),
-            "short" => Some(Shape::Weekday(Width::Short)),
+        return match (width, month, day) {
+            ("long", Some("long"), Some(_)) => Some(Shape::MonthDayWithWeekday),
+            ("long", None, None) => Some(Shape::Weekday(Width::Long)),
+            ("short", None, None) => Some(Shape::Weekday(Width::Short)),
+            ("narrow", None, None) => Some(Shape::Weekday(Width::Narrow)),
             _ => None,
         };
     }
-    let (month, day) = (named(options, "month"), named(options, "day"));
     match (named(options, "year"), month, day) {
         (Some(_), Some("numeric"), Some(_)) => Some(Shape::Date(DateStyle::Digits)),
         (_, Some("long"), Some(_)) => Some(Shape::MonthDay(Width::Long)),
@@ -301,9 +316,12 @@ enum Formatter {
     DateWithWeekdayAndTime(DateTimeFormatter<YMDET>),
     Time(NoCalendarFormatter<T>),
     Weekday(DateTimeFormatter<E>),
+    /// The shortest names of the days of the week, Monday's first.
+    NarrowWeekday([String; 7]),
     Month(DateTimeFormatter<M>),
     MonthYear(DateTimeFormatter<YM>),
     MonthDay(DateTimeFormatter<MD>),
+    MonthDayWithWeekday(DateTimeFormatter<MDE>),
 }
 
 /// How ICU calls `width`.
@@ -311,7 +329,24 @@ fn length_of(width: Width) -> Length {
     match width {
         Width::Long => Length::Long,
         Width::Short => Length::Medium,
+        Width::Narrow => Length::Short,
     }
+}
+
+/// The shortest names of the days of the week, Monday's first, which no
+/// length of ICU's formatters gives.
+fn narrow_weekdays(preferences: DateTimeFormatterPreferences) -> Option<[String; 7]> {
+    let mut names = FixedCalendarDateTimeNames::<_, E>::new_without_number_formatting(preferences);
+    names.include_weekday_names(WeekdayNameLength::StandaloneNarrow).ok()?;
+    let pattern = DateTimePattern::try_from_pattern_str("ccccc").ok()?;
+    let formatter = names.with_pattern_unchecked(&pattern);
+    // A week that begins with a Monday.
+    let days = [7, 8, 9, 10, 11, 12, 13].map(|day| Date::try_new_gregorian(2026, 12, day));
+    let shown = days.into_iter().map(|day| {
+        let shown = formatter.format(&day.ok()?).try_write_to_string().ok()?.into_owned();
+        Some(shown)
+    });
+    shown.collect::<Option<Vec<_>>>()?.try_into().ok()
 }
 
 /// A formatter, and the order the person writes a date in digits in.
@@ -486,6 +521,9 @@ impl Formatter {
                 };
                 Formatter::Time(NoCalendarFormatter::try_new(preferences, fields).ok()?)
             }
+            Shape::Weekday(Width::Narrow) => {
+                Formatter::NarrowWeekday(narrow_weekdays(preferences)?)
+            }
             Shape::Weekday(width) => {
                 let fields = E::for_length(length_of(width));
                 Formatter::Weekday(DateTimeFormatter::try_new(preferences, fields).ok()?)
@@ -500,6 +538,9 @@ impl Formatter {
                 let fields = MD::for_length(length_of(width));
                 Formatter::MonthDay(DateTimeFormatter::try_new(preferences, fields).ok()?)
             }
+            Shape::MonthDayWithWeekday => Formatter::MonthDayWithWeekday(
+                DateTimeFormatter::try_new(preferences, MDE::long()).ok()?,
+            ),
         })
     }
 
@@ -510,6 +551,11 @@ impl Formatter {
         let time = Time::try_new(moment.hour, moment.minute, moment.second, 0).ok()?;
         let both = DateTime { date: day, time };
         let shown = match self {
+            Formatter::NarrowWeekday(names) => {
+                let monday = Date::try_new_iso(2026, 12, 7).ok()?;
+                let since = day.to_rata_die() - monday.to_rata_die();
+                return Some((names[since.rem_euclid(7) as usize].clone(), None));
+            }
             Formatter::Date(formatter) => formatter.format(&day),
             Formatter::DateWithWeekday(formatter) => formatter.format(&day),
             Formatter::DateAndTime(formatter) => formatter.format(&both),
@@ -519,6 +565,7 @@ impl Formatter {
             Formatter::Month(formatter) => formatter.format(&day),
             Formatter::MonthYear(formatter) => formatter.format(&day),
             Formatter::MonthDay(formatter) => formatter.format(&day),
+            Formatter::MonthDayWithWeekday(formatter) => formatter.format(&day),
         };
         Some((shown.to_string(), asked.then(|| shown.pattern().to_string())))
     }

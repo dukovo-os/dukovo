@@ -24,6 +24,7 @@ fn job(folder: &Path) -> Job {
                 pictures: 31,
                 differing: vec![Picture {
                     name: "notes-dark-100-ltr".into(),
+                    is_new: false,
                     before: Some(picture("before.png")),
                     now: picture("now.png"),
                     differs: Some(picture("differs.png")),

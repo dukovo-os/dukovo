@@ -10,6 +10,7 @@
 //! to the element that shows the part, and it is put in its place as the
 //! window's tree is made of its components' views.
 
+use std::any::TypeId;
 use std::rc::Rc;
 
 use super::chooser::part_node;
@@ -28,7 +29,7 @@ pub(super) fn under_bar(view: Rc<Node>, message: Rc<Node>, holder: InstanceId) -
     let message = if is_empty {
         message
     } else {
-        part_node(holder, "message", Element::from_rc(message)).node
+        part_node(holder, "message", TypeId::of::<()>(), Element::from_rc(message)).node
     };
     let under = |above: Rc<Node>, below: Rc<Node>| {
         let both = [Element::<()>::from_rc(above), Element::from_rc(below)];

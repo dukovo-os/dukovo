@@ -331,6 +331,7 @@ jobs:
             udftools udfclient genisoimage
             sbsigntool osslsigncode efitools python3-cryptography
             clang-20 lld-20 llvm-20 libclang-rt-20-dev meson ninja-build cmake bison pkgconf autoconf libsqlite3-dev libpixman-1-dev libxkbcommon-dev xkb-data
+            zlib1g-dev libssl-dev libffi-dev libbz2-dev liblzma-dev
 
       # The tests of the web console's scripts run on Node.
       - uses: actions/setup-node@v4
@@ -1372,7 +1373,7 @@ jobs:
             # speaks, to the developer site it holds, or to `ob sdk`. What
             # else the packages hold, such as the C library, changes often
             # and seldom breaks them: the nightly run tries it.
-            echo "sdk=$(needs '^(userspace/programs/(sdk|bundle-feed|dkv|manifest|mcp|tuf|dukui|patches)/|userspace/targets/|ports/rust-|docs/developer/|tools/xtask/src/(sdk|developer)|rust-toolchain\.toml)')"
+            echo "sdk=$(needs '^(userspace/programs/(sdk|games|bundle-feed|dkv|manifest|mcp|tuf|dukui|patches)/|userspace/targets/|ports/rust-|docs/developer/|tools/xtask/src/(sdk|developer)|rust-toolchain\.toml)')"
             # A pull request of documentation alone builds the developer site
             # when it changes a chapter of the handbook that is a page there.
             # Every other one builds it in the unit job.
@@ -1895,10 +1896,14 @@ jobs:
             --no-fail-fast -p app-watch -p dukui-host --features dukui-host/window \
             --config "resolver.lockfile-path='$lock'" --target-dir "$RUNNER_TEMP/dukovo-target"
 
-      # The Action is used further down, as an app's own workflow does it.
+      # The Action is used further down, as an app's own workflow does it,
+      # and the games are taken without the file that gives them the tree's
+      # DukUI.
       - name: Remove the source tree
         run: |
           mv tree/userspace/programs/sdk/setup-dukovo setup-dukovo
+          mkdir "$RUNNER_TEMP/games"
+          mv tree/userspace/programs/games/* "$RUNNER_TEMP/games/"
           rm -rf tree
 
       - name: Set up the SDK
@@ -1941,7 +1946,8 @@ jobs:
           cd "$RUNNER_TEMP/apps"
           dukovo new fresh-app
           dukovo new fresh-command --kind command
-          for sample in clock hello-http markdown notes pictures preferences tasks wordcount; do
+          dukovo new fresh-game --kind game
+          for sample in clock comet hello-http markdown notes pictures preferences tasks wordcount; do
             dukovo new "$sample" --from "$sample"
           done
           for app in *; do
@@ -1955,6 +1961,22 @@ jobs:
               # are left out: the macro of #[dukui::test(machine)] names each
               # on_a_dukovo.
               dukovo test -- --skip on_a_dukovo
+            )
+            echo "::endgroup::"
+          done
+
+      # The catalog's games are projects of this repository that name nothing
+      # of it (ADR 1320): out of it, each is built as anyone's app is.
+      - name: The games
+        if: matrix.name == 'Linux'
+        run: |
+          for game in "$RUNNER_TEMP"/games/*; do
+            echo "::group::$(basename "$game")"
+            (
+              cd "$game"
+              dukovo check
+              dukovo pack
+              dukovo test
             )
             echo "::endgroup::"
           done

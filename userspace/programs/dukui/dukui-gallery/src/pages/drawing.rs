@@ -7,11 +7,14 @@ use dukui::CanvasCx;
 use dukui::layout::{Circle, Line, Point, Rect, Size};
 use dukui::prelude::*;
 use dukui::render::{Painter, StrokeStyle};
-use dukui::style::{Gradient, Token};
+use dukui::style::{Corner, Gradient, Outline, Scheme, Token};
 
 use crate::pages::rating::rating;
 
 use super::{beside, shown};
+
+/// How high the picture of a night is.
+const NIGHT: f64 = 210.0;
 
 pub struct Drawing {
     stars: u8,
@@ -27,6 +30,8 @@ impl Default for Drawing {
 pub enum DrawingCommand {
     /// Rates with stars.
     Stars(u8),
+    /// Takes the stars away.
+    Clear,
     /// Shows an unavailable rating.
     Locked(u8),
 }
@@ -63,6 +68,43 @@ fn chart(painter: &mut Painter<'_>, canvas: &CanvasCx<'_, '_>) {
     );
 }
 
+/// A night over a hill, dark in the light scheme too.
+fn night(painter: &mut Painter<'_>, canvas: &CanvasCx<'_, '_>) {
+    let size = canvas.size();
+    let sky = Rect::new(Point::new(0.0, 0.0), size);
+    if canvas.high_contrast() {
+        painter.fill(&sky, canvas.color(Token::Background));
+        return;
+    }
+    let (top, foot) = (Color::rgb8(0x0A, 0x10, 0x2C), Color::rgb8(0x3C, 0x2C, 0x60));
+    let stops = [(0.0, top), (1.0, foot)];
+    let dusk = Gradient::linear(Point::new(0.0, 0.0), Point::new(0.0, size.height), stops);
+    painter.fill(&sky, dusk);
+    let moon = Circle::new(Point::new(size.width - 60.0, 44.0), 18.0);
+    painter.fill(&moon, Color::rgb8(0xF4, 0xEC, 0xD0));
+    let hill = Circle::new(Point::new(size.width * 0.7, size.height + 560.0), 620.0);
+    painter.fill(&hill, Color::rgb8(0x0C, 0x14, 0x22));
+}
+
+impl Drawing {
+    /// What stands on the night, in the dark scheme as the night is.
+    fn over_the_night(&self) -> Element<DrawingCommand> {
+        let rated = row![
+            meter(f64::from(self.stars), 0.0..=5.0).accessible_name(t!("drawing-rated")),
+            button(DrawingCommand::Clear),
+        ];
+        let words = col![
+            text(t!("drawing-night")).title(),
+            text(t!("drawing-night-about")),
+            card(rated.align(Align::Center)).over_scene(),
+        ];
+        stack![canvas(night), words.padding(16.0)]
+            .height(Length::Fixed(NIGHT))
+            .clip(Outline::Rounded(Corner::Balloon))
+            .scheme(Scheme::Dark)
+    }
+}
+
 impl Component for Drawing {
     type Command = DrawingCommand;
 
@@ -77,12 +119,14 @@ impl Component for Drawing {
                 rating(self.stars, DrawingCommand::Stars),
                 rating(3, DrawingCommand::Locked),
             ),
+            shown(t!("caption-dark-part"), self.over_the_night()),
         ]
     }
 
     fn run(&mut self, command: DrawingCommand, _cx: &mut Cx<Drawing>) {
         match command {
             DrawingCommand::Stars(stars) => self.stars = stars,
+            DrawingCommand::Clear => self.stars = 0,
             DrawingCommand::Locked(_) => {}
         }
     }

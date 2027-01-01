@@ -1,0 +1,24 @@
+name: Ladder
+moves: sways 26
+dives: lowest 3
+
+star A 200 45 Seed
+star B 350 45 Seed
+star C 178 125 Prism
+star D 328 125 Prism
+star E 152 220 Seed
+star F 302 220 Seed
+star G 126 315 Prism
+star H 276 315 Prism
+line A C Dart
+line C E Kite
+line E G Dart
+line B D Dart
+line D F Kite
+line F H Dart
+line C D Dart Kite Dart
+line E F Kite Dart Kite
+line G H Dart Kite Dart
+wave snake left A A-C C C-E E E-G G
+wave snake right B B-D D D-F F F-H H
+wave falls both C-D E-F G-H

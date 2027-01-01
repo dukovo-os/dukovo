@@ -15,6 +15,7 @@ mod command;
 mod differences;
 mod editor;
 mod files;
+mod game;
 mod list;
 mod live;
 mod none;
@@ -183,6 +184,8 @@ struct Window<S: Starts + 'static = Apps> {
     room: Option<Pixels>,
     /// Whether the picture has the keyboard.
     is_inside: bool,
+    /// Whether the person held the app's game, which has not said so yet.
+    holds_game: bool,
     /// The place in the picture, in its pixels, of the element that the
     /// person asked the menu of, until they go on in the app.
     pointed: Option<(f64, f64)>,
@@ -221,6 +224,7 @@ impl<S: Starts + 'static> Window<S> {
             zoom: None,
             room: None,
             is_inside: false,
+            holds_game: false,
             pointed: None,
             waits: None,
             variants: Variants::default(),

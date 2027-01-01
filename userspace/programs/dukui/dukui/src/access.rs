@@ -15,6 +15,7 @@
 //! window.
 
 use std::ops::{Range, RangeInclusive};
+use std::rc::Rc;
 
 use dukui_text::Laid;
 
@@ -300,6 +301,7 @@ pub struct Node {
     role: Option<Role>,
     name: Option<Text>,
     description: Option<Text>,
+    undescribed: bool,
     value_text: Option<Text>,
     value: Option<(f64, RangeInclusive<f64>)>,
     states: Vec<State>,
@@ -356,7 +358,7 @@ pub(crate) struct PartNode {
     pub(crate) key: u64,
     /// Where it is, in the window before any transform, in logical pixels.
     pub(crate) rect: Rect,
-    pub(crate) node: Node,
+    pub(crate) node: Rc<Node>,
 }
 
 impl Node {
@@ -370,6 +372,12 @@ impl Node {
     /// action the reader asks of the part reaches the widget as
     /// `Event::Action`, with `key` in `EventCx::part`.
     pub fn add_part(&mut self, key: u64, rect: Rect, node: Node) {
+        self.add_kept_part(key, rect, Rc::new(node));
+    }
+
+    /// Adds a part whose node the widget keeps: while it gives the same one,
+    /// nothing is made of it again for the reader.
+    pub(crate) fn add_kept_part(&mut self, key: u64, rect: Rect, node: Rc<Node>) {
         self.part_nodes.push(PartNode { key, rect, node });
     }
 
@@ -377,6 +385,11 @@ impl Node {
     /// places under the widget's own.
     pub(crate) fn take_part_nodes(&mut self) -> Vec<PartNode> {
         std::mem::take(&mut self.part_nodes)
+    }
+
+    /// The nodes of the parts, as [`Node::take_part_nodes`] gives them.
+    pub(crate) fn part_nodes(&self) -> &[PartNode] {
+        &self.part_nodes
     }
 
     /// Says what the element is.
@@ -422,6 +435,16 @@ impl Node {
     /// Says more than the name: what a row's other texts say, a badge.
     pub fn set_description(&mut self, description: impl Into<Text>) {
         self.description = Some(description.into());
+    }
+
+    /// Says that the node stands for a drawing that nothing describes,
+    /// which the accessibility check reports.
+    pub(crate) fn set_undescribed(&mut self) {
+        self.undescribed = true;
+    }
+
+    pub(crate) fn undescribed(&self) -> bool {
+        self.undescribed
     }
 
     /// Says what the count a badge shows means: "3 unread". A group read

@@ -107,10 +107,11 @@ fn as_steps(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     let above = row![
         press(Face::Step, t!("atlas-steps-above"), AtlasCommand::Opens(dots))
             .opens(false)
-            .holds(text(Text::verbatim("…")).padding(Inset::of(1.0, 3.0)))
+            .holds(text(Text::verbatim("…")).padding(Inset::vertical(1.0).horizontal(3.0)))
             .id(dots)
             .context_menu(steps_above(pane, &all)),
-        row![sign(Sign::Beneath, ARROW, Token::Muted)].padding(Inset::of(4.0, 6.0)),
+        row![sign(Sign::Beneath, ARROW, Token::Muted)]
+            .padding(Inset::vertical(4.0).horizontal(6.0)),
     ];
     let row = |part: Element<_>| part.spacing(Space::Tight).align(Align::Center);
     let units = all.iter().enumerate().map(|(at, step)| {
@@ -146,8 +147,11 @@ fn as_steps(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     let empty = said(pane, OnAddress::Edit);
     let steps =
         steps(&pane.folded, row(lead).key("lead"), row(above).key("above"), units.collect(), empty);
-    ground(Ground::Field { past: pane.was().is_some() }, steps.padding(Inset::of(0.0, 6.0)))
-        .height(Length::Fixed(HEIGHT))
+    ground(
+        Ground::Field { past: pane.was().is_some() },
+        steps.padding(Inset::default().horizontal(6.0)),
+    )
+    .height(Length::Fixed(HEIGHT))
 }
 
 /// A step, which takes files and has a menu.
@@ -161,7 +165,7 @@ fn step(atlas: &Atlas, pane: &Pane, step: &Step) -> Element<AtlasCommand> {
     let step_menu = atlas.context(&common, around.step(), &about);
     let element = press(Face::Step, step.words.clone(), go)
         .middle(middle)
-        .holds(text(step.words.clone()).single_line().padding(Inset::of(1.0, 3.0)))
+        .holds(text(step.words.clone()).single_line().padding(Inset::vertical(1.0).horizontal(3.0)))
         .context_menu(step_menu);
     drops::onto(element, &step.to)
 }
@@ -181,7 +185,10 @@ fn arrow(
     };
     press(Face::Step, name, lists)
         .opens(false)
-        .holds(row![sign(Sign::Beneath, ARROW, Token::Muted)].padding(Inset::of(4.0, 6.0)))
+        .holds(
+            row![sign(Sign::Beneath, ARROW, Token::Muted)]
+                .padding(Inset::vertical(4.0).horizontal(6.0)),
+        )
         .id(id)
         .context_menu(menu)
 }

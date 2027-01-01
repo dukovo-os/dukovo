@@ -6,6 +6,7 @@ name = "dukui"
 description = "DukUI, Dukovo's UI kit: the crate an app depends on, with its components, models and commands, and the runtime and thread pools that run them"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
@@ -73,6 +74,8 @@ icu_list = { version = "2.4.0", default-features = false, features = ["alloc", "
 icu_locale_core = { version = "2.4.0", default-features = false, features = ["alloc"] }
 icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 icu_properties = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+# How ICU4X writes out a pattern of our own: the one-letter weekdays.
+writeable = { version = "0.6.4", default-features = false, features = ["alloc"] }
 # The tree the screen reader reads, which the platform writes as version 2
 # of the reader's format (section 17.6 of the design).
 accesskit = "0.25.2"
@@ -134,8 +137,9 @@ sha2 = { version = "0.10.9", default-features = false }
 # Dates, times, zones, decimals and documents written as their text in
 # commands, files and queries.
 serde = { version = "1.0.229", default-features = false, features = ["derive", "std"] }
-# A client's arguments and the answers it is given.
-serde_json = "1.0.140"
+# A client's arguments and the answers it is given, and a game that was
+# written down, whose every number has to come back as it was.
+serde_json = { version = "1.0.140", features = ["float_roundtrip"] }
 # BCP 47 language identifiers, as the translations name languages.
 unic-langid = "0.9"
 # The tree the screen reader keeps of a window, which the inspector shows
@@ -194,7 +198,23 @@ name = "clock"
 test = true
 
 [[example]]
+name = "games"
+test = true
+
+[[example]]
 name = "groceries"
+test = true
+
+[[example]]
+name = "orchard"
+test = true
+
+[[example]]
+name = "tally"
+test = true
+
+[[example]]
+name = "walks"
 test = true
 
 [lints]

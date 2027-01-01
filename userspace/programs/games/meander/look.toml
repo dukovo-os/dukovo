@@ -1,0 +1,56 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The garden's colors, by night for a dark window and by day for a light
+# one. `draw/look.rs` reads them, and its test holds everything that is
+# played with to 3:1 against the ground under it. High contrast uses the
+# computer's own colors and none of these.
+
+[dark]
+# The two greens of the ground's squares, and the ground beyond the field.
+ground = ["#1B4029", "#173823"]
+beyond = "#0B1D12"
+blade = "#3F7A4C"
+hedge = ["#1E5A32", "#2A7340", "#184A29", "#378A4C"]
+petals = ["#FFD3E0", "#D9D1FF", "#FFF1C7", "#C9ECFF"]
+heart = "#FFD873"
+# Each round thing is drawn from a lit, a middle and a shaded color.
+berry = ["#FF9C84", "#F0503A", "#8E1F17"]
+golden = ["#FFE08A", "#E9A72E", "#8A5A0E"]
+ring = "#FFE08A"
+stalk = "#7ED979"
+# A snake: its edge, its back, its light, its shade and its pattern.
+leaf = ["#0C2616", "#2C8A3F", "#7FDD74", "#1F6B32", "#E3FFD5"]
+river = ["#0B2340", "#2E72C4", "#86C4FF", "#1F4F92", "#E6F4FF"]
+tongue = "#FF5C6C"
+water = ["#0E3550", "#1D6C8E"]
+shore = "#8A9AA8"
+wood = ["#A8743C", "#7A4F26", "#C99456", "#5A3A1C"]
+stone = ["#B9C2C9", "#7F8B95", "#444E57"]
+lamp = "#FFC36B"
+flame = ["#FFF2C4", "#FFB347"]
+points = "#FFE9B0"
+night = "#040E09"
+
+[light]
+ground = ["#CFE8BE", "#C2E0AF"]
+beyond = "#7FA56D"
+blade = "#93BF7C"
+hedge = ["#4E9A54", "#5FAE62", "#3F8747", "#78C077"]
+petals = ["#F48FB1", "#A493E8", "#F2C14E", "#6DB9E8"]
+heart = "#FFE9A6"
+berry = ["#FF8A70", "#D93A26", "#7A170F"]
+golden = ["#F6C54A", "#A96C08", "#5F3B04"]
+ring = "#8A5A0E"
+stalk = "#2F7D32"
+leaf = ["#0C2616", "#1F7A34", "#58B957", "#175A28", "#EFFFE6"]
+river = ["#0B2340", "#235FA8", "#5FA3E6", "#194479", "#E6F4FF"]
+tongue = "#C22738"
+water = ["#4F9CC0", "#2D7EA6"]
+shore = "#7E8E9B"
+wood = ["#A8743C", "#7A4F26", "#C99456", "#5A3A1C"]
+stone = ["#9AA5AE", "#6A757F", "#3A434B"]
+lamp = "#FFF3C9"
+flame = ["#FFF2C4", "#FFB347"]
+points = "#5A3300"
+night = "#040E09"

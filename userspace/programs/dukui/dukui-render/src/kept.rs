@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::{fs, io, process};
 
+use crate::sums::SUMS;
+
 /// The variable with the folder that all of it is below. Without it that is
 /// `dukovo` in Cargo's `target`.
 pub const FOLDER: &str = "DUKUI_KEPT";
@@ -24,6 +26,11 @@ pub const PICTURES: &str = "DUKUI_PICTURES";
 
 /// The value of [`PICTURES`].
 pub const KEEP: &str = "keep";
+
+/// The value of [`PICTURES`] that has every picture left that a test draws,
+/// one that matches too: to see a picture of which only a checksum is kept.
+/// A test fails as it does without it.
+pub const ALL: &str = "all";
 
 /// The variable with a folder where each test that uses its app at random
 /// says so ([`Explored`]).
@@ -94,6 +101,9 @@ pub struct Kept {
     /// The same with a frame around each place that differs. There is none
     /// where no picture was before.
     pub differs: PathBuf,
+    /// Where only the checksum of the golden one is kept, the name of the file
+    /// that has it, for whoever takes the picture ([`Kept::checksum_in`]).
+    pub sums: PathBuf,
 }
 
 /// What the name of [`Kept::now`] ends in.
@@ -109,6 +119,33 @@ impl Kept {
         Kept {
             now: folder.join(format!("{name}{NOW}")),
             differs: folder.join(format!("{name}{DIFFERS}")),
+            sums: folder.join(format!("{name}{SUMS}")),
+        }
+    }
+
+    /// Says that of the golden one no more than a checksum is kept, in the file
+    /// `file` of its folder ([`crate::sums::at`]).
+    ///
+    /// # Errors
+    ///
+    /// When it cannot be written.
+    pub fn keep_checksum_in(&self, file: &str) -> io::Result<()> {
+        if let Some(folder) = self.sums.parent() {
+            fs::create_dir_all(folder)?;
+        }
+        fs::write(&self.sums, file)
+    }
+
+    /// The file that has the checksum of the golden one, or none if that is a
+    /// picture.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot be read.
+    pub fn checksum_in(&self) -> io::Result<Option<String>> {
+        match fs::read_to_string(&self.sums) {
+            Err(why) if why.kind() == io::ErrorKind::NotFound => Ok(None),
+            file => file.map(Some),
         }
     }
 
@@ -125,7 +162,7 @@ impl Kept {
     ///
     /// When a file is there and stays.
     pub fn remove(&self) -> io::Result<()> {
-        for file in [&self.now, &self.differs] {
+        for file in [&self.now, &self.differs, &self.sums] {
             match fs::remove_file(file) {
                 Err(why) if why.kind() != io::ErrorKind::NotFound => return Err(why),
                 _ => {}

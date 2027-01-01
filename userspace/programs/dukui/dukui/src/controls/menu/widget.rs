@@ -35,13 +35,13 @@ use dukui_tokens::Token;
 use super::opener::asks_for_menu;
 use super::panel::{Entries, Panel, VERSIONS_PER_OPEN};
 use super::rolls::{STRIP, strips};
-use super::spec::{Ask, Beside, Check, Link, Mark, Spec};
+use super::spec::{Ask, Beside, Check, Link, Mark, Placed, Spec};
 use crate::CommandState;
 use crate::access::{self, Action, Role, State};
 use crate::access_keys::{self, AccessKey};
 use crate::command::{AnyCommand, label_message};
 use crate::controls::look::{Shown, Touch, from_start, in_the_middle, paint_icon, underline};
-use crate::element::{Act, Element, ElementKind, IntoElement, Kind, Node};
+use crate::element::{Element, ElementKind, IntoElement, Kind, Node};
 use crate::i18n::Translations;
 use crate::i18n::pieces::starts_with;
 use crate::keymap;
@@ -502,9 +502,11 @@ impl ItemKind {
 
 impl ItemKind {
     /// The command of an item that is an icon alone.
-    pub(crate) fn tile(&self) -> Option<&Act> {
+    pub(crate) fn tile(&self) -> Option<Placed<'_>> {
         match &self.spec {
-            Spec::Command { act, check: Check::Tile, .. } => Some(act),
+            Spec::Command { act, label, check: Check::Tile, beside, .. } => {
+                Some(Placed { act, label: label.as_ref(), keys: beside.as_ref() })
+            }
             _ => None,
         }
     }
@@ -533,6 +535,7 @@ impl ElementKind for ItemKind {
             touch: Touch::default(),
             text: None,
             keys: None,
+            cap: None,
             hint: None,
             translations: Rc::clone(&cx.env.translations),
             sub: None,
@@ -553,6 +556,8 @@ struct ItemWidget {
     /// The keys that the view gave the item, or the first shortcut of its
     /// command.
     keys: Option<keymap::Keys>,
+    /// A game's key as the person's keyboard prints it.
+    cap: Option<String>,
     hint: Option<Arc<Laid>>,
     translations: Rc<Translations>,
     /// The submenu while it is open.
@@ -581,11 +586,15 @@ impl ItemWidget {
         };
         self.keys = match &self.kind.spec {
             Spec::Command { beside: Some(Beside::Keys(keys)), .. } => keymap::Keys::read(keys),
-            Spec::Command { beside: Some(Beside::Words(_)), .. } => None,
+            Spec::Command { beside: Some(Beside::Key(_) | Beside::Words(_)), .. } => None,
             Spec::Command { act, .. } => env.keymap.first(&*act.command).map(keymap::Keys::Pressed),
             Spec::Standard { standard, .. } => {
                 env.keymap.first(standard).map(keymap::Keys::Pressed)
             }
+            _ => None,
+        };
+        self.cap = match &self.kind.spec {
+            Spec::Command { beside: Some(Beside::Key(code)), .. } => Some(env.text(&code.label())),
             _ => None,
         };
         self.translations = Rc::clone(&env.translations);
@@ -703,7 +712,7 @@ impl AnyWidget for ItemWidget {
         let mut width = INSET + MARK + label.size().width + INSET;
         let beside = match &self.kind.spec {
             Spec::Command { beside: Some(Beside::Words(words)), .. } => Some(cx.env().text(words)),
-            _ => self.keys.as_ref().map(keymap::Keys::spelled),
+            _ => self.keys.as_ref().map(keymap::Keys::spelled).or_else(|| self.cap.clone()),
         };
         self.hint = beside.map(|beside| {
             let hint = cx.line(&beside, &TextStyle::caption(), Some(MOST));
@@ -1008,6 +1017,8 @@ impl AnyWidget for ItemWidget {
         node.set_name(crate::Text::from(self.kind.label.clone()));
         if let Some(keys) = &self.keys {
             node.set_shortcut(keys.spoken());
+        } else if let Some(cap) = &self.cap {
+            node.set_shortcut(cap.clone());
         }
         if let Spec::Command { beside: Some(Beside::Words(words)), .. } = &self.kind.spec {
             node.set_description(words.clone());

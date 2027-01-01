@@ -30,7 +30,7 @@ use serde_json::json;
 use crate::cli::{Flag, Given, flag};
 
 /// The options that say the same to `new` and `init`.
-const KIND: Flag = flag("kind", Some("KIND"), "app, command, service or files");
+const KIND: Flag = flag("kind", Some("KIND"), "app, game, command, service or files");
 const EDITOR: Flag = flag("editor", Some("EDITOR"), "add the tasks of an editor: code or zed");
 const GITHUB: Flag = flag("github", None, "add the workflow that tests and publishes it on GitHub");
 const ID: Flag = flag("id", Some("ID"), "its ID, such as org.example.notes");
@@ -94,6 +94,8 @@ pub enum Kind {
     /// An app with a window.
     #[default]
     App,
+    /// A game in a window, which to the system is an app.
+    Game,
     /// A program for the terminal.
     Command,
     /// A program that runs by itself and answers others.
@@ -103,12 +105,13 @@ pub enum Kind {
 }
 
 impl Kind {
-    const ALL: [Kind; 4] = [Kind::App, Kind::Command, Kind::Service, Kind::Files];
+    const ALL: [Kind; 5] = [Kind::App, Kind::Game, Kind::Command, Kind::Service, Kind::Files];
 
     /// The word `--kind` takes and `bundle.toml` holds.
     pub const fn name(self) -> &'static str {
         match self {
             Kind::App => "app",
+            Kind::Game => "game",
             Kind::Command => "command",
             Kind::Service => "service",
             Kind::Files => "files",
@@ -119,7 +122,7 @@ impl Kind {
     pub fn named(word: &str) -> Result<Kind> {
         Kind::ALL.into_iter().find(|kind| kind.name() == word).ok_or_else(|| {
             Error::new(format!("there is no kind of project `{word}`"))
-                .hint("A project is an app, a command, a service or files.")
+                .hint("A project is an app, a game, a command, a service or files.")
         })
     }
 
@@ -127,6 +130,7 @@ impl Kind {
     const fn what(self) -> &'static str {
         match self {
             Kind::App => "A window with buttons, shortcuts, previews and a test. The default.",
+            Kind::Game => "A game in a window: comets to shoot down, with its rules tested.",
             Kind::Command => "A program for the terminal.",
             Kind::Service => "A program that runs in the background, here one that answers HTTP.",
             Kind::Files => "Fonts, pictures or other files for people and apps, with no program.",
@@ -344,20 +348,20 @@ fn below(folder: &Path, relative: &str) -> PathBuf {
     relative.split('/').fold(folder.to_path_buf(), |path, part| path.join(part))
 }
 
-/// Writes `text` to the file `relative` below `folder`, which is not there,
+/// Writes `contents` to the file `relative` below `folder`, which is not there,
 /// making its folders.
 ///
 /// # Errors
 ///
 /// If something is there, be it a link that leads nowhere, or it cannot be
 /// written.
-fn write_file(folder: &Path, relative: &str, text: &str) -> Result<()> {
+fn write_file(folder: &Path, relative: &str, contents: impl AsRef<[u8]>) -> Result<()> {
     let path = below(folder, relative);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).context(|| format!("making {}", parent.display()))?;
     }
     fs::File::create_new(&path)
-        .and_then(|mut file| file.write_all(text.as_bytes()))
+        .and_then(|mut file| file.write_all(contents.as_ref()))
         .context(|| format!("writing {}", path.display()))
 }
 

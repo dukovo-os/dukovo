@@ -1,0 +1,99 @@
+format = 1
+prefix = "preferences"
+owner = "model"
+
+[commands.mode]
+flags = ["not-scriptable"]
+description = "Sets what is played."
+args = [{ name = "value", type = "mode" }]
+value = "value"
+
+[commands.speed]
+flags = ["not-scriptable"]
+description = "Sets the ball's speed."
+args = [{ name = "value", type = "speed" }]
+value = "value"
+
+[commands.level]
+flags = ["not-scriptable"]
+description = "Sets the level to start at."
+args = [{ name = "value", type = "u8" }]
+value = "value"
+range = "1..=24"
+
+[commands.set-choices]
+description = "Sets the choices that the home page shows, for the next game. What is left out stays as it is."
+args = [{ name = "way", type = "option", of = "mode", description = "What is played." }, { name = "speed", type = "option", of = "speed", description = "The ball's speed." }, { name = "level", type = "option", of = "u8", description = "The level to start at, from 1 to the highest one reached." }]
+
+[commands.mouse-speed]
+flags = ["not-scriptable"]
+description = "Sets how far the paddle goes for the mouse's own motion, in percent."
+args = [{ name = "value", type = "u16" }]
+value = "value"
+range = "40..=300"
+
+[commands.holds-pointer]
+flags = ["not-scriptable"]
+description = "Holds the pointer while the person plays, or not."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[commands.finds-last]
+flags = ["not-scriptable"]
+description = "Has the paddle send a ball toward the last bricks after a while, or not."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[commands.effects]
+flags = ["not-scriptable"]
+description = "Sets how much moves beside the ball."
+args = [{ name = "value", type = "effects" }]
+value = "value"
+
+[commands.first-keys]
+flags = ["not-scriptable"]
+description = "Puts the first keys back."
+
+[commands.game-speed]
+flags = ["not-scriptable"]
+description = "Sets how fast the game goes, in percent."
+args = [{ name = "value", type = "u8" }]
+value = "value"
+range = "60..=100"
+
+[commands.lives]
+flags = ["not-scriptable"]
+description = "Sets the lives a game begins with."
+args = [{ name = "value", type = "u8" }]
+value = "value"
+range = "3..=9"
+
+[commands.solid-ground]
+flags = ["not-scriptable"]
+description = "Has the ball bounce off the ground, or not."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[commands.wide-paddle]
+flags = ["not-scriptable"]
+description = "Makes the paddle half again as wide, or not."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[internal.key]
+args = [{ name = "act", type = "act" }, { name = "second", type = "bool" }, { name = "key", type = "option", of = "key-code" }]
+value = "key"
+
+[internal.help-was-offered]
+
+[types.act]
+variants = ["left", "right", "send", "small-steps"]
+
+[types.effects]
+variants = ["as-computer", "full", "calm"]
+
+[types.mode]
+variants = ["journey", "walls"]
+
+[types.speed]
+variants = ["relaxed", "normal", "fast"]

@@ -755,7 +755,7 @@ impl Told {
         // The frame is whole, so the rows the buffer is behind by are
         // written from it too.
         let changed = damaged_rows(frame.damage, height);
-        for rows in [canvas.behind.clone(), changed] {
+        for rows in [canvas.behind.rows(), changed] {
             copy_rows(canvas.pixels, canvas.stride, frame, rows);
         }
         presenter.commit(id, &commit)?;

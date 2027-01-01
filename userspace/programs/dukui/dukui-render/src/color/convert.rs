@@ -15,7 +15,7 @@ pub(super) type Vec3 = [f64; 3];
 type Mat = [[f64; 3]; 3];
 
 /// A space colors convert between.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Space {
     /// sRGB with its transfer curve.
     Srgb,

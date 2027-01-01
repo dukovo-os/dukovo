@@ -56,6 +56,7 @@ impl<P: Platform> AppHost<P> {
             return;
         }
         self.session.ending();
+        self.games_leave();
         self.app.runtime.quit();
         // The pastes still being read have no window to go to.
         self.windows.clear();

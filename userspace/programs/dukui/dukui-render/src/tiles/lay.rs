@@ -19,10 +19,10 @@ use super::{Order, Part, TILE, rows_in};
 use crate::scene::Bounds;
 
 /// How many of the last pieces of `stack` are pictures that are laid over
-/// the finished pixels of the tile `part` is of, or do not touch the tile;
-/// `bounds` has what each piece can touch.
-pub(super) fn on_top(stack: &[Piece<'_>], bounds: &[Bounds], part: &Part) -> usize {
-    let (left, top) = (i32::from(part.tile.0), i32::from(part.tile.1));
+/// the finished pixels of the tile whose top left is `tile`, or do not touch
+/// it; `bounds` has what each piece can touch.
+pub(super) fn on_top(stack: &[Piece<'_>], bounds: &[Bounds], tile: (u16, u16)) -> usize {
+    let (left, top) = (i32::from(tile.0), i32::from(tile.1));
     let side = i32::from(TILE);
     let tile = Bounds { x0: left, y0: top, x1: left + side, y1: top + side };
     // A group's members are its own, so none is laid by itself.
@@ -148,7 +148,7 @@ fn pixels_over(to: &mut [u8], from: &[u8], order: Order) {
 /// each channel of `under` by what `over` leaves of it, divided by 255 by
 /// adding 255 and dropping the lowest byte, and `over`'s channel added.
 #[inline(always)]
-fn one_over(under: u32, over: u32) -> u32 {
+pub(super) fn one_over(under: u32, over: u32) -> u32 {
     /// Every other byte.
     const EVEN: u32 = 0x00ff_00ff;
     const HIGH: u32 = 0x8080_8080;
