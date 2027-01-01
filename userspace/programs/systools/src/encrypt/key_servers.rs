@@ -8,7 +8,7 @@
 //! the start is unlock-root(8)'s.
 //!
 //! When a disk does not open by itself, `encrypt status system` says when
-//! each server last answered, and `journal encryption` why not since.
+//! each server last answered, and `log -s encryption` why not since.
 
 use std::collections::BTreeMap;
 use std::fs;
