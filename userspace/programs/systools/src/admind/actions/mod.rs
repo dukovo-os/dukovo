@@ -58,6 +58,7 @@ mod console;
 mod container_service;
 pub mod containers;
 mod databases;
+mod encryption;
 mod firewall;
 mod groups;
 mod hardware;
@@ -93,6 +94,7 @@ mod websites;
 
 use std::fmt;
 use std::net::IpAddr;
+use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use serde::{Serialize, Serializer};
@@ -100,6 +102,7 @@ use serde_json::{Map, Value};
 
 pub use self::secret::Secret;
 use super::errors::{Failure, Kind};
+use super::run::RUN_TIME;
 use super::scopes::{Needed, Scopes};
 
 /// Who runs an action's command.
@@ -623,6 +626,12 @@ pub trait Action: 'static {
     /// Whether it may take longer than a request waits, and so runs as a
     /// task (C2c).
     const LONG: bool = false;
+    /// How long its command may run while the request waits, for one that is
+    /// no task.
+    const TIME: Duration = RUN_TIME;
+    /// Whether only a person at the console may ask for it, and no API
+    /// token, whatever its scopes: what changes how the disk is opened.
+    const PERSON_ONLY: bool = false;
     /// Whether what it was asked with and what its command printed are for
     /// the person who asked and administrators alone to read, in the tasks
     /// and in the journal, as the environment of a container is. That of an
@@ -879,6 +888,10 @@ pub trait Registered: Sync + fmt::Debug {
     fn path(&self) -> &'static str;
     fn runs(&self) -> Runs;
     fn long(&self) -> bool;
+    /// [`Action::TIME`].
+    fn time(&self) -> Duration;
+    /// [`Action::PERSON_ONLY`].
+    fn person_only(&self) -> bool;
     fn errors(&self) -> &'static [&'static str];
     /// [`Action::ANSWERS`].
     fn answers(&self) -> &'static [i32];
@@ -985,6 +998,12 @@ impl<A: Action> Registered for Entry<A> {
     }
     fn long(&self) -> bool {
         A::LONG
+    }
+    fn time(&self) -> Duration {
+        A::TIME
+    }
+    fn person_only(&self) -> bool {
+        A::PERSON_ONLY
     }
     fn errors(&self) -> &'static [&'static str] {
         A::ERRORS
@@ -1370,6 +1389,13 @@ registry![
     storage_raid::Import,
     storage_raid::Clear,
     storage_raid::Test,
+    encryption::Show,
+    encryption::Encrypt,
+    encryption::Cancel,
+    encryption::TpmOn,
+    encryption::TpmOff,
+    encryption::RecoveryKey,
+    encryption::Passphrase,
     snapshots::List,
     snapshots::Browse,
     snapshots::BrowseAll,

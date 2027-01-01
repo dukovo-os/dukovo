@@ -1,0 +1,107 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+// Storage's page of the system's disk (ADR 0978): /storage/encryption, with
+// one card, whether the disk is encrypted, how far that is, what opens it at the start
+// and the changes to that. It reads `encrypt status system --json`, which is
+// root's, so an administrator unlocks to see it, and reads it again while
+// it is shown, so that the progress moves.
+
+import { h, icon, sheet } from '../../dom.js';
+import { adminReader, makeCard, unlocked } from '../security/card.js';
+import { opensIt, progressOf, stateWords } from './encryption-model.js';
+
+/** How often the state is read again while the page is shown. */
+const READ_MS = 5_000;
+
+export async function show(view) {
+  view.head({ title: 'Encryption', crumbs: [{ title: 'Storage', path: '/storage' }], commands: true });
+  // The cards' frame is the Security page's.
+  await sheet('/pages/security/sec.css');
+  const card = makeCard('disk', 'This computer\'s disk');
+  let reader = null;
+
+  /** The dialogs are read when the first is asked for. */
+  const dialogs = () => import('./encryption-dialogs.js');
+
+  /** Asks to unlock, then runs `open` of the dialogs. */
+  const opening = (words, open) => async (event) => {
+    const where = { button: event.currentTarget, errors: card.errors };
+    if (!(await unlocked(view, words))) return;
+    await open(await dialogs(), where);
+  };
+
+  const button = (action, label, words, open) => h('button', {
+    class: 'btn', type: 'button', 'data-action': action, onclick: opening(words, open),
+  }, label);
+
+  async function restart() {
+    const { restartNow } = await import('../../lib/restart.js');
+    await restartNow(view, { why: 'The disk is encrypted from this start on.' });
+  }
+
+  function bar(progress) {
+    const meter = h('div', {
+      class: 'meter', role: 'progressbar', 'aria-label': 'Encrypting the disk', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(progress.percent),
+    }, h('i'));
+    meter.style.setProperty('--v', String(progress.percent));
+    return [
+      meter,
+      h('p', {}, progress.words),
+      progress.stopped && h('div', { class: 'banner warn' }, icon('warn'), h('div', {}, h('p', {}, `It stopped until the next start: ${progress.stopped}`))),
+    ];
+  }
+
+  function openingRows(report) {
+    return [
+      h('dl', { class: 'rows' }, ...opensIt(report).flatMap(([label, words]) => [h('dt', {}, label), h('dd', {}, words)])),
+      report.tpm_problem && h('div', { class: 'banner warn' }, icon('warn'), h('div', {}, h('p', {}, `The next start asks for the passphrase: ${report.tpm_problem}`))),
+      h('div', { class: 'btns' },
+        button('encryption-passphrase', 'Change the passphrase…', 'change the disk\'s passphrase', (d) => d.openPassphrase(view, reader)),
+        button('encryption-key', 'New recovery key…', 'make a new recovery key', (d, where) => d.newRecoveryKey(view, reader, where)),
+        button('encryption-tpm-on', report.tpm ? 'Change the PIN…' : 'Turn the TPM on…', 'turn the TPM on', (d) => d.openTpm(view, reader)),
+        report.tpm && button('encryption-tpm-off', 'Turn the TPM off', 'turn the TPM off', (d, where) => d.turnTpmOff(view, reader, where))),
+    ];
+  }
+
+  function draw(report) {
+    const disks = Array.isArray(report.disks) ? report.disks.join(' and ') : '';
+    const head = h('p', {}, h('b', {}, stateWords(report.state)), disks && h('span', { class: 'muted' }, ` (${disks})`));
+    switch (report.state) {
+      case 'plain':
+        return [
+          head,
+          report.refusal
+            ? h('p', {}, `It stays so: ${report.refusal}`)
+            : h('div', { class: 'btns' }, button('encryption-encrypt', 'Encrypt this computer…', 'encrypt this computer', (d) => d.openEncrypt(view, reader))),
+        ];
+      case 'prepared':
+        return [
+          head,
+          h('p', {}, 'Restart to begin. The start asks for the passphrase, and the disk is encrypted while you use the computer.'),
+          h('div', { class: 'btns' },
+            h('button', { class: 'btn default', type: 'button', 'data-action': 'encryption-restart', onclick: restart }, 'Restart…'),
+            button('encryption-cancel', 'Take it back', 'take the encryption back', (d, where) => d.cancelEncryption(view, reader, where))),
+        ];
+      default: {
+        const progress = report.state === 'encrypting' ? progressOf(report.progress) : null;
+        return [head, ...(progress ? bar(progress) : []), ...openingRows(report)];
+      }
+    }
+  }
+
+  reader = adminReader(view, card, {
+    action: 'encryption.show',
+    every: READ_MS,
+    words: {
+      unlock: 'see how the disk is encrypted',
+      reader: 'Administrators see how the disk is encrypted.',
+      locked: 'Unlock to see how the disk is encrypted.',
+      failed: 'How the disk is encrypted could not be read.',
+      missing: 'This server encrypts its disk with a later update of Dukovo.',
+    },
+    draw,
+  });
+  view.main.append(h('div', { class: 'sec' }, card.element));
+  await reader.load();
+}

@@ -1005,6 +1005,10 @@ const NO_CONTROLLER: &str = "a RAID controller of QEMU's keeps no volume, and wh
 const NO_BAY: &str = "a lab test's machine has no disk in a slot or on a SATA port that it may \
      take out";
 
+/// Why no browser test drives the changes of an encrypted disk: the lab's
+/// machine has a plain one, and encrypting it cannot be taken back.
+const NO_ENCRYPTING: &str = "the lab's disk is not encrypted, and encrypting it cannot be undone";
+
 /// The actions no page can drive, each with why: the scenario test of an
 /// action left out here need not name it.
 const NO_PAGE_DRIVES: &[(&str, &str)] = &[
@@ -1025,6 +1029,11 @@ const NO_PAGE_DRIVES: &[(&str, &str)] = &[
     ("storage.disk-blink", NO_BAY),
     ("storage.disk-remove", NO_BAY),
     ("storage.rescan", NO_BAY),
+    ("encryption.cancel", NO_ENCRYPTING),
+    ("encryption.tpm-on", NO_ENCRYPTING),
+    ("encryption.tpm-off", NO_ENCRYPTING),
+    ("encryption.recovery-key", NO_ENCRYPTING),
+    ("encryption.passphrase", NO_ENCRYPTING),
 ];
 
 /// Whether `text` names the action `id` as a whole word: `updates.check`
