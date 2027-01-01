@@ -21,6 +21,15 @@ scp and git in every session without a file or a command.
   and holds what `ssh-add` gives it in memory. Its messages are read by
   its own code; the keys and signatures are RustCrypto's ssh-key, and RSA
   signs with RustCrypto's rsa.
+- The OpenSSH port, which is built without OpenSSL (ADR 0289), gains a
+  patch that lets its clients carry RSA and ECDSA keys of an agent's.
+  Before, they left such a key out of the list without a word. A client
+  only passes the public key on and has the agent sign, which takes no
+  cryptography: the alternative was OpenSSL in every image for the two
+  kinds of key that most smart cards hold (ADR 0989). What computes with
+  such a key stays refused: private keys from files, making keys,
+  checking signatures, and so the host keys of a server that has no
+  Ed25519 key.
 - authd makes its socket, in a folder of root's so that no program of the
   person's takes its place, and starts it as the person at the first
   connection: nothing runs while nobody uses it. It ends with the

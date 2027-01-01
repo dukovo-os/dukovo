@@ -13,7 +13,8 @@
 # It is the client only (ADR 0289): no sshd. It is built without OpenSSL,
 # so it has OpenSSH's own cryptography alone (Ed25519, ChaCha20-Poly1305,
 # AES, ML-KEM768 and sntrup761 with X25519), without PAM, Kerberos,
-# security keys (libfido2) or PKCS#11 (which loads libraries).
+# security keys (libfido2) or PKCS#11 (which loads libraries). RSA and
+# ECDSA keys work while an agent holds them (ADR 0987), by a patch.
 set -eu
 
 # The configure script is made from the source, which is the release's

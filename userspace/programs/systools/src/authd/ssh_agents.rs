@@ -70,13 +70,8 @@ impl Authd {
             return;
         }
         let path = signin::ssh_agent_socket(user.uid);
-        match on_demand::bind(&path, user) {
+        match bind(&path, user) {
             Ok(listener) => {
-                // The agent offers a smart card's keys only to programs at
-                // the computer, the one that has it started included.
-                if let Err(err) = sysapi::lineage::keep(&listener) {
-                    eprintln!("authd: {path}: {}", util::strip_os_error(&err));
-                }
                 let name = user.name.clone();
                 let listener = Some(listener);
                 let agent = Agent { name, listener, process: None, rests: Rests::default() };
@@ -192,7 +187,18 @@ fn bind_for(uid: u32, path: &str) -> io::Result<UnixListener> {
     let files = Files::read().map_err(io::Error::other)?;
     let user = files.users.entries().find(|user| user.uid == uid);
     let user = user.ok_or_else(|| io::Error::other(format!("user {uid} has no account")))?;
-    on_demand::bind(path, user)
+    bind(path, user)
+}
+
+/// Makes the socket of `user`'s agent at `path`.
+fn bind(path: &str, user: &User) -> io::Result<UnixListener> {
+    let listener = on_demand::bind(path, user)?;
+    // The agent offers a smart card's keys only to programs at the computer,
+    // the one that has it started included.
+    if let Err(err) = sysapi::lineage::keep(&listener) {
+        eprintln!("authd: {path}: {}", util::strip_os_error(&err));
+    }
+    Ok(listener)
 }
 
 #[cfg(test)]

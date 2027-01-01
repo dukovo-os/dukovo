@@ -259,8 +259,12 @@ want it anyway.
 
 The OpenSSH client in the image signs in to other computers as on
 Linux: `ssh`, `scp`, `sftp`, `ssh-keygen`, `ssh-agent` and the rest. It
-is built without OpenSSL, so its own keys are Ed25519 keys
+is built without OpenSSL, so `ssh-keygen` makes Ed25519 keys, and the
+server needs an Ed25519 host key, as nearly every one has
 ([ADR 0289](https://github.com/dukovo-os/dukovo/blob/main/docs/adr/0289-the-openssh-client.md)).
+An RSA or ECDSA key signs in from your SSH agent: one on a smart card, or
+one that you move into your keyring with `keyring ssh add`. From a file it
+does not.
 A key's passphrase, asked for once, is kept in your keyring, and
 `ssh-add`, `ssh` and `ssh-keygen` take it from there
 ([Your keyring](keyring.md)).
