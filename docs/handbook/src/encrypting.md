@@ -58,7 +58,7 @@ Make a [backup](updates.md#backups) first. Then, as an administrator:
 
 ```sh
 elevate encrypt system
-sync && restart
+elevate reboot
 ```
 
 The command asks for the passphrase twice, shows the recovery key and has

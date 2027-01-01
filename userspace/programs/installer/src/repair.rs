@@ -10,11 +10,12 @@
 //! boot partition GRUB, for a BIOS; writes the start menu again from the
 //! slot that starts, with Rescue's entry and GRUB's environment, and the
 //! serial console's settings unless the partition has them (ADR 0481);
-//! keeps the slot state when
-//! it is whole and names a slot that is there, and otherwise has the
-//! slot that is there start; sets the count of starts not seen through
-//! back to none; and makes Dukovo's firmware boot entry first again
-//! where the firmware has one. Nothing in the root changes.
+//! keeps the slot state when it is whole and names a slot that is there,
+//! and otherwise has the slot that is there start; sets the count of starts
+//! not seen through back to none; and makes Dukovo's firmware boot entry
+//! first again where the firmware has one. Nothing in the root changes. For
+//! an encrypted root it asks for the passphrase or the recovery key first
+//! (ADR 0978).
 //!
 //! An EFI system partition whose FAT cannot be read is made again, as
 //! FAT32, and filled as an install fills it, with Rescue's files from the
@@ -32,9 +33,11 @@ use std::fs;
 use std::io::BufRead as _;
 use std::path::Path;
 
+use root_encryption::{asking, members};
 use slots::state::{self, Slot, State};
 
 use crate::disks;
+use crate::encryption;
 use crate::install::{self, BootDisk, Startup};
 use crate::log::Log;
 use crate::machine::{self, SataMode};
@@ -256,11 +259,29 @@ fn repair_all(found: &[Found], speech: bool) -> u8 {
     status
 }
 
+/// The device that the Btrfs of the root partition `root` is on: itself, or
+/// the one it is unlocked as, for which the passphrase or the recovery key is
+/// asked, once for both disks of a mirror. It stays unlocked until the
+/// restart that ends Repair startup.
+fn device_of(root: &str) -> Result<String, String> {
+    let unlocked = encryption::unlocked(root);
+    if asking::is_unlocked(root) {
+        return Ok(unlocked);
+    }
+    let Some(uuid) = asking::root_on(root) else { return Ok(root.to_string()) };
+    let mut say = |why: String| println!("Repair startup: {why}");
+    let locked = members::find(Some(&uuid), true, &mut say)
+        .map_err(|err| format!("the disks cannot be listed: {err}"))?;
+    let plain = asking::open(locked, machine::available_memory_kib(), &mut say)?;
+    Ok(if plain.iter().any(|name| name == root) { root.to_string() } else { unlocked })
+}
+
 /// Repairs the startup of `found`; what it did, in words.
 fn repair(found: &Found, speech: bool, log: &mut Log) -> Result<Vec<String>, String> {
-    let uuid = install::btrfs_uuid(&found.root)?;
+    let device = device_of(&found.root)?;
+    let uuid = install::btrfs_uuid(&device)?;
     let root = Path::new(install::WORK).join("root");
-    install::mount(&found.root, &root, &["-t", "btrfs", "-o", "ro"], log)?;
+    install::mount(&device, &root, &["-t", "btrfs", "-o", "ro"], log)?;
     let repaired = repair_mounted(found, &root, &uuid, speech, log);
     let unmounted = install::run_when_free(log, "umount", &[&install::path(&root)]);
     let said = repaired?;

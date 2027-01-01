@@ -114,6 +114,24 @@ impl Packing {
     }
 }
 
+/// A file of `data` packed as Rescue's are, for another archive that the
+/// boot loader keeps in memory.
+///
+/// # Errors
+///
+/// If zstd fails, or the file is too big to pack.
+pub fn packed(data: &[u8]) -> Result<Packer, String> {
+    let mut lane = Lane::new().map_err(|err| format!("zstd: {err}"))?;
+    let mut packer = Packer::new();
+    for piece in data.chunks(PIECE) {
+        lane.plain.clear();
+        lane.plain.extend_from_slice(piece);
+        lane.pack().map_err(|err| format!("zstd: {err}"))?;
+        packer.add(piece, &lane.frame).map_err(|err| err.to_string())?;
+    }
+    Ok(packer)
+}
+
 /// Packs the piece of each of `lanes`, each but the first on a thread of
 /// its own.
 fn pack(lanes: &mut [Lane]) -> std::io::Result<()> {

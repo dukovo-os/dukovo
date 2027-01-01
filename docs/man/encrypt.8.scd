@@ -160,7 +160,7 @@ memory, and writes a header in front of the disk. Nothing else is moved
 until the next start:
 
 ```
-# sync && restart
+# sync && reboot
 ```
 
 At the start after it the passphrase or recovery key is asked, and the

@@ -36,7 +36,7 @@ radix-thunks = { path = "../../kernel/lib/thunks" }
 # boot test (ADR 0240).
 radix-bitlocker = { path = "../../kernel/fs/bitlocker", features = ["make"] }
 # AES-XTS, to decrypt a Dukovo root on the host for btrfs check, in the
-# encrypt-in-place boot test (ADR 0981).
+# encrypt-in-place boot test (ADR 0982).
 radix-crypt = { path = "../../kernel/fs/crypt" }
 # The Dukovo root's Btrfs, made and written by the kernel's own Btrfs
 # crate through the disk engine, as mkfs-btrfs makes one (ADR 0304).

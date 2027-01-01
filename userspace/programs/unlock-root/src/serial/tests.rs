@@ -97,12 +97,26 @@ fn terminal_and_line() -> (File, File, Receiver<Vec<u8>>) {
     (far, line, received)
 }
 
-/// What came out until it holds `end`.
-fn until(received: &Receiver<Vec<u8>>, all: &mut String, end: &str) {
-    let from = all.len();
-    while !all[from..].contains(end) {
-        let more = received.recv_timeout(Duration::from_secs(10)).expect(end);
-        all.push_str(&String::from_utf8_lossy(&more));
+/// What the far end has of the line.
+struct Shown {
+    received: Receiver<Vec<u8>>,
+    all: String,
+    /// How much of it was waited for already.
+    seen: usize,
+}
+
+impl Shown {
+    /// Waits for `end`, after what was waited for before. More may have come
+    /// with it, which the next wait looks at.
+    fn until(&mut self, end: &str) {
+        loop {
+            if let Some(at) = self.all[self.seen..].find(end) {
+                self.seen += at + end.len();
+                return;
+            }
+            let more = self.received.recv_timeout(Duration::from_secs(10)).expect(end);
+            self.all.push_str(&String::from_utf8_lossy(&more));
+        }
     }
 }
 
@@ -111,18 +125,18 @@ fn nothing_typed_comes_back_on_the_line_and_each_end_is_asked_anew() {
     let (mut far, line, received) = terminal_and_line();
     let mut people = Everywhere::new();
     people.add("ttyS0", move |ear, answers| serve(line, "on ttyS0", ear, &answers)).unwrap();
-    let mut all = String::new();
+    let mut shown = Shown { received, all: String::new(), seen: 0 };
     let script = thread::spawn(move || {
-        until(&received, &mut all, "PIN: ");
+        shown.until("PIN: ");
         // An empty answer is asked again here, and reaches nobody.
         far.write_all(b"\r").unwrap();
-        until(&received, &mut all, "PIN: ");
+        shown.until("PIN: ");
         far.write_all(b"QXZ!\x7fJ\r\n").unwrap();
-        until(&received, &mut all, "Trying it...");
-        until(&received, &mut all, "Passphrase or recovery key: ");
+        shown.until("Trying it...");
+        shown.until("Passphrase or recovery key: ");
         far.write_all(b"VW\x0f").unwrap();
-        until(&received, &mut all, "Unlocked on ttyS0.");
-        all
+        shown.until("Unlocked on ttyS0.");
+        shown.all
     });
     let pin = people.ask(&question(What::Pin, None, true)).unwrap();
     let Reply::Secret(pin_typed) = pin.reply else { panic!("{pin:?}") };

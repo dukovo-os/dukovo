@@ -4,7 +4,7 @@
 //! The recovery key: 128 random bits as 48 digits in eight groups, which
 //! are on every keyboard, can be read out over the telephone, and are known
 //! to people from BitLocker. Each group is a multiple of 11, so that a digit
-//! read or typed wrong is told at once and by its group.
+//! read or typed wrong is told at once and by its group (ADR 0981).
 
 use std::fmt;
 

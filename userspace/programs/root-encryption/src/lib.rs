@@ -29,6 +29,7 @@ use std::{fmt, io};
 
 use radix_abi::Status;
 
+pub mod asking;
 pub mod convert;
 pub mod machine;
 pub mod members;

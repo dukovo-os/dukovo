@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! A plain install encrypted where it lies (ADRs 0978 to 0981). The stick
+//! A plain install encrypted where it lies (ADRs 0978 and 0982). The stick
 //! installs Dukovo as *install-uefi* does, with a serial console. From the
 //! disk, alice keeps files and their sums, one with a text to look for, and
 //! *encrypt system* sets the disk up. The next start asks for the
@@ -20,7 +20,7 @@ use super::rescue::alice_signs_in;
 
 pub const CASE: Case = Case {
     name: "encrypt-in-place",
-    about: "A plain install is encrypted where it lies: encrypt system, then the passphrase on the serial console, files written while it encrypts, the machine reset twice midway, and at the end encrypt status says encrypted and the files' sums are right; the host's cryptsetup opens the disk, btrfs check passes and a marker text is nowhere on it (ADRs 0978 to 0981)",
+    about: "A plain install is encrypted where it lies: encrypt system, then the passphrase on the serial console, files written while it encrypts, the machine reset twice midway, and at the end encrypt status says encrypted and the files' sums are right; the host's cryptsetup opens the disk, btrfs check passes and a marker text is nowhere on it (ADRs 0978 and 0982)",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // The live menu entry has its own flags before these.

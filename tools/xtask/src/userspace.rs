@@ -61,13 +61,21 @@ pub const STARTUP_PATH: &str = "/boot/startup";
 pub const STARTUP_PROGRAM: &str = "system/commands/spark";
 
 /// What the startup archive holds, of the boot archive's files: Spark,
-/// unlock-root(8), which opens the disks of an encrypted root (ADR 0978),
-/// and the font its screen writes in, which is on the disk still locked.
+/// [`UNLOCK_ROOT`], and the font its screen writes in, which is on the disk
+/// still locked.
 const STARTUP_FILES: &[&str] = &[
     STARTUP_PROGRAM,
     "system/commands/unlock-root",
     "system/resources/fonts/noto-sans/NotoSans-Regular.ttf",
 ];
+
+/// The package of unlock-root(8), which opens the disks of an encrypted
+/// root before Spark mounts it (ADR 0978).
+const UNLOCK_ROOT: &str = "unlock-root";
+
+/// The Cargo profile a release builds [`UNLOCK_ROOT`] with
+/// (userspace/programs/Cargo.toml): for size, as [`SPARK_PROFILE`] is.
+const STARTUP_PROFILE: &str = "startup";
 
 /// The Cargo profile a release builds Spark with (userspace/Cargo.toml):
 /// for size, so that the startup archive, which stays in memory, keeps
@@ -1586,11 +1594,13 @@ pub const LAB_FEATURE: &str = "systools/lab";
 /// The arguments, after `build` and the manifest, of the Cargo command that
 /// builds the programs of [`STD_ARCHIVE`]: each one's package, the lab
 /// feature when `lab` is true ([`LAB_FEATURE`]), and `--release` for a
-/// release.
+/// release, which builds [`UNLOCK_ROOT`] by itself ([`STARTUP_PROFILE`]).
 fn std_build_args(profile: Profile, lab: bool) -> Vec<&'static str> {
     let mut args = Vec::new();
     for (_, package) in STD_ARCHIVE {
-        args.extend(["-p", package]);
+        if profile == Profile::Debug || *package != UNLOCK_ROOT {
+            args.extend(["-p", package]);
+        }
     }
     if lab {
         args.extend(["--features", LAB_FEATURE]);
@@ -1617,11 +1627,20 @@ fn build_std(
     let mut cmd = std_cargo(ctx, "build", toolchain)?;
     cmd.args(std_build_args(profile, lab));
     process::run(ctx, &mut cmd)?;
+    if profile == Profile::Release {
+        let mut cmd = std_cargo(ctx, "build", toolchain)?;
+        cmd.args(["-p", UNLOCK_ROOT, "--profile", STARTUP_PROFILE]);
+        process::run(ctx, &mut cmd)?;
+    }
     // `cargo tree` knows no `--release`, which changes nothing it lists.
     check_patched(ctx, toolchain, &std_build_args(Profile::Debug, lab))?;
-    let built = ctx.target.join("programs").join(STD_TARGET_NAME).join(profile.dir());
+    let programs = ctx.target.join("programs").join(STD_TARGET_NAME);
     let mut files = Vec::new();
     for (path, package) in STD_ARCHIVE {
+        let built = match profile {
+            Profile::Release if *package == UNLOCK_ROOT => programs.join(STARTUP_PROFILE),
+            _ => programs.join(profile.dir()),
+        };
         let installed = ctx.out.join("sysroot").join(path);
         // A program that an older build left as a link to another is
         // written as its own file, and not through the link into the
@@ -1885,7 +1904,8 @@ fn write_archive(files: &[(String, PathBuf)], epoch: Option<String>) -> Result<V
 /// `epoch` as the boot archive is. Everything else comes from the installed
 /// system's root, so the archive the boot loader keeps in memory for the
 /// machine's whole life holds of its programs only what is loaded
-/// ([`loaded_part`]).
+/// ([`loaded_part`]), and all but Spark, which the kernel starts from the
+/// archive itself, packed as Rescue's files are (ADR 0939).
 fn write_startup_archive(files: &[(String, PathBuf)], epoch: Option<String>) -> Result<Vec<u8>> {
     let mtime = epoch.and_then(|epoch| epoch.parse().ok()).unwrap_or(0);
     let mut entries: BTreeMap<Vec<&str>, Option<Vec<u8>>> =
@@ -1912,8 +1932,14 @@ fn write_startup_archive(files: &[(String, PathBuf)], epoch: Option<String>) -> 
     // reader wants.
     for (name, data) in &entries {
         let path = name.join("/");
+        let mode = if path.starts_with("system/resources/") { 0o644 } else { 0o755 };
         let written = match data {
-            Some(data) => writer.file(&path, 0o755, mtime, data),
+            Some(data) if path == STARTUP_PROGRAM => writer.file(&path, mode, mtime, data),
+            Some(data) => {
+                let packed = system_release::rescue::packed(data)
+                    .map_err(|why| crate::Error::new(format!("packing /{path}: {why}")))?;
+                writer.packed(&path, mode, mtime, &packed)
+            }
             None => writer.directory(&path, 0o755, mtime),
         };
         written.map_err(|err| crate::Error::new(format!("the startup archive: {path}: {err}")))?;
@@ -2235,7 +2261,10 @@ mod tests {
             let release = std_build_args(Profile::Release, lab);
             assert!(!debug.contains(&"--release"), "{debug:?}");
             assert_eq!(release.last(), Some(&"--release"), "{release:?}");
-            assert_eq!(release[..release.len() - 1], debug[..], "{lab}");
+            // Built by itself, for size.
+            let at = debug.iter().position(|a| *a == UNLOCK_ROOT).expect("unlock-root is built");
+            let others = [&debug[..at - 1], &debug[at + 1..]].concat();
+            assert_eq!(release[..release.len() - 1], others, "{lab}");
         }
     }
 
@@ -2789,6 +2818,6 @@ mod tests {
         assert_eq!((program.mode, program.mtime), (0o755, 1_700_000_000));
         // Only a program is cut to what is loaded of it.
         let font = archive.find("/system/resources/fonts/noto-sans/NotoSans-Regular.ttf").unwrap();
-        assert_eq!(font.data, elf);
+        assert_eq!((font.size(), font.mode), (elf.len() as u64, 0o644));
     }
 }

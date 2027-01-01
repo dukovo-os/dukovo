@@ -341,7 +341,9 @@ From the DVD, it says to remove the install disc.
 	and names a slot that is there, and otherwise the slot that is
 	there made the default; the count of starts not seen through set
 	back to none; and Dukovo's firmware boot entry made first again
-	where the firmware's variables can be written. Nothing in the root changes.
+	where the firmware's variables can be written. Nothing in the root
+	changes. For an encrypted root it asks for the passphrase or the
+	recovery key first (*encrypt*(8)).
 
 	An EFI system partition whose FAT cannot be read is made again.
 	That erases the partition, with the startup files of any other

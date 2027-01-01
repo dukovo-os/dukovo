@@ -123,3 +123,24 @@ opt-level = 2
 # Symbols stay, so that backtraces name functions; debug info goes.
 strip = "debuginfo"
 
+# unlock-root, for a release. Every installed system keeps it in memory, in
+# the startup archive (ADR 0978), whether its disk is encrypted or not: built
+# for size as one unit it takes 1.6 MiB there in place of 2.1. What a
+# passphrase is turned into a key with stays fast, as a disk's number of
+# rounds was measured with the fast code, and so does what fills the screen.
+[profile.startup]
+inherits = "release"
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+[profile.startup.package.argon2]
+opt-level = 3
+[profile.startup.package.blake2]
+opt-level = 3
+[profile.startup.package.luks]
+opt-level = 3
+[profile.startup.package.sha2]
+opt-level = 3
+[profile.startup.package.window-frame]
+opt-level = 3
+

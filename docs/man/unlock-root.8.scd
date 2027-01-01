@@ -41,7 +41,8 @@ On the screen it is a window titled *Unlock this computer*, with the field,
 a button that shows what is typed, the name of the keyboard layout and a
 switch between it and *us*, and text size, contrast and speech as the
 system has them. A button offers the recovery key or the PIN, whichever was
-not asked.
+not asked. With no keyboard, it asks for one and waits until one is
+connected.
 
 On a serial console it is the same question in plain text, ending
 *Passphrase or recovery key:* or *PIN:*. A star is shown for each
@@ -88,8 +89,9 @@ as it would misread it; finish the encryption on Dukovo first.
 # EXIT STATUS
 
 0 when the root's disks are open, and when no encrypted disk holds the
-root; 1 when nobody could be asked or the kernel refused. Each step is
-said in the log, on lines that start with *unlock-root:*.
+root; 1 when nobody could be asked or the kernel refused; 3 when the power
+button was pressed, on which Spark turns the computer off. Each step is said
+in the log, on lines that start with *unlock-root:*.
 
 # FILES
 

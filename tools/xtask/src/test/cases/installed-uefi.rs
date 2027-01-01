@@ -37,8 +37,9 @@ pub const CASE: Case = Case {
 /// the plan's Phase 14e, counting the archive the boot loader keeps.
 const IDLE_BUDGET_KIB: u64 = 100 * 1024;
 
-/// The largest startup archive, in KiB: Spark and its mount points.
-const STARTUP_ARCHIVE_KIB: u64 = 1024;
+/// The largest startup archive, in KiB: Spark, unlock-root and its font
+/// (ADR 0978), all but Spark packed.
+const STARTUP_ARCHIVE_KIB: u64 = 3 * 1024;
 
 /// The longest the boot may take under KVM, in seconds of the kernel's
 /// clock, from GRUB handing over to the console service showing tty1,
@@ -59,7 +60,7 @@ pub fn installed(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     if archive > STARTUP_ARCHIVE_KIB {
         return Err(format!(
             "the boot loader gave a boot archive of {archive} KiB, not the startup archive of \
-             under {STARTUP_ARCHIVE_KIB} KiB that holds Spark alone"
+             under {STARTUP_ARCHIVE_KIB} KiB"
         ));
     }
     vm.expect("spark: /system is Dukovo's root on ")?;

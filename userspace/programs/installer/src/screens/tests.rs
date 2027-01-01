@@ -1479,7 +1479,7 @@ fn encryption_is_off_until_it_is_chosen() {
     for needle in [
         "Step 3 of 6 · Encryption",
         "[ ] Encrypt this computer's disk?",
-        "Nobody can read the disk without the passphrase, also not in another computer.",
+        "Nobody can read the disk without the passphrase, not even in another computer.",
     ] {
         assert!(shown.contains(needle), "{needle}:\n{shown}");
     }
@@ -1649,7 +1649,7 @@ fn a_failed_install_shows_no_recovery_key_and_an_unsealed_tpm_is_said_at_the_end
     app.finished(Ok("installed".into()));
     assert_eq!(app.page, Page::Done);
     let shown = screen(&app);
-    assert!(shown.contains("the first start asks for the passphrase: the TPM is held"), "{shown}");
+    assert!(shown.contains("The first start asks for the disk's passphrase and then sets the TPM up: the TPM is held"), "{shown}");
 }
 
 /// Writes the new pages as they are drawn, for a person to look at.

@@ -429,7 +429,7 @@ bundles userspace/programs/manifest/ userspace/programs/systools/src/authd.rs
 bundles userspace/programs/systools/src/authd/ userspace/programs/systools/src/bundled.rs
 bundles userspace/programs/systools/src/bundles.rs userspace/programs/systools/src/bundles/
 bundles userspace/programs/systools/src/elevate.rs userspace/programs/systools/src/login.rs
-bundles userspace/programs/systools/src/prompt.rs userspace/programs/systools/src/sessions.rs
+bundles userspace/programs/sysapi/src/prompt.rs userspace/programs/systools/src/sessions.rs
 bundles userspace/programs/systools/src/signin.rs
 caddy ports/caddy/ ports/go/ ports/go-modules/ ports/curl/ tools/xtask/src/ports.rs
 caddy tools/xtask/src/bundles.rs tools/xtask/src/licenses.rs userspace/programs/dkv/
@@ -591,7 +591,7 @@ crash-dump userspace/defaults/spark/services/dumps.toml userspace/programs/accou
 crash-dump userspace/programs/consoled/ userspace/programs/systools/src/authd.rs
 crash-dump userspace/programs/systools/src/authd/ userspace/programs/systools/src/dumps.rs
 crash-dump userspace/programs/systools/src/elevate.rs userspace/programs/systools/src/log.rs
-crash-dump userspace/programs/systools/src/login.rs userspace/programs/systools/src/prompt.rs
+crash-dump userspace/programs/systools/src/login.rs userspace/programs/sysapi/src/prompt.rs
 crash-dump userspace/programs/systools/src/sessions.rs userspace/programs/systools/src/signin.rs
 crash-log-bios kernel/lib/klog/
 crash-log-uefi kernel/lib/klog/
@@ -885,7 +885,7 @@ efi-boot-entries kernel/arch/ kernel/lib/bootinfo/ userspace/programs/systools/s
 elevate userspace/posix/authd.h userspace/posix/signintest.c userspace/programs/accounts/
 elevate userspace/programs/consoled/ userspace/programs/systools/src/authd.rs
 elevate userspace/programs/systools/src/authd/ userspace/programs/systools/src/elevate.rs
-elevate userspace/programs/systools/src/login.rs userspace/programs/systools/src/prompt.rs
+elevate userspace/programs/systools/src/login.rs userspace/programs/sysapi/src/prompt.rs
 essentials userspace/spark/src/supervisor.rs
 elevate userspace/programs/systools/src/sessions.rs userspace/programs/systools/src/signin.rs
 exfat-write kernel/fs/block/ kernel/fs/exfat/ kernel/fs/fat/ userspace/programs/systools/src/mkfs.rs
@@ -1626,7 +1626,7 @@ signin userspace/programs/systools/src/authd.rs userspace/programs/systools/src/
 signin userspace/programs/systools/src/account.rs userspace/programs/systools/src/account/
 signin userspace/programs/systools/src/dmesg.rs userspace/programs/systools/src/elevate.rs
 signin userspace/programs/systools/src/last.rs userspace/programs/systools/src/logger.rs
-signin userspace/programs/systools/src/login.rs userspace/programs/systools/src/prompt.rs
+signin userspace/programs/systools/src/login.rs userspace/programs/sysapi/src/prompt.rs
 signin userspace/programs/systools/src/sessions.rs userspace/programs/systools/src/signin.rs
 signin userspace/programs/systools/src/last/
 slot-switch kernel/radix/src/pcie/ kernel/lib/hw/src/pcie/ kernel/radix/src/fs/disk/mod.rs

@@ -9,14 +9,15 @@ use std::io::{self, IsTerminal, Write};
 use std::os::fd::AsFd;
 use std::time::Duration;
 
-use sysapi::signal::{self, Caught, Saved};
-use sysapi::terminal::{self, When};
-use sysapi::{fd, poll};
+use crate::signal::{self, Caught, Saved};
+use crate::terminal::{self, When};
+use crate::{fd, poll};
 
 /// Set by a signal that stops the question.
 static STOPPED: Caught = Caught::new();
 
 /// Whether the standard input is a terminal.
+#[must_use]
 pub fn interactive() -> bool {
     io::stdin().is_terminal()
 }
@@ -69,8 +70,19 @@ pub enum Answer {
     Stopped,
 }
 
+/// Takes what was typed of a stopped question out of memory.
+fn wipe(line: &mut Vec<u8>) {
+    line.fill(0);
+    std::hint::black_box(&line);
+    line.clear();
+}
+
 /// Shows `prompt` on the standard error and reads a line from the
 /// standard input, with the terminal's echo off unless `shown`.
+///
+/// # Errors
+///
+/// If the input cannot be read.
 pub fn ask(prompt: &str, shown: bool) -> io::Result<Answer> {
     ask_on(io::stdin(), io::stderr(), prompt, shown)
 }
@@ -79,6 +91,10 @@ pub fn ask(prompt: &str, shown: bool) -> io::Result<Answer> {
 /// `from`, with the terminal's echo off unless `shown`: [`ask`] on other
 /// descriptors, as elevate(8) asks on its terminal whatever its input
 /// and output are.
+///
+/// # Errors
+///
+/// If `from` cannot be read.
 pub fn ask_on(from: impl AsFd, out: impl AsFd, prompt: &str, shown: bool) -> io::Result<Answer> {
     STOPPED.take();
     // A short write only loses some of the prompt.
@@ -104,14 +120,14 @@ pub fn ask_on(from: impl AsFd, out: impl AsFd, prompt: &str, shown: bool) -> io:
     match read {
         Ok(true) if !STOPPED.is_set() => Ok(Answer::Line(line)),
         Ok(_) => {
-            accounts::wipe(&mut line);
+            wipe(&mut line);
             if shown {
                 say(b"\n");
             }
             Ok(Answer::Stopped)
         }
         Err(err) => {
-            accounts::wipe(&mut line);
+            wipe(&mut line);
             Err(err)
         }
     }
@@ -144,12 +160,14 @@ fn ask_yes_or_no(question: &str, hint: &str, default: bool) -> bool {
 }
 
 /// Asks `question` until it is answered yes or no; no unless it is.
+#[must_use]
 pub fn confirm(question: &str) -> bool {
     ask_yes_or_no(question, "[y/N]", false)
 }
 
 /// Asks `question` until it is answered yes or no; an empty answer is
 /// yes, and an input that ends is no.
+#[must_use]
 pub fn confirm_yes(question: &str) -> bool {
     ask_yes_or_no(question, "[Y/n]", true)
 }
@@ -233,6 +251,10 @@ fn read_key() -> io::Result<Pressed> {
 /// standard input: without waiting for Enter on a terminal, which is put
 /// back as it was; on a script's input, the first letter of a line. Ctrl+C
 /// stops the question.
+///
+/// # Errors
+///
+/// If the input cannot be read.
 pub fn key(prompt: &str) -> io::Result<Pressed> {
     STOPPED.take();
     let _ = io::stderr().flush();
