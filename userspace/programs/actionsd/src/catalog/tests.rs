@@ -4,6 +4,7 @@
 //! The catalog's rules, on signed bundles in memory.
 
 use dkv::minisign::SecretKey;
+use dkv::sums;
 use manifest::bundle::actions::Risk;
 use mcp::resource::Body;
 use serde_json::{Value, json};
@@ -23,11 +24,13 @@ fn notes(id: &str) -> Value {
 }
 
 /// Notes of the sealed image, which needs no signature.
-fn sealed(folders: &mut Folders, id: &str) -> Source {
-    let mut source = folders.install(&notes(id), &[]);
+fn sealed(folders: &mut Folders, id: &str, files: &[(&str, &str)]) -> Source {
+    let mut source = folders.install(&notes(id), files);
     let folder = format!("/system/apps/{id}");
-    let file = folders.0.remove(&(source.folder, dkv::MANIFEST.into())).unwrap();
-    folders.0.insert((folder.clone(), dkv::MANIFEST.into()), file);
+    for path in [dkv::MANIFEST, sums::LIST].into_iter().chain(files.iter().map(|(path, _)| *path)) {
+        let file = folders.0.remove(&(source.folder.clone(), path.into())).unwrap();
+        folders.0.insert((folder.clone(), path.into()), file);
+    }
     source.folder = folder;
     source.from = From::Sealed;
     source.key = String::new();
@@ -64,6 +67,16 @@ fn a_folder_that_does_not_hold_what_was_installed_offers_nothing() {
     let changed = folders.0.get_mut(&(source.folder.clone(), dkv::MANIFEST.into())).unwrap();
     changed.push(b' ');
     refused(&folders, source, "changed since it was signed");
+}
+
+#[test]
+fn an_app_of_the_system_is_called_as_its_translations_say() {
+    let mut folders = Folders::default();
+    let words = ("i18n/en-US/main.ftl", "note-set-pinned = Pin a note\n");
+    let source = sealed(&mut folders, "org.dukovo.notes", &[words]);
+    let catalog = folders.read(std::slice::from_ref(&source), &[]);
+    assert!(catalog.problems().is_empty(), "{:?}", catalog.problems());
+    assert_eq!(catalog.texts(&key(&source)).title("note.set-pinned"), Some("Pin a note"));
 }
 
 #[test]
@@ -183,7 +196,7 @@ fn an_app_is_found_by_any_name_of_it_or_its_kind() {
 #[test]
 fn a_system_app_keeps_its_name_and_others_get_a_suffix() {
     let mut folders = Folders::default();
-    let system = sealed(&mut folders, "org.dukovo.notes");
+    let system = sealed(&mut folders, "org.dukovo.notes", &[]);
     let installed = folders.install(&notes("org.example.notes"), &[]);
     let catalog = folders.read(&[system.clone(), installed.clone()], &[]);
     assert_eq!(catalog.system().len(), 1);

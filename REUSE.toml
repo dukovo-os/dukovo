@@ -728,7 +728,7 @@ SPDX-License-Identifier = "Apache-2.0 OR MIT"
 # The pictures of the widget gallery's pages, drawn by its own tests
 # (userspace/programs/dukui/dukui-gallery/src/tests.rs).
 [[annotations]]
-path = "userspace/programs/dukui/dukui-gallery/tests/golden/*.png"
+path = ["userspace/programs/dukui/dukui-gallery/tests/golden/*.png", "userspace/programs/dukui/dukui-gallery/tests/golden/*.sums"]
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
@@ -819,7 +819,7 @@ SPDX-License-Identifier = "Apache-2.0 OR MIT"
 # tests (userspace/programs/settings/src/tests.rs), and the list that
 # `settings --search-list` prints for the desktop's search.
 [[annotations]]
-path = ["userspace/programs/settings/tests/golden/*.png", "userspace/programs/settings/search.json"]
+path = ["userspace/programs/settings/tests/golden/*.png", "userspace/programs/settings/tests/golden/*.sums", "userspace/programs/settings/search.json"]
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 

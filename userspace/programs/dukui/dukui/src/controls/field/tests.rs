@@ -182,10 +182,7 @@ impl Component for Account {
                 let before = std::mem::replace(&mut self.search, search);
                 self.undoes(Command::SetSearch(before), cx);
             }
-            Command::SetPassword(password) => {
-                let before = std::mem::replace(&mut self.password, password);
-                self.undoes(Command::SetPassword(before), cx);
-            }
+            Command::SetPassword(password) => self.password = password,
             Command::Submit if self.keeps_no_steps => cx.undo(Command::Cancel),
             Command::NameFocus(_) | Command::Submit | Command::Cancel => {}
         }

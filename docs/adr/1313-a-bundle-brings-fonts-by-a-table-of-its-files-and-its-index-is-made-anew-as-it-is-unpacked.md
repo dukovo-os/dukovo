@@ -58,8 +58,8 @@ open what the index names (ADR 1025).
   sizes and modes of the unpacked files to the same rules and each file to the
   signed list.
 - **It is installed for everyone**, by an administrator. A person's own fonts
-  wait for the fonts service of Phase 27, which has fonts from anywhere written
-  anew by a process without rights (ADR 1306).
+  wait for a fonts service, which has fonts from anywhere written anew by a
+  process without rights.
 - **What is wrong is said by its file and with what to do**, in `dukovo check`
   as well as at an install, by the same code (`dkv::fonts`).
 

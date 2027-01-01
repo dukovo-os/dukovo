@@ -26,11 +26,6 @@ use crate::window::{Atlas, Sheet};
 use crate::work_window::WorkWindow;
 use file_kit::work::Asked;
 
-/// Atlas's page of the settings.
-const SETTINGS_PAGE: &str = "atlas";
-/// The page of the manual with everything Atlas does.
-const MANUAL: &str = "atlas(1)";
-
 impl Atlas {
     fn change(&self, change: Change, cx: &mut Cx<Atlas>) {
         cx.send(&self.common, CommonCommand::Change(change));
@@ -141,21 +136,9 @@ impl Atlas {
         }
     }
 
-    pub(super) fn edit_menu(&mut self, cx: &mut Cx<Atlas>) {
-        cx.open_settings(SETTINGS_PAGE);
-    }
-
-    pub(super) fn settings(&mut self, cx: &mut Cx<Atlas>) {
-        cx.open_settings(SETTINGS_PAGE);
-    }
-
     /// Opens the window with the work under way, or brings it forward.
     pub(super) fn show_work(&mut self, cx: &mut Cx<Atlas>) {
         cx.open_window(WorkWindow::by_hand(self.common.clone()));
-    }
-
-    pub(super) fn handbook(&mut self, cx: &mut Cx<Atlas>) {
-        cx.open_manual(MANUAL);
     }
 
     /// Asks whether all that is in the Trash is to go for good.

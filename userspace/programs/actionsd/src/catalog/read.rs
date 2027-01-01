@@ -7,8 +7,9 @@
 //! theirs can put another folder in its place. So nothing of it is taken on
 //! trust: the list of its files must be signed by the key bundled(8) gave,
 //! the manifest and each translation must be the files the list names, and
-//! the manifest must be of the ID and version bundled gave. The sealed
-//! image has the system's own signature instead.
+//! the manifest must be of the ID and version bundled gave. An app of the
+//! sealed image has the same list without a signature: the image's own seal
+//! is for all that is in it.
 
 use std::io;
 
@@ -127,16 +128,17 @@ impl<'a> Reader<'a> {
         Ok((installed, Some(Box::new((app, texts)))))
     }
 
-    /// The checked manifest, and the signed list it is in, which the sealed
-    /// image's apps do without.
+    /// The checked manifest, and the list it is in, which is signed but for
+    /// the sealed image's apps.
     fn manifest(&self, source: &Source) -> Result<(Manifest, Vec<Entry>), String> {
         let folder = source.folder.as_str();
         if source.from == From::Sealed {
             if !folder.starts_with("/system/") {
                 return Err("it is said to be of the sealed image, and is not in it".into());
             }
-            let bytes = self.file(folder, dkv::MANIFEST, MANIFEST_MAX)?;
-            return Ok((signed::parse_manifest(&bytes)?, Vec::new()));
+            let list = self.file(folder, sums::LIST, LIST_MOST)?;
+            let list = str::from_utf8(&list).map_err(|_| format!("{}: not text", sums::LIST))?;
+            return self.listed_manifest(folder, sums::read(list)?);
         }
         let signature = self.file(folder, sums::SIGNATURE, SIGNATURE_MAX)?;
         let list = self.file(folder, sums::LIST, LIST_MOST)?;
@@ -144,13 +146,22 @@ impl<'a> Reader<'a> {
         if key.encoded() != source.key {
             return Err("its folder is signed by another key than the one installed".into());
         }
+        self.listed_manifest(folder, listed)
+    }
+
+    /// The manifest as `listed` has it, with that list.
+    fn listed_manifest(
+        &self,
+        folder: &str,
+        listed: Vec<Entry>,
+    ) -> Result<(Manifest, Vec<Entry>), String> {
         let bytes = self.file(folder, dkv::MANIFEST, MANIFEST_MAX)?;
         let manifest = signed::manifest_of(&bytes, &listed)?;
         Ok((manifest, listed))
     }
 
-    /// The app's own translations, `i18n/LANGUAGE/*.ftl`, as the signed
-    /// list names them.
+    /// The app's own translations, `i18n/LANGUAGE/*.ftl`, as the list names
+    /// them.
     fn translations(
         &self,
         source: &Source,

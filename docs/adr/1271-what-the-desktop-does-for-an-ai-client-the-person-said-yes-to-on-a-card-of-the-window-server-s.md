@@ -51,10 +51,11 @@ serials of ADR 1202 or a serial that somebody made up.
   tells it that a hand moved within two seconds and nothing more, in the thirty
   changes of a minute that need no card.
 - **Stop is a key that nothing takes away**, Super+Shift+Escape, and a row of
-  the corner's list. It empties the table, answers each card with a no and tells
-  actionsd, and holds until the person lets the clients go on. The person's word
-  has a number, so that what an actionsd read on the disk before does not undo
-  it.
+  the corner's list. It tells actionsd, empties the table and answers each card
+  with a no, in that order, so that a client hears of the Stop and not that the
+  person declined. It holds until the person lets the clients go on. The
+  person's word has a number, so that what an actionsd read on the disk before
+  does not undo it.
 - **Stop comes first, and the question what becomes of the work after it.** What
   a client is about to do does not wait for an answer. The window server asks, as
   its cards alone are answered by the person's own hand and hidden by the lock,

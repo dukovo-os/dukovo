@@ -1,3 +1,8 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The words of the System monitor.
+
 app-name = System monitor
 monitor-pause = Pause it
     .card = Pause { $program }

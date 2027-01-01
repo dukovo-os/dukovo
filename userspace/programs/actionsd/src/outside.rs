@@ -483,9 +483,9 @@ impl Outside {
     fn read_app(&mut self, link: Link) -> Result<(), Stopped> {
         let Some(app) = self.apps.get_mut(&link) else { return Ok(()) };
         match app.read() {
-            Ok(messages) => {
-                self.hear(messages.into_iter().map(|message| Heard::App { link, message }))
-            }
+            Ok(messages) => self.hear(
+                messages.into_iter().map(|message| Heard::App { link, message: Box::new(message) }),
+            ),
             Err(gone) => {
                 self.app_left(link, &gone);
                 self.hear([])

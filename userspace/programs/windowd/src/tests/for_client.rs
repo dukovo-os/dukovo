@@ -303,6 +303,27 @@ fn nothing_is_done_after_a_stop_until_the_person_lets_clients_go_on() {
     assert_eq!(stage.acted(serial), Acted::Done);
 }
 
+/// A client is told why its call ends, and actionsd takes the first word it
+/// hears: a no on the card is that the person declined.
+#[test]
+fn actionsd_hears_of_a_stop_before_the_answers_that_it_gives() {
+    let mut stage = Stage::new();
+    let window = stage.number(1);
+    let cards = [(); 2].map(|()| stage.asks(vec![Act::Minimize { window }]));
+    stage.stops();
+    stage.actionsd.catches_up(&mut stage.world);
+    let [(stop, ConsentTold::Stopped { number: 1, stopped: true })] =
+        stage.actionsd.consent.told_in_places()[..]
+    else {
+        panic!("actionsd does not hear of the stop alone");
+    };
+    for card in cards {
+        let (answered, last) = card.told_in_places().pop().unwrap();
+        assert_eq!(last, CardTold::Answered { answer: Answer::Refused, choice: 0 });
+        assert!(stop < answered, "the answer came first");
+    }
+}
+
 #[test]
 fn a_stop_outlasts_either_program() {
     let mut stage = Stage::new();

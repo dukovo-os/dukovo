@@ -169,7 +169,7 @@ const KEYS: [Key; 16] = [
     },
     Key {
         key: "time.automatic",
-        called: "Set the clock from the internet",
+        called: "Set the clock over the network",
         takes: Takes::One(&[("true", "on"), ("false", "off")]),
         sets: &["timedatectl", "set-ntp", VALUE],
     },

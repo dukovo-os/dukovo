@@ -120,6 +120,21 @@ impl Inputs {
     /// `now_ns` on the monotonic clock. A press is real input; a
     /// release only gives a serial a program may copy with.
     pub fn sent(&mut self, program: &ClientId, serial: u32, pressed: bool, now_ns: u64) {
+        self.notes(program, serial, pressed, now_ns);
+        if pressed {
+            self.works_in(program, now_ns);
+        }
+    }
+
+    /// As [`Inputs::sent`], for a key that changes what others do, such as
+    /// Super. To press it is no work in `program` yet: the shortcut it begins
+    /// may be the desktop's, which is sent the key that ends it.
+    pub fn sent_modifier(&mut self, program: &ClientId, serial: u32, pressed: bool, now_ns: u64) {
+        self.notes(program, serial, pressed, now_ns);
+    }
+
+    /// Notes the event `serial` that `program` was sent at `now_ns`.
+    fn notes(&mut self, program: &ClientId, serial: u32, pressed: bool, now_ns: u64) {
         let at =
             self.programs.iter().position(|sent| sent.program == *program).unwrap_or_else(|| {
                 let sent = Sent {
@@ -148,9 +163,6 @@ impl Inputs {
             other.serials.iter().any(|(_, at)| within(*at, now_ns))
                 || other.pressed_at.is_some_and(|at| within(at, now_ns))
         });
-        if pressed {
-            self.works_in(program, now_ns);
-        }
     }
 
     /// The person pressed or did something in `program` at `now_ns`.
@@ -419,8 +431,11 @@ mod tests {
         assert!(inputs.worked_elsewhere(999, |program| *program == second));
         assert!(!inputs.worked_elsewhere(1_000, |program| *program == second));
         assert!(!inputs.worked_elsewhere(999, |program| [&first, &second].contains(&program)));
-        // A release is no work, and one program is in the list once.
+        // A release is no work, nor is a key such as Super, and one program is
+        // in the list once.
         inputs.sent(&first, 8, false, 3_000);
+        inputs.sent_modifier(&first, 9, true, 3_000);
+        assert!(inputs.carries(&first, 9, 3_000) && inputs.pressed_lately(&first, 3_000));
         assert!(!inputs.worked_elsewhere(2_000, |_| false));
         inputs.brought(&second, 1_001 + WORK_NS);
         assert!(!inputs.worked_elsewhere(0, |program| *program == second));

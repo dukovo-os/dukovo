@@ -126,6 +126,11 @@ impl Containers {
     fn side_by_side(&self) -> Element<ContainersCommand> {
         row![text(t!("side-first")), text(t!("side-second"))]
     }
+
+    /// The longest sentence that has room in `width`.
+    fn sentence(width: f64) -> Element<ContainersCommand> {
+        first_fit([text(t!("fit-whole")), text(t!("fit-short"))]).width(Length::Fixed(width))
+    }
 }
 
 impl Component for Containers {
@@ -304,6 +309,10 @@ impl Component for Containers {
                 responsive(Containers::cover)
                     .width(Length::Fixed(240.0))
                     .height(Length::Fixed(90.0)),
+            ),
+            shown(
+                t!("caption-first-fit"),
+                col![Containers::sentence(400.0), Containers::sentence(100.0)].spacing(6.0),
             ),
         ]
     }

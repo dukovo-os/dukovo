@@ -436,9 +436,9 @@ mod tests {
         for words in CHANGED {
             assert!(checks.iter().any(|check| check.contains(words)), "{words}");
         }
-        // An app's ID begins no sentence.
+        // An app's ID keeps its letters at the start of a sentence.
         let taken = "org.example.meander is somebody else's";
-        assert_eq!(Refusal::of(taken), Refusal::For(taken.to_owned().into()));
+        assert_eq!(Refusal::of(taken), Refusal::For(format!("{taken}.").into()));
     }
 
     #[test]

@@ -7,12 +7,16 @@
 //! whose launcher names it as an app has its commands folder beside its
 //! source as an app has, and an [`ACTIONS`] with what no command says. The
 //! image gets a `manifest.json` of it, made of these and of the launcher and
-//! held to the rules of any bundle's, which bundled and actionsd read.
+//! held to the rules of any bundle's, which bundled and actionsd read. Beside
+//! it are the program's translations, as in a bundle, by which the person
+//! reads what a client did, and the list of these files: the seal of the image
+//! takes the place of its signature.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use dkv::actions::Declared;
+use dkv::sums::{self, Entry};
 use launchers::System;
 use serde_json::json;
 
@@ -32,8 +36,12 @@ const NAMED_ELSE: [(&str, &str); 1] = [("text-editor", "text/app")];
 /// The file of a program's folder that has the `[actions]` table of an app.
 const ACTIONS: &str = "actions.toml";
 
+/// The folder of a program's folder, and of a bundle, that has its
+/// translations, each language in a folder of its own.
+const TRANSLATIONS: &str = "i18n";
+
 /// Installs the manifest of each program of the system that AI clients may
-/// use, and adds it to `files`.
+/// use with its translations, and adds them to `files`.
 ///
 /// # Errors
 ///
@@ -46,21 +54,71 @@ pub(crate) fn install(ctx: &Ctx, files: &mut Vec<(String, PathBuf)>) -> Result<(
     }
     for launcher in &launchers {
         let Some(id) = &launcher.app else { continue };
-        let text = manifest(ctx, launcher, id)?;
-        let path = format!("{DIR}/{id}/{}", dkv::MANIFEST);
-        let installed = ctx.out.join("sysroot").join(&path);
-        process::create_dir(installed.parent().unwrap_or(&installed))?;
-        fs::write(&installed, text).context(|| format!("writing {}", installed.display()))?;
-        files.push((path, installed));
+        let mut offered = translations(&folder(ctx, launcher))?;
+        offered.push((dkv::MANIFEST.to_owned(), manifest(ctx, launcher, id)?));
+        let entry = |(path, text): &(String, String)| Entry {
+            path: path.clone(),
+            sha256: sums::sha256(text.as_bytes()),
+        };
+        let list = sums::write(&mut offered.iter().map(entry).collect::<Vec<_>>());
+        offered.push((sums::LIST.to_owned(), list));
+        for (name, text) in offered {
+            let path = format!("{DIR}/{id}/{name}");
+            let installed = ctx.out.join("sysroot").join(&path);
+            process::create_dir(installed.parent().unwrap_or(&installed))?;
+            fs::write(&installed, text).context(|| format!("writing {}", installed.display()))?;
+            files.push((path, installed));
+        }
     }
     Ok(())
 }
 
+/// The folder of the source of the program of `launcher`.
+fn folder(ctx: &Ctx, launcher: &System) -> PathBuf {
+    let program = program(launcher);
+    let named = NAMED_ELSE.iter().find(|(name, _)| *name == program);
+    ctx.root.join(PROGRAMS).join(named.map_or(program, |(_, folder)| folder))
+}
+
+/// The name of the program of `launcher`.
+fn program(launcher: &System) -> &str {
+    launcher.program.rsplit('/').next().unwrap_or_default()
+}
+
+/// The translations of the program whose source is in `folder`, each by its
+/// path in there.
+fn translations(folder: &Path) -> Result<Vec<(String, String)>> {
+    let mut all = Vec::new();
+    let languages = folder.join(TRANSLATIONS);
+    if !languages.exists() {
+        return Ok(all);
+    }
+    for language in names(&languages)? {
+        for file in names(&languages.join(&language))? {
+            let path = format!("{TRANSLATIONS}/{language}/{file}");
+            let from = folder.join(&path);
+            let text =
+                fs::read_to_string(&from).context(|| format!("reading {}", from.display()))?;
+            all.push((path, text));
+        }
+    }
+    Ok(all)
+}
+
+/// The names in `folder`.
+fn names(folder: &Path) -> Result<Vec<String>> {
+    let reading = || format!("reading {}", folder.display());
+    let entries = fs::read_dir(folder).context(reading)?;
+    let name = |entry: std::io::Result<fs::DirEntry>| {
+        let name = entry.context(reading)?.file_name();
+        name.into_string().map_err(|name| Error::new(format!("{}: not text", name.display())))
+    };
+    entries.map(name).collect()
+}
+
 /// The manifest of the program of `launcher`, which is the app `id`.
 fn manifest(ctx: &Ctx, launcher: &System, id: &str) -> Result<String> {
-    let program = launcher.program.rsplit('/').next().unwrap_or_default();
-    let named = NAMED_ELSE.iter().find(|(name, _)| *name == program);
-    let folder = ctx.root.join(PROGRAMS).join(named.map_or(program, |(_, folder)| folder));
+    let (program, folder) = (program(launcher), folder(ctx, launcher));
     let declared = folder.join(ACTIONS);
     let text = fs::read_to_string(&declared)
         .context(|| format!("{id} is offered to AI clients: reading {}", declared.display()))?;
@@ -92,7 +150,6 @@ fn manifest(ctx: &Ctx, launcher: &System, id: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
-    use std::path::Path;
 
     use super::*;
     use crate::userspace::STD_ARCHIVE;
@@ -129,13 +186,23 @@ mod tests {
             &[
                 ("programs/notes/commands/note.toml", NOTE),
                 ("programs/notes/actions.toml", "kinds = [\"notes\"]\n"),
+                ("programs/notes/i18n/en-US/main.ftl", "note-new = New note\n"),
             ],
         );
         let mut files = Vec::new();
         install(&ctx, &mut files).unwrap();
-        let [(name, file)] = files.as_slice() else { panic!("{files:?}") };
-        assert_eq!(name, "system/resources/actions/apps/org.example.notes/manifest.json");
-        let read = dkv::signed::parse_manifest(&fs::read(file).unwrap()).unwrap();
+        let folder = "system/resources/actions/apps/org.example.notes";
+        let text = |name: &str| {
+            let path = format!("{folder}/{name}");
+            let (_, file) = files.iter().find(|(its, _)| *its == path).unwrap();
+            fs::read_to_string(file).unwrap()
+        };
+        assert_eq!(files.len(), 3);
+        let listed = sums::read(&text(sums::LIST)).unwrap();
+        let [words, _] = listed.as_slice() else { panic!("{listed:?}") };
+        assert_eq!(words.path, "i18n/en-US/main.ftl");
+        assert_eq!(words.sha256, sums::sha256(text(&words.path).as_bytes()));
+        let read = dkv::signed::manifest_of(text(dkv::MANIFEST).as_bytes(), &listed).unwrap();
         assert_eq!((&*read.name.0, &*read.version.0), ("Notes", crate::VERSION));
         assert_eq!(read.actions.unwrap().list[0].id, *"note.new");
         fs::remove_dir_all(&ctx.root).unwrap();
@@ -328,6 +395,30 @@ mod tests {
         let used = launchers.iter().filter(|launcher| launcher.app.is_some());
         for launcher in used {
             assert!(!offered(&launcher.launcher.id).is_empty(), "{}", launcher.launcher.id);
+        }
+    }
+
+    /// The person reads what a client did by the labels of the actions, in
+    /// Settings and with `actions log`, and sees an ID where there is none.
+    #[test]
+    fn what_a_program_of_this_tree_offers_has_a_label() {
+        let ctx = tree_of_this();
+        let (launchers, _) = launchers::system(&ctx.root.join(LAUNCHERS));
+        for launcher in launchers.iter().filter(|launcher| launcher.app.is_some()) {
+            let id = launcher.app.as_ref().unwrap();
+            let text = manifest(&ctx, launcher, id).unwrap();
+            let read = dkv::signed::parse_manifest(text.as_bytes()).unwrap();
+            let words = translations(&folder(&ctx, launcher)).unwrap();
+            let english = words.iter().filter(|(path, _)| path.starts_with("i18n/en-US/"));
+            let english: String = english.map(|(_, text)| text.as_str()).collect();
+            for action in read.actions.unwrap().list.iter().filter(|action| action.scriptable) {
+                let label = &action.label.0;
+                let message = format!("{label} = ");
+                // DukUI itself has those of its standard commands.
+                let is_there = label.starts_with("dukui-standard-")
+                    || english.lines().any(|line| line.starts_with(&message));
+                assert!(is_there, "{id}: {} has no label {label}", action.id);
+            }
         }
     }
 

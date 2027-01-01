@@ -281,7 +281,7 @@ fn the_question_names_the_page_and_all_that_it_can_change() {
     }
     let words = page().words("Settings");
     assert_eq!(words.heading, "Change the settings of the page “Date and time”?");
-    assert_eq!(words.what, ["Set the clock from the internet", "Time zone"]);
+    assert_eq!(words.what, ["Set the clock over the network", "Time zone"]);
     let many = Page { settings: vec!["time.zone".into(); 60], ..page() };
     assert!(many.lines().iter().all(|line| line.chars().count() <= PLAN_WORDS_MAX));
 }

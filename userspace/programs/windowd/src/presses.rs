@@ -359,7 +359,7 @@ impl Shell {
         let Some(client) = surface.client().map(|client| client.id()) else { return };
         let (mut is_under, pressed) = match sent {
             Sent::Button { pressed, over, .. } => (over != Some(&window), pressed),
-            Sent::Key { pressed } => (is_covered(&self.windows, &window), pressed),
+            Sent::Key { pressed, .. } => (is_covered(&self.windows, &window), pressed),
         };
         let acts = &mut self.acts;
         if pressed {
@@ -443,8 +443,8 @@ impl Shell {
 /// A key or button event that a program is sent.
 #[derive(Clone, Copy, Debug)]
 pub enum Sent<'a> {
-    /// A key, which went down if it is `pressed`.
-    Key { pressed: bool },
+    /// The key of Linux code `code`, which went down if it is `pressed`.
+    Key { code: u16, pressed: bool },
     /// A button, with the pointer at `at`. `over` is the window that lies
     /// uppermost there, whether or not it lets the pointer through
     /// ([`uppermost`]).

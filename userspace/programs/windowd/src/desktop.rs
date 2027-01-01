@@ -2788,8 +2788,15 @@ where
             && let Some(client) = surface.client()
         {
             let now_ns = monotonic_ns();
-            let (presses::Sent::Key { pressed } | presses::Sent::Button { pressed, .. }) = sent;
-            self.shell.clipboard.inputs.sent(&client.id(), serial, pressed, now_ns);
+            let inputs = &mut self.shell.clipboard.inputs;
+            match sent {
+                presses::Sent::Key { code, pressed } if keys::modifier(code) => {
+                    inputs.sent_modifier(&client.id(), serial, pressed, now_ns);
+                }
+                presses::Sent::Key { pressed, .. } | presses::Sent::Button { pressed, .. } => {
+                    inputs.sent(&client.id(), serial, pressed, now_ns);
+                }
+            }
             let clock = (now_ns, self.manager.double_click_ns);
             self.shell.sent_in(surface, serial, sent, clock);
         }

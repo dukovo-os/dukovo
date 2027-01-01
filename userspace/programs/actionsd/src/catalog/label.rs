@@ -464,6 +464,22 @@ mod tests {
     }
 
     #[test]
+    fn what_the_programs_of_the_system_say_is_taken() {
+        for file in [
+            "atlas/i18n/en-US/atlas.ftl",
+            "desktopd/i18n/en-US/desktopd.ftl",
+            "help/i18n/en-US/main.ftl",
+            "monitor/i18n/en-US/main.ftl",
+            "settings/i18n/en-US/settings.ftl",
+            "text/app/i18n/en-US/main.ftl",
+        ] {
+            let path = format!("{}/../{file}", env!("CARGO_MANIFEST_DIR"));
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(checked(&text).as_deref(), Ok(text.as_str()), "{file}");
+        }
+    }
+
+    #[test]
     fn a_call_that_names_a_message_or_a_term_is_refused() {
         for call in [
             "F(m)",

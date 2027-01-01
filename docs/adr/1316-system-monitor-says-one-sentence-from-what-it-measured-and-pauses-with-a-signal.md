@@ -59,4 +59,4 @@ each process does; metricsd(8) measures once a minute and writes every ten.
 - A person's AI client is a program of their own like others, so another client
   can ask to pause it. The card names it.
 - The last hour is another page's work: metricsd has to give its last minutes
-  first (ADR 1278).
+  first.

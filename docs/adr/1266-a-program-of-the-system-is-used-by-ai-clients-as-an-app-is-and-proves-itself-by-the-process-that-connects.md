@@ -38,7 +38,9 @@ what the person was never asked.
   folder that its own tests make, and an `actions.toml` beside it for what no
   command says. `ob` makes a manifest of them for the image, by the code and
   the rules that `bundle build` uses, and stops at a finding or at a program
-  that offers nothing. The image's seal takes the place of the signature.
+  that offers nothing. Beside it are the program's translations and the list of
+  these files, as in a bundle, so that the person reads the titles of the
+  actions and not their IDs. The image's seal takes the place of the signature.
 - **bundled lists these programs before the bundles, as `sealed`,** and
   leaves out a bundle of the same ID. actionsd takes `sealed` only with a
   folder of the image.

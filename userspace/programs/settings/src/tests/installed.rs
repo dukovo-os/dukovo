@@ -789,6 +789,7 @@ fn what_an_app_keeps_in_the_keyring_goes_only_with_the_box_ticked_and_only_its_o
     stage.app.click(Role::CheckBox, "Delete its passwords in your keyring too");
     stage.app.settle();
     stage.app.click(Role::Button, "Delete");
+    stage.until(|_| asked.is_finished());
     let removes = Request::KeyringRemove { name: "app org.example.water key".into() };
     assert_eq!(asked.join().unwrap(), [Request::KeyringList.encode(), removes.encode()]);
     stage.until(|app| app.names(Role::Label).iter().any(|name| name == "0 files"));

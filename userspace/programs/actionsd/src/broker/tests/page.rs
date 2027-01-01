@@ -74,7 +74,8 @@ impl World {
         let link = self.app_runs(&notes(), Vec::new());
         let call = self.app_gets(link).call;
         let end = End::Value { value: json!({"names": []}) };
-        self.hears(Heard::App { link, message: FromApp::Ended { call, end, touched: vec![] } });
+        let message = Box::new(FromApp::Ended { call, end, touched: vec![] });
+        self.hears(Heard::App { link, message });
         self.text(conn, id);
         link
     }
@@ -95,7 +96,8 @@ impl World {
                 acts: Vec::new(),
                 by_prompt: false,
             };
-            self.hears(Heard::App { link, message: FromApp::Ready { call, shown } });
+            let message = Box::new(FromApp::Ready { call, shown });
+            self.hears(Heard::App { link, message });
         }
         (call, go == Go::Ask)
     }
@@ -108,7 +110,7 @@ impl World {
             self.person_answers(Answer::Refused);
         } else {
             let end = End::Done { undo: None };
-            let message = FromApp::Ended { call, end, touched: vec![] };
+            let message = Box::new(FromApp::Ended { call, end, touched: vec![] });
             self.hears(Heard::App { link, message });
         }
         // What came of it is another test's.
@@ -159,7 +161,8 @@ fn the_page_says_what_a_client_may_do_and_did_and_again_as_that_changes() {
 
     let call = world.app_gets(link).call;
     let end = End::Value { value: json!({"names": []}) };
-    world.hears(Heard::App { link, message: FromApp::Ended { call, end, touched: Vec::new() } });
+    let message = Box::new(FromApp::Ended { call, end, touched: Vec::new() });
+    world.hears(Heard::App { link, message });
     world.text(conn, id);
     let (_, clients) = world.sees(page).unwrap();
     assert_eq!((&clients[0]["today"], clients[0].get("works")), (&json!(1), None));

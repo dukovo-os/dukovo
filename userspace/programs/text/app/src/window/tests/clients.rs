@@ -282,8 +282,12 @@ fn a_client_hears_that_a_file_that_is_gone_was_not_saved() {
     let (mut app, _folder, file) = shared_file("colors.json", COLORS);
     let document = documents(&mut app).remove(0);
     change_colors(&mut app);
+    let save = app.mcp_call("text.save-file", json!({ "document": document["document"] }));
+    // It goes while the card shows. Gone for longer, the document knows it, and
+    // a save makes the file anew.
     fs::remove_file(file.path()).unwrap();
-    let saved = allow(&mut app, "text.save-file", json!({ "document": document["document"] }));
+    app.answer_card(Answer::Allow);
+    let saved = ends(&mut app, &save);
     assert!(saved.is_error() && saved.text().contains("not all"), "{}", saved.text());
     assert!(!file.path().exists());
 }

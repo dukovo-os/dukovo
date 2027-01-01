@@ -180,7 +180,7 @@ pub enum Heard {
         /// Which.
         link: Link,
         /// What.
-        message: FromApp,
+        message: Box<FromApp>,
     },
     /// An app took all it was told.
     AppTook {
@@ -514,7 +514,7 @@ impl Broker {
                     calls.app_is(link, process);
                 }
             }
-            Heard::App { link, message } => calls.app(state, link, message, now),
+            Heard::App { link, message } => calls.app(state, link, *message, now),
             Heard::AppTook { link } => calls.app_took(state, link, now),
             Heard::AppGone { link } => calls.app_gone(state, link, now),
             Heard::Session(session) => {

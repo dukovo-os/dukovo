@@ -131,6 +131,7 @@ fn a_file_is_shown_in_its_folder_by_atlas() {
     let [(app, Some(page), How::Quiet)] = &quiet[..] else { panic!("{quiet:?}") };
     assert_eq!(app, "atlas");
     assert_eq!(asked_of_atlas(&stage, page), Some((Does::OpenItsFolder, vec![path.clone()])));
+    drop(stage);
     // For a press in the program that asked, the desktop starts it by the token
     // of that press. There is no Atlas where the tests run.
     let mut stage = shown(true);

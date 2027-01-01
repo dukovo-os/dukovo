@@ -5,7 +5,7 @@
 //! one made in answer to the person's input gives its window the
 //! keyboard, and every other shows its window behind theirs.
 
-use input::abi::{KEY_F4, KEY_LEFTALT, KEY_LEFTSHIFT, KEY_TAB};
+use input::abi::{KEY_A, KEY_F4, KEY_LEFTALT, KEY_TAB};
 use window_protocols::client::ShellTold;
 use window_test::{Heard, Open};
 
@@ -22,7 +22,7 @@ impl World {
     /// Taps a key into the window of `program`, which has the keyboard,
     /// and has the program make a token that answers to it.
     pub(super) fn token_of_a_key(&mut self, program: &Program) -> String {
-        self.tap(KEY_LEFTSHIFT);
+        self.tap(KEY_A);
         self.ask(program, |client| {
             let let_go = |heard: &Heard| matches!(heard, Heard::Key { pressed: false, .. });
             client.wait(PATIENCE, |heard| let_go(heard).then_some(())).unwrap();
@@ -323,7 +323,7 @@ fn what_an_app_has_opened_without_a_fresh_press_of_its_own_opens_behind() {
         world.comes_forward(&draw, answer);
         token
     };
-    world.tap(KEY_LEFTSHIFT);
+    world.tap(KEY_A);
     let old = world.ask(&draw, |client| client.input_serial());
     std::thread::sleep(PASTE_WINDOW + Duration::from_millis(50));
     let old = world.ask(&draw, move |client| client.token(old).unwrap());

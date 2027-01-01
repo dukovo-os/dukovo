@@ -894,7 +894,7 @@ fn a_card_that_cannot_be_shown_goes_unanswered_and_the_client_hears_so() {
     let outside = &mut world.outside;
     let link = *outside.apps.keys().next().unwrap();
     let message = reads_them(&call);
-    outside.broker.hears(Heard::App { link, message }, now());
+    outside.broker.hears(Heard::App { link, message: Box::new(message) }, now());
     let mut cards = 0;
     for mut does in outside.broker.does() {
         if let Does::Card { shows, .. } = &mut does {

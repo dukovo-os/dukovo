@@ -538,3 +538,6 @@ bars-rename = Rename Item…
 bars-name = Name
 bars-take = Rename
 games-add-note = Leave Note
+caption-first-fit = First of several versions that has room
+fit-whole = Opened this morning at 9:30
+fit-short = At 9:30

@@ -358,7 +358,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
         event and begins at 1; is_stopped names the last one.
 
         Sent when it happens, and once the object is bound if it happened
-        while no actionsd ran.
+        while no actionsd ran. It comes before the answers of the cards that
+        end with it, so that a client hears why its call ends.
       </description>
       <arg name="number" type="uint"/>
       <arg name="stopped" type="uint"/>

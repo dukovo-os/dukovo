@@ -48,7 +48,7 @@ fn a_recording_brings_the_page_back_as_it_was() {
     app.press("Ctrl+Shift+Left");
     app.scroll(Role::Heading, "Trip", Vector::new(0.0, 600.0));
     app.settle();
-    let last_day = app.find(Role::Heading, "Day 80").place();
+    let day = app.find(Role::Heading, "Day 16").place();
 
     let recording = app.recording();
     drop((app, file));
@@ -56,7 +56,7 @@ fn a_recording_brings_the_page_back_as_it_was() {
     let played = app.replay(&recording);
     assert!(played.is_whole(), "{played}");
     assert_eq!(app.window(0).title(), "trip.md");
-    assert_eq!(app.find(Role::Heading, "Day 80").place(), last_day);
+    assert_eq!(app.find(Role::Heading, "Day 16").place(), day);
     // The last word is selected, as it was.
     app.type_text("coast");
     let written = app.window(0).document_bytes();

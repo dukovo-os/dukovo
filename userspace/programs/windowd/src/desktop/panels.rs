@@ -198,7 +198,7 @@ where
         }
         // One that was held comes when other input may be under way.
         let now = std::mem::replace(&mut self.shell.clipboard.inputs.driven, driven);
-        self.sent_input(focus.as_ref(), serial.into(), Sent::Key { pressed });
+        self.sent_input(focus.as_ref(), serial.into(), Sent::Key { code, pressed });
         self.shell.clipboard.inputs.driven = now;
         let state = if pressed { KeyState::Pressed } else { KeyState::Released };
         keyboard.input_forward(&mut self.shell, xkb, state, serial, ms(time_ns), modifies);

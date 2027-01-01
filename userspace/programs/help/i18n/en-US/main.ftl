@@ -1,3 +1,8 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The words of Help.
+
 app-name = Help
 help-back = Back
 help-forward = Forward
@@ -5,6 +10,10 @@ help-open-page = Open a page
 help-search = Ask in your own words
 help-show = Show a topic
 help-do-it = Do it
+help-query-find-pages = Search the pages of Help
+    .card = the pages of Help for { $words }
+help-query-page-text = Read a page of Help
+    .card = the text of a page of Help
 section-start = Start
 section-desktop = The desktop
 section-files = Files and Atlas

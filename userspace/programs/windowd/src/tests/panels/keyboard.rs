@@ -214,7 +214,10 @@ fn a_window_that_comes_forward_leaves_an_open_menu_the_keyboard_and_has_it_after
     world.show(&other, (320, 200), 6);
     shows(&desk, &mut world, TASKBAR, Keyboard::None, false);
     world.click(500, 740);
-    let press = desk.does(&mut world, |client| client.token(client.input_serial()));
+    let press = desk.does(&mut world, |client| {
+        client.caught_up()?;
+        client.token(client.input_serial())
+    });
     let menu = desk.does(&mut world, |client| {
         let menu = makes(client, MENU, Keyboard::OnDemand, true)?;
         client.panel_takes_keys(menu, None)?;

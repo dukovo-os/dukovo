@@ -292,7 +292,7 @@ impl World {
         self.hears(Heard::Reached { app, link: Ok(link), process: Some(900) });
         let message =
             FromApp::Hello { version: VERSION, windows: vec![], documents: vec![], marks };
-        self.hears(Heard::App { link, message });
+        self.hears(Heard::App { link, message: Box::new(message) });
         link
     }
 
@@ -409,7 +409,7 @@ fn a_call_goes_through_the_person_and_the_app_and_back() {
     assert_eq!((call.action.as_str(), call.go), ("note.list", Go::Run));
     let end = End::Value { value: json!({"names": ["Milk"]}) };
     let message = FromApp::Ended { call: call.call, end, touched: Vec::new() };
-    world.hears(Heard::App { link, message });
+    world.hears(Heard::App { link, message: Box::new(message) });
     let text = world.text(conn, id);
     assert!(text.contains("Milk"), "{text}");
 
@@ -568,7 +568,7 @@ fn a_no_for_good_to_what_a_mark_is_on_is_kept_at_once() {
     let link = world.app_runs(&notes(), vec![mark]);
     let held = Held::Marked { wants: consent::Wants::Send, address: None, marks: vec![1] };
     let message = FromApp::Ask(Ask { ask: 1, follows: None, held });
-    world.hears(Heard::App { link, message });
+    world.hears(Heard::App { link, message: Box::new(message) });
     let kept = world.folder.path.join("marks.json");
     assert!(!kept.exists());
     world.person_answers(Answer::Never);
@@ -625,7 +625,7 @@ fn only_the_person_ends_the_marks_of_a_client_by_taking_an_app_back() {
         };
         world.hears(Heard::App {
             link,
-            message: FromApp::Marks { left: vec![mark], ended: Vec::new() },
+            message: Box::new(FromApp::Marks { left: vec![mark], ended: Vec::new() }),
         });
         let ask = json!({"ask": "remove", "client": client, "app": "notes"});
         if types {
