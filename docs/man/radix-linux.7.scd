@@ -364,7 +364,11 @@ process, rather than a user, may have made 128 that are still open.
 A terminal's *ioctl* requests have Linux's numbers and go to the
 terminal's native *control*. *TCGETS* and the *TCSETS* calls move the
 first 36 bytes of the native settings, which are Linux's *struct
-termios*; the speeds follow *c_cflag*'s baud bits.
+termios*; the speeds follow *c_cflag*'s baud bits. *TCGETS2* and the
+*TCSETS2* calls, with which glibc asks since 2.42, move Linux's *struct
+termios2*: the same 36 bytes, then the input and output speed in bits per
+second, which count where *c_cflag* says *BOTHER*. So a program sets a
+serial line to any speed.
 
 # SECCOMP
 
