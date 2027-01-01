@@ -415,9 +415,18 @@ mod tests {
                 let label = &action.label.0;
                 let message = format!("{label} = ");
                 // DukUI itself has those of its standard commands.
-                let is_there = label.starts_with("dukui-standard-")
-                    || english.lines().any(|line| line.starts_with(&message));
-                assert!(is_there, "{id}: {} has no label {label}", action.id);
+                if label.starts_with("dukui-standard-") {
+                    continue;
+                }
+                let mut lines = english.lines().skip_while(|line| !line.starts_with(&message));
+                let Some(first) = lines.next() else {
+                    panic!("{id}: {} has no label {label}", action.id);
+                };
+                // One that waits for a value says nothing without its title.
+                let mut more = lines.take_while(|line| line.starts_with(' '));
+                let is_said = !first.contains("{ $")
+                    || more.any(|line| line.trim_start().starts_with(".title = "));
+                assert!(is_said, "{id}: {label} needs a `.title`");
             }
         }
     }

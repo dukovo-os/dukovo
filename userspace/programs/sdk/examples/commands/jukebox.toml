@@ -1,0 +1,21 @@
+format = 1
+prefix = "jukebox"
+owner = "component"
+
+[commands.wish]
+description = "Wishes for a song."
+args = [{ name = "song", type = "string", description = "The song's name." }]
+
+[commands.take-back]
+description = "Takes the last wish back."
+
+[commands.volume]
+description = "Sets how loud it plays, from 0 to 100."
+args = [{ name = "value", type = "u8" }]
+value = "value"
+range = "0..=100"
+
+[queries.songs]
+description = "The songs that clients wished for, and with `everyones` the person's too."
+args = [{ name = "everyones", type = "bool" }]
+returns = { type = "list", of = "string" }

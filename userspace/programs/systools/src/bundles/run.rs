@@ -63,6 +63,7 @@ use std::time::Duration;
 
 pub(super) use file_work::links::ACTIVATION_TOKEN;
 use file_work::links::{SENT_BY, is_sent};
+use manifest::bundle::permissions::{self, Tier};
 use manifest::bundle::{
     AddOns, Arch, BUNDLE_LINES, Manifest, Need, Request as Asked, RunsWith, Runtime, Wish,
 };
@@ -890,6 +891,32 @@ pub fn kept<'m>(manifest: &'m Manifest, program: &str) -> Vec<(&'m str, &'m Aske
         .filter(|(name, _)| narrowed.is_empty() || narrowed.iter().any(|n| n == name))
         .filter(|(name, _)| *name != YOUR_ACCESS)
         .collect()
+}
+
+/// Whether a person who runs the app of `manifest` is asked for the
+/// permission `name`: on first use or with a warning, for a program that
+/// people run, as a command, from a launcher or as the app's only one. What
+/// its services alone keep is an administrator's to set up, and what a
+/// command that runs with your access reaches is not asked one by one.
+pub fn asks_a_person(manifest: &Manifest, name: &str) -> bool {
+    let asked = permissions::find(name)
+        .is_some_and(|permission| matches!(permission.tier, Tier::FirstUse | Tier::Warning));
+    if !asked {
+        return false;
+    }
+    let commands = |runs_with| manifest.commands.iter().filter(move |c| c.runs_with == runs_with);
+    if name == YOUR_ACCESS {
+        return commands(RunsWith::YourAccess).next().is_some();
+    }
+    let launchers = manifest.launchers();
+    let alone = manifest.commands.is_empty() && manifest.services.is_empty();
+    let runs = |program: &str| {
+        commands(RunsWith::Sandbox).any(|command| command.program == *program)
+            || launchers.iter().any(|launcher| launcher.program == program)
+            || (alone && manifest.programs.len() == 1)
+    };
+    let keeps = |program: &str| kept(manifest, program).iter().any(|(kept, _)| *kept == name);
+    manifest.programs.iter().any(|(program, _)| runs(&program.0) && keeps(&program.0))
 }
 
 /// Adds permission `name`, asked as `request`, given with `words`.
@@ -2581,6 +2608,33 @@ mod tests {
         let command = |name: &str| choose(&m, &Choice::Command(name.into()));
         assert_eq!(command("notes").unwrap(), chosen);
         assert_eq!(command("ls").unwrap_err(), "org.example.notes adds no command ls");
+    }
+
+    #[test]
+    fn a_person_is_asked_only_for_what_they_run() {
+        const SHARED: &str = "files.shared";
+        let asks = r#"{"files.shared": {"need": "required", "folders": {"www": "read"}},
+                       "network.outbound": {"need": "optional"}}"#;
+        let mut app = manifest("", asks);
+        // A command in the sandbox needs it; what is given at install and
+        // what the app does not ask for is no question.
+        assert!(asks_a_person(&app, SHARED));
+        assert!(!asks_a_person(&app, "network.outbound"));
+        assert!(!asks_a_person(&app, "files.home"));
+        assert!(!asks_a_person(&app, YOUR_ACCESS));
+        // Run with your access, as nginx is, it reaches the folder anyway,
+        // and only the service is left that the permission is for.
+        app.commands[0].runs_with = RunsWith::YourAccess;
+        assert!(!asks_a_person(&app, SHARED));
+        assert!(asks_a_person(&app, YOUR_ACCESS));
+        // With no command at all, its one program is what people run.
+        app.commands.clear();
+        assert!(asks_a_person(&app, SHARED));
+        // A launcher runs its program in the sandbox.
+        let windows = asks.replacen('{', r#"{"display": {"need": "required"}, "#, 1);
+        let mut app = manifest("", &windows);
+        app.commands[0].runs_with = RunsWith::YourAccess;
+        assert!(asks_a_person(&app, SHARED));
     }
 
     #[test]

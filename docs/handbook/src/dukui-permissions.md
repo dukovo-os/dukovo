@@ -170,10 +170,7 @@ by its name, and `cx.open_tool` one of the system's tools by its launcher's
 name, as System monitor:
 
 ```rust
-cx.open_settings("date-and-time");
-cx.open_manual("service.toml(5)");
-cx.open_help("backups");
-cx.open_tool("monitor");
+{{#include ../../../userspace/programs/sdk/examples/src/guides/permissions.rs:pages}}
 ```
 
 A page of the manual opens in Help. The system opens each of them, as it opens

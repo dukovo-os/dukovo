@@ -230,6 +230,12 @@ admin-hardware userspace/defaults/admin.toml userspace/defaults/spark/services/a
 admin-hardware tools/xtask/src/test/console_client.rs ports/netcat/
 admin-hardware kernel/radix/src/display/report.rs kernel/lib/display/src/layer/report.rs
 admin-hardware kernel/lib/input/src/report.rs
+admin-permission userspace/programs/systools/src/admind/routes/permission.rs userspace/programs/systools/src/admind/actions/apps.rs
+admin-permission userspace/programs/systools/src/authd/console.rs userspace/programs/systools/src/authd/console/
+admin-permission userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundled/
+admin-permission userspace/programs/systools/src/bundles.rs userspace/programs/systools/src/bundles/
+admin-permission userspace/programs/systools/src/containers/podman.rs tools/xtask/src/test/console_client.rs
+admin-permission tools/xtask/src/test/cases/containers-podman.rs tools/xtask/src/test/cases/help-session.rs
 admin-server userspace/programs/systools/src/admind.rs userspace/programs/systools/src/admind/ userspace/programs/systools/src/authd.rs
 admin-server userspace/programs/systools/src/authd/ userspace/programs/accounts/ userspace/admin/
 admin-server userspace/programs/systools/src/hardware.rs userspace/programs/systools/src/hardware/ userspace/programs/systools/src/admin_about.rs

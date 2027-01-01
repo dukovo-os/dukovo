@@ -87,15 +87,14 @@ so an undo step that needs it is dropped.
 the desktop style, and an app cannot change them. The person can change any shortcut. A key
 matches the character it types on the person's layout, so `Ctrl+Z` is the key labeled Z.
 
-The person's keys for your commands (`keys.apps` in windowd.json(5)) come to your app with
-the look, and menus, tooltips and the palette show them at once. A key the person gave goes
+The person can give your commands other keys. These come to your app with the look, and menus,
+tooltips and the palette show them at once. A key the person gave goes
 before the same key on another of your commands, whose menu row shows it no more. Only what they
 type into keeps the keys that edit it. You write nothing for it,
 and you never hear of another app's. Name each command by its ID in a test:
 
 ```rust
-app.set_command_keys("counter.increment", &["Ctrl+J"]);
-app.press("Ctrl+J");
+{{#include ../../../userspace/programs/sdk/examples/src/guides/commands.rs:keys}}
 ```
 
 [Keys](dukui-keys.md) covers focus and keys inside your own widgets.

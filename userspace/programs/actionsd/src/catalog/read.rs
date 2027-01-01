@@ -32,6 +32,9 @@ pub type ReadFile<'a> = dyn Fn(&str, &str, u64) -> io::Result<Vec<u8>> + 'a;
 const LIST_MOST: u64 = 32 << 20;
 const _: () = assert!(LIST_MOST <= LIST_MAX);
 
+/// Where the sealed image has the folders of its apps, each called as its ID.
+const SEALED: &str = "/system/resources/actions/apps";
+
 /// The most translation files of one app that are read, and the most bytes
 /// of them all: room for a hundred languages and more.
 const TRANSLATIONS_MOST: usize = 256;
@@ -133,7 +136,7 @@ impl<'a> Reader<'a> {
     fn manifest(&self, source: &Source) -> Result<(Manifest, Vec<Entry>), String> {
         let folder = source.folder.as_str();
         if source.from == From::Sealed {
-            if !folder.starts_with("/system/") {
+            if folder != format!("{SEALED}/{}", source.id) {
                 return Err("it is said to be of the sealed image, and is not in it".into());
             }
             let list = self.file(folder, sums::LIST, LIST_MOST)?;

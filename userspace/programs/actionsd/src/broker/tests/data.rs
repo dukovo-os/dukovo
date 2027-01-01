@@ -312,6 +312,20 @@ fn a_line_of_the_persons_own_runs_an_app_with_arguments_without_a_card() {
 }
 
 #[test]
+fn a_card_that_the_person_stopped_is_noted_as_stopped_by_them() {
+    let mut world = World::new("data-stopped");
+    let conn = world.asks_for(bundle(400, by(310)), 1, waits(400, Reach::Change, "rm"));
+    let (card, _) = world.card();
+    // The window server says so before it answers the cards with a no.
+    world.hears(Heard::Stopped { number: 1, stopped: true });
+    world.hears(Heard::Answered { card, answer: Answer::Refused, choice: 0 });
+    assert_eq!(world.no(conn), Told::StoppedByThePerson.to_string());
+    let log = world.data_log();
+    assert_eq!(log.len(), 1, "{log:?}");
+    assert!(log[0].ends_with("canceled by you, who stopped every client"), "{log:?}");
+}
+
+#[test]
 fn a_program_that_ends_takes_its_card_with_it() {
     let mut world = World::new("data-ended");
     let conn = world.asks_for(bundle(400, by(310)), 1, waits(400, Reach::Read, LS));

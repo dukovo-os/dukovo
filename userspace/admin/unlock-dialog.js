@@ -7,52 +7,12 @@
 
 import { post } from './api.js';
 import { busy, clearError, errorSlot, h, icon, sheet, showError } from './dom.js';
+import { METHODS, methodsOf, proofField, proofOf } from './proof.js';
 import { isUnlocked, setUnlockSeconds } from './unlock.js';
-import { canUsePasskeys, getAssertion, passkeyProblem } from './webauthn.js';
+import { passkeyProblem } from './webauthn.js';
 
-// What the dialog offers for each way of proving who someone is, with the
-// field it asks for and what the link to it says.
-const METHODS = {
-  passkey: { link: 'Use your passkey', submit: 'Unlock with your passkey' },
-  code: {
-    link: 'Use the code from your app',
-    label: 'Six-digit code',
-    submit: 'Unlock',
-  },
-  password: { link: 'Use your password', label: 'Password', submit: 'Unlock' },
-};
-
-/** The ways this session can unlock, in the order they are offered. */
-function methodsOf({ kinds }) {
-  return [
-    kinds.includes('passkey') && canUsePasskeys() && 'passkey',
-    kinds.includes('app') && 'code',
-    'password',
-  ].filter(Boolean);
-}
-
-function proofField(method) {
-  const isCode = method === 'code';
-  const input = h('input', {
-    id: 'proof', class: isCode ? 'input mono code' : 'input', required: true,
-    type: isCode ? 'text' : 'password', inputmode: isCode ? 'numeric' : null,
-    autocomplete: isCode ? 'one-time-code' : 'current-password',
-  });
-  return { input, field: h('div', { class: 'field' }, h('label', { for: 'proof' }, METHODS[method].label), input) };
-}
-
-/**
- * The body of an unlock request for `method`, with the passkey prompt for
- * it done first. `signal` ends the prompt when the dialog goes.
- */
-async function proofOf(method, input, signal) {
-  if (method === 'passkey') {
-    const { publicKey } = await post('/api/1/unlock/passkey/options', {});
-    return { kind: 'passkey', credential: await getAssertion(publicKey, signal) };
-  }
-  if (method === 'code') return { kind: 'code', code: input.value.replace(/\s/g, '') };
-  return { kind: 'password', password: input.value };
-}
+/** What the button says for each way of proving who someone is. */
+const SUBMIT = { passkey: 'Unlock with your passkey', code: 'Unlock', password: 'Unlock' };
 
 /**
  * Opens the unlock dialog for `session` and resolves with whether the
@@ -72,7 +32,7 @@ export async function openUnlockDialog(session, action) {
     const status = h('p', { class: 'hint', role: 'status' });
     const { input, field } = method === 'passkey' ? {} : proofField(method);
     const submit = h('button', { class: 'btn default block', type: 'submit' },
-      method === 'passkey' && icon('key'), METHODS[method].submit);
+      method === 'passkey' && icon('key'), SUBMIT[method]);
     const others = methods.filter((other) => other !== method).map((other) =>
       h('button', { class: 'btn link small', type: 'button', onclick: () => show(other) }, METHODS[other].link));
     const cancel = h('button', { class: 'btn', type: 'button', onclick: () => dialog.close() }, 'Cancel');
@@ -103,7 +63,7 @@ export async function openUnlockDialog(session, action) {
         clearError(problem, input);
         if (method === 'passkey') status.textContent = 'Follow the browser\'s prompt to use your passkey.';
         try {
-          const { unlock_seconds: seconds } = await post('/api/1/unlock', await proofOf(method, input, prompt.signal));
+          const { unlock_seconds: seconds } = await post('/api/1/unlock', await proofOf(method, input, prompt.signal, { path: '/api/1/unlock/passkey/options', body: {} }));
           setUnlockSeconds(seconds);
           dialog.close('unlocked');
         } catch (error) {

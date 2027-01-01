@@ -34,13 +34,17 @@
 //! console\0client-pass\0workstation\0192.0.2.7\0
 //! console\0client\0646b705f...\0192.0.2.7\0
 //! console\0client-read\0646b705f...\0logs.read-all\07b7d\0
+//! console\0permission-words\03f9a...\0mine\0io.podman.podman\0runs-with-your-access\0
+//! console\0permission-give\03f9a...\0mine\0io.podman.podman\0runs-with-your-access\0b5bb9d80...\0password\0secret\0
+//! console\0permission-proven\04321\01000\0io.podman.podman\0runs-with-your-access\0b5bb9d80...\0
 //! ```
 //!
 //! Binary fields (challenges, IDs, client data, authenticator data,
 //! signatures, user handles, tickets and tokens) go as hexadecimal, so
 //! that no NUL in them ends a field. The first group of requests is
-//! root's to ask: admind's, which runs as root, and the two that an
-//! administrator asks inside elevate, about every account's MCP clients.
+//! root's to ask: admind's, which runs as root, the two that an
+//! administrator asks inside elevate, about every account's MCP clients,
+//! and `permission-proven`, which is bundled's (ADR 1430).
 //! The second, from `steps` on, is the person's own, about their own
 //! account, asked by their worker or by `admin` at their terminal.
 
@@ -57,6 +61,24 @@ pub enum Purpose {
     Alone(String),
     /// Unlocking the session with this ID.
     Unlock(String),
+    /// Allowing an app a permission from the session with this ID.
+    Permission(String, Allowing),
+}
+
+/// What a person allows from the web console (ADR 1430): one permission
+/// of one app, as the version they saw asks for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Allowing {
+    /// Whose access it is about: the machine's, which is root's and an
+    /// administrator's to give, or else that of the session's own account.
+    pub machine: bool,
+    /// The app's full ID.
+    pub id: String,
+    /// The permission, by its name in manifest.json(5)'s list.
+    pub permission: String,
+    /// The SHA-256 of the signed list of the version whose question the
+    /// person read, in hexadecimal.
+    pub list: String,
 }
 
 /// A passkey's answer to a challenge, as the browser gave it.
@@ -80,14 +102,16 @@ pub struct Assertion {
     pub user_handle: Vec<u8>,
 }
 
-/// How a person proves again that it is them, to unlock a session.
+/// How a person proves again that it is them: to unlock a session, or to
+/// allow an app a permission.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Proof {
     /// Their password.
     Password(Vec<u8>),
     /// A code from their authenticator app.
     Code(Vec<u8>),
-    /// A passkey, answering a challenge given for [`Purpose::Unlock`].
+    /// A passkey, answering a challenge given for [`Purpose::Unlock`] or
+    /// [`Purpose::Permission`].
     Passkey(Assertion),
 }
 
@@ -499,6 +523,47 @@ pub enum Console {
         /// The action's arguments, as JSON.
         arguments: Vec<u8>,
     },
+    /// The words of the question that allowing app `id` `permission` asks
+    /// (ADR 1430), with the four descriptors sent, as
+    /// [`Console::Elevate`]'s are. authd starts a program that prints them
+    /// as JSON. Answered as `elevate` is.
+    PermissionWords {
+        /// The session's ID.
+        session: String,
+        /// As [`Allowing::machine`].
+        machine: bool,
+        /// The app's full ID.
+        id: String,
+        /// The permission.
+        permission: String,
+    },
+    /// Allow an app a permission, once `proof` shows that it is the
+    /// session's person who does (ADR 1430), with the four descriptors
+    /// sent, as [`Console::Elevate`]'s are. Answered as `elevate` is.
+    PermissionGive {
+        /// The session's ID.
+        session: String,
+        /// What is allowed.
+        allowing: Allowing,
+        /// The proof, which an unlocked session gives too.
+        proof: Proof,
+    },
+    /// Whether `process` is the program authd started for a yes that was
+    /// proved, to allow `uid` just this. Once: the yes is used up by it.
+    /// bundled asks it before it keeps the yes, so that no other program
+    /// of root's can say one (ADR 0493).
+    PermissionProven {
+        /// The process that asked bundled.
+        process: u64,
+        /// Whose permission is given.
+        uid: u32,
+        /// The app's full ID.
+        id: String,
+        /// The permission.
+        permission: String,
+        /// As [`Allowing::list`].
+        list: String,
+    },
     /// Whether `owner` has an MCP client `name` that may still connect,
     /// which admind asks before it shows or runs what a client asked
     /// for. Answered as [`Console::Client`] is.
@@ -706,6 +771,9 @@ impl Purpose {
             Purpose::SignIn(ticket) => (b"sign-in", hex(ticket).into_bytes()),
             Purpose::Alone(from) => (b"alone", from.as_bytes().to_vec()),
             Purpose::Unlock(session) => (b"unlock", session.as_bytes().to_vec()),
+            Purpose::Permission(session, allowing) => {
+                (b"permission", format!("{session} {}", allowing.words().join(" ")).into_bytes())
+            }
         }
     }
 
@@ -714,8 +782,71 @@ impl Purpose {
             b"sign-in" => Some(Purpose::SignIn(from_hex(value)?)),
             b"alone" => Some(Purpose::Alone(String::from_utf8(value.to_vec()).ok()?)),
             b"unlock" => Some(Purpose::Unlock(String::from_utf8(value.to_vec()).ok()?)),
+            b"permission" => {
+                let value = text(value)?;
+                let words: Vec<&str> = value.split(' ').collect();
+                let [session, whose, id, permission, list] = *words else { return None };
+                let allowing = Allowing::of([whose, id, permission, list].map(str::as_bytes))?;
+                Some(Purpose::Permission(session.into(), allowing))
+            }
             _ => None,
         }
+    }
+}
+
+impl Allowing {
+    /// Its four words in a request.
+    fn words(&self) -> [&str; 4] {
+        [whose(self.machine), &self.id, &self.permission, &self.list]
+    }
+
+    /// Reads back [`Allowing::words`].
+    fn of([whose, id, permission, list]: [&[u8]; 4]) -> Option<Allowing> {
+        Some(Allowing {
+            machine: is_machine(whose)?,
+            id: text(id)?,
+            permission: text(permission)?,
+            list: text(list)?,
+        })
+    }
+}
+
+/// The word of a request for whose access a permission is about.
+fn whose(machine: bool) -> &'static str {
+    if machine { "machine" } else { "mine" }
+}
+
+/// Reads back [`whose`].
+fn is_machine(word: &[u8]) -> Option<bool> {
+    match word {
+        b"machine" => Some(true),
+        b"mine" => Some(false),
+        _ => None,
+    }
+}
+
+impl Proof {
+    /// Its kind and what proves it, the last fields of a request.
+    fn fields(&self) -> Vec<Vec<u8>> {
+        match self {
+            Proof::Password(password) => vec![b"password".to_vec(), password.clone()],
+            Proof::Code(code) => vec![b"code".to_vec(), code.clone()],
+            Proof::Passkey(assertion) => {
+                let mut fields = vec![b"passkey".to_vec()];
+                fields.extend(assertion.fields());
+                fields
+            }
+        }
+    }
+
+    /// Reads back [`Proof::fields`].
+    fn decode(fields: &[&[u8]]) -> Option<Proof> {
+        Some(match *fields {
+            [b"password", password] => Proof::Password(password.to_vec()),
+            [b"code", code] => Proof::Code(code.to_vec()),
+            [b"passkey", ref assertion @ ..] => Proof::Passkey(Assertion::decode(assertion)?),
+            _ => return None,
+        })
     }
 }
 
@@ -834,14 +965,7 @@ impl Console {
             ]),
             Console::Unlock { session, proof } => {
                 let mut fields = words(&[b"unlock", session.as_bytes()]);
-                match proof {
-                    Proof::Password(password) => fields.extend(words(&[b"password", password])),
-                    Proof::Code(code) => fields.extend(words(&[b"code", code])),
-                    Proof::Passkey(assertion) => {
-                        fields.push(b"passkey".to_vec());
-                        fields.extend(assertion.fields());
-                    }
-                }
+                fields.extend(proof.fields());
                 fields
             }
             Console::Extend { session } => words(&[b"extend", session.as_bytes()]),
@@ -867,6 +991,27 @@ impl Console {
                 hex(token).as_bytes(),
                 action.as_bytes(),
                 hex(arguments).as_bytes(),
+            ]),
+            Console::PermissionWords { session, machine, id, permission } => words(&[
+                b"permission-words",
+                session.as_bytes(),
+                whose(*machine).as_bytes(),
+                id.as_bytes(),
+                permission.as_bytes(),
+            ]),
+            Console::PermissionGive { session, allowing, proof } => {
+                let mut fields = words(&[b"permission-give", session.as_bytes()]);
+                fields.extend(allowing.words().map(|word| word.as_bytes().to_vec()));
+                fields.extend(proof.fields());
+                fields
+            }
+            Console::PermissionProven { process, uid, id, permission, list } => words(&[
+                b"permission-proven",
+                process.to_string().as_bytes(),
+                uid.to_string().as_bytes(),
+                id.as_bytes(),
+                permission.as_bytes(),
+                list.as_bytes(),
             ]),
             Console::ClientOf { owner, name } => {
                 words(&[b"client-of", owner.as_bytes(), name.as_bytes()])
@@ -979,17 +1124,9 @@ impl Console {
                 trust: trust == b"trust",
                 browser: text(browser)?,
             },
-            [b"unlock", session, b"password", password] => Console::Unlock {
-                session: text(session)?,
-                proof: Proof::Password(password.to_vec()),
-            },
-            [b"unlock", session, b"code", code] => {
-                Console::Unlock { session: text(session)?, proof: Proof::Code(code.to_vec()) }
+            [b"unlock", session, ref proof @ ..] => {
+                Console::Unlock { session: text(session)?, proof: Proof::decode(proof)? }
             }
-            [b"unlock", session, b"passkey", ref assertion @ ..] => Console::Unlock {
-                session: text(session)?,
-                proof: Proof::Passkey(Assertion::decode(assertion)?),
-            },
             [b"extend", session] => Console::Extend { session: text(session)? },
             [b"lock", session] => Console::Lock { session: text(session)? },
             [b"end", session] => Console::End { session: text(session)?, by: None },
@@ -1076,6 +1213,28 @@ impl Console {
                 action: text(action)?,
                 arguments: from_hex(arguments)?,
             },
+            [b"permission-words", session, whose, id, permission] => Console::PermissionWords {
+                session: text(session)?,
+                machine: is_machine(whose)?,
+                id: text(id)?,
+                permission: text(permission)?,
+            },
+            [b"permission-give", session, whose, id, permission, list, ref proof @ ..] => {
+                Console::PermissionGive {
+                    session: text(session)?,
+                    allowing: Allowing::of([whose, id, permission, list])?,
+                    proof: Proof::decode(proof)?,
+                }
+            }
+            [b"permission-proven", process, uid, id, permission, list] => {
+                Console::PermissionProven {
+                    process: text(process)?.parse().ok()?,
+                    uid: text(uid)?.parse().ok()?,
+                    id: text(id)?,
+                    permission: text(permission)?,
+                    list: text(list)?,
+                }
+            }
             [b"client-of", owner, name] => {
                 Console::ClientOf { owner: text(owner)?, name: text(name)? }
             }
@@ -1099,9 +1258,10 @@ impl Console {
         })
     }
 
-    /// Whether root asks it, which is admind or, for the two about every
-    /// account's MCP clients, an administrator inside elevate, rather
-    /// than the person whose account it is about.
+    /// Whether root asks it, which is admind, bundled for
+    /// [`Console::PermissionProven`] or, for the two about every account's
+    /// MCP clients, an administrator inside elevate, rather than the
+    /// person whose account it is about.
     pub fn is_admind(&self) -> bool {
         matches!(
             self,
@@ -1123,6 +1283,9 @@ impl Console {
                 | Console::Client { .. }
                 | Console::ClientStart { .. }
                 | Console::ClientRead { .. }
+                | Console::PermissionWords { .. }
+                | Console::PermissionGive { .. }
+                | Console::PermissionProven { .. }
                 | Console::ClientOf { .. }
                 | Console::ClientsAll
                 | Console::ClientRemoveOf { .. }
@@ -1153,6 +1316,10 @@ impl Console {
             | Console::Passkey { purpose: Purpose::SignIn(ticket), .. }
             | Console::Start { ticket, .. } => wipe(ticket),
             Console::Unlock { proof: Proof::Password(secret) | Proof::Code(secret), .. }
+            | Console::PermissionGive {
+                proof: Proof::Password(secret) | Proof::Code(secret),
+                ..
+            }
             | Console::Elevate { by: Elevator::Token { token: secret, .. }, .. }
             | Console::Run { by: Elevator::Token { token: secret, .. }, .. }
             | Console::Token { token: secret, .. }
@@ -1171,6 +1338,9 @@ impl Console {
             Console::Challenge { .. }
             | Console::Passkey { .. }
             | Console::Unlock { proof: Proof::Passkey(_), .. }
+            | Console::PermissionGive { proof: Proof::Passkey(_), .. }
+            | Console::PermissionWords { .. }
+            | Console::PermissionProven { .. }
             | Console::Extend { .. }
             | Console::Lock { .. }
             | Console::End { .. }
@@ -1231,6 +1401,9 @@ impl Console {
             Console::Client { .. } => "client",
             Console::ClientStart { .. } => "client-start",
             Console::ClientRead { .. } => "client-read",
+            Console::PermissionWords { .. } => "permission-words",
+            Console::PermissionGive { .. } => "permission-give",
+            Console::PermissionProven { .. } => "permission-proven",
             Console::ClientOf { .. } => "client-of",
             Console::ClientsAll => "clients-all",
             Console::ClientRemoveOf { .. } => "client-remove-of",
@@ -1313,6 +1486,19 @@ mod tests {
         Console::Follow { session: "3f9a".into(), what: What::Log { all, filter } }
     }
 
+    fn podman(machine: bool) -> Allowing {
+        Allowing {
+            machine,
+            id: "io.podman.podman".into(),
+            permission: "runs-with-your-access".into(),
+            list: "b5".repeat(32),
+        }
+    }
+
+    fn give(allowing: Allowing, proof: Proof) -> Console {
+        Console::PermissionGive { session: "3f9a".into(), allowing, proof }
+    }
+
     fn round_trip(request: &Console) -> Option<Console> {
         let fields = request.fields();
         let borrowed: Vec<&[u8]> = fields.iter().map(Vec::as_slice).collect();
@@ -1320,8 +1506,36 @@ mod tests {
     }
 
     #[test]
+    fn what_is_asked_of_an_apps_permission_goes_over_the_socket() {
+        for request in [
+            Console::Challenge {
+                purpose: Purpose::Permission("3f9a".into(), podman(true)),
+                relying_party: "example.org".into(),
+            },
+            Console::PermissionWords {
+                session: "3f9a".into(),
+                machine: false,
+                id: "org.nodejs.node@24".into(),
+                permission: "runs-with-your-access".into(),
+            },
+            give(podman(false), Proof::Password(b"a\x01b".to_vec())),
+            give(podman(true), Proof::Code(b"123456".to_vec())),
+            give(podman(true), Proof::Passkey(assertion())),
+            Console::PermissionProven {
+                process: 4321,
+                uid: 0,
+                id: podman(true).id,
+                permission: podman(true).permission,
+                list: podman(true).list,
+            },
+        ] {
+            assert_eq!(round_trip(&request).as_ref(), Some(&request), "{request:?}");
+        }
+    }
+
+    #[test]
     fn every_request_reads_back_as_sent() {
-        let requests = [
+        let requests = vec![
             Console::Begin {
                 from: "192.0.2.7".into(),
                 name: "chase".into(),
@@ -1568,6 +1782,19 @@ mod tests {
             &[b"client-read", b"00", b"logs.read-all", b"{}"],
             &[b"client-read", b"00", b"\xff", b"7b7d"],
             &[b"client-read", b"00", b"logs.read-all"],
+            // Whose access is one of two words, a give carries what the
+            // person saw and a proof, and a challenge's words are five.
+            &[b"permission-words", b"s", b"root", b"a.b", b"p"],
+            &[b"permission-words", b"s", b"mine", b"a.b"],
+            &[b"permission-give", b"s", b"mine", b"a.b", b"p", b"l"],
+            &[b"permission-give", b"s", b"mine", b"a.b", b"p", b"password", b"x"],
+            &[b"permission-give", b"s", b"mine", b"a.b", b"p", b"l", b"yes", b"x"],
+            &[b"permission-give", b"s", b"all", b"a.b", b"p", b"l", b"code", b"1"],
+            &[b"permission-proven", b"-1", b"0", b"a.b", b"p", b"l"],
+            &[b"permission-proven", b"4", b"root", b"a.b", b"p", b"l"],
+            &[b"challenge", b"permission", b"s mine a.b p", b"party"],
+            &[b"challenge", b"permission", b"s mine a.b p l more", b"party"],
+            &[b"challenge", b"permission", b"s all a.b p l", b"party"],
             &[b"client-of", b"chase"],
             &[b"clients-all", b"chase"],
             &[b"client-remove-of", b"alice"],
@@ -1625,6 +1852,8 @@ mod tests {
         for secret in ["dkc_token", "dkp_pass", "dkp_other", "needle", "hunter3"] {
             assert!(!clients.contains(secret), "{clients}");
         }
+        let given = format!("{:?}", give(podman(true), Proof::Password(b"hunter4".to_vec())));
+        assert!(!given.contains("hunter4"), "{given}");
         for secret in ["hunter2", "654321", "dkv_secret"] {
             assert!(!shown.contains(secret), "{shown}");
         }

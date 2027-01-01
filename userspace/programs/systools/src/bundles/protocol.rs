@@ -82,6 +82,14 @@ pub enum Request {
     /// Gives app `id` `permission`, with `words`, or as it asks for it
     /// with none, after the trusted prompt's yes.
     Grant { id: String, permission: String, words: Vec<String> },
+    /// Says what the question whether app `id` may have `permission` tells
+    /// the account `uid` in the web console, as one JSON document
+    /// (ADR 1430): root's, for authd.
+    PermissionWords { uid: u32, id: String, permission: String },
+    /// Keeps the yes of the account `uid` to that question, for the version
+    /// whose signed list's SHA-256 is `list`: root's, and only from the
+    /// process authd started for a yes that a person proved.
+    PermissionGive { uid: u32, id: String, permission: String, list: String },
     /// Takes `permission` away from app `id`, at once.
     Revoke { id: String, permission: String },
     /// Keeps the connection, to say each permission the person takes
@@ -549,6 +557,12 @@ impl Request {
             Request::Grant { id, permission, words } => {
                 format!("grant\t{id}\t{permission}\t{}\n", word_list(words))
             }
+            Request::PermissionWords { uid, id, permission } => {
+                format!("permission-words\t{uid}\t{id}\t{permission}\n")
+            }
+            Request::PermissionGive { uid, id, permission, list } => {
+                format!("permission-give\t{uid}\t{id}\t{permission}\t{list}\n")
+            }
             Request::Revoke { id, permission } => format!("revoke\t{id}\t{permission}\n"),
             Request::Watch { id } => format!("watch\t{id}\n"),
             Request::Get { id, catalog, everyone, yes, sha256 } => format!(
@@ -846,6 +860,17 @@ impl Request {
                 let words = read_words(&permission, words)?;
                 Ok(Request::Grant { id: checked_bundle(id)?, permission, words })
             }
+            ["permission-words", uid, id, permission] => Ok(Request::PermissionWords {
+                uid: checked_uid(uid)?,
+                id: checked_id(id)?,
+                permission: checked_permission(permission)?,
+            }),
+            ["permission-give", uid, id, permission, list] => Ok(Request::PermissionGive {
+                uid: checked_uid(uid)?,
+                id: checked_id(id)?,
+                permission: checked_permission(permission)?,
+                list: checked_list(list)?,
+            }),
             ["revoke", id, permission] => Ok(Request::Revoke {
                 id: checked_bundle(id)?,
                 permission: checked_permission(permission)?,
@@ -1921,6 +1946,17 @@ mod tests {
             Request::Ask {
                 id: "org.example.notes".into(),
                 permission: "files.folder".into(),
+                list: "ab".repeat(32),
+            },
+            Request::PermissionWords {
+                uid: 0,
+                id: "io.podman.podman".into(),
+                permission: "runs-with-your-access".into(),
+            },
+            Request::PermissionGive {
+                uid: 1000,
+                id: "org.nodejs.node@24".into(),
+                permission: "runs-with-your-access".into(),
                 list: "ab".repeat(32),
             },
             Request::Grant {

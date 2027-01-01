@@ -21,3 +21,15 @@ letterbox-count = { $count ->
    *[other] { $count } letters
 }
 letterbox-empty = Empty box
+
+jukebox-wishes = { $count ->
+    [0] No wishes
+    [one] { $count } wish
+   *[other] { $count } wishes
+}
+jukebox-take-back = Take back
+jukebox-wish = Wish for a song
+jukebox-volume = Volume
+jukebox-song = Song
+jukebox-empty = There is no wish.
+jukebox-not-yours = Somebody else wished for it.

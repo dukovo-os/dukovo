@@ -74,12 +74,8 @@ once they let the client use the app, a change is asked about until they
 relax it, and one that is `destructive`, `confirm` or `always_ask` is asked
 about each time. Where that depends on the values, say it in `acts_on` too:
 
-```rust,ignore
-fn acts_on(&self, command: &SoundCommand, on: &mut ActsOn) {
-    if let SoundCommand::SetVolume { percent: ..10 } = command {
-        on.stricter(Stricter::AlwaysAsked);
-    }
-}
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/reference/ai_clients/calling.rs:Stricter}}
 ```
 
 The command then waits for a card although the person relaxed it. This only

@@ -213,11 +213,7 @@ An app can also have up to four lines of its own in the menu of files, for one t
 with them:
 
 ```toml
-[[file_actions]]
-id = "count"
-name = "Count words"
-types = ["text/*"]
-arguments = ["--count"]
+{{#include ../../../userspace/programs/sdk/app-build/src/bundle/file_actions.toml:file_actions}}
 ```
 
 The person reads the line in their language where `translations.LANGUAGE.entries` has

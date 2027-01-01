@@ -26,7 +26,7 @@ fn notes(id: &str) -> Value {
 /// Notes of the sealed image, which needs no signature.
 fn sealed(folders: &mut Folders, id: &str, files: &[(&str, &str)]) -> Source {
     let mut source = folders.install(&notes(id), files);
-    let folder = format!("/system/apps/{id}");
+    let folder = format!("/system/resources/actions/apps/{id}");
     for path in [dkv::MANIFEST, sums::LIST].into_iter().chain(files.iter().map(|(path, _)| *path)) {
         let file = folders.0.remove(&(source.folder.clone(), path.into())).unwrap();
         folders.0.insert((folder.clone(), path.into()), file);
@@ -63,7 +63,15 @@ fn a_folder_that_does_not_hold_what_was_installed_offers_nothing() {
     refused(&folders, Source { key: other, ..source.clone() }, "another key");
     refused(&folders, Source { version: "2.0".into(), ..source.clone() }, "another app or version");
     refused(&folders, Source { id: "org.example.mail".into(), ..source.clone() }, "another app");
-    refused(&folders, Source { from: From::Sealed, ..source.clone() }, "sealed image");
+    let elsewhere = [
+        source.folder.as_str(),
+        "/system/live/authd/run/1000/notes",
+        "/system/resources/actions/apps/../../../live/notes",
+    ];
+    for folder in elsewhere {
+        let sealed = Source { from: From::Sealed, folder: folder.into(), ..source.clone() };
+        refused(&folders, sealed, "sealed image");
+    }
     let changed = folders.0.get_mut(&(source.folder.clone(), dkv::MANIFEST.into())).unwrap();
     changed.push(b' ');
     refused(&folders, source, "changed since it was signed");
@@ -77,6 +85,42 @@ fn an_app_of_the_system_is_called_as_its_translations_say() {
     let catalog = folders.read(std::slice::from_ref(&source), &[]);
     assert!(catalog.problems().is_empty(), "{:?}", catalog.problems());
     assert_eq!(catalog.texts(&key(&source)).title("note.set-pinned"), Some("Pin a note"));
+}
+
+#[test]
+fn an_app_of_the_system_is_called_in_the_persons_language_and_else_in_english() {
+    let mut folders = Folders::default();
+    let files = [
+        ("i18n/en-US/main.ftl", "note-set-pinned = Pin a note\n"),
+        ("i18n/de/main.ftl", "note-set-pinned = Notiz anheften\n"),
+    ];
+    let source = sealed(&mut folders, "org.dukovo.notes", &files);
+    for (language, title) in [("de", "Notiz anheften"), ("fr", "Pin a note")] {
+        let catalog = folders.read(std::slice::from_ref(&source), &[language]);
+        assert_eq!(catalog.texts(&key(&source)).title("note.set-pinned"), Some(title));
+    }
+}
+
+#[test]
+fn a_broken_list_of_the_image_offers_nothing_and_a_changed_translation_says_nothing() {
+    let words = ("i18n/en-US/main.ftl", "note-set-pinned = Pin a note\n");
+    let read = |change: &dyn Fn(&mut Folders, &str)| {
+        let mut folders = Folders::default();
+        let source = sealed(&mut folders, "org.dukovo.notes", &[words]);
+        change(&mut folders, &source.folder);
+        let catalog = folders.read(std::slice::from_ref(&source), &[]);
+        assert_eq!(catalog.problems().len(), 1, "{:?}", catalog.problems());
+        let title = catalog.texts(&key(&source)).title("note.set-pinned").map(str::to_owned);
+        (catalog.app(&key(&source)).is_some(), title)
+    };
+    let at = |folder: &str, path: &str| (folder.to_owned(), path.to_owned());
+    let list = |folder: &str| at(folder, sums::LIST);
+    assert_eq!(read(&|folders, its| drop(folders.0.remove(&list(its)))), (false, None));
+    assert_eq!(read(&|folders, its| drop(folders.0.insert(list(its), b"?".into()))), (false, None));
+    let changed = |folders: &mut Folders, its: &str| {
+        folders.0.insert(at(its, words.0), b"note-set-pinned = Delete a note\n".into());
+    };
+    assert_eq!(read(&changed), (true, None));
 }
 
 #[test]

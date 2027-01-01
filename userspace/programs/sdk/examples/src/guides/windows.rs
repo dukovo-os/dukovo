@@ -142,9 +142,15 @@ impl Restore for Memo {
 }
 
 fn memo_app() -> App {
-    App::new("org.example.memos").window(memos).restores::<Memo>()
+    App::new("org.example.memos").window(memos_window).restores::<Memo>()
 }
 // ANCHOR_END: restore
+
+// ANCHOR: help
+fn memos_window() -> Window<Memos> {
+    Window::new(memos()).help("memos(1)")
+}
+// ANCHOR_END: help
 
 fn memos() -> Memos {
     Memos { titles: vec!["Packing".into()], asking: false }
@@ -154,6 +160,13 @@ fn memos() -> Memos {
 fn dialog_picture() -> App {
     App::new("org.example.memos")
         .window(|| Window::new(Memos { asking: true, ..memos() }).size(480.0, 320.0))
+}
+
+#[test]
+fn f1_opens_the_page_of_the_window() {
+    let mut app = TestApp::new(memo_app());
+    app.press("F1");
+    assert_eq!(app.opened_links()[0].url().as_str(), "manual://1/memos");
 }
 
 // ANCHOR: test

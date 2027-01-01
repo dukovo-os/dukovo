@@ -185,7 +185,8 @@ fn changes(vm: &mut Vm) -> Result<(), String> {
 fn for_everyone(vm: &mut Vm, alice: u64) -> Result<(), String> {
     let from = vm.log().len();
     let prompted = |vm: &mut Vm| {
-        vm.expect(&format!("sessiond: the screens show the prompt of session {alice}"))?;
+        // The reader may say it before sessiond says that it shows.
+        vm.expect_ahead(&format!("sessiond: the screens show the prompt of session {alice}"))?;
         said(vm, PROMPT).map(drop)
     };
     prompted(vm)?;

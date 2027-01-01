@@ -442,8 +442,8 @@ it starts and stops them, runs new ones, shows their logs and figures, opens a
 shell in one, saves and restores checkpoints, and works on images, networks,
 volumes and secrets. Each button shows the command it runs. Your own
 containers need no unlock; the machine's need an administrator with the console
-unlocked. The console cannot ask you to let Podman run with your access, so do
-that once at the machine's own console (CTR-102 says how). See
+unlocked. If Podman may not run with your access yet, the page has **Allow
+Podman…**, which asks the question and your proof (CTR-102). See
 [Containers](web-console.md#containers) in the web console's chapter.
 
 ## Containers from the command line
@@ -544,8 +544,8 @@ images' full names.
 
 VS Code's Dev Containers extension, `@devcontainers/cli`, `docker -H ssh://`
 and `podman --url ssh://` reach Dukovo's containers over SSH. Turn on SSH (see
-[SSH](ssh.md)), install Podman for everyone and allow it at the machine's own
-console (CTR-102 says how), then, on your own computer, point VS Code at the
+[SSH](ssh.md)), install Podman for everyone and allow it in the web console or
+at the machine's own screen (CTR-102 says how), then, on your own computer, point VS Code at the
 machine in its settings:
 
 ```json

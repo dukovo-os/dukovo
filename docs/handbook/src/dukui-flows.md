@@ -8,7 +8,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 A flow is a short row of pages that ends in one action: a setup, an import, an account to add.
 
 ```rust
-{{#include ../../../userspace/programs/sdk/examples/src/reference/widgets/work.rs:setup_flow}}
+{{#include ../../../userspace/programs/sdk/examples/src/guides/flows.rs:setup_flow}}
 ```
 
 ## A flow, a form or a dialog?

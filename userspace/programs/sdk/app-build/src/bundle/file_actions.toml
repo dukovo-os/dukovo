@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# ANCHOR: file_actions
+[[file_actions]]
+id = "count"
+name = "Count words"
+types = ["text/*"]
+arguments = ["--count"]
+# ANCHOR_END: file_actions

@@ -15,7 +15,7 @@ fn png(width: u32, height: u32) -> Vec<u8> {
 /// A project whose page is whole.
 fn whole(name: &str) -> Scratch {
     let project = Scratch::new(name);
-    project.write("page/page.toml", "categories = [\"office\"]\nwords = [\"notes\"]\n");
+    project.write("page/page.toml", include_str!("page.toml"));
     project.write("page/en/about.md", "Keeps notes. [More](https://example.org)\n");
     project.write("page/en/new.md", "* Faster\n");
     project.write("page/de/about.md", "Hält Notizen.\n");

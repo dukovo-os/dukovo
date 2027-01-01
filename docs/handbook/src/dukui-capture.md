@@ -133,8 +133,8 @@ To try it with real windows, start the app from its bundle on a Dukovo.
 
 - **The answer is `NotNow` and no picker showed.** The command ran too long after the press, as
   when it waited for the network first, or another picker is open. Ask first and load after. The
-  app's log says `the person was not asked what to capture`, and `log desktop windowd` says which
-  of the two it was.
+  app's log says `the person was not asked what to capture`, and the desktop's own log says which
+  of the two it was; dukovo-capture(7) shows how to read it.
 - **The answer is `NotAllowed`.** The person said no, or `bundle.toml` does not name
   `screen.capture`: then a debug build ends with `which the app's manifest does not name`. A
   program that runs outside a bundle is never allowed to capture.

@@ -2001,6 +2001,7 @@ impl Authd {
             run_notes::forget(Path::new(run_notes::FOLDER), u64::from(process.unsigned_abs()));
             self.console.shell_ended(process);
             self.console.follow_ended(process);
+            self.permission_ended(process);
             if let Some(session) = self.sessions.remove(&process) {
                 if session.is_console_worker() {
                     self.console.worker_ended(process);

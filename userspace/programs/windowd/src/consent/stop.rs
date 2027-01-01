@@ -5,10 +5,10 @@
 //! until they say otherwise (ADR 1271).
 //!
 //! Super+Shift+Escape and the list of what the clients do lead to
-//! [`Shell::stop_clients`]. It asks nobody: windowd tells actionsd, which ends
-//! the calls, takes back what may be done and answers every card with a no.
-//! actionsd hears of the Stop before any of those answers, or a client would
-//! be told that the person declined the one thing that it asked for.
+//! [`Shell::stop_clients`]. It asks nobody: windowd first tells actionsd, which
+//! ends the calls. Then it takes back what may be done and answers every card
+//! with a no. In the other order a client would be told that the person
+//! declined the one thing that it asked for.
 //! [`ACTING_FOR_THE_PERSON`] is the one list of what ends so. What becomes of
 //! the work that is done by then, the person is asked after that
 //! ([`super::after`]).

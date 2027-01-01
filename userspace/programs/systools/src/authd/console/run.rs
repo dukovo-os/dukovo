@@ -51,7 +51,7 @@ struct Right {
 
 /// The command's input, output and error output, and the pipe of its
 /// signals, from the descriptors a client sent.
-fn taken(descriptors: Vec<OwnedFd>) -> Option<([OwnedFd; 3], OwnedFd)> {
+pub(super) fn taken(descriptors: Vec<OwnedFd>) -> Option<([OwnedFd; 3], OwnedFd)> {
     let [input, output, errors, relay] = <[OwnedFd; 4]>::try_from(descriptors).ok()?;
     Some(([input, output, errors], relay))
 }
@@ -64,7 +64,7 @@ fn taken(descriptors: Vec<OwnedFd>) -> Option<([OwnedFd; 3], OwnedFd)> {
 /// # Errors
 ///
 /// Why it does not.
-fn runner(files: &Files, name: &str) -> Result<User, String> {
+pub(super) fn runner(files: &Files, name: &str) -> Result<User, String> {
     let user = files.user(name).ok_or_else(|| format!("there is no account {}", shown(name)))?;
     may_sign_in(files, user)?;
     changed_first(files, user)?;
@@ -76,7 +76,7 @@ fn runner(files: &Files, name: &str) -> Result<User, String> {
 /// # Errors
 ///
 /// ADM-105 when as many run as may.
-fn room<'a>(sessions: impl Iterator<Item = &'a Session>) -> Result<(), String> {
+pub(super) fn room<'a>(sessions: impl Iterator<Item = &'a Session>) -> Result<(), String> {
     if sessions.filter(|session| session.is_console_run()).count() < CONSOLE_RUNS_MAX {
         return Ok(());
     }
@@ -295,13 +295,13 @@ impl Authd {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::authd::Lifecycle;
 
     /// alice, an administrator, and bob, who may use the console, whose
     /// password is to be changed when `changes` says so.
-    fn files(changes: bool) -> Files {
+    pub(in crate::authd::console) fn files(changes: bool) -> Files {
         Files {
             users: accounts::users(
                 "root:x:0:0::/:/bin/sh\nalice:x:1000:1000::/users/alice:/bin/sh\n\

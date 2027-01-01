@@ -232,6 +232,10 @@ first, so no program can give itself anything. Settings does both with a
 check box: under Privacy and security > Permissions for all apps by kind,
 and on the page of each app.
 
+Where there is no screen to ask on, such as over SSH, the web console can allow
+what an app asks on first use or with a warning (see
+[Allowing an app](web-console.md#allowing-an-app)).
+
 Command-line tools such as ripgrep run with your own access, as on
 Linux, because searching your files is their job. The sheet says so
 plainly, and the first run of such a command asks, with a warning,

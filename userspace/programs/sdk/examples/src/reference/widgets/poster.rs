@@ -41,13 +41,11 @@ impl Posters {
     }
 
     // ANCHOR: zoomable
-    // ANCHOR: Zoomable
     fn large_poster(&self, index: u32) -> Element<ExhibitCommand> {
         zoomable(self.poster(index), &self.view, ExhibitCommand::Zoom)
             .scale_range(1.0..=16.0)
             .into_element()
     }
-    // ANCHOR_END: Zoomable
     // ANCHOR_END: zoomable
 }
 
@@ -56,7 +54,6 @@ impl Component for Posters {
 
     fn view(&self) -> Element<ExhibitCommand> {
         // ANCHOR: full_view
-        // ANCHOR: FullView
         let count = u32::try_from(self.posters.len()).unwrap_or(u32::MAX);
         let row = pager(self.shown, count, ExhibitCommand::Show, Self::poster)
             .dots(true)
@@ -67,7 +64,6 @@ impl Component for Posters {
             full_view(posters.dots(true), ExhibitCommand::Close).describe(t!("exhibit-heading"))
         });
         stack![page, large]
-        // ANCHOR_END: FullView
         // ANCHOR_END: full_view
     }
 

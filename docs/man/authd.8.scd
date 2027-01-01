@@ -1863,6 +1863,28 @@ answered for the user the connection gives.
 	past *session-hours* does not unlock, and an end by *idle-minutes*
 	is admind's to say. Unlocked sessions are kept in memory only.
 
+*permission-words* _session_ *mine*|*machine* _id_ _permission_
+	Prints what the question whether app _id_ may have _permission_ says
+	(ADR 1430), as *bundled*(8) words it. *mine* is the session's own
+	account; *machine* is root's, and only an administrator may ask for
+	it. authd starts a fixed command of *bundle* as root, with the
+	descriptors and the pipe that come with the request.
+
+*permission-give* _session_ *mine*|*machine* _id_ _permission_ _list_ *password*|*code*|*passkey* _proof_
+	Allows it, after a proof as for *unlock*, asked for each yes, also
+	while the session is unlocked. _list_ is the SHA-256 of the app's
+	signed list that the words were about. A passkey answers a challenge
+	made for this session and this yes alone. A wrong proof waits and is
+	counted as for *unlock*. authd then starts the command that has
+	*bundled* record the yes, writes it to the audit log, and tells the
+	person of it at their next sign-in.
+
+*permission-proven* _process_ _uid_ _id_ _permission_ _list_
+	From bundled: whether _process_ is the command authd started for a
+	proved yes to just this account, app, permission and list. The answer
+	is *ok done* _name_, who proved it, once. Any other ask is refused
+	and audited.
+
 *elevate* *session* _session_|*token* _token_ _area_ [_language_...] *--* _command_...
 	Runs _command_ as an administrator for an unlocked session, or for
 	a token whose scopes name _area_, the console's area of the action

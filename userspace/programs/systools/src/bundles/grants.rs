@@ -213,6 +213,22 @@ pub fn givable(permission: &Permission) -> Result<(), String> {
     fixed(permission).map_or(Ok(()), |why| Err(why.after_the_name().into()))
 }
 
+/// How a person allows app `id`, shown as `app`, `permission` after it was
+/// refused them. The web console asks only for what an app's first run
+/// would, so for any other permission the command is the one way.
+pub fn how_to_allow(app: &str, id: &str, permission: &str) -> String {
+    let screen = format!("type this at the machine's own screen: bundle grant {id} {permission}");
+    let asked = permissions::find(permission)
+        .is_some_and(|p| matches!(p.tier, Tier::FirstUse | Tier::Warning));
+    if !asked {
+        return format!("To allow it, {screen}");
+    }
+    format!(
+        "To allow it, open this machine's web console, then Apps, {app}, Allow. If the web \
+         console is off, an administrator can turn it on. Or {screen}"
+    )
+}
+
 /// What to do about the permission `name` that app `id` asks for with
 /// `request`, from what the person said of it (`grant`); why the program
 /// cannot run, for one it requires and does not get.
@@ -236,7 +252,7 @@ pub fn step(id: &str, name: &str, request: &Asked, grant: Option<&Grant>) -> Res
     let said = grant.filter(|g| covers(&g.asked, &asked));
     match said {
         Some(g) if g.said == Said::Never => {
-            stop(format!("which you did not allow: bundle grant {id} {name} gives it"))
+            stop(format!("which you did not allow. {}", how_to_allow(id, id, name)))
         }
         _ if matches!(permission.tier, Tier::AtInstall | Tier::Always) => Ok(Step::Give(asked)),
         Some(g) => Ok(Step::Give(within(&g.given, &asked))),
@@ -252,10 +268,9 @@ pub fn answered(id: &str, name: &str, request: &Asked, word: &str) -> Result<Ste
     let why = match word {
         "once" | "always" => return Ok(Step::Give(words(request))),
         "never" | "cancelled" => "which you did not allow".to_string(),
-        "elsewhere" => format!(
-            "and no console here can ask you: run bundle grant {id} {name} at one, where no \
-             program can answer for you"
-        ),
+        "elsewhere" => {
+            format!("and it cannot ask you here. {}", how_to_allow(id, id, name))
+        }
         _ => return Err(format!("bundled answered {word:?}")),
     };
     if request.need == Need::Required {
@@ -577,7 +592,7 @@ mod tests {
         // Not allowed: required, it stops; optional, it runs without.
         let never = grant("files.folder", Said::Never, &[], &["documents=read-write"]);
         let why = step(id, "files.folder", &docs, Some(&never)).unwrap_err();
-        assert!(why.contains("bundle grant org.example.notes files.folder"), "{why}");
+        assert!(why.ends_with(": bundle grant org.example.notes files.folder"), "{why}");
         let optional = asked(Need::Optional, &[("documents", Access::ReadWrite)]);
         assert_eq!(step(id, "files.folder", &optional, Some(&never)).unwrap(), Step::Without);
         // Given at install unless taken away.
@@ -618,10 +633,28 @@ mod tests {
             assert!(why.contains("you did not allow"), "{why}");
         }
         let why = answered(id, "files.folder", &docs, "elsewhere").unwrap_err();
-        assert!(why.contains("bundle grant org.example.notes files.folder"), "{why}");
+        assert!(why.contains("web console, then Apps, org.example.notes, Allow."), "{why}");
+        assert!(why.ends_with(": bundle grant org.example.notes files.folder"), "{why}");
         let optional = asked(Need::Optional, &[("documents", Access::Read)]);
         assert_eq!(answered(id, "files.folder", &optional, "never").unwrap(), Step::Without);
         assert!(answered(id, "files.folder", &optional, "maybe").is_err());
+    }
+
+    #[test]
+    fn the_web_console_is_named_only_for_what_it_asks() {
+        let asked = how_to_allow("Podman", "io.podman.podman", YOUR_ACCESS);
+        assert_eq!(
+            asked,
+            "To allow it, open this machine's web console, then Apps, Podman, Allow. If the web \
+             console is off, an administrator can turn it on. Or type this at the machine's own \
+             screen: bundle grant io.podman.podman runs-with-your-access"
+        );
+        let given_at_install = how_to_allow("Notes", "org.example.notes", "network.outbound");
+        assert_eq!(
+            given_at_install,
+            "To allow it, type this at the machine's own screen: bundle grant org.example.notes \
+             network.outbound"
+        );
     }
 
     #[test]

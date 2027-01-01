@@ -146,8 +146,7 @@ same for each other language), and `pictures/NAME-light.png` with
 bounds.
 
 ```toml
-categories = ["office"]
-words = ["notes", "memo"]
+{{#include ../../../userspace/programs/sdk/dukovo/src/check/page/page.toml:page}}
 ```
 
 `dukovo report` prints what the three found as Markdown when `DUKOVO_REPORT`

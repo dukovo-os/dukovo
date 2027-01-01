@@ -1287,6 +1287,20 @@ mod tests {
     }
 
     #[test]
+    fn the_handbooks_app_adds_a_line_for_files_and_a_page_to_settings() {
+        let adds = with(include_str!("bundle/file_actions.toml")).unwrap().adds;
+        let count = serde_json::json!([{
+            "id": "count",
+            "name": "Count words",
+            "types": ["text/*"],
+            "arguments": ["--count"],
+        }]);
+        assert_eq!(adds, [("file_actions", count)]);
+        let pages = with(include_str!("bundle/settings.toml")).unwrap().settings;
+        assert_eq!(pages.len(), 1);
+    }
+
+    #[test]
     fn a_mistake_of_toml_is_said_in_words_a_person_knows() {
         for (text, line, words) in [
             ("id = \"a\nname = \"b\"\n", 1, "the text has no quote at its end"),

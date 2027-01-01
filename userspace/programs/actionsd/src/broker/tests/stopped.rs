@@ -35,8 +35,13 @@ impl World {
 
     #[track_caller]
     fn is_refused(&mut self, conn: Conn) {
+        // As the result that its model reads, which the boot test's client is
+        // tried with.
         let answer = self.asks(conn, "tools/call", &lists_notes());
-        assert_eq!(answer["error"]["message"], STOPPED, "{answer}");
+        let recorded = include_str!("../../serve/recorded/desktop.jsonl").lines().last().unwrap();
+        let recorded: Value = serde_json::from_str(recorded).unwrap();
+        assert_eq!(answer["result"], recorded["result"], "{answer}");
+        assert_eq!(answer["result"]["content"][0]["text"], STOPPED);
     }
 }
 

@@ -66,11 +66,7 @@ People look for a choice in Settings. A few lines in `bundle.toml` put a page of
 under Apps > Installed apps, and in what its search finds:
 
 ```toml
-[[settings]]
-id = "general"
-title = "General"
-keys = ["# Reading", "wrap-lines", "font-size"]
-search = ["line length"]
+{{#include ../../../userspace/programs/sdk/app-build/src/bundle/settings.toml:settings}}
 ```
 
 `keys` are the fields in kebab case, and text after `#` is a heading. Ranges, choices, labels and

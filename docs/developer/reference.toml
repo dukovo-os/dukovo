@@ -22,6 +22,8 @@ unwritten = [
     "ClientApp", "Noting", "Recipient", "Sending", "library",
     # commands
     "ModelCommands",
+    # commands: what the desktop's own app alone has on its cards
+    "DesktopAct", "DesktopLayout", "DesktopPlace",
     # ai-clients
     "DocumentId",
     # windows
@@ -211,7 +213,9 @@ from = [
     "dukui/dukui/src/dynamic.rs",
     "dukui/dukui/src/encoding/",
     "dukui/dukui-macros/",
+    "consent/src/act.rs",
 ]
+also = ["Arguments", "Stricter"]
 
 [[group.topic]]
 title = "Writing commands"
@@ -228,6 +232,13 @@ names = ["Standard", "StandardGroup"]
 [[group.topic]]
 title = "What followed a command"
 names = ["Changed", "NewId", "SendError"]
+
+[[group.topic]]
+title = "When an AI client calls"
+names = [
+    "calling_client", "CallingClient", "Arguments", "Stricter", "DesktopAct", "DesktopPlace",
+    "DesktopLayout",
+]
 
 [[group.topic]]
 title = "Permissions, as `uses(..)` names them"
@@ -255,8 +266,8 @@ names = ["text", "avatar", "avatar_stack", "swatch", "keys_label", "status_page"
 title = "Long text with headings and links"
 names = [
     "rich_text", "RichText", "Measure", "Pictures", "RemotePictures", "Find", "Heading", "Link",
-    "Builder", "Block", "BlockKind", "BlockId", "ListMark", "NoteKind", "Code", "Table", "Picture", "StyledText",
-    "Span", "SpanStyle", "TextColor", "SourceMap",
+    "Builder", "Block", "BlockKind", "BlockId", "ListMark", "NoteKind", "Code", "rich::Table",
+    "rich::Picture", "StyledText", "Span", "SpanStyle", "TextColor", "SourceMap",
 ]
 
 [[group.topic]]
@@ -283,7 +294,10 @@ names = [
 
 [[group.topic]]
 title = "How far something is"
-names = ["progress", "busy", "ring", "meter", "job_view", "job_list", "Job", "JobState", "Pace", "time_ruler", "TimeRuler"]
+names = [
+    "progress", "busy", "ring", "meter", "job_view", "job_list", "Job", "JobState", "Pace",
+    "time_ruler",
+]
 
 [[group.topic]]
 title = "Ways through an app"
@@ -352,11 +366,14 @@ names = ["command_bar!", "info_bar", "InfoKind", "status_bar!"]
 title = "Lists, tables and trees"
 at = "lists"
 words = "Many things of one kind, with what is chosen among them, sorted, moved and shown only as far as they are seen."
-from = ["dukui/dukui/src/collection/", "dukui/dukui/src/sorted/"]
+from = ["dukui/dukui/src/collection/", "dukui/dukui/src/sorted/", "dukui/dukui/src/feed/"]
 
 [[group.topic]]
 title = "Views of many items"
-names = ["list", "table", "table_column", "TreeTable", "tree", "grid_list", "column_browser", "browser_column"]
+names = [
+    "list", "table", "table_column", "TreeTable", "tree", "grid_list", "column_browser",
+    "browser_column",
+]
 
 [[group.topic]]
 title = "What the person selected"
@@ -632,7 +649,7 @@ also = ["Tag"]
 
 [[group.topic]]
 title = "What is printed"
-names = ["PrintJob", "View", "print::Text", "Table", "Picture", "pdf::write"]
+names = ["PrintJob", "View", "print::Text", "print::Table", "print::Picture", "pdf::write"]
 
 [[group.topic]]
 title = "Paper and pages"
@@ -774,6 +791,9 @@ from = [
     "dukui/dukui/src/sign_in.rs",
     "dukui/dukui/src/url.rs",
     "dukui/dukui/src/deferred.rs",
+    "dukui/dukui/src/administrator.rs",
+    "dukui/dukui/src/verify.rs",
+    "file-work/src/administrator.rs",
 ]
 
 [[group.topic]]
@@ -785,7 +805,10 @@ names = [
 
 [[group.topic]]
 title = "Permissions"
-names = ["permission", "PermissionKind", "PermissionRequest", "ReasonedRequest", "PermissionState", "VerifyRequest", "Verified"]
+names = [
+    "permission", "PermissionKind", "PermissionRequest", "ReasonedRequest", "PermissionState",
+    "VerifyRequest", "Verified",
+]
 
 [[group.topic]]
 title = "An administrator's work"
@@ -802,7 +825,7 @@ names = [
 title = "The computer"
 names = [
     "supports", "Feature", "power", "PowerSource", "Thermal", "network", "Connectivity",
-    "idiom", "Idiom", "SystemEvent", "fonts", "SystemFonts", "SystemFont",
+    "idiom", "Idiom", "SystemEvent", "fonts", "SystemFont",
 ]
 
 [[group.topic]]
@@ -811,7 +834,7 @@ names = ["accessibility", "locale", "SettingsPage"]
 
 [[group.topic]]
 title = "The window's size"
-names = ["size_class", "SizeClass", "insets", "Insets", "window_is_open"]
+names = ["size_class", "SizeClass", "insets", "window_is_open"]
 
 [[group.topic]]
 title = "Links, secrets and signing in"

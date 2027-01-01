@@ -30,6 +30,7 @@ use actions::page::Act;
 use consent::App as Shown;
 use dukui_actions_protocol::FromApp;
 use manifest::bundle::actions::Actions;
+use mcp::rpc;
 use sysapi::lineage::{FileId, Lineage};
 use window_protocols::consent::{Answer, Rule};
 
@@ -625,7 +626,8 @@ impl Broker {
         let of_one = served.iter().filter(|one| from(&one.lineage) == from(&lineage));
         let over = served.len() >= CONNS_MOST || of_one.count() >= CONNS_OF_ONE;
         if over && refused.len() >= REFUSED_MOST {
-            let line = refusal_of_none(TOO_MANY);
+            // It asked nothing yet, so the error names no request.
+            let line = rpc::answer(None, Err(rpc::Error::refused(TOO_MANY))).to_string();
             self.state.does.extend([Does::Write { conn, line }, Does::Close { conn }]);
             return;
         }
@@ -810,8 +812,9 @@ impl Broker {
             // Its desk does not hear it either, so nothing is answered by
             // what the service itself knows.
             Stage::Serves(..) if self.state.stopped => {
-                if let Some(line) = refusal(line, &Told::StoppedByThePerson.to_string()) {
-                    self.state.does.push(Does::Write { conn, line });
+                let why = Told::StoppedByThePerson.to_string();
+                if let Some(answer) = mcp::server::refusal(line, &why) {
+                    self.state.does.push(Does::Write { conn, line: answer.to_string() });
                 }
             }
             Stage::Serves(client, desk) => {
@@ -827,8 +830,8 @@ impl Broker {
                 self.wishes(conn, client, wishes, now);
             }
             Stage::Refuses(why, _) => {
-                if let Some(refusal) = refusal(line, why) {
-                    self.ends_with(conn, refusal);
+                if let Some(refusal) = mcp::server::refusal(line, why) {
+                    self.ends_with(conn, refusal.to_string());
                 }
             }
             Stage::Manages(named) => {
@@ -1141,24 +1144,6 @@ impl Broker {
             }
         }
     }
-}
-
-/// The line that answers the request in `line` with `why` it is refused, or
-/// nothing if it is no request.
-fn refusal(line: &[u8], why: &str) -> Option<String> {
-    let request: serde_json::Value = serde_json::from_slice(line).ok()?;
-    let id = request.get("id").filter(|id| id.is_string() || id.is_number())?;
-    // The code of a server's own that says nothing more.
-    let error = serde_json::json!({ "code": -32000, "message": why });
-    Some(serde_json::json!({ "jsonrpc": "2.0", "id": id, "error": error }).to_string())
-}
-
-/// `why` a connection is refused that asked nothing yet, in the words of
-/// MCP: an error that names no request, as no revision's schema lets an ID
-/// be null.
-fn refusal_of_none(why: &str) -> String {
-    let error = serde_json::json!({ "code": -32000, "message": why });
-    serde_json::json!({ "jsonrpc": "2.0", "error": error }).to_string()
 }
 
 /// What a client has of an app: the app, its name, its version and folder,

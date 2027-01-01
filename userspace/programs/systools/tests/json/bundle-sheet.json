@@ -23,6 +23,7 @@
   "permissions": [
     {
       "apps": [],
+      "asked": false,
       "folders": [],
       "lets": "Connect to the internet and to services on this computer",
       "name": "network.outbound",

@@ -114,6 +114,32 @@ fn only_settings_is_told_what_the_apps_may_do_and_changes_it() {
 }
 
 #[test]
+fn what_only_a_service_keeps_shows_once_the_person_said_something_of_it() {
+    // Its command runs with your access, so the folder is for its service.
+    let manifest = manifest::bundle::from_json(
+        r#"{"manifest_version": 2, "id": "org.example.web", "name": "Web",
+            "summary": "Serves pages", "version": "1.0", "publisher": {"name": "Example"},
+            "license": "MIT", "requires_os": "1.0", "architectures": ["x86_64"],
+            "programs": {"web": {"path": {"x86_64": "bin/web"}}},
+            "commands": [{"name": "web", "program": "web", "runs_with": "your-access"}],
+            "permissions": {
+              "files.shared": {"need": "required", "folders": {"www": "read"}},
+              "network.outbound": {"need": "optional"}}}"#,
+    )
+    .unwrap();
+    let asks = Asks::of("", &manifest);
+    let names = |said: &[Grant]| -> Vec<String> {
+        let app = app("org.example.web", &asks, said, &[], None);
+        app.permissions.into_iter().map(|its| its.name).collect()
+    };
+    assert_eq!(names(&[]), ["network.outbound", "runs-with-your-access"]);
+    let (permission, words) = ("files.shared".into(), vec!["www=read".to_owned()]);
+    let said =
+        Grant { permission, said: Said::Allow, since: 1, given: words.clone(), asked: words };
+    assert!(names(&[said]).contains(&"files.shared".to_owned()));
+}
+
+#[test]
 fn each_permission_is_told_with_where_it_stands_and_since_when() {
     let (shared, _folder) = with_apps(&[NOTES]);
     let its = |name: &str| permission_of(&shared, NOTES, name);

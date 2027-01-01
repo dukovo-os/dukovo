@@ -93,7 +93,6 @@ fn locale_line() -> Text {
 // ANCHOR_END: locale
 
 // ANCHOR: fonts
-// ANCHOR: SystemFonts
 // ANCHOR: SystemFont
 /// The names for an app's own menu of fonts: those with Latin letters.
 fn font_menu() -> Vec<FontFamily> {
@@ -102,7 +101,6 @@ fn font_menu() -> Vec<FontFamily> {
     latin.map(|font| font.family().clone()).collect()
 }
 // ANCHOR_END: SystemFont
-// ANCHOR_END: SystemFonts
 // ANCHOR_END: fonts
 
 // ANCHOR: size_class
@@ -113,6 +111,14 @@ fn beside() -> bool {
 }
 // ANCHOR_END: SizeClass
 // ANCHOR_END: size_class
+
+// ANCHOR: insets
+/// Whether to show a hint at the window's foot: not while the keyboard on the
+/// screen covers it.
+fn shows_hint() -> bool {
+    system::insets().bottom() == 0.0
+}
+// ANCHOR_END: insets
 
 // ANCHOR: idiom
 // ANCHOR: Idiom
@@ -154,6 +160,7 @@ fn a_metered_network_waits_with_the_upload() {
     app.expect(Role::Label, "Photos are uploaded later");
     // What a view reads, read outside one.
     assert!(!big_controls());
+    assert!(shows_hint());
     assert!(fade_time() > Duration::ZERO);
     assert!(font_menu().contains(&FontFamily::mono()));
     let _ = (beside, inspector_open);

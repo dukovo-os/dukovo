@@ -59,9 +59,10 @@ pub const CASE: Case = Case {
 /// JSON` has `answer` be the value of a call, or the words of one that failed,
 /// and `says WORD TOOL JSON` has the log say it. The service writes the members
 /// of an object in the order of their names, so an answer begins with its number
-/// and ends with its value. A value with texts that other people wrote comes as
-/// text alone, with a mark in the place of each: `mark TEXT` is that of a text
-/// in the last answer, and fails where it has none. `line` is the whole answer.
+/// and ends with its value, and an error of the protocol begins with that. A value
+/// with texts that other people wrote comes as text alone, with a mark in the
+/// place of each: `mark TEXT` is that of a text in the last answer, and fails
+/// where it has none. `line` is the whole answer.
 const HOLDS: &str = r#"mkfifo asks answers
 actions mcp < asks > answers &
 exec 3> asks 4< answers
@@ -69,9 +70,10 @@ number=0
 none={}
 sends() { printf '%s\n' "{\"jsonrpc\":\"2.0\",$1}" >&3; }
 request() { number=$((number + 1)); sends "\"id\":$number,\"method\":\"$1\",\"params\":$2"
-while read -r answer <&4; do case $answer in "{\"id\":$number,"*) return;; esac; done; }
+while read -r answer <&4; do case $answer in "{\"id\":$number,"*|'{"error":'*",\"id\":$number,"*) return;; esac; done; }
 ask() { request tools/call "{\"name\":\"$1\",\"arguments\":${2:-$none}}"; line=$answer; texts=
 case $answer in
+'{"error":'*) answer=${answer#*'"message":"'}; answer=${answer%%'"},"id":'*};;
 *'"structuredContent":'*) answer=${answer#*'"structuredContent":'}; answer=${answer%'}}'};;
 *'"text":"'*) answer=${answer#*'"text":"'}; texts=${answer#*'","type":"text"}'}
 answer=$(printf '%s\n' "${answer%%'","type":"text"}'*}" | sed 's/\\"/"/g');;
@@ -411,6 +413,13 @@ done
             ]
         );
         assert!(requests.contains(r#""windows":["3","12","9"]"#), "{requests}");
+    }
+
+    #[test]
+    fn a_client_hears_an_error_of_the_protocol_too() {
+        let error = r#"{"error":{"code":-32000,"message":"Nothing now."},"id":1,"jsonrpc":"2.0"}"#;
+        let (said, _) = runs("error", &format!("{HOLDS}says heard anything\n"), &format!("{error}\n").repeat(4));
+        assert_eq!(said, ["heard: Nothing now."]);
     }
 
     #[test]

@@ -35,7 +35,7 @@ form. DukUI isolates each argument, so a name in another script does not reorder
 words of its own sentence:
 
 ```ftl
-erase = This erases <b>all</b> of { $disk }.
+{{#include ../../../userspace/programs/sdk/examples/i18n/en-US/guide-words.ftl:marks}}
 ```
 
 `text(t!("erase", disk = name))` shows the marks, and a screen reader, a title and a button have

@@ -74,6 +74,45 @@ fn confirm(cx: &mut Cx<Lesson>) {
 }
 // ANCHOR_END: verify
 
+/// A window that shows where more is said of it.
+struct Signposts;
+
+#[derive(Commands)]
+#[commands(prefix = "signposts")]
+enum SignpostCommand {
+    /// Opens a page of each kind.
+    #[command(internal)]
+    Open,
+}
+
+impl Component for Signposts {
+    type Command = SignpostCommand;
+
+    fn view(&self) -> Element<SignpostCommand> {
+        text(t!("lesson-off")).into_element()
+    }
+
+    fn run(&mut self, command: SignpostCommand, cx: &mut Cx<Self>) {
+        let SignpostCommand::Open = command;
+        // ANCHOR: pages
+        cx.open_settings("date-and-time");
+        cx.open_manual("service.toml(5)");
+        cx.open_help("backups");
+        cx.open_tool("monitor");
+        // ANCHOR_END: pages
+    }
+}
+
+#[test]
+fn each_page_is_opened_as_a_link() {
+    let mut app = TestApp::showing(Signposts);
+    app.run(SignpostCommand::Open);
+    let opened = app.opened_links();
+    let opened: Vec<&str> = opened.iter().map(|link| link.url().as_str()).collect();
+    let pages = ["settings://date-and-time", "manual://5/service.toml", "manual://help/backups"];
+    assert_eq!(opened, [&pages[..], &["tool://monitor"]].concat());
+}
+
 #[dukui::preview]
 fn app_picture() -> App {
     shown(Lesson::default, 300.0, 120.0)

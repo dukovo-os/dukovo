@@ -111,7 +111,7 @@ Name the page that says what a window does, and F1 and Help in the menus open
 it:
 
 ```rust
-Window::new(Backups::new()).help("backup(8)")
+{{#include ../../../userspace/programs/sdk/examples/src/guides/windows.rs:help}}
 ```
 
 A part of a window has a page of its own with the same call, as each page

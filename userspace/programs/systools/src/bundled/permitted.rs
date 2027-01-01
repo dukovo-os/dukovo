@@ -45,6 +45,7 @@ use crate::bundles::grants::{self, Grant, Said};
 use crate::bundles::minisign::PublicKey;
 use crate::bundles::protocol::Answer;
 use crate::bundles::registry::Installed;
+use crate::bundles::run::asks_a_person;
 use crate::bundles::uses;
 use crate::util;
 
@@ -61,6 +62,8 @@ struct Asks {
     list: String,
     name: String,
     asks: Vec<(Listed, Asked)>,
+    /// Those that no program keeps which a person runs.
+    services: Vec<&'static str>,
 }
 
 impl Asks {
@@ -68,11 +71,20 @@ impl Asks {
     /// list. What only an administrator gives, no app has yet.
     fn of(list: &str, manifest: &Manifest) -> Asks {
         let decided = LIST.iter().filter(|its| its.tier != Tier::Admin);
+        let as_it_runs = LIST.iter().filter(|p| matches!(p.tier, Tier::FirstUse | Tier::Warning));
         Asks {
             list: list.to_owned(),
             name: manifest.name.0.clone(),
             asks: decided.filter_map(|its| Some((its, asked_of(manifest, its.name)?))).collect(),
+            services: as_it_runs.map(|p| p.name).filter(|p| !asks_a_person(manifest, p)).collect(),
         }
+    }
+
+    /// Whether the person is shown `permission`. What the app's services alone
+    /// keep is an administrator's to set up (`bundle`'s [`asks_a_person`]), and
+    /// shows only to take back what the person `said` of it.
+    fn shows(&self, permission: &str, said: &[Grant]) -> bool {
+        !self.services.contains(&permission) || said.iter().any(|g| g.permission == permission)
     }
 }
 
@@ -91,7 +103,10 @@ impl Manifests {
                 Err(why) => {
                     eprintln!("bundled: {id}: Settings does not show what it may do: {why}");
                     let (list, name) = (list.clone(), id.clone());
-                    self.0.insert(id.clone(), Asks { list, name, asks: Vec::new() });
+                    self.0.insert(
+                        id.clone(),
+                        Asks { list, name, asks: Vec::new(), services: Vec::new() },
+                    );
                 }
             }
         }
@@ -167,7 +182,12 @@ fn app(id: &str, asks: &Asks, said: &[Grant], runs: &[Running], used: Option<&us
         name: asks.name.clone(),
         runs: !runs.is_empty(),
         opened: used.and_then(|used| day(used.opened)),
-        permissions: asks.asks.iter().map(permission).collect(),
+        permissions: asks
+            .asks
+            .iter()
+            .filter(|(listed, _)| asks.shows(listed.name, said))
+            .map(permission)
+            .collect(),
     }
 }
 

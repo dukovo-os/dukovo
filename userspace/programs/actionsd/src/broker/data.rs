@@ -334,7 +334,7 @@ impl Broker {
 
     /// Whoever asked on `asking`'s connection is gone.
     pub(super) fn data_left(&mut self, asking: &Asking, now: Now) {
-        self.withdraws_data(asking, now);
+        self.withdraws_data(asking, Canceler::Client, now);
         self.next_data(now);
     }
 
@@ -343,16 +343,17 @@ impl Broker {
     pub(super) fn stops_data(&mut self, why: &str, now: Now) {
         for conn in self.asking_that(|one| !matches!(one.at, At::Allowed)) {
             if let Some(asking) = self.takes_asking(conn) {
-                self.withdraws_data(&asking, now);
+                self.withdraws_data(&asking, Canceler::Stop, now);
                 self.fails(conn, why);
             }
         }
     }
 
-    fn withdraws_data(&mut self, asking: &Asking, now: Now) {
+    /// Takes the card of `asking` back, which `by` ended.
+    fn withdraws_data(&mut self, asking: &Asking, by: Canceler, now: Now) {
         let At::Card(card, waits) = &asking.at else { return };
         self.state.does.push(Does::Withdraw { card: *card });
-        let end = End::Canceled { by: Canceler::Client, why: None };
+        let end = End::Canceled { by, why: None };
         self.notes_data(asking, waits, None, end, now);
     }
 
@@ -363,7 +364,7 @@ impl Broker {
         let of = |one: &Asking| one.client == process && !matches!(one.at, At::Allowed);
         for conn in self.asking_that(of) {
             if let Some(asking) = self.takes_asking(conn) {
-                self.withdraws_data(&asking, now);
+                self.withdraws_data(&asking, Canceler::Client, now);
                 self.fails(conn, "the program that asked has ended");
             }
         }
@@ -385,10 +386,13 @@ impl Broker {
             args => format!("{} {args}", waits.program),
         };
         let (reach, folder) = (waits.reach.clone(), waits.folder.clone());
-        // Nobody answered, and nothing ran or it only read.
-        let is_quiet = answer.is_none()
-            && (!matches!(end, End::Done { .. })
-                || matches!(reach, Reach::Read | Reach::Snapshot(_)));
+        // Nobody answered, and nothing ran or it only read. What the person
+        // stopped is their own doing, and had a card.
+        let is_quiet = match end {
+            End::Done { .. } => matches!(reach, Reach::Read | Reach::Snapshot(_)),
+            End::Canceled { by: Canceler::Stop, .. } => false,
+            _ => true,
+        } && answer.is_none();
         let what = What::Data { reach, command, folder, answer, end };
         if is_quiet {
             return note_quiet(&mut self.state, by, Some(app), what, now);

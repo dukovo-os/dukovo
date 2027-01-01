@@ -82,7 +82,7 @@ the person scrolls away the rows stay where they are. `.tells_new(words)` then s
 with your words of how many rows came, and a press on it or the End key goes to them:
 
 ```rust
-list(Self::lines, Self::line).tells_new(|lines| t!("log-new-lines", count = lines))
+{{#include ../../../userspace/programs/sdk/examples/src/guides/lists.rs:log}}
 ```
 
 At the end, a screen reader says the same words, at most every ten seconds.

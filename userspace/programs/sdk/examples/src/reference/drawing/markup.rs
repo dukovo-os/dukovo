@@ -67,13 +67,11 @@ impl Component for Markup {
         .on_pointer(drawn)
         .describe(t!("markup-marks", count = self.marks.len()));
         // ANCHOR: crop_frame
-        // ANCHOR: CropFrame
         let frame = self.keep.map(|part| crop_frame(part, MarkupCommand::Keep));
         let sheet = stack![plan, paper, frame]
             .width(Length::Fixed(PLAN.width))
             .height(Length::Fixed(PLAN.height));
         let sheet = zoomable(sheet, &self.view, MarkupCommand::Zoom);
-        // ANCHOR_END: CropFrame
         // ANCHOR_END: crop_frame
         col![sheet, toggle(self.keep.is_some(), MarkupCommand::Crop)].padding(Space::Margin)
     }
@@ -95,9 +93,7 @@ impl Component for Markup {
                     mark.line_to(to);
                 }
             }
-            // ANCHOR: is_near
             MarkupCommand::Erase(at) => self.marks.retain(|mark| !mark.is_near(at, 8.0)),
-            // ANCHOR_END: is_near
         }
     }
 
