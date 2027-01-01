@@ -89,12 +89,23 @@ pub fn rustc_flags(ctx: &Ctx) -> Vec<String> {
 /// The flags that make a C compiler write the names of the checkout and
 /// the build directory in the place of their paths: one
 /// `-ffile-prefix-map` each. Clang and GCC take it for `__FILE__`,
-/// assertions and debug information alike. The crates' and the Rust
-/// sources' directories have no C in them.
+/// assertions and debug information alike. The ports, which these are for,
+/// read no C from the crates; what does takes [`crates_cc_flags`].
 pub fn cc_flags(ctx: &Ctx) -> Vec<String> {
+    c_maps(ctx, &[ROOT, TARGET])
+}
+
+/// [`cc_flags`] for the C that crates bring, which Cargo's home holds:
+/// tree-sitter's assertions name its sources (ADR 1358).
+pub fn crates_cc_flags(ctx: &Ctx) -> Vec<String> {
+    c_maps(ctx, &[ROOT, TARGET, CARGO_HOME])
+}
+
+/// One `-ffile-prefix-map` for each of [`maps`] whose name is in `names`.
+fn c_maps(ctx: &Ctx, names: &[&str]) -> Vec<String> {
     maps(ctx)
         .into_iter()
-        .filter(|(_, to)| matches!(*to, ROOT | TARGET))
+        .filter(|(_, to)| names.contains(to))
         .map(|(from, to)| format!("-ffile-prefix-map={}={to}", from.display()))
         .collect()
 }
@@ -148,6 +159,15 @@ mod tests {
         assert_eq!(flags.len(), 2);
         assert!(flags.contains(&"-ffile-prefix-map=/scratch/target=/dukovo-target".to_string()));
         assert!(flags.contains(&"-ffile-prefix-map=/work/dukovo=/dukovo".to_string()));
+    }
+
+    #[test]
+    fn the_c_of_a_crate_is_written_down_under_the_name_of_cargos_home() {
+        let ctx = ctx("/work/dukovo", "/work/dukovo/target");
+        let home = cargo_home().unwrap();
+        let named = format!("-ffile-prefix-map={}=/cargo", home.display());
+        assert!(crates_cc_flags(&ctx).contains(&named));
+        assert!(!cc_flags(&ctx).contains(&named));
     }
 
     #[test]
