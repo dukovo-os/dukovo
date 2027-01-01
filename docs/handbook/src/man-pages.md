@@ -62,6 +62,7 @@ for section 2, which `ridlc` generates from the interface definitions in
 | `notifyd(8)`, `notify-send(1)`, `notifications(1)` | Notifications: sending them, how they are kept and shown, listing them, and choosing which show |
 | `alertd(8)`, `alerts(8)`, `alerts.toml(5)` | Alerts: what raises one and what is told, the notice at sign-in, email and webhooks with their retries, the command that lists, tests, raises and clears them, and the file that names where alerts go |
 | `report(1)`, `reportd(8)`, `report.toml(5)`, `radix-crashes(4)` | Problem reports: the questions and the preview, saving a report to a file or handing it to a phone, the service that keeps the crashes and sends the reports, the file that names the server and the security team's keys, and the kernel's records of crashes; hardware profiles go through the same service and file ([Sharing a hardware profile](hardware-check.md#sharing-a-hardware-profile)) |
+| `dukovo-pkcs11(7)` | The PKCS #11 module for smart cards: its path, which programs take it, how the PIN is asked, and what to do when a card or its keys are not listed |
 | `dukovo-privacy(7)` | The privacy promise: what Dukovo keeps on the machine and what it sends on its own |
 | `rtrace(1)` | Tracing a process's system calls and capability messages |
 | `dukui(1)`, `dukovo-font-index(5)` | Writing, building and opening a DukUI app on a development machine, and the index of the system's fonts that DukUI programs read |
