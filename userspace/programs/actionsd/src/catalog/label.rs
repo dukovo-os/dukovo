@@ -256,10 +256,9 @@ fn formatted(
     (errors.is_empty() && (written.is_ok() || out.full)).then_some(out.text)
 }
 
-/// What `work`, of the Fluent crates, gives, or nothing when it panics: they
-/// do on some files, and a file is the app's. The parser slices a character
-/// apart after a short `\u` escape, and the resolver gives up on a placeable
-/// in a placeable once it followed 100.
+/// What `work`, of the Fluent crates, gives, or nothing when it panics: a
+/// file is the app's, and no app may end the service. The panics that were
+/// found are mended (patches/crates.toml); this is for those that were not.
 fn unpanicked<T>(work: impl FnOnce() -> T) -> Option<T> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).ok()
 }
@@ -570,8 +569,8 @@ mod tests {
     }
 
     #[test]
-    fn a_file_on_which_the_fluent_crates_panic_says_nothing() {
-        // A character cut apart, and a nested placeable after 100 others.
+    fn a_file_on_which_the_fluent_crates_panicked_says_nothing() {
+        // An escape cut short, and a nested placeable after 100 others.
         let short = "a = {\"\\u0\u{e9}\"}\n";
         let many = format!("big = {}\na = {{{{ big }}}}\n", "{\"x\"}\n ".repeat(100));
         for text in [short.to_owned(), many] {
