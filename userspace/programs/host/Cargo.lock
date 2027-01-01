@@ -9027,6 +9027,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ssh-agent"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "accounts",
+ "getrandom 0.4.3",
+ "rsa",
+ "sha2 0.11.1",
+ "signature",
+ "ssh-key",
+ "sysapi",
+ "zeroize",
+]
+
+[[package]]
 name = "ssh-cipher"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

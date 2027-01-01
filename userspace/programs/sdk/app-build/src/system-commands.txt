@@ -353,6 +353,7 @@ ss
 ssh
 ssh-add
 ssh-agent
+ssh-agent-keyring
 ssh-askpass-keyring
 ssh-keygen
 ssh-keyscan
