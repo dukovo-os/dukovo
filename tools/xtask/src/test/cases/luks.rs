@@ -10,7 +10,7 @@
 //! bytes over a lock and an unlock, with a passphrase added and the first one
 //! removed between them. The third holds a swap area once it is encrypted
 //! and unlocked, as the swap partition of an encrypted system does (ADR
-//! 0978): *swaptest* fills more memory than the machine has and gets it all
+//! 0978): *swaptest* fills more memory than is free and gets it all
 //! back.
 //!
 //! On the host, QEMU's tools must decrypt the stick and mtools find in it both
@@ -86,8 +86,11 @@ const LUKS_DISKS: &[Disk] = &[
 
 /// The third disk's size: more than what swaptest swaps out.
 const SWAP_KIB: u64 = 3 << 19;
-/// The MiB swaptest fills, of the 1,024 the machine has.
-const FILLED_MIB: u64 = 1152;
+/// The MiB swaptest fills: twice what the machine has left for programs, as
+/// the system itself is in memory here. Up to three quarters of that are then
+/// there a second time, a child's own, and the services want some too: all of
+/// it must fit in memory and the area together.
+const FILLED_MIB: u64 = 768;
 /// Where the data of a LUKS2 volume that *encrypt* makes starts.
 const DATA: u64 = 16 << 20;
 
@@ -363,8 +366,7 @@ fn swapped_encrypted(disk: &DiskImage, _log: &str) -> Result<(), String> {
             written += u64::from(page.iter().any(|&byte| byte != 0));
         }
     }
-    // What the machine's memory has no room for, at the least.
-    if written * 4096 < (FILLED_MIB - 1024) << 20 {
+    if written * 4096 < (FILLED_MIB / 4) << 20 {
         return Err(format!("only {written} pages were swapped out to {shown}"));
     }
     Ok(())

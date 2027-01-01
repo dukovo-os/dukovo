@@ -329,6 +329,10 @@ fn stop(victim: &DomainRef) {
         radix_vfs::unwritten::held_pages()
     );
     warn!("Out of memory: pages held: {Holders}");
+    let (slots, used) = crate::swap::totals();
+    if slots > 0 {
+        warn!("Out of memory: {used} of {slots} pages of swap are in use");
+    }
     warn!("Out of memory: pages in use by domain: {Largest}");
     STOPS.fetch_add(1, Ordering::AcqRel);
     STOPPED_AT.store(sched::now_ns(), Ordering::Relaxed);
