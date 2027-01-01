@@ -214,12 +214,12 @@ fn lifecycle_of(user: &User, asker: u32) -> Option<Lifecycle> {
 
 /// A key of `authorized_keys`.
 #[derive(Debug, PartialEq, Eq, Serialize)]
-struct Key {
+pub(super) struct Key {
     /// Its kind, as SSH names it.
     #[serde(rename = "type")]
-    algorithm: String,
-    comment: String,
-    fingerprint: String,
+    pub(super) algorithm: String,
+    pub(super) comment: String,
+    pub(super) fingerprint: String,
     /// Its line in the file.
     line: usize,
     /// Whether options come before it: authd passes such a line over.
@@ -241,7 +241,7 @@ struct Session {
 }
 
 /// The keys the file `text` holds.
-fn keys_of(text: &str) -> Vec<Key> {
+pub(super) fn keys_of(text: &str) -> Vec<Key> {
     sshkeys::entries(text)
         .into_iter()
         .map(|e| Key {

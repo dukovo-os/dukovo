@@ -70,6 +70,7 @@ use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 use accounts::request::{Answer, Request};
+use accounts::security_keys::{KeyUse, words as key_proof};
 use accounts::wipe;
 use sysapi::fd::Standard;
 use sysapi::signal::{self, Caught};
@@ -474,6 +475,40 @@ fn offer(failure: &Failure) -> Result<Option<Next>, Fail> {
     }
 }
 
+/// Whether somebody signs in to this computer with a security key or card.
+/// It is asked about everyone, not `name`'s account: a sign-in does not show
+/// whether there is such an account, or how its person signs in.
+fn keys_sign_in() -> bool {
+    matches!(ask(&Request::SecurityKeys { name: String::new() }), Ok(Answer::Done(text)) if text == "yes")
+}
+
+/// Whether `name`'s password is empty, so that Enter alone is right.
+fn has_empty_password(name: &str) -> bool {
+    let read = std::fs::read_to_string(accounts::PASSWORDS).unwrap_or_default();
+    accounts::passwords(&read).entries().any(|p| p.name == name && p.hash.is_empty())
+}
+
+/// What signs `name` in, asked on the terminal: their password, or the ticket
+/// for a proof by their security key or card. None when the question was
+/// stopped, and the reason when the key's proof was refused.
+fn password_or_ticket(name: &str) -> Result<Result<Option<Vec<u8>>, String>, Fail> {
+    let keys = keys_sign_in();
+    let prompt = if keys { "Password, or Enter to use your security key: " } else { "Password: " };
+    let Ok(password) = Input::Terminal.password(prompt) else { return Ok(Ok(None)) };
+    if !keys || !password.is_empty() || has_empty_password(name) {
+        return Ok(Ok(Some(password)));
+    }
+    let Ok(pin) = Input::Terminal.password(key_proof::PIN) else { return Ok(Ok(None)) };
+    println!("{}", key_proof::TOUCH);
+    let mut request = Request::KeyProof { name: name.into(), purpose: KeyUse::SignIn, pin };
+    let answer = ask(&request);
+    request.wipe();
+    Ok(match answer? {
+        Answer::Done(ticket) => Ok(Some(ticket.into_bytes())),
+        Answer::Refused(why) => Err(why),
+    })
+}
+
 /// The sign-in at a console: name and password until a session starts
 /// and ends.
 fn console() -> Result<i32, Fail> {
@@ -514,7 +549,15 @@ fn console() -> Result<i32, Fail> {
             offered = command.is_some();
             continue;
         }
-        let Ok(password) = Input::Terminal.password("Password: ") else { return Ok(1) };
+        let password = match password_or_ticket(&name)? {
+            Ok(Some(password)) => password,
+            Ok(None) => return Ok(1),
+            Err(why) => {
+                println!("{}.\n", capitalized(&why));
+                offered = command.is_some();
+                continue;
+            }
+        };
         match sign_in(name, password, command)? {
             Ok(()) => return Ok(0),
             Err(why) => {

@@ -158,6 +158,10 @@ pub struct Panel {
     /// The lines under the field: a wrong password, a wait, a refusal,
     /// Caps Lock, the keyboard's layout.
     pub lines: Vec<Line>,
+    /// The link under the field to the other way to prove who one is, if
+    /// there is one: [`Button::UseSecurityKey`], or back,
+    /// [`Button::UseYourPassword`].
+    pub other_way: Option<Button>,
     /// Whether the field takes nothing until the secure key is pressed
     /// (`secure-key = "required"`): the panel says to press it.
     pub needs_secure_key: bool,
@@ -326,6 +330,9 @@ pub struct Prompt {
     /// For a locked drive, what else there is to say about its key; the
     /// drive's picture then stands in place of the shield.
     pub key: Option<DriveKey>,
+    /// The link under the lines to the other way to prove who one is, as
+    /// [`Panel::other_way`].
+    pub other_way: Option<Button>,
     /// What went wrong, and Caps Lock.
     pub lines: Vec<Line>,
     /// The answers, in order, each a button.
@@ -493,6 +500,8 @@ pub enum Field {
     Passphrase,
     /// The PIN of the system's disk.
     Pin,
+    /// The PIN of a person's security key or card.
+    SecurityKeyPin,
 }
 
 impl Field {
@@ -510,6 +519,7 @@ impl Field {
             Field::RecoveryKey => "The 48 digits of the recovery key",
             Field::Passphrase => "Passphrase or recovery key",
             Field::Pin => "PIN",
+            Field::SecurityKeyPin => "Security key PIN",
         }
     }
 }
@@ -569,6 +579,10 @@ pub enum Button {
     UsePassword,
     /// Type the PIN of the system's disk and not its passphrase.
     UsePin,
+    /// Prove who one is with a security key or card and not the password.
+    UseSecurityKey,
+    /// Type the password and not a security key's PIN.
+    UseYourPassword,
     /// Show what is typed.
     Show,
     /// Show dots again.
@@ -609,6 +623,8 @@ impl Button {
             Button::UseRecoveryKey => "Use the recovery key instead",
             Button::UsePassword => "Use the password instead",
             Button::UsePin => "Use the PIN",
+            Button::UseSecurityKey => "Use a security key",
+            Button::UseYourPassword => "Use your password",
             Button::Show => "Show",
             Button::Hide => "Hide",
         }
@@ -694,6 +710,13 @@ impl PowerItem {
             PowerItem::Restart => "Restart",
         }
     }
+}
+
+/// The control of the link `to` the other way to prove who one is. While
+/// authd checks what was given it leads only back from a key: one that blinks
+/// is not waited for by somebody who cannot find it.
+pub(crate) fn other_way(to: Option<Button>, checking: bool) -> Option<Control> {
+    to.filter(|to| !checking || *to == Button::UseYourPassword).map(Control::Button)
 }
 
 impl View {
@@ -816,6 +839,7 @@ impl Page {
             Page::Unfinished(page) => page.choices().map(Control::Button).to_vec(),
             Page::Prompt(prompt) => {
                 let mut controls = Vec::new();
+                let link = other_way(prompt.other_way, prompt.checking);
                 if prompt.command.as_ref().is_some_and(|command| command.cut) {
                     controls.push(Control::Button(Button::ShowAll));
                 }
@@ -827,6 +851,9 @@ impl Page {
                         controls.extend(key.keep.map(|_| Control::Keep));
                         controls.extend(key.instead.map(Control::Button));
                     }
+                }
+                controls.extend(link);
+                if !prompt.checking {
                     controls.extend(prompt.choices.iter().copied().map(Control::Button));
                     controls.extend(prompt.keyboard.as_ref().map(|_| Control::Layout));
                 }
@@ -858,6 +885,9 @@ impl Panel {
                 (Entry::Button, Purpose::Unlock) => controls.push(Control::Button(Button::Unlock)),
                 (Entry::AskForTime, _) => controls.push(Control::Button(Button::AskForTime)),
             }
+        }
+        if !self.needs_secure_key {
+            controls.extend(other_way(self.other_way, self.checking));
         }
         match self.purpose {
             Purpose::SignIn if self.back => controls.push(Control::Button(Button::Back)),
@@ -909,6 +939,7 @@ mod tests {
                 text: FieldText::Hidden(0),
             }),
             lines: Vec::new(),
+            other_way: None,
             needs_secure_key: false,
             checking: false,
             back: true,
@@ -1026,6 +1057,23 @@ mod tests {
         hidden.back = false;
         hidden.name = Some(FieldView { field: Field::Name, text: FieldText::Shown(String::new()) });
         assert_eq!(hidden.controls(), [Control::Field(Field::Name), field, Control::Go]);
+    }
+
+    #[test]
+    fn a_key_that_is_asked_may_be_left_for_the_password_and_nothing_else() {
+        let (field, go) = (Control::Field(Field::Password), Control::Go);
+        let (to_key, to_password) = (Button::UseSecurityKey, Button::UseYourPassword);
+        let back = Control::Button(Button::Back);
+        let mut panel = panel(Purpose::SignIn);
+        panel.other_way = Some(to_key);
+        assert_eq!(panel.controls(), [field, go, Control::Button(to_key), back]);
+        // A password that authd checks is not left.
+        panel.checking = true;
+        assert_eq!(panel.controls(), [back]);
+        panel.other_way = Some(to_password);
+        assert_eq!(panel.controls(), [Control::Button(to_password), back]);
+        (panel.checking, panel.needs_secure_key) = (false, true);
+        assert_eq!(panel.controls(), [back]);
     }
 
     #[test]

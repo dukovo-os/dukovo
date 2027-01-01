@@ -236,6 +236,7 @@ impl Asking {
             warning: false,
             password: Some(FieldView { field: field_of(what), text: self.field_text() }),
             key: None,
+            other_way: None,
             lines,
             choices,
             checking: self.trying,

@@ -41,6 +41,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io;
+use std::path::Path;
 use std::time::{Instant, SystemTime};
 
 use accounts::User;
@@ -531,6 +532,11 @@ impl Authd {
         if let Err(why) = self.open_keyring(files, user, password) {
             eprintln!("authd: keyring of {}: {why}", user.name);
         }
+    }
+
+    /// Whether the account numbered `owner` has a keyring that is not open.
+    pub(super) fn keyring_is_locked(&self, owner: u32) -> bool {
+        !self.keyrings.contains_key(&owner) && Path::new(&path(owner)).exists()
     }
 
     /// Opens a keyring for the guest `user` that lives in memory alone and

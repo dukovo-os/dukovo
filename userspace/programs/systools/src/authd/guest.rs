@@ -149,12 +149,14 @@ pub(super) fn refuses(request: &Request, files: &Files, peer: Peer) -> Option<&'
         {
             Some(AT_THE_SCREEN_ALONE)
         }
-        Request::Check { name, .. }
+        Request::Check { name, .. } | Request::KeyProof { name, .. }
             if (root || own || screens::is_sessiond(files, peer)) && named(name) =>
         {
             Some(NO_PASSWORD)
         }
-        Request::Passwd { name, .. } | Request::SharePassword { name, .. }
+        Request::Passwd { name, .. }
+        | Request::SharePassword { name, .. }
+        | Request::SecurityKeyAdd { name, .. }
             if (root || own) && named(name) =>
         {
             Some(NO_PASSWORD)

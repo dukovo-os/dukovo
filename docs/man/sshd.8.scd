@@ -57,8 +57,12 @@ ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI... alice@laptop
 
 *ssh-copy-id* on the other computer, or copying its
 _~/.ssh/id_ed25519.pub_ into that file, adds one. Keys of the kinds *ssh-ed25519*,
-*ecdsa-sha2-nistp256* and *ecdsa-sha2-nistp384* are taken; RSA keys,
-P-521 keys, security keys (*sk-*) and certificates are not. A line
+*ecdsa-sha2-nistp256* and *ecdsa-sha2-nistp384* are taken, and those that a
+security key holds, *sk-ssh-ed25519@openssh.com* and
+*sk-ecdsa-sha2-nistp256@openssh.com*, which *ssh-keygen -t ed25519-sk* and
+*-t ecdsa-sk* make on the other computer. A security key has to be touched
+at each sign-in: a signature that does not say so signs nobody in. RSA keys,
+P-521 keys and certificates are not taken. A line
 with options before its key, such as *from=* or *command=*, is passed
 over, and the log says so: sshd honours none of them yet.
 

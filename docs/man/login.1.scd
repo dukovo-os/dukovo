@@ -28,6 +28,23 @@ shell, acting for their user and groups, in their home. login then
 waits, holding nothing of the terminal, until the session ends, and
 ends too; consoled clears the console and starts it again.
 
+Once anyone on this computer signs in with a security key or smart card
+(*user*(8), *SECURITY KEYS AND CARDS*), the question is *Password, or Enter to
+use your security key:* for every name, so that it does not show who has one.
+Enter alone then asks for the PIN of the security key or card, and Enter alone
+at that for the key's own fingerprint reader, and says when to touch it:
+
+```
+Name: alice
+Password, or Enter to use your security key:
+Security key PIN, or Enter to use its fingerprint reader:
+Plug in your security key if it is not, and touch it when it blinks.
+```
+
+For an account whose password is empty, Enter signs in as ever. The password
+works as well as the key. After a sign-in with a key the keyring is locked, and
+the session says once that *keyring unlock* opens it.
+
 A wrong name or password is answered, after a wait that grows with
 each wrong one in a row, with *The name or the password is wrong.*,
 whichever it was, and the name is asked again. The right password of a

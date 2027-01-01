@@ -30,7 +30,7 @@ use crate::view::{
     Aid, Battery, Button, ChangePassword, Command, Control, DriveKey, Entry, Field, FieldText,
     FieldView, Files, Line as Words, Mark, NewPassword, Note, PERSON_PICTURE, POWER_MENU, Page,
     Panel, People, Person, PowerCheck, PowerItem, Prompt, Purpose, Secure, TILE_PICTURE,
-    TILES_SHOWN, Unfinished, View,
+    TILES_SHOWN, Unfinished, View, other_way,
 };
 
 /// What the password panel says where the secure key has to be pressed
@@ -59,9 +59,12 @@ const PROMPT_COLUMN: i32 = 92;
 /// in points.
 const FILES_INDENT: i32 = 16;
 
-/// How tall each of the rows under the field for a drive's key is, in
-/// points.
+/// How tall each of the rows under the field for a drive's key is, and that
+/// of a link to another way to answer, in points.
 const KEY_ROW: i32 = 30;
+
+/// The size of the words in those rows, in tenths of a point.
+const LINK_SIZE: i32 = 155;
 
 /// The colors of the box in a prompt that shows a command or files.
 const BOX_GROUND: u32 = 0x0b_121d;
@@ -848,6 +851,11 @@ impl<'a> Scene<'a> {
                 y += height + self.p(12);
             }
             y = self.entry(&panel.entry_of(), (left, y), (width - go_width, go_width, height), on);
+            if let Some(way) = panel.other_way {
+                let wide = self.width(self.fine(LINK_SIZE, 400), way.words());
+                self.link(way, (mid - wide / 2, y + self.p(6)), panel.checking);
+                y += self.p(6) + self.p(KEY_ROW);
+            }
         }
         y += self.p(12);
         for line in &panel.lines {
@@ -1243,6 +1251,9 @@ impl<'a> Scene<'a> {
             let rows = usize::from(key.keep.is_some()) + usize::from(key.instead.is_some());
             height += self.p(8) + rows as i32 * self.p(KEY_ROW);
         }
+        if prompt.other_way.is_some() {
+            height += self.p(8) + self.p(KEY_ROW);
+        }
         height + self.p(20)
     }
 
@@ -1352,12 +1363,15 @@ impl<'a> Scene<'a> {
         if let Some(key) = &prompt.key {
             self.drive_key(*key, (left, y + self.p(8)), !prompt.checking);
         }
+        if let Some(way) = prompt.other_way {
+            self.link(way, (left, y + self.p(8)), prompt.checking);
+        }
     }
 
     /// The rows under the field for a drive's key, from `at` on: the tick
     /// box, and what asks for the other key.
     fn drive_key(&mut self, key: DriveKey, at: (i32, i32), on: bool) {
-        let (face, row) = (self.fine(155, 400), self.p(KEY_ROW));
+        let (face, row) = (self.fine(LINK_SIZE, 400), self.p(KEY_ROW));
         let (left, mut y) = at;
         if let Some(kept) = key.keep {
             let side = self.p(18);
@@ -1390,20 +1404,26 @@ impl<'a> Scene<'a> {
             y += row;
         }
         if let Some(button) = key.instead {
-            let words = button.words();
-            let rect = Rect::new(left, y, self.width(face, words), row);
-            let ink = if self.palette.high { self.palette.text } else { self.palette.ring };
-            let top = middle(self.letters, face, y, row);
-            self.put((left, top), face, words, ink);
-            if self.palette.high {
-                let under = Rect::new(left, top + self.rows(face), rect.w, self.hairline());
-                self.canvas.fill(under, ink);
-            }
-            if !on {
-                self.dim(rect);
-            }
-            self.register(Control::Button(button), rect, self.p(3));
+            self.link(button, (left, y), !on);
         }
+    }
+
+    /// The button `button` as a link, in a row of its own from `at` on, and
+    /// dimmed where it does nothing while authd is `checking`.
+    fn link(&mut self, button: Button, at: (i32, i32), checking: bool) {
+        let (face, row, words) = (self.fine(LINK_SIZE, 400), self.p(KEY_ROW), button.words());
+        let rect = Rect::new(at.0, at.1, self.width(face, words), row);
+        let ink = if self.palette.high { self.palette.text } else { self.palette.ring };
+        let top = middle(self.letters, face, rect.y, row);
+        self.put((rect.x, top), face, words, ink);
+        if self.palette.high {
+            let under = Rect::new(rect.x, top + self.rows(face), rect.w, self.hairline());
+            self.canvas.fill(under, ink);
+        }
+        if other_way(Some(button), checking).is_none() {
+            self.dim(rect);
+        }
+        self.register(Control::Button(button), rect, self.p(3));
     }
 
     /// The box of a prompt's command from `at`, and Show all beside it
@@ -2029,6 +2049,7 @@ mod tests {
             name: None,
             password: entry,
             lines: lines(),
+            other_way: None,
             needs_secure_key: false,
             checking: false,
             back: true,
@@ -2046,6 +2067,7 @@ mod tests {
             warning: false,
             password: Some(hidden(Field::Password, 11)),
             key: None,
+            other_way: None,
             lines: Vec::new(),
             choices: choices.to_vec(),
             checking: false,
@@ -2080,6 +2102,20 @@ mod tests {
         key.key = Some(DriveKey { keep: Some(false), instead: Some(Button::UsePassword) });
         key.lines = vec![Words { mark: Mark::Wrong, words: "Group 3 is not right.".into() }];
         [password, key]
+    }
+
+    /// The prompts of somebody who has a security key: for the password, for
+    /// the key's PIN after a wrong one, and while the key is asked.
+    fn with_a_key() -> [Prompt; 3] {
+        let choices = [Button::Allow, Button::Cancel];
+        let mut password = prompt(Some(("service restart sshd", false)), &choices);
+        password.other_way = Some(Button::UseSecurityKey);
+        let mut pin = password.clone();
+        pin.other_way = Some(Button::UseYourPassword);
+        pin.password = Some(hidden(Field::SecurityKeyPin, 4));
+        pin.lines = lines();
+        let asked = Prompt { checking: true, ..pin.clone() };
+        [password, pin, asked]
     }
 
     /// The longest prompts for files that authd writes, the password wrong
@@ -2173,6 +2209,7 @@ mod tests {
         .into_iter()
         .chain(long_files())
         .chain(drives())
+        .chain(with_a_key())
         .map(Page::Prompt)
         .collect()
     }
@@ -2196,6 +2233,16 @@ mod tests {
             panel.back = false;
             panel.name =
                 Some(FieldView { field: Field::Name, text: FieldText::Shown("ana".into()) });
+        }
+        let mut by_key = panel(Purpose::SignIn, password.clone());
+        let mut asked = panel(Purpose::Unlock, Entry::Field(hidden(Field::SecurityKeyPin, 0)));
+        for (page, way) in [
+            (&mut by_key, Button::UseSecurityKey),
+            (&mut hidden_list, Button::UseSecurityKey),
+            (&mut asked, Button::UseYourPassword),
+        ] {
+            let Page::Panel(panel) = page else { unreachable!() };
+            (panel.other_way, panel.checking) = (Some(way), way == Button::UseYourPassword);
         }
         let administrator = [
             FieldView { field: Field::AdministratorName, text: FieldText::Shown("ana".into()) },
@@ -2250,6 +2297,8 @@ mod tests {
                 button: Some(Button::TryAgain),
             }),
             Page::Note(Note { words: "The desktop is starting.".into(), button: None }),
+            by_key,
+            asked,
         ];
         let unfinished = Page::Unfinished(Unfinished {
             heading: "Copying 214 files is not finished".into(),

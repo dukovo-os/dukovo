@@ -95,6 +95,10 @@
 //! ask-time-for\0kim\030\0secret\0
 //! screen-start\0alice\0auto\0
 //! screen-start\0alice\0asked\0terminal\0
+//! security-keys\0alice\0
+//! security-key-add\0alice\0secret\0security-key\0Blue key\0sign-in,elevate\0her PIN\0\0
+//! security-key-remove\0alice\02\0
+//! key-proof\0alice\0elevate\0her PIN\0
 //! ```
 //!
 //! The web console's requests, `console` and a verb, are in
@@ -144,6 +148,13 @@
 //! [`stopped`]'s line when the command stops and [`ended`]'s when it
 //! ends, and reads [`signal`]'s and [`CONTINUE`] lines from the pipe.
 //!
+//! The requests of security keys and smart cards (ADR 0990) ask keysd(8),
+//! and are answered once the person touched the key, 90 seconds later at
+//! most. A `key-proof` is answered `ok` and a ticket, which goes where the
+//! password goes in the request that it is for, once, within a minute:
+//! `session`, `screen-session`, `screen-unlock`, `check`, `elevate`,
+//! `unlock`, and what the consoles' and the secure screen's prompts answer.
+//!
 //! The screen sessions' requests (ADR 1120) are sessiond's, which runs
 //! as the account [`SESSION`](crate::SESSION), and their answers are in
 //! [`screens`](crate::screens). A `screen-session` or
@@ -168,6 +179,7 @@ use crate::item::About;
 use crate::lifecycle::LifecycleChange;
 use crate::managed::{self, AiActions, Allows, Installs, Places, RulesChange};
 use crate::policy::{self, Policy};
+use crate::security_keys::{KeyKind, KeyUse};
 use crate::wipe;
 
 /// The hexadecimal of `bytes`.
@@ -205,9 +217,14 @@ pub const JOB_TEXT_MAX: usize = 160 * 1024;
 pub const SSH_COMMAND_MAX: usize = 32 * 1024;
 
 /// The kinds of key whose signatures authd checks for an SSH sign-in
-/// (ADR 0347).
-pub const SSH_KEY_ALGORITHMS: &[&str] =
-    &["ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384"];
+/// (ADR 0347). The last two are a security key's (ADR 0990).
+pub const SSH_KEY_ALGORITHMS: &[&str] = &[
+    "ssh-ed25519",
+    "ecdsa-sha2-nistp256",
+    "ecdsa-sha2-nistp384",
+    "sk-ssh-ed25519@openssh.com",
+    "sk-ecdsa-sha2-nistp256@openssh.com",
+];
 
 /// The longest value of a language setting an SSH session takes.
 pub const SSH_SETTING_MAX: usize = 256;
@@ -405,6 +422,56 @@ pub enum Request {
         name: String,
         /// The token's name.
         token: String,
+    },
+    /// Account `name`'s security keys and smart cards, answered as
+    /// [`KeysShown`](crate::security_keys::KeysShown) writes them: root's to
+    /// ask, sessiond's, and their own. With no name, whether anyone of this
+    /// computer signs in with one, `ok yes` or `ok no`, which a sign-in that
+    /// takes typed names asks, as it may not show who has one: root's and
+    /// sessiond's.
+    SecurityKeys {
+        /// The account, or nothing.
+        name: String,
+    },
+    /// Register the security key that is plugged in, or a key of the card
+    /// that is, as account `name`'s: their own to ask, at the computer, with
+    /// their password, or root's with none. It is answered once the key was
+    /// touched, `ok` and its number.
+    SecurityKeyAdd {
+        /// The account.
+        name: String,
+        /// Its password; empty from root.
+        password: Vec<u8>,
+        /// What is added.
+        kind: KeyKind,
+        /// What the person calls it ([`label_ok`](crate::security_keys::label_ok)).
+        label: String,
+        /// What it stands in for the password at.
+        uses: Vec<KeyUse>,
+        /// Its PIN, or nothing for a security key that checks a finger.
+        pin: Vec<u8>,
+        /// The public half of the card's key, a DER SubjectPublicKeyInfo;
+        /// empty for a security key, which makes one.
+        card_key: Vec<u8>,
+    },
+    /// Remove account `name`'s key `number`: their own to ask, or root's.
+    SecurityKeyRemove {
+        /// The account.
+        name: String,
+        /// The key's number.
+        number: u32,
+    },
+    /// Have one of account `name`'s keys prove that they are at the computer,
+    /// for `purpose`: the sign-in programs' and the trusted prompts' to ask,
+    /// and their own where no trusted prompt asks for the password. It is
+    /// answered once the key was touched, `ok` and a ticket.
+    KeyProof {
+        /// The account.
+        name: String,
+        /// What the ticket is for.
+        purpose: KeyUse,
+        /// The key's PIN, or nothing for one that checks a finger.
+        pin: Vec<u8>,
     },
     /// Hang up, or kill, account `name`'s session at the machine whose
     /// leader is process `session`: one that authd started for it, at a
@@ -2246,6 +2313,29 @@ impl Request {
             Request::TokenRemoveOf { name, token } => {
                 vec![b"token-remove-of", name.as_bytes(), token.as_bytes()]
             }
+            Request::SecurityKeys { name } => vec![b"security-keys", name.as_bytes()],
+            Request::SecurityKeyAdd { name, password, kind, label, uses, pin, card_key } => {
+                hexed = [KeyUse::words(uses), hex(card_key), String::new()];
+                let (uses, card_key) = (hexed[0].as_bytes(), hexed[1].as_bytes());
+                let (name, kind) = (name.as_bytes(), kind.word().as_bytes());
+                vec![
+                    b"security-key-add",
+                    name,
+                    password,
+                    kind,
+                    label.as_bytes(),
+                    uses,
+                    pin,
+                    card_key,
+                ]
+            }
+            Request::SecurityKeyRemove { name, number: key } => {
+                number = key.to_string();
+                vec![b"security-key-remove", name.as_bytes(), number.as_bytes()]
+            }
+            Request::KeyProof { name, purpose, pin } => {
+                vec![b"key-proof", name.as_bytes(), purpose.word().as_bytes(), pin]
+            }
             Request::EndSession { name, session, kill } => {
                 number = session.to_string();
                 let signal: &[u8] = if *kill { b"kill" } else { b"hang-up" };
@@ -2748,6 +2838,27 @@ impl Request {
             [b"token-remove-of", name, token] => {
                 Ok(Request::TokenRemoveOf { name: text(name)?, token: text(token)? })
             }
+            [b"security-keys", name] => Ok(Request::SecurityKeys { name: text(name)? }),
+            [b"security-key-add", name, password, kind, label, uses, pin, card_key] => {
+                Ok(Request::SecurityKeyAdd {
+                    name: text(name)?,
+                    password: password.to_vec(),
+                    kind: KeyKind::of(&text(kind)?).ok_or_else(malformed)?,
+                    label: text(label)?,
+                    uses: KeyUse::list(&text(uses)?).ok_or_else(malformed)?,
+                    pin: pin.to_vec(),
+                    card_key: unhex(&text(card_key)?).ok_or_else(malformed)?,
+                })
+            }
+            [b"security-key-remove", name, number] => Ok(Request::SecurityKeyRemove {
+                name: text(name)?,
+                number: text(number)?.parse().map_err(|_| malformed())?,
+            }),
+            [b"key-proof", name, purpose, pin] => Ok(Request::KeyProof {
+                name: text(name)?,
+                purpose: KeyUse::of(&text(purpose)?).ok_or_else(malformed)?,
+                pin: pin.to_vec(),
+            }),
             [b"end-session", name, session, signal] => {
                 let kill = match signal {
                     b"kill" => true,
@@ -3358,6 +3469,11 @@ impl Request {
             | Request::ScreenUnlock { password, .. }
             | Request::AskTimeFor { password, .. }
             | Request::Reset { password, .. } => wipe(password),
+            Request::SecurityKeyAdd { password, pin, .. } => {
+                wipe(password);
+                wipe(pin);
+            }
+            Request::KeyProof { pin, .. } => wipe(pin),
             Request::ScreenNewPassword { ticket, new } => {
                 wipe(ticket);
                 wipe(new);
@@ -3418,6 +3534,8 @@ impl Request {
             | Request::StepsOf { .. }
             | Request::StepsReset { .. }
             | Request::TokenRemoveOf { .. }
+            | Request::SecurityKeys { .. }
+            | Request::SecurityKeyRemove { .. }
             | Request::EndSession { .. }
             | Request::Remove { .. }
             | Request::Service { .. }
@@ -3501,6 +3619,17 @@ impl std::fmt::Debug for Request {
             Request::StepsReset { name } => write!(f, "StepsReset {{ name: {name:?} }}"),
             Request::TokenRemoveOf { name, token } => {
                 write!(f, "TokenRemoveOf {{ name: {name:?}, token: {token:?} }}")
+            }
+            Request::SecurityKeys { name } => write!(f, "SecurityKeys {{ name: {name:?} }}"),
+            Request::SecurityKeyAdd { name, kind, label, uses, .. } => {
+                let (kind, uses) = (kind.word(), KeyUse::words(uses));
+                write!(f, "SecurityKeyAdd {{ name: {name:?}, {kind} {label:?} for {uses} }}")
+            }
+            Request::SecurityKeyRemove { name, number } => {
+                write!(f, "SecurityKeyRemove {{ name: {name:?}, number: {number} }}")
+            }
+            Request::KeyProof { name, purpose, .. } => {
+                write!(f, "KeyProof {{ name: {name:?}, purpose: {} }}", purpose.word())
             }
             Request::EndSession { name, session, kill } => {
                 write!(f, "EndSession {{ name: {name:?}, session: {session}, kill: {kill} }}")
@@ -4070,6 +4199,13 @@ pub enum Prompt {
         /// Its words, one line of at most [`PROMPT_SHOWN_MAX`] characters.
         text: String,
     },
+    /// Prompt `id`, whose line comes next, may be answered with a security
+    /// key or card as well as with the password (ADR 0990): the prompter has
+    /// [`Request::KeyProof`] ask it, and answers with the ticket it gets.
+    Key {
+        /// The prompt's number.
+        id: u64,
+    },
     /// Prompt `id` is no longer wanted: its asker went away.
     Done {
         /// The prompt's number.
@@ -4121,6 +4257,7 @@ impl Prompt {
                 let (name, question, text) = (word(name), question.word(), line(text));
                 format!("screen-choose {id} {session} {name} {question} {text}\n")
             }
+            Prompt::Key { id } => format!("key {id}\n"),
             Prompt::Done { id } => format!("done {id}\n"),
         }
     }
@@ -4201,6 +4338,7 @@ impl Prompt {
                 let text = fields.next().filter(|t| !t.is_empty())?.to_string();
                 Some(Prompt::ScreenChoose { id, session, name, question, text })
             }
+            "key" => Some(Prompt::Key { id: rest.parse().ok()? }),
             "done" => Some(Prompt::Done { id: rest.parse().ok()? }),
             _ => None,
         }

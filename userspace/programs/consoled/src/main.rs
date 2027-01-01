@@ -60,6 +60,7 @@
 mod braille;
 mod descent;
 mod graphical;
+mod key_proof;
 mod keys;
 mod lend;
 mod notices;
@@ -1159,7 +1160,7 @@ impl Consoled {
             // the display layer's events, the socket the screens are
             // asked for on, the borrower's connection, the socket a
             // borrower asks on to stand again and the one that asked,
-            // then each console's master.
+            // then each console's master, and what a security key proved.
             let now = Instant::now();
             let next = self
                 .consoles
@@ -1195,6 +1196,8 @@ impl Consoled {
                     let fd = console.master_fd().filter(|_| !held);
                     fds.push(PollFd::optional(fd, libc::POLLIN));
                 }
+                let proof = self.prompts.as_ref().and_then(Prompts::proof_fd);
+                fds.push(PollFd::optional(proof, libc::POLLIN));
                 // A signal that comes first woke the pipe, which is read below.
                 if let Err(error) = poll::poll(&mut fds, timeout)
                     && error.kind() != io::ErrorKind::Interrupted
@@ -1254,6 +1257,11 @@ impl Consoled {
             {
                 let (consoles, stands_in) = (&self.consoles, self.lender.stands_in());
                 prompts.read(now, |terminal| Consoled::console_of(consoles, stands_in, terminal));
+            }
+            if revents.last().is_some_and(|&proof| proof != 0)
+                && let Some(prompts) = self.prompts.as_mut()
+            {
+                prompts.read_proof();
             }
             if revents[4] != 0 {
                 self.reader.read(now);

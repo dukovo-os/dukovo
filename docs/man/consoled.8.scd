@@ -216,6 +216,20 @@ back cleared, or shows consoled's menu if there is none. A wrong
 password is asked again by a new prompt, after authd's wait, and
 elevate says *Sorry, try again.* on the terminal.
 
+Where the person has a security key or smart card to elevate with (*user*(8),
+*SECURITY KEYS AND CARDS*), the line says so after the block that is typed at,
+and *Tab* goes to the key's PIN:
+
+```
+ [elevate] Security key PIN, to run /system/commands/user add bob:     Tab: use your password
+```
+
+*Enter* has authd ask the key, with no PIN for the key's own fingerprint
+reader, and the line says when to touch it. *Tab* goes back to the password,
+also while the key blinks, which then stops. What was typed for the one is
+never sent as the other. When the key proved nothing the line says why, and
+*Enter* asks for the PIN again.
+
 *bundled*(8)'s questions about apps' permissions come the same way
 (ADR 0224), on the bottom line, in black on cyan, or white on red for
 one with a warning:

@@ -53,7 +53,11 @@ user - make, list, disable, remove, rename and change accounts
 
 *user key add* [_name_] _line_
 
-*user key remove* [_name_] _fingerprint_
+*user key add* *--security-key* | *--card* [*--label* _label_] [*--for* *sign-in*|*elevate*|*sign-in,elevate*] [*--json*] [_name_]
+
+*user key list* [*--json*] [_name_]
+
+*user key remove* [_name_] _fingerprint_ | _number_
 
 *user end* _name_ _session_
 
@@ -170,7 +174,8 @@ and *ssh-keygen -l* give: *SHA256:* and 43 characters. Root changes any
 account's keys. With no _name_, the one operand is the line or the
 fingerprint, and the keys are the caller's own, which anyone may change.
 The line is one line as *ssh-keygen* writes it in a _.pub_ file, of a kind
-Dukovo signs in with (Ed25519, or ECDSA with P-256 or P-384), with no
+Dukovo signs in with (Ed25519, or ECDSA with P-256 or P-384, or the kinds
+that a security key holds, *ed25519-sk* and *ecdsa-sk*), with no
 options before the key, and no longer than 16 KiB; the parser is the one
 *authd*(8) reads the file with, so a line is taken only if authd would take
 the key from it. Any other is refused with *ACC-103*. A key already there
@@ -179,6 +184,12 @@ account's keys has is *ACC-104*. The folder _.ssh_ is made 0700 and the
 file 0600, the account's, as *sshd*(8) needs them, and the file is written
 whole into a new one beside it and renamed over the old, so nothing in the
 account's home leads root elsewhere.
+
+*user key add --security-key* and *--card* add a security key (FIDO2) or a
+smart card (PIV) that stands in for the password at the computer itself
+(SECURITY KEYS AND CARDS). *user key list* lists them, each with its number,
+and then the SSH keys with their fingerprints; *user key remove* with a
+number takes one away.
 
 *user end* ends a session of the account _name_ at the machine, as *user
 show* lists it, for a person whose session was left open, or whose phone
@@ -254,6 +265,43 @@ API tokens stay.
 _name_ (*admin*(8)), and whatever uses it stops working; *ACC-104* when
 the account has no such token. A person removes their own with *admin
 token remove*.
+
+# SECURITY KEYS AND CARDS
+
+A person may have up to 16 security keys and smart cards that prove who
+they are in place of their password: on the consoles, the sign-in and lock
+screens, and to *elevate*(8). Each always takes two things: the key or card,
+and its PIN. A security key with a fingerprint reader of its own may be asked
+with no PIN, by Enter alone. A key that has neither a PIN nor a fingerprint is
+not added: *security-key pin* sets a PIN.
+
+The password goes on working, so a lost key locks nobody out, and it is
+still what changes the password, adds a key and opens the keyring: after a
+sign-in with a key the keyring stays locked until *keyring unlock*. A key
+works only for somebody at the computer: over SSH and in the web console it
+is not asked, and nothing far away makes it blink.
+
+*user key add --security-key* asks for the account's password, as root it
+does not, and for the PIN of the key, and then the key is to be touched when
+it blinks. It makes a new pair of keys inside the security key, of which
+Dukovo keeps the public half. *--card* takes the key that the card in the
+reader has for signing in (slot 9a), or else the one for signatures (slot
+9c); *user* makes none on the card. The person is told of each new key at their next
+sign-in, and of one that an administrator took away.
+
+*user key list --json* writes one object:
+
+```
+{"format":1,"ssh":[{"type":"ssh-ed25519","comment":"laptop",
+ "fingerprint":"SHA256:...","line":1,"options":false}],
+ "security_keys":[{"number":1,"kind":"security-key","label":"Blue key",
+ "for":["sign-in","elevate"],"added_ms":1798761600000,"used_ms":null}]}
+```
+
+*kind* is *security-key* or *card*, and *used\_ms* is null until the key
+first proves something. *ssh* or *security\_keys* is null where it cannot be
+read, and the command then says why and exits with 1. *user key add --json*
+writes the new key's number: *{"format":1,"number":1}*.
 
 # ACCOUNTS THAT END
 
@@ -416,7 +464,24 @@ resets a disabled administrator's password and enables the account.
 	and has at most 256 bytes.
 
 *--json*
-	With *user list* and *user show*: write JSON, as above.
+	With *user list*, *user show*, *user key list* and *user key add* of a
+	security key or card: write JSON, as above.
+
+*--security-key*
+	With *user key add*: add the security key that is plugged in.
+
+*--card*
+	With *user key add*: add the smart card that is in the reader. Only
+	one card may be in.
+
+*--label* _label_
+	With *--security-key* and *--card*: what the key is called, one line of
+	at most 64 characters; *Security key* or *Card* when not given.
+
+*--for* *sign-in*|*elevate*|*sign-in,elevate*
+	With *--security-key* and *--card*: what it stands in for the password
+	at: *sign-in*, which is unlocking the screen too, *elevate*, or both,
+	which is the default.
 
 *--no-admin*
 	With *user set*: the account is no longer an administrator's.
@@ -622,6 +687,22 @@ $ user show | grep -A3 Keys
 $ user key remove SHA256:Zk...
 ```
 
+Add a security key to your own account, see it, and take it away again:
+
+```
+$ user key add --security-key --label "Blue key"
+Password of alice:
+Security key PIN, or Enter to use its fingerprint reader:
+Plug in your security key if it is not, and touch it when it blinks.
+Added “Blue key” as key 1 of alice: with it they can sign in, unlock the screen and elevate.
+Their password goes on working. Add a second key too, in case this one is lost.
+$ user key list
+1  Blue key (security key), for sign-in and elevate; added 2027-01-01, never used
+alice has no SSH keys.
+$ user key remove 1
+Removed “Blue key”, key 1, from alice's keys.
+```
+
 Make a managed account for Sam, managed by Alice, with the balanced
 rules, and give Sam school-night hours:
 
@@ -689,6 +770,10 @@ _/system/resources/passwords/common_
 _/system/state/authd/lifecycle_
 	The accounts' end dates and marks, root's alone (ADR 1115).
 
+_/system/state/authd/security-keys/_*number*
+	The security keys and cards of the account with that number, root's
+	alone (ADR 0990). No secret is in it.
+
 _/system/state/authd/retired_
 	The numbers of removed accounts, which no account gets again: a
 	line _number_:_name_:_date_ each, root's alone.
@@ -716,5 +801,5 @@ or set; 1 when it was not, saying why.
 
 # SEE ALSO
 
-*group*(8), *passwd*(1), *login*(1), *dukovo-check*(8), *authd*(8), *admind*(8), *dukovo-admin*(7), *crontab*(1),
+*group*(8), *passwd*(1), *login*(1), *keyring*(1), *dukovo-check*(8), *authd*(8), *sshd*(8), *admind*(8), *dukovo-admin*(7), *crontab*(1),
 *bundle*(1), *elevate*(8), *id*(1), *tar*(1), *systools*(1)

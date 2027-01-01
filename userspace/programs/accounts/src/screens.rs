@@ -33,12 +33,15 @@ pub struct Tile {
     /// button in place of the field: anyone at the screen could sign in
     /// with an empty field, so this tells them nothing more.
     pub open: bool,
+    /// Whether the person signs in with a security key or card too, so that
+    /// their panel says so (ADR 0990).
+    pub key: bool,
 }
 
 impl Tile {
     /// Its text: `NAME:FULL NAME:WORDS`, the words being `picture`,
-    /// `signed-in=N`, `guest` and `open` as they hold, spaced. A full name holds
-    /// no colon (`check_full_name`); a tab or another control character
+    /// `signed-in=N`, `guest`, `open` and `key` as they hold, spaced. A full name
+    /// holds no colon (`check_full_name`); a tab or another control character
     /// in it shows as a space.
     pub fn encode(&self) -> String {
         let full_name: String =
@@ -55,6 +58,9 @@ impl Tile {
         }
         if self.open {
             words.push("open".into());
+        }
+        if self.key {
+            words.push("key".into());
         }
         format!("{}:{full_name}:{}", self.name, words.join(" "))
     }
@@ -74,6 +80,7 @@ impl Tile {
             signed_in: None,
             guest: false,
             open: false,
+            key: false,
         };
         for word in words.split(' ') {
             match word.split_once('=') {
@@ -81,6 +88,7 @@ impl Tile {
                 _ if word == "picture" => tile.picture = true,
                 _ if word == "guest" => tile.guest = true,
                 _ if word == "open" => tile.open = true,
+                _ if word == "key" => tile.key = true,
                 _ => {}
             }
         }
@@ -393,6 +401,7 @@ mod tests {
                 signed_in: Some(412),
                 guest: false,
                 open: false,
+                key: false,
             },
             Tile {
                 name: "bo".into(),
@@ -401,6 +410,7 @@ mod tests {
                 signed_in: None,
                 guest: false,
                 open: true,
+                key: false,
             },
         ];
         let text = Tile::encode_all(&tiles);
@@ -418,6 +428,7 @@ mod tests {
             signed_in: None,
             guest: false,
             open: false,
+            key: false,
         };
         let decoded = Tile::decode_all(&Tile::encode_all(&[tile])).unwrap();
         assert_eq!(decoded[0].full_name, "Cy Tab");

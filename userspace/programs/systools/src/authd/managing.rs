@@ -751,7 +751,9 @@ impl Authd {
         };
         let pane = Pane::of(peer);
         let typed = self.authorize(files, &manager, pane.as_ref(), password, ask, peer, now)?;
-        if typed && let Some(pane) = pane {
+        if typed.is_some()
+            && let Some(pane) = pane
+        {
             self.unlocked.insert(pane, now + elevate::UNLOCKED_FOR);
         }
         Ok(())
