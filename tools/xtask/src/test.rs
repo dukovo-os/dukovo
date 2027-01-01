@@ -215,6 +215,7 @@ pub const KERNEL_LIBRARIES: &[&str] = &[
     "radix-checkpoint",
     "radix-cpuflaws",
     "radix-crosec",
+    "radix-crypt",
     "radix-display",
     "radix-elf",
     "radix-ena",

@@ -3847,11 +3847,16 @@ mod tests {
         image[0x600..0x612].copy_from_slice(b"7.0.0-48-generic \0");
         let kernel = dir.join("vmlinuz");
         std::fs::write(&kernel, &image).unwrap();
-        // The SCSI CD driver is built in, as in Ubuntu's kernels; Btrfs,
-        // NVMe, the SD host's, the MMC block driver, AHCI and the virtio
-        // graphics card's and input devices' are modules, which each need
-        // what loads first. NVMe's lines are Ubuntu 26.04's.
-        std::fs::write(dir.join("modules.builtin"), "kernel/drivers/scsi/sr_mod.ko\n").unwrap();
+        // The SCSI CD driver and XTS are built in, as in Ubuntu's kernels;
+        // Btrfs, NVMe, the SD host's, the MMC block driver, AHCI, AES's
+        // instructions, dm-crypt and the virtio graphics card's and input
+        // devices' are modules, which each need what loads first. NVMe's
+        // lines are Ubuntu 26.04's.
+        std::fs::write(
+            dir.join("modules.builtin"),
+            "kernel/drivers/scsi/sr_mod.ko\nkernel/crypto/xts.ko\n",
+        )
+        .unwrap();
         std::fs::write(
             dir.join("modules.dep"),
             "kernel/crypto/xor.ko.zst:\n\
@@ -3871,6 +3876,8 @@ mod tests {
              kernel/drivers/ata/libahci.ko.zst: kernel/crypto/xor.ko.zst\n\
              kernel/drivers/ata/ahci.ko.zst: kernel/drivers/ata/libahci.ko.zst\n\
              kernel/drivers/ata/ahci_platform.ko.zst: kernel/drivers/ata/libahci.ko.zst\n\
+             kernel/arch/x86/crypto/aesni-intel.ko.zst:\n\
+             kernel/drivers/md/dm-crypt.ko.zst:\n\
              kernel/drivers/virtio/virtio_dma_buf.ko.zst:\n\
              kernel/drivers/gpu/drm/virtio/virtio-gpu.ko.zst: \
              kernel/drivers/virtio/virtio_dma_buf.ko.zst\n\
@@ -3884,7 +3891,9 @@ mod tests {
                 "kernel/fs/btrfs/btrfs.ko\nkernel/drivers/nvme/host/nvme.ko\n\
                  kernel/drivers/mmc/host/sdhci-pci.ko\n\
                  kernel/drivers/mmc/core/mmc_block.ko\nkernel/drivers/ata/ahci.ko\n\
-                 kernel/drivers/scsi/sr_mod.ko\nkernel/drivers/gpu/drm/virtio/virtio-gpu.ko\n\
+                 kernel/drivers/scsi/sr_mod.ko\nkernel/crypto/xts.ko\n\
+                 kernel/arch/x86/crypto/aesni-intel.ko\nkernel/drivers/md/dm-crypt.ko\n\
+                 kernel/drivers/gpu/drm/virtio/virtio-gpu.ko\n\
                  kernel/drivers/virtio/virtio_input.ko\n",
             )
             .unwrap();
@@ -3912,6 +3921,8 @@ mod tests {
                 "kernel/drivers/mmc/core/mmc_block.ko.zst",
                 "kernel/drivers/ata/libahci.ko.zst",
                 "kernel/drivers/ata/ahci.ko.zst",
+                "kernel/arch/x86/crypto/aesni-intel.ko.zst",
+                "kernel/drivers/md/dm-crypt.ko.zst",
                 "kernel/drivers/virtio/virtio_dma_buf.ko.zst",
                 "kernel/drivers/gpu/drm/virtio/virtio-gpu.ko.zst",
                 "kernel/drivers/virtio/virtio_input.ko.zst",
