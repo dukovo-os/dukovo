@@ -262,6 +262,17 @@ pub fn place_for(label: Option<&str>, name: &str, taken: impl Fn(&str) -> bool) 
     if taken(&label) { format!("{label}-{name}") } else { label }
 }
 
+/// Whether another volume, or anything else, is at `name` in `volumes`. The
+/// empty folder that umount(8) leaves of a volume is not: it is removed, so
+/// that a volume comes back where it was. One with a volume on it is in use,
+/// and stays.
+fn is_taken(volumes: &Path, name: &str) -> bool {
+    match std::fs::remove_dir(volumes.join(name)) {
+        Ok(()) => false,
+        Err(err) => err.kind() != io::ErrorKind::NotFound,
+    }
+}
+
 /// Opens `/devices/<name>` to write, or to read when it refuses writes or
 /// is an install stick's DUKOVO_LIVE.
 fn open_device(name: &str) -> io::Result<(File, MountFlags)> {
@@ -397,7 +408,7 @@ pub(crate) fn mount_volume(name: &str, owner: impl FnOnce(Option<&str>) -> Optio
         );
     }
     let (label, number) = found.map_or_default(|found| (found.label, found.uuid));
-    let at = place_for(label.as_deref(), name, |at| Path::new("/volumes").join(at).exists());
+    let at = place_for(label.as_deref(), name, |at| is_taken(Path::new("/volumes"), at));
     let (device, flags) = match open_device(name) {
         Ok(opened) => opened,
         Err(err) => {
@@ -699,7 +710,7 @@ fn name_given(mount: &Mount) -> String {
     }
     let found = probe::reader(&mount.source).and_then(|mut read| probe::filesystem(&mut read));
     let label = found.and_then(|found| found.label);
-    let taken = |at: &str| at != now && Path::new("/volumes").join(at).exists();
+    let taken = |at: &str| at != now && is_taken(Path::new("/volumes"), at);
     place_for(label.as_deref(), &mount.source, taken)
 }
 
@@ -1028,6 +1039,18 @@ mod tests {
         assert!(unreadable("sdb", "No.").actions.is_empty());
         assert_eq!(size_words(1_500_000_000), "1.5 GB");
         assert_eq!(size_words(999), "999 bytes");
+    }
+
+    #[test]
+    fn a_volume_comes_back_to_the_empty_folder_that_umount_left() {
+        let volumes = std::env::temp_dir().join(format!("volumes-{}", std::process::id()));
+        std::fs::create_dir_all(volumes.join("DATA")).unwrap();
+        std::fs::create_dir_all(volumes.join("USED/photos")).unwrap();
+        assert!(!is_taken(&volumes, "DATA"));
+        assert!(!volumes.join("DATA").exists(), "the mount makes its own");
+        assert!(!is_taken(&volumes, "NEVER"));
+        assert!(is_taken(&volumes, "USED"));
+        std::fs::remove_dir_all(volumes).unwrap();
     }
 
     #[test]

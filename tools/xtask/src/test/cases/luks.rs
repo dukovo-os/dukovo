@@ -125,7 +125,7 @@ fn unlock_stick(vm: &mut Vm, name: &str, label: &str) -> Result<(), String> {
     vm.expect_screen(&["that passphrase does not open it"])?;
     vm.type_text(&format!("{PASSPHRASE}\n"))?;
     vm.expect_screen(&[&format!("unlock: {name} is unlocked as /devices/{name}-unlocked")])?;
-    vm.expect(&format!("Disk: {name}-unlocked: the encrypted volume on {name} unlocked, AES-XTS 512 "))?;
+    vm.expect(&format!("Disk: {name}-unlocked: the encrypted volume on {name} unlocked, AES-XTS 256 "))?;
     vm.expect(&format!("volumed: mounted the FAT filesystem of {name}-unlocked at /volumes/{label}"))?;
     // Typed without an echo.
     vm.expect_screen_without(PASSPHRASE)?;
@@ -206,7 +206,8 @@ fn luks(vm: &mut Vm, case: &Case) -> Result<(), String> {
         ),
         &["that passphrase does not open it", "first: 1", "second: 0"],
     )?;
-    vm.expect(&format!("volumed: mounted the Btrfs filesystem of {disk}-unlocked at /volumes/DATA"))?;
+    // Where it was before, though umount left its folder.
+    vm.expect(&format!("volumed: mounted the Btrfs filesystem of {disk}-unlocked at /volumes/DATA\n"))?;
     run(
         vm,
         "cmp /system/commands/systools /volumes/DATA/program && cat /volumes/DATA/written.txt && \
