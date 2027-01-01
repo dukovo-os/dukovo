@@ -12,6 +12,7 @@
 //! files the ports put there (ADR 0069) and the programs on Rust's
 //! standard library of userspace/programs (ADR 0070).
 
+use std::collections::BTreeMap;
 use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
@@ -59,9 +60,13 @@ pub const STARTUP_PATH: &str = "/boot/startup";
 /// installed system's root and runs everything else from it.
 pub const STARTUP_PROGRAM: &str = "system/commands/spark";
 
+/// What the startup archive holds, of the boot archive's files: Spark, and
+/// unlock-root(8), which opens the disks of an encrypted root (ADR 0978).
+const STARTUP_FILES: &[&str] = &[STARTUP_PROGRAM, "system/commands/unlock-root"];
+
 /// The Cargo profile a release builds Spark with (userspace/Cargo.toml):
-/// for size, so that the startup archive, Spark alone, keeps inside its
-/// budget (ADR 0427).
+/// for size, so that the startup archive, which stays in memory, keeps
+/// inside its budget (ADR 0427).
 const SPARK_PROFILE: &str = "spark";
 
 /// What the boot archive holds: each program's path in it, and its
@@ -180,6 +185,7 @@ pub const STD_ARCHIVE: &[(&str, &str)] = &[
     ("system/commands/sshd", "sshd"),
     ("system/commands/systools", "systools"),
     ("system/commands/terminal", "terminal"),
+    ("system/commands/unlock-root", "unlock-root"),
     ("system/commands/windowd", "windowd"),
     ("system/tests/posix/display-test", "display-test"),
     ("system/tests/posix/fuse-test", "fuse-test"),
@@ -886,6 +892,7 @@ pub const HOST_TESTED: &[&str] = &[
     "trace-told",
     "tuf",
     "uninstall",
+    "unlock-root",
     "window-frame",
     "window-parts",
     "window-protocols",
@@ -1254,7 +1261,7 @@ pub fn build_for(ctx: &Ctx, profile: Profile, lab: bool) -> Result<Programs> {
         archive.len() / 1024
     ));
     let startup = ctx.out.join("sysroot").join(STARTUP_PATH.trim_start_matches('/'));
-    let archive = write_startup_archive(&spark, epoch)?;
+    let archive = write_startup_archive(&files, epoch)?;
     std::fs::write(&startup, &archive).context(|| format!("writing {}", startup.display()))?;
     step(&format!(
         "Startup archive written to {} ({} KiB)",
@@ -1867,30 +1874,40 @@ fn write_archive(files: &[(String, PathBuf)], epoch: Option<String>) -> Result<V
     Ok(archive)
 }
 
-/// The startup archive (ADR 0307): Spark at [`STARTUP_PROGRAM`] and the
-/// directories of [`ARCHIVE_DIRS`], which Spark mounts memory on if no
-/// disk holds the root it is told to mount, dated `epoch` as the boot
-/// archive is. Everything else comes from the installed system's root, so
-/// the archive the boot loader keeps in memory for the machine's whole
-/// life is no bigger than what of Spark is loaded ([`loaded_part`]).
-fn write_startup_archive(spark: &Path, epoch: Option<String>) -> Result<Vec<u8>> {
+/// The startup archive (ADR 0307): what [`STARTUP_FILES`] names of `files`,
+/// the boot archive's, and the directories of [`ARCHIVE_DIRS`], which Spark
+/// mounts memory on if no disk holds the root it is told to mount, dated
+/// `epoch` as the boot archive is. Everything else comes from the installed
+/// system's root, so the archive the boot loader keeps in memory for the
+/// machine's whole life is no bigger than what of its programs is loaded
+/// ([`loaded_part`]).
+fn write_startup_archive(files: &[(String, PathBuf)], epoch: Option<String>) -> Result<Vec<u8>> {
     let mtime = epoch.and_then(|epoch| epoch.parse().ok()).unwrap_or(0);
-    let program = std::fs::read(spark).context(|| format!("reading {}", spark.display()))?;
-    let program = loaded_part(program)
-        .map_err(|why| crate::Error::new(format!("{}: {why}", spark.display())))?;
-    // Each path, and the program's bytes for the one file.
-    let mut entries: Vec<(&str, Option<&[u8]>)> =
-        ARCHIVE_DIRS.iter().map(|&dir| (dir, None)).collect();
-    entries.extend([("system", None), ("system/commands", None)]);
-    entries.push((STARTUP_PROGRAM, Some(&program)));
+    let mut entries: BTreeMap<Vec<&str>, Option<Vec<u8>>> =
+        ARCHIVE_DIRS.iter().map(|dir| (dir.split('/').collect(), None)).collect();
+    for path in STARTUP_FILES {
+        let (_, file) = files.iter().find(|(held, _)| held == path).ok_or_else(|| {
+            crate::Error::new(format!("the startup archive: no {path} among the system's files"))
+        })?;
+        let program = std::fs::read(file).context(|| format!("reading {}", file.display()))?;
+        let program = loaded_part(program)
+            .map_err(|why| crate::Error::new(format!("{}: {why}", file.display())))?;
+        entries.insert(path.split('/').collect(), Some(program));
+    }
+    let names: Vec<Vec<&str>> = entries.keys().cloned().collect();
+    for name in &names {
+        for end in 1..name.len() {
+            entries.entry(name[..end].to_vec()).or_insert(None);
+        }
+    }
+    let mut writer = radix_bootfs::write::Writer::new();
     // In path order, a directory before what is in it, as the archive's
     // reader wants.
-    entries.sort_by(|a, b| a.0.split('/').cmp(b.0.split('/')));
-    let mut writer = radix_bootfs::write::Writer::new();
-    for (path, data) in entries {
+    for (name, data) in &entries {
+        let path = name.join("/");
         let written = match data {
-            Some(data) => writer.file(path, 0o755, mtime, data),
-            None => writer.directory(path, 0o755, mtime),
+            Some(data) => writer.file(&path, 0o755, mtime, data),
+            None => writer.directory(&path, 0o755, mtime),
         };
         written.map_err(|err| crate::Error::new(format!("the startup archive: {path}: {err}")))?;
     }
@@ -2725,14 +2742,21 @@ mod tests {
     }
 
     #[test]
-    fn the_startup_archive_holds_spark_and_the_mount_points_alone() {
+    fn the_startup_archive_holds_its_programs_and_the_mount_points_alone() {
         let dir = std::env::temp_dir().join(format!("ob-startup-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let spark = dir.join("spark");
         let (elf, loaded) = program_with_names(b"the spark program");
         std::fs::write(&spark, &elf).unwrap();
-        let bytes = write_startup_archive(&spark, Some("1700000000".into())).unwrap();
+        let files: Vec<(String, PathBuf)> = ["system/commands/other", "system/commands/spark"]
+            .into_iter()
+            .chain(STARTUP_FILES.iter().copied().filter(|path| *path != STARTUP_PROGRAM))
+            .map(|path| (path.to_string(), spark.clone()))
+            .collect();
+        let bytes = write_startup_archive(&files, Some("1700000000".into())).unwrap();
+        assert!(write_startup_archive(&files[..1], None).is_err(), "no Spark to put in");
         std::fs::remove_dir_all(&dir).unwrap();
+        assert!(write_startup_archive(&files, None).is_err(), "Spark's file is gone");
         let archive = radix_bootfs::open(&bytes).unwrap();
         let paths: Vec<String> = archive.entries().map(|e| e.path().to_string()).collect();
         assert_eq!(
@@ -2742,6 +2766,7 @@ mod tests {
                 "system/boot",
                 "system/commands",
                 "system/commands/spark",
+                "system/commands/unlock-root",
                 "system/live",
                 "system/settings",
                 "system/state"
@@ -2751,6 +2776,5 @@ mod tests {
         assert_eq!(program.data.len(), loaded);
         assert!(program.data.ends_with(b"the spark program"));
         assert_eq!((program.mode, program.mtime), (0o755, 1_700_000_000));
-        assert!(write_startup_archive(&dir.join("gone"), None).is_err(), "no Spark to put in");
     }
 }

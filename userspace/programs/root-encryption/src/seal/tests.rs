@@ -145,3 +145,19 @@ fn members_are_told_by_their_token() {
     ));
     assert_eq!(open_all(&mut closed, PASSPHRASE, MEMORY).unwrap(), 2);
 }
+
+#[test]
+fn the_machines_key_opens_all_or_none() {
+    let mut members = mirror();
+    let key = machine::make_key(&mut members).unwrap().unwrap();
+    assert!(machine::make_key(&mut members).unwrap().is_none());
+    // A disk that came new to the mirror: all get another.
+    members[1].remove(|token| token.keyslot().is_some()).unwrap();
+    let next = machine::make_key(&mut members).unwrap().unwrap();
+    let mut closed = restarted(members);
+    assert!(open_all(&mut closed, Secret::Random(&key[..]), MEMORY).is_err());
+    assert_eq!(open_all(&mut closed, Secret::Random(&next[..]), MEMORY).unwrap(), 2);
+    closed[1].remove(|token| matches!(token, Token::Machine(_))).unwrap();
+    let mut closed = restarted(closed);
+    assert!(machine::make_key(&mut closed).unwrap().is_none());
+}

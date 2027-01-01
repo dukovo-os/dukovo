@@ -888,6 +888,23 @@ pub struct Program {
     pub hung_up: bool,
 }
 
+impl Program {
+    /// Puts what the program says in the log until it has ended, before
+    /// there is a supervisor to do it. Fails with how it ended unless it
+    /// exited with 0.
+    pub fn finish(mut self) -> Result<(), String> {
+        // Returns once the program has closed its terminal.
+        Supervisor::copy_lines(&self.master, &mut self.line, None, None);
+        flush_line(&mut self.line, None);
+        let pid = i64::try_from(self.number).unwrap_or(-1);
+        match process::wait(&SYS, SLOT_PROCESS, pid, ChildWaitFlags::NONE) {
+            Ok(done) if done.status == 0 => Ok(()),
+            Ok(done) => Err(ending(done.status)),
+            Err(status) => Err(format!("could not be waited for: {:#x}", status.0)),
+        }
+    }
+}
+
 /// What shutting down ends with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum End {

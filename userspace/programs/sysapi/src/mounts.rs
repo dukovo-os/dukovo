@@ -108,10 +108,15 @@ pub fn parse_mounts(text: &[u8]) -> Vec<Mount> {
     mounts
 }
 
+/// What the kernel puts after a partition's or a disk's name for the device
+/// of what is encrypted on it, once it is unlocked (radix-block(2)).
+pub const UNLOCKED: &str = "-unlocked";
+
 /// The disk a partition is on: `sda` for `sda1`, `nvme0n1` for
-/// `nvme0n1p1`.
+/// `nvme0n1p1`; also for what the kernel opened on one, `sda1-unlocked`.
 #[must_use]
 pub fn disk_of(name: &str) -> &str {
+    let name = name.strip_suffix(UNLOCKED).unwrap_or(name);
     let stem = name.trim_end_matches(|c: char| c.is_ascii_digit());
     match stem.strip_suffix('p') {
         Some(disk) if disk.ends_with(|c: char| c.is_ascii_digit()) => disk,
@@ -121,13 +126,25 @@ pub fn disk_of(name: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::{Mount, parse_mounts, unescape};
+    use super::{Mount, disk_of, parse_mounts, unescape};
 
     #[test]
     fn escapes_are_undone() {
         assert_eq!(unescape(b"a\\040b\\011c\\012\\134"), b"a b\tc\n\\");
         // Not an escape: left as it is.
         assert_eq!(unescape(b"\\9x\\04"), b"\\9x\\04");
+    }
+
+    #[test]
+    fn what_is_unlocked_is_on_the_disk_it_was_locked_on() {
+        for (name, disk) in [
+            ("sda3-unlocked", "sda"),
+            ("nvme0n1p3-unlocked", "nvme0n1"),
+            ("sdb-unlocked", "sdb"),
+            ("nvme0n1p3", "nvme0n1"),
+        ] {
+            assert_eq!(disk_of(name), disk);
+        }
     }
 
     #[test]

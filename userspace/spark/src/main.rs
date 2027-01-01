@@ -77,6 +77,7 @@
 extern crate alloc;
 
 mod certificates;
+mod encrypted;
 mod services;
 mod settings;
 mod sockets;
@@ -555,11 +556,14 @@ fn build(root: &Dir, volumes: bool, compress: &[&str]) -> bool {
             return false;
         }
     }
+    let named = named_root(root);
+    let live = kernel_flag(root, "live");
+    if volumes && !live {
+        encrypted::unlock(root);
+    }
     // Before any disk is mounted: nothing on one may ask the TPM for what
     // was sealed to this start (ADR 0973).
     tpm::close_seals(root);
-    let named = named_root(root);
-    let live = kernel_flag(root, "live");
     let boot = slot_boot(root);
     let disk = if !volumes {
         println!("spark: leaving every disk's filesystems unmounted");
@@ -594,6 +598,7 @@ fn build(root: &Dir, volumes: bool, compress: &[&str]) -> bool {
         (Some(disk), Some(snapshots)) => {
             println!("spark: /system is Dukovo's root on {disk}, compressed (zstd)");
             record_root(root, &disk);
+            encrypted::keep_machine_key(root);
             println!(
                 "spark: started slot {}, {}",
                 boot.system().letter(),
@@ -818,6 +823,9 @@ fn mount_disks(root: &Dir, compress: &[&str], live_only: bool) -> Vec<(String, M
         let kind = swap::part_type(root, name);
         if EFI_SYSTEM.contains(&kind.as_str()) {
             println!("spark: {name} is an EFI system partition; left alone");
+            continue;
+        }
+        if encrypted::is_unlocked(&devices, name) {
             continue;
         }
         let medium = kind == DUKOVO_LIVE || live_disc(root, name);

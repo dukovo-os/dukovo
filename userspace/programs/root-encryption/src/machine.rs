@@ -18,10 +18,13 @@ use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use luks::Store;
 use serde_json::{Value, json};
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
+use crate::members::Member;
+use crate::tokens::Token;
 use crate::{Error, random};
 
 /// Where the files are, on the encrypted root.
@@ -72,6 +75,29 @@ pub fn pin_proof(pin: &str, salt: &[u8; 16]) -> Zeroizing<[u8; 32]> {
     let mut proof = Zeroizing::new([0; 32]);
     pbkdf2::pbkdf2_hmac::<Sha256>(pin.as_bytes(), salt, PIN_ITERATIONS, &mut *proof);
     proof
+}
+
+/// Makes a key for `members` if one of them has none, in place of what the
+/// others have, and gives it, for [`Files::keep_key`]. `None` if all have
+/// one, or if one of them was not opened, which is then not left without
+/// what the others get.
+///
+/// # Errors
+///
+/// If there are no random bytes, or a header has no room or cannot be
+/// written.
+pub fn make_key<S: Store>(members: &mut [Member<S>]) -> Result<Option<Key>, Error> {
+    let is_key = |token: &Token| matches!(token, Token::Machine(_));
+    let has = |member: &Member<S>| member.tokens().iter().any(|(_, token)| is_key(token));
+    if members.iter().all(has) || !members.iter().all(Member::is_open) {
+        return Ok(None);
+    }
+    let key = random::<KEY>()?;
+    for member in members {
+        member.remove(is_key)?;
+        member.add(&key[..], Token::Machine)?;
+    }
+    Ok(Some(key))
 }
 
 /// The files of the root at a folder: `/`, or where an installer has it.

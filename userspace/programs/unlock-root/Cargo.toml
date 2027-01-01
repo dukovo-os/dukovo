@@ -1,0 +1,29 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "unlock-root"
+description = "unlock-root(8): opens the encrypted disks the system is on while it starts, with the TPM, a passphrase or the recovery key (ADR 0978)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The EFI system partition's FAT, for the slot state.
+disk = { path = "../disk", features = ["fat"] }
+luks = { path = "../luks" }
+radix-crypt = { path = "../../../kernel/fs/crypt" }
+root-encryption = { path = "../root-encryption" }
+slots = { path = "../slots" }
+sysapi = { path = "../sysapi" }
+tpm2 = { path = "../tpm2" }
+# What people type is wiped (Apache-2.0 OR MIT).
+zeroize = "1.9.1"
+
+[dev-dependencies]
+tpm2 = { path = "../tpm2", features = ["swtpm"] }
+
+[lints]
+workspace = true

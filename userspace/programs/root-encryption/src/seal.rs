@@ -81,6 +81,12 @@ pub fn find<S: Store>(members: &[Member<S>], held: &Values) -> Found {
     Found::Differs(if same_keys { Differs::Startup } else { Differs::SecureBoot })
 }
 
+/// Whether any of `members` has a secret of the TPM's, for whatever start.
+#[must_use]
+pub fn is_any<S: Store>(members: &[Member<S>]) -> bool {
+    members.iter().any(|member| !secrets(member).is_empty())
+}
+
 fn secrets<S: Store>(member: &Member<S>) -> Vec<tokens::Secret> {
     let tokens = member.tokens().into_iter();
     tokens
