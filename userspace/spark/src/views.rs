@@ -597,7 +597,7 @@ fn attach_secrets(
     let from = if sealed {
         format!("{}{dir}", &service::LIVE_SECRETS[1..])
     } else {
-        dir[1..].to_string()
+        String::from(&dir[1..])
     };
     for secret in &spec.secrets {
         if root.stat(&format!("{}/{secret}", &dir[1..])).is_err() {
