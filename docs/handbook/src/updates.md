@@ -366,6 +366,10 @@ sysupdate: staged Dukovo 0.15.1 in slot B: it starts at the next restart, with 3
 Nothing else happens until you restart. To change your mind first,
 `elevate sysupdate unstage`.
 
+On an [encrypted disk](encrypting.md) that the TPM opens, the stage also
+tells the TPM of the new slot, so that the restart asks nothing; if it
+cannot, it says so, and that start asks for the passphrase.
+
 A release must be signed by the root your system trusts and newer than
 the version that runs. `sysupdate stage` with no folder or file stages
 what the channel offers; it also takes a repository folder, as `ob
@@ -982,6 +986,10 @@ included, and a server needs only SSH and a shell: what it keeps is a
 folder of files, each a send stream (as above) encrypted with age, so
 whoever holds the disk or the server reads nothing but names, sizes and
 times.
+
+A backup never holds the keys of an [encrypted system
+disk](encrypting.md): restoring onto an encrypted computer keeps that
+computer's own, and onto a plain one leaves it plain.
 
 ```sh
 elevate backup add stick /volumes/BACKUP

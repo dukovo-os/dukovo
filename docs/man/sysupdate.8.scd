@@ -325,6 +325,19 @@ does not run and is tried again and again: with 1.0.0-alpha.1 these are
 _inputd_ and _tune-battery_. *sysupdate rollback* puts the older version's
 own service files back, and is the way to stay on it.
 
+# AN ENCRYPTED SYSTEM DISK
+
+On a computer whose system disk is encrypted (*encrypt*(8)), the TPM, if it
+opens the disk, is given a secret for the startup files of each slot.
+*stage* writes the spare's files and has the service *encryption* give the
+TPM new secrets, so that the next start asks nothing; a changed boot
+manager or Secure Boot list is done the same way, before and after. If the
+TPM cannot be given one, the update goes on and says that the next start
+asks for the passphrase. A version that has no *unlock-root*(8) cannot
+start from an encrypted disk, so it is not staged, and a rollback to one is
+refused. A start that waits for the passphrase takes none of an update's
+tries.
+
 # OPTIONS
 
 *--version* _version_
@@ -821,4 +834,4 @@ _@snapshots/update/settings-failed_.
 
 *changes*(1), *update*(8), *updated*(8), *health.toml*(5), *updates.toml*(5), *spark*(8), *dukovo-boot*(7),
 *dukovo-rescue*(8), *boot-setup*(8), *dukovo-check*(8), *system-release*(8), *service*(8), *alerts*(8),
-*secureboot*(8)
+*secureboot*(8), *encrypt*(8), *unlock-root*(8)

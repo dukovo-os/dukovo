@@ -28,6 +28,13 @@ holds nothing at first. New chunks go on the disks with the most room,
 so they go to it from then on; *balance*(8) moves what the others hold
 now, and with *convert* spreads copies onto it.
 
+When _path_ is on the root of a system whose disk is encrypted
+(*encrypt*(8)), a _disk_ that joins it is encrypted first, with the same
+passphrase, recovery key and TPM secret as the others, and what is added is
+its _-unlocked_ device, so that nothing of the root is written to it in the
+clear and the next start opens both. Restart first if the system's disk was
+just encrypted and the machine's own key is not yet there.
+
 *remove* moves every chunk with a stripe on the disk to new chunks on
 the other disks, as *balance*(8) moves them, then takes the disk out:
 its device item goes, and its superblocks, if it is there, are wiped. A
@@ -79,5 +86,5 @@ be, or for a mistake in the command line.
 
 # SEE ALSO
 
-*balance*(8), *radix-directory*(2), *rdisk*(8), *replace*(8), *scrub*(8),
+*encrypt*(8), *balance*(8), *radix-directory*(2), *rdisk*(8), *replace*(8), *scrub*(8),
 *systools*(1)

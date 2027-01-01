@@ -409,6 +409,7 @@ unexpand
 uniq
 unlink
 unlock
+unlock-root
 unlz4
 unlzma
 unxz

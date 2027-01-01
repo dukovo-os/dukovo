@@ -375,6 +375,13 @@ is a promise of the system. Each measurement is a TCG event of type
 	The kernel's whole command line. The digest is of the line; the
 	event's data is the line.
 
+*An encrypted system disk* (*encrypt*(8)) that the TPM opens is sealed to
+PCRs 4, 7 and 11 as they will be for each slot's startup files: PCR 4 holds
+the boot manager and the startup image, PCR 7 the Secure Boot keys and
+lists. *unlock-root*(8) reads the secret before Spark extends
+*dukovo:root-open*. A change of any of them, or an odd word on the kernel's
+line, and the start asks for the passphrase.
+
 *PCR 11*
 	The image's _.about_, _.flags_, _.modules_ and _.sbat_ sections, then
 	*words*, one event each. A digest is of the name, a zero byte and
@@ -410,4 +417,4 @@ the start goes on.
 
 *dukovo-boot*(7), *boot-setup*(8), *sysupdate*(8), *reboot*(8), *startup*(8),
 *serial*(8), *spark*(8), *dukovo-rescue*(8), *secureboot*(8), *tpm*(8),
-*changes*(1)
+*encrypt*(8), *unlock-root*(8), *changes*(1)

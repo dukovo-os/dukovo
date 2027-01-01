@@ -47,7 +47,9 @@ out only when the computer starts the same way.
 	then needs its passphrase or recovery key, and the keys that other
 	systems on the computer keep in the TPM, such as Windows's BitLocker
 	keys and PIN. It asks for *clear the TPM* to be typed. Only root may
-	run it.
+	run it. After clearing it on a computer whose disk is encrypted, type
+	the passphrase at the next start and run *encrypt tpm on*
+	(*encrypt*(8)).
 
 # OPTIONS
 
@@ -71,4 +73,5 @@ _/kernel/tpm/_
 
 # SEE ALSO
 
-*radix-tpm*(4), *radix-sysfs*(5), *dukovo-start*(5), *systools*(1)
+*radix-tpm*(4), *radix-sysfs*(5), *dukovo-start*(5), *encrypt*(8),
+*unlock-root*(8), *systools*(1)
