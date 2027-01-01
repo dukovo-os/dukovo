@@ -46,8 +46,10 @@ back and swapped out.
 
 - An encrypted swap area works when memory is at its end, slowly.
 - An open volume holds 64 KiB for good.
-- Programs cannot read straight from the disk into their own pages on an
-  encrypted volume: what they read goes through the kernel's pages.
+- What swapping and programs read and write straight from and to their own
+  pages goes through the kernel's pages on an encrypted volume, and is
+  copied once more there: no page of a program ever holds what is
+  encrypted.
 
 ## Alternatives considered
 
