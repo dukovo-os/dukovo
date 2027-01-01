@@ -659,3 +659,15 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn a_programs_class_requests_go_to_the_interface_alone() {
+    let cancel = Setup::class_request(3, 0x64, 0, false, 6);
+    assert_eq!(cancel.to_u64(), 0x0006_0003_0000_6421);
+    let status = Setup::class_request(3, 0x67, 0, true, 32);
+    assert_eq!(status.to_u64(), 0x0020_0003_0000_67a1);
+    assert!(status.device_to_host());
+    // CCID's ABORT, of slot 0 and message 7.
+    let abort = Setup::class_request(1, 0x01, 0x0700, false, 0);
+    assert_eq!(abort.to_u64(), 0x0000_0001_0700_0121);
+}

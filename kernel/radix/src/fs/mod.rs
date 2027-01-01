@@ -61,13 +61,13 @@ pub mod procfs;
 pub mod shm;
 pub mod signal_file;
 pub mod socket;
-pub mod still_image;
 pub mod sysfs;
 pub mod timer_file;
 pub mod tpm;
 pub mod trace;
 pub mod tty;
 pub mod tunnel;
+pub mod usb_packets;
 pub mod watch_file;
 pub mod writeback;
 
@@ -234,8 +234,10 @@ enum Special {
     Ipmi,
     /// `/devices/tpm0` (ADR 0972).
     Tpm,
-    /// A phone's or camera's packets, `/devices/image0` and on (ADR 1232).
-    StillImage,
+    /// The packets of a phone or camera, a smart card reader or a security
+    /// key on USB: `/devices/image0`, `/devices/keys/card0` and on (ADR 1232,
+    /// ADR 0988).
+    UsbPackets,
 }
 
 /// The most bytes of a path an [`Opened`] keeps.
@@ -567,7 +569,7 @@ impl FileObject {
             }
             Kind::CharDevice if ipmi::is_ipmi(&at.node) => Special::Ipmi,
             Kind::CharDevice if tpm::is_tpm(&at.node) => Special::Tpm,
-            Kind::CharDevice if still_image::opened_of(&at.node).is_some() => Special::StillImage,
+            Kind::CharDevice if usb_packets::opened_of(&at.node).is_some() => Special::UsbPackets,
             _ => Special::No,
         };
         // The devices are the last kinds: one comparison for the others.
@@ -840,10 +842,11 @@ impl FileObject {
         self.special == Special::Tpm
     }
 
-    /// The open phone or camera it is, if it is one.
-    pub fn still_image(&self) -> Option<&still_image::Opened> {
-        if self.special == Special::StillImage {
-            still_image::opened_of(&self.at.node)
+    /// The open phone, camera, smart card reader or security key it is, if
+    /// it is one.
+    pub fn usb_packets(&self) -> Option<&usb_packets::Opened> {
+        if self.special == Special::UsbPackets {
+            usb_packets::opened_of(&self.at.node)
         } else {
             None
         }
@@ -916,7 +919,7 @@ static ANY_DROPPED: AtomicBool = AtomicBool::new(false);
 /// last description going may hang the terminal up and send signals, and
 /// a display holder's file, whose going passes the front on and may draw
 /// a screen, and an input file, whose going takes the input hub's lock,
-/// and an open phone or camera, whose buffers go with it, are on `dev`,
+/// and one of a USB device's packets, whose buffers go with it, are on `dev`,
 /// whose drops are light otherwise.
 pub fn release(file: FileRef) {
     // Its close is told to the watches of its file, which takes locks
@@ -925,7 +928,7 @@ pub fn release(file: FileRef) {
     let light = file.tty_handle().is_none()
         && !file.is_display()
         && !file.is_input()
-        && file.still_image().is_none();
+        && file.usb_packets().is_none();
     if file.at.mount.light_drops() && light && !tells {
         drop(file);
     } else {

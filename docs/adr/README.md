@@ -231,6 +231,7 @@ their pull requests conflicted.
 | [0985](0985-the-tpm-can-seal-the-secrets-that-lie-on-an-unencrypted-disk.md) | The TPM can seal the secrets that lie on an unencrypted disk | Accepted |
 | [0986](0986-what-the-entries-of-a-keyring-are.md) | What the entries of a keyring are | Accepted |
 | [0987](0987-an-ssh-agent-over-the-keyring.md) | An SSH agent over the keyring | Accepted |
+| [0988](0988-the-kernel-passes-the-packets-of-smart-cards-and-security-keys.md) | The kernel passes the packets of smart cards and security keys | Accepted |
 | [1215](1215-the-window-server-draws-the-pictures-of-windows-and-moves-them.md) | The window server draws the pictures of windows and moves them; the desktop says which and where | Accepted |
 | [1216](1216-windows-snapped-side-by-side-are-a-group-in-six-layouts.md) | Windows snapped side by side are a group, in six layouts | Accepted |
 | [1217](1217-a-window-that-does-not-answer-is-ended-by-authd-after-it-checks-whose-it-is.md) | A window that does not answer is ended by authd, after it checks whose it is | Accepted |

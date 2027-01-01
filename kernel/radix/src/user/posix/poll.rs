@@ -455,8 +455,8 @@ pub(crate) fn polled_by(object: &Object, each: &mut dyn FnMut(&Polled)) {
                 each(&crate::fs::ipmi::POLLED);
             } else if file.is_tpm() {
                 each(&crate::fs::tpm::POLLED);
-            } else if file.still_image().is_some() {
-                each(&crate::fs::still_image::POLLED);
+            } else if file.usb_packets().is_some() {
+                each(&crate::fs::usb_packets::POLLED);
             // The kernel's own files (ADR 0613).
             } else if let Some(counter) = file.counter() {
                 each(counter.polled());
@@ -611,8 +611,8 @@ fn file_events(file: &FileObject) -> u16 {
         crate::fs::ipmi::events(file)
     } else if file.is_tpm() {
         crate::fs::tpm::events(file)
-    } else if let Some(opened) = file.still_image() {
-        crate::fs::still_image::events(opened)
+    } else if let Some(opened) = file.usb_packets() {
+        crate::fs::usb_packets::events(opened)
     // The kernel's own files (ADR 0613).
     } else if let Some(counter) = file.counter() {
         counter.events()

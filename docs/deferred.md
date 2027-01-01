@@ -1070,6 +1070,7 @@ machine asks for them.
 | Item | Source |
 | --- | --- |
 | Phones and cameras on USB 2 and USB 1.1 controllers (EHCI, OHCI, UHCI): those of machines from before 2012 have no other, and the log says so when one is plugged in there | ADR 1232 |
+| Smart card readers and security keys on those controllers, for the same reason | ADR 0988 |
 | Putting files on music players, e-readers and cameras, and renaming what is there: phone-files writes with Android's additions to MTP, which these do not have, and the way of plain MTP was not tried with a real one; what they hold can be copied off, and deleted | ADR 1232 |
 | Setting the date of a file that is put on a phone: MTP takes it as the file is made, before the program that copies says it, so the file has the time of the copy | ADR 1232 |
 | A serial port on USB, `/devices/ttyUSB*` and `/devices/ttyACM*`, is anyone's to open (mode 0666), so two people at one machine can read each other's: Linux keeps them for a group, `dialout`, which Dukovo has none of, or for who is at the screen | ADRs 0066, 0246 |

@@ -298,20 +298,22 @@ changed, kept by tmpfs and Btrfs; FAT and exFAT give *modified*.
 	(*radix-tpm*(4), ADR 0972). Each phone and camera on USB is
 	_image_*N*, whose reads and writes are the packets of the protocol
 	it speaks, to root alone (mode 0600) and to one program at a time:
-	*phone-files*(8) has it (*radix-image*(4), ADR 1232). _display_ holds the
-	display layer's files: _control_, by which a program draws on the
-	machine's screens, as *consoled*(8) does, root's and the *display*
-	group's (number 13, mode 0660), whose one member is *sessiond*(8)'s
-	account (ADR 1120), and _attention_, which the one service that shows
-	trusted prompts holds, root's alone (mode 0600) (*radix-display*(2),
-	ADR 0700). They took the place of Phase 9's
+	*phone-files*(8) has it (*radix-image*(4), ADR 1232). In _keys_, each
+	smart card reader is _card_*N* and each security key _fido_*N*, to
+	root alone and one program at a time too (*radix-keys*(4), ADR 0988).
+	_display_ holds the display layer's files: _control_, by which a
+	program draws on the machine's screens, as *consoled*(8) does, root's
+	and the *display* group's (number 13, mode 0660), whose one member is
+	*sessiond*(8)'s account (ADR 1120), and _attention_, which the one
+	service that shows trusted prompts holds, root's alone (mode 0600)
+	(*radix-display*(2), ADR 0700). They took the place of Phase 9's
 	_fb0_, the one framebuffer the firmware set up. On a laptop whose
 	panel the kernel dims, _backlight/_*name* is that backlight's file,
 	root's and the *display* group's (mode 0660), which takes the
-	*control* request *BACKLIGHT_SET* to set the level, from root and
-	from a service given the file by its service file, as *sessiond*(8)
-	is, when it holds the file with the write right (*radix-sysfs*(5),
-	ADR 1135).
+	*control* request *BACKLIGHT_SET* to set the level, from root and from
+	a service given the file by its service file, as *sessiond*(8) is,
+	when it holds the file with the write right (*radix-sysfs*(5), ADR
+	1135).
 
 *bootfs*
 	The boot archive (*radix-processes*(7)), read-only, with the

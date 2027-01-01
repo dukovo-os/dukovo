@@ -12,18 +12,9 @@
 //! its name, [`NAME`], tells it from others: [`Image::named`] is the string
 //! to read then.
 //!
-//! What the messages hold is for the program that speaks the protocol. The
-//! kernel makes the class's requests for it ([`Setup::image_request`]),
-//! with the interface's number filled in, so that it reaches no other part
-//! of the device. [`carry`] is what passes between the program and the
-//! controller's thread.
+//! What the messages hold is for the program that speaks the protocol.
 
-pub mod carry;
-
-use crate::{
-    CLASS, Configuration, DEVICE_TO_HOST, EndpointDescriptor, Interface, Setup, TO_INTERFACE,
-    TransferType, class,
-};
+use crate::{Configuration, EndpointDescriptor, Interface, TransferType, class};
 
 /// The class's one subclass, still image capture.
 pub const SUBCLASS: u8 = 0x01;
@@ -91,21 +82,6 @@ pub fn find(config: &Configuration<'_>) -> [Option<Image>; NAMED_MAX] {
         found.iter_mut().zip(all()).for_each(|(place, image)| *place = Some(image));
     }
     found
-}
-
-impl Setup {
-    /// The class's request `request` to the interface `interface`: one that
-    /// brings up to `length` bytes if `into_host`, or takes `length`.
-    pub fn image_request(interface: u8, request: u8, into_host: bool, length: u16) -> Setup {
-        let direction = if into_host { DEVICE_TO_HOST } else { 0 };
-        Setup {
-            request_type: direction | CLASS | TO_INTERFACE,
-            request,
-            value: 0,
-            index: u16::from(interface),
-            length,
-        }
-    }
 }
 
 #[cfg(test)]
@@ -179,14 +155,5 @@ mod tests {
         let nameless = interface(0, (0xff, 0xff, 0), 0, &[BULK_IN, BULK_OUT, EVENTS]);
         assert_eq!(found(&[nameless]), None);
         assert_eq!(found(&[interface(0, (8, 6, 0x50), 0, &[BULK_IN, BULK_OUT])]), None);
-    }
-
-    #[test]
-    fn requests_go_to_the_interface_alone() {
-        let cancel = Setup::image_request(3, 0x64, false, 6);
-        assert_eq!(cancel.to_u64(), 0x0006_0003_0000_6421);
-        let status = Setup::image_request(3, 0x67, true, 32);
-        assert_eq!(status.to_u64(), 0x0020_0003_0000_67a1);
-        assert!(status.device_to_host());
     }
 }

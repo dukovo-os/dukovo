@@ -1,8 +1,11 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! What passes between the program that has a phone's or camera's file open
-//! and the thread of the controller it is on, which alone talks to it.
+//! What passes between the program that has the file open of an interface
+//! whose packets it reads and writes itself, a phone's ([`crate::image`]),
+//! a smart card reader's ([`crate::ccid`]) or a security key's
+//! ([`crate::fido`]), and the thread of the controller it is on, which alone
+//! talks to it.
 //!
 //! An [`Exchange`] carries one ask at a time to the thread, and its answer
 //! back; the program may take an ask back ([`Exchange::cancel`]), and still
@@ -16,7 +19,7 @@ use crate::Setup;
 /// What a program asks of the device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ask {
-    /// A bulk transfer of the buffers laid out.
+    /// A transfer of the buffers laid out.
     Transfer {
         /// Whether it is from the device, not to it.
         into_host: bool,
@@ -25,7 +28,7 @@ pub enum Ask {
     Empty,
     /// A request of the class, whose bytes are beside the exchange.
     Request(Setup),
-    /// Both bulk pipes' halts cleared.
+    /// The halts of the pipes that the program reads and writes cleared.
     ClearPipes,
 }
 

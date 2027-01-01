@@ -36,6 +36,10 @@
 //! why, and so does one whose reports hold nothing the decoder reads: each
 //! has a [`Hid`] that is never listened to, which holds the entry.
 //!
+//! A security key's interface (`radix_usb::fido`, ADR 0988) is known by its
+//! report descriptor too, and goes to the program that speaks to it
+//! (`super::packets`): nothing in its reports is input.
+//!
 //! A UPS (`Layout::is_ups`, ADR 0741) is not listened to: its state is
 //! in Feature reports, which the thread asks for every
 //! [`crate::ups::POLL_NS`] ([`Controller::upses`]) and gives
@@ -52,10 +56,11 @@ use radix_hid::{BOOT_KEYBOARD, BOOT_MOUSE, Decoder, Layout};
 use radix_klog::{TextBuf, info, warn};
 use radix_mm::{Flags, HEAP, Kmalloc};
 use radix_usb::hid::{self, HidDescriptor};
-use radix_usb::{Setup, Speed};
+use radix_usb::{EndpointDescriptor, Setup, Speed, fido};
 use radix_xhci::{BUFFER_SIZE, Device, Host, Xhci, code, endpoint_index};
 
 use super::controller::{Attached, Controller, Name, Path, Why};
+use super::packets::Pipes;
 use super::shown;
 use crate::hid::{BoxedLayout, Feature, Identity, Kept, Port, TouchpadPort};
 use crate::sched;
@@ -78,36 +83,42 @@ pub(super) struct HidPlan {
     pub(super) boot: Option<u8>,
     /// How long its report descriptor is.
     pub(super) report_length: u16,
-    /// Its interrupt IN endpoint's address.
-    pub(super) endpoint: u8,
-    /// That endpoint's packet size, transactions in a microframe and
-    /// bInterval.
-    pub(super) max_packet: u16,
-    pub(super) transactions: u8,
-    pub(super) interval: u8,
+    /// Its interrupt IN endpoint.
+    pub(super) input: EndpointDescriptor,
+    /// Its interrupt OUT endpoint, if it has one: a security key does.
+    pub(super) output: Option<EndpointDescriptor>,
 }
 
 impl HidPlan {
     /// The HID interface `interface` of a configuration, with its
-    /// descriptor's bytes `hid` and its interrupt IN endpoint, if it has
-    /// what the driver needs.
+    /// descriptor's bytes `hid` and its interrupt endpoints, if it has what
+    /// the driver needs.
     pub(super) fn of(
         interface: radix_usb::InterfaceDescriptor,
         hid: Option<&[u8]>,
-        endpoint: Option<radix_usb::EndpointDescriptor>,
+        input: Option<EndpointDescriptor>,
+        output: Option<EndpointDescriptor>,
     ) -> Option<HidPlan> {
         let report_length = hid.and_then(HidDescriptor::parse).map_or(0, |d| d.report_length);
-        let endpoint = endpoint?;
         Some(HidPlan {
             interface: interface.number,
             boot: (interface.subclass == hid::SUBCLASS_BOOT).then_some(interface.protocol),
             report_length,
-            endpoint: endpoint.address,
-            max_packet: endpoint.max_packet(),
-            transactions: endpoint.extra_transactions() + 1,
-            interval: endpoint.interval,
+            input: input?,
+            output,
         })
     }
+}
+
+/// What a HID interface's report descriptor says of it, each with the
+/// descriptor's entry in [`crate::hid`], if it could be read at all.
+enum Described {
+    /// Its reports are laid out so.
+    Reports(BoxedLayout, Option<Kept>),
+    /// It is a security key's.
+    Key(Option<Kept>),
+    /// Nothing that can be read.
+    Nothing(Option<Kept>),
 }
 
 /// What the thread keeps of a HID interface it reads.
@@ -248,18 +259,46 @@ const NO_TRANSFER: u64 = u64::MAX;
 
 impl Controller {
     /// Starts the HID interface `plan` of the configured device in slot
-    /// `slot`.
+    /// `slot`, which calls itself by the USB numbers `numbers`. Returns the
+    /// name of the driver it got.
     #[inline(never)]
-    pub(super) fn start_hid(&mut self, slot: u8, plan: HidPlan) -> Result<(), Why> {
+    pub(super) fn start_hid(
+        &mut self,
+        slot: u8,
+        plan: HidPlan,
+        numbers: (u16, u16),
+    ) -> Result<&'static str, Why> {
         let at = self.find(slot).ok_or(Why::Device("it is gone"))?;
-        let (layout, kept) = self.hid_layout(at, &plan)?;
+        match self.describe_hid(at, &plan)? {
+            Described::Reports(layout, kept) => self.start_reports(at, plan, layout, kept)?,
+            Described::Nothing(kept) => hold(&mut self.devices[at], plan.interface, kept)?,
+            Described::Key(kept) => {
+                hold(&mut self.devices[at], plan.interface, kept)?;
+                let pipes = Pipes::of_key(&plan)
+                    .ok_or(Why::Device("it is a security key without a way to write to it"))?;
+                self.start_packets(slot, &pipes, numbers)?;
+                return Ok(pipes.kind.driver());
+            }
+        }
+        Ok("usbhid")
+    }
+
+    /// Starts to read the HID interface `plan` of the device at `at`, whose
+    /// reports are laid out as `layout` says.
+    #[inline(never)]
+    fn start_reports(
+        &mut self,
+        at: usize,
+        plan: HidPlan,
+        layout: BoxedLayout,
+        kept: Option<Kept>,
+    ) -> Result<(), Why> {
         let (bus, path, interface) = (self.bus, self.devices[at].path, plan.interface);
-        let Some(layout) = layout else { return hold(&mut self.devices[at], interface, kept) };
         if layout.is_ups() {
             return start_ups(&mut self.devices[at], bus, interface, layout, kept);
         }
         let (what, read) = crate::hid::what(&layout);
-        let plugged = (interface, plan.interval);
+        let plugged = (interface, plan.input.interval);
         let touchpad = if read { self.touchpad(at, plugged, &layout) } else { None };
         if touchpad.is_none() {
             info!("USB: {}: interface {interface}: {what}", Name(bus, path));
@@ -281,7 +320,7 @@ impl Controller {
         }
         let _ = attached.hids.push_within_capacity(Hid {
             interface,
-            endpoint: endpoint_index(plan.endpoint),
+            endpoint: endpoint_index(plan.input.address),
             pending: 0,
             length: layout.input_bytes().clamp(1, BUFFER_SIZE),
             lights: layout.has_lights().then_some(u32::MAX),
@@ -298,18 +337,13 @@ impl Controller {
         self.listen_hid(at, index)
     }
 
-    /// How HID interface `plan` of the device at `at` lays its reports
-    /// out: as its own report descriptor says; a boot interface that has
-    /// none to give, or one too much for the decoder, falls back on the
-    /// boot protocol. No layout, with a line in the log, for an interface
-    /// whose descriptor says nothing that can be read. With it comes the
-    /// descriptor's entry in [`crate::hid`], if it could be read at all.
+    /// What HID interface `plan` of the device at `at` says of itself, and
+    /// how it lays its reports out: as its own report descriptor says; a
+    /// boot interface that has none to give, or one too much for the decoder,
+    /// falls back on the boot protocol. An interface whose descriptor says
+    /// nothing that can be read gets a line in the log.
     #[inline(never)]
-    fn hid_layout(
-        &mut self,
-        at: usize,
-        plan: &HidPlan,
-    ) -> Result<(Option<BoxedLayout>, Option<Kept>), Why> {
+    fn describe_hid(&mut self, at: usize, plan: &HidPlan) -> Result<Described, Why> {
         let Controller { xhci, host, devices, buffer, bus, .. } = self;
         let attached = &mut devices[at];
         let (path, device) = (attached.path, &mut attached.device);
@@ -323,6 +357,9 @@ impl Controller {
             })
             .flatten();
         let kept = came.and_then(|came| keep(*bus, path, interface, &buffer[..came]));
+        if came.is_some_and(|came| fido::is_one(&buffer[..came])) {
+            return Ok(Described::Key(kept));
+        }
         let own = came.map(|came| Layout::parse_boxed(&buffer[..came], heap));
         let layout = match (own, plan.boot) {
             (Some(Ok(layout)), _) => layout,
@@ -340,14 +377,14 @@ impl Controller {
             }
             (Some(Err(err)), _) => {
                 warn!("USB: {}: interface {interface}: {err}", Name(*bus, path));
-                return Ok((None, kept));
+                return Ok(Described::Nothing(kept));
             }
             (None, _) => return Err(Why::Device("its report descriptor could not be read")),
         };
         // Reports only when something changes; a device that wants to
         // send them anyway may refuse.
         let _ = device.control_out(xhci, host, Setup::set_idle(interface), &[]);
-        Ok((Some(layout), kept))
+        Ok(Described::Reports(layout, kept))
     }
 
     /// Asks the wheels of HID interface `interface` of the device at

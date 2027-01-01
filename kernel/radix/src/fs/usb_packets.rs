@@ -1,18 +1,20 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! `/devices/image0` and on: the phones and cameras on USB (Phase 26,
-//! ADR 1232, radix-abi `still_image`), as the program that speaks their
-//! protocol sees them. The controller's thread's side is
-//! [`crate::usb::image`].
+//! `/devices/image0`, `/devices/keys/card0`, `/devices/keys/fido0` and on:
+//! the phones and cameras (ADR 1232), the smart card readers and the
+//! security keys (ADR 0988) on USB, as the program that speaks their protocol
+//! sees them (radix-abi `still_image`). The controller's thread's side is
+//! [`crate::usb::packets`].
 //!
 //! The kernel's part ends at the packets: a read or a write is one transfer
-//! on a bulk pipe, and `control` takes the interrupt pipe's packets and
-//! makes the class's requests. What they hold it does not look at.
+//! on a pipe, and `control` takes the interrupt pipe's packets and makes the
+//! class's requests. What they hold it does not look at.
 //!
 //! One program at a time has a file open ([`Opened`]), with buffers of its
 //! own that the controller reads and writes: a program's memory would have
-//! to stay in place for as long as a phone takes to answer. One transfer or
+//! to stay in place for as long as a device takes to answer, which is as long
+//! as somebody takes to touch it. One transfer or
 //! request goes at a time. It waits for its answer, and if a signal comes or
 //! its time is up first, has it stopped and waits for that, so that no
 //! transfer outlives the call that asked for it.
@@ -24,34 +26,36 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use radix_abi::Status;
 use radix_abi::errors::{File as FileError, Kernel};
 use radix_abi::still_image::{
-    ABOUT, CLEAR_PIPES, END_TRANSFER, PACKET_MAX, RECEIVE_REQUEST, REQUEST_MAX, SEND_REQUEST,
-    StillImageAbout, TAKE_EVENT, TIME_LIMIT, TRANSFER_MAX,
+    ABOUT, CARD_TRANSFER_MAX, CLASS_DESCRIPTOR, CLEAR_PIPES, END_TRANSFER, PACKET_MAX,
+    RECEIVE_REQUEST, REQUEST_MAX, SEND_REQUEST, StillImageAbout, TAKE_EVENT, TIME_LIMIT,
+    TRANSFER_MAX,
 };
 use radix_hal::Devices;
 use radix_hw::{Dma, PAGE_SIZE};
 use radix_mm::{Flags, HEAP, Kmalloc};
 use radix_sync::Mutex;
 use radix_usb::Setup;
-use radix_usb::image::carry::{Ask, Fault};
+use radix_usb::carry::{Ask, Fault};
 use radix_vfs::{Access, In, Kind, Node, NodeRef, Out, Stat, mem, next_id, want};
 
 use crate::Arch;
 use crate::sched::{self, wait};
-use crate::usb::image::{LinkRef, Shared};
+use crate::usb::packets::{Kind as Interface, LinkRef, Shared};
 use crate::user::posix::poll::{self, Polled};
 use crate::user::posix::signal::{Restart, interrupted};
 
-/// What polls of every phone's and camera's file look at: a packet of an
+/// What polls of every such file look at: a packet of an
 /// interrupt pipe, or a device unplugged, wakes them.
 pub static POLLED: Polled = Polled::new();
 
-/// The pages of the buffers of a transfer, each one of its TRBs.
-const PAGES: usize = TRANSFER_MAX as usize / PAGE_SIZE;
+/// The most pages of the buffers of a transfer, each one of its TRBs.
+const PAGES_MAX: usize = TRANSFER_MAX as usize / PAGE_SIZE;
 /// The pages asked for at once, while memory has them side by side.
 const PAGES_TOGETHER: usize = 16;
 
-const _: () = assert!(PAGES <= radix_xhci::MAX_TD_BUFFERS);
-const _: () = assert!(REQUEST_MAX as usize <= crate::usb::image::REQUEST_MAX);
+const _: () = assert!(PAGES_MAX <= radix_xhci::MAX_TD_BUFFERS);
+const _: () = assert!(CARD_TRANSFER_MAX <= TRANSFER_MAX);
+const _: () = assert!(REQUEST_MAX as usize <= crate::usb::packets::REQUEST_MAX);
 
 /// What `stat` says of either node.
 fn device(id: u64) -> Stat {
@@ -69,17 +73,17 @@ fn device(id: u64) -> Stat {
     }
 }
 
-/// Root's alone: whoever has it can read and delete a person's photos. A
-/// program is given it open.
+/// Root's alone: whoever has it can read and delete a person's photos, or
+/// use up the tries of their key's PIN. A program is given it open.
 const ACCESS: Access = Access { owner: 0, group: 0, mode: 0o600 };
 
-/// The file of a phone or camera, as `/devices` holds it.
-struct StillImage {
+/// The file of such an interface, as `/devices` holds it.
+struct UsbPackets {
     id: u64,
     link: LinkRef,
 }
 
-impl Node for StillImage {
+impl Node for UsbPackets {
     fn access(&self) -> Access {
         ACCESS
     }
@@ -113,19 +117,29 @@ impl Node for StillImage {
     }
 }
 
-/// Adds the file `name` of the phone or camera behind `link`.
+/// Adds the file `name` of the interface behind `link`, with the phones and
+/// cameras in `/devices` itself and the others in its folder `keys`.
 ///
 /// # Errors
 ///
 /// NoMemory, and Exists for a name there is.
 pub fn add(name: &str, link: LinkRef) -> radix_vfs::Result<()> {
-    super::devfs::add(name, mem::arc(StillImage { id: next_id(), link })?)
+    let kind = link.kind;
+    let node: NodeRef = mem::arc(UsbPackets { id: next_id(), link })?;
+    match kind {
+        Interface::Image => super::devfs::add(name, node),
+        Interface::Card | Interface::Fido => super::devfs::add_key(name, node),
+    }
 }
 
-/// Takes the file `name` away: its device is gone. A program that has it
-/// open keeps it, and is told so by all it does with it.
-pub fn remove(name: &str) {
-    super::devfs::remove(name);
+/// Takes the file `name` of an interface of `kind` away: its device is gone.
+/// A program that has it open keeps it, and is told so by all it does with
+/// it.
+pub fn remove(kind: Interface, name: &str) {
+    match kind {
+        Interface::Image => super::devfs::remove(name),
+        Interface::Card | Interface::Fido => super::devfs::remove_key(name),
+    }
 }
 
 /// The memory a transfer goes through, and a page for the program's bytes
@@ -147,13 +161,14 @@ fn on_pages(length: usize) -> impl Iterator<Item = (usize, usize)> {
 }
 
 impl Buffers {
-    /// Buffers of [`TRANSFER_MAX`] bytes for the device behind `link`;
-    /// `None` when memory runs out.
+    /// Buffers of the most bytes that a transfer of the device behind `link`
+    /// has; `None` when memory runs out.
     fn new(link: &LinkRef) -> Option<Buffers> {
         let heap = HEAP.with(Flags::MAY_SLEEP);
         let mut memory = Vec::new_in(heap);
-        memory.try_reserve_exact(PAGES).ok()?;
-        let (mut left, mut together) = (PAGES, PAGES_TOGETHER);
+        let pages = link.kind.transfer_max().div_ceil(PAGE_SIZE);
+        memory.try_reserve_exact(pages).ok()?;
+        let (mut left, mut together) = (pages, PAGES_TOGETHER);
         while left > 0 {
             together = together.min(left);
             match <Arch as Devices>::alloc_dma(link.source, together, link.below_4g) {
@@ -199,7 +214,7 @@ impl Buffers {
     }
 }
 
-/// A phone's or camera's file as the one program that has it open holds it.
+/// Such a file as the one program that has it open holds it.
 pub struct Opened {
     id: u64,
     link: LinkRef,
@@ -211,8 +226,8 @@ pub struct Opened {
 }
 
 impl Opened {
-    /// Opens the file of the phone or camera behind `link`, whose node has
-    /// the number `id`.
+    /// Opens the file of the interface behind `link`, whose node has the
+    /// number `id`.
     fn new(id: u64, link: &LinkRef) -> radix_vfs::Result<Opened> {
         if link.is_gone() {
             return Err(radix_vfs::Error::NoDevice);
@@ -245,7 +260,8 @@ impl Opened {
         };
         let deadline = sched::now_ns().saturating_add(limit);
         let mut stopped = None;
-        let in_time = wait::wait_until_or_timeout(link.key(), "usb-image", deadline, || {
+        let waits = link.kind.driver();
+        let in_time = wait::wait_until_or_timeout(link.key(), waits, deadline, || {
             link.is_answered() || sched::interrupted()
         });
         if !link.is_answered() {
@@ -255,7 +271,7 @@ impl Opened {
                 Kernel::TimedOut.status(0)
             });
             link.cancel();
-            wait::wait_until(link.key(), "usb-image", || link.is_answered());
+            wait::wait_until(link.key(), waits, || link.is_answered());
         }
         link.take_answer().map_err(|fault| status(fault, stopped))
     }
@@ -325,7 +341,7 @@ impl Node for Opened {
     }
 }
 
-/// The open phone or camera `node` is, if it is one.
+/// The open file of this kind that `node` is, if it is one.
 pub fn opened_of(node: &NodeRef) -> Option<&Opened> {
     radix_vfs::downcast::<Opened>(&**node)
 }
@@ -336,11 +352,12 @@ pub fn opened_of(node: &NodeRef) -> Option<&Opened> {
 /// # Errors
 ///
 /// As radix-abi `still_image` says: invalid_argument for a buffer that no
-/// packet fits in, busy while another transfer goes, and why the
-/// transfer failed.
+/// packet fits in and for a security key, which is not read from, busy while
+/// another transfer goes, and why the transfer failed.
 pub fn read(opened: &Opened, out: &mut dyn Out) -> Result<usize, Status> {
-    let packet = usize::from(opened.link.about.packet_in).max(1);
-    let length = out.len().min(TRANSFER_MAX as usize) / packet * packet;
+    let most = out.len().min(opened.link.kind.transfer_max());
+    let packets = most.checked_div(usize::from(opened.link.about.packet_in)).unwrap_or(0);
+    let length = packets * usize::from(opened.link.about.packet_in);
     if length == 0 {
         return Err(Kernel::InvalidArgument.status(0));
     }
@@ -353,14 +370,19 @@ pub fn read(opened: &Opened, out: &mut dyn Out) -> Result<usize, Status> {
     })
 }
 
-/// The program that has `opened` writes one transfer, up to
-/// [`TRANSFER_MAX`] bytes of `data`: how many it took.
+/// The program that has `opened` writes one transfer, of the first bytes of
+/// `data`: how many it took.
 ///
 /// # Errors
 ///
-/// As [`read`]'s; bad_address before anything is sent.
+/// As [`read`]'s; invalid_argument for what is not one report of a security
+/// key, and bad_address before anything is sent.
 pub fn write(opened: &Opened, data: &dyn In) -> Result<usize, Status> {
-    let length = data.len().min(TRANSFER_MAX as usize);
+    let link = &opened.link;
+    if link.kind == Interface::Fido && data.len() != usize::from(link.about.packet_out) {
+        return Err(Kernel::InvalidArgument.status(0));
+    }
+    let length = data.len().min(link.kind.transfer_max());
     if length == 0 {
         return Ok(0);
     }
@@ -397,7 +419,19 @@ pub fn control(
     copy_out: impl Fn(&[u8]) -> Result<(), Status>,
 ) -> Result<u64, Status> {
     let invalid = || Kernel::InvalidArgument.status(0);
+    let kind = opened.link.kind;
     match request {
+        END_TRANSFER | SEND_REQUEST | RECEIVE_REQUEST if kind == Interface::Fido => Err(invalid()),
+        CLASS_DESCRIPTOR => {
+            let bytes = opened.link.descriptor.as_ref().map_or(&[][..], |bytes| &bytes[..]);
+            if size < bytes.len() as u64 {
+                return Err(invalid());
+            }
+            if !bytes.is_empty() {
+                copy_out(bytes)?;
+            }
+            Ok(bytes.len() as u64)
+        }
         ABOUT if size < StillImageAbout::SIZE as u64 => Err(invalid()),
         ABOUT => copy_out(&about(opened)).map(|()| 0),
         TAKE_EVENT => take_event(opened, size, copy_out),
@@ -409,7 +443,11 @@ pub fn control(
         END_TRANSFER => opened.with_buffers(|_| opened.ask(Ask::Empty, |_| ())).map(|_| 0),
         CLEAR_PIPES => opened.with_buffers(|_| opened.ask(Ask::ClearPipes, |_| ())).map(|_| 0),
         SEND_REQUEST | RECEIVE_REQUEST => {
-            let number = u8::try_from(argument).map_err(|_| invalid())?;
+            let (number, value) = (argument as u8, argument >> 8);
+            let value = u16::try_from(value).map_err(|_| invalid())?;
+            if value != 0 && kind != Interface::Card {
+                return Err(invalid());
+            }
             let length = usize::try_from(size)
                 .ok()
                 .filter(|&n| n <= REQUEST_MAX as usize)
@@ -422,8 +460,9 @@ pub fn control(
             }
             // One goes at a time, a transfer among them.
             opened.with_buffers(|_| {
+                let interface = opened.link.interface;
                 let setup =
-                    Setup::image_request(opened.link.interface, number, into_host, length as u16);
+                    Setup::class_request(interface, number, value, into_host, length as u16);
                 let came = opened.ask(Ask::Request(setup), |shared| {
                     shared.request[..length].copy_from_slice(bytes);
                 })?;
