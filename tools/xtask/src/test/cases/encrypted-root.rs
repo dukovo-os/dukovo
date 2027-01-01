@@ -126,7 +126,8 @@ pub fn open_at_start(vm: &mut Vm) -> Result<(), String> {
     answer_start(vm, PASSPHRASE)?;
     vm.expect("unlock-root: opened on the serial console ttyS0")?;
     vm.expect("spark: /system is Dukovo's root on ")?;
-    Ok(())
+    // The installs of these tests all make a swap partition.
+    vm.expect(", encrypted with a key of this start's own")
 }
 
 /// Signs alice in on tty1, whatever release the system is.
