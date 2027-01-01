@@ -1,0 +1,30 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: GPL-3.0-or-later
+
+Knows Dukovo in config.guess and config.sub, which are put into the
+programs that use them: Dukovo's uname gives the system's name as Dukovo,
+and compilers and build tools name its kernel, Radix (x86_64-pc-radix).
+Without it a configure script stops, as it cannot guess the system type.
+
+--- a/build-aux/config.guess
++++ b/build-aux/config.guess
+@@ -937,6 +937,9 @@
+     i*:PW*:*)
+ 	GUESS=$UNAME_MACHINE-pc-pw32
+ 	;;
++    *:Dukovo:*:*)
++	GUESS=$UNAME_MACHINE-pc-radix
++	;;
+     *:SerenityOS:*:*)
+         GUESS=$UNAME_MACHINE-pc-serenity
+         ;;
+--- a/build-aux/config.sub
++++ b/build-aux/config.sub
+@@ -2097,6 +2097,7 @@
+ 	| ptx* \
+ 	| pw32* \
+ 	| qnx* \
++	| radix* \
+ 	| rdos* \
+ 	| redox* \
+ 	| rhapsody* \

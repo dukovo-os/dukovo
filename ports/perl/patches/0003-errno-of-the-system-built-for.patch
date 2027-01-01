@@ -1,0 +1,19 @@
+Take the numbers of errors from the system Perl is built for.
+
+Errno_pm.PL runs under miniperl, which is a program of the build machine,
+and asks $^O which system it is on. On Linux it then reads Linux's own
+/usr/include/errno.h, also when it builds for another system. With the
+name of the system Perl is built for it asks that system's C compiler
+where errno.h is, as it does for most systems.
+
+--- a/ext/Errno/Errno_pm.PL
++++ b/ext/Errno/Errno_pm.PL
+@@ -6,6 +6,8 @@
+ 
+ my %err = ();
+ 
++$^O = $Config{osname};
++
+ my $IsMSWin32 = $^O eq 'MSWin32';
+ 
+ unlink "Errno.pm" if -f "Errno.pm";

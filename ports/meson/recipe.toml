@@ -1,0 +1,29 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# Meson (ADR 1440), a build system written in Python that writes the
+# build files of a project for Ninja: the one that the C library and a
+# few more ports are built with. A bundle of the Dukovo catalog, not of
+# the image (ADR 0370). It runs on the catalog's Python (ports/python),
+# as python3, found on PATH, and has no compiled part. Patch 0001 has it
+# call Dukovo by the name that builds for Dukovo elsewhere give it.
+# Its command runs with the access of whoever runs it, as command-line
+# tools do.
+name = "meson"
+version = "1.13.1"
+summary = "Meson, a fast and user-friendly build system"
+license = "Apache-2.0"
+homepage = "https://mesonbuild.com/"
+depends = ["python"]
+notices = ["COPYING"]
+
+[source]
+git = "https://github.com/mesonbuild/meson.git"
+commit = "e23266bd72b9b7e722ca0af59d6b6bd05e9177af"
+tag = "1.13.1"
+
+[bundle]
+id = "com.mesonbuild.meson"
+name = "Meson"
+commands = ["meson"]
+links = []

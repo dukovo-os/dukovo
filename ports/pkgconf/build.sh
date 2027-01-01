@@ -3,8 +3,9 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # Builds pkgconf for Radix (ob(1), PORTS) into the bundle's folder
-# ($PORT_BUNDLE, ADR 0370): bin/pkgconf and its manual pages, which the
-# release archive holds ready made. libpkgconf is built static into the
+# ($PORT_BUNDLE, ADR 0370): bin/pkgconf, its manual pages, which the
+# release archive holds ready made, and pkg.m4, its macros for configure
+# scripts, in share/aclocal. libpkgconf is built static into the
 # command, and bomtool, spdxtool and pccritic are not built.
 #
 # configure is given the folders a Dukovo system keeps .pc files,
@@ -41,3 +42,5 @@ $STRIP -o "$PORT_BUNDLE/bin/pkgconf" pkgconf
 install -m 0644 "$PORT_SRC/man/pkgconf.1" "$PORT_BUNDLE/man/man1/pkgconf.1"
 install -m 0644 "$PORT_SRC/man/pc.5" "$PORT_BUNDLE/man/man5/pc.5"
 install -m 0644 "$PORT_SRC/man/pkgconf-personality.5" "$PORT_BUNDLE/man/man5/pkgconf-personality.5"
+mkdir -p "$PORT_BUNDLE/share/aclocal"
+install -m 0644 "$PORT_SRC/pkg.m4" "$PORT_BUNDLE/share/aclocal/pkg.m4"

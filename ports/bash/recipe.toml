@@ -1,0 +1,39 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# GNU Bash (ADR 1440), the shell many scripts are written for: a script
+# whose first line is #!/usr/bin/env bash runs once it is installed.
+# Dukovo's own shells stay what they are: Nukesh for a person, and
+# /bin/sh, which is not bash. A bundle of the Dukovo catalog, not of the
+# image (ADR 0370), whose one command is bash: bashbug, which mails a
+# report, is left out.
+# The release archive holds the generated configure script, the parser
+# and the manual page, so that neither Autoconf, bison nor Texinfo is
+# needed to build it. It edits lines with the readline in its own source,
+# and links ncurses for what the terminal does. Patch 0001 is GNU's own 20
+# patches to the release, all in one: the last number of the version
+# counts them, as bash --version does.
+# Its command runs with the access of whoever runs it, as command-line
+# tools do.
+name = "bash"
+version = "5.3.20"
+summary = "GNU Bash, the Bourne-Again SHell"
+license = "GPL-3.0-or-later"
+homepage = "https://www.gnu.org/software/bash/"
+depends = ["mlibc", "ncurses"]
+notices = ["COPYING"]
+
+[source]
+url = "https://ftp.gnu.org/gnu/bash/bash-5.3.tar.gz"
+sha256 = "0d5cd86965f869a26cf64f4b71be7b96f90a3ba8b3d74e27e8e9d9d5550f31ba"
+mirrors = ["https://mirrors.kernel.org/gnu/bash/bash-5.3.tar.gz"]
+
+[upstream]
+git = "https://git.savannah.gnu.org/git/bash.git"
+tag = "bash-5.3"
+
+[bundle]
+id = "org.gnu.bash"
+name = "Bash"
+commands = ["bash"]
+links = ["mlibc", "ncurses"]
