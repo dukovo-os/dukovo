@@ -23,7 +23,7 @@ use radix_block::{DeviceRef, PAGE_SIZE, Page, SECTOR};
 use radix_vfs::mem::{self, KVec};
 use radix_vfs::{BALANCE_SINGLE, Balance, Balanced, Error, Result};
 
-use crate::chunk::{ChunkMap, MAX_COPIES, Site, kind};
+use crate::chunk::{Chunk, ChunkMap, MAX_COPIES, Site, Stripe, kind};
 use crate::cow::Writer;
 use crate::extent;
 use crate::files::{disk_extent, put_u64, write_pages};
@@ -215,18 +215,19 @@ pub(crate) fn add_disk(inner: &Inner, device: &DeviceRef) -> Result<u64> {
     })
 }
 
-/// Grows disk `devid` to `size` bytes, or with `size` 0 to all of its
-/// device, as Linux's `btrfs filesystem resize` does for a disk whose
-/// partition grew (ADR 0327): its device item says the new size, which
-/// the commit copies to its superblock, the superblock's total grows by
-/// as much, and new chunks may go in the room from then on. Returns its
-/// size, in whole sectors. A size it already has changes nothing.
+/// Sizes disk `devid` to `size` bytes, or with `size` 0 to all of its
+/// device, as Linux's `btrfs filesystem resize` does: its device item says
+/// the new size, which the commit copies to its superblock, and the
+/// superblock's total changes by as much. New chunks may go in the room a
+/// disk grew by, as its partition did (ADR 0327), from then on; one that
+/// shrinks has the chunks at its end moved first ([`shrink_disk`]), as its
+/// root does to be encrypted in place (ADR 0982). Returns its size, in
+/// whole sectors. A size it already has changes nothing.
 ///
 /// Fails with [`Error::ReadOnly`] on a read-only mount,
-/// [`Error::NotFound`] when no disk that is there has that ID,
-/// [`Error::NoSpace`] when `size` is more than its device holds, and
-/// [`Error::NotSupported`] when `size` is less than it has: shrinking a
-/// disk moves chunks off its end, which is not done.
+/// [`Error::NotFound`] when no disk that is there has that ID, and
+/// [`Error::NoSpace`] when `size` is more than its device holds, or less
+/// than what is on the filesystem needs.
 pub(crate) fn resize_disk(inner: &Inner, devid: u64, size: u64) -> Result<u64> {
     let volume = &*inner.volume;
     if !inner.writable() {
@@ -245,18 +246,57 @@ pub(crate) fn resize_disk(inner: &Inner, devid: u64, size: u64) -> Result<u64> {
     if let Some(disk) = disk {
         disk.grew(most);
     }
-    inner.alone(false, |txn| {
+    let total = inner.alone(false, |txn| {
         let total = u64_at(&dev_item(volume, devid)?, DEV_TOTAL_AT);
-        if want < total {
-            return Err(Error::NotSupported);
-        }
         if want > total {
-            let key = Key::new(DEV_ITEMS, item::DEV_ITEM, devid);
-            txn.writer.update(volume, tree::CHUNK, &key, |d| put_u64(d, DEV_TOTAL_AT, want))?;
+            say_size(txn, volume, devid, want)?;
             txn.writer.device_grown(devid, want - total);
         }
-        Ok(want)
-    })
+        Ok(total)
+    })?;
+    if want < total {
+        shrink_disk(inner, devid, total, want)?;
+    }
+    Ok(want)
+}
+
+/// Has the device item of disk `devid` say that it has `size` bytes.
+fn say_size(txn: &mut Txn, volume: &Volume, devid: u64, size: u64) -> Result<()> {
+    let key = Key::new(DEV_ITEMS, item::DEV_ITEM, devid);
+    txn.writer.update(volume, tree::CHUNK, &key, |data| put_u64(data, DEV_TOTAL_AT, size))
+}
+
+/// Shrinks disk `devid` from `total` bytes to `size`: new chunks keep off
+/// what goes, the chunks there move, and then the disk says it is smaller.
+/// A failure leaves it as large as it was, with chunks moved perhaps.
+fn shrink_disk(inner: &Inner, devid: u64, total: u64, size: u64) -> Result<()> {
+    let volume = &*inner.volume;
+    if size < MIN_DISK {
+        return Err(Error::NoSpace);
+    }
+    let first_new = volume.with_chunks(ChunkMap::end);
+    let shrunk = inner
+        .alone(false, |txn| txn.writer.limit_disk(volume, devid, size))
+        .and_then(|()| {
+            move_chunks(inner, |chunk| {
+                let end = |stripe: &Stripe| stripe.offset.saturating_add(chunk.stripe_bytes());
+                chunk.stripes.iter().any(|stripe| stripe.devid == devid && end(stripe) > size)
+            })
+        })
+        .and_then(|()| {
+            inner.alone(false, |txn| {
+                say_size(txn, volume, devid, size)?;
+                txn.writer.device_shrunk(total - size);
+                Ok(())
+            })
+        });
+    if shrunk.is_err() {
+        if let Some(mut txn) = inner.reading() {
+            let _ = txn.writer.limit_disk(volume, devid, total);
+        }
+        take_back(inner, first_new);
+    }
+    shrunk
 }
 
 /// Moves every chunk off the disk of device ID `devid`, there or
@@ -324,9 +364,14 @@ pub(crate) fn remove_disk(inner: &Inner, devid: u64) -> Result<()> {
 /// Moves each chunk with a stripe on disk `devid` to new ones, which
 /// never go on it.
 fn move_off(inner: &Inner, devid: u64) -> Result<()> {
+    move_chunks(inner, |chunk| chunk.stripes.iter().any(|stripe| stripe.devid == devid))
+}
+
+/// Moves each chunk `on` is true of to others, of which it never is for a
+/// new one.
+fn move_chunks(inner: &Inner, on: impl Fn(&Chunk) -> bool) -> Result<()> {
     let volume = &*inner.volume;
     loop {
-        let on = |c: &crate::chunk::Chunk| c.stripes.iter().any(|s| s.devid == devid);
         let starts = volume.with_chunks(|map| -> Result<KVec<u64>> {
             let mut starts = mem::vec();
             for c in map.chunks().iter().filter(|c| on(c)) {

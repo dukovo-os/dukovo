@@ -1562,7 +1562,7 @@ pub trait FileSystem: Send + Sync {
     fn remove_disk(&self, _devid: u64) -> Result<()> {
         Err(Error::NotSupported)
     }
-    /// Grows its disk of device ID `devid` to `size` bytes, or with 0 to
+    /// Sizes its disk of device ID `devid` to `size` bytes, or with 0 to
     /// all of its device, as Linux's `btrfs filesystem resize` does, and
     /// returns its size. A filesystem that cannot fails with
     /// [`Error::NotSupported`].

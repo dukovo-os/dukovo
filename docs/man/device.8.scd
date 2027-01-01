@@ -36,13 +36,16 @@ be named by, or by its device. The disks left must be enough for every
 profile the filesystem uses: two for RAID1, three for RAID1C3, four
 for RAID1C4.
 
-*resize* grows the disk of device ID _devid_, 1 if none is given, to
-_size_ bytes, or with *max* to all of its device, as Linux's *btrfs
-filesystem resize* does (ADR 0327). It is for a disk whose partition
-has grown, as *rdisk --grow* grows it (*rdisk*(8)): the disk's device
-item and each superblock say the new size, and new chunks may go in the
-room. A size may end in K, M, G or T, for powers of 1024. A disk that is
-already that size is left as it is; a disk is not shrunk.
+*resize* makes the disk of device ID _devid_, 1 if none is given, _size_
+bytes large, or with *max* as large as its device, as Linux's *btrfs
+filesystem resize* does (ADR 0327): the disk's device item and each
+superblock say the new size. Larger is for a disk whose partition has
+grown, as *rdisk --grow* grows it (*rdisk*(8)); new chunks may go in the
+room. A smaller _size_ moves the chunks at the disk's end first, which
+takes longer the more is there; make the partition smaller only after
+that. If what is on the filesystem does not fit, the disk stays as it
+was. A size may end in K, M, G or T, for powers of 1024. A disk that is
+already that size is left as it is.
 
 Adding, removing or resizing a disk needs the control right on _path_'s directory
 (*radix-directory*(2)), which device takes from the program's root, as
@@ -61,8 +64,8 @@ Adding, removing or resizing a disk needs the control right on _path_'s director
 
 - *usage*, *scan*, *ready* and *stats* are not there.
 - *remove missing* is not there: name a missing disk by its device ID.
-- *resize* is *btrfs filesystem resize*. It grows a disk only, and to a
-  size, not by one: _+size_, _-size_ and *cancel* are not taken.
+- *resize* is *btrfs filesystem resize*. It takes the size a disk is to
+  have, not by how much: _+size_, _-size_ and *cancel* are not taken.
 - A disk removed has its chunks moved as *balance*(8) moves them, which
   copies what snapshots share once for each of them.
 - At most 16 disks can be the filesystem's between two mounts, those

@@ -3,7 +3,7 @@
 
 //! device(8): adds disks to a Btrfs filesystem and removes them, as
 //! Linux's `btrfs device add` and `btrfs device remove` do (ADR 0159),
-//! and grows a disk of it to its partition's new size, as `btrfs
+//! and sizes a disk of it, to its partition's new size or smaller, as `btrfs
 //! filesystem resize` does (ADR 0327), through the directory interface
 //! (radix-directory(2)).
 
@@ -104,7 +104,7 @@ fn remove(dir: &File, disk: &OsString, path: &str) -> Result<(), Fail> {
 
 /// What `resize` was asked for: `[DEVID:]max` or `[DEVID:]SIZE`, as
 /// btrfs-progs takes it; device ID 1 if none is given. Size 0 is `max`.
-/// Shrinking, and growing by an amount (`+SIZE`), are not done.
+/// By how much (`+SIZE`, `-SIZE`) is not taken.
 fn resize_amount(text: &str) -> Result<(u64, u64), Fail> {
     let (devid, size) = match text.split_once(':') {
         Some((devid, size)) => {
@@ -116,9 +116,7 @@ fn resize_amount(text: &str) -> Result<(u64, u64), Fail> {
         None => (1, text),
     };
     if size.starts_with(['+', '-']) {
-        return Err(util::usage(format!(
-            "'{size}': say max or the size the disk is to have; a disk is grown only, to a size"
-        )));
+        return Err(util::usage(format!("'{size}': say max or the size the disk is to have")));
     }
     let bytes = if size == "max" {
         0
@@ -130,7 +128,7 @@ fn resize_amount(text: &str) -> Result<(u64, u64), Fail> {
     Ok((devid, bytes))
 }
 
-/// `resize`: grows the disk `amount` names of the filesystem whose
+/// `resize`: sizes the disk `amount` names of the filesystem whose
 /// directory is in `dir`, and says to what size.
 fn resize(dir: &File, amount: &str, path: &str) -> Result<(), Fail> {
     let (devid, size) = resize_amount(amount)?;
