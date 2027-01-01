@@ -167,7 +167,7 @@ pub fn installed(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     // they turned off is saved as off.
     vm.expect_anywhere("spark: started smbd (/system/commands/smbd) as process ")?;
     vm.expect_anywhere("spark: started nfsd (/system/commands/nfsd) as process ")?;
-    answer_prompt(vm, "$", "clear; feature list | tail -1")?;
+    answer_prompt(vm, "$", "clear; feature list | grep file-sharing")?;
     vm.expect_screen(&["file-sharing  added      File sharing"])?;
     answer_prompt(
         vm,

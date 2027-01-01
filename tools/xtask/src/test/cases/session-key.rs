@@ -7,10 +7,10 @@
 //! usbredir. The first boot sets the machine up as session-prompts' does.
 //!
 //! Alice signs in with her password, gives the key a PIN at console 1 and
-//! adds it to her account. Then her session's lock, the prompt of an
-//! `elevate` in it, and, once root ended the session, her sign-in each open
-//! with the key's PIN and a touch. At the prompt a wrong PIN comes first: the
-//! field stays, and the right one is taken.
+//! adds it to her account. Then the key's PIN and a touch unlock her session,
+//! answer the prompt of an `elevate` in it, and, once root ended the session,
+//! sign her in. At the prompt a wrong PIN comes first: the field stays, and
+//! the right one is taken.
 //!
 //! Each screen is kept as a picture beside the test's own, for a person to
 //! look at.

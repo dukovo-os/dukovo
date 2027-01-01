@@ -61,7 +61,8 @@ screen = ["Step 3 of 6", "Encryption"]
 keys = ["ret"]
 
 # Software: the Server edition, which its menu entry picked, File
-# sharing ticked, then Next past the web console's box and Back.
+# sharing ticked, then Up past the three profiles and Help to Next, as
+# below File sharing are as many boxes as the system has features.
 [[step]]
 screen = ["Step 4 of 6", "What is this machine for?", "[ ] File sharing", "[x] Turn on Dukovo Admin, the web console"]
 [[step]]
@@ -69,7 +70,7 @@ keys = ["down", "down", "down", "spc"]
 [[step]]
 screen = "[x] File sharing"
 [[step]]
-keys = ["tab", "tab", "tab", "ret"]
+keys = ["up", "up", "up", "up", "up", "ret"]
 
 # The administrator: the name makes the user name, and the password is
 # the lab's, typed and never shown.
@@ -136,7 +137,7 @@ screen = "admins: admins:x:10:ada"
 # File sharing, ticked on the Software page, is added, and its services
 # started at this first boot.
 [[step]]
-type = "feature list | tail -1\n"
+type = "feature list | grep file-sharing\n"
 [[step]]
 screen = "file-sharing  added      File sharing"
 # Server turns the web console on: admind runs from the first boot.

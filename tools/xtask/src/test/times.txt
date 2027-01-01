@@ -165,7 +165,7 @@ desktop-terminal 75
 desktop-yours 170
 developer-tools 240
 dhcp 25
-dirty-limit 68
+dirty-limit 100
 disc-burn 134
 discs 20
 disk-check 79
@@ -191,12 +191,12 @@ dukui-widgets 173
 dukui-window 307
 efi-boot-entries 87
 elevate 124
-encrypt-in-place 600
+encrypt-in-place 395
 encrypted-key 195
-encrypted-mirror 300
-encrypted-mirror-second 300
-encrypted-rescue 360
-encrypted-root 420
+encrypted-mirror 175
+encrypted-mirror-second 185
+encrypted-rescue 205
+encrypted-root 235
 essentials 94
 exfat-write 56
 ext4-power-cut 55
@@ -270,6 +270,7 @@ logging 38
 ls-apps 102
 ls-grants 97
 ls-views 77
+luks 220
 machine-check 56
 machine-check-program 28
 machine-restore 190
@@ -385,7 +386,7 @@ spark-network 28
 spark-oom 31
 spark-stop 66
 ssh 40
-ssh-agent 130
+ssh-agent 120
 ssh-keyring 84
 sshd 52
 stack-overflow 37
@@ -407,6 +408,7 @@ swap 93
 timers 240
 tlb 30
 tls 29
+tpm-secrets 95
 troubleshoot 146
 tune 73
 tune-battery 160

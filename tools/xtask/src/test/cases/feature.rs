@@ -40,7 +40,7 @@ fn feature(vm: &mut Vm, _case: &Case) -> Result<(), String> {
         "  service nfsd: off",
     ])?;
 
-    vm.type_text("clear; feature add file-sharing && feature list | tail -1\n")?;
+    vm.type_text("clear; feature add file-sharing && feature list | grep file-sharing\n")?;
     vm.expect_screen(&[
         "File sharing is added: smbd and nfsd run, and start at each boot.",
         "file-sharing  added      File sharing",
@@ -50,7 +50,7 @@ fn feature(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     vm.type_text("service --status-all | grep -e smbd -e nfsd\n")?;
     vm.expect_screen(&[" [ + ]  nfsd", " [ + ]  smbd"])?;
 
-    vm.type_text("clear; share off; feature list | tail -1\n")?;
+    vm.type_text("clear; share off; feature list | grep file-sharing\n")?;
     vm.expect_screen(&["file-sharing  partly     File sharing"])?;
     vm.type_text("feature remove file-sharing; service --status-all | grep -c -e '- ]  smbd' -e '- ]  nfsd'\n")?;
     vm.expect_screen(&["File sharing is removed.", "2"])?;
