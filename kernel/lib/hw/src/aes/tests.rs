@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
+use std::fmt::Write as _;
 use std::string::String;
-use std::{boxed::Box, format, vec::Vec};
+use std::vec::Vec;
 
 use super::*;
 use crate::vectors::lend;
@@ -12,15 +13,18 @@ fn bytes(hex: &str) -> Vec<u8> {
 }
 
 fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    bytes.iter().fold(String::new(), |mut hex, byte| {
+        write!(hex, "{byte:02x}").unwrap();
+        hex
+    })
 }
 
 /// The key `key` for each of the processor's engines; none on a processor
 /// without AES-NI.
-fn keys(key: &[u8]) -> Vec<Box<XtsKey>> {
+fn keys(key: &[u8]) -> Vec<XtsKey> {
     let mut keys = Vec::new();
     for narrow in [false, true] {
-        let mut made = Box::new(XtsKey::new());
+        let mut made = XtsKey::new();
         assert!(lend(&mut |vectors| {
             if made.set(vectors, key) {
                 #[cfg(target_arch = "x86_64")]
