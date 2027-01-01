@@ -32,8 +32,12 @@
 //! threads read /proc/meminfo, and the supervisor that linux run leaves
 //! beside it starts linuxd again, which the program sees by a call that
 //! linuxd answers, and by the reads, each of which comes back.
+//!
+//! A small Linux app that alice packs finds its own process in /proc and
+//! finds and ends none of her other programs (ADR 1481).
 
 use super::super::*;
+use super::bundle_run::{REACH, runs_apart};
 
 /// The disk of the bundle and the program: its label.
 const LABEL: &str = "BUNDLES";
@@ -73,7 +77,7 @@ const DISKS: &[Disk] = &[
 /// The test.
 pub const CASE: Case = Case {
     name: "linux-view",
-    about: "a dynamically linked Linux program runs in the sandbox of linux(1) on the Linux base bundle (ADRs 0618 to 0622): the bundle, packed from ports/linux-base, installs from its .dkv file; the program view, built from userspace/linux/view.c with the build machine's glibc, runs by its path from Nukesh, which starts it through linux run; it reads /proc/self/maps, /proc/cpuinfo and /proc/self/status, finds its own path in /proc/self/exe, writes through /proc/self/fd/1, writes to a pipe through a chain of links to /dev/fd/<n> (ADR 0648), lists the interface lo with getifaddrs, finds it by name and number and reads its flags through the interface requests of ioctl, which linuxd answers, and may not set them, finds its account and the resolver's file in /etc, sees the kernel as Linux, reads the CPU list of /sys, cannot see alice's home outside its own folders, has personality(0xffffffff) answered by linuxd, shares a file of /dev/shm with a child, lists /proc/self/fd through its own descriptor, reads a file of /proc while a child reads it too, and finds each of two threads by /proc/thread-self; and with --restart it ends linuxd while threads read /proc/meminfo, and the call is answered again, and every read, once the supervisor has started it anew",
+    about: "a dynamically linked Linux program runs in the sandbox of linux(1) on the Linux base bundle (ADRs 0618 to 0622): the bundle, packed from ports/linux-base, installs from its .dkv file; the program view, built from userspace/linux/view.c with the build machine's glibc, runs by its path from Nukesh, which starts it through linux run; it reads /proc/self/maps, /proc/cpuinfo and /proc/self/status, finds its own path in /proc/self/exe, writes through /proc/self/fd/1, writes to a pipe through a chain of links to /dev/fd/<n> (ADR 0648), lists the interface lo with getifaddrs, finds it by name and number and reads its flags through the interface requests of ioctl, which linuxd answers, and may not set them, finds its account and the resolver's file in /etc, sees the kernel as Linux, reads the CPU list of /sys, cannot see alice's home outside its own folders, has personality(0xffffffff) answered by linuxd, shares a file of /dev/shm with a child, lists /proc/self/fd through its own descriptor, reads a file of /proc while a child reads it too, and finds each of two threads by /proc/thread-self; and with --restart it ends linuxd while threads read /proc/meminfo, and the call is answered again, and every read, once the supervisor has started it anew; and a Linux app finds its own process and neither finds nor ends her other programs (ADR 1481)",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // As a normal boot: Spark starts the services, bundled among them.
@@ -160,6 +164,19 @@ fn linux_view(vm: &mut Vm, case: &Case) -> Result<(), String> {
     run_program(vm, "--restart")?;
     let all = format!("view: all {} cases passed on Dukovo", CASES + 1);
     vm.expect_screen(&["view: running on Dukovo", &all])?;
+
+    answer_prompt(
+        vm,
+        "$",
+        &format!(
+            "clear; bundle new org.example.apart apart > /dev/null; printf '{REACH}' > \
+             apart/bin/apart; chmod 755 apart/bin/apart; sed -i 's/\"permissions\": \
+             {{}}/\"permissions\": {{}}, \"runtime\": \"linux\"/' apart/manifest.json; bundle pack \
+             apart -o apart.dkv > /dev/null; bundle install --yes apart.dkv | tail -1"
+        ),
+    )?;
+    vm.expect_screen(&["installed org.example.apart 0.1.0, for you"])?;
+    runs_apart(vm, "apart")?;
 
     vm.press_power_button()?;
     vm.expect("spark: every service has stopped")?;
