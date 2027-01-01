@@ -766,8 +766,8 @@ Phase 21 makes a Dukovo machine trustworthy from power-on to the running system:
 | 1b | Secure Boot: keys, the signer, lockdown and `secureboot` (ADRs 0965 to 0969) | Done |
 | 2 | The TPM 2.0 driver, measured boot with the event log, and `tpm` (ADRs 0972, 0973); 21a ends | Done |
 | 3 | LUKS2 and LUKS1 volumes in `unlock`, `encrypt`, and AES with the processor's instructions in the kernel (ADRs 0974 to 0977) | Done |
-| 4a | An encrypted root: installer, early unlock, TPM sealing, recovery key | Not started |
-| 4b | Encrypting an installed system in place | Not started |
+| 4a | An encrypted root: installer, early unlock, TPM sealing, recovery key (ADRs 0978 to 0981) | Done |
+| 4b | Encrypting an installed system in place (ADR 0982) | Done |
 | 5 | The network key server and client | Not started |
 | 6 | The system key store and the SSH agent | Not started |
 | 7 | Smart cards and security keys; 21b ends | Not started |
