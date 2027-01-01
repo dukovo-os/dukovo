@@ -80,10 +80,12 @@ unless it is given or, for *--subvolumes*, on a terminal (ADRs 0440 to
 	renamed, *T* its type changed, *U* in conflict, *I* ignored, *-*
 	unchanged. A folder shows the most telling of what it holds. A
 	listing with nothing in a repository has no column. *ls* runs
-	*git*(1) for this, once a repository, with its *core.fsmonitor*
-	program turned off; otherwise git trusts the repository's own
-	settings as *git status* does, so use it, as git, only in
-	repositories you trust.
+	*git*(1) for this, once a repository, with the programs that
+	settings name turned off: *core.fsmonitor* and the filters
+	(*gitattributes*(5)). A file that only a filter would find
+	unchanged, as a new one of Git LFS's, has an *M* until you run
+	*git status*, and a submodule has one only when it is at another
+	commit.
 
 *--total-size*
 	With *-l*, a folder's size is what it holds: the lengths of all the
