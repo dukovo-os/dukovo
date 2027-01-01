@@ -102,13 +102,19 @@ impl Next {
     }
 }
 
+/// The branch a release is made from in a checkout that is on `branch`: a
+/// release branch (ADR 0534) if that is one, and else main.
+fn source(branch: &str) -> &str {
+    if branch.starts_with("release/") { branch } else { "main" }
+}
+
 /// What the status reads, from which [`next`] says where the release is.
 #[derive(Debug, Default)]
 struct Status {
-    /// The version main builds.
+    /// The version the release's branch ([`source`]) builds.
     version: String,
-    /// The version the checkout builds, which is main's once the release
-    /// is started.
+    /// The version the checkout builds, which is its branch's once the
+    /// release is started.
     checkout_version: String,
     commit: String,
     branch: String,
@@ -221,32 +227,34 @@ pub fn status(ctx: &Ctx, args: &[&str]) -> Result<()> {
 /// Reads everything the status says.
 fn read(ctx: &Ctx) -> Result<Status> {
     gh_ready(ctx, "the release's checks are read from GitHub")?;
-    git(ctx, &["fetch", "--quiet", "origin", "main"])?;
-    let Some(version) = cargo_version(&git(ctx, &["show", "origin/main:Cargo.toml"])?) else {
-        bail!("main's Cargo.toml names no [workspace.package] version");
+    let branch = git(ctx, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+    let from = source(&branch);
+    git(ctx, &["fetch", "--quiet", "origin", from])?;
+    let Some(version) = cargo_version(&git(ctx, &["show", &format!("origin/{from}:Cargo.toml")])?)
+    else {
+        bail!("{from}'s Cargo.toml names no [workspace.package] version");
     };
     let commit = git(ctx, &["rev-parse", "HEAD"])?;
-    let behind = git(ctx, &["rev-list", "--count", "HEAD..origin/main"])?;
+    let behind = git(ctx, &["rev-list", "--count", &format!("HEAD..origin/{from}")])?;
     let mut status = Status {
         checkout_version: VERSION.to_string(),
         behind: behind
             .parse()
             .map_err(|_| Error::new(format!("git counted `{behind}` commits")))?,
-        branch: git(ctx, &["rev-parse", "--abbrev-ref", "HEAD"])?,
         clean: git(ctx, &["status", "--porcelain"])?.is_empty(),
         notes_path: format!("{}/{version}.md", release_notes::DIR),
         ..Status::default()
     };
-    // Before the release is started, the notes are read as main has them,
-    // which the start pulls.
+    // Before the release is started, the notes are read as its branch has
+    // them, which the start pulls.
     let notes = if status.checkout_version == version {
         std::fs::read_to_string(ctx.root.join(&status.notes_path)).ok()
     } else {
-        git(ctx, &["show", &format!("origin/main:{}", status.notes_path)]).ok()
+        git(ctx, &["show", &format!("origin/{from}:{}", status.notes_path)]).ok()
     };
     status.notes_present = notes.is_some();
     status.notes_problem = notes.as_deref().and_then(release_notes::problem);
-    match release::toolchain_lines(ctx) {
+    match release::build_toolchain(ctx, &ctx.out.join("release-build")) {
         Ok(lines) => status.toolchain_here = lines,
         Err(err) => status.toolchain_problem = Some(sentence(&err)),
     }
@@ -294,6 +302,7 @@ fn read(ctx: &Ctx) -> Result<Status> {
     status.github = release_publish::release(ctx, &version)?
         .map(|page| page_of(ctx, &page, &version, &images_dir, &status.images));
     status.commit = commit;
+    status.branch = branch;
     status.version = version;
     Ok(status)
 }
@@ -485,16 +494,19 @@ fn next(status: &Status) -> (u8, Next, String) {
     if !status.clean {
         return (1, Next::Blocked, "The checkout has changes: a release is made from its commit alone, so commit or remove them first.".into());
     }
-    if status.branch != "main" {
+    let from = source(&status.branch);
+    if status.branch != from {
         return (
             1,
             Next::Blocked,
             format!(
-                "The checkout is on {}, not main: switch it to main, which the release is made from.",
+                "The checkout is on {}, not main: switch it to main, which the release is made \
+                 from, or to the release's own branch.",
                 status.branch
             ),
         );
     }
+    let from = if from == "main" { "Main" } else { from };
     if !status.notes_present {
         return (
             1,
@@ -520,7 +532,7 @@ fn next(status: &Status) -> (u8, Next, String) {
             1,
             Next::Start,
             format!(
-                "Main builds Dukovo {version}, and the checkout is at an older commit: starting pulls it and runs its checks."
+                "{from} builds Dukovo {version}, and the checkout is at an older commit: starting pulls it and runs its checks."
             ),
         );
     }
@@ -537,7 +549,7 @@ fn next(status: &Status) -> (u8, Next, String) {
         return (
             1,
             Next::Start,
-            format!("Main builds Dukovo {version}: starting runs its checks on commit {short}."),
+            format!("{from} builds Dukovo {version}: starting runs its checks on commit {short}."),
         );
     }
     if !missing.is_empty() {
@@ -799,7 +811,8 @@ fn to_json(status: &Status, stage: u8, next: Next, why: &str) -> Value {
     })
 }
 
-/// `ob release start VERSION`: pulls main, checks that it builds
+/// `ob release start VERSION`: pulls main, or the release branch the
+/// checkout is on, checks that it builds
 /// `VERSION` with its notes and that this PC can build it, starts each
 /// gate that has not run on its commit, and waits until GitHub shows a
 /// run of each. `ob release build` follows it, in Dukovo Ops' Start the
@@ -812,11 +825,14 @@ pub fn start(ctx: &Ctx, args: &[&str]) -> Result<()> {
     gh_ready(ctx, "the release's checks are started on GitHub")?;
     release_sign::unchanged(ctx)?;
     let branch = git(ctx, &["rev-parse", "--abbrev-ref", "HEAD"])?;
-    if branch != "main" {
-        bail!("the checkout is on {branch}: a release starts from main (`git switch main`)");
+    if branch != source(&branch) {
+        bail!(
+            "the checkout is on {branch}: a release starts from main (`git switch main`), or from \
+             its own branch, such as release/{version}"
+        );
     }
-    step("Pulling main");
-    git(ctx, &["pull", "--ff-only", "--quiet", "origin", "main"])?;
+    step(&format!("Pulling {branch}"));
+    git(ctx, &["pull", "--ff-only", "--quiet", "origin", &branch])?;
     // This ob was built before the pull: the version is read from the tree.
     let cargo = ctx.root.join("Cargo.toml");
     let text = std::fs::read_to_string(&cargo)
@@ -826,17 +842,17 @@ pub fn start(ctx: &Ctx, args: &[&str]) -> Result<()> {
     };
     if builds != *version {
         bail!(
-            "main builds Dukovo {builds}, not {version}: a release starts once the pull request that \
-             bumps the version merged"
+            "{branch} builds Dukovo {builds}, not {version}: a release starts once the change that \
+             bumps the version is in it"
         );
     }
     release_notes::read_checked(ctx, &release_notes::path(ctx, version))?;
-    release::toolchain_lines(ctx)?;
+    release::build_toolchain(ctx, &ctx.out.join("release-build"))?;
     let commit = git(ctx, &["rev-parse", "HEAD"])?;
     for gate in release_gates::read(ctx, &commit)? {
         if gate.state == State::Missing {
-            step(&format!("Starting {} on main", gate.workflow.title));
-            release_gates::start(ctx, gate.workflow, "main")?;
+            step(&format!("Starting {} on {branch}", gate.workflow.title));
+            release_gates::start(ctx, gate.workflow, &branch)?;
         }
     }
     let begun = std::time::Instant::now();
@@ -856,7 +872,7 @@ pub fn start(ctx: &Ctx, args: &[&str]) -> Result<()> {
                 and(&missing),
                 START_WAIT.as_secs()
             ))
-            .hint("main may have moved on since the pull: start again"));
+            .hint(format!("{branch} may have moved on since the pull: start again")));
         }
         std::thread::sleep(Duration::from_secs(10));
     }
@@ -1015,6 +1031,20 @@ mod tests {
         let mut elsewhere = ready();
         elsewhere.branch = "fix-notes".into();
         assert!(next(&elsewhere).2.contains("on fix-notes, not main"));
+    }
+
+    #[test]
+    fn a_release_is_made_from_its_own_branch_as_from_main() {
+        assert_eq!(source("release/1.0.0-alpha.3"), "release/1.0.0-alpha.3");
+        assert_eq!(source("main"), "main");
+        assert_eq!(source("released"), "main");
+        let mut status = ready();
+        status.branch = "release/1.0.0-alpha.2".into();
+        assert_eq!(next_of(&status), (3, "review"));
+        status.checkout_version = "1.0.0-alpha.1".into();
+        let (_, next, why) = next(&status);
+        assert_eq!(next, Next::Start);
+        assert!(why.starts_with("release/1.0.0-alpha.2 builds Dukovo 1.0.0-alpha.2, and"), "{why}");
     }
 
     #[test]

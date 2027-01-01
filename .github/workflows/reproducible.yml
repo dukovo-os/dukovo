@@ -71,7 +71,7 @@ jobs:
   first:
     name: First build, with cached ports
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 240
     outputs:
       digest: ${{ steps.build.outputs.digest }}
     steps:
