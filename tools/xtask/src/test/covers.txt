@@ -740,7 +740,7 @@ developer-tools ports/pkgconf/ ports/m4/ ports/make/ ports/gawk/ ports/bison/ po
 build-tools ports/autoconf/ ports/automake/ ports/bash/ ports/cmake/ ports/libtool/ ports/mdbook/
 build-tools ports/meson/ ports/mtools/ ports/ninja/ ports/perl/ ports/xorriso/ ports/python/
 build-tools ports/m4/ ports/make/ ports/pkgconf/ ports/curl/ ports/libarchive/ ports/libuv/
-build-tools ports/ncurses/ ports/rust-crates/ lab/tests/services/build-tools.sh
+build-tools ports/ncurses/ ports/rust-crates/
 build-tools tools/xtask/src/ports.rs tools/xtask/src/bundles.rs tools/xtask/src/licenses.rs
 build-tools userspace/programs/dkv/ userspace/programs/manifest/
 build-tools userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles/
