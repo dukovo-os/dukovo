@@ -13,7 +13,8 @@
 // loaded: for a library that needs one that is not there, and for one with a
 // symbol that nothing defines. Two files of one file name in two folders
 // are two libraries. Threads open libraries while another walks the loaded
-// ones, and each thread has its own dlerror. A program that needs a library
+// ones, and each thread has its own dlerror. What a thread that ended leaves
+// goes back to the heap it came from. A program that needs a library
 // that is not there ends at its start with the dynamic linker's one line and
 // status 127 (ADR 0910).
 
@@ -127,6 +128,71 @@ static void threads(void) {
 	CHECK(pthread_join(thread, &result) == 0);
 	CHECK(result == (void *)1);
 	CHECK(greet_calls() == before);
+}
+
+// What makes a thread's block, with its thread-local data, one of 16 KiB.
+static _Thread_local volatile char wide[9000];
+
+// The threads that are there at once: the first ones fill more than one
+// piece of the heap, and the second ones more than the first ones left.
+enum { FIRST_THREADS = 20, SECOND_THREADS = 40 };
+
+static pthread_key_t key;
+static pthread_barrier_t all_there;
+// A block of malloc's, which the first threads' values lie around.
+static char *neighbor;
+
+// The piece of a heap that `address` is in: a heap cuts small blocks out of
+// pieces of 256 KiB, each with blocks of one size.
+static uintptr_t piece_of(const void *address) {
+	return (uintptr_t)address / (256 * 1024);
+}
+
+// A thread with a value of its own for `key`, which stays until all are
+// there. Returns whether its block is in a piece that malloc's are from.
+static void *thread_with_key(void *argument) {
+	wide[0] = 1;
+	int set = pthread_setspecific(key, argument);
+	pthread_barrier_wait(&all_there);
+	return (void *)(intptr_t)(set != 0 || piece_of((void *)pthread_self()) == piece_of(neighbor));
+}
+
+static void run_threads_with_key(int count) {
+	pthread_t threads[SECOND_THREADS];
+	CHECK(pthread_barrier_init(&all_there, NULL, (unsigned)count) == 0);
+	for(int i = 0; i < count; i++) {
+		// The others wait for every one.
+		if(pthread_create(&threads[i], NULL, thread_with_key, &threads[i])) {
+			printf("dynamic: thread %d of %d did not start\n", i + 1, count);
+			exit(1);
+		}
+	}
+	int strangers = 0;
+	for(int i = 0; i < count; i++) {
+		void *result = NULL;
+		CHECK(pthread_join(threads[i], &result) == 0);
+		strangers += result != NULL;
+	}
+	if(strangers)
+		printf("dynamic: %d of %d threads are in malloc's memory\n", strangers, count);
+	CHECK(strangers == 0);
+	CHECK(pthread_barrier_destroy(&all_there) == 0);
+}
+
+// The C library and the dynamic linker have a heap each, with locks of its
+// own. A thread's values for its keys, 16 KiB, are from the C library's, and
+// its thread-local data is from the linker's. Once the linker took both back,
+// and gave new threads blocks out of pieces of the other heap while malloc
+// did too, which broke such a piece when both were at it at once: the Rust
+// compiler, whose threads' data is as large, ended so every other time.
+static void heaps_of_ended_threads(void) {
+	CHECK(pthread_key_create(&key, NULL) == 0);
+	neighbor = malloc(16000);
+	CHECK(neighbor != NULL);
+	run_threads_with_key(FIRST_THREADS);
+	run_threads_with_key(SECOND_THREADS);
+	free(neighbor);
+	CHECK(pthread_key_delete(key) == 0);
 }
 
 static void forks(void) {
@@ -558,6 +624,7 @@ int main(void) {
 	RUN(started);
 	RUN(calls);
 	RUN(threads);
+	RUN(heaps_of_ended_threads);
 	RUN(forks);
 	RUN(opens);
 	RUN(missing_dependency);
