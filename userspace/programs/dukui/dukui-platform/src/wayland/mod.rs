@@ -96,7 +96,7 @@ use crate::shell::{PanelManner, PanelPlace, Pictured, ShellRequest};
 use crate::{
     Claim, Clipboard, CursorShape, DragOut, DropEffect, Event, Frame, FrameAct, FrameTiming, Hints,
     Interest, Limits, Look, OverFrame, Placement, Platform, PlatformError, Presenter, Scheme,
-    Shortcut, Size, Spots, Subpixel, TextInputState, Wait, Why, WindowAnswer, WindowColor,
+    Shortcut, Size, Spots, Subpixel, TabAct, TextInputState, Wait, Why, WindowAnswer, WindowColor,
     WindowId, WindowOptions, look_among,
 };
 
@@ -183,6 +183,7 @@ struct Told {
     frame_clocks: Option<Global>,
     accessibility: Option<Global>,
     title_bars: Option<Global>,
+    tab_bars: Option<Global>,
     /// The number of the global that knows windows again by their names.
     sessions: Option<u32>,
     /// What tells of the person's session, from a window server that
@@ -490,6 +491,7 @@ impl Link {
             told.events.extend(object.told().into_iter().map(power_event));
         }
         told.hear_above();
+        told.hear_tabs();
         told.hear_title_presses();
         told.hear_readers();
         told.hear_desk();
@@ -842,6 +844,10 @@ impl Platform for Wayland {
         self.ask(|link| link.told.hint(window, hints))
     }
 
+    fn act_on_tabs(&mut self, window: WindowId, act: TabAct) -> Result<(), PlatformError> {
+        self.ask(|link| link.told.ask_of_tabs(window, act))
+    }
+
     fn share_title_bar(&mut self, window: WindowId, share: bool) -> Result<(), PlatformError> {
         self.ask(|link| link.told.share_bar(window, share))
     }
@@ -1115,6 +1121,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
                     SessionObject::bind(&connection.backend(), &registry.id(), global).ok();
             }
             "dukovo_title_bar_manager_v1" => told.title_bars = Some((name, version)),
+            "dukovo_tabs_manager_v1" => told.tab_bars = Some((name, version)),
             "dukovo_taskbar_v1" => {
                 let global = (name, version);
                 told.taskbar = Taskbar::bind(&connection.backend(), &registry.id(), global).ok();

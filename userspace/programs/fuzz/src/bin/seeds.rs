@@ -49,7 +49,7 @@ use startup_image::pe;
 use startup_image::request;
 use system_release::list::{Entry, FORMAT, Kind, Release};
 use update_fuzz::{
-    canary_report, phone, root, root_of_version, snapshot, targets, timestamp, value,
+    canary_report, code, phone, root, root_of_version, snapshot, targets, timestamp, value,
 };
 
 /// The test keys of `tools/test-keys/secure-boot/`, which `ob` signs
@@ -690,7 +690,33 @@ fn key_variables() -> (Vec<u8>, Vec<u8>) {
     (db, dbx)
 }
 
+/// The seeds of the Text editor's checks: a byte that picks the kind of
+/// file and then its text; for a schema, the schema and a zero byte between.
+fn text_seeds() {
+    put("text-checks", "json", b"\x01{\"a\": [1.0, \"b\\u00e9\"], \"c\": {}, \"a\": null,}\n");
+    put("text-checks", "jsonc", b"\x02// c\n{\"a\": /* b */ True \"d\": [1,,]}");
+    put("text-checks", "jsonl", b"\x03{\"a\": 1}\n\n[2\n");
+    put(
+        "text-checks",
+        "toml",
+        b"\x04# c\n[a.b]\nd = 1979-05-27 07:32:00\nl = [ \"x\", {y=1} ]\n[[t]]\n",
+    );
+    put("text-checks", "yaml", b"\x05a: &a [no, 012]\nb: *a\nc: |\n  text\n");
+    put("text-checks", "ini", b"\x06[s]\nk=1\nk: \"2\"\n[t\n");
+    put("text-checks", "text", b"\x00a\xe2\x80\xaeb\xe2\x80\x8d\xc2\xa0c\r\nd\n");
+    put("text-schema", "json", b"\x00{\"type\":\"object\",\"required\":[\"a\"],\"additionalProperties\":false,\"properties\":{\"a\":{\"$ref\":\"#/$defs/n\"},\"name\":{\"enum\":[\"web\",\"db\"]}},\"$defs\":{\"n\":{\"anyOf\":[{\"type\":\"integer\",\"minimum\":1},{\"type\":\"string\",\"pattern\":\"^x\"}]}}}\x00{\"a\": 0, \"nmae\": \"wbe\"}");
+    put("text-schema", "toml", b"\x01{\"type\":\"object\",\"required\":[\"a\"],\"additionalProperties\":false,\"properties\":{\"a\":{\"$ref\":\"#/$defs/n\"},\"name\":{\"enum\":[\"web\",\"db\"]}},\"$defs\":{\"n\":{\"anyOf\":[{\"type\":\"integer\",\"minimum\":1},{\"type\":\"string\",\"pattern\":\"^x\"}]}}}\x00a = \"x\"\nname = 2026-01-01\n");
+    put("text-schema", "yaml", b"\x02{\"type\":\"object\",\"required\":[\"a\"],\"additionalProperties\":false,\"properties\":{\"a\":{\"$ref\":\"#/$defs/n\"},\"name\":{\"enum\":[\"web\",\"db\"]}},\"$defs\":{\"n\":{\"anyOf\":[{\"type\":\"integer\",\"minimum\":1},{\"type\":\"string\",\"pattern\":\"^x\"}]}}}\x00a: 1\nname: web\nb: &b [*b]\n");
+}
+
 fn main() {
+    text_seeds();
+    for (name, seed) in code::messages() {
+        put("code-protocol", name, &seed);
+    }
+    for (name, seed) in code::texts() {
+        put("code-grammars", name, &seed);
+    }
     put("release-list", "empty", &release("0.15.0", Vec::new()).to_bytes());
     let files = vec![
         entry("bin", Kind::Directory, "0755"),

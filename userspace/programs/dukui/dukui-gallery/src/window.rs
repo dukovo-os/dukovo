@@ -8,7 +8,7 @@ use dukui::prelude::*;
 
 use crate::pages::{
     bars, buttons, choices, containers, display, drawing, fields, files, games, lists, numbers,
-    sliders, text, welcome,
+    sliders, source, text, welcome,
 };
 
 /// The pages, in the sidebar's order.
@@ -18,6 +18,7 @@ pub enum PageName {
     Buttons,
     Text,
     Fields,
+    Code,
     Choices,
     Sliders,
     Display,
@@ -31,11 +32,12 @@ pub enum PageName {
 }
 
 impl PageName {
-    pub const ALL: [PageName; 14] = [
+    pub const ALL: [PageName; 15] = [
         PageName::Welcome,
         PageName::Buttons,
         PageName::Text,
         PageName::Fields,
+        PageName::Code,
         PageName::Choices,
         PageName::Sliders,
         PageName::Display,
@@ -55,6 +57,7 @@ impl PageName {
             PageName::Buttons => "buttons",
             PageName::Text => "text",
             PageName::Fields => "fields",
+            PageName::Code => "code",
             PageName::Choices => "choices",
             PageName::Sliders => "sliders",
             PageName::Display => "display",
@@ -74,6 +77,7 @@ impl PageName {
             PageName::Buttons => "input-mouse",
             PageName::Text => "font-x-generic",
             PageName::Fields => "edit-rename",
+            PageName::Code => "text-x-c++src",
             PageName::Choices => "dialog-question",
             PageName::Sliders => "preferences-system",
             PageName::Display => "image-x-generic",
@@ -97,6 +101,7 @@ impl PageName {
             PageName::Buttons => t!("page-name-buttons"),
             PageName::Text => t!("page-name-text"),
             PageName::Fields => t!("page-name-fields"),
+            PageName::Code => t!("page-name-code"),
             PageName::Choices => t!("page-name-choices"),
             PageName::Sliders => t!("page-name-sliders"),
             PageName::Display => t!("page-name-display"),
@@ -124,6 +129,7 @@ pub struct Gallery {
     buttons: Part<buttons::Buttons>,
     text: Part<text::Text>,
     fields: Part<fields::Fields>,
+    source: Part<source::Source>,
     choices: Part<choices::Choices>,
     sliders: Part<sliders::Sliders>,
     display: Part<display::Display>,
@@ -137,11 +143,15 @@ pub struct Gallery {
 }
 
 /// The gallery, opened at `page` in a window as wide as a page beside the
-/// pages' names needs with text at twice its size.
+/// pages' names needs with text at twice its size. Each window after the
+/// first is a tab, so that two pages are looked at in turn.
+// ANCHOR: app
 pub fn app(page: PageName) -> App {
-    App::new("org.dukovo.DukuiGallery")
-        .window(move || Window::new(Gallery::new(page)).size(1040.0, 680.0))
+    App::new("org.dukovo.DukuiGallery").window(move || {
+        Window::new(Gallery::new(page)).size(1040.0, 680.0).tabbing(Tabbing::Preferred)
+    })
 }
+// ANCHOR_END: app
 
 impl Gallery {
     pub fn new(page: PageName) -> Gallery {
@@ -151,6 +161,7 @@ impl Gallery {
             buttons: Part::new(buttons::Buttons::default()),
             text: Part::new(text::Text::default()),
             fields: Part::new(fields::Fields::default()),
+            source: Part::new(source::Source::default()),
             choices: Part::new(choices::Choices::default()),
             sliders: Part::new(sliders::Sliders::default()),
             display: Part::new(display::Display::default()),
@@ -170,6 +181,7 @@ impl Gallery {
             PageName::Buttons => part!(self.buttons).into(),
             PageName::Text => part!(self.text).into(),
             PageName::Fields => part!(self.fields).into(),
+            PageName::Code => part!(self.source).into(),
             PageName::Choices => part!(self.choices).into(),
             PageName::Sliders => part!(self.sliders).into(),
             PageName::Display => part!(self.display).into(),
@@ -196,9 +208,9 @@ impl Component for Gallery {
             GalleryCommand::Go,
             [
                 item(PageName::Welcome),
-                section(t!("section-controls"), &PageName::ALL[1..6]),
-                section(t!("section-content"), &PageName::ALL[6..11]),
-                section(t!("section-more"), &PageName::ALL[11..]),
+                section(t!("section-controls"), &PageName::ALL[1..7]),
+                section(t!("section-content"), &PageName::ALL[7..12]),
+                section(t!("section-more"), &PageName::ALL[12..]),
             ],
         );
         let body = col![text(self.page.title()).heading(), self.shown()].padding(Space::Margin);

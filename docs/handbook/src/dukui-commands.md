@@ -39,7 +39,10 @@ row of commands and of `submenu(..)`s, with those of `.end(..)` at its other end
 not fit go into a More menu, the ones at the end first, unless they are `.keep_visible()`. A
 press in the bar leaves the keyboard where the person works. Under the pointer an entry says its
 key, its command's `.tooltip` if there is one and, while it can't run, why; the screen reader
-says the same. `.context_menu(..)` gives the menu
+says the same. Of the standard commands the bar takes
+`item(Standard::Undo)` and `item(Standard::Redo)`, which are dim while there is no step. For
+another, such as Find, give the bar a command of your own that calls `cx.focus` for the control
+and then `cx.run_standard(Standard::Find)`. `.context_menu(..)` gives the menu
 of a right click, the Menu key or a long press, and may begin with a row of icons for the
 commands used most. An item takes its label, icon and shortcut from its command.
 

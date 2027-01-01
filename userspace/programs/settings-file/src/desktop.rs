@@ -860,6 +860,9 @@ impl Desktop {
 }
 
 #[cfg(test)]
+mod known;
+
+#[cfg(test)]
 mod tests {
     use std::fs;
 

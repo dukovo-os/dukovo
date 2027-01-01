@@ -12,7 +12,7 @@ use std::io::Read;
 use std::sync::Arc;
 
 use super::contract::{Document, DocumentError, Loaded};
-use super::disk::{Done, Found, Moved, NotInFile, NotWritten};
+use super::disk::{Done, FileNow, Found, Moved, NotInFile, NotWritten};
 use super::drafts::About;
 use super::streams::DocumentReader;
 use super::window::{Came, CameDraft};
@@ -22,7 +22,7 @@ use crate::{FileKind, Text, context};
 
 /// The most bytes of one document that a recording holds, of the 64 MB that
 /// it has room for.
-const MOST: u64 = 4 << 20;
+pub(super) const MOST: u64 = 4 << 20;
 
 /// The bytes that a document was read from and the kind they are of, or why
 /// no recording holds them.
@@ -51,9 +51,21 @@ impl Raw {
 
     /// The document, read from the bytes.
     fn read<T: Document>(&self) -> Option<Loaded<T>> {
+        let (mut reader, kind) = self.reader::<T>()?;
+        T::read_from(&mut reader, &kind).ok()
+    }
+
+    /// The same, of a draft's bytes.
+    fn read_draft<T: Document>(&self) -> Option<T> {
+        let (mut reader, kind) = self.reader::<T>()?;
+        T::read_draft(&mut reader, &kind).ok()
+    }
+
+    /// What reads the bytes, and the kind they are of.
+    fn reader<T: Document>(&self) -> Option<(DocumentReader, FileKind)> {
         let (id, bytes) = self.0.as_ref().ok()?;
         let kind = T::reads().into_iter().chain(T::writes()).find(|kind| kind.id() == id)?;
-        T::read_from(&mut DocumentReader::of_memory(bytes.clone()), &kind).ok()
+        Some((DocumentReader::of_memory(bytes.clone()), kind))
     }
 }
 
@@ -73,6 +85,7 @@ impl<T: Document> Own for Found<T> {
             ("raw", self.raw.keep()),
             ("stamp", Own::keep(&self.stamp)),
             ("written", self.written.keep()),
+            ("saving", self.saving.keep()),
         ])
     }
 
@@ -80,7 +93,8 @@ impl<T: Document> Own for Found<T> {
         let raw = Raw::back(from.get("raw")?)?;
         let stamp = Own::back(from.get("stamp")?)?;
         let written = Own::back(from.get("written")?)?;
-        Some(Found { loaded: raw.read()?, raw, stamp, written })
+        let saving = Own::back(from.get("saving")?)?;
+        Some(Found { loaded: raw.read()?, raw, stamp, written, saving })
     }
 }
 
@@ -99,7 +113,7 @@ impl<T: Document> Own for CameDraft<T> {
         let raw = Raw::back(from.get("raw")?)?;
         Some(CameDraft {
             id: Own::back(from.get("id")?)?,
-            value: raw.read::<T>()?.document,
+            value: raw.read_draft::<T>()?,
             raw,
             about: Own::back(from.get("about")?)?,
             written: Own::back(from.get("written")?)?,
@@ -130,24 +144,27 @@ own_record!(NotInFile { why, stamp });
 
 own_variants!(NotWritten { Changed, Gone; NotKept(why), Failed(error) });
 
-/// The command that puts it right is one of the app's, which the desk knows.
+own_record!(FileNow { file, stamp, saving });
+
+/// The commands that help are the app's, which the desk knows.
 impl Own for DocumentError {
     fn keep(&self) -> Result<serde_json::Value, Unkept> {
-        let fix = self.fix.as_ref().map(|fix| Ok(serde_json::json!([fix.id(), fix.write_down()?])));
+        let fixes = self.fixes.iter().map(|fix| Ok((fix.id(), fix.write_down()?)));
+        let fixes = fixes.collect::<Result<Vec<_>, Unkept>>()?;
         kept::record([
             ("reason", self.reason().keep()),
-            ("fix", fix.unwrap_or(Ok(serde_json::Value::Null))),
+            ("fixes", Ok(serde_json::json!(fixes))),
             ("file", self.file.keep()),
         ])
     }
 
     fn back(from: &serde_json::Value) -> Option<DocumentError> {
-        let fix = match from.get("fix")?.as_array().map(Vec::as_slice) {
-            Some([id, with]) => Some(context::desk()?.fix_back(id.as_str()?, with)?),
-            _ => None,
-        };
+        let fixes = kept::list(from.get("fixes")?, |fix| {
+            let [id, with] = fix.as_array()?.as_slice() else { return None };
+            context::desk()?.fix_back(id.as_str()?, with)
+        })?;
         let mut error = DocumentError::new(Text::back(from.get("reason")?)?);
-        (error.fix, error.file) = (fix, Own::back(from.get("file")?)?);
+        (error.fixes, error.file) = (fixes, Own::back(from.get("file")?)?);
         Some(error)
     }
 }

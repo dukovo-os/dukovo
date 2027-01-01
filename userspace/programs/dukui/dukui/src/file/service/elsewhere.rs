@@ -15,9 +15,20 @@ use super::NotDone;
 /// The most files beside a question.
 pub(super) const BESIDE_MAX: usize = 0;
 
+/// `bytes` for docd, which nobody can give it.
+pub(in crate::file) fn sealed(_: &[u8]) -> io::Result<File> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 /// The user this program runs as, whose docd would be asked.
 pub(super) fn euid() -> Option<u32> {
     None
+}
+
+/// Whether the person may write to the file at `path`: here nobody says that
+/// they may not.
+pub(super) fn is_theirs(_path: &Path) -> bool {
+    true
 }
 
 /// A question to docd, which nobody can ask.

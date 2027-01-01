@@ -429,6 +429,7 @@ fn not_allowed(refused: &Refused) -> Text {
         Refused::NoScreen => t!("file-kit-refused-no-screen"),
         Refused::Busy => t!("file-kit-refused-busy"),
         Refused::Kept { keeper, .. } => kept(*keeper),
+        Refused::Changed => why(&Why::Changed),
         Refused::TooLong => t!("file-kit-refused-too-much"),
         Refused::Unclear(_) => t!("file-kit-refused-unclear"),
         Refused::Failed(words) => t!("file-kit-why-other", words = words.clone()),

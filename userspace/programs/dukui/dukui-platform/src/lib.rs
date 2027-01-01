@@ -60,6 +60,7 @@ mod pointer_lock;
 pub mod present;
 pub mod shell;
 mod stale;
+mod tabs;
 pub mod text_input;
 #[cfg(any(target_os = "radix", feature = "wayland"))]
 pub mod wayland;
@@ -84,6 +85,7 @@ pub use pointer_lock::{PointerHold, PointerMotion};
 pub use present::{Canvas, Commit, Held, Presenter};
 use shell::{Panel, PanelManner, PanelPlace, ShellEvent, ShellRequest};
 pub use stale::Stale;
+pub use tabs::{GROUP_NAME_MOST, TabAct, TabGroup, TabPlace, Tabbing};
 pub use text_input::{
     ContentHints, ContentPurpose, SURROUNDING_MOST, TextInputEvent, TextInputState, around_caret,
 };
@@ -255,6 +257,9 @@ pub struct WindowOptions {
     /// server knows no such name, and shows by itself where that takes none
     /// from this program.
     pub over: Option<String>,
+    /// Which windows this toplevel goes with as tabs of one frame. With none
+    /// it is never a tab.
+    pub tabs: Option<TabGroup>,
 }
 
 /// What takes the answer to [`Platform::find_window`]: whether there is a
@@ -734,6 +739,16 @@ pub enum Event {
         window: WindowId,
         /// Where the title is, from the window's corner: over its first row.
         at: Area,
+    },
+    /// The person asked for a new tab after this window's.
+    NewTab(WindowId),
+    /// Where the window is among the tabs of its frame, as it shows for the
+    /// first time and whenever that changes.
+    Tabs {
+        /// The window.
+        window: WindowId,
+        /// Where it is.
+        place: TabPlace,
     },
     /// The window server placed the popup at `rect`, in its parent's
     /// points: where it is, which its placement may not have said once
@@ -1358,6 +1373,17 @@ pub trait Platform {
     /// As [`Platform::set_limits`].
     fn share_title_bar(&mut self, _window: WindowId, _share: bool) -> Result<(), PlatformError> {
         Err(PlatformError::Lacks("a title bar that is shared"))
+    }
+
+    /// Asks `act` of the tabs of the window's frame. The window server says
+    /// what came of it ([`Event::Tabs`]).
+    ///
+    /// # Errors
+    ///
+    /// When the window is not an open toplevel, or the platform keeps no
+    /// tabs.
+    fn act_on_tabs(&mut self, _window: WindowId, _act: TabAct) -> Result<(), PlatformError> {
+        Err(PlatformError::Lacks("windows as tabs"))
     }
 
     /// Says what the window draws over its frame from its next frame on.

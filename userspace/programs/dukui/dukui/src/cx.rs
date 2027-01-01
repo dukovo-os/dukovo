@@ -31,7 +31,7 @@ use crate::chain::{Chain, DialogKind};
 use crate::clipboard::{self, Calls, ClipboardData, DataKind, PasteError};
 use crate::command::{AnyCommand, Returns};
 use crate::context;
-use crate::document::ToOpen;
+use crate::document::{Document, ToOpen};
 use crate::drag::DropData;
 use crate::emoji::Pick;
 use crate::feedback::{Feedback, Haptic, Sound};
@@ -106,6 +106,8 @@ pub(crate) struct CxCore {
     pub(crate) shell_asks: Vec<ShellRequest>,
     /// What was asked about the windows of other programs.
     pub(crate) window_asks: Vec<WindowAsk>,
+    /// What docd is to ask an administrator or a program of the system.
+    pub(crate) administrator_asks: Vec<crate::runtime::administrator::Asks>,
     /// What was asked of the permissions and of Settings.
     pub(crate) permission_calls: Vec<PermissionCall>,
     /// The kinds of permission asked for, those answered at once included,
@@ -168,6 +170,7 @@ impl CxCore {
             links: Vec::new(),
             shell_asks: Vec::new(),
             window_asks: Vec::new(),
+            administrator_asks: Vec::new(),
             permission_calls: Vec::new(),
             #[cfg(feature = "testing")]
             permissions_asked: Vec::new(),
@@ -975,6 +978,13 @@ impl CxCore {
         self.open_made(MadeWindow::of(window.into_window()))
     }
 
+    /// Opens a window with a new document that holds `value`.
+    fn open_new<D: Document>(&mut self, value: D) {
+        let window = context::desk().and_then(|desk| desk.window_with(Box::new(value), self.now));
+        let window = window.expect("the app has documents of this type: `App::documents` in main");
+        self.open_made(window);
+    }
+
     /// Opens a window whose component's type is not known, as
     /// [`Core::open_window`] does.
     fn open_made(&mut self, MadeWindow { component, make, spec }: MadeWindow) -> WindowId {
@@ -990,7 +1000,7 @@ impl CxCore {
         // What a client's command makes a window of is the client's.
         let marks = self.chain.leaves(self.what(), self.now);
         let make: MakeRoot = Box::new(move |runtime| runtime.made_with(marks, make));
-        self.ui.push(UiCall::Window(WindowCall::Open { id, make, spec, origin }));
+        self.ui.push(UiCall::Window(WindowCall::Open { id, make, spec: Box::new(spec), origin }));
         id
     }
 }
@@ -1024,6 +1034,17 @@ impl<T: Component> Cx<T> {
     pub fn new_document(&mut self) {
         let desk = context::desk().expect("the app has documents: `App::documents` in main");
         self.core.open_made(desk.window_of_new());
+    }
+
+    /// Opens a window with a new document that holds `value`, which no file
+    /// has yet: what the app made of another document, say.
+    ///
+    /// # Panics
+    ///
+    /// In an app whose [`App::documents`](crate::App::documents) are of
+    /// another type.
+    pub fn new_document_with<D: Document>(&mut self, value: D) {
+        self.core.open_new(value);
     }
 
     /// Brings the window `id` forward, if it is open.
@@ -1088,6 +1109,17 @@ impl<T: Component> Cx<T> {
     /// does.
     pub(crate) fn undo_in_window(&mut self) {
         self.core.ui.push(UiCall::Window(WindowCall::Undo));
+    }
+
+    /// Runs `standard` where the keyboard is in the window this component
+    /// is in, as its key does: for a button that opens the find bar of the
+    /// editor that `cx.focus` names. Nothing happens where nothing takes it.
+    /// It is the person's to ask for, so a command no person began asks for
+    /// nothing.
+    pub fn run_standard(&mut self, standard: crate::Standard) {
+        if self.core.chain.origin().is_person() {
+            self.core.ui.push(UiCall::Window(WindowCall::Standard(standard)));
+        }
     }
 
     /// Closes the window this component is in, once the batch is done and
@@ -1285,6 +1317,17 @@ impl<T: Model> ModelCx<T> {
         self.core.open_window(window)
     }
 
+    /// Opens a window with a new document that holds `value`, as
+    /// [`Cx::new_document_with`] does: for a command that a client sends.
+    ///
+    /// # Panics
+    ///
+    /// In an app whose [`App::documents`](crate::App::documents) are of
+    /// another type.
+    pub fn new_document_with<D: Document>(&mut self, value: D) {
+        self.core.open_new(value);
+    }
+
     /// Says this command changed the item of `key`, for `changed_keys`
     /// subscribers and for a client's mark (section 18.2).
     pub fn touched<K>(&mut self, key: K)
@@ -1325,6 +1368,7 @@ impl<T: Model> ModelCx<T> {
     }
 }
 
+mod administrator;
 mod chooser;
 pub(crate) mod picture;
 mod print;

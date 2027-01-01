@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "admin.toml",
+  "description": "The sign-in rules and the address of the web console: admin.toml(5).",
+  "type": "object",
+  "properties": {
+    "sign-in": {
+      "title": "Sign-in",
+      "description": "How people sign in to the web console.",
+      "type": "object",
+      "properties": {
+        "second-step": {
+          "title": "Second step",
+          "description": "Who must give a second step after the password: those who have added one (if-set, default), administrators, or everyone.",
+          "type": "string",
+          "enum": ["if-set", "administrators", "everyone"]
+        },
+        "session-hours": {
+          "title": "Session length",
+          "description": "The hours a session lasts after its sign-in. 12 by default.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 168
+        },
+        "idle-minutes": {
+          "title": "Idle time",
+          "description": "The minutes a session lasts with no console page open. 30 by default.",
+          "type": "integer",
+          "minimum": 5,
+          "maximum": 1440
+        }
+      },
+      "additionalProperties": false
+    },
+    "console": {
+      "title": "Console",
+      "description": "Where the console answers, and whom.",
+      "type": "object",
+      "properties": {
+        "listen": {
+          "title": "Port",
+          "description": "The port: 443, or 1024 to 65535. 9090 by default. Change network.listen in admind's service file too.",
+          "anyOf": [
+            {"type": "integer", "const": 443},
+            {"type": "integer", "minimum": 1024, "maximum": 65535}
+          ]
+        },
+        "reach": {
+          "title": "Reach",
+          "description": "Whom admind answers: private (this machine, its networks and private address ranges) or any.",
+          "type": "string",
+          "enum": ["private", "any"]
+        },
+        "certificate": {
+          "title": "Certificate",
+          "description": "The certificate it serves, by certd's name for it. this-machine by default.",
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-z0-9]([a-z0-9-]|\\.[a-z0-9-])*\\.?$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "terminal": {
+      "title": "Terminal",
+      "description": "The console's Terminal page.",
+      "type": "object",
+      "properties": {
+        "allowed": {
+          "title": "Allowed",
+          "description": "Who may open a terminal: everyone (default), administrators or nobody.",
+          "type": "string",
+          "enum": ["everyone", "administrators", "nobody"]
+        },
+        "sessions-per-account": {
+          "title": "Sessions per account",
+          "description": "How many terminals each account may keep. 32 by default.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

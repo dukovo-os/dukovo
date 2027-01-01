@@ -212,6 +212,25 @@ impl WindowTree {
         found
     }
 
+    /// The number of each part that stands in a line of its widget's text.
+    pub(crate) fn numbers_of_parts_in_lines(&self) -> Vec<u32> {
+        let mut found = Vec::new();
+        if let Some(root) = &self.root {
+            focus::walk(root, &mut Vec::new(), &mut |node, _| {
+                if node.part_ids.is_empty() {
+                    return;
+                }
+                let written = written(node);
+                let parts = written.iter().flat_map(crate::access::Node::part_nodes);
+                let in_lines = parts.filter(|part| part.node.is_in_line()).filter_map(|part| {
+                    node.part_ids.iter().find(|(key, _)| *key == part.key).map(|(_, id)| *id)
+                });
+                found.extend(in_lines);
+            });
+        }
+        found
+    }
+
     /// The number of each node that stands for a drawing nothing describes.
     pub(crate) fn numbers_of_undescribed_drawings(&self) -> Vec<u32> {
         let mut found = Vec::new();

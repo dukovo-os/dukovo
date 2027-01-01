@@ -98,6 +98,13 @@ pub(super) struct Lasting {
     unknown: Option<Unknown>,
 }
 
+impl Lasting {
+    /// The options the window opened with.
+    pub(super) fn spec(&self) -> &WindowSpec {
+        &self.spec
+    }
+}
+
 /// A window of the app's last run, as it opens again.
 pub(super) struct Returning {
     place: Place,
@@ -408,7 +415,12 @@ impl<P: Platform> AppHost<P> {
         }
         let root = self.app.runtime.made_with(chain::window_marks(marks), make);
         let returning = Some(Returning { place, unknown });
-        or_logged(self.open_window(public, root, &spec, Opening { owner, returning, claim }));
+        or_logged(self.open_window(
+            public,
+            root,
+            &spec,
+            Opening { owner, returning, claim, beside: None },
+        ));
         if !self.windows.iter().any(|window| window.root == root) {
             return None;
         }

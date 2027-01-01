@@ -154,6 +154,21 @@ impl Apps {
         found.filter(is_shown).ok_or(Refused::NotYours)
     }
 
+    /// The real path of the file into which a program has a text put by an
+    /// administrator. An app's is one that is in its hands to be changed,
+    /// itself or in a folder, and none that is kept from it there. A program
+    /// outside a sandbox names any path, as it does for work.
+    fn writable(&self, who: &Who, path: &str) -> Result<String, Not> {
+        if who.app().is_none() {
+            return Ok(self.file(who, path)?.place);
+        }
+        let found = self.found(who, path)?;
+        if !found.entry.change || found.entry.copy {
+            return Err(Refused::NotYours.into());
+        }
+        Ok(found.place())
+    }
+
     /// The file a program names.
     fn file(&self, who: &Who, path: &str) -> Result<File, Not> {
         if who.app().is_some() {
@@ -257,6 +272,9 @@ impl Service {
             | Ask::InTrash { .. }
             | Ask::Watch { .. }
             | Ask::Settings
+            | Ask::Write { .. }
+            | Ask::Unwrite { .. }
+            | Ask::Check(_)
             // No draft is something to say as well.
             | Ask::Drafts { .. } => 1,
         };
@@ -351,6 +369,12 @@ impl Service {
                 Ok(())
             }
             Ask::Settings => self.task(asker, Task::Settings),
+            Ask::Write { file, hash } => {
+                let place = self.apps.writable(who, &file)?;
+                self.task(asker, Task::Write { place, was: hash })
+            }
+            Ask::Unwrite { act } => self.task(asker, Task::Unwrite(act)),
+            Ask::Check(check) => self.task(asker, Task::Mistakes(check)),
         }
     }
 

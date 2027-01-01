@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use crate::plan::{Moment, Seen};
 use crate::said::{Group, Why};
 use crate::versions::{Draft, Drafted, Kept, NoVersions, Version, Versions, VersionsUse};
+use crate::write::{Check, Hash, Mistake, NoSave, Saving};
 
 /// Where a confined app finds the files it was handed.
 pub const DOCUMENTS: &str = "/documents";
@@ -190,6 +191,29 @@ pub enum Ask {
     /// documents.json(5), which a confined app cannot read: answered with
     /// [`Answer::Settings`].
     Settings,
+    /// Puts a text into a file that it may change and the person may not, by
+    /// an administrator's yes (ADR 1351). A program outside a sandbox names
+    /// the file's real path. The text comes beside, in a sealed
+    /// memory file of at most [`TEXT_MAX`](crate::write::TEXT_MAX) bytes.
+    /// Answered with [`Answer::Written`] or [`Answer::NotWritten`]. Closing
+    /// the connection takes the question from the screen.
+    Write {
+        /// The file.
+        file: String,
+        /// What it held when the app read it.
+        hash: Hash,
+    },
+    /// Puts back what such a file held before, by an administrator's yes
+    /// again, if it still holds what was written. Answered as
+    /// [`Ask::Write`] is.
+    Unwrite {
+        /// The number of [`Answer::Written`].
+        act: u64,
+    },
+    /// Has the program that reads such a file say what is wrong with the text
+    /// beside, which is in a memory file as for [`Ask::Write`]: answered with
+    /// [`Answer::Checked`]. No file is touched and nobody asked.
+    Check(Check),
 }
 
 /// What only a program outside a sandbox can ask.
@@ -314,6 +338,7 @@ impl Ask {
                 offer.files.iter().filter(|file| matches!(file, Offered::Made(_))).count()
             }
             Ask::Keep { beside, .. } => usize::from(*beside),
+            Ask::Write { .. } | Ask::Check(_) => 1,
             _ => 0,
         }
     }
@@ -415,6 +440,21 @@ pub enum Yes {
     Ok,
 }
 
+/// What [`Ask::Write`], [`Ask::Unwrite`] and [`Ask::Check`] are answered
+/// with: that part of [`Answer`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SaveReply {
+    /// As [`Answer::Refused`].
+    Refused(Refused),
+    /// As [`Answer::Written`].
+    Written(u64),
+    /// As [`Answer::NotWritten`].
+    NotWritten(NoSave),
+    /// As [`Answer::Checked`].
+    Checked(Vec<Mistake>),
+}
+
 /// A part of [`Answer`] that an app reads.
 pub trait Beside {
     /// How many descriptors come with the line.
@@ -431,6 +471,12 @@ impl Beside for Reply {
 }
 
 impl Beside for Yes {
+    fn beside(&self) -> usize {
+        0
+    }
+}
+
+impl Beside for SaveReply {
     fn beside(&self) -> usize {
         0
     }
@@ -598,6 +644,13 @@ pub enum Answer {
     Chooser(u64),
     /// The list of recent files is another than before.
     Recents,
+    /// The text is in the file, and [`Ask::Unwrite`] takes this number for
+    /// as long as docd has what was there before.
+    Written(u64),
+    /// It is not, and the file is as it was.
+    NotWritten(NoSave),
+    /// What a check found; none when the text can be used.
+    Checked(Vec<Mistake>),
     /// What the person is to choose there. [`Answer::Ok`] follows when the
     /// program that asked no longer waits, and the chooser closes.
     Choosing(Box<Choosing>),
@@ -709,6 +762,14 @@ pub struct Handed {
     /// does not let this one change it: [`Handed::change`] is false then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
+    /// How its text can be saved. Only an app is told, of a file it was
+    /// given a descriptor of and may change.
+    #[serde(default, skip_serializing_if = "is_free")]
+    pub saves: Saving,
+}
+
+fn is_free(saves: &Saving) -> bool {
+    *saves == Saving::Freely
 }
 
 /// What an app can use, now or again.
@@ -866,6 +927,7 @@ mod tests {
     use crate::versions::{
         Draft, Drafted, Keeper, Kept, NoVersions, Version, Versions, VersionsUse,
     };
+    use crate::write::{Never, NoSave, Saving};
 
     fn line(ask: ask::Ask) -> String {
         serde_json::to_string(&ask::Asked { id: 7, ask }).unwrap()
@@ -904,6 +966,7 @@ mod tests {
             copy: false,
             descriptor: true,
             owner: None,
+            saves: Saving::Freely,
         };
         let answer = |answer| serde_json::to_string(&ask::Answer::App(answer)).unwrap();
         assert_eq!(
@@ -912,6 +975,10 @@ mod tests {
                 r#"{"app":{"handed":{"rows":[{"path":"/documents/3/a.txt","#,
                 r#""place":"/users/dana/a.txt","change":true,"descriptor":true}]}}}"#
             )
+        );
+        assert_eq!(
+            answer(Answer::NotWritten(NoSave::Never(Never::Link("/a".into())))),
+            r#"{"app":{"not-written":{"never":{"link":"/a"}}}}"#
         );
         assert_eq!(
             answer(Answer::Refused(Refused::NotYours)),
@@ -938,6 +1005,7 @@ mod tests {
         };
         let files = Group {
             rows: vec![Handed {
+                saves: Saving::Freely,
                 path: "/documents/3/a.txt".into(),
                 place: None,
                 folder: false,

@@ -99,12 +99,16 @@ pub use choice::{Choice, Several, choice, choices};
 pub use disclosure::disclosure;
 pub use divider::{Divider, divider};
 pub use facts::{Facts, facts};
+pub(crate) use field::{AboutAsk, Offered, SuggestionsAsk};
+pub use field::{
+    CodeEditor, Decoration, Decorations, Diagnostic, Diagnostics, Folds, GutterMark, GutterMarks,
+    Indent, Severity, code_editor,
+};
 pub(crate) use field::{Draft, draft_field};
 pub use field::{
     Editor, Field, NumberField, Suggestion, TokenField, TokenLook, combo_field, number_field,
     password_field, search_field, stepper, text_area, text_editor, text_field, token_field,
 };
-pub(crate) use field::{Offered, SuggestionsAsk};
 pub use figure::{Figure, figure};
 pub use form::{form, form_row, labeled, section};
 pub use game_canvas::{GameCanvas, game_canvas};

@@ -359,7 +359,23 @@ impl App {
         mut self,
         open: impl Fn(FileRef) -> W + 'static,
     ) -> App {
-        self.opens.files_with(move |file| open(file).into_window());
+        self.opens.files_with(move |file, _| open(file).into_window());
+        self
+    }
+
+    /// Makes a window with `open` for each file, as [`App::opens_files`]
+    /// does, and says which line it is to show, counted from 1, where the
+    /// person started the app with `--line N`: for an app that shows text,
+    /// so that another program can lead to a line of a file. `open` is
+    /// called for a file that is open already too, whose window then comes
+    /// forward and has to be told of the line.
+    #[must_use]
+    pub fn opens_files_at<C: Component, W: IntoWindow<C>>(
+        mut self,
+        open: impl Fn(FileRef, Option<u32>) -> W + 'static,
+    ) -> App {
+        self.opens.files_with(move |file, line| open(file, line).into_window());
+        self.opens.takes_line = true;
         self
     }
 
@@ -495,7 +511,8 @@ impl App {
         let new = Rc::clone(&desk);
         self.window = Some(OwnWindow::new(move || new.window(Source::New)));
         let files = Rc::clone(&desk);
-        self.opens.files_with(move |file| files.window(Source::File(file.into())));
+        self.opens.files_with(move |file, _| files.window(Source::File(file.into())));
+        self.opens.takes_line = T::has_lines();
         self.desk = Some(desk);
         self.model(Chosen::default()).stored::<Recent>().restores::<DocumentWindow<T, C>>()
     }
@@ -588,7 +605,22 @@ impl App {
             return crate::preview::launch(self);
         }
         let id = self.id.clone();
-        reported(&id, desktop::run(self))
+        reported(&id, desktop::run(self, false))
+    }
+
+    /// Runs the app as [`App::launch`] does, and returns once the windows of
+    /// the files and links it was started with are closed, also where the
+    /// app runs already and opens them: for a program that has a person edit
+    /// a file and goes on when they are done, as Git does with `EDITOR`.
+    /// Where the app does not run, it is started as a process of its own,
+    /// which goes on with the other windows that the person opens in it.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`App::launch`].
+    pub fn launch_and_wait(self) -> Result {
+        let id = self.id.clone();
+        reported(&id, desktop::run(self, true))
     }
 
     /// The app's ID, and how much of its pictures is kept.

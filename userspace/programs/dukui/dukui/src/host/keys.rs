@@ -59,7 +59,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
-use dukui_platform::{Key, KeyEvent as PlatformKey, Named, Platform, WindowId};
+use dukui_platform::{Key, KeyEvent as PlatformKey, Named, Platform, TabAct, WindowId};
 
 use super::input::Lent;
 use super::windows::AppAsk;
@@ -167,10 +167,15 @@ pub(super) enum Own {
     FullScreen,
     /// Offered once a newer version is installed.
     Restart,
+    NewTab,
+    ShowNextTab,
+    ShowPreviousTab,
+    MoveTab,
+    MergeWindows,
 }
 
 impl Own {
-    const ALL: [(Own, &'static str); 11] = [
+    const ALL: [(Own, &'static str); 16] = [
         (Own::Undo, "edit.undo"),
         (Own::Redo, "edit.redo"),
         (Own::Palette, keymap::PALETTE),
@@ -182,6 +187,11 @@ impl Own {
         (Own::Close, "app.close"),
         (Own::FullScreen, "view.full-screen"),
         (Own::Restart, "app.restart"),
+        (Own::NewTab, "window.new-tab"),
+        (Own::ShowNextTab, "window.show-next-tab"),
+        (Own::ShowPreviousTab, "window.show-previous-tab"),
+        (Own::MoveTab, "window.move-tab-to-new-window"),
+        (Own::MergeWindows, "window.merge-all-windows"),
     ];
 
     /// The ID of the command in the keymap.
@@ -910,6 +920,10 @@ impl WindowHost {
                 Own::NewWindow => scope.is_none() && app.new_window,
                 Own::Preferences => scope.is_none() && app.preferences,
                 Own::Restart => scope.is_none() && app.notices.installed(),
+                Own::NewTab => scope.is_none() && self.tabs.makes(),
+                Own::ShowNextTab | Own::ShowPreviousTab | Own::MoveTab | Own::MergeWindows => {
+                    scope.is_none() && self.tabs.may_share(app.new_window)
+                }
                 Own::Undo | Own::Redo | Own::Quit | Own::About | Own::Close | Own::FullScreen => {
                     scope.is_none()
                 }
@@ -955,6 +969,7 @@ impl WindowHost {
                     self.send_to(app, to, command);
                 }
             }
+            Reached::Own(own) if self.refused(&self.tabs.state_of(own)) => {}
             Reached::Own(Own::Undo) => self.replay(app, false),
             Reached::Own(Own::Redo) => self.replay(app, true),
             Reached::Own(Own::Palette) => self.open_palette(app),
@@ -966,6 +981,11 @@ impl WindowHost {
             Reached::Own(Own::Close) => self.ask_close(app),
             Reached::Own(Own::FullScreen) => self.toggle_full_screen(app),
             Reached::Own(Own::Restart) => app.asks.push(AppAsk::Restart),
+            Reached::Own(Own::NewTab) => app.asks.push(AppAsk::NewTab(self.public)),
+            Reached::Own(Own::ShowNextTab) => self.act_on_tabs(app, TabAct::ShowNext),
+            Reached::Own(Own::ShowPreviousTab) => self.act_on_tabs(app, TabAct::ShowPrevious),
+            Reached::Own(Own::MoveTab) => self.act_on_tabs(app, TabAct::MoveOut),
+            Reached::Own(Own::MergeWindows) => self.act_on_tabs(app, TabAct::MergeAll),
         }
     }
 
@@ -1014,6 +1034,15 @@ impl WindowHost {
             .into_iter()
             .map(|step| env.text(&Text::message(id).arg("step", step_name(env, step))))
             .collect()
+    }
+
+    /// Whether Undo can run, or Redo when `redo`: while there is a step.
+    pub(crate) fn undo_state<P: Platform>(&self, app: &Common<P>, redo: bool) -> CommandState {
+        if app.runtime.steps(Some(self.root), redo).is_empty() {
+            CommandState::unavailable(crate::text::nothing_to_undo(redo))
+        } else {
+            CommandState::available()
+        }
     }
 
     /// What the Undo item reads, or the Redo item when `redo`: the next
@@ -1074,6 +1103,9 @@ impl WindowHost {
     pub(super) fn focus_step(&self, key: &PlatformKey) -> Option<Step> {
         let shift = key.modifiers.shift;
         match &key.key {
+            Key::Named(Named::F(6)) if self.tree.focus_keeps_tab() => {
+                Some(if shift { Step::Previous } else { Step::Next })
+            }
             Key::Named(Named::Tab) => Some(if shift { Step::Previous } else { Step::Next }),
             Key::Named(_) if shift => None,
             Key::Named(Named::Right) => self.tree.arrow_step(true, true),
@@ -1150,6 +1182,13 @@ fn keyed_state<P: Platform>(
 pub(super) fn step_name(env: &crate::window_tree::env::Env, step: StepName<'_>) -> String {
     let StepName { lead, edit, by } = step;
     let name = match edit {
+        // What an editor of code does to whole lines is a command's, whose
+        // name says it.
+        Some(EditKind::Format(standard))
+            if lead.attributes().internal && names_its_edit(standard) =>
+        {
+            env.label(&standard)
+        }
         Some(kind) if lead.attributes().internal => {
             env.text(&Text::message(format!("dukui-undo-edit-{}", edit_key(kind))))
         }
@@ -1161,6 +1200,20 @@ pub(super) fn step_name(env: &crate::window_tree::env::Env, step: StepName<'_>) 
         }
         None => name,
     }
+}
+
+/// Whether the edit `standard` makes is named after it.
+fn names_its_edit(standard: Standard) -> bool {
+    matches!(
+        standard,
+        Standard::Duplicate
+            | Standard::Indent
+            | Standard::Outdent
+            | Standard::MoveLineUp
+            | Standard::MoveLineDown
+            | Standard::DeleteLine
+            | Standard::ToggleComment
+    )
 }
 
 /// The name a step of `kind` has among the `dukui-undo-edit-*` messages:

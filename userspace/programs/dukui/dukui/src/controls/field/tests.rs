@@ -10,6 +10,7 @@
 //! `Account` is the app they share: a field of each kind, whose commands
 //! record what the app was sent in `ran`.
 
+mod code;
 mod editor;
 mod line;
 mod number;

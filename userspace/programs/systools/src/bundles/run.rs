@@ -117,6 +117,9 @@ pub const ALWAYS: &[(&str, bool)] = &[
     ("/system/resources", false),
     ("/system/settings", false),
     ("/system/live/network", false),
+    // coded's socket, where an app gets the process that reads the code it
+    // shows (ADR 1358). It says nothing to coded but that it wants one.
+    ("/system/live/coded", false),
     ("/processes", false),
     ("/kernel", false),
     ("/devices/null", true),

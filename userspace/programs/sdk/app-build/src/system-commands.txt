@@ -66,6 +66,8 @@ cksum
 clear
 cloud-setup
 cmp
+code-parser
+coded
 column
 comm
 consoled
@@ -379,6 +381,7 @@ tcpdump
 tee
 terminal
 test
+text-editor
 tic
 timed
 timedatectl

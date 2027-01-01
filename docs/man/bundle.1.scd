@@ -551,6 +551,8 @@ sandbox (ADR 0225), a process whose root is a view of:
 
 - _/system/commands_, _libraries_, _resources_ and _settings_,
   _/system/live/network_, _/processes_ and _/kernel_, read-only;
+- _/system/live/coded_, where it is given a process that reads the code
+  it shows for its colors (*coded*(8), ADR 1358);
 - _/system/live/notify_, where it sends notifications and cannot read
   them (*notifyd*(8), ADR 1210);
 - _/devices/null_, _zero_, _random_ and _urandom_, and

@@ -23,6 +23,7 @@ use file_work::lines::grouped;
 use file_work::plan::{Moment, Person, Seen};
 use file_work::said::{Group, Why};
 use file_work::versions::{Kept, Version, Versions};
+use file_work::write::{Check, Hash, NoSave};
 use file_work::{join, names, split};
 use folder_server::Begins;
 use settings_file::documents::{self, Documents};
@@ -35,6 +36,7 @@ use crate::opening::Named;
 use crate::outbox::Outbox;
 use crate::outside::real;
 use crate::report::report;
+use crate::saving::{Saver, sent};
 use crate::tickets;
 use crate::versions::Moved;
 use crate::versions::index::Row;
@@ -100,6 +102,18 @@ pub enum Task {
     /// Passes on that the app whose first process this is would like to open
     /// its kinds by itself.
     Wish(u64),
+    /// Puts the text that came with the line into an app's file, by an
+    /// administrator's yes.
+    Write {
+        /// The file's real path.
+        place: String,
+        /// What it held when the app read it.
+        was: Hash,
+    },
+    /// Takes back such a save of the app's, by its number.
+    Unwrite(u64),
+    /// Says what is wrong with the text that came with the line.
+    Mistakes(Check),
     /// Keeps a file as it is now, or what came with the request in place of
     /// that.
     Keep {
@@ -335,6 +349,20 @@ impl Handing {
                 };
                 Ok(vec![given])
             }
+            Task::Write { place, was } => {
+                let text = request.beside.pop().map(File::from);
+                self.write(&place, &was, text.as_ref(), &request);
+                return None;
+            }
+            Task::Unwrite(act) => {
+                self.unwrite(act, &request);
+                return None;
+            }
+            Task::Mistakes(check) => {
+                let text = request.beside.pop().map(File::from);
+                request.answer(self.mistakes(&request.who, &check, text.as_ref()));
+                return None;
+            }
         };
         match given {
             Ok(given) => self.tell(app, &given, |answer, beside| request.put(answer, beside)),
@@ -342,6 +370,60 @@ impl Handing {
         }
         None
     }
+
+    // Texts.
+
+    /// Writes `text` into the file at `place`, and answers `request`.
+    fn write(&self, place: &str, was: &Hash, text: Option<&File>, request: &Request) {
+        let Some((app, text)) = Saver::of(&request.who).zip(text) else {
+            return request.answer(Answer::Refused(Refused::NotAllowed));
+        };
+        let saved = self.saves.save(&app, place, was, text, &|| !request.outbox.is_closed());
+        self.is_written(&app, saved, request);
+    }
+
+    /// Takes back the save `act` of who asks, and answers `request`. An app
+    /// that no longer has the file changes nothing in it.
+    fn unwrite(&self, act: u64, request: &Request) {
+        let Some(app) = Saver::of(&request.who) else {
+            return request.answer(Answer::Refused(Refused::NotAllowed));
+        };
+        let has = |place: String| {
+            app.key.as_ref().is_none_or(|key| self.common.hands.has(key, &place, true))
+        };
+        if !self.saves.place(&app, act).is_some_and(has) {
+            return request.answer(Answer::Refused(Refused::NotYours));
+        }
+        let saved = self.saves.back(&app, act, &|| !request.outbox.is_closed());
+        self.is_written(&app, saved, request);
+    }
+
+    /// Tells `app` what came of its save.
+    fn is_written(&self, app: &Saver, saved: Result<u64, NoSave>, request: &Request) {
+        if let Ok(act) = saved
+            && let Some(place) = self.saves.place(app, act)
+        {
+            let id = app.key.as_ref().map(|key| key.id.as_str());
+            self.common.recents.used(&[place], id, (self.common.now)());
+        }
+        request.answer(saved.map_or_else(Answer::NotWritten, Answer::Written));
+    }
+
+    /// What `check` finds in `text`.
+    fn mistakes(&self, who: &Who, check: &Check, text: Option<&File>) -> Answer {
+        let Some((run, text)) = who.run().zip(text) else {
+            return Answer::Refused(Refused::NotAllowed);
+        };
+        let text = || {
+            sent(text).map_err(|why| match why {
+                NoSave::Failed(why) => Refused::Failed(why),
+                _ => Refused::Failed(Why::TooLarge),
+            })
+        };
+        self.checks.check(run, check, text).map_or_else(Answer::Refused, Answer::Checked)
+    }
+
+    // Files.
 
     /// Hands over the files of a ticket.
     fn taken(&self, files: Vec<tickets::File>, to: &Who) -> Result<Vec<Given>, Refused> {

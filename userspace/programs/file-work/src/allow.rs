@@ -25,11 +25,16 @@
 //! [`Plan`](crate::plan::Plan) to [`Word::Begin`](crate::plan::Word::Begin).
 //! authd believes nothing in it but what is asked for: whose work it is, the
 //! files' numbers and times and `as_of` are its own to fill in.
+//!
+//! A single file that gets another text is no such job ([`Asked::Write`]):
+//! authd compares what docd says of it with the file it finds, and writes
+//! the very text that it asked about.
 
 use serde::{Deserialize, Serialize};
 
 use crate::places::Keeper;
 use crate::shared::News;
+use crate::write::Write;
 
 /// The most items or steps a plan done as root may have. What is in a
 /// folder that it names counts as none.
@@ -137,6 +142,17 @@ pub enum Asked {
         /// the screen it was started from.
         program: u32,
     },
+    /// Have a file written as root (ADR 1351). Two descriptors come with it:
+    /// the text, in a sealed memory file, and the one that
+    /// [`Wrote`](crate::write::Wrote) is said to, as a line, once the person
+    /// said yes and it ended.
+    Write {
+        /// The first process of the app that asked docd for it. The prompt
+        /// opens on the screen it was started from, and names it.
+        program: u32,
+        /// Which file.
+        write: Box<Write>,
+    },
     /// A connection to bundled(8) that speaks for the person's account,
     /// which comes with the `ok`: by it docd learns which app a process is,
     /// and which apps open a kind of file.
@@ -232,6 +248,9 @@ pub enum Refused {
         /// Whose it is.
         keeper: Keeper,
     },
+    /// The file to write is not the one that docd found, or none that the
+    /// person can read. authd says no more of it, since root sees more.
+    Changed,
     /// The plan has more than [`ITEMS_MAX`] items, or is longer than
     /// [`PLAN_MAX`].
     TooLong,
@@ -263,7 +282,18 @@ mod tests {
     use super::{APPS_AT, Asked, Doing, Refused, Running, Socket, Told, apps_folder, socket};
     use crate::is_in;
     use crate::places::Keeper;
+    use crate::plan::{Moment, Seen};
     use crate::shared::News;
+    use crate::write::Write;
+
+    const SEEN: Seen = Seen {
+        dev: 1,
+        ino: 2,
+        folder: false,
+        size: 3,
+        modified: Moment(4, 5),
+        changed: Moment(6, 7),
+    };
 
     fn copying() -> Running {
         Running { doing: Doing::Copying, count: 214, left_s: Some(120), percent: Some(64), more: 0 }
@@ -279,6 +309,9 @@ mod tests {
             r#"{"running":{"do":"copying","count":214,"left_s":120,"percent":64,"more":0}}"#
         );
         assert_eq!(line(&Asked::Allow { program: 412 }), r#"{"allow":{"program":412}}"#);
+        let write = Write { path: "/a".into(), seen: SEEN, hash: [0; 32], back: true };
+        let line_of = line(&Asked::Write { program: 412, write: Box::new(write) });
+        assert!(line_of.starts_with(r#"{"write":{"program":412,"write":{"path":"/a","#));
         assert_eq!(serde_json::to_string(&Told::End).unwrap(), r#""end""#);
         assert_eq!(line(&Asked::Bundled), r#""bundled""#);
         let news = News { path: "/users/dana/lake".into(), was: None, with: vec![1001] };

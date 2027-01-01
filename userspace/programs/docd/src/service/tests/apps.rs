@@ -641,6 +641,23 @@ fn the_items_that_come_later_are_held_to_the_same() {
 }
 
 #[test]
+fn an_app_has_an_administrator_asked_only_about_what_it_may_change() {
+    let mut world = world();
+    let write = |file: &str| apps::Ask::Write { file: file.into(), hash: [7; 32] };
+    for file in NOT_ITS.into_iter().chain(["/documents/2/a.txt"]) {
+        world.asks_app(DRAW, 1, write(file));
+        assert_eq!(world.told_app(DRAW, 1), refused(Not::NotYours), "{file:?}");
+    }
+    world.asks_app(DRAW, 2, write("/documents/1/work/x.toml"));
+    let place = home("work/x.toml");
+    assert_eq!(world.tasks(), [(DRAW, 2, Task::Write { place, was: [7; 32] })]);
+    // A program outside a sandbox has the person's rights, and names a path.
+    world.asks_app(DESKTOP, 3, write("/system/settings/x"));
+    let place = "/system/settings/x".to_owned();
+    assert_eq!(world.tasks(), [(DESKTOP, 3, Task::Write { place, was: [7; 32] })]);
+}
+
+#[test]
 fn an_app_uses_again_what_it_has() {
     let mut world = world();
     let again = files(&["/documents/2/a.txt", "/documents/1/work/x"]);

@@ -1401,6 +1401,13 @@ impl WindowTree {
         focused.and_then(|node| node.state.as_ref()).is_some_and(|state| state.captures(code))
     }
 
+    /// Whether Tab is the focused widget's own, and F6 leads out of it
+    /// ([`AnyWidget::keeps_tab`](crate::widget::AnyWidget::keeps_tab)).
+    pub(crate) fn focus_keeps_tab(&self) -> bool {
+        let focused = self.focus().and_then(|path| self.node(path));
+        focused.and_then(|node| node.state.as_ref()).is_some_and(|state| state.keeps_tab())
+    }
+
     /// Whether the widget with the focus is a game's view.
     pub(crate) fn focus_plays(&self) -> bool {
         let focused = self.focus().and_then(|path| self.node(path));

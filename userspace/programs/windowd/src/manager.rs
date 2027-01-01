@@ -23,11 +23,16 @@
 //! the window from, and Super+Z opens it for the keys. One that rests on
 //! another button of a frame is shown the button's name in a tip, which
 //! is no hold: the pointer and the keys do what they do without it,
-//! and it goes with the first press or key (ADR 0874).
+//! and it goes with the first press or key (ADR 0874). What the pointer does
+//! to a bar of tabs is in the module `tabs` (ADR 1357).
 //!
 //! The [`Manager`] is told each press, release, motion and key by the
 //! desktop, which then gives the programs what is left for them.
 //! Nothing here waits or draws.
+
+mod tabs;
+
+use std::borrow::Cow;
 
 use input::abi::{
     BTN_LEFT, BTN_RIGHT, KEY_DOWN, KEY_END, KEY_ENTER, KEY_ESC, KEY_HOME, KEY_KPENTER, KEY_LEFT,
@@ -38,9 +43,12 @@ use smithay::input::keyboard::ModifiersState;
 use smithay::reexports::wayland_server::Resource;
 use smithay::utils::{Logical, Point};
 use window_frame::panel::Mark;
+use window_frame::tabs::TabPart;
 use window_frame::{Button, Edge, Part};
 
 use smithay::utils::Rectangle;
+
+use tabs::TabHold;
 
 use crate::drives::HeldBy;
 use crate::hints::Hints;
@@ -126,7 +134,8 @@ enum Hold {
     /// once it has moved far enough from `pressed` for the window to
     /// follow, and `was` where the window was then. `to` is what it
     /// fills if it is let go where the pointer is, and the area of
-    /// that.
+    /// that. `tab` is the only tab of its frame, for one that was taken by
+    /// that: over the tabs of another frame it is a tab in hand.
     Move {
         window: Window,
         code: u16,
@@ -136,6 +145,7 @@ enum Hold {
         to: Option<(Fills, Rectangle<i32, Logical>)>,
         bar: SnapBar,
         shake: Shake,
+        tab: Option<Box<TabHold>>,
     },
     /// A window is resized by the pointer, which was at `pressed` when
     /// it began.
@@ -144,6 +154,8 @@ enum Hold {
     /// the zones of a screen meet, by the edge `edge` of a snapped
     /// window.
     Split { split: Split, edge: Edge, code: u16, pressed: Point<f64, Logical> },
+    /// A button is down on a bar of tabs, or a tab follows the pointer.
+    Tab(Box<TabHold>),
     /// A window's menu shows ([`crate::window_menu`]).
     Menu(Box<WindowMenu>),
     /// The list of windows shows: `listed` is the window of each row
@@ -256,6 +268,8 @@ pub struct Manager {
     rest: Option<Rest>,
     /// The tip that names that button.
     tip: Option<Tip>,
+    /// How much of a tab a bar of tabs was scrolled since it last did.
+    scrolled: f64,
     /// What the hidden windows were told of a show to come.
     hints: Hints,
     /// What the battery is doing, as sessiond says it, for the list's
@@ -280,6 +294,8 @@ enum Spot {
     Button(Button),
     /// The pin of a window that is kept on top.
     Pin,
+    /// A part of its bar of tabs.
+    Tab(TabPart),
 }
 
 /// A stay of the pointer on a button of a frame, or on its pin.
@@ -299,6 +315,7 @@ fn on_desktop(framed: &Framed, spot: Spot) -> Rectangle<i32, Logical> {
     let rect = match spot {
         Spot::Button(button) => framed.layout().button(button),
         Spot::Pin => framed.layout().pin().unwrap_or_default(),
+        Spot::Tab(part) => tabs::named(framed, part).map_or_default(|(rect, _)| rect),
     };
     Rectangle::new(framed.at() + Point::from((rect.x, rect.y)), (rect.w, rect.h).into())
 }
@@ -314,6 +331,7 @@ impl Default for Manager {
             shade,
             rest: None,
             tip: None,
+            scrolled: 0.0,
             hints: Hints::default(),
             battery: String::new(),
             snap_bar: Settings::default().snap_bar,
@@ -350,7 +368,7 @@ impl Manager {
                 | Hold::Stuck(_)
                 | Hold::Picker { around: None, .. }
         );
-        keys || self.offers()
+        keys || self.in_hand().is_some() || self.offers()
     }
 
     /// The battery is doing what `words` say, empty for no battery: the
@@ -433,6 +451,9 @@ impl Manager {
             | Hold::SignOut { panel, .. }
             | Hold::Clients { panel, .. } => Some(panel.over()),
             Hold::Offer(offers) => return offers.overs().collect(),
+            Hold::Tab(hold) | Hold::Move { tab: Some(hold), .. } if hold.carries() => {
+                return hold.overs();
+            }
             Hold::Picker { picker, .. } => Some(picker.over()),
             Hold::Move { bar, .. } => bar.over(),
             Hold::Stuck(sheet) => Some(sheet.over()),
@@ -447,7 +468,17 @@ impl Manager {
     /// The name of the screen that those are cut to, if they are to one.
     pub fn overs_on(&self) -> Option<&str> {
         match &self.hold {
-            Hold::Move { bar, .. } => bar.screen(),
+            Hold::Move { bar, .. } if self.in_hand().is_none() => bar.screen(),
+            _ => None,
+        }
+    }
+
+    /// The tab that follows the pointer.
+    fn in_hand(&self) -> Option<&TabHold> {
+        match &self.hold {
+            Hold::Tab(hold) | Hold::Move { tab: Some(hold), .. } => {
+                Some(&**hold).filter(|hold| hold.carries())
+            }
             _ => None,
         }
     }
@@ -460,6 +491,9 @@ impl Manager {
                 Some((window, Spot::Button(*button)))
             }
             (Hold::None, Under::Part { window, part: Part::Pin }) => Some((window, Spot::Pin)),
+            (Hold::None, Under::Part { window, part: Part::Tab(part) }) => {
+                Some((window, Spot::Tab(*part)))
+            }
             _ => None,
         }
     }
@@ -614,18 +648,23 @@ impl Manager {
         let Some(framed) = shell.windows.framed(&rest.window) else { return false };
         let on = on_desktop(framed, rest.spot);
         let screen = shell.windows.on_at(on.loc.to_f64());
-        let name = match rest.spot {
-            Spot::Button(button) => tips::name(button, framed.layout().shape),
-            Spot::Pin => tips::KEPT,
-        };
+        let shape = framed.layout().shape;
         let dress = shell.windows.dress();
         if rest.spot == Spot::Button(Button::Maximize) {
-            let picker = Picker::under(dress, name, on, screen);
+            let picker = Picker::under(dress, tips::name(Button::Maximize, shape), on, screen);
             let around = Some(on.merge(picker.area()));
             let Some(screen) = shell.windows.screen_name_at(on.loc.to_f64()) else { return false };
             self.hold = Hold::Picker { window: rest.window.clone(), screen, picker, around };
         } else {
-            self.tip = Some(Tip::new(dress, name, on, screen));
+            let name: Cow<'static, str> = match rest.spot {
+                Spot::Button(button) => tips::name(button, shape).into(),
+                Spot::Pin => tips::KEPT.into(),
+                Spot::Tab(part) => {
+                    let Some((_, title)) = tabs::named(framed, part) else { return false };
+                    title.into()
+                }
+            };
+            self.tip = Some(Tip::new(dress, &name, on, screen));
         }
         shell.changed.windows = true;
         true
@@ -687,6 +726,7 @@ impl Manager {
             (Hold::None, Under::Part { part: Part::Edge(edge), .. }) => Some(pointer::of(*edge)),
             // A window that follows the pointer.
             (Hold::Move { grip: Some(_), .. }, _) => Some(Shape::Move),
+            (Hold::Tab(hold), _) if hold.carries() => Some(Shape::Move),
             (Hold::None, Under::Surface { .. } | Under::Panel { .. }) => None,
             _ => Some(Shape::Default),
         }
@@ -729,6 +769,7 @@ impl Manager {
             | Hold::Resize { window, .. }
             | Hold::Keys { window, .. } => shows(window),
             Hold::Picker { window, .. } => shell.windows.showing(window),
+            Hold::Tab(hold) => hold.stands(shell),
             Hold::Menu(menu) => menu.stands(shell),
             Hold::Stuck(sheet) => shows(sheet.window()),
             Hold::List { listed, .. } => listed.iter().all(there),
@@ -862,7 +903,7 @@ impl Manager {
         shell.went_to(&window);
         let Under::Part { part, .. } = under else { return };
         match (code, *part) {
-            (BTN_LEFT, Part::Title) => {
+            (BTN_LEFT, part) if Manager::is_title(shell, &window, part) => {
                 let second = clicked.is_some_and(|first| {
                     first.window == window
                         && apart(first.at, at) <= SLOP
@@ -874,7 +915,8 @@ impl Manager {
                     let opens = was_active && shell.title_pressed(&window, at).is_some();
                     let click = Click { window: window.clone(), at, time_ns, opens, is_up: false };
                     self.clicked = Some(click);
-                    self.hold = moved(window, code, at);
+                    let tab = tabs::only(&window, part, (code, at));
+                    self.hold = moved(window, code, at, tab);
                 }
             }
             (BTN_LEFT, Part::Button(button)) => {
@@ -883,6 +925,7 @@ impl Manager {
             }
             (BTN_LEFT, Part::Edge(edge)) => self.by_edge(shell, window, edge, code, at),
             (BTN_LEFT, Part::Pin) => shell.keep_above(&window, false),
+            (_, Part::Tab(part)) => self.press_tabs(shell, &window, part, (code, at)),
             (BTN_RIGHT, Part::Title | Part::Pin) => self.menu(shell, window, at.to_i32_floor()),
             _ => {}
         }
@@ -951,11 +994,12 @@ impl Manager {
                     match button {
                         Button::Minimize => shell.minimize(&window),
                         Button::Maximize => toggle(shell, &window),
-                        Button::Close => close(shell, &window),
+                        Button::Close => shell.close_frame(&window),
                     }
                 }
             }
             Hold::Move { code: held, .. } if *held == code => self.drop_window(shell, at),
+            Hold::Tab(hold) if hold.code == code => self.release_tab(shell, under, at),
             Hold::Resize { code: held, .. } | Hold::Split { code: held, .. } if *held == code => {
                 self.let_go(shell);
             }
@@ -970,6 +1014,7 @@ impl Manager {
     pub fn buttons_let_go(&mut self, shell: &mut Shell, down: impl Fn(u16) -> bool) {
         let code = match self.hold {
             Hold::Button { .. } => BTN_LEFT,
+            Hold::Tab(ref hold) => hold.code,
             Hold::Move { code, .. } | Hold::Resize { code, .. } | Hold::Split { code, .. } => code,
             _ => return,
         };
@@ -980,7 +1025,8 @@ impl Manager {
 
     /// Whether a button that is held down moves a window or an edge of one.
     pub fn drags(&self) -> bool {
-        matches!(self.hold, Hold::Move { .. } | Hold::Resize { .. } | Hold::Split { .. })
+        self.in_hand().is_some()
+            || matches!(self.hold, Hold::Move { .. } | Hold::Resize { .. } | Hold::Split { .. })
     }
 
     /// The window that the pointer moves is let go of at `at`: over a zone of
@@ -988,7 +1034,15 @@ impl Manager {
     /// stays where it is. One that the pointer did not move was pressed on
     /// its title bar, which may open something in a moment.
     fn drop_window(&mut self, shell: &mut Shell, at: Point<f64, Logical>) {
-        let Hold::Move { window, grip, was, to, bar, .. } = &self.hold else { return };
+        if self.in_hand().is_some() {
+            // The windows may be others than when the pointer last moved.
+            self.motion(shell, at);
+        }
+        let Hold::Move { window, grip, was, to, bar, tab, .. } = &mut self.hold else { return };
+        if let Some(hold) = tab.take_if(|tab| tab.carries()) {
+            self.let_go(shell);
+            return hold.dropped(shell);
+        }
         if grip.is_none() {
             self.clicked.iter_mut().for_each(|click| click.is_up = true);
             return self.let_go(shell);
@@ -1054,7 +1108,7 @@ impl Manager {
             return;
         }
         match &mut self.hold {
-            Hold::Move { window, pressed, grip, was, to, bar, shake, .. } => {
+            Hold::Move { window, pressed, grip, was, to, bar, shake, tab, .. } => {
                 let Some(framed) = shell.windows.framed(window) else { return };
                 let frame = framed.frame();
                 if grip.is_none() && apart(*pressed, at) >= SLOP {
@@ -1075,8 +1129,12 @@ impl Manager {
                     None => *pressed - frame.loc.to_f64(),
                 };
                 *grip = Some(hold);
-                shake.to(at.x);
                 self.clicked = None;
+                if tab.as_mut().is_some_and(|tab| tab.over_tabs(shell, at, hold)) {
+                    *to = None;
+                    return;
+                }
+                shake.to(at.x);
                 shell.windows.move_to(window, (at - hold).to_i32_round());
                 if self.snap_bar {
                     bar.follow(&shell.windows, at);
@@ -1092,6 +1150,7 @@ impl Manager {
                 shell.windows.split_to(split, (at - *pressed).to_i32_round());
                 shell.changed.windows = true;
             }
+            Hold::Tab(hold) => hold.motion(shell, at),
             _ => self.point_in_box(shell, at),
         }
     }
@@ -1156,6 +1215,9 @@ impl Manager {
                 }
             }
             Hold::Keys { .. } => self.window_key(shell, code, ctrl),
+            // Esc leaves the tab in hand where it was.
+            Hold::Tab(_) | Hold::Move { .. } if code != KEY_ESC => {}
+            Hold::Tab(_) | Hold::Move { .. } => self.let_go(shell),
             _ => self.list_key(shell, code, shift),
         }
     }
@@ -1303,7 +1365,7 @@ impl Manager {
                 let Some(window) = shell.active().cloned() else { return };
                 let Some(framed) = shell.windows.framed(&window) else { return };
                 match ask {
-                    Ask::Close => close(shell, &window),
+                    Ask::Close => shell.close_frame(&window),
                     Ask::Menu => {
                         let under_bar = framed.at() + Point::from((0, framed.layout().bar_rows()));
                         self.menu(shell, window, under_bar);
@@ -1335,7 +1397,7 @@ impl Manager {
         match asked {
             // A full-screen window has no place to be moved to.
             Asked::Move(window, _) if shell.windows.fills(&window) == Fills::Screen => {}
-            Asked::Move(window, code) => self.hold = moved(window, code, at),
+            Asked::Move(window, code) => self.hold = moved(window, code, at, None),
             Asked::Resize(window, edge, code) => self.by_edge(shell, window, edge, code, at),
             Asked::Menu(window, at) => self.menu(shell, window, at),
             Asked::Stuck(window) => self.show_stuck(shell, &window),
@@ -1566,7 +1628,7 @@ impl Manager {
         self.let_go(shell);
         match chosen {
             Chosen::Zone(screen, choice) => self.snap_to(shell, &window, &screen, choice),
-            Chosen::Line(Does::Close) => close(shell, &window),
+            Chosen::Line(Does::Close) => shell.close_frame(&window),
             Chosen::Line(does @ (Does::Move | Does::Size)) => {
                 let size = does == Does::Size;
                 let Some(start) = shell.windows.framed(&window).map(Framed::at) else { return };
@@ -1677,10 +1739,10 @@ impl Manager {
 
 /// The hold of `window` by its title bar, with the button `code` held
 /// and the pointer at `at`.
-fn moved(window: Window, code: u16, at: Point<f64, Logical>) -> Hold {
+fn moved(window: Window, code: u16, at: Point<f64, Logical>, tab: Option<Box<TabHold>>) -> Hold {
     let bar = SnapBar::default();
     let shake = Shake::from(at.x);
-    Hold::Move { window, code, pressed: at, grip: None, was: None, to: None, bar, shake }
+    Hold::Move { window, code, pressed: at, grip: None, was: None, to: None, bar, shake, tab }
 }
 
 /// What a dragged window would fill if it were let go at `at`, and the

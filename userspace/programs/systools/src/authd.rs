@@ -4738,6 +4738,10 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         Some(Arg::Long(name)) if name == file_service::CHECK_OPTION => {
             return file_service::check_and_run(args);
         }
+        // The child that writes one file (ADR 1351).
+        Some(Arg::Long(name)) if name == file_service::WRITE_OPTION => {
+            return file_service::check_and_write(args);
+        }
         // The child that reads a locked drive and tries the keys for it
         // (ADR 1223).
         Some(Arg::Long(name)) if name == drives::UNLOCK_OPTION => return drives::unlock(args),

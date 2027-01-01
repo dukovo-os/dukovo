@@ -105,6 +105,33 @@ fn the_first_installed_opens_a_kind_and_no_later_one_takes_it_over() {
 }
 
 #[test]
+fn of_the_systems_own_the_editor_of_a_text_goes_before_the_preview() {
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../launchers");
+    let (all, passed) = launchers::system_openers(&folder);
+    assert!(passed.is_empty(), "{passed:?}");
+    let system: Vec<App> = all
+        .into_iter()
+        .filter(|(_, opens)| !opens.is_empty())
+        .map(|(system, opens)| {
+            let l = system.launcher;
+            App::new((l.id, l.name, l.terminal), None, &opens, file_types::system())
+        })
+        .collect();
+    let none = Choices::default();
+    let apps = Apps::new(file_types::system(), &system, &[] as &[Arc<Declared>]);
+    let first = |kind: &str| {
+        let openers = apps.openers((kind, None), At::Desktop, &none, &none).unwrap();
+        openers.first().map(|app| app.launcher.clone())
+    };
+    for text in ["text/plain", "text/markdown", "application/json"] {
+        assert_eq!(first(text).as_deref(), Some("text"), "{text}");
+    }
+    for shown in ["image/png", "application/zip"] {
+        assert_eq!(first(shown).as_deref(), Some("preview"), "{shown}");
+    }
+}
+
+#[test]
 fn an_app_of_the_kind_itself_goes_before_one_of_what_it_is_a_kind_of() {
     let bundles = [
         bundle("org.example.any", r#""application/octet-stream""#),

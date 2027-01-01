@@ -655,6 +655,8 @@ the gaps its design's review rounds left to phases after Phase 25.
 
 | Item | Why it waits | Waits on |
 | --- | --- | --- |
+| A row of Settings for whether windows open as tabs: never, in full screen or always (DukUI design, section 7.8). A window with `Tabbing::Automatic` opens in a frame of its own, and the person opens a tab beside it or merges the windows | Settings has no row for it, and `dukovo_tabs_v1` tells windowd what the app says, not what the person has | A page of Settings that holds how windows behave |
+| Minimize, Maximize and Close All of the standard Window group run by DukUI in every window (DukUI design, section 7.8): `menu::window![]` lists the commands of tabs alone, and the frame's buttons and menu do the rest | An app that wants them offers commands of its own | An app whose Window menu asks for them |
 | A window's desktop style from the person's look: every window lays out as Horizon (section 15.4) | `dukovo_look_v1` carries no desktop style yet | A version of the look that carries it |
 | A popup's content measured within the screen on windowd: the headless platform knows its screen, and on Wayland a popup's content that fills the room it is given is measured at 8192 logical pixels and slid by windowd | DukUI's Wayland platform binds no `wl_output` and reads no `xdg_toplevel.configure_bounds`, so `Platform::screen` knows no size there | The platform learning its outputs' sizes |
 | A line in the app's log when a popup that grabs opens with no press or key to name in its grab (it opens without the grab, as before any input) | `dukui-platform` writes no log; the grab names the last press of a key or a button, which a menu opened by F10 has | The app's log (DukUI design, section 24.2) reaching the platform |
@@ -1160,6 +1162,10 @@ machine asks for them.
 
 | Item | Source |
 | --- | --- |
+| What a document's window showed, such as its zoom and which list was open, back after a restart: the document comes back with its draft, and the window as it is first | ADR 1250 |
+| A draft of a document that its file's kind cannot hold, such as a text with a letter that the file's encoding lacks. The text is on the screen, and the window says what stops the save | ADR 1350 |
+| Schemas that an installed app brings for its own kinds of file | ADR 1353 |
+| The Text editor's font and line spacing in its Preferences: it has the system's font for code | ADR 1350 |
 | The menus of the taskbar's buttons made as they open: each is worked out, with the keys it shows, at every rebuild of the taskbar, about 80,000 instructions for menus that nobody opened. It wants a menu in DukUI whose lines are made as it opens, for every app | ADR 1201 |
 | The words of the taskbar laid out once: they are laid out in the light and the dark ink, as which one is drawn is known only while drawing (`desktopd`'s `look/toned.rs`) | ADR 1201 |
 | The rows `desktop_rest` and `spread` of the speed gate differ between runs by up to 6 and 5 percent; the gate counts a row that is over a second time. What sets them apart is not found | ADR 0724 |

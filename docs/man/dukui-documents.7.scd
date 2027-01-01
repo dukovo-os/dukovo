@@ -81,6 +81,27 @@ _keeps_versions_
 	no. It has no versions, and its draft is gone as its window closes, so
 	the app asks before it ends over changes that are in no file.
 
+_placed_in_(_file_)
+	The document is in this file from now on. For one that goes by where
+	it is, such as an editor that keeps no versions of a key.
+
+_finished_
+	The document as it is when the person presses Save, if that is another
+	one: with no spaces at the ends of its lines. It is a step they can
+	undo.
+
+_begins_files_
+	Whether a file that is not there is begun as a new document, which the
+	first save makes. Without it such a file says that it is not there.
+
+_has_lines_
+	Whether another program can lead to a line of it. The app takes
+	*--line* _N_ then, and hears _DocChange::ToLine_.
+
+_system_file_
+	What is known of a file that a program of the system reads; see FILES
+	OF THE SYSTEM.
+
 # ITS WINDOW
 
 ```
@@ -124,8 +145,18 @@ fn subscriptions(&self) -> Subscriptions<PackingCommand> {
 }
 ```
 
-_Doc_ also says its *name*, its *file* and its *state*: _Saved_, _Edited_ and
-what stands in the way of saving.
+_Doc_ also says its *name*, its *file* and its *state*: _Saved_, _Edited_,
+_Saving_ or _Conflict_. *doc_states* sends a command when that changes.
+*saves_itself* and *is_only_read* say how the file is saved, and *trouble* why
+it was not. *save* does what File > Save does, for a command that a client has
+the app run.
+
+An app can read the file in another way, as an editor does when the person says
+which encoding it has. *Doc::reread* puts what it read in the document's place,
+which is no change to save. After *reads_again(false)* DukUI leaves alone what
+another program writes, for a window that follows a log.
+
+*cx.new_document_with* opens a window with a new document of the app's making.
 
 # WHAT THE PERSON HAS
 
@@ -245,8 +276,36 @@ _DocumentError::new_(_reason_)
 	A command of the app that puts it right. Its button stands in the
 	message.
 
+	Said again, it offers another beside the first.
+
 A file that could be read in part gives _Loaded::new(..)_ with *.lossy(true)*.
-It shows, and is written over only when the person presses Save.
+It shows, and is written over only when the person presses Save. With
+*.only_to_read(*_reason_*)* it is never written over: Save asks for another file.
+
+# FILES OF THE SYSTEM
+
+A file that belongs to the system opens like any other. A bar says that saving
+asks for an administrator, and Save shows the system's own question. The app
+never has an administrator's rights. Such a file is not saved by itself.
+
+Some files are read by a program that can say whether it takes them.
+_system_file_ names it:
+
+```
+fn system_file(&self) -> Option<SystemFile> {
+    self.is_sent.then(|| {
+        SystemFile::new()
+            .checked_by(FileCheck::Service("post".into()))
+            .then(t!("letter-goes-out"))
+            .command("service reload post")
+    })
+}
+```
+
+DukUI has the program look at the document before each save. Where it finds a
+mistake the person is asked, and *Doc::mistakes* has what it said, of which
+_DocChange::Checked_ tells. After the save a bar says what is still to be done,
+offers the command for it, and can put the file back as it was.
 
 # LARGE DOCUMENTS AND FOLDERS
 

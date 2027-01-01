@@ -111,6 +111,27 @@ it as it was, and every key of the desktop works meanwhile. A program
 that holds the pointer, as a game does to turn its view, gives it up
 when you go to another window by the keys.
 
+## Windows as tabs
+
+A program with several windows can show them as tabs of one frame. The bar
+of tabs is in the title bar, with an orange dot on a tab whose changes are
+not saved. Everything you do to the frame, as moving, snapping or minimizing
+it, is done to all its tabs. On the taskbar and in the overview each tab is a
+window of its own, while Alt+Tab goes from frame to frame.
+
+| To | Do this |
+| --- | --- |
+| Go to a tab | Click it, or press Ctrl+Tab for the next and Ctrl+Shift+Tab for the one before. |
+| Close a tab | Click its cross, or click the tab with the middle button. The frame's own close button closes them all. |
+| Put the tabs in another order | Drag a tab along the bar. A line shows where it goes. |
+| Have a tab in a window of its own | Drag it off the bar, or click it with the right button and choose "Move to a new window". |
+| Put a tab into another window | Drag it onto the bar of a window of the same program. |
+| Put a window's only tab into another | Drag it by its tab, where the window shows one, onto the other's bar. Dragged elsewhere, it moves the window. |
+| Leave a tab where it was while you drag it | Press Esc. |
+
+Only windows of the same program go together, and a private window only
+goes with private ones.
+
 ## Side by side
 
 A window snaps to the left or the right half of its screen, or to the
