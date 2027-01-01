@@ -59,3 +59,11 @@ mine=$(ps -o pgid= -p $$)
 piped=$(sh -c 'ps -o pgid= -p $$' | cat)
 [ "$piped" = "$mine" ] && echo "a command substitution's pipeline: the shell's group"
 set +m
+# What a loop or a group in the background is redirected to stays so: it
+# holds no copy of the pipe that the shell around it reads, which would wait
+# for the whole of it.
+SECONDS=0
+echo "$(while :; do sleep 9; break; done > /dev/null 2>&1 & echo loop)"
+echo "$({ sleep 9; :; } > /dev/null 2>&1 & echo group)"
+echo "$( (sleep 9; :) > /dev/null 2>&1 & echo subshell)"
+[ $SECONDS -lt 9 ] && echo "none of them is waited for"

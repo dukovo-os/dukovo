@@ -643,10 +643,10 @@ jobs:
     needs: [scope, ports]
     if: needs.scope.outputs.wheels == 'true' && needs.scope.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    # The ports' fallback (120 minutes, below), the wheels' own build, of
+    # The ports' fallback (180 minutes, below), the wheels' own build, of
     # which gRPC's core and NumPy are the longest (about 30 minutes each),
     # and the Python applications' ports.
-    timeout-minutes: 240
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@v4
 
@@ -730,7 +730,7 @@ jobs:
       # restored: without the Python applications', which need the wheels.
       - name: ./ob ports --no-python-apps
         if: steps.ports.outputs.cache-hit != 'true'
-        timeout-minutes: 120
+        timeout-minutes: 180
         run: ./ob ports --no-python-apps
 
       - name: ./ob wheels
@@ -932,7 +932,7 @@ jobs:
       # the Python applications', as there, which come with the wheels.
       - name: ./ob ports --no-python-apps
         if: steps.ports.outputs.cache-hit != 'true'
-        timeout-minutes: 120
+        timeout-minutes: 180
         run: ./ob ports --no-python-apps
 
       # The system the tests boot, built before them so that the build,
@@ -1753,7 +1753,7 @@ jobs:
       github.event_name != 'push' && needs.scope.outputs.sdk == 'true'
       && needs.scope.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
 
@@ -1789,7 +1789,7 @@ jobs:
 
       - name: ./ob ports --no-python-apps
         if: steps.ports.outputs.cache-hit != 'true'
-        timeout-minutes: 120
+        timeout-minutes: 180
         run: ./ob ports --no-python-apps
 
       - name: ./ob sdk

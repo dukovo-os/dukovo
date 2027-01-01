@@ -1137,6 +1137,7 @@ resolve)."
                          [--preview | --expect <digest>]
        ./ob release record <version>
        ./ob release images <version> [--serial <number>] [--expect <list SHA-256>]
+                           [--unsigned]
        ./ob release publish <version> [--notes-from main]
        ./ob release notes <version>
        ./ob release key yubikey [--serial <number>]
@@ -1157,13 +1158,14 @@ resolve)."
 
 A release is made in Dukovo Ops' release card, which runs these commands in
 order (ADR 0783), or by hand with them. `status` says where the release of the
-version main builds is: the checkout, the three gates on its commit read with
+version main builds is, or the release branch that the checkout is on (ADR
+1484): the checkout, the three gates on its commit read with
 gh, this PC's build beside CI's, what is signed and made in out/, the version
 updates.dukovo.org serves on beta, and the release's tag and GitHub page. Its
 last line is what moves the release on, and the command that does; with
 --json it prints all of it as one line of JSON, the format Ops reads. It
 writes nothing but CI's lists of the commit, which it downloads once the
-reproducible run passed. `start` pulls main, refuses unless it builds
+reproducible run passed. `start` pulls that branch, refuses unless it builds
 <version>, has its notes in releases/notes/<version>.md and this PC can build
 it, starts each gate that has not run on the commit, and waits until GitHub
 shows a run of each. `rerun` runs the failed jobs of each gate that failed
@@ -1181,7 +1183,10 @@ fixed root, releases/metadata/1.root.json once the key ceremony has signed it
 and releases/stand-in-root.json until then, and not this machine's, which
 would make the tree differ from every other machine's. The tree stays in
 out/release-build-tree. SOURCE_DATE_EPOCH is the commit's time unless it is
-set, and the build takes as long as `./ob build`.
+set, and the build takes as long as `./ob build`. On a system that is not
+Ubuntu 24.04 or made from it, as CI's are, it runs in the pinned container, as
+the builds of `sign`, `images` and `verify-build` do (ADR 1484), and <dir> is
+in the checkout.
 
 `sign` signs this commit's release on a YubiKey (ADRs 0457 and 0778), as
 releases/README.md walks through. It refuses unless the checkout has nothing
@@ -1215,7 +1220,8 @@ signs it on a YubiKey (SHA256SUMS.yubikey-SERIAL.sig, which `openssl dgst
 signature to the Rekor log, as `sign` does; `record` sends both. All of it is
 left in out/release-images/<version>. With --expect, the release built must
 be the one whose list has that SHA-256, the one reviewed and signed, and the
-checksums are signed without the version typed.
+checksums are signed without the version typed. With --unsigned, it makes the
+images and stops before the checksums.
 
 `publish` puts the release on GitHub: it checks the images as a tester does,
 with openssl and sha256sum, sends a signature the Rekor log has not answered

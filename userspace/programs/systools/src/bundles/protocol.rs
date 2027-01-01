@@ -337,9 +337,14 @@ pub fn app_socket(id: &str) -> PathBuf {
     PathBuf::from(format!("runtime/dukui/{name}.sock"))
 }
 
-/// The longest line in which a runner says which process is the app
-/// ([`started_line`]).
-pub const STARTED_MAX: usize = 32;
+/// The most that a runner says on the run's connection once it has its data:
+/// a [`started_line`] and [`ENDED_LINE`].
+pub const RUNNER_MAX: usize = 64;
+
+/// What it says once it waited for the app's first process: the number is no
+/// longer the app's, and another process may have it. The run goes on for as
+/// long as what the app left running does.
+pub const ENDED_LINE: &str = "ended\n";
 
 /// What an app's runner says on the run's connection before the app runs:
 /// that process `process` is the app.

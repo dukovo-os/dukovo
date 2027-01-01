@@ -228,7 +228,7 @@ pub(super) fn run(order: Order, run: &Run) -> Result<i32, Fail> {
     drop(data);
     let status = i32::try_from(number).map_err(|_| fail("the command's number".into()))?;
     let status = sysapi::process::wait(status);
-    run.ended();
+    run.waited();
     let status = status.map_err(|e| util::failed(&"waiting for the command", e))?;
     Ok(status.code().or_else(|| status.signal().map(|signal| 128 + signal)).unwrap_or(1))
 }

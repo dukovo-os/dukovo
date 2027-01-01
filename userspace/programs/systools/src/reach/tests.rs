@@ -474,6 +474,19 @@ fn every_app_sees_the_systems_commands() {
 }
 
 #[test]
+fn no_app_sees_the_folder_of_just_any_process() {
+    let alice = who(1000, 1000, &[]);
+    let seen = |path: &str| {
+        let mut nodes = vec![node(0, 0, 0o555, true); Path::new(path).components().count() - 1];
+        nodes.push(node(0, 0, 0o444, false));
+        every_app_reach(&Way { path: path.into(), nodes, read_only: true, links: 1 }, &alice)
+    };
+    let why = "/processes, which every app sees".to_string();
+    assert_eq!(seen("/processes/meminfo"), Some((Can { read: true, write: false }, why)));
+    assert_eq!(seen("/processes/1/status"), None);
+}
+
+#[test]
 fn names_cannot_write_to_the_terminal() {
     assert_eq!(printable("plan.txt"), "plan.txt");
     assert_eq!(printable("caf\u{e9} \u{1f4c4}"), "caf\u{e9} \u{1f4c4}");

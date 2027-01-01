@@ -36,6 +36,7 @@ use reedline::{
 };
 
 use crate::colors::Colors;
+use crate::expand::printable;
 use crate::highlight;
 use crate::parse;
 use crate::shell::Shell;
@@ -855,14 +856,18 @@ impl Completer for ShellCompleter {
         let (start, candidates) = shell.complete_line(line, pos);
         let suggestions: Vec<Suggestion> = candidates
             .into_iter()
-            .map(|candidate| Suggestion {
-                display_override: (candidate.display != candidate.text)
-                    .then_some(candidate.display),
-                value: candidate.text,
-                description: candidate.description,
-                span: Span::new(start, pos),
-                append_whitespace: candidate.space,
-                ..Suggestion::default()
+            .map(|candidate| {
+                // A file's name or a commit's words can hold controls for
+                // the terminal.
+                let display = printable(&candidate.display);
+                Suggestion {
+                    display_override: (display != candidate.text).then_some(display),
+                    value: candidate.text,
+                    description: candidate.description.as_deref().map(printable),
+                    span: Span::new(start, pos),
+                    append_whitespace: candidate.space,
+                    ..Suggestion::default()
+                }
             })
             .collect();
         CompletionResult::fresh(suggestions)

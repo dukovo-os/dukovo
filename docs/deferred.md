@@ -276,6 +276,7 @@ machine with AMT, an AMD machine and a laptop; see
 | `go build` as fast as on Linux, held in `ob bench` | The bench's Linux machine has no Go toolchain to compare with | A Go toolchain in the bench's Linux machine |
 | Go's build modes `c-archive`, `c-shared`, `shared` and `plugin` (ADR 0357) | Go's table of platforms does not enable them for Radix, and Dukovo loads no library at run time for Go code | Need |
 | File watching in Go programs: fsnotify has no backend for Radix, so micro and lazygit do not see a file another program changes until they are asked to look again (ADR 0600) | Radix's kqueue has no `EVFILT_VNODE` (ADR 0353), and fsnotify builds its inotify backend for Linux only | Need |
+| Git LFS's files in the counts of Nukesh's prompt and in the letters of `ls --git`: one that git has to read again, as right after a clone, counts as changed until the person runs `git status` (ADR 1480) | The system's own runs of git leave all filters out, and comparing such a file without Git LFS means working out its pointer (size and SHA-256) here | Need |
 | Caddy as a choice of the admin app's Websites and of `website(8)`, beside nginx (ADR 0601) | nginx serves them (ADR 0491) | Need |
 | HTTP/3 from Caddy's service, over a UDP socket on port 443 that Spark holds and Caddy binds as `fdgram/N` (ADR 0601) | Spark's UDP sockets are not yet tried with Caddy | Need |
 | Zero-copy file transfers in Go programs (`sendfile`, `splice`, `copy_file_range`): `io.Copy` between files and sockets reads and writes through a buffer (ADR 0350) | The C library has none of them | Need |
@@ -913,6 +914,7 @@ machine asks for them.
 
 | Item | Source |
 | --- | --- |
+| Out of memory, stopping the one app that holds most of a person's memory rather than all that they run: what an app uses counts for its person's domain too, so the policy always takes that one first; it could go on to the domain below it that holds most of its memory | ADR 1481 |
 | `dlclose(3)` unloading an object: it keeps every object loaded, as before | ADR 0910 |
 | `dlopen(3)` of a malformed file failing in every case: the dynamic linker still stops the program at entry sizes, version tables and relocations of shapes no linker writes | ADR 0910 |
 | `$ORIGIN` of the main program as the file it names, not `AT_EXECFN` as given, so that a program started through a symbolic link finds the libraries beside its file: needs the kernel to give a program its own file | ADR 0910 |

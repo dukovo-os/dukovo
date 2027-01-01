@@ -12,6 +12,7 @@
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 
+use crate::expand::printable;
 use crate::git::{self, Repo};
 
 /// The prefixes offered, the first meaning none.
@@ -59,7 +60,7 @@ pub enum Step {
 
 impl Sheet {
     pub fn new(repo: &Repo) -> Sheet {
-        let status = git::run_status(&repo.work).unwrap_or_default();
+        let status = git::run_status(repo).unwrap_or_default();
         let branch = match git::head(repo) {
             Some(git::Head::Branch(name)) => name,
             Some(git::Head::Detached { short, .. }) => format!("{short} (detached HEAD)"),
@@ -198,7 +199,7 @@ impl Sheet {
                 "R" => "renamed",
                 _ => "changed",
             };
-            lines.push(format!("  {}  {path}", paint("state", &format!("{how:<8}"))));
+            lines.push(format!("  {}  {}", paint("state", &format!("{how:<8}")), printable(path)));
         }
         if count > 6 {
             lines.push(format!("  and {} more", count - 6));
@@ -325,9 +326,7 @@ pub fn run(shell: &crate::shell::Shell) -> Option<String> {
             Step::Cancel => break None,
             Step::Done(command) => break Some(command),
             Step::Draft => {
-                let diff =
-                    git::output(&repo.work, &["diff", "--cached", "--stat", "-p", "--no-color"])
-                        .unwrap_or_default();
+                let diff = git::staged_diff(&repo).unwrap_or_default();
                 match crate::nebix::commit_subject(&diff) {
                     Some(draft) => sheet.take_draft(&draft),
                     None => {

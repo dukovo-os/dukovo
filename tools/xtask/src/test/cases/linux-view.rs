@@ -32,8 +32,15 @@
 //! threads read /proc/meminfo, and the supervisor that linux run leaves
 //! beside it starts linuxd again, which the program sees by a call that
 //! linuxd answers, and by the reads, each of which comes back.
+//!
+//! A small Linux app that alice packs finds its own process in /proc and
+//! finds and ends none of her other programs (ADR 1481). Given her
+//! documents, it connects to no socket there (ADR 1482), and what it leaves
+//! running ends when she takes them away again (ADR 1483).
 
 use super::super::*;
+use super::bundle_grants::nothing_beats;
+use super::bundle_run::{REACH, runs_apart};
 
 /// The disk of the bundle and the program: its label.
 const LABEL: &str = "BUNDLES";
@@ -54,6 +61,18 @@ const PROGRAM: &str = "view";
 /// Where its source is, from the repository's root.
 const SOURCE: &str = "userspace/linux/view.c";
 
+/// What the Linux app does with `agent` and `leave`, before [`REACH`]: it
+/// connects with the program to the socket of an ssh-agent in alice's
+/// documents, or leaves a process that is no child of its and adds to a file
+/// there every second.
+const IN_DOCUMENTS: &str = "#!/bin/sh\\nd=/users/alice/documents\\ncase $1 in agent) exec \
+                            $(dirname $0)/view --connect $d/agent;; leave) (while :; do echo x \
+                            >> $d/two; sleep 1; done > /dev/null 2>&1 &); exit 0;; esac\\n";
+
+/// Its permissions, as its manifest writes them.
+const DOCUMENTS: &str =
+    r#"{"files.folder": {"need": "required", "folders": {"documents": "read-write"}}}"#;
+
 /// How many cases the program has without `--restart`: the table of the
 /// source, which a unit test counts. The restart adds one.
 const CASES: usize = 18;
@@ -73,7 +92,7 @@ const DISKS: &[Disk] = &[
 /// The test.
 pub const CASE: Case = Case {
     name: "linux-view",
-    about: "a dynamically linked Linux program runs in the sandbox of linux(1) on the Linux base bundle (ADRs 0618 to 0622): the bundle, packed from ports/linux-base, installs from its .dkv file; the program view, built from userspace/linux/view.c with the build machine's glibc, runs by its path from Nukesh, which starts it through linux run; it reads /proc/self/maps, /proc/cpuinfo and /proc/self/status, finds its own path in /proc/self/exe, writes through /proc/self/fd/1, writes to a pipe through a chain of links to /dev/fd/<n> (ADR 0648), lists the interface lo with getifaddrs, finds it by name and number and reads its flags through the interface requests of ioctl, which linuxd answers, and may not set them, finds its account and the resolver's file in /etc, sees the kernel as Linux, reads the CPU list of /sys, cannot see alice's home outside its own folders, has personality(0xffffffff) answered by linuxd, shares a file of /dev/shm with a child, lists /proc/self/fd through its own descriptor, reads a file of /proc while a child reads it too, and finds each of two threads by /proc/thread-self; and with --restart it ends linuxd while threads read /proc/meminfo, and the call is answered again, and every read, once the supervisor has started it anew",
+    about: "a dynamically linked Linux program runs in the sandbox of linux(1) on the Linux base bundle (ADRs 0618 to 0622): the bundle, packed from ports/linux-base, installs from its .dkv file; the program view, built from userspace/linux/view.c with the build machine's glibc, runs by its path from Nukesh, which starts it through linux run; it reads /proc/self/maps, /proc/cpuinfo and /proc/self/status, finds its own path in /proc/self/exe, writes through /proc/self/fd/1, writes to a pipe through a chain of links to /dev/fd/<n> (ADR 0648), lists the interface lo with getifaddrs, finds it by name and number and reads its flags through the interface requests of ioctl, which linuxd answers, and may not set them, finds its account and the resolver's file in /etc, sees the kernel as Linux, reads the CPU list of /sys, cannot see alice's home outside its own folders, has personality(0xffffffff) answered by linuxd, shares a file of /dev/shm with a child, lists /proc/self/fd through its own descriptor, reads a file of /proc while a child reads it too, and finds each of two threads by /proc/thread-self; and with --restart it ends linuxd while threads read /proc/meminfo, and the call is answered again, and every read, once the supervisor has started it anew; and a Linux app finds its own process and neither finds nor ends her other programs (ADR 1481), reaches no socket in the folder it is given (ADR 1482), and leaves nothing running once that is taken away (ADR 1483)",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // As a normal boot: Spark starts the services, bundled among them.
@@ -160,6 +179,47 @@ fn linux_view(vm: &mut Vm, case: &Case) -> Result<(), String> {
     run_program(vm, "--restart")?;
     let all = format!("view: all {} cases passed on Dukovo", CASES + 1);
     vm.expect_screen(&["view: running on Dukovo", &all])?;
+
+    answer_prompt(
+        vm,
+        "$",
+        &format!(
+            "clear; mkdir documents; bundle new org.example.apart apart > /dev/null; printf \
+             '{IN_DOCUMENTS}{REACH}' > apart/bin/apart; cp {VOLUME}/{PROGRAM} apart/bin; chmod 755 \
+             apart/bin/*; sed -i 's/\"permissions\": {{}}/\"permissions\": {DOCUMENTS}, \
+             \"runtime\": \"linux\"/' apart/manifest.json; bundle pack apart -o apart.dkv > \
+             /dev/null; bundle install --yes apart.dkv | tail -1"
+        ),
+    )?;
+    vm.expect_screen(&["installed org.example.apart 0.1.0, for you"])?;
+    answer_prompt(
+        vm,
+        "$",
+        "clear; bundle grant org.example.apart files.folder documents=read-write; echo \"gave $?\"",
+    )?;
+    vm.expect_screen(&["[permission] Give ", "Y: yes"])?;
+    vm.type_text("y")?;
+    vm.expect_screen(&["gave 0"])?;
+    runs_apart(vm, "apart")?;
+    answer_prompt(
+        vm,
+        "$",
+        "clear; eval $(ssh-agent -a documents/agent) > /dev/null; ssh-add -l; echo \"hers $?\"; \
+         apart agent; ssh-agent -k > /dev/null",
+    )?;
+    vm.expect_screen(&["hers 1", "view: not connected: Permission denied"])?;
+    answer_prompt(
+        vm,
+        "$",
+        "clear; apart leave; echo \"status $?\"; sleep 2; bundle revoke org.example.apart \
+         files.folder",
+    )?;
+    vm.expect_screen(&[
+        "status 0",
+        "took files.folder away from org.example.apart; 1 running told at once",
+    ])?;
+    answer_prompt(vm, "$", &nothing_beats("documents/two"))?;
+    vm.expect_screen(&["they stopped", "left 0"])?;
 
     vm.press_power_button()?;
     vm.expect("spark: every service has stopped")?;

@@ -415,6 +415,8 @@ update-from-0.15.0 2400
 update-from-0.15.0-bios 2400
 update-from-1.0.0-alpha.1 2400
 update-from-1.0.0-alpha.1-bios 2400
+update-from-1.0.0-alpha.2 2400
+update-from-1.0.0-alpha.2-bios 2400
 update-hang 101
 update-network-down 87
 update-offline 67

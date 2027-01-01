@@ -1,0 +1,69 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+The values of an ended thread's keys go back to the C library's heap, which
+they are from since 0092. The dynamic linker freed them with the rest of the
+TCB, into its own heap. That one then gave the C library's memory to new
+threads, while malloc() and free() worked on the same slabs under other locks.
+In a program whose threads come and go, as the Rust compiler's do, the
+allocator's tree of slabs broke, and the program ended or ran forever.
+
+--- a/options/internal/generic/threads.cpp
++++ b/options/internal/generic/threads.cpp
+@@ -61,14 +61,22 @@
+ 			__ATOMIC_RELEASE, __ATOMIC_RELAXED));
+ }
+ 
+-// Frees the TCBs of the finished threads that have gone, and puts back
+-// those still on their way out.
++// Frees what a thread that is gone leaves. The values of its keys are of this
++// library's heap (thread_key_set), and the rest of the dynamic linker's, which
++// is another one in a program with shared libraries.
++void free_thread(Tcb *tcb) {
++	getAllocator().free(tcb->localKeys);
++	__rtld_freeTcb(tcb);
++}
++
++// Frees the finished threads that have gone, and puts back those still on
++// their way out.
+ void free_finished() {
+ 	auto tcb = __atomic_exchange_n(&finished_threads, nullptr, __ATOMIC_ACQUIRE);
+ 	while (tcb) {
+ 		auto next = tcb->nextFinished;
+ 		if (__atomic_load_n(&tcb->didExit, __ATOMIC_ACQUIRE))
+-			__rtld_freeTcb(tcb);
++			free_thread(tcb);
+ 		else
+ 			add_finished(tcb);
+ 		tcb = next;
+@@ -279,7 +287,7 @@
+ 
+ 	// The thread set didExit with its last store, so its TCB is free.
+ 	if constexpr (frees_threads)
+-		__rtld_freeTcb(tcb);
++		free_thread(tcb);
+ 
+ 	return 0;
+ }
+--- a/options/rtld/generic/linker.cpp
++++ b/options/rtld/generic/linker.cpp
+@@ -1748,8 +1748,9 @@
+ }
+ 
+ // Gives back what allocateTcb took for `tcb`, and what loading objects
+-// with TLS since added to it: its dynamic TLS blocks, its DTV, its keys
+-// and the TCB itself, with its initial TLS. The thread has exited.
++// with TLS since added to it: its dynamic TLS blocks, its DTV, its last
++// dlerror and the TCB itself, with its initial TLS. The values of its keys
++// are of the C library's heap, which frees them. The thread has exited.
+ void freeTcb(Tcb *tcb) {
+ 	frg::unique_lock lock{*runtimeTlsMapLock};
+ 	auto &tcbs = runtimeTlsMap->tcbs;
+@@ -1765,7 +1766,6 @@
+ 			getAllocator().free(tcb->dtvPointers[i]);
+ 	}
+ 	getAllocator().free(tcb->dtvPointers);
+-	getAllocator().free(tcb->localKeys);
+ 	getAllocator().free(tcb->dlerrorText);
+ 	getAllocator().free(tcb->allocation);
+ }

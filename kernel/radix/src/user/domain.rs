@@ -17,17 +17,18 @@
 //! which no freeze holds, and a frozen domain settles for a checkpoint
 //! (`set_server`, `settle`); since ADR 0954 `process_of` gives a
 //! capability to a process of it by its machine number, which checkpoint
-//! reads through.
+//! reads through. Since ADR 1481 `enclose` keeps its processes from
+//! reaching those outside it, as an app's are kept.
 
 use radix_abi::UserBuffer;
 use radix_abi::errors::Kernel;
 use radix_abi::resource_domain::{
     self as abi, CpuArgs, CpuResults, CpuUsageArgs, CpuUsageResults, CpusArgs, CpusResults,
-    CreateArgs, CreateProcessArgs, FreezingArgs, FreezingResults, InfoArgs, InfoResults, IoArgs,
-    IoResults, NAME_MAX, NO_LIMIT, NO_QUOTA, NO_THREAD_LIMIT, OomClass as AbiClass, ProcessOfArgs,
-    ProcessesArgs, SetCpuArgs, SetCpusArgs, SetFrozenArgs, SetFrozenResults, SetIoArgs,
-    SetLimitArgs, SetServerArgs, SetThreadsArgs, SetWeightArgs, SettleArgs, SettleResults,
-    ShareNamespaceArgs, StopArgs, StopResults, UsageArgs, UsageResults,
+    CreateArgs, CreateProcessArgs, EncloseArgs, FreezingArgs, FreezingResults, InfoArgs,
+    InfoResults, IoArgs, IoResults, NAME_MAX, NO_LIMIT, NO_QUOTA, NO_THREAD_LIMIT,
+    OomClass as AbiClass, ProcessOfArgs, ProcessesArgs, SetCpuArgs, SetCpusArgs, SetFrozenArgs,
+    SetFrozenResults, SetIoArgs, SetLimitArgs, SetServerArgs, SetThreadsArgs, SetWeightArgs,
+    SettleArgs, SettleResults, ShareNamespaceArgs, StopArgs, StopResults, UsageArgs, UsageResults,
 };
 use radix_abi::startup::SLOT_PROCESS;
 use radix_cap::{Derivation, ObjectKind, Rights, SlotRef};
@@ -196,6 +197,11 @@ pub fn method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) -> Result<
             let domain = domain(user, slot, Rights::CONTROL)?;
             let with = self::domain(user, a.with, Rights::READ)?;
             domain.share_namespace(&with).map_err(|_| error(Kernel::InvalidArgument))?;
+            answer(label, 0, [0; 8])
+        }
+        abi::ENCLOSE => {
+            EncloseArgs::decode(args)?;
+            domain(user, slot, Rights::CONTROL)?.enclose();
             answer(label, 0, [0; 8])
         }
         abi::SET_WEIGHT => {
