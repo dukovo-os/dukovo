@@ -65,12 +65,16 @@ if [ "$use_container" = 1 ]; then
         *) user_flag=--user=$(id -u):$(id -g) ;;
     esac
     # Build output and caches stay in the repository, under target/container
-    # and .cache, so they survive between runs.
+    # and .cache, so they survive between runs. The container sees the first
+    # as target, where any other build has it, and the repository under the
+    # name that a build writes its path as (repro.rs): some programs keep
+    # the path they were built at, and a release is the same wherever it is
+    # built (ADR 1484).
+    mkdir -p "$root/target/container"
     exec "$engine" run --rm -i $tty_flag $kvm_flag "$user_flag" \
-        -v "$root:/src:Z" -w /src \
+        -v "$root:/dukovo:Z" -v "$root/target/container:/dukovo/target:Z" -w /dukovo \
         -e HOME=/tmp \
-        -e CARGO_HOME=/src/.cache/cargo \
-        -e OB_TARGET_DIR=/src/target/container \
+        -e CARGO_HOME=/dukovo/.cache/cargo \
         "$image" ./ob "$@"
 fi
 

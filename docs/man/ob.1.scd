@@ -2788,21 +2788,22 @@ _target/userspace/_).
 	are changed with *release canary* (ADR 0533), and *rollout canary*
 	is refused. *bundle*(1) says what a computer does with one.
 
-*release* *status* [*--json*] | *start* _version_ | *rerun* _version_ | *build* [*--out* _dir_] | *sign* _version_ [*--channel* _channel_] [*--serial* _n_] [*--preview* | *--expect* _digest_] | *record* _version_ | *images* _version_ [*--serial* _n_] [*--expect* _sha256_] | *publish* _version_ [*--notes-from* *main*] | *notes* _version_ | *verify-build* _version_ | *key* (*yubikey* [*--serial* _n_] | *secure-boot* [*--replace*]) | *root* [*--repo* _repository_] | *server* *setup* [*--dukovo*] | *channel* _repository_ (_channel_ _version_ | *--firmware* _version_|*none* _channel_) | *advisories* _repository_ | *deploy* _repository_ | *send* [*--copy-only*] _repository_ | *check* [*--root* _file_] [_url_] | *rollout* (*pause* _version_ _reason_ | *resume* _version_) | *canaries* [*--json*] | *canary* (*add* _name_ _key_ | *remove* _name_ | _name_ *red*|*green* _reason_ | _name_ *auto*)
+*release* *status* [*--json*] | *start* _version_ | *rerun* _version_ | *build* [*--out* _dir_] | *sign* _version_ [*--channel* _channel_] [*--serial* _n_] [*--preview* | *--expect* _digest_] | *record* _version_ | *images* _version_ [*--serial* _n_] [*--expect* _sha256_] [*--unsigned*] | *publish* _version_ [*--notes-from* *main*] | *notes* _version_ | *verify-build* _version_ | *key* (*yubikey* [*--serial* _n_] | *secure-boot* [*--replace*]) | *root* [*--repo* _repository_] | *server* *setup* [*--dukovo*] | *channel* _repository_ (_channel_ _version_ | *--firmware* _version_|*none* _channel_) | *advisories* _repository_ | *deploy* _repository_ | *send* [*--copy-only*] _repository_ | *check* [*--root* _file_] [_url_] | *rollout* (*pause* _version_ _reason_ | *resume* _version_) | *canaries* [*--json*] | *canary* (*add* _name_ _key_ | *remove* _name_ | _name_ *red*|*green* _reason_ | _name_ *auto*)
 	Build the system's release, and deploy the system's releases to the
 	update server and check what it serves (ADR 0467), over the same SSH
 	login as *catalog*.
 
 	A release is made in Dukovo Ops' release card, which runs these
 	commands in order (ADR 0783), or by hand with them. *status* says
-	where the release of the version main builds is: the checkout, the
+	where the release of the version main builds is, or the release
+	branch that the checkout is on: the checkout, the
 	three gates on its commit, read with *gh*, this machine's build beside
 	CI's, what is signed and made in _out/_, the version updates.dukovo.org
 	serves on beta, and the release's tag and GitHub page. Its last line
 	is what moves the release on, and the command that does it; with
 	*--json*, it prints all of it as one line of JSON, the format Dukovo
 	Ops reads. It writes nothing but CI's lists of the commit, which it
-	downloads once the reproducible run has passed. *start* pulls main,
+	downloads once the reproducible run has passed. *start* pulls that branch,
 	refuses unless it builds _version_, has its notes in
 	_releases/notes/VERSION.md_ and this machine can build it, starts each
 	gate that has not run on the commit, and waits until GitHub shows a
@@ -2831,7 +2832,10 @@ _target/userspace/_).
 	whose keys were thrown away, until then. The tree is left in
 	_out/release-build-tree_, for reading a file that differs. It takes
 	as long as *ob build*, and *SOURCE_DATE_EPOCH* is the commit's time
-	unless it is set. CI runs *build* twice in different
+	unless it is set. On a system that is not Ubuntu 24.04 or made from
+	it, as CI's are, it runs in the pinned container (*--container*), as
+	the builds of *sign*, *images* and *verify-build* do, and _dir_ is in
+	the checkout (ADR 1484). CI runs *build* twice in different
 	places and compares the results (_.github/workflows/reproducible.yml_).
 
 	*sign* signs the release of this checkout's commit on a YubiKey
@@ -2898,7 +2902,8 @@ _target/userspace/_).
 	it is left in _out/release-images/version_. With *--expect* _sha256_,
 	the release built must be the one whose list has that SHA-256, the
 	one reviewed and signed, and the checksums are signed without the
-	version typed.
+	version typed. With *--unsigned*, it makes the images and stops before
+	the checksums, as the run in the container does.
 
 	*publish* puts the release on GitHub: it checks the images as a
 	tester does, with *openssl* and *sha256sum*, sends a signature the

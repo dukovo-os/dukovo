@@ -133,7 +133,8 @@ step that uses it, and for a touch for each key made and certified.
 
 A release is made in Dukovo Ops' release card, on its System releases
 page, on the maintainer's computer with one YubiKey, from the dukovo
-checkout on main (ADR 0783). Each button runs `./ob release` commands,
+checkout on main (ADR 0783), or on a branch `release/VERSION` for one that
+holds a few fixes of the release before it alone (ADR 1484). Each button runs `./ob release` commands,
 which also run by hand in the same order; `./ob release status` says
 which comes next, and with `--json` it is what the card reads.
 
@@ -145,8 +146,10 @@ release's files. `./ob docs --check` checks them, and `./ob release notes
 VERSION` shows them as the release's page will.
 
 1. **Start the release** (`./ob release start VERSION`, then `./ob
-   release build`). It pulls main, checks the notes and that this
-   computer's LLD and LLVM tools are its Clang's version, starts each
+   release build`). It pulls the branch, checks the notes and that this
+   computer can build it: its LLD and LLVM tools are its Clang's version, or
+   on a system other than CI's Ubuntu 24.04, Podman or Docker is there, and
+   the release is built in the pinned container. It starts each
    gate that has not run on the commit, and builds the release here
    while they run. The gates are CI, a full run of the update test
    matrix and the reproducible workflow, whose builds are kept for seven
