@@ -838,10 +838,10 @@ The writeback thread wakes every five seconds and syncs every filesystem
 with changes (`Vfs::sync_all`), so a power cut loses at most that much,
 as with Linux's flusher threads. The reclaim thread beside it drops clean
 cached pages: when less than a 32nd of memory is free at its look each
-second, when a writer finds it so, and when the out-of-memory policy asks
-(`writeback::reclaim`) before it stops a resource domain (ADR 0029), as
-Linux's kswapd does. Dropping pages takes the caches' locks, so it only
-ever happens in this thread, which holds none, and never inside an
+second, when who writes or reads a file finds it so, and when the
+out-of-memory policy asks (`writeback::reclaim`) before it stops a resource
+domain (ADR 0029), as Linux's kswapd does. Dropping pages takes the caches'
+locks, so it only ever happens in this thread, which holds none, and never inside an
 allocation. It is a thread of its own so that a write-back, which takes
 seconds on a slow disk, never holds it up, and it passes over a cache
 whose lock is held rather than wait for it (ADR 0547).
@@ -861,7 +861,11 @@ the pages of files as `dirty`. Each time the caches have grown by a 256th of
 memory, the writer also looks at free memory, and when it is short waits
 for the reclaim thread: a writer that fills the caches with what it
 wrote would otherwise run memory out while it holds its file's cache,
-whose clean pages the reclaim thread then cannot take.
+whose clean pages the reclaim thread then cannot take. A read does the same
+between two pages that it takes from the disk, with its file's cache let go
+(`radix_vfs::set_room`): a file larger than free memory is its own cache, and
+a fast disk fills memory with it well within the second between two looks of
+the reclaim thread.
 
 Programs' anonymous memory is not cached data: with a swap area on, the swap thread writes it out, after the
 page cache has given back what it can (ADR 0152).

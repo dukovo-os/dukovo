@@ -1660,6 +1660,40 @@ pub fn dirtied(pages: u64) {
     }
 }
 
+/// How a read of a file sees to it that there is memory for the pages it
+/// takes ([`set_room`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Room {
+    /// Whether it is time to look at free memory. It is asked at each page
+    /// that is not in memory, with the lock of the file's cache held, so it
+    /// neither waits nor takes a lock.
+    pub due: fn() -> bool,
+    /// Looks at free memory and, if it is short, waits a while for clean
+    /// pages to go. No lock of the file's cache is held.
+    pub make: fn(),
+}
+
+static ROOM: radix_sync::Once<Room> = radix_sync::Once::new();
+
+/// Registers how a read makes room for what it reads. A page cannot go
+/// while somebody holds its file's cache, as a read does, so a file larger
+/// than memory would fill it with pages that only its reader keeps there.
+pub fn set_room(room: Room) {
+    let _ = ROOM.set(room);
+}
+
+/// Whether a read is to [`make_room`] before it takes more pages.
+fn wants_room() -> bool {
+    ROOM.get().is_some_and(|room| (room.due)())
+}
+
+/// Has room made for the pages of a read, which holds no lock.
+fn make_room() {
+    if let Some(room) = ROOM.get() {
+        (room.make)();
+    }
+}
+
 static RANDOM: radix_sync::Once<fn(&mut [u8])> = radix_sync::Once::new();
 
 /// Registers the kernel's random bytes, for what a filesystem makes

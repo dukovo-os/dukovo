@@ -398,27 +398,36 @@ impl FileCache {
     /// Reads from `offset` into `out`; returns the bytes read.
     pub fn read(&self, offset: u64, out: &mut dyn Out, backing: &dyn Backing) -> Result<usize> {
         let mut done = 0;
+        // A page is read after each wait for memory, however much others
+        // take meanwhile.
+        let mut may_wait = true;
         loop {
-            match self.read_from(offset, out, backing, &mut done)? {
-                Copied::All(read) => return Ok(read),
-                Copied::Missing(left) => out.fault_in(done, left.min(FAULT_IN_MAX))?,
+            match self.read_from(offset, out, backing, &mut done, &mut may_wait)? {
+                Some(Copied::All(read)) => return Ok(read),
+                Some(Copied::Missing(left)) => out.fault_in(done, left.min(FAULT_IN_MAX))?,
+                // The cache is free, for its own pages to go: a file larger
+                // than memory has no others.
+                None => crate::make_room(),
             }
         }
     }
 
     /// [`FileCache::read`] under the lock, from `done` bytes on, which it
-    /// counts up as it copies.
+    /// counts up as it copies. It gives `None` at a page that is not in
+    /// memory when memory is to be looked at first ([`crate::set_room`]),
+    /// unless it did at the last one, which `may_wait` keeps.
     fn read_from(
         &self,
         offset: u64,
         out: &mut dyn Out,
         backing: &dyn Backing,
         done: &mut usize,
-    ) -> Result<Copied> {
+        may_wait: &mut bool,
+    ) -> Result<Option<Copied>> {
         let mut state = self.state.lock();
         // A file cut while the lock was let go ends the read early.
         if offset >= state.size {
-            return Ok(Copied::All(*done));
+            return Ok(Some(Copied::All(*done)));
         }
         let len = (out.len() as u64).min(state.size - offset) as usize;
         let mut most = READ_RUN;
@@ -434,6 +443,11 @@ impl FileCache {
                     out.put_now(*done, &slot.page.bytes()[within..within + n])?
                 }
             } else {
+                if *may_wait && backing.persistent() && crate::wants_room() {
+                    *may_wait = false;
+                    return Ok(None);
+                }
+                *may_wait = true;
                 let last = (offset + len as u64 - 1) / PAGE;
                 match load_run(&mut state, index, last, &mut most, backing)? {
                     Some(slot) => out.put_now(*done, &slot.page.bytes()[within..within + n])?,
@@ -442,11 +456,11 @@ impl FileCache {
                 }
             };
             if !copied {
-                return Ok(Copied::Missing(len - *done));
+                return Ok(Some(Copied::Missing(len - *done)));
             }
             *done += n;
         }
-        Ok(Copied::All(len.max(*done)))
+        Ok(Some(Copied::All(len.max(*done))))
     }
 
     /// Writes `data` at `offset` ([`APPEND`]: at the end); returns the
