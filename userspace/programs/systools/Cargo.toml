@@ -43,8 +43,8 @@ finding = { path = "../finding" }
 # kinit(1), klist(1) and kdestroy(1): Kerberos's exchanges, krb5.conf,
 # keytabs and tickets in the keyring (ADR 0397).
 kerberos = { path = "../kerberos" }
-# What authd(8) asks the service that speaks to security keys and smart cards
-# (ADR 0989).
+# The service that speaks to security keys and smart cards (ADR 0989): authd(8),
+# encrypt(8), unlock(8) and security-key(1) ask it.
 keysd = { path = "../keysd" }
 # key-server(8)'s keys, what it answers and its HTTP (ADR 0983).
 key-server = { path = "../key-server" }
@@ -53,7 +53,6 @@ key-server = { path = "../key-server" }
 input = { path = "../input" }
 # keymap(1)'s layouts and their setting (ADR 0149).
 keymap = { path = "../keymap" }
-keysd = { path = "../keysd" }
 # bundled(8)'s lists of the apps the desktop's menus show (launchers(5),
 # ADR 1203).
 launchers = { path = "../launchers" }
@@ -242,8 +241,6 @@ tpm2 = { path = "../tpm2" }
 root-encryption = { path = "../root-encryption" }
 # CBOR, which passkeys' proofs are in, and what keysd(8) answers.
 security-key = { path = "../security-key" }
-# keysd(8), which asks a security key for encrypt(8) and unlock(8).
-keysd = { path = "../keysd" }
 zeroize = "1.9.1"
 # The network stack's DHCP messages (0BSD), which netd(8) reads and
 # writes with it (ADR 0191); the socket feature only for the crate to
@@ -273,13 +270,11 @@ fuzz = []
 workspace = true
 
 [dev-dependencies]
-# A security key in software.
-virtual-key = { path = "../virtual-key" }
 # A catalog to read, signed as Dukovo's is.
 catalog-repo = { path = "../catalog-repo" }
 # A stub to make startup images of in tests.
 startup-image = { path = "../../../boot/startup-image", features = ["test-stub"] }
-# A security key and a card in software, for authd's tests.
+# A security key and a card in software.
 virtual-key = { path = "../virtual-key" }
 smart-card = { path = "../smart-card" }
 # admind's tests ask over HTTP/2, as a browser does.
