@@ -60,6 +60,8 @@
 //! kernel's NTFS crate (ADR 0312); `rgrub-setup` puts GRUB on a disk or
 //! an EFI system partition (ADR 0306); `efiboot`, and `efibootmgr` by
 //! its name, lists and changes the firmware's boot entries (ADR 0313).
+//! `tpm` shows the TPM, its registers and what the start measured into them
+//! (ADR 0973).
 //! `changes` says what changed between two starts, from the record the
 //! health check keeps of each (ADR 0500).
 //! `hardware` checks the memory, the disks, the processors, the sensors,
@@ -303,6 +305,7 @@ mod timedatectl;
 mod timerd;
 mod tls;
 mod top;
+mod tpm;
 mod traceroute;
 mod trash;
 mod tree;
@@ -526,6 +529,7 @@ const TOOLS: &[(&str, Tool)] = &[
     ("timedatectl", timedatectl::main),
     ("timerd", timerd::main),
     ("top", top::main),
+    ("tpm", tpm::main),
     ("traceroute", traceroute::main),
     ("traceroute6", traceroute::main6),
     ("trash", trash::main),

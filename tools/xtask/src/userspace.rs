@@ -392,6 +392,7 @@ pub const STD_LINKS: &[(&str, &str)] = &[
     ("system/commands/timedatectl", "systools"),
     ("system/commands/timerd", "systools"),
     ("system/commands/top", "systools"),
+    ("system/commands/tpm", "systools"),
     ("system/commands/traceroute", "systools"),
     ("system/commands/traceroute6", "systools"),
     ("system/commands/trash", "systools"),

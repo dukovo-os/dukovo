@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "measured"
+description = "Measured boot: what Dukovo's stub measures into the TPM, and the reader of the firmware's event log (ADR 0973)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+startup-image = { path = "../startup-image" }
+
+[dev-dependencies]
+startup-image = { path = "../startup-image", features = ["test-stub"] }
+
+[lints]
+workspace = true

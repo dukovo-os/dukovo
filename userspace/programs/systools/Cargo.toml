@@ -224,6 +224,9 @@ miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-a
 # timerd(8)'s and crontab(1)'s times in a time zone: the tzdata files
 # (TZif) and their footers' rules, read as the backups' times are.
 jiff = { version = "0.2.43", default-features = false, features = ["std"] }
+# What tpm(8) reads the event log with, and what the stub measured where
+# (ADR 0973).
+measured = { path = "../../../boot/measured" }
 # The network stack's DHCP messages (0BSD), which netd(8) reads and
 # writes with it (ADR 0191); the socket feature only for the crate to
 # build.

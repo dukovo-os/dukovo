@@ -357,7 +357,54 @@ afterward can lower it:
 	still clear it, as it can any variable. A boot manager that cannot read the variable, or write
 	it, takes its own generation as the level.
 
+# MEASUREMENTS
+
+On a computer with a TPM 2.0 the boot stub measures what it starts into
+the TPM's platform configuration registers (PCRs), before it leaves the
+firmware's boot services (ADR 0973). What is sealed in the TPM to these
+values opens only while they come out the same, so what goes into each
+is a promise of the system. Each measurement is a TCG event of type
+*EV_IPL* in the firmware's log; *tpm*(8) shows it.
+
+*PCR 9*
+	Each file the stub loads from beside the image, in this order: the
+	kernel, the modules, the microcode. The digest is of the file's
+	bytes; the event's data is its path.
+
+*PCR 8*
+	The kernel's whole command line. The digest is of the line; the
+	event's data is the line.
+
+*PCR 11*
+	The image's _.about_, _.flags_, _.modules_ and _.sbat_ sections, then
+	*words*, one event each. A digest is of the name, a zero byte and
+	the bytes; the event's data is the name. *words* is the words of the
+	start request that are not ordinary, joined by single spaces, and is
+	measured when there are none too.
+
+Every event's data ends with a zero byte. The digests of PCR 9 and PCR 8
+do not include it.
+
+The ordinary words of a request are *fallback=a* and *b*, *essentials*,
+*no-desktop*, *firmware-from=a* and *b*, *root=UUID=*_uuid_, *slot=a* and
+*b*, *panic=10*, *quiet*, *console=tty*_..._ (letters, digits and commas),
+*loader=*_..._ and *image=*_..._. Every other word is measured: among
+them *startup-trouble*, whose menu resets a password, and any flag from
+the files of the EFI system partition or the menu's editor, which anyone
+with the disk can write.
+
+As the system starts, *dukovo:root-open* is extended into PCR 11 after
+these, so that a secret sealed to the stub's value is no longer given
+out.
+
+The stub gives the kernel a copy of the firmware's event log, with the
+events of leaving the boot services appended, as the module *tpm-log*,
+which the kernel shows in _/kernel/tpm/event-log_. A firmware with no TPM
+measures nothing. A measurement that fails is said on the console and
+the start goes on.
+
 # SEE ALSO
 
 *dukovo-boot*(7), *boot-setup*(8), *sysupdate*(8), *reboot*(8), *startup*(8),
-*serial*(8), *spark*(8), *dukovo-rescue*(8), *secureboot*(8), *changes*(1)
+*serial*(8), *spark*(8), *dukovo-rescue*(8), *secureboot*(8), *tpm*(8),
+*changes*(1)

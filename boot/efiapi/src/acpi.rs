@@ -112,7 +112,7 @@ pub fn system_table_address(_: &Firmware) -> u64 {
 }
 
 /// The table the firmware lists under `guid`.
-fn find(firmware: &Firmware, guid: &Guid) -> Option<*const u8> {
+pub(crate) fn find(firmware: &Firmware, guid: &Guid) -> Option<*const u8> {
     let table = system_table(firmware);
     // SAFETY: the system table's `number_of_table_entries` entries start at
     // `configuration_table`, and stay while boot services run.

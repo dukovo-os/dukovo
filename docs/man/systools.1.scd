@@ -302,6 +302,8 @@ error that starts with the tool's name.
 :  the clock, the time zone, and how timed keeps the time
 |  *top*(1)
 :  the processes, refreshed
+|  *tpm*(8)
+:  the TPM, its registers and what the start measured into them
 |  *traceroute*(8), *traceroute6*(8)
 :  the routers on the way to a machine, one hop at a time
 |  *trash*(1)

@@ -38,12 +38,19 @@ const CLAIM_TRIES: usize = 3;
 pub struct Staged<'fw> {
     pages: Pages<'fw>,
     len: usize,
+    /// Where the file was read from.
+    path: String,
 }
 
 impl Staged<'_> {
     /// The file's bytes.
     pub fn bytes(&self) -> &[u8] {
         &self.pages.bytes()[..self.len]
+    }
+
+    /// Where the file was read from.
+    pub fn path(&self) -> &str {
+        &self.path
     }
 
     /// The address of the file's first byte.
@@ -61,6 +68,15 @@ pub struct Module<'fw> {
     pub end: u32,
     /// What the kernel finds the module by.
     pub word: String,
+    /// Where the file was read from.
+    pub path: String,
+}
+
+impl Module<'_> {
+    /// The file's bytes.
+    pub fn bytes(&self) -> &[u8] {
+        &self.pages.bytes()[..(self.end - self.start) as usize]
+    }
 }
 
 /// What steps 3 to 5 took.
@@ -156,13 +172,13 @@ fn stage_outside<'fw>(
         allocate_pages(firmware, kernel.pages.count(), MemoryType::LOADER_DATA, BELOW_4_GIB)
             .map_err(&doing)?;
     fresh.bytes_mut().copy_from_slice(kernel.pages.bytes());
-    let len = kernel.len;
+    let (len, path) = (kernel.len, kernel.path.clone());
     // Room for the claim first: the vector's growth must not take the
     // pages that are about to be free.
     claims.try_reserve(1).map_err(|_| doing(Status::OUT_OF_RESOURCES))?;
     drop(kernel);
     claims.push(reclaim(firmware, &inside).map_err(&doing)?);
-    Ok(Staged { pages: fresh, len })
+    Ok(Staged { pages: fresh, len, path })
 }
 
 /// Takes the pages of `range`, which were just freed.
@@ -182,26 +198,26 @@ fn read_modules<'fw>(
     for module in &own.modules.modules {
         let path = own.path_of(&module.word, &module.file);
         let staged = read_file(firmware, volume, &path, Some(module.file.sha256))?;
-        modules.push(into_module(staged, &module.word, &path)?);
+        modules.push(into_module(staged, &module.word)?);
     }
     // The processor checks the vendor's signature on a microcode update, so
     // the image names no hash for it (design 3.2.4).
     if let Some(path) = &own.request.microcode {
         let staged = read_file(firmware, volume, path, None)?;
-        modules.push(into_module(staged, "microcode", path)?);
+        modules.push(into_module(staged, "microcode")?);
     }
     Ok(modules)
 }
 
 /// The module the kernel is told of for a file in memory.
-fn into_module<'fw>(staged: Staged<'fw>, word: &str, path: &str) -> Result<Module<'fw>, Failure> {
+fn into_module<'fw>(staged: Staged<'fw>, word: &str) -> Result<Module<'fw>, Failure> {
     let span = u32::try_from(staged.address())
         .ok()
         .and_then(|start| Some((start, start.checked_add(u32::try_from(staged.len).ok()?)?)));
     let Some((start, end)) = span else {
-        return Err(Failure::refused(format!("{path} does not fit below 4 GiB")));
+        return Err(Failure::refused(format!("{} does not fit below 4 GiB", staged.path)));
     };
-    Ok(Module { pages: staged.pages, start, end, word: word.into() })
+    Ok(Module { pages: staged.pages, start, end, word: word.into(), path: staged.path })
 }
 
 /// Reads the file at `path` into pages below 4 GiB, in pieces of 1 MiB with
@@ -246,5 +262,5 @@ fn read_file<'fw>(
             "{path} is damaged: it is not the file the startup image names"
         )));
     }
-    Ok(Staged { pages, len })
+    Ok(Staged { pages, len, path: path.into() })
 }

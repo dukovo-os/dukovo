@@ -387,6 +387,7 @@ timerd
 tmux
 top
 touch
+tpm
 tput
 tr
 traceroute

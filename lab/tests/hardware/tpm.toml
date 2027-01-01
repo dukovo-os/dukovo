@@ -1,0 +1,12 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+about = "tpm says whether the computer has a TPM"
+time = "1m"
+
+[[step]]
+run = "tpm | grep -cE '^(TPM|Version):'"
+expect = "1"
+[[step]]
+run = "tpm --json"
+expect = '"present":'
