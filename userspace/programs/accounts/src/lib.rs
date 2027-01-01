@@ -41,6 +41,7 @@ pub mod policy;
 pub mod request;
 pub mod rescue;
 pub mod screens;
+pub mod security_keys;
 pub mod signins;
 pub mod sshd_config;
 #[cfg(test)]

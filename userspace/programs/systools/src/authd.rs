@@ -64,6 +64,10 @@
 //! when they sign in with the password and holds open, in its memory
 //! alone, while one of their sessions runs.
 //!
+//! It keeps the security keys and smart cards that stand in for a person's
+//! password at the computer itself (ADR 0990, [`security_keys`]), and asks
+//! keysd(8) for their proofs.
+//!
 //! It keeps the guest too, when root turns it on (ADR 1126, [`guest`]):
 //! an account that signs in at the sign-in screen alone, without a
 //! password, with a number of its own for each session, whose every
@@ -90,6 +94,7 @@ use accounts::request::{
     Request, SSH_TICKET_LENGTH, SshProof, SshRun,
 };
 use accounts::rescue;
+use accounts::security_keys::KeyUse;
 use accounts::signins::{self, Event, Latest, Place, Record, Seat};
 use accounts::{DISABLED, Group, Password, Table, User, shown};
 use file_work::allow;
@@ -105,6 +110,7 @@ use crate::{proc, sessions, signin, sshkeys, sys};
 
 use self::lifecycle::Lifecycle;
 use self::managed::Managed;
+use self::security_keys::Proof;
 
 /// How long a connection has to send its request.
 const REQUEST_TIME: Duration = Duration::from_secs(10);
@@ -261,6 +267,8 @@ struct Client {
     /// The locked drive it wants opened, while a key for it is asked for
     /// and tried (ADR 1223).
     unlocking: Option<drives::Unlocking>,
+    /// The security key that is asked for it (ADR 0990).
+    proving: Option<security_keys::Proving>,
     /// The child that does what it asks of a drive, and answers it.
     doing: Option<i32>,
     /// The drive that its trusted prompt was about.
@@ -442,6 +450,9 @@ struct Authd {
     drive_jobs: drives::Jobs,
     /// The work for the desktop under way (ADR 1209).
     desktop: desktop::Desktop,
+    /// The people's security keys, and the tickets for their proofs (ADR
+    /// 0990).
+    security_keys: security_keys::SecurityKeys,
 }
 
 /// What a ticket for a password over SSH holds (ADR 0348).
@@ -560,6 +571,7 @@ mod rescue_mode;
 mod run_notes;
 mod runs;
 mod screens;
+mod security_keys;
 mod served;
 mod shared;
 mod sign_in_check;
@@ -889,6 +901,45 @@ fn join_display(groups: &mut Table<Group>) -> Result<bool, String> {
 }
 
 impl Authd {
+    /// authd with nobody signed in and nothing asked.
+    fn new(
+        listener: UnixListener,
+        names: Option<u32>,
+        children: File,
+        security_keys: security_keys::SecurityKeys,
+    ) -> Authd {
+        Authd {
+            listener,
+            clients: Vec::new(),
+            wrong: HashMap::new(),
+            names,
+            sessions: HashMap::new(),
+            unlocked: HashMap::new(),
+            next_prompt: 1,
+            prompting: None,
+            children,
+            tickets: HashMap::new(),
+            keyrings: HashMap::new(),
+            console: console::State::default(),
+            blocking: blocking::Blocking::default(),
+            helps: Vec::new(),
+            people: people::People::default(),
+            times: managing::Times::default(),
+            family: family::Family::default(),
+            ends: lifecycle::Ends::default(),
+            screens: screens::Screens::default(),
+            sign_in_check: sign_in_check::Check::none(),
+            guest: guest::Guest::default(),
+            file_services: file_service::FileServices::default(),
+            shares: shared::Shares::default(),
+            served: served::ServedFolders::default(),
+            ssh_agents: ssh_agents::SshAgents::default(),
+            drive_jobs: drives::Jobs::default(),
+            desktop: desktop::Desktop::default(),
+            security_keys,
+        }
+    }
+
     fn accept(&mut self, now: Instant) {
         while self.clients.len() < CLIENTS_MAX {
             let stream = match self.listener.accept() {
@@ -970,7 +1021,9 @@ impl Authd {
             Request::ScreenUnlock { number, .. } => {
                 self.screens.name_of(*number).map(|name| (name.to_string(), peer.source()))
             }
-            Request::Passwd { name, .. } | Request::SharePassword { name, .. }
+            Request::Passwd { name, .. }
+            | Request::SharePassword { name, .. }
+            | Request::SecurityKeyAdd { name, .. }
                 if !peer.is_root() =>
             {
                 Some((name.clone(), peer.source()))
@@ -1068,6 +1121,17 @@ impl Authd {
                 Request::StepsReset { name } => (self.steps_reset(&files, name, peer), now),
                 Request::TokenRemoveOf { name, token } => {
                     (console::token_remove_of(&files, name, token, peer), now)
+                }
+                Request::SecurityKeys { name } => (self.security_keys_of(&files, name, peer), now),
+                Request::SecurityKeyAdd { name, password, kind, label, uses, pin, card_key } => {
+                    let add = security_keys::KeyAdd { kind: *kind, label, uses, pin, card_key };
+                    self.security_key_add(i, &files, name, password, &add, peer, now)
+                }
+                Request::SecurityKeyRemove { name, number } => {
+                    (self.security_key_remove(&files, name, *number, peer), now)
+                }
+                Request::KeyProof { name, purpose, pin } => {
+                    self.key_proof(i, &files, name, *purpose, pin, peer, now)
                 }
                 Request::EndSession { name, session, kill } => {
                     (self.end_session(&files, name, *session, *kill, peer), now)
@@ -1362,7 +1426,7 @@ impl Authd {
                         None => false,
                     };
                     if let Some(from) = from.filter(|_| allowed) {
-                        self.prompted(*id, typed, from, now);
+                        self.prompted(*id, typed, from, peer, now);
                         (Answer::Done(String::new()), now)
                     } else {
                         let why = "only the program that asks for passwords on the consoles or the \
@@ -1383,6 +1447,11 @@ impl Authd {
         // A command that starts: its asker is answered once it has.
         if let Some(starting) = &self.clients[i].starting {
             self.clients[i].deadline = starting.until() + REQUEST_TIME;
+            return;
+        }
+        // A security key: its asker is answered once somebody touched it.
+        if let Some(proving) = &self.clients[i].proving {
+            self.clients[i].deadline = proving.until() + REQUEST_TIME;
             return;
         }
         self.clients[i].answer(&answer, at, now);
@@ -1570,16 +1639,27 @@ impl Authd {
         client.deadline = until + REQUEST_TIME;
     }
 
-    /// What `from` answered for prompt `id`: the request that waits for
-    /// it is taken with it as its password, or answered. An answer for
-    /// a prompt the other prompter asks is not taken.
-    fn prompted(&mut self, id: u64, typed: &Prompted, from: Prompter, now: Instant) {
+    /// What `from`, the program `prompter`, answered for prompt `id`: the
+    /// request that waits for it is taken with it as its password, or
+    /// answered. An answer for a prompt the other prompter asks is not
+    /// taken.
+    fn prompted(
+        &mut self,
+        id: u64,
+        typed: &Prompted,
+        from: Prompter,
+        prompter: Peer,
+        now: Instant,
+    ) {
         let Some(j) = self.clients.iter().position(|c| {
             c.asked.as_ref().is_some_and(|a| a.id == id && a.told && a.on().0 == from)
         }) else {
             return;
         };
         let Some(Asked { mut request, .. }) = self.clients[j].asked.take() else { return };
+        if let Prompted::Password(typed) = typed {
+            self.hand_over_ticket(typed, prompter, self.clients[j].peer);
+        }
         let client = &mut self.clients[j];
         let choosing = matches!(request, Request::Choose { .. });
         let answer = match (typed, choosing) {
@@ -1740,6 +1820,20 @@ impl Authd {
             }
             Some(_) => password_is(files, name, password),
         };
+        self.judge(files, name, right, source, peer, now)
+    }
+
+    /// What comes of it that what `name` showed was `right`, a password or
+    /// a security key's proof, from `source`.
+    fn judge(
+        &mut self,
+        files: &Files,
+        name: &str,
+        right: Result<bool, String>,
+        source: String,
+        peer: Peer,
+        now: Instant,
+    ) -> Result<(), (Answer, Instant, Checked)> {
         let key = (name.to_string(), source);
         let ended = files.user(name).and_then(|user| files.ended(user));
         match (right, ended) {
@@ -1771,20 +1865,27 @@ impl Authd {
                 Ok(())
             }
             (Ok(false), _) => {
-                let wrong = self.wrong.entry(key).or_insert(Wrong { count: 0, next: now });
-                wrong.count += 1;
-                wrong.next = now + wait_after(wrong.count);
+                let (count, next) = self.count_wrong(key, now);
                 audit!(
                     "a wrong password for {}, from process {} (user {}); {} in a row",
                     shown(name),
                     peer.process,
                     peer.user,
-                    wrong.count
+                    count
                 );
-                Err((Answer::Refused(request::WRONG_PASSWORD.into()), wrong.next, Checked::Wrong))
+                Err((Answer::Refused(request::WRONG_PASSWORD.into()), next, Checked::Wrong))
             }
             (Err(why), _) => Err((Answer::Refused(why), now, Checked::Failed)),
         }
+    }
+
+    /// Counts a wrong password or PIN for the account and source `key`: how
+    /// many there were in a row, and when the next try is checked.
+    fn count_wrong(&mut self, key: (String, String), now: Instant) -> (u32, Instant) {
+        let wrong = self.wrong.entry(key).or_insert(Wrong { count: 0, next: now });
+        wrong.count += 1;
+        wrong.next = now + wait_after(wrong.count);
+        (wrong.count, wrong.next)
     }
 
     /// Starts `name`'s session on the terminal client `i` sent, which is
@@ -1819,7 +1920,9 @@ impl Authd {
             return (Answer::Refused(why.into()), now);
         };
         let tty = signin::terminal_name(&terminal);
-        if let Err(refused) = self.check_password(files, name, password, peer, now) {
+        let checked = self.check_proof(files, name, password, KeyUse::SignIn, peer, now);
+        let proof = checked.as_ref().map_or(Proof::Password, |proof| *proof);
+        if let Err(refused) = checked {
             // A wrong password at a sign-in is recorded for lastb(1), and
             // for the person whose account it was, who is told at their
             // next sign-in (ADR 0254).
@@ -1843,7 +1946,7 @@ impl Authd {
             return (Answer::Refused(why), now);
         }
         // Open before the session's first program runs, which may need it.
-        self.open_keyring_at_sign_in(files, user, password);
+        self.open_keyring_at_sign_in(files, user, proof.opens_keyring(password));
         self.open_for_session(user);
         runs::tell_home(user.uid);
         let groups =
@@ -1862,6 +1965,7 @@ impl Authd {
         lines.extend(missed.iter().map(|(line, _)| line.clone()));
         lines.extend(managing::hours_line(user));
         lines.extend(files.end_line(user));
+        lines.extend(self.locked_keyring_line(user, proof));
         if !lines.is_empty()
             && let Ok(copy) = terminal.try_clone()
         {
@@ -2035,12 +2139,12 @@ impl Authd {
         ask: bool,
         peer: Peer,
         now: Instant,
-    ) -> Result<bool, (Answer, Instant)> {
+    ) -> Result<Option<Proof>, (Answer, Instant)> {
         let open = pane.and_then(|p| self.unlocked.get(p)).is_some_and(|&until| until > now);
         // An administrator of the elevate-without-password group, as a
         // cloud machine's account is, is asked for none (ADR 0328).
         if open || peer.is_root() || accounts::elevates_without_password(user, &files.groups) {
-            return Ok(false);
+            return Ok(None);
         }
         let Some(password) = password else {
             if ask && let Some(at) = self.password_at(user, pane, peer) {
@@ -2053,8 +2157,7 @@ impl Authd {
             }
             return Err((Answer::Done(request::NEEDS_PASSWORD.into()), now));
         };
-        self.check_password(files, &user.name, password, peer, now)?;
-        Ok(true)
+        self.check_proof(files, &user.name, password, KeyUse::Elevate, peer, now).map(Some)
     }
 
     /// Runs `asked` as an administrator for `peer`, client `i`, with the
@@ -2105,7 +2208,7 @@ impl Authd {
         };
         let in_help = help_domain.is_some();
         let authorized = if in_help {
-            Ok(false)
+            Ok(None)
         } else {
             self.authorize(files, &user, pane.as_ref(), password, ask, peer, now)
         };
@@ -2144,12 +2247,12 @@ impl Authd {
             self.unlocked.insert(pane, now + elevate::UNLOCKED_FOR);
         }
         let how = match typed {
-            false if in_help => "allowed in a help session",
-            true => "password typed",
-            false if accounts::elevates_without_password(&user, &files.groups) => {
+            None if in_help => "allowed in a help session",
+            Some(proof) => proof.words(),
+            None if accounts::elevates_without_password(&user, &files.groups) => {
                 "no password needed"
             }
-            false => "unlocked",
+            None => "unlocked",
         };
         audit!(
             "{} elevated on {terminal} ({how}): process {process} runs {}, for process {}",
@@ -2204,7 +2307,7 @@ impl Authd {
         };
         match self.authorize(files, &user, Some(&pane), password, ask, peer, now) {
             Ok(typed) => {
-                if typed {
+                if typed.is_some() {
                     audit!(
                         "{} unlocked elevate on {} for 15 minutes, for process {}",
                         user.name,
@@ -2289,8 +2392,8 @@ impl Authd {
             let why = "a program checks only the password of the user it runs for";
             return (Answer::Refused(why.into()), now);
         }
-        match self.check_password(files, name, password, peer, now) {
-            Ok(()) => (Answer::Done(String::new()), now),
+        match self.check_proof(files, name, password, KeyUse::SignIn, peer, now) {
+            Ok(_) => (Answer::Done(String::new()), now),
             Err(refused) => refused,
         }
     }
@@ -3293,6 +3396,9 @@ impl Authd {
         }
         self.wrong.retain(|(account, _), _| account != name);
         self.remove_keyring(&user);
+        if let Err(why) = self.security_keys.forget(user.uid) {
+            eprintln!("authd: {why}");
+        }
         // The number may come back to another person: the picture does not.
         pictures::forget(user.uid);
         // What it said of apps' permissions, the apps it ran from folders and
@@ -4368,6 +4474,7 @@ impl Client {
             screen_events: false,
             file_work: None,
             unlocking: None,
+            proving: None,
             doing: None,
             shown: None,
             wrong: yes::Tries::default(),
@@ -4406,12 +4513,20 @@ impl Client {
         files.or_else(|| self.unlocking.as_ref().and_then(drives::Unlocking::listens))
     }
 
+    /// The same, and what to poll it for. keysd is a service rather than a
+    /// helper, and may take a request in parts.
+    fn waits_for(&self) -> Option<(BorrowedFd<'_>, i16, Instant)> {
+        let helper = self.helper().map(|(fd, until)| (fd, libc::POLLIN, until));
+        helper.or_else(|| self.proving.as_ref().map(security_keys::Proving::waits))
+    }
+
     /// Has it get `answer` at `at`, then close. A job with files that was
     /// not allowed by then is not done, and a drive not opened stays locked.
     fn answer(&mut self, answer: &Answer, at: Instant, now: Instant) {
         self.waiting = None;
         self.file_work = None;
         self.unlocking = None;
+        self.proving = None;
         self.answer = Some((answer.encode().into_bytes(), at));
         self.deadline = at.max(now) + REQUEST_TIME;
     }
@@ -4531,13 +4646,17 @@ impl Authd {
                 let fd = self.clients[i].relay.as_ref().map(|(fd, _)| fd.as_fd());
                 fds.push(PollFd::optional(fd, libc::POLLIN));
             }
-            // Then the helpers, and the sockets of the file services that
+            // Then the helpers and keysd, and the sockets of the file services that
             // are not started.
-            let helpers: Vec<usize> =
-                (0..self.clients.len()).filter(|&i| self.clients[i].helper().is_some()).collect();
+            let helpers: Vec<usize> = (0..self.clients.len())
+                .filter(|&i| self.clients[i].waits_for().is_some())
+                .collect();
             for &i in &helpers {
-                let fd = self.clients[i].helper().map(|(fd, _)| fd);
-                fds.push(PollFd::optional(fd, libc::POLLIN));
+                let (fd, events) = match self.clients[i].waits_for() {
+                    Some((fd, events, _)) => (Some(fd), events),
+                    None => (None, 0),
+                };
+                fds.push(PollFd::optional(fd, events));
             }
             let waiting = self.file_services.waiting(now);
             let services: Vec<u32> = waiting.iter().map(|(uid, _)| *uid).collect();
@@ -4572,7 +4691,7 @@ impl Authd {
                         c.waiting.as_ref().map(|w| w.1),
                         c.answer.as_ref().map(|a| a.1),
                         c.asked.as_ref().map(|a| a.until),
-                        c.helper().map(|(_, until)| until),
+                        c.waits_for().map(|(_, _, until)| until),
                         c.starting.as_ref().map(screens::Starting::until),
                     ]
                 })
@@ -4656,7 +4775,9 @@ impl Authd {
 impl Authd {
     /// Reads what the helper for client `i` said.
     fn helper_said(&mut self, i: usize, now: Instant) {
-        if self.clients[i].file_work.is_some() {
+        if self.clients[i].proving.is_some() {
+            self.key_said(i, now);
+        } else if self.clients[i].file_work.is_some() {
             self.file_work_said(i, now);
         } else {
             self.drive_said(i, now);
@@ -4666,12 +4787,13 @@ impl Authd {
     /// Gives up the helpers that take too long.
     fn tidy_helpers(&mut self, now: Instant) {
         for client in &mut self.clients {
-            if client.helper().is_none_or(|(_, until)| until > now) {
+            if client.waits_for().is_none_or(|(_, _, until)| until > now) {
                 continue;
             }
-            let answer = match client.file_work {
-                Some(_) => file_service::too_late(),
-                None => drives::too_late(),
+            let answer = match (&client.proving, &client.file_work) {
+                (Some(proving), _) => proving.too_late(),
+                (None, Some(_)) => file_service::too_late(),
+                (None, None) => drives::too_late(),
             };
             client.answer(&answer, now, now);
         }
@@ -4783,6 +4905,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     // The sign-in records (ADR 0254), which no one but root lists.
     own_dir(signins::DIR, 0o711)?;
     own_dir(keyring::FOLDER, 0o700)?;
+    own_dir(security_keys::FOLDER, 0o700)?;
     own_dir(console::FOLDER, 0o700)?;
     own_dir(console::clients::FOLDER, 0o700)?;
     // The screen sessions' sockets, each in a folder of root's (ADR 1120).
@@ -4853,39 +4976,12 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     }
     let children = watch_children().map_err(|e| util::failed(&"a pipe", e))?;
     eprintln!("authd: {} accounts; answering at {}", people.len(), accounts::SOCKET);
-    let mut authd = Authd {
-        listener,
-        clients: Vec::new(),
-        wrong: HashMap::new(),
-        names,
-        sessions: HashMap::new(),
-        unlocked: HashMap::new(),
-        next_prompt: 1,
-        prompting: None,
-        children,
-        tickets: HashMap::new(),
-        keyrings: HashMap::new(),
-        console: console::State::default(),
-        blocking: blocking::Blocking::default(),
-        helps: Vec::new(),
-        people: people::People::default(),
-        times: managing::Times::default(),
-        family: family::Family::default(),
-        ends: lifecycle::Ends::default(),
-        screens: screens::Screens::default(),
-        sign_in_check: if rescue::is_rescue() {
-            sign_in_check::Check::none()
-        } else {
-            sign_in_check::Check::new()
-        },
-        guest: guest::Guest::default(),
-        file_services: file_service::FileServices::default(),
-        shares: shared::Shares::default(),
-        served: served::ServedFolders::default(),
-        ssh_agents: ssh_agents::SshAgents::default(),
-        drive_jobs: drives::Jobs::default(),
-        desktop: desktop::Desktop::default(),
-    };
+    let (folder, socket) = (security_keys::FOLDER, keysd::protocol::SOCKET);
+    let keys = security_keys::SecurityKeys::new(Path::new(folder), Path::new(socket));
+    let mut authd = Authd::new(listener, names, children, keys.map_err(util::fail)?);
+    if !rescue::is_rescue() {
+        authd.sign_in_check = sign_in_check::Check::new();
+    }
     authd.start_blocking();
     if !rescue::is_rescue() {
         authd.guest_at_start();

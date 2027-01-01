@@ -12,6 +12,7 @@ use super::request::{
     Question, REQUEST_MAX, Relay, Request, SSH_COMMAND_MAX, SshProof, SshRun, StartedFor, ended,
     ended_status, signal, stopped, stopped_signal,
 };
+use super::security_keys::{KeyKind, KeyUse};
 use super::*;
 
 const PASSWD_TEXT: &str = "root:x:0:0:root:/:/system/commands/nukesh
@@ -509,6 +510,28 @@ fn requests_go_and_come_back() {
         Request::StepsOf { name: "bob".into() },
         Request::StepsReset { name: "bob".into() },
         Request::TokenRemoveOf { name: "bob".into(), token: "ansible".into() },
+        Request::SecurityKeys { name: "bob".into() },
+        Request::SecurityKeys { name: String::new() },
+        Request::SecurityKeyAdd {
+            name: "bob".into(),
+            password: b"s3cret".to_vec(),
+            kind: KeyKind::SecurityKey,
+            label: "Blue key".into(),
+            uses: KeyUse::ALL.to_vec(),
+            pin: Vec::new(),
+            card_key: Vec::new(),
+        },
+        Request::SecurityKeyAdd {
+            name: "bob".into(),
+            password: Vec::new(),
+            kind: KeyKind::Card,
+            label: "Work".into(),
+            uses: vec![KeyUse::Elevate],
+            pin: b"123456".to_vec(),
+            card_key: vec![48, 0, 255],
+        },
+        Request::SecurityKeyRemove { name: "bob".into(), number: 3 },
+        Request::KeyProof { name: "bob".into(), purpose: KeyUse::SignIn, pin: b"1234".to_vec() },
         Request::EndSession { name: "bob".into(), session: 4123, kill: false },
         Request::EndSession { name: "bob".into(), session: 4123, kill: true },
         Request::Remove { name: "bob".into() },
@@ -1266,6 +1289,21 @@ fn debug_leaves_out_passwords() {
     );
     let prompted = Request::Prompted { id: 3, typed: Prompted::Password(b"hunter2".to_vec()) };
     assert!(!format!("{prompted:?}").contains("hunter2"));
+    let proof = Request::KeyProof {
+        name: "alice".into(),
+        purpose: KeyUse::SignIn,
+        pin: b"hunter2".to_vec(),
+    };
+    let add = Request::SecurityKeyAdd {
+        name: "alice".into(),
+        password: b"hunter2".to_vec(),
+        kind: KeyKind::SecurityKey,
+        label: "Blue".into(),
+        uses: KeyUse::ALL.to_vec(),
+        pin: b"hunter2".to_vec(),
+        card_key: Vec::new(),
+    };
+    assert!(!format!("{proof:?} {add:?}").contains("hunter2"));
     let reset = Request::Reset { name: "alice".into(), password: b"hunter2".to_vec() };
     assert_eq!(format!("{reset:?}"), r#"Reset { name: "alice" }"#);
 }
@@ -2181,4 +2219,18 @@ fn a_password_typed_at_a_prompt_goes_with_its_request() {
         panic!("{prompted:?}");
     };
     assert!(password.is_empty());
+}
+
+#[test]
+fn a_request_for_a_key_names_a_kind_and_uses_there_are() {
+    for malformed in [
+        b"security-key-add\0bob\0pw\0tag\0x\0elevate\01234\0\0".as_slice(),
+        b"security-key-add\0bob\0pw\0card\0x\0\01234\0\0",
+        b"security-key-add\0bob\0pw\0card\0x\0elevate\01234\0zz\0",
+        b"security-key-remove\0bob\0-1\0",
+        b"key-proof\0bob\0ssh\01234\0",
+        b"key-proof\0bob\0elevate\0",
+    ] {
+        assert!(Request::decode(malformed).is_err(), "{malformed:?}");
+    }
 }
