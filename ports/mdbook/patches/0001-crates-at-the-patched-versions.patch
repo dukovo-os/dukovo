@@ -4,13 +4,41 @@ SPDX-License-Identifier: MPL-2.0
 mdBook's crates that the ports patch for Radix (ports/rust-std,
 ports/rust-crates) at the versions of the patched crates, as Cargo uses a
 patch only for the version the lock names: libc, mio, rustix, socket2 and
-tokio, as `cargo update --precise` locks them.
+tokio. And three at versions without the faults RustSec knows of in the
+locked ones: crossbeam-epoch (RUSTSEC-2026-0204), pulldown-cmark (0414 and
+0433) and serde_json (0649, 0650 and 0659). All as `cargo update
+--precise` locks them.
 
 diff --git a/Cargo.lock b/Cargo.lock
-index 5ffcf66..4933d8a 100644
+index 5ffcf66..d110c29 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -900,9 +900,9 @@ checksum = "bbd2bcb4c963f2ddae06a2efc7e9f3591312473c50c6685e1f298068316e66fe"
+@@ -306,9 +306,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "crossbeam-epoch"
+-version = "0.9.18"
++version = "0.9.20"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "5b82ac4a3c2ca9c3460964f020e1402edd5753411d7737aa39c3714ad1b5420e"
++checksum = "2d6914041f254d6e9176c01941b21115dcfb7089e55135a35411081bd106ef3f"
+ dependencies = [
+  "crossbeam-utils",
+ ]
+@@ -493,6 +493,12 @@ version = "1.0.7"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
+ 
++[[package]]
++name = "foldhash"
++version = "0.2.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
++
+ [[package]]
+ name = "font-awesome-as-a-crate"
+ version = "0.3.1"
+@@ -900,9 +906,9 @@ checksum = "bbd2bcb4c963f2ddae06a2efc7e9f3591312473c50c6685e1f298068316e66fe"
  
  [[package]]
  name = "libc"
@@ -22,7 +50,7 @@ index 5ffcf66..4933d8a 100644
  
  [[package]]
  name = "linux-raw-sys"
-@@ -1155,9 +1155,9 @@ dependencies = [
+@@ -1155,9 +1161,9 @@ dependencies = [
  
  [[package]]
  name = "mio"
@@ -34,7 +62,19 @@ index 5ffcf66..4933d8a 100644
  dependencies = [
   "libc",
   "log",
-@@ -1623,9 +1623,9 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
+@@ -1478,9 +1484,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "pulldown-cmark"
+-version = "0.13.4"
++version = "0.13.6"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "e9f068eba8e7071c5f9511831b44f32c740d5adf574e990f946ddb53db2f314e"
++checksum = "3db2be46835f013dd3f4fa7f5f7402c537787b54ebb6fe2b94bbdd7e2669bb7b"
+ dependencies = [
+  "bitflags",
+  "memchr",
+@@ -1623,9 +1629,9 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
  
  [[package]]
  name = "rustix"
@@ -46,7 +86,21 @@ index 5ffcf66..4933d8a 100644
  dependencies = [
   "bitflags",
   "errno",
-@@ -1862,9 +1862,9 @@ dependencies = [
+@@ -1704,10 +1710,11 @@ dependencies = [
+ 
+ [[package]]
+ name = "serde_json"
+-version = "1.0.150"
++version = "1.0.157"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "e8014e44b4736ed0538adeecded0fce2a272f22dc9578a7eb6b2d9993c74cfb9"
++checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
+ dependencies = [
++ "foldhash",
+  "indexmap",
+  "itoa",
+  "memchr",
+@@ -1862,9 +1869,9 @@ dependencies = [
  
  [[package]]
  name = "socket2"
@@ -58,7 +112,7 @@ index 5ffcf66..4933d8a 100644
  dependencies = [
   "libc",
   "windows-sys 0.61.2",
-@@ -2028,9 +2028,9 @@ dependencies = [
+@@ -2028,9 +2035,9 @@ dependencies = [
  
  [[package]]
  name = "tokio"
