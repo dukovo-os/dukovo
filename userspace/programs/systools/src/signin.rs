@@ -132,6 +132,17 @@ pub fn ssh_agent_socket(uid: u32) -> String {
     format!("{SSH_AGENTS}/{uid}")
 }
 
+/// The `SSH_AUTH_SOCK` that sshd asks for in the session of `user`, whose
+/// client forwards its agent: the socket its forwarder listens on, which
+/// lies in their runtime folder. Anything else is passed over.
+pub fn forwarded_agent<'a>(user: &User, settings: &'a [String]) -> Option<&'a String> {
+    let folder = format!("SSH_AUTH_SOCK={RUN}/{}/", user.uid);
+    let named = |s: &&String| {
+        s.strip_prefix(&folder).is_some_and(|name| !name.is_empty() && !name.contains('/'))
+    };
+    settings.iter().find(named)
+}
+
 /// Removes the runtime folders of the accounts for which `keep` says no
 /// and no process runs, with what is in them, as their people have no
 /// session left. Says why one could not be removed in authd's log.
@@ -1925,6 +1936,22 @@ mod tests {
         let elsewhere = At { term: "vt100", console: None }.environment(&alice());
         assert_eq!(elsewhere, environment(&alice(), "vt100"));
         assert!(!elsewhere.iter().any(|e| e.starts_with("XDG_VTNR=")));
+    }
+
+    #[test]
+    fn a_forwarded_agent_is_a_socket_in_the_persons_own_runtime_folder() {
+        let taken = |setting: &str| forwarded_agent(&alice(), &[setting.to_owned()]).is_some();
+        let folder = format!("SSH_AUTH_SOCK={RUN}/{}", alice().uid);
+        assert!(taken(&format!("{folder}/ssh-agent.7")));
+        for wrong in [
+            format!("{folder}/"),
+            format!("{folder}/../1001/ssh-agent.7"),
+            format!("SSH_AUTH_SOCK={RUN}/{}/ssh-agent.7", alice().uid + 1),
+            "SSH_AUTH_SOCK=/tmp/agent".to_owned(),
+            "LANG=C.UTF-8".to_owned(),
+        ] {
+            assert!(!taken(&wrong), "{wrong}");
+        }
     }
 
     #[test]

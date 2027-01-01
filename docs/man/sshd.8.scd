@@ -122,8 +122,7 @@ other variables a client sends are refused.
 *sftp*(1) and *scp*(1) copy files as the person: the SFTP subsystem
 runs OpenSSH's *sftp-server*(8) as a command of the session, which scp
 uses too, and *scp -O*, OpenSSH's old protocol, runs *scp* itself as a
-command. Other subsystems, X11 forwarding and agent forwarding are
-refused.
+command. Other subsystems and X11 forwarding are refused.
 
 # FORWARDING
 
@@ -154,6 +153,12 @@ once the firewall lets them, as for anything a person runs:
 client that asks for port 0 is told the port chosen. A connection
 forwards 128 connections at once, and 16 ports; forwarding Unix
 sockets is refused.
+
+A client may forward its SSH agent, as *ssh -A* does, unless
+*AllowAgentForwarding* is *no*. The connection's forwarder listens on a
+socket of its own in your runtime folder, mode 0600, which
+*SSH_AUTH_SOCK* names in that session, and passes each connection to the
+client's agent. The socket goes when the connection ends.
 
 # HELP SESSIONS
 

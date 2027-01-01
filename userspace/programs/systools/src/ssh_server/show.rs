@@ -57,6 +57,8 @@ struct Report {
     deny_groups: Option<Vec<String>>,
     /// AllowTcpForwarding: `yes`, `local`, `remote` or `no`.
     forwarding: Option<&'static str>,
+    /// AllowAgentForwarding.
+    agent_forwarding: Option<bool>,
     /// GatewayPorts: `no`, `yes` or `clientspecified`.
     gateway_ports: Option<&'static str>,
     /// What is wrong with the file, a line each; none when it reads.
@@ -164,6 +166,7 @@ fn report(sources: &Sources) -> Report {
         deny_users: get(|settings| settings.deny_users.clone()),
         deny_groups: get(|settings| settings.deny_groups.clone()),
         forwarding: settings.as_ref().map(|settings| forwarding_word(settings.forwarding)),
+        agent_forwarding: settings.as_ref().map(|settings| settings.agent_forwarding),
         gateway_ports: settings.as_ref().map(|settings| gateway_ports_word(settings.gateway_ports)),
         mistakes,
         host_key: sources.host_key.and_then(sshkeys::file_fingerprint),
@@ -207,6 +210,8 @@ fn text(report: &Report) -> String {
         rows.push(("deny users", names(report.deny_users.as_deref(), "none")));
         rows.push(("deny groups", names(report.deny_groups.as_deref(), "none")));
         rows.push(("forwarding", report.forwarding.unwrap_or("-").to_string()));
+        let agent = report.agent_forwarding.map_or("-", |on| if on { "yes" } else { "no" });
+        rows.push(("forward agent", agent.to_string()));
         rows.push(("gateway ports", report.gateway_ports.unwrap_or("-").to_string()));
     }
     rows.push(("host key", report.host_key.clone().unwrap_or_else(|| "-".into())));
@@ -352,6 +357,7 @@ mod tests {
             "deny_users",
             "deny_groups",
             "forwarding",
+            "agent_forwarding",
             "gateway_ports",
             "mistakes",
             "host_key",
@@ -369,6 +375,7 @@ mod tests {
         assert_eq!(shown["keys"], json!(true));
         assert_eq!(shown["allow_users"], json!([]));
         assert_eq!(shown["forwarding"], json!("yes"));
+        assert_eq!(shown["agent_forwarding"], json!(true));
         assert_eq!(shown["gateway_ports"], json!("no"));
         assert_eq!(shown["mistakes"], json!([]));
     }
@@ -385,6 +392,7 @@ mod tests {
             "deny_users",
             "deny_groups",
             "forwarding",
+            "agent_forwarding",
             "gateway_ports",
         ] {
             assert_eq!(shown[key], Value::Null, "{key}");
@@ -495,6 +503,7 @@ mod tests {
             "deny users     none\n",
             "deny groups    guests\n",
             "forwarding     remote\n",
+            "forward agent  yes\n",
             "gateway ports  clientspecified\n",
         ] {
             assert!(shown.contains(line), "{line:?} in {shown}");

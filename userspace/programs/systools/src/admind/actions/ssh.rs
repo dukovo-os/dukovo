@@ -70,7 +70,7 @@ const LIST_PATTERN: &str = "^[a-z_][a-z0-9_.-]*( [a-z_][a-z0-9_.-]*)*$";
 
 /// What of the settings `ssh-server show --json` gives a change of the
 /// file moves: every setting of the file, and what the file reads wrong.
-const SETTINGS: [&str; 9] = [
+const SETTINGS: [&str; 10] = [
     "passwords",
     "keys",
     "allow_users",
@@ -78,6 +78,7 @@ const SETTINGS: [&str; 9] = [
     "deny_users",
     "deny_groups",
     "forwarding",
+    "agent_forwarding",
     "gateway_ports",
     "mistakes",
 ];
@@ -727,7 +728,7 @@ mod tests {
         );
         let printed = |passwords: bool, running: bool, trial: &str| {
             format!(
-                r#"{{"format":1,"on":true,"running":{running},"port":22,"passwords":{passwords},"keys":true,"allow_users":[],"allow_groups":[],"deny_users":[],"deny_groups":[],"forwarding":"remote","gateway_ports":"no","mistakes":[],"host_key":"SHA256:x","trial":{trial}}}"#
+                r#"{{"format":1,"on":true,"running":{running},"port":22,"passwords":{passwords},"keys":true,"allow_users":[],"allow_groups":[],"deny_users":[],"deny_groups":[],"forwarding":"remote","agent_forwarding":true,"gateway_ports":"no","mistakes":[],"host_key":"SHA256:x","trial":{trial}}}"#
             )
         };
         let picked = |output: &str| action.probed(&prepared.args, output);
@@ -843,7 +844,7 @@ mod tests {
         // on, which the settings alone do not say.
         let printed = |on: bool, passwords: bool| {
             format!(
-                r#"{{"format":1,"on":{on},"running":true,"port":22,"passwords":{passwords},"keys":true,"allow_users":[],"allow_groups":[],"deny_users":[],"deny_groups":[],"forwarding":"remote","gateway_ports":"no","mistakes":[],"host_key":null,"trial":null}}"#
+                r#"{{"format":1,"on":{on},"running":true,"port":22,"passwords":{passwords},"keys":true,"allow_users":[],"allow_groups":[],"deny_users":[],"deny_groups":[],"forwarding":"remote","agent_forwarding":true,"gateway_ports":"no","mistakes":[],"host_key":null,"trial":null}}"#
             )
         };
         let picked = |output: &str| action("ssh.undo").probed(&prepared.args, output);

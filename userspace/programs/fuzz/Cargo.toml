@@ -30,6 +30,7 @@ publish = false
 cargo-fuzz = true
 
 [dependencies]
+accounts = { path = "../accounts" }
 actionsd = { path = "../actionsd" }
 authenticode = { path = "../authenticode" }
 consent = { path = "../consent" }
@@ -50,6 +51,8 @@ font-index = { path = "../font-index" }
 gif = { version = "0.14.2", default-features = false, features = ["std"] }
 libfuzzer-sys = "0.4.13"
 key-server = { path = "../key-server" }
+ssh-agent = { path = "../ssh-agent" }
+zeroize = "1.9.1"
 launchers = { path = "../launchers" }
 linuxd = { path = "../linuxd" }
 manifest = { path = "../manifest", features = ["bundle"] }
@@ -325,6 +328,20 @@ bench = false
 [[bin]]
 name = "key-server-answer"
 path = "fuzz_targets/key-server-answer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "keyring-items"
+path = "fuzz_targets/keyring-items.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ssh-agent-message"
+path = "fuzz_targets/ssh-agent-message.rs"
 test = false
 doc = false
 bench = false

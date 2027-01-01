@@ -113,6 +113,13 @@ impl Authd {
         i32::try_from(process).map_err(|_| format!("process {process} has no number for wait"))
     }
 
+    /// Whether `process` is an agent that authd started.
+    pub(super) fn is_ssh_agent(&self, process: u64) -> bool {
+        let agents = self.ssh_agents.of.values();
+        let mut running = agents.filter_map(|agent| agent.process);
+        running.any(|(its, _)| u64::try_from(its).is_ok_and(|its| its == process))
+    }
+
     /// Whether the process that ended was an agent of authd's.
     pub(super) fn ssh_agent_ended(
         &mut self,

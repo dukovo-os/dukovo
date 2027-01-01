@@ -19,6 +19,11 @@
 //! a client send it no more than the forwarder wrote, as RFC 4254's
 //! window keeps it.
 //!
+//! A client that forwards its SSH agent (`ssh -A`) has the forwarder
+//! listen on a socket in the person's runtime folder
+//! ([`Frame::ListenAgent`]); the connections it takes there come as
+//! [`Frame::Accepted`], from no address.
+//!
 //! It is here, with what authd is asked, so that its unit tests run on
 //! the host.
 
@@ -98,6 +103,19 @@ pub enum Frame {
         /// Its port.
         port: u16,
     },
+    /// sshd: listen on a socket of the forwarder's own in the person's
+    /// runtime folder, for the client's forwarded SSH agent.
+    ListenAgent {
+        /// The listen's number.
+        listen: u32,
+    },
+    /// The forwarder: listen `listen` listens, on the socket at `path`.
+    AgentListening {
+        /// The listen.
+        listen: u32,
+        /// The socket, which `SSH_AUTH_SOCK` is to name.
+        path: String,
+    },
     /// Bytes on a stream.
     Data {
         /// The stream.
@@ -146,6 +164,8 @@ const DATA: u8 = 8;
 const EOF: u8 = 9;
 const CLOSE: u8 = 10;
 const CREDIT_KIND: u8 = 11;
+const LISTEN_AGENT: u8 = 12;
+const AGENT_LISTENING: u8 = 13;
 
 impl Frame {
     /// Whether sshd sends frames of this kind; the forwarder sends the
@@ -157,12 +177,19 @@ impl Frame {
                 | Frame::Failed { .. }
                 | Frame::Listening { .. }
                 | Frame::Accepted { .. }
+                | Frame::AgentListening { .. }
         )
     }
 
     /// Whether the forwarder sends frames of this kind.
     pub fn from_forwarder(&self) -> bool {
-        !matches!(self, Frame::Connect { .. } | Frame::Listen { .. } | Frame::Unlisten { .. })
+        !matches!(
+            self,
+            Frame::Connect { .. }
+                | Frame::Listen { .. }
+                | Frame::Unlisten { .. }
+                | Frame::ListenAgent { .. }
+        )
     }
 
     /// Appends the frame to `out`. A host, address or reason longer
@@ -196,6 +223,11 @@ impl Frame {
                 payload.extend_from_slice(&port.to_be_bytes());
                 payload.extend_from_slice(cut(address.as_bytes(), HOST_MAX));
                 (ACCEPTED, *listen)
+            }
+            Frame::ListenAgent { listen } => (LISTEN_AGENT, *listen),
+            Frame::AgentListening { listen, path } => {
+                payload.extend_from_slice(cut(path.as_bytes(), HOST_MAX));
+                (AGENT_LISTENING, *listen)
             }
             Frame::Data { stream, bytes } => {
                 payload.extend_from_slice(cut(bytes, PAYLOAD_MAX));
@@ -283,6 +315,10 @@ impl Frame {
                     return Err(Malformed("room for no bytes"));
                 }
                 Frame::Credit { stream: number, bytes }
+            }
+            LISTEN_AGENT => Frame::ListenAgent { listen: empty(payload, number)? },
+            AGENT_LISTENING => {
+                Frame::AgentListening { listen: number, path: text(payload, HOST_MAX)? }
             }
             _ => return Err(Malformed("a frame of a kind there is not")),
         };
@@ -389,6 +425,8 @@ mod tests {
             Frame::Eof { stream: 1 },
             Frame::Close { stream: 2 },
             Frame::Credit { stream: 1, bytes: CREDIT },
+            Frame::ListenAgent { listen: 8 },
+            Frame::AgentListening { listen: 8, path: "/system/live/authd/run/1000/a".into() },
         ]
     }
 
@@ -422,11 +460,17 @@ mod tests {
         let forwarder: Vec<bool> = frames.iter().map(Frame::from_forwarder).collect();
         assert_eq!(
             sshd,
-            [true, true, true, true, false, false, false, false, true, true, true, true, true]
+            [
+                true, true, true, true, false, false, false, false, true, true, true, true, true,
+                true, false
+            ]
         );
         assert_eq!(
             forwarder,
-            [false, false, false, false, true, true, true, true, true, true, true, true, true]
+            [
+                false, false, false, false, true, true, true, true, true, true, true, true, true,
+                false, true
+            ]
         );
     }
 
@@ -446,7 +490,9 @@ mod tests {
         assert!(Frame::decode(&header(DATA, PAYLOAD_MAX as u32 + 1)).is_err());
         for bytes in [
             with(0, b""),
-            with(12, b""),
+            with(14, b""),
+            with(LISTEN_AGENT, b"x"),
+            with(AGENT_LISTENING, b"a\nb"),
             with(DATA, b""),
             with(CONNECT, &[0, 80]),
             with(CONNECT, &[0]),

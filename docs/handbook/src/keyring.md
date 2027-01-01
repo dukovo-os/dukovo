@@ -3,15 +3,15 @@ SPDX-FileCopyrightText: 2026 The Dukovo contributors
 SPDX-License-Identifier: Apache-2.0 OR MIT
 -->
 
-# Your keyring
+# Passwords and keys
 
-Each person has a keyring, which keeps their secrets: tokens for git and
-other services, the passphrases of their SSH keys, Kerberos tickets, and
-Wi-Fi passwords.
+Each person has a keyring, which keeps their secrets: passwords, SSH
+keys, one-time codes, tokens for git and other services, Kerberos tickets
+and Wi-Fi passwords.
 authd keeps it in a file sealed under a key made from the person's
 password, so the file holds no secret, and no entry's name, in the
 clear. The full references are keyring(1), git-credential-keyring(1),
-ssh-askpass-keyring(1) and authd(8).
+ssh-askpass-keyring(1), ssh-agent-keyring(1) and authd(8).
 
 ## Opening and closing
 
@@ -39,6 +39,37 @@ whole of its standard input, without the last newline, so a script can
 pipe one in. `keyring get` writes the secret alone, with a newline only
 at a terminal.
 
+## Passwords, notes and codes
+
+An entry may say what it is, so that it can be found again:
+
+```
+$ keyring add password forge --site example.org --user alice
+Secret for forge:
+$ keyring show forge
+$ keyring list --kind password
+```
+
+`keyring show` writes the secret only with `--secret`. A password that
+changes keeps its last ten, which `keyring history forge` lists.
+
+For a site that asks for a code at sign-in, keep the `otpauth://totp/`
+address it offers with its QR code, then ask for the code of the moment:
+
+```
+$ keyring add one-time-code forge-code
+$ keyring code forge-code
+492039
+```
+
+pip and twine can take their passwords from the keyring, through the
+`keyring` command's `get`, `set` and `del` with a service and a user:
+
+```
+$ pip config set global.keyring-provider subprocess
+$ keyring set https://pypi.example.org/simple alice
+```
+
 ## git
 
 git keeps its tokens for https in the keyring: the system's gitconfig
@@ -50,25 +81,57 @@ may name another helper, or none.
 
 ## SSH keys
 
-OpenSSH asks its questions through `ssh-askpass-keyring`, which your
-session names in `SSH_ASKPASS`. When `ssh-add` asks for a key's
-passphrase the first time, what you type is kept as the entry
-`ssh PATH`, once it opens the key. From then on `ssh-add`, `ssh` and
-`ssh-keygen -Y sign`, which git runs to sign a commit with an ssh key,
-take the key without asking:
+Make a key in the keyring, and give its public line to the server or the
+site:
 
 ```
-$ eval "$(ssh-agent -s)"
+$ keyring ssh new work
+ssh-ed25519 AAAA... work
+```
+
+Every session has an SSH agent, which `SSH_AUTH_SOCK` names, and it
+offers the keys of your keyring while the keyring is open. `ssh`, `scp`
+and git just work, and the private key is never in a file. A key you
+have already is moved in with `keyring ssh add ~/.ssh/id_ed25519`, which
+asks for its passphrase and says how to remove the file.
+
+`ssh-add` works too: it holds a key in the agent's memory, with `-t` for
+a time, `-d` and `-D` to take keys away, and `-x` to lock the agent. A
+key of the keyring that `ssh-add -d` names is offered no more until the
+agent ends; the keyring keeps it. The agent does not ask you to confirm
+each use, so `ssh-add -c` is refused.
+
+To sign git's commits with a key of the keyring, name its public line:
+
+```
+$ git config --global gpg.format ssh
+$ git config --global user.signingkey "key::$(keyring ssh public work)"
+$ git commit -S -m "signed"
+```
+
+git runs `ssh-keygen -Y sign`, which asks the agent; nothing more is
+needed.
+
+When you sign in to another computer with `ssh -A`, programs there can
+use your keys while you are connected, and so can that computer's
+administrator: forward your agent only to computers you trust. Dukovo's
+own sshd takes `ssh -A` unless `AllowAgentForwarding no` says otherwise.
+
+A key that stays in a file is opened through `ssh-askpass-keyring`, which
+your session names in `SSH_ASKPASS`. When `ssh-add` asks for its
+passphrase the first time, what you type is kept as the entry
+`ssh PATH`, once it opens the key. From then on nothing asks:
+
+```
 $ ssh-add ~/.ssh/id_ed25519
 Enter passphrase for /users/alice/.ssh/id_ed25519:
 Identity added: /users/alice/.ssh/id_ed25519 (alice)
 ```
 
-The next session's `ssh-add` asks nothing. A passphrase changed with
-`ssh-keygen -p` is asked for again the next time, and the new one is
-kept in place of the old. Other questions, such as a server's password
-or whether to trust a host's key, are asked at the terminal as before,
-and are not kept.
+A passphrase changed with `ssh-keygen -p` is asked for again the next
+time, and the new one is kept in place of the old. Other questions, such
+as a server's password or whether to trust a host's key, are asked at
+the terminal, and are not kept.
 
 ## Kerberos
 
@@ -111,6 +174,9 @@ There is no way back in, by design.
   credential.helper` shows which helper git uses; one of your own in
   `~/.gitconfig` comes before the system's. `GIT_TRACE=1 git push` shows
   git running the helper, and `keyring list` the tokens it kept.
+- **ssh offers no key of the keyring**: `ssh-add -l` lists what the
+  agent offers. A locked keyring offers none: `keyring unlock`, and
+  authd's log says `the SSH agent of alice got no keys`.
 - **ssh-add asks for a passphrase every time**: `echo
   $SSH_ASKPASS_REQUIRE` should say `force`; a shell profile may unset
   it. `keyring list` should show `ssh` and the key's path. A key that is

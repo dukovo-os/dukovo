@@ -595,7 +595,20 @@ impl Authd {
                 }
                 (Answer::Done(String::new()), now)
             }
-            _ => (self.keyring_entry(user, request), now),
+            _ => {
+                // The agent's output goes nowhere: a list that gave it
+                // nothing is said here.
+                if matches!(request, Request::KeyringItems)
+                    && !self.keyrings.contains_key(&user.uid)
+                    && self.is_ssh_agent(peer.process)
+                {
+                    eprintln!(
+                        "authd: the SSH agent of {} got no keys: their keyring is locked",
+                        user.name
+                    );
+                }
+                (self.keyring_entry(user, request), now)
+            }
         }
     }
 

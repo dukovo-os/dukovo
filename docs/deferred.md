@@ -1046,7 +1046,7 @@ machine asks for them.
 | SMB: pipelined reads and writes, a page cache, leases and oplocks, change notices, locks other sessions see, `LsarQueryInformationPolicy` | ADRs 0227 to 0229 |
 | NFS: locks the server sees, delegations, a page cache, several calls at once, an account-mapping table, `SP4_MACH_CRED`, contexts kept across a restart | ADRs 0344, 0399 |
 | Kerberos: FAST, PKINIT, cross-realm tickets, renewing in place, finding KDCs by DNS; GSS-API for SSH and SMB | ADRs 0397, 0398 |
-| SSH: `PermitOpen`, `PermitListen`, X11 and agent forwarding, Unix sockets, listen addresses by name, keyboard-interactive | ADRs 0348, 0349 |
+| SSH: `PermitOpen`, `PermitListen`, X11 forwarding, Unix sockets, listen addresses by name, keyboard-interactive | ADRs 0348, 0349 |
 | nginx's HTTP/3 (QUIC) | ADR 0491 |
 | SYN cookies, and connections queued for `accept` without their 128 KiB of buffers, as Linux's request sockets are, for backlogs past 128 on an interface | ADR 0494 |
 | logforward: RFC 3164 (BSD) messages, for receivers that do not read RFC 5424 | ADR 0482 |
@@ -1278,3 +1278,5 @@ finding or removed.
 | American spelling across the tree ([coding standard](coding-standard.md), *Readable code*): the names in the code (`Colour`, `colour.rs`), the words the display tests say (`fill ... colour`, `look ... colour`), comments and the pages written before release 1.1 step 7 still say "colour", "grey", "behaviour", "centre" and the like | The names a person types for the desktop's look (`look.color`, `pointer.color`, the theme file's keys) and the look's pages were changed before a release had them; the rest touches nearly every file and every open branch at once, so it is one change of its own |
 | The roadmap's Phase 16 status paragraph | It lists the work up to the web console's sign-in (ADR 0514); the console's pages, PostgreSQL, PHP, nginx, Valkey, certificates, the update server on Dukovo, Ansible and problem reports have merged since |
 | Ollama's bundle still carries its own `libc++.so.1` (ADR 0919) | It works either way, as the bundle's run path is searched first and the soname is the system's; dropping the copy (one `install` line in `ports/ollama/build.sh`, and the test case's wording) is best done with a boot test of Ollama, which this change could not run | A boot run of the `ollama` test |
+| The SSH agent asks nothing before a key is used: `ssh-add -c`, the destination constraints of `ssh-add -h` (`session-bind@openssh.com`) and smart cards are refused | A question at each use needs a window or terminal of the agent's own (ADR 0987) | The Passwords app |
+| `keyring ssh` takes no RSA key of PEM's older forms | `ssh-keygen -p` writes one in OpenSSH's form | A need |
