@@ -102,6 +102,15 @@ struct Laid {
     write: bool,
     /// It goes under the view's own folder, for what comes after in it.
     under: bool,
+    /// It is of the person's: the box reaches no socket there (ADR 1482).
+    given: bool,
+}
+
+impl Laid {
+    /// It, of the person's.
+    fn given(self) -> Laid {
+        Laid { given: true, ..self }
+    }
 }
 
 /// Refuses a box with a folder of which a box finds nothing. By its name in
@@ -128,7 +137,11 @@ struct Places<'a> {
 }
 
 fn laid(at: &str, from: &str, write: bool) -> Laid {
-    Laid { at: at.into(), from: From::Path(from.into()), write, under: false }
+    placed(at, From::Path(from.into()), write)
+}
+
+fn placed(at: &str, from: From, write: bool) -> Laid {
+    Laid { at: at.into(), from, write, under: false, given: false }
 }
 
 /// The view of `boxed`, in the order it is laid out. `there` says whether a
@@ -142,14 +155,9 @@ fn layout(
     let Places { home, own_home, private, screen } = *places;
     let system = SYSTEM.iter().filter(|(path, _)| there(path));
     let mut view: Vec<Laid> = system.map(|(path, write)| laid(path, path, *write)).collect();
-    view.push(Laid { at: "/processes".into(), from: From::Processes, write: false, under: false });
-    view.push(Laid { at: "/devices/pts".into(), from: From::Terminals, write: true, under: false });
-    view.push(Laid {
-        at: DEVICES_AT.into(),
-        from: From::Names("/devices".into(), "tty"),
-        write: true,
-        under: false,
-    });
+    view.push(placed("/processes", From::Processes, false));
+    view.push(placed("/devices/pts", From::Terminals, true));
+    view.push(placed(DEVICES_AT, From::Names("/devices".into(), "tty"), true));
     view.push(laid(MARK, &format!("{private}/box.json"), false));
     view.push(laid(HOME_AT, own_home, true));
     view.push(laid("/tmp", &format!("{private}/tmp"), true));
@@ -158,13 +166,12 @@ fn layout(
         view.push(laid(RESOLVER_AT, &format!("{private}/resolved"), false));
     }
     if let Some(screen) = screen {
-        let from = From::Names(screen.into(), actions::SOCKET);
-        view.push(Laid { at: screen.into(), from, write: false, under: false });
+        view.push(placed(screen, From::Names(screen.into(), actions::SOCKET), false));
     }
     view.push(Laid { under: true, ..laid(home, own_home, true) });
     let programs = format!("{home}/{PROGRAMS}");
     if there(&programs) {
-        view.push(laid(&programs, &programs, false));
+        view.push(laid(&programs, &programs, false).given());
     }
     let given: Vec<(String, bool)> =
         boxed.folders.iter().map(|folder| (folder.path.clone(), folder.write)).collect();
@@ -175,12 +182,12 @@ fn layout(
         let whole = shown.first().is_some_and(|first| first.at == *path);
         view.push(Laid {
             under: !shown.is_empty() && !whole,
-            ..laid(path, path, *write && !whole)
+            ..laid(path, path, *write && !whole).given()
         });
         for place in shown.iter().filter(|_| !whole) {
             view.push(Laid {
                 under: place.how.is_under(),
-                ..laid(&place.at, &place.from, place.how.is_way() && *write)
+                ..laid(&place.at, &place.from, place.how.is_way() && *write).given()
             });
         }
     }
@@ -224,6 +231,7 @@ pub(crate) fn in_linux(view: &mut View, boxed: &Boxed, home: &str, guarded: &Gua
             write,
             under: false,
             locked: true,
+            given: true,
         });
     };
     let programs = format!("{home}/{PROGRAMS}");

@@ -119,6 +119,10 @@ fn the_home_in_a_box_is_its_own_with_the_picked_folders_in_it() {
     assert_eq!((path(at(&view, &notes)), at(&view, &notes).write), (notes.as_str(), false));
     let place = |place: &str| view.iter().position(|laid| laid.at == place).unwrap();
     assert!(place(home.0.to_str().unwrap()) < place(&code), "what goes on top comes after");
+    // No socket is reached in what is the person's (ADR 1482), and its own
+    // programs reach each other in its home.
+    let given: Vec<&str> = view.iter().filter(|laid| laid.given).map(|l| l.at.as_str()).collect();
+    assert_eq!(given, [home.at("applications").as_str(), &code, &notes]);
     assert!(!at(&view, &home.at("applications")).write);
 }
 
@@ -229,6 +233,7 @@ fn a_linux_program_in_a_box_has_the_box_s_home_and_folders() {
         write: true,
         under: false,
         locked: false,
+        given: false,
     };
     let names = vec!["tty".to_string()];
     let mut view = View {

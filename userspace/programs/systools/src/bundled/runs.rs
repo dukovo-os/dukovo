@@ -980,7 +980,7 @@ pub(super) fn held(shared: &Shared, uid: u32, process: u64) -> Option<Held> {
     let mut watchers = shared.watchers();
     watchers.retain_mut(Watcher::goes_on);
     watchers.iter().filter(|w| w.uid == uid).find_map(|w| {
-        let app = w.app.as_ref().filter(|app| app.process == Some(process))?;
+        let app = w.app.as_ref().filter(|app| app.process() == Some(process))?;
         Some(Held {
             id: w.id.clone(),
             name: app.name.clone(),
@@ -996,7 +996,7 @@ pub(super) fn held(shared: &Shared, uid: u32, process: u64) -> Option<Held> {
 pub(super) fn say_here(shared: &Shared, uid: u32, process: u64, said: (Kind, bool)) {
     let mut watchers = shared.watchers();
     let apps = watchers.iter_mut().filter(|w| w.uid == uid).filter_map(|w| w.app.as_mut());
-    for app in apps.filter(|app| app.process == Some(process)) {
+    for app in apps.filter(|app| app.process() == Some(process)) {
         app.here.retain(|(kind, _)| *kind != said.0);
         app.here.push(said);
     }

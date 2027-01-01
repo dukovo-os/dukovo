@@ -112,7 +112,7 @@ mod radix {
     use crate::bundles::folder::Dir;
     use crate::bundles::own_domain::{self, OwnDomain};
     use crate::bundles::run::sandbox::{
-        Followed, GIVEN, READ_ONLY, bar_sockets, failed, give_jit, give_network,
+        Followed, GIVEN, READ_ONLY, failed, give_jit, give_network,
     };
     use crate::bundles::run::{ALWAYS, Sealed};
     use crate::bundles::started;
@@ -525,7 +525,7 @@ mod radix {
         };
         let barred = |()| {
             let bars = ctx.plan.apart && attach.given;
-            if bars { bar_sockets(s.scratch, s.given) } else { Ok(()) }
+            if bars { sys::bar_sockets(s.scratch, s.given) } else { Ok(()) }
         };
         opened.and_then(barred).map_err(failed(format!("opening what {} leads to", attach.at)))?;
         let attached = match &attach.source {

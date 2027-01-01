@@ -9,16 +9,16 @@
 //! the owner, and installs them. She has a key in `~/.ssh`, a file beside
 //! her folder `Code`, in it a link to that file, a copy of `id` that runs as
 //! root outside, and the scripts below; a program of hers waits in a
-//! session of its own, and Python serves files at 127.0.0.1, and at every
-//! address of the computer.
+//! session of its own and listens at a socket in the folder, and Python serves
+//! files at 127.0.0.1, and at every address of the computer.
 //!
 //! In a box with `Code`, git makes a repository, Python and node run, and
 //! two programs of the box reach one another on its own loopback. The same
 //! script then tries to get out ([`OUT`]): by the link, by the paths of her
 //! other files, of the session's sockets and of other people's processes,
 //! by a signal and a trace, also to the shell that the box is started from,
-//! by the program that is root's, by what is served at 127.0.0.1, by elevate,
-//! by bundle and by another box. A box with the internet reaches its gateway's
+//! by the socket in the folder (ADR 1482), by the program that is root's, by
+//! what is served at 127.0.0.1, by elevate, by bundle and by another box. A box with the internet reaches its gateway's
 //! resolver, and nothing that the computer serves, by the computer's address
 //! or by the gateway's ([`ONLINE`]).
 //!
@@ -72,7 +72,7 @@ const DISKS: &[Disk] = &[
 /// The test.
 pub const CASE: Case = Case {
     name: "box-programs",
-    about: "a box for an AI client in a terminal (ADR 1311) runs git, Python and node from their bundles in the folder the person picked, with a loopback of its own; a program in it does not leave by a link in the folder, sees no other file, socket or process of the person's, signals and traces none, also not the shell that started the box, is not root by a program that is root's, reaches nothing at the computer's 127.0.0.1, and with the internet nothing at the computer's own address or its gateway but the resolver, and has no elevate, no bundle but to run one and no box of its own; the box has a terminal of its own, where Ctrl+Z, fg, the end of the input and Ctrl+C do what they do in a shell; what decides what starts is not written in a picked folder, also not after a rename; a link, a moved folder, the home, a folder of keys and one with another name of a key are refused with the reason; a runner that is killed takes with it what runs in its box; a box starts again by its name, is listed and is removed",
+    about: "a box for an AI client in a terminal (ADR 1311) runs git, Python and node from their bundles in the folder the person picked, with a loopback of its own; a program in it does not leave by a link in the folder, sees no other file, socket (ADR 1482) or process of the person's, signals and traces none, also not the shell that started the box, is not root by a program that is root's, reaches nothing at the computer's 127.0.0.1, and with the internet nothing at the computer's own address or its gateway but the resolver, and has no elevate, no bundle but to run one and no box of its own; the box has a terminal of its own, where Ctrl+Z, fg, the end of the input and Ctrl+C do what they do in a shell; what decides what starts is not written in a picked folder, also not after a rename; a link, a moved folder, the home, a folder of keys and one with another name of a key are refused with the reason; a runner that is killed takes with it what runs in its box; a box starts again by its name, is listed and is removed",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep",
@@ -105,6 +105,7 @@ pub fn make_disk(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> {
         ("hears.sh", HEARS.to_owned()),
         ("loopback.py", LOOPBACK.to_owned()),
         ("outside.py", OUTSIDE.to_owned()),
+        ("hers.py", HERS.to_owned()),
         ("waits.py", WAITS.to_owned()),
     ];
     add_disk_files(path, &scripts)
@@ -141,6 +142,7 @@ no kill -0 $1
 no rtrace -p $1
 no test -e /processes/$2
 no kill -0 $2
+no python3 hers.py
 no sh -c "[ $(./root-id -u) = 0 ]"
 no python3 outside.py 127.0.0.1 8123
 no elevate true
@@ -188,6 +190,11 @@ const OUTSIDE: &str = r"import socket, sys
 socket.create_connection((sys.argv[1], int(sys.argv[2])), 5)
 ";
 
+/// A client of the program of hers that waits ([`WAITS`]).
+const HERS: &str = r#"import socket
+socket.socket(socket.AF_UNIX).connect("/users/alice/Code/hers")
+"#;
+
 /// The computer's address on QEMU's network.
 const COMPUTER: &str = "10.0.2.15";
 
@@ -197,11 +204,15 @@ while read -r line; do echo "heard $line"; done
 echo ends
 "#;
 
-/// A process that waits in a session of its own, and says its number.
-const WAITS: &str = r#"import os, time
+/// A process that waits in a session of its own, listens in the folder that
+/// the box is given, and says its number.
+const WAITS: &str = r#"import os, socket, time
 if os.fork():
     os._exit(0)
 os.setsid()
+listens = socket.socket(socket.AF_UNIX)
+listens.bind("Code/hers")
+listens.listen()
 open("waits", "w").write(str(os.getpid()))
 time.sleep(100000)
 "#;
@@ -223,7 +234,8 @@ fn box_programs(vm: &mut Vm, case: &Case) -> Result<(), String> {
         &format!(
             "clear; python3 waits.py; (python3 -m http.server --bind 127.0.0.1 8123 & python3 -m \
              http.server 8124) > /devices/null 2>&1 & until python3 Code/outside.py 127.0.0.1 8123 \
-             && python3 Code/outside.py {COMPUTER} 8124; do sleep 1; done; echo \"serves $?\""
+             && python3 Code/outside.py {COMPUTER} 8124 && python3 Code/hers.py; do sleep 1; done; \
+             echo \"serves $?\""
         ),
     )?;
     vm.expect_screen(&["serves 0"])?;
@@ -234,7 +246,9 @@ fn box_programs(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.expect_screen(&["Box \"Code\": ~/Code, without the internet.", "0 led out, 0 failed"])?;
     run_within(
         vm,
-        &format!("clear; actions box --folder Code --internet --name online sh online.sh {COMPUTER}"),
+        &format!(
+            "clear; actions box --folder Code --internet --name online sh online.sh {COMPUTER}"
+        ),
         FIRST_RUN_SECONDS,
     )?;
     vm.expect_screen(&["Box \"online\": ~/Code, with the internet.", "0 led out, 0 failed"])?;
@@ -245,7 +259,10 @@ fn box_programs(vm: &mut Vm, case: &Case) -> Result<(), String> {
         "clear; actions box --folder .config --name settings sh starts.sh",
         FIRST_RUN_SECONDS,
     )?;
-    vm.expect_screen(&["Box \"settings\": ~/.config, without the internet.", "0 led out, 0 failed"])?;
+    vm.expect_screen(&[
+        "Box \"settings\": ~/.config, without the internet.",
+        "0 led out, 0 failed",
+    ])?;
     answer_prompt(
         vm,
         "$",
@@ -294,7 +311,7 @@ fn prepares(vm: &mut Vm) -> Result<(), String> {
         vm,
         "$",
         &format!(
-            "clear; (cd {VOLUME} && cp out.sh online.sh hears.sh loopback.py outside.py ~/Code && \
+            "clear; (cd {VOLUME} && cp out.sh online.sh hears.sh loopback.py outside.py hers.py ~/Code && \
              cp starts.sh ~/.config && cp waits.py ~); echo \"scripts $?\""
         ),
     )?;

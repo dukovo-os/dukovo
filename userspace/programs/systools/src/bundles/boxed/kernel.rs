@@ -4,15 +4,17 @@
 //! Makes a box of what [`super::layout`] planned, with the kernel's own
 //! calls, and runs its program.
 //!
-//! The view is a new one (radix-directory(2)), with every place locked. The
-//! program is in a resource domain of the run's, so that `/processes` has
-//! the box's processes alone, and all of them end with the program. It leads
-//! a session on the box's own terminal ([`super::terminal`]), so that a
-//! signal from the box, which reaches the processes of its domain and of its
-//! session (ADR 0526), reaches none outside. A process of the runner's own
-//! ([`Keeper`]) ends the domain if the runner is killed. The program is in a network space with a
-//! loopback of its own (ADR 0638), and on a segment that leads to the
-//! internet only if the box has it, and never to this computer. It is given
+//! The view is a new one (radix-directory(2)), with every place locked, and
+//! no socket in a folder of the person's is reached (ADR 1482). The program
+//! is in a resource domain of the run's, so that `/processes` has the box's
+//! processes alone, and all of them end with the program. The domain is
+//! enclosed (ADR 1481), and the program leads a session on the box's own
+//! terminal ([`super::terminal`]), so that a signal from the box, which
+//! reaches the processes of its domain and of its session (ADR 0526), reaches
+//! none outside. A process of the runner's own ([`Keeper`]) ends the domain if
+//! the runner is killed. The program is in a network space with a loopback of
+//! its own (ADR 0638), and on a segment that leads to the internet only if the
+//! box has it, and never to this computer. It is given
 //! no capability of the runner's but the view, its streams that are no
 //! terminal, the network space and the one that lets a program ask for
 //! executable memory.
@@ -162,7 +164,7 @@ pub(super) fn run(
     code
 }
 
-/// The run's domain, below the session's, in the slot `domain`.
+/// The run's domain, below the session's and enclosed, in the slot `domain`.
 fn make_domain(domain: u32) -> Result<(), String> {
     let name = format!("box-{}", std::process::id());
     resource_domain::create(
@@ -174,7 +176,8 @@ fn make_domain(domain: u32) -> Result<(), String> {
         OomClass::App,
         domain,
     )
-    .map_err(failed("a box starts only in a session: making its domain"))
+    .map_err(failed("a box starts only in a session: making its domain"))?;
+    resource_domain::enclose(&SYS, domain).map_err(failed("keeping it from your other programs"))
 }
 
 /// The links of the root, by name, so that `/bin/sh` and `/usr/bin/env`
@@ -228,6 +231,8 @@ fn lay(place: &Laid, s: &Slots) -> Result<(), String> {
         From::Terminals => directory::pts_instance(&SYS, startup::SLOT_ROOT, s.scratch),
         From::Path(path) | From::Names(path, _) => open(path, rights, s),
     }
+    // Empty again once what it is was opened.
+    .and_then(|()| if place.given { sys::bar_sockets(s.scratch, s.given) } else { Ok(()) })
     .map_err(failed(&format!("opening what {} is", place.at)))?;
     let attached = match &place.from {
         From::Names(_, name) => {

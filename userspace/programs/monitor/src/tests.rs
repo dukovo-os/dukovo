@@ -6,6 +6,7 @@
 
 use std::fmt::Write as _;
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -110,10 +111,13 @@ impl Computer {
                 terminal: true,
                 ..busy(210, "nukesh", command("nukesh"), mine, 1, 6)
             },
-            busy(300, "app", of("photo-import"), mine, 240, 312),
-            busy(400, "app", of("browser"), mine, 200, 900),
-            Busy { parent: 400, ..busy(410, "app", of("browser"), mine, 160, 1000) },
-            busy(500, "app", of("meeting"), mine, 800, 280),
+            busy(300, "app", of("photo-import"), "people/alice/app-299", 240, 312),
+            busy(400, "app", of("browser"), "people/alice/app-399", 200, 900),
+            Busy {
+                parent: 400,
+                ..busy(410, "app", of("browser"), "people/alice/app-399", 160, 1000)
+            },
+            busy(500, "app", of("meeting"), "people/alice/app-499", 800, 280),
             busy(OWN, "monitor", command("monitor"), mine, 10, 48),
         ];
         computer.write();
@@ -136,6 +140,13 @@ impl Computer {
         let icons = Path::new(env!("CARGO_MANIFEST_DIR")).join("../dukui/dukui-render/icons");
         let icon = fs::read_to_string(icons.join(format!("{icon}.svg"))).expect("an icon");
         self.put(&format!("applications/{folder}/app.svg"), &icon);
+        self.put(&format!("applications/{folder}/bin/app"), "x");
+    }
+
+    /// Has the process `number` run code from the file of the number `node`.
+    fn runs_from(&self, number: u64, node: u64) {
+        let line = format!("00401000-00402000 r-xp 00000000 00:00 {node} /a\n");
+        self.put(&format!("processes/{number}/maps"), &line);
     }
 
     fn put(&self, file: &str, text: &str) {
@@ -224,6 +235,9 @@ impl Computer {
                 busy.program,
             );
             self.put(&format!("processes/{}/status", busy.number), &status);
+            if let Ok(file) = fs::metadata(&busy.program) {
+                self.runs_from(busy.number, file.ino());
+            }
         }
         let Spent { busy, bytes, down, up, .. } = &self.spent;
         let sectors = bytes / 512;
@@ -577,25 +591,28 @@ fn a_program_that_runs_another_file_than_its_path_s_is_not_called_by_the_path() 
     let mut programs = crate::programs::Programs::new(&computer.sources());
     let path = computer.root.join("applications/imitator/bin/app");
     computer.app("imitator", "Holiday pictures");
-    computer.put("applications/imitator/bin/app", "x");
-    let process = |number: u64| {
-        let status =
-            format!("name: app\ndomain: people/alice\nparent: 1\nprogram: {}\n", path.display());
+    let process = |number: u64, domain: &str| {
+        let program = path.display();
+        let status = format!("name: app\ndomain: {domain}\nparent: 1\nprogram: {program}\n");
         read::process(processes::parse_status(number, status.as_bytes()))
     };
-    let node = std::os::unix::fs::MetadataExt::ino(&fs::metadata(&path).expect("the file"));
-    let maps = |number: u64, node: u64| {
-        let line = format!("00401000-00402000 r-xp 00000000 00:00 {node} /a\n");
-        computer.put(&format!("processes/{number}/maps"), &line);
-    };
-    maps(700, node);
-    maps(701, node + 1);
+    let node = fs::metadata(&path).expect("the file").ino();
+    for (number, node) in [(700, node), (701, node + 1), (710, node), (711, node + 1)] {
+        computer.runs_from(number, node);
+    }
     let status = "name: monitor\ndomain: people/alice\nparent: 1\n";
     let own = read::process(processes::parse_status(OWN, status.as_bytes()));
-    let (of, all) = programs.sort(&[own, process(700), process(701)]);
-    let called = |number| &all.iter().find(|p| p.id == of[&number]).expect("it").called;
-    assert_eq!(*called(700), crate::programs::Called::Plain("Holiday pictures".to_owned()));
-    assert_eq!(*called(701), crate::programs::Called::Unproven("app".to_owned()));
+    let mine = [700, 701].map(|number| process(number, "people/alice"));
+    // The last one's files the kernel does not give.
+    let below = [710, 711, 712].map(|number| process(number, "people/alice/app-9"));
+    let (of, all) = programs.sort(&[&[own][..], &mine, &below].concat());
+    let called = |number| all.iter().find(|p| p.id == of[&number]).expect("it").called.clone();
+    let [app, name] = ["Holiday pictures", "app"].map(str::to_owned);
+    assert_eq!(called(700), crate::programs::Called::Plain(app.clone()));
+    assert_eq!(called(701), crate::programs::Called::Unproven(name.clone()));
+    assert_eq!(called(710), crate::programs::Called::Plain(app));
+    assert_eq!(called(711), crate::programs::Called::Plain(name.clone()));
+    assert_eq!(called(712), crate::programs::Called::Plain(name));
 }
 
 #[test]

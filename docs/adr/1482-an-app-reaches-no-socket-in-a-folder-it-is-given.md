@@ -38,7 +38,8 @@ to be there, as an agent or a server under development, is not part of that.
   the directory. Files are linked and moved as before.
 - **Every folder that an app is given is without them:** those of
   *files.folder*, *files.home*, *files.shared* and *files.volumes*, and other
-  apps' data, in a bundle's sandbox and in a Linux app's. The app's own data
+  apps' data, in a bundle's sandbox and in a Linux app's, and the folders that
+  the person picked for a box (ADR 1311). The app's own data
   folder and its `/tmp` are as they were, as the processes of one app talk to
   each other there, and so are the sockets that the system itself lays into its
   view, such as the desktop's.
@@ -69,4 +70,5 @@ person's access are the person's own, and reach what the person reaches.
 - radix-directory(2) is version 25.
 - The VFS tests cover each way to a socket. The `bundle-grants` and
   `linux-view` boot tests check that an app that has a folder finds no agent at
-  a socket there which answers the person.
+  a socket there which answers the person, and `box-programs` that a box does
+  not.

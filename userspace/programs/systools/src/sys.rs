@@ -14,7 +14,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use radix_abi::capability::{self, Rights};
+use radix_abi::capability::{self, ObjectKind, Rights};
 use radix_abi::directory::{self, MountFlags, OpenFlags};
 use radix_abi::errors::{File, Kernel};
 use radix_abi::{Status, startup};
@@ -49,6 +49,23 @@ pub fn mount_disk(
         Some(owner) => directory::mount_owned(&SYS, base, path, kind, source, flags, owner),
         None => directory::mount(&SYS, base, path, kind, source, flags),
     }
+}
+
+/// Has the folder in slot `folder` lead to none of the sockets in it, by
+/// way of the empty slot `spare` (ADR 1482): a program that is given a
+/// folder has its files, and not whoever listens there. A file is as it
+/// was.
+///
+/// # Errors
+///
+/// What radix-directory(2)'s `without_sockets` fails with.
+pub fn bar_sockets(folder: u32, spare: u32) -> Result<(), Status> {
+    if capability::info(&SYS, folder)?.kind != ObjectKind::Directory {
+        return Ok(());
+    }
+    directory::without_sockets(&SYS, folder, spare)?;
+    capability::delete(&SYS, folder)?;
+    capability::move_to(&SYS, spare, folder)
 }
 
 /// The name of slot `slot` of a program's capability space: `fd N` for a
