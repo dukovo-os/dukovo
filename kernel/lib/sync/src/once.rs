@@ -76,6 +76,17 @@ impl<T> Once<T> {
             },
         }
     }
+
+    /// The value, if it was set, and the end of the cell.
+    pub fn into_inner(mut self) -> Option<T> {
+        // Left empty, the cell has nothing to drop.
+        if core::mem::replace(self.state.get_mut(), UNINIT) != READY {
+            return None;
+        }
+        // SAFETY: READY means the value was initialised; nothing else can
+        // observe the cell, and its state no longer says that it holds one.
+        Some(unsafe { self.value.get_mut().assume_init_read() })
+    }
 }
 
 impl<T> Default for Once<T> {
@@ -159,6 +170,18 @@ mod tests {
             assert_eq!(Arc::strong_count(&marker), 2);
         }
         assert_eq!(Arc::strong_count(&marker), 1);
+    }
+
+    #[test]
+    fn once_hands_its_value_over_at_its_end() {
+        assert_eq!(Once::<u32>::new().into_inner(), None);
+        let value = std::sync::Arc::new(());
+        let once = Once::new();
+        once.set(value.clone()).unwrap();
+        let taken = once.into_inner().unwrap();
+        assert_eq!(std::sync::Arc::strong_count(&value), 2, "neither dropped nor copied");
+        drop(taken);
+        assert_eq!(std::sync::Arc::strong_count(&value), 1);
     }
 
     #[test]

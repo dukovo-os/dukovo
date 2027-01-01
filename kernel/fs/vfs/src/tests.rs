@@ -1978,6 +1978,29 @@ fn the_boot_archive_as_a_filesystem() {
     assert_eq!(vfs.stat(&K, &root, "system/settings/motd").err(), Some(Error::NotFound));
 }
 
+/// The boot archive's memory is given away once it ended, so it may end
+/// only when nobody can read it any more.
+#[test]
+fn the_boot_archive_ends_once_nobody_has_a_file_of_it() {
+    let (fs, large, _) = packed_file(1, unpack);
+    assert!(!BootFs::is_unused(&fs), "a file of it is open");
+    drop(large);
+    assert!(BootFs::is_unused(&fs));
+    let root = fs.root();
+    assert!(!BootFs::is_unused(&fs), "its root is a mount's");
+    drop(root);
+    let other = fs.clone();
+    assert!(!BootFs::is_unused(&fs), "it is mounted");
+    assert!(!BootFs::end(other), "the other one goes on");
+    assert!(BootFs::is_unused(&fs) && BootFs::end(fs));
+
+    // Ended too early, it says so, and the file is never read from again.
+    let (fs, large, _) = packed_file(1, unpack);
+    assert!(!BootFs::end(fs));
+    let mut out = [0; 16];
+    assert_eq!(large.read(0, &mut SliceMut(&mut out)), Err(Error::NotFound));
+}
+
 /// What the tests pack a piece to in place of a zstd frame: how much is
 /// added to each byte's place in the piece to make the byte.
 fn unpack(frame: &[u8], out: &mut [u8]) -> crate::Result<()> {

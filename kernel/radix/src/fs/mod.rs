@@ -39,6 +39,7 @@
 //! ([`drop_deferred`], from `caps::finish`): no disk is ever waited for
 //! with any of the store's locks held.
 
+pub mod boot_archive;
 pub mod capture;
 pub mod counter;
 pub mod crashdump;
@@ -82,7 +83,7 @@ use radix_mm::{FRAMES, Kmalloc, PAGE_SIZE};
 use radix_sync::{Mutex, Once, SpinLock};
 use radix_vfs::mount::{Location, OpenFlags, Vfs};
 use radix_vfs::writes::Writer;
-use radix_vfs::{Error, FileSystem, FsInfo, FsKind, FsRef, Kind, Node, NodeRef, Wanted, Who, mem};
+use radix_vfs::{Error, FileSystem, FsRef, Kind, NodeRef, Who, mem};
 
 use crate::Arch;
 use crate::user::names::Identity;
@@ -1158,7 +1159,7 @@ pub fn make(kind: &str, source: Option<&NodeRef>, flags: Flags) -> radix_vfs::Re
         // A `/devices` of one class, for a service's view (ADR 0473).
         "dev_disks" => devfs::make_class(devfs::Class::Disks)?,
         "dev_efi_system" => devfs::make_class(devfs::Class::EfiSystem)?,
-        "bootfs" => boot_system()?,
+        "bootfs" => boot_archive::system()?,
         _ => return Err(Error::UnknownFilesystem),
     };
     if name.as_str().is_empty() {
@@ -1534,85 +1535,6 @@ fn mount_btrfs_disks(
     pushed?;
     devices.retain(|other| !radix_block::swap::is_on(&**other));
     radix_btrfs::BtrfsFs::mount_disks(&devices, !read_only, true)
-}
-
-/// The boot archive's `system` directory as a filesystem, for `/system`:
-/// the archive's paths start with `system/`, as the kernel and Spark name
-/// programs in it.
-fn boot_system() -> radix_vfs::Result<FsRef> {
-    static BOOT: Once<FsRef> = Once::new();
-    if let Some(fs) = BOOT.get() {
-        return Ok(fs.clone());
-    }
-    let bytes = crate::user::init::archive().ok_or(Error::NotFound)?;
-    let archive = radix_vfs::bootfs::BootFs::new(bytes, unpack_piece)?;
-    let root = archive.root().lookup("system")?;
-    let fs: FsRef = mem::arc(Subtree { inner: fs_ref(archive)?, root })?;
-    // Another thread may have mounted it meanwhile: either one will do,
-    // and both read the same archive.
-    Ok(match BOOT.set(fs) {
-        Ok(fs) => fs.clone(),
-        Err(fs) => fs,
-    })
-}
-
-/// Unpacks a piece of one of the boot archive's packed files (ADR 0939),
-/// with Btrfs's decoder.
-fn unpack_piece(frame: &[u8], out: &mut [u8]) -> radix_vfs::Result<()> {
-    let made = radix_btrfs::zstd::Zstd::new()?.decompress(frame, out)?;
-    if made == out.len() { Ok(()) } else { Err(Error::Corrupt) }
-}
-
-/// A directory of a filesystem as a filesystem of its own.
-struct Subtree {
-    inner: FsRef,
-    root: NodeRef,
-}
-
-impl FileSystem for Subtree {
-    fn kind(&self) -> FsKind {
-        self.inner.kind()
-    }
-
-    fn root(&self) -> NodeRef {
-        self.root.clone()
-    }
-
-    fn info(&self) -> FsInfo {
-        self.inner.info()
-    }
-
-    fn info_at(&self, node: &dyn Node) -> FsInfo {
-        self.inner.info_at(node)
-    }
-
-    fn read_only(&self) -> bool {
-        self.inner.read_only()
-    }
-
-    fn sync(&self) -> radix_vfs::Result<()> {
-        self.inner.sync()
-    }
-
-    fn is_dirty(&self) -> bool {
-        self.inner.is_dirty()
-    }
-
-    fn is_syncing(&self) -> bool {
-        self.inner.is_syncing()
-    }
-
-    fn is_due(&self) -> bool {
-        self.inner.is_due()
-    }
-
-    fn shrink(&self, wanted: &mut Wanted) {
-        self.inner.shrink(wanted);
-    }
-
-    fn light_drops(&self) -> bool {
-        self.inner.light_drops()
-    }
 }
 
 /// The status a file error becomes (radix-errors(2)).

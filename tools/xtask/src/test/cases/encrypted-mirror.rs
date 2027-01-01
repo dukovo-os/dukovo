@@ -33,10 +33,8 @@ pub const CASE: Case = Case {
 };
 
 /// The two blank disks, `vda` and `vdb`.
-pub const DISKS: &[Disk] = &[
-    Disk { check: still_encrypted, ..target("") },
-    Disk { check: still_encrypted, ..target("") },
-];
+pub const DISKS: &[Disk] =
+    &[Disk { check: still_encrypted, ..target("") }, Disk { check: still_encrypted, ..target("") }];
 
 /// The first boot, from the stick: the install onto both disks.
 pub fn install(vm: &mut Vm, _case: &Case) -> Result<(), String> {

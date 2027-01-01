@@ -24,9 +24,9 @@
 //! does, the kernel stops.
 //!
 //! The archive itself stays where the boot loader put it, and `/system`
-//! is served from it (`crate::fs`). Spark gets no copy of its own: one
-//! would cost as much memory as the archive and nothing reads it
-//! (ADR 0392).
+//! is served from it, until a disk is `/system` (`fs::boot_archive`).
+//! Spark gets no copy of its own: one would cost as much memory as the
+//! archive and nothing reads it (ADR 0392).
 
 use alloc::vec::Vec;
 
@@ -42,6 +42,7 @@ use super::objects::Object;
 use super::process::{self, ProcessObject};
 use super::{Result, cap_error, error as status};
 use crate::domains::{OomClass, Settings};
+use crate::fs::boot_archive;
 use crate::{caps, domains};
 
 /// The word on the boot loader's module line that marks the boot archive.
@@ -66,23 +67,11 @@ const SERVICES: &str = "services";
 /// runs out of memory.
 const PEOPLE: &str = "people";
 
-static ARCHIVE: Once<&'static [u8]> = Once::new();
-
 /// Finds the boot archive among the boot modules.
 pub fn set_modules(modules: &'static [BootModule]) {
     if let Some(module) = modules.iter().find(|m| m.has_word(MODULE_WORD)) {
-        let _ = ARCHIVE.set(module.bytes);
+        boot_archive::set(module);
     }
-}
-
-/// The boot archive's bytes, if the boot loader loaded one.
-pub fn archive() -> Option<&'static [u8]> {
-    ARCHIVE.get().copied()
-}
-
-/// Whether the boot loader loaded a boot archive.
-pub fn has_archive() -> bool {
-    ARCHIVE.get().is_some()
 }
 
 /// Spark has exited: the system cannot go on without it.
@@ -100,10 +89,14 @@ fn spark_exited(process: &ProcessObject, code: u64) {
 /// Starts `path` from the boot archive with `args` after it, as Spark.
 /// Returns whether it started; the log says why not.
 pub fn start(path: &str, args: impl Iterator<Item = &'static str>) -> bool {
-    let Some(&bytes) = ARCHIVE.get() else {
+    boot_archive::with_bytes(|bytes| start_from(bytes, path, args)).unwrap_or_else(|| {
         error!("Init: the boot loader loaded no `{MODULE_WORD}` module, so nothing starts");
-        return false;
-    };
+        false
+    })
+}
+
+/// Starts `path` from the boot archive in `bytes`, as [`start`].
+fn start_from(bytes: &[u8], path: &str, args: impl Iterator<Item = &'static str>) -> bool {
     let archive = match radix_bootfs::open(bytes) {
         Ok(archive) => archive,
         Err(err) => {
