@@ -697,7 +697,7 @@ Add a security key to your own account, see it, and take it away again:
 ```
 $ user key add --security-key --label "Blue key"
 Password of alice:
-Security key PIN, or Enter to use its fingerprint reader:
+Security key PIN, or only Enter for a key that reads your finger:
 Plug in your security key if it is not, and touch it when it blinks.
 Added “Blue key” as key 1 of alice: with it they can sign in, unlock the screen and elevate.
 Their password goes on working. Add a second key too, in case this one is lost.

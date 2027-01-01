@@ -37,7 +37,7 @@ at that for the key's own fingerprint reader, and says when to touch it:
 ```
 Name: alice
 Password, or Enter to use your security key:
-Security key PIN, or Enter to use its fingerprint reader:
+Security key PIN, or only Enter for a key that reads your finger:
 Plug in your security key if it is not, and touch it when it blinks.
 ```
 

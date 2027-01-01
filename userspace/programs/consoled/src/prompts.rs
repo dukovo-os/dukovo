@@ -39,7 +39,7 @@ use display::loan::Asked;
 
 use crate::key_proof::{self, Proof, Way};
 use crate::notices::connect_now;
-use crate::term::{self, BOLD, Cell, REVERSE, WIDE_TAIL};
+use crate::term::{self, Cell, REVERSE, WIDE_TAIL};
 
 /// How long consoled waits to try authd again.
 const RETRY: Duration = Duration::from_secs(5);
@@ -51,8 +51,8 @@ const LINE_MAX: usize = 4096;
 /// longer request.
 const TYPED_MAX: usize = 1024;
 
-/// The bottom line's colours while consoled asks: black on cyan, bold, so
-/// that it looks like no notification.
+/// The bottom line's colours while consoled asks: black on cyan, so that it
+/// looks like no notification. Not bold, which makes black gray.
 const FG: u8 = 0;
 const BG: u8 = 6;
 /// A question with a warning: bright white on red.
@@ -138,7 +138,7 @@ fn put(cells: &mut Vec<Cell>, chars: &[(char, usize)], blank: Cell, cols: usize)
         }
         cells.push(Cell { c, ..blank });
         if width == 2 {
-            cells.push(Cell { c: ' ', flags: BOLD | WIDE_TAIL, ..blank });
+            cells.push(Cell { c: ' ', flags: WIDE_TAIL, ..blank });
         }
     }
 }
@@ -237,7 +237,7 @@ fn question_cells(cols: usize, question: Question, text: &str) -> Vec<Cell> {
         Question::Grant => (FG, BG, "[permission] ", "?      Y: yes    N: no"),
         Question::Opener => (FG, BG, "[opening files] ", "?      Y: yes    N: no"),
     };
-    let blank = Cell { c: ' ', fg, bg, flags: BOLD };
+    let blank = Cell { c: ' ', fg, bg, flags: 0 };
     let mut words = widths(label);
     words.extend(widths(text));
     let keys = widths(keys);
@@ -270,7 +270,7 @@ fn asked_words(what: &str, shown: &str) -> (String, String) {
 /// A prompt's line that only says something: `text`, cut with `...` if it
 /// does not fit, then `keys`, which always show.
 fn said_cells(cols: usize, text: &str, keys: &str) -> Vec<Cell> {
-    let blank = Cell { c: ' ', fg: FG, bg: BG, flags: BOLD };
+    let blank = Cell { c: ' ', fg: FG, bg: BG, flags: 0 };
     let (mut words, keys) = (widths(text), widths(keys));
     // A space in front.
     cut(&mut words, cols.saturating_sub(1 + width(&keys)));
@@ -293,7 +293,7 @@ fn locked_cells(cols: usize, name: &str, shown: &str) -> Vec<Cell> {
 /// command cut with `...` if it does not fit, `:` and a block where the
 /// password or PIN goes, which never shows, and the `keys` that do more.
 fn field_cells(cols: usize, (lead, command): &(String, String), keys: &str) -> Vec<Cell> {
-    let blank = Cell { c: ' ', fg: FG, bg: BG, flags: BOLD };
+    let blank = Cell { c: ' ', fg: FG, bg: BG, flags: 0 };
     let (lead, keys) = (widths(lead), widths(keys));
     let mut command = widths(command);
     // A space in front, `: ` and the block after.
@@ -304,7 +304,7 @@ fn field_cells(cols: usize, (lead, command): &(String, String), keys: &str) -> V
     put(&mut cells, &command, blank, cols);
     put(&mut cells, &[(':', 1), (' ', 1)], blank, cols);
     if cells.len() < cols {
-        cells.push(Cell { flags: BOLD | REVERSE, ..blank });
+        cells.push(Cell { flags: REVERSE, ..blank });
     }
     put(&mut cells, &keys, blank, cols);
     cells.resize(cols, blank);
@@ -691,7 +691,7 @@ pub fn menu_text(enter: Enter, graphical: bool) -> &'static str {
 
 /// `text` on the bottom line, in the colours of consoled's own prompts.
 pub fn note_cells(cols: usize, text: &str) -> Vec<Cell> {
-    let blank = Cell { c: ' ', fg: FG, bg: BG, flags: BOLD };
+    let blank = Cell { c: ' ', fg: FG, bg: BG, flags: 0 };
     let mut cells = vec![blank];
     cells.extend(text.chars().map(|c| Cell { c, ..blank }));
     cells.resize(cols, blank);

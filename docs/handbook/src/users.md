@@ -71,7 +71,7 @@ PIN, so nobody who finds it gets in with it alone. Plug it in and add it:
 ```
 $ user key add --security-key --label "Blue key"
 Password of alice:
-Security key PIN, or Enter to use its fingerprint reader:
+Security key PIN, or only Enter for a key that reads your finger:
 Plug in your security key if it is not, and touch it when it blinks.
 Added “Blue key” as key 1 of alice: with it they can sign in, unlock the screen and elevate.
 Their password goes on working. Add a second key too, in case this one is lost.
@@ -90,7 +90,7 @@ press Enter at the password:
 ```
 Name: alice
 Password, or Enter to use your security key:
-Security key PIN, or Enter to use its fingerprint reader:
+Security key PIN, or only Enter for a key that reads your finger:
 Plug in your security key if it is not, and touch it when it blinks.
 ```
 
