@@ -266,6 +266,7 @@ pub const KERNEL_LIBRARIES: &[&str] = &[
     "radix-spd",
     "radix-sync",
     "radix-thunks",
+    "radix-tpm",
     "radix-tty",
     "radix-uacpi",
     "radix-uart",

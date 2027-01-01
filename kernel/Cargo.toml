@@ -45,6 +45,7 @@ members = [
     "drivers/scsi",
     "drivers/sdhci",
     "drivers/smbus",
+    "drivers/tpm",
     "drivers/uart",
     "drivers/ucsi",
     "drivers/usb",

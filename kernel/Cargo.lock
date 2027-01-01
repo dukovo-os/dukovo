@@ -315,6 +315,7 @@ dependencies = [
  "radix-smbios",
  "radix-spd",
  "radix-sync",
+ "radix-tpm",
  "radix-tty",
  "radix-uacpi",
  "radix-uart",
@@ -919,6 +920,10 @@ version = "1.0.0-alpha.2"
 
 [[package]]
 name = "radix-thunks"
+version = "1.0.0-alpha.2"
+
+[[package]]
+name = "radix-tpm"
 version = "1.0.0-alpha.2"
 
 [[package]]
