@@ -170,7 +170,8 @@ pub const CERTIFICATES: &str = "/system/resources/certificates/ca-certificates.c
 pub const ARCHIVE_HIDDEN: (&str, &str) = ("system/.hidden", "bin\nlib\nshare\n");
 
 /// The programs on Rust's standard library that the boot archive holds:
-/// each one's path in it, and its package in userspace/programs.
+/// each one's path in it, and its package in userspace/programs, whose
+/// program has the package's name.
 pub const STD_ARCHIVE: &[(&str, &str)] = &[
     ("system/commands/actions", "actions"),
     ("system/commands/actionsd", "actionsd"),
@@ -197,7 +198,7 @@ pub const STD_ARCHIVE: &[(&str, &str)] = &[
     ("system/commands/smb", "smb"),
     ("system/commands/smbd", "smbd"),
     ("system/commands/sshd", "sshd"),
-    ("system/commands/ssh-agent-keyring", "ssh-agent-keyring"),
+    ("system/commands/ssh-agent-keyring", "ssh-agent"),
     ("system/commands/systools", "systools"),
     ("system/commands/terminal", "terminal"),
     ("system/commands/unlock-root", "unlock-root"),
@@ -2362,6 +2363,29 @@ mod tests {
             let at = debug.iter().position(|a| *a == UNLOCK_ROOT).expect("unlock-root is built");
             let others = [&debug[..at - 1], &debug[at + 1..]].concat();
             assert_eq!(release[..release.len() - 1], others, "{lab}");
+        }
+    }
+
+    /// A wrong name is found only once the kernel and the ports are built.
+    #[test]
+    fn every_program_of_the_boot_archive_is_a_package_whose_program_has_its_name() {
+        let programs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../userspace/programs");
+        let manifest = |folder: &str| -> toml::Value {
+            toml::from_str(&std::fs::read_to_string(programs.join(folder)).unwrap()).unwrap()
+        };
+        let workspace = manifest("Cargo.toml");
+        let mut built = Vec::new();
+        for member in workspace["workspace"]["members"].as_array().unwrap() {
+            let package = manifest(&format!("{}/Cargo.toml", member.as_str().unwrap()));
+            let name = package["package"]["name"].as_str().unwrap().to_string();
+            let bins = package.get("bin").and_then(toml::Value::as_array);
+            // Without a `[[bin]]`, the program has the package's name.
+            if bins.is_none_or(|bins| bins.iter().any(|bin| bin["name"].as_str() == Some(&name))) {
+                built.push(name);
+            }
+        }
+        for (path, package) in STD_ARCHIVE {
+            assert!(built.iter().any(|name| name == package), "{path}: no program {package}");
         }
     }
 
