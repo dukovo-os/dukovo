@@ -462,6 +462,12 @@ pub fn install(ctx: &Ctx, staging: &Path, extras: &Extras<'_>) -> Result<String>
 /// under the Bitstream Vera license, which lets them be bundled with
 /// software if their notice goes with them and they are not sold alone, and
 /// SciPy's Qhull under its own permissive license.
+/// Autoconf, Automake and Libtool (ADR 1440) are under the GPL, and put
+/// parts of themselves into the packages that use them: a configure script,
+/// its helpers and `ltmain.sh` come under the same GPL with an exception
+/// that lets the package go under its own license, and the macros of
+/// Automake and Libtool are under the FSF's two short licenses, which let
+/// anyone copy them, changed or not, as long as the notice stays.
 const BUNDLE_EXTRA_ALLOW: &[&str] = &[
     "Artistic-2.0",
     "BlueOak-1.0.0",
@@ -496,6 +502,13 @@ const BUNDLE_EXTRA_ALLOW: &[&str] = &[
     "MIT-0",
     "Bitstream-Vera",
     "Qhull",
+    "GPL-3.0-or-later WITH Autoconf-exception-3.0",
+    "GPL-3.0-or-later WITH Autoconf-exception-generic-3.0",
+    "GPL-2.0-or-later WITH Autoconf-exception-generic",
+    "GPL-2.0-or-later WITH Libtool-exception",
+    "LGPL-2.0-or-later WITH Libtool-exception",
+    "FSFULLR",
+    "FSFULLRWD",
 ];
 
 /// What a bundle says of its licenses (ADR 0370): every component of the
