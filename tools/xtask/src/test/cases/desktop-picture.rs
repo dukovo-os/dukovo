@@ -10,7 +10,7 @@
 //! folder: two files that are hers alone, the first of the screen's size.
 //! The second is written to the log in hex and read here: it has the
 //! pixels the screen showed there before Print, and so none of the
-//! dimming.
+//! dimming. notifyd has the notification of each, which is the desktop's.
 //!
 //! Bob, at a console, cannot read the folder. With alice's session locked
 //! neither Print nor Super+Print adds a file.
@@ -30,7 +30,7 @@ use crate::screen::Image;
 /// The test.
 pub const CASE: Case = Case {
     name: "desktop-picture",
-    about: "pictures of the screen by the Print key (ADR 1211): alice signs in at the screen; Print dims it and Enter saves a PNG of the screen's size in her pictures folder, hers alone to read; Print and a drag save the part, with the pixels the screen showed before and none of the dimming; bob cannot read the folder; on the lock screen Print and Super+Print save nothing",
+    about: "pictures of the screen by the Print key (ADR 1211): alice signs in at the screen; Print dims it and Enter saves a PNG of the screen's size in her pictures folder, hers alone to read; Print and a drag save the part, with the pixels the screen showed before and none of the dimming; notifyd takes the notification of each as the desktop's own; bob cannot read the folder; on the lock screen Print and Super+Print save nothing",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep",
@@ -68,6 +68,7 @@ fn pictures(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     terminal(vm, alice)?;
     are_hers_alone(vm)?;
     has_the_desktop_s_pixels(vm, &before)?;
+    are_told_of_by_the_desktop(vm)?;
     bob_reads_none(vm)?;
     none_on_the_lock_screen(vm, alice)?;
     powers_off(vm)
@@ -151,6 +152,16 @@ fn has_the_desktop_s_pixels(vm: &mut Vm, before: &Image) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Checks that notifyd knows the window server for the desktop's, and so
+/// shows what it sends as the system's.
+fn are_told_of_by_the_desktop(vm: &mut Vm) -> Result<(), String> {
+    vm.type_text(
+        "logger told-of $(notifications --json | grep 'Pictures of the screen' | \
+         grep -c '\"desktop\":true')\n",
+    )?;
+    vm.expect("alice: told-of 2")
 }
 
 /// Bob signs in at console 2 and cannot look into alice's folder.
