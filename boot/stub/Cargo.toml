@@ -13,6 +13,7 @@ build = "build.rs"
 
 [dependencies]
 efiapi = { path = "../efiapi" }
+measured = { path = "../measured" }
 startup-image = { path = "../startup-image" }
 
 [lints]

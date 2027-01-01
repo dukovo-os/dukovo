@@ -424,6 +424,7 @@ checksum = "1454db4f2edb7f0e8fe0c5b375b0c978fc63244cc9f010d160e417eb10139aa8"
 name = "efiapi"
 version = "1.0.0-alpha.2"
 dependencies = [
+ "measured",
  "r-efi",
  "radix-hw",
 ]
@@ -802,6 +803,13 @@ checksum = "69b6441f590336821bb897fb28fc622898ccceb1d6cea3fde5ea86b090c4de98"
 dependencies = [
  "cfg-if",
  "digest 0.11.3",
+]
+
+[[package]]
+name = "measured"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "startup-image",
 ]
 
 [[package]]
