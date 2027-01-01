@@ -10,7 +10,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::Path;
 
-use luks::Secret;
+use luks::{Secret, Store};
 use root_encryption::machine::Files;
 use root_encryption::members::{self, Member, UNLOCKED};
 use root_encryption::predict::{self, Installed};
@@ -103,6 +103,28 @@ impl Disks {
         }
         Ok(())
     }
+}
+
+/// Gives each of `members` a keyslot that opens with `secret`, and the token
+/// that `token` makes of the keyslot's number. On a failure none keeps it:
+/// what opens only one disk of a mirror opens nothing.
+pub(super) fn add_to_all<S: Store>(
+    members: &mut [Member<S>],
+    secret: &[u8],
+    token: impl Fn(u32) -> Token,
+) -> Result<(), Fail> {
+    let is_it = |other: &Token| other.keyslot().is_some_and(|slot| *other == token(slot));
+    for at in 0..members.len() {
+        let Err(err) = members[at].add(secret, &token) else { continue };
+        let why = fail(format!("{}: {err}", members[at].name));
+        for member in &mut members[..at] {
+            if let Err(err) = member.remove(is_it) {
+                eprintln!("encrypt: {}: {err}", member.name);
+            }
+        }
+        return Err(why);
+    }
+    Ok(())
 }
 
 /// What the Btrfs mounted over `path` takes of the partition `device` that

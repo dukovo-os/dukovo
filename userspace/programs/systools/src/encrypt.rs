@@ -39,11 +39,13 @@ mod disks;
 mod in_place;
 mod keeper;
 mod key_servers;
+mod security_keys;
 mod system;
 
 pub(crate) use disks::joining;
 pub(crate) use keeper::follow;
 pub(crate) use key_servers::open_by_server;
+pub(crate) use security_keys::{has_key, open_by_key};
 use system::SYSTEM;
 
 const USAGE: &str = "usage: encrypt format DEVICE [--label LABEL] [--passphrase-file FILE] [--yes]\n       \
@@ -61,7 +63,10 @@ const USAGE: &str = "usage: encrypt format DEVICE [--label LABEL] [--passphrase-
                      encrypt recovery-key [--passphrase-file FILE] [--yes] [--json]\n       \
                      encrypt key-server add [DEVICE] URL [--thumbprint T] [--yes] \
                      [--passphrase-file FILE]\n       \
-                     encrypt key-server remove [DEVICE] URL [--passphrase-file FILE]\n\
+                     encrypt key-server remove [DEVICE] URL [--passphrase-file FILE]\n       \
+                     encrypt security-key add [DEVICE] [--finger] [--passphrase-file FILE]\n       \
+                     encrypt security-key remove [DEVICE] [--number N] \
+                     [--passphrase-file FILE]\n\
                      DEVICE is system for the disks the running system is on.";
 
 /// How long a new passphrase's key derivation takes, as Linux's cryptsetup
@@ -89,6 +94,10 @@ struct Options {
     pin_file: Option<PathBuf>,
     /// The thumbprint a key server's key is to have.
     thumbprint: Option<String>,
+    /// Whether a security key's fingerprint reader checks the person.
+    finger: bool,
+    /// Which of several security keys.
+    number: Option<usize>,
     /// Whether this is the service.
     serve: bool,
     operands: Vec<OsString>,
@@ -114,6 +123,10 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         }
         ["key-server", what @ ("add" | "remove"), device, url] => {
             key_servers::run(what, device, url, &options)
+        }
+        ["security-key", what @ ("add" | "remove")] => security_keys::run(what, SYSTEM, &options),
+        ["security-key", what @ ("add" | "remove"), device] => {
+            security_keys::run(what, device, &options)
         }
         ["recovery-key"] => system::recovery_key(&options),
         ["status", SYSTEM] => system::status(options.json),
@@ -157,6 +170,8 @@ fn options(args: &mut Args) -> Result<Options, Fail> {
             Arg::Long(long) if long == "pin" => found.pin = true,
             Arg::Long(long) if long == "pin-file" => found.pin_file = Some(args.value()?.into()),
             Arg::Long(long) if long == "thumbprint" => found.thumbprint = Some(args.text()?),
+            Arg::Long(long) if long == "finger" => found.finger = true,
+            Arg::Long(long) if long == "number" => found.number = Some(args.number()?),
             Arg::Long(long) if long == "serve" => found.serve = true,
             other => return Err(args.unknown(&other)),
         }
@@ -498,6 +513,8 @@ struct Entry {
     keyslots: Option<Vec<Keyslot>>,
     flags: Option<Vec<String>>,
     tokens: Option<Vec<String>>,
+    /// The security keys that open it.
+    security_keys: Option<Vec<security_keys::Listed>>,
 }
 
 #[derive(Serialize)]
@@ -553,6 +570,7 @@ fn luks_entry(entry: &mut Entry, volume: &Volume) {
     let tokens = volume.tokens();
     let kinds = tokens.iter().filter_map(|(_, token)| token.get("type")?.as_str());
     entry.tokens = Some(kinds.map(str::to_owned).collect());
+    entry.security_keys = Some(security_keys::listed([volume]));
 }
 
 /// The encrypted volume on the device or file `device`.
@@ -615,6 +633,9 @@ fn text(entry: &Entry) -> String {
     }
     for token in entry.tokens.iter().flatten() {
         let _ = writeln!(out, "  Token:     {}", token.escape_debug());
+    }
+    for key in entry.security_keys.iter().flatten() {
+        let _ = writeln!(out, "  Security key: {}", security_keys::line(key));
     }
     if entry.header_damaged == Some(true) {
         out.push_str("  A copy of the header is damaged or old; the next change mends it.\n");

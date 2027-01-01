@@ -21,6 +21,7 @@ use zeroize::Zeroizing;
 use super::disks::{self, Disks};
 use super::keeper::{self, Progress};
 use super::key_servers::{self, Server};
+use super::security_keys::{self, Listed};
 use super::{Options, asked, in_place, new_kdf, new_passphrase, passphrase};
 use crate::reports::qr;
 use crate::sysupdate::place::{self, Root};
@@ -273,6 +274,8 @@ struct Report {
     tpm_problem: Option<String>,
     /// The key servers that open it at the start.
     key_servers: Vec<Server>,
+    /// The security keys that open it at the start.
+    security_keys: Vec<Listed>,
 }
 
 fn report(root: &Root) -> Report {
@@ -304,6 +307,8 @@ fn report(root: &Root) -> Report {
     report.passphrases = passphrases.min().unwrap_or(0);
     report.recovery_key = disks.members.iter().all(has_recovery);
     report.key_servers = key_servers::servers(&disks.members);
+    let volumes = disks.members.iter().map(|member| &member.volume);
+    report.security_keys = security_keys::listed(volumes);
     match disks.files.tpm() {
         Ok(Some(how)) => {
             (report.tpm, report.pin) = (true, how.pin.is_some());
@@ -394,6 +399,9 @@ fn text(report: &Report) -> String {
             );
         }
     }
+    for key in &report.security_keys {
+        let _ = writeln!(out, "  Security key: {}", security_keys::line(key));
+    }
     out
 }
 
@@ -430,6 +438,10 @@ mod tests {
                 answered_seconds_ago: Some(8 * 24 * 60 * 60),
                 silent: true,
             }],
+            security_keys: vec![
+                Listed { number: 1, added: Some(1_798_804_800), check: Some("pin") },
+                Listed { number: 2, added: None, check: None },
+            ],
             ..Report::default()
         }
     }
@@ -442,6 +454,9 @@ mod tests {
         assert!(said.contains("  TPM:          opens it at each start, with a PIN\n"), "{said}");
         assert!(said.contains("  Key server:   http://10.0.0.2:7500, last answered "), "{said}");
         assert!(said.contains("not answered for a week"), "{said}");
+        assert!(said.contains("  Security key: number 1, added 2027-01-0"), "{said}");
+        assert!(said.contains(", opens it with its PIN\n"), "{said}");
+        assert!(said.contains("  Security key: number 2, added by Linux, not used"), "{said}");
         json::assert_golden(
             &json::line(&sample()).unwrap(),
             include_str!("../../tests/json/encrypt-status-system.json"),

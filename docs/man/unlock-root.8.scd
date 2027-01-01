@@ -38,6 +38,19 @@ says which server is asked. A server that does not answer, or answers
 wrongly, costs nothing and is not counted as a wrong answer; the log says
 why once. The card's address is taken away again before the start goes on.
 
+With a security key that the disk was given (*encrypt*(8)), the question is
+for the *Security key PIN* in the passphrase's place, for as long as the key is
+plugged in, and then to touch the key when it blinks. A key whose fingerprint
+reader is to be used is waited for at once. unlock-root asks the keys itself,
+without a touch, which of them made one of the disk's credentials, and looks
+again whenever something is plugged in or out, so that a key may be plugged in
+at any time. What was typed by then is kept until it is sent or taken back.
+One touch opens every disk of a mirror, unless Linux gave each disk a
+credential of its own. The key's own tries limit wrong PINs: the question says
+how many are left, and the last one is not used before it has said so. When the
+key is unplugged, the passphrase is asked for again. A wrong passphrase costs
+the key nothing, and a passphrase is never sent to it.
+
 It waits for an answer as long as it takes, and from the third wrong one on
 each answer waits longer, up to 30 seconds. A start that waits for a person
 is not counted against an update that is being tried, nor toward Rescue
@@ -48,14 +61,14 @@ is not counted against an update that is being tried, nor toward Rescue
 On the screen it is a window titled *Unlock this computer*, with the field,
 a button that shows what is typed, the name of the keyboard layout and a
 switch between it and *us*, and text size, contrast and speech as the
-system has them. A button offers the recovery key or the PIN, whichever was
-not asked. With no keyboard, it asks for one and waits until one is
-connected.
+system has them. A button offers the other way: *Use the passphrase instead*
+for a PIN and for a touch, and *Use a security key* for the passphrase. With
+no keyboard, it asks for one and waits until one is connected.
 
 On a serial console it is the same question in plain text, ending
-*Passphrase or recovery key:* or *PIN:*. A star is shown for each
+*Passphrase or recovery key:*, *PIN:* or *Security key PIN:*. A star is shown for each
 character. Backspace takes one back, Ctrl-U or Ctrl-C the whole line,
-Ctrl-O asks for the other of PIN and passphrase, and Enter sends it.
+Ctrl-O asks for the other way, as the button does, and Enter sends it.
 
 The keyboard layouts of _/system/settings/keymaps_, which people add on the
 installed system, are on the encrypted disk and so not there yet: the
@@ -81,6 +94,19 @@ usually does and the health check has passed, the TPM is given a secret for
 what starts the computer now, and the next start asks nothing. If it still
 asks, say *encrypt status system* (*encrypt*(8)), which says why.
 
+# WHEN THE SECURITY KEY DOES NOT OPEN THE DISK
+
+- *This security key does not open this disk.* The disk was not given this key,
+  or the key was reset since. Plug in another, or type the passphrase, and add
+  the key again with *encrypt security-key add*.
+- *Too many wrong PINs.* The key takes none until it was unplugged and plugged
+  in again.
+- *The PIN of this security key is blocked for good.* Only a reset of the key
+  makes it work again, which loses what it opens. Type the passphrase.
+- The question stays the passphrase's with the key plugged in. The log says on
+  lines that start with *unlock-root: the security key* what the key answered.
+  A key that Linux added without a PIN is not used.
+
 # OPENING THE DISK ELSEWHERE
 
 The disk is LUKS2, which Linux's *cryptsetup*(8) opens too, with the same
@@ -89,6 +115,12 @@ passphrase or the recovery key typed with its hyphens:
 ```
 # cryptsetup open /dev/sdb3 dukovo
 # mount /dev/mapper/dukovo /mnt
+```
+
+With a security key, type its PIN and touch it:
+
+```
+# systemd-cryptsetup attach dukovo /dev/sdb3 - fido2-device=auto
 ```
 
 A disk that is still being encrypted in place is refused by cryptsetup,

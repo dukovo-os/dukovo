@@ -27,7 +27,7 @@ use root_encryption::tokens::{Network, Token};
 use serde::Serialize;
 use zeroize::Zeroizing;
 
-use super::disks::{self, Disks};
+use super::disks::{self, Disks, add_to_all};
 use super::system::{self, SYSTEM};
 use super::{Options, header, name_of, open, opened_by, refuse_in_use};
 use crate::ip::{self, Interface, Kind};
@@ -333,16 +333,7 @@ fn unbind(member: &mut Member, which: impl Fn(&Binding) -> bool) -> Result<(), F
 /// Binds each of `members` to `binding`, whose secret is `secret`; on a
 /// failure none keeps it.
 fn bind_all(members: &mut [Member], binding: &Binding, secret: &[u8]) -> Result<(), Fail> {
-    for at in 0..members.len() {
-        let token = |keyslot| Token::KeyServer(keyslot, Box::new(binding.clone()));
-        if let Err(err) = members[at].add(secret, token) {
-            for member in &mut members[..at] {
-                unbind(member, |other| other == binding)?;
-            }
-            return Err(fail(format!("{}: {err}", members[at].name)));
-        }
-    }
-    Ok(())
+    add_to_all(members, secret, |keyslot| Token::KeyServer(keyslot, Box::new(binding.clone())))
 }
 
 fn add_system(place: &Place, options: &Options) -> Result<i32, Fail> {
@@ -448,7 +439,8 @@ fn remove_device(device: &str, place: &Place, options: &Options) -> Result<i32, 
     Ok(0)
 }
 
-fn now() -> u64 {
+/// Seconds since 1970.
+pub(super) fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs())
 }
 

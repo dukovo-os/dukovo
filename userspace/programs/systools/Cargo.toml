@@ -238,6 +238,8 @@ tpm2 = { path = "../tpm2" }
 root-encryption = { path = "../root-encryption" }
 # CBOR, which passkeys' proofs are in, and what keysd(8) answers.
 security-key = { path = "../security-key" }
+# keysd(8), which asks a security key for encrypt(8) and unlock(8).
+keysd = { path = "../keysd" }
 zeroize = "1.9.1"
 # The network stack's DHCP messages (0BSD), which netd(8) reads and
 # writes with it (ADR 0191); the socket feature only for the crate to
@@ -267,6 +269,8 @@ fuzz = []
 workspace = true
 
 [dev-dependencies]
+# A security key in software.
+virtual-key = { path = "../virtual-key" }
 # A catalog to read, signed as Dukovo's is.
 catalog-repo = { path = "../catalog-repo" }
 # A stub to make startup images of in tests.

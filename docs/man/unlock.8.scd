@@ -41,6 +41,11 @@ LUKS2 volume bound to a key server, by *encrypt*(8) or by Linux's Clevis,
 while the server answers; when it does not, unlock says why and asks for
 the passphrase.
 
+A LUKS2 volume that was given a security key, by *encrypt*(8) or by Linux,
+opens with that as well: press Enter at the question for the passphrase, then
+type the key's PIN and touch the key when it blinks. When the volume has
+several keys that Linux added, the key asks for a second touch.
+
 The volume unlocked is a device of its own, _/devices/_*device*-unlocked,
 which *volumed*(8) mounts at _/volumes/_*label*, as it mounts a stick
 plugged in. It goes when its disk does, or with *--lock*. The password and the keys it
