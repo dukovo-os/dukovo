@@ -9413,6 +9413,7 @@ dependencies = [
  "kerberos",
  "key-server",
  "keymap",
+ "keysd",
  "launchers",
  "libc",
  "luks",

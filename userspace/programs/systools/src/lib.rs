@@ -269,6 +269,7 @@ mod scrub;
 mod search;
 mod secret_files;
 mod secureboot;
+mod security_key;
 mod selftest;
 mod sendmail;
 mod sensors;
@@ -506,6 +507,7 @@ const TOOLS: &[(&str, Tool)] = &[
     ("scrub", scrub::main),
     ("search", search::main),
     ("secureboot", secureboot::main),
+    ("security-key", security_key::main),
     ("sendmail", sendmail::main),
     ("sensors", sensors::main),
     ("serial", serial::main),
