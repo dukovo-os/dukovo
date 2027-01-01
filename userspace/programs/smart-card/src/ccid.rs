@@ -290,6 +290,14 @@ impl<P: Pipe> Reader<P> {
         Ok(!reply.card_is_absent())
     }
 
+    /// Whether the card that [`Reader::power_on`] started still is, as far as
+    /// the reader's answers said until here. If not, nothing more is sent to
+    /// whatever card is in the slot.
+    #[must_use]
+    pub fn is_powered(&self) -> bool {
+        self.card.is_some()
+    }
+
     /// Powers the card, which starts it afresh, and agrees with it how to
     /// talk.
     ///

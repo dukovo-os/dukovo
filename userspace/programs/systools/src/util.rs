@@ -15,6 +15,7 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub use sysapi::pattern::{Regex, fnmatch};
+pub use sysapi::strip_os_error;
 
 /// Why a tool stopped: its exit status and what to say, if anything.
 #[derive(Debug)]
@@ -68,15 +69,6 @@ pub fn program<'a>(path: &[u8], mut argv: impl Iterator<Item = &'a [u8]>) -> Com
     }
     command.args(argv.map(OsStr::from_bytes));
     command
-}
-
-/// An error's text without Rust's " (os error N)".
-pub fn strip_os_error(error: &io::Error) -> String {
-    let text = error.to_string();
-    match text.find(" (os error ") {
-        Some(at) => text[..at].to_string(),
-        None => text,
-    }
 }
 
 /// Splits `host[:port]`, or `[v6]:port`, taking `default` for a port
