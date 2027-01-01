@@ -62,8 +62,10 @@ pub enum NotPredicted {
     /// No slot can start from an encrypted disk.
     Slots,
     /// This variable changed, and the firmware measures it in a way that is
-    /// not known, or it cannot be read.
+    /// not known.
     Variable(String),
+    /// This variable cannot be read, and why.
+    Unread(String, std::io::Error),
 }
 
 impl fmt::Display for NotPredicted {
@@ -81,6 +83,9 @@ impl fmt::Display for NotPredicted {
             NotPredicted::Slots => f.write_str("no system slot can start from an encrypted disk"),
             NotPredicted::Variable(name) => {
                 write!(f, "how the firmware will measure its variable {name} is not known")
+            }
+            NotPredicted::Unread(name, err) => {
+                write!(f, "the firmware's variable {name} cannot be read: {err}")
             }
         }
     }
@@ -266,8 +271,9 @@ impl<'a> Start<'a> {
             }
             let unknown = |name: &str| NotPredicted::Variable(name.to_owned());
             let read = Read::of(event.data).ok_or_else(|| unknown("?"))?;
-            let now = variable(read.vendor, &read.name).map_err(|_| unknown(&read.name))?;
-            let now = now.unwrap_or_default();
+            let now = variable(read.vendor, &read.name)
+                .map_err(|err| NotPredicted::Unread(read.name.clone(), err))?
+                .unwrap_or_default();
             if now == read.value {
                 return Ok(None);
             }
