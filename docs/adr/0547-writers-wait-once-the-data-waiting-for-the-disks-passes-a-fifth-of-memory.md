@@ -72,7 +72,7 @@ for a time it works out from each disk's measured speed.
   writer wrote stays cached clean, and a writer that fills memory with it
   runs memory out while it holds its own file's cache, whose clean pages
   are then the ones the reclaim thread cannot take. So each time the
-  caches have grown by a 256th of memory, a writer looks at free memory
+  caches have changed by a 256th of memory, a writer looks at free memory
   after its write, with no lock held, and when less than a 32nd is free
   it waits for the reclaim thread, a second at most.
 - **Readers look too** (added with ADR 0978). A read holds its file's
@@ -80,6 +80,9 @@ for a time it works out from each disk's measured speed.
   reading one back ran memory out on a machine of 1 GiB. Before it takes a
   page from the disk, a read looks as writers do, with the cache let go
   while it waits, and then takes that page whatever the look found.
+  Caches that shrank ask for a look as well as ones that grew: measured by
+  growth alone, those an unmount emptied would go unseen until they were
+  back at their old size.
 - **What can be seen.** `/processes/meminfo` gives `dirty`, as Linux's
   `Dirty`, and kdb's `mem` the dirty pages and how many writers waited and
   gave up.
