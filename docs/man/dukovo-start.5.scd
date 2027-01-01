@@ -387,7 +387,7 @@ do not include it.
 
 The ordinary words of a request are *fallback=a* and *b*, *essentials*,
 *no-desktop*, *firmware-from=a* and *b*, *root=UUID=*_uuid_, *slot=a* and
-*b*, *panic=10*, *quiet* and *console=tty*_..._ (letters, digits and
+*b*, *panic=10*, *quiet* and *console=tty*_name_ (letters, digits and
 commas). Each but *console=* is ordinary only the first time it is given.
 Every other word is measured: among them *startup-trouble*, whose menu
 resets a password, and any flag from the files of the EFI system partition

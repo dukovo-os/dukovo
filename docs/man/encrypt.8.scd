@@ -9,16 +9,13 @@ encrypt - encrypt a disk or partition, and manage its passphrases
 
 # SYNOPSIS
 
-*encrypt format* _device_ [*--label* _label_] [*--passphrase-file* _file_]
-[*--yes*]
+*encrypt format* _device_ [*--label* _label_] [*--passphrase-file* _file_] [*--yes*]
 
 *encrypt status* [_device_] [*--json*]
 
-*encrypt passphrase add*|*change* _device_ [*--passphrase-file* _file_]
-[*--new-passphrase-file* _file_]
+*encrypt passphrase add*|*change* _device_ [*--passphrase-file* _file_] [*--new-passphrase-file* _file_]
 
-*encrypt passphrase remove* _device_ [*--slot* _n_]
-[*--passphrase-file* _file_]
+*encrypt passphrase remove* _device_ [*--slot* _n_] [*--passphrase-file* _file_]
 
 *encrypt header save* _device_ _file_
 
