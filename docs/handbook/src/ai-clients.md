@@ -62,6 +62,8 @@ Some things stay with you:
 - What is written in a file, but for the lines that a search finds: a client
   that looks for words gets each line that has them. The rest only the app that
   opens the file can give, if it offers it, and the card then names that app.
+  The [Text editor](text-editor.md#ai-clients) does so for the texts you have
+  open.
 - Emptying the Trash, deleting for good, sharing, and who may use a file.
 
 When a client opens a file, the card says with which app. A client that is an app

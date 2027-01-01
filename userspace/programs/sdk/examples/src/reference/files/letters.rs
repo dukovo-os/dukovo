@@ -6,7 +6,10 @@
 use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
-use dukui::{DocChange, DocEdit, DocRead, RecentDocument, recent_documents};
+use dukui::{
+    DocChange, DocEdit, DocRead, FileCheck, RecentDocument, SystemFile, doc_states,
+    recent_documents,
+};
 
 const LETTER: FileKind = FileKind::named("application/x-letter").ending("letter");
 
@@ -53,12 +56,26 @@ impl Document for Letter {
         if self.is_sent { Autosave::Drafts } else { Autosave::Setting }
     }
     // ANCHOR_END: Autosave
+
+    // ANCHOR: SystemFile
+    /// The letters that go out with the post service's own file.
+    fn system_file(&self) -> Option<SystemFile> {
+        self.is_sent.then(|| {
+            SystemFile::new()
+                .checked_by(FileCheck::Service("post".into()))
+                .then(t!("letter-goes-out"))
+                .command("service reload post")
+        })
+    }
+    // ANCHOR_END: SystemFile
 }
 
 struct Desk {
     letter: Doc<Letter>,
     /// What the window says of the last change that was not its own.
     news: Option<Text>,
+    /// Why the letter could not be saved.
+    trouble: Option<Text>,
 }
 
 #[derive(Commands)]
@@ -73,6 +90,8 @@ enum LetterCommand {
     Put(String),
     #[command(internal)]
     Changed(DocChange),
+    #[command(internal)]
+    Stands,
 }
 
 impl Desk {
@@ -136,6 +155,7 @@ impl Component for Desk {
             text(self.first_line()).heading(),
             text(if self.is_ready() { t!("letter-ready") } else { t!("letter-open") }),
             self.news.clone().map(text),
+            self.trouble.clone().map(text),
             button(LetterCommand::Greet),
             self.lately().height(Length::Fill),
         ]
@@ -151,16 +171,28 @@ impl Component for Desk {
                 cx.undo(LetterCommand::Put(before));
             }
             LetterCommand::Changed(change) => self.changed(change),
+            LetterCommand::Stands => self.trouble = self.letter.trouble(),
         }
     }
 
+    // ANCHOR: doc_states
+    /// `Stands` runs each time that the letter is saved or could not be,
+    /// and looks at what is in the way.
     fn subscriptions(&self) -> Subscriptions<LetterCommand> {
-        subscriptions![doc_changes(&self.letter, LetterCommand::Changed)]
+        subscriptions![
+            doc_changes(&self.letter, LetterCommand::Changed),
+            doc_states(&self.letter, LetterCommand::Stands),
+        ]
     }
+    // ANCHOR_END: doc_states
 }
 
 fn letters() -> App {
-    App::new("org.example.letters").documents(|letter: Doc<Letter>| Desk { letter, news: None })
+    App::new("org.example.letters").documents(|letter: Doc<Letter>| Desk {
+        letter,
+        news: None,
+        trouble: None,
+    })
 }
 
 #[test]
@@ -189,6 +221,7 @@ fn another_program_s_change_is_told() {
 fn a_letter_that_is_sent_waits_for_save() {
     let sent = Letter { is_sent: true, ..Letter::default() };
     assert_eq!(sent.autosave(), Autosave::Drafts);
+    assert!(sent.system_file().is_some() && Letter::default().system_file().is_none());
     assert_eq!(Letter::default().autosave(), Autosave::Setting);
     let read = Letter::read(b"no letter", &LETTER);
     assert!(read.is_err(), "the file is damaged");

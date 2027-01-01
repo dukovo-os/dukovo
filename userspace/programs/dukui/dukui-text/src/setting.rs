@@ -23,7 +23,7 @@ use icu_properties::props::Script;
 use parley::setting::Tag;
 use parley::{
     BaseDirection, FontContext, FontFamily, FontFamilyName, FontFeature, FontFeatures, FontWeight,
-    Language, Layout, LayoutContext, LineHeight, OverflowWrap, StyleProperty,
+    Language, Layout, LayoutContext, LineHeight, OverflowWrap, StyleProperty, TextWrapMode,
 };
 
 use self::kept::{Kept, Shaping};
@@ -34,6 +34,7 @@ use crate::laid::{Cell, Laid, Line, Spelling};
 use crate::style::{Direction, Options, TextAlign, Truncate};
 use crate::trim::{self, Atom};
 
+mod columns;
 mod kept;
 
 /// U+2026, which ends a text that is cut.
@@ -123,6 +124,8 @@ struct SetLine {
     content: f32,
     /// The width of those spaces.
     hanging: f32,
+    /// How far in from the side the text starts at it starts.
+    indent: f32,
 }
 
 /// Lays `key`'s text out in the families of `stack`.
@@ -141,18 +144,34 @@ pub(crate) fn set(cx: &mut Context, fonts: &Fonts, stack: &Stack, key: &Key) -> 
         families: &stack.families,
         style: &key.style,
         options,
-        direction: first_strong(&text).unwrap_or(options.direction),
+        direction: if options.is_part {
+            options.direction
+        } else {
+            first_strong(&text).unwrap_or(options.direction)
+        },
         weights: &options.weights,
         scale,
         generation: fonts.generation(),
     };
+    // The lines a wrapped line goes on in start as far in as it does, but
+    // leave at least half the room for their text.
+    let indent = match (options.tab_stops, room) {
+        (Some(stops), Some(room)) if text.starts_with([' ', '\t']) => {
+            let indent = columns::of(cx, shaping).indentation(&text, usize::from(stops.get()));
+            (indent * scale as f32).min(room / 2.0)
+        }
+        _ => 0.0,
+    };
     let lines = kept::with_shaped(cx, shaping, |cx, layout| {
-        break_lines(layout, fits, limit, one_line);
+        break_lines(layout, fits, indent, limit, one_line);
         let dropped = layout.lines().last().is_some_and(|line| line.text_range().end < text.len());
         let last = layout.len().saturating_sub(1);
         let mut lines = Vec::with_capacity(layout.len());
         for (at, line) in layout.lines().enumerate() {
             let mut set_line = line_of(&line);
+            if at > 0 {
+                set_line.indent = indent;
+            }
             let overflows = fits.is_some_and(|fits| set_line.content > fits);
             if at == last && limit.is_some() && (dropped || overflows) {
                 trim_line(cx, fonts, shaping, options.truncate, &mut set_line, room);
@@ -195,16 +214,22 @@ fn build(cx: &mut Context, shaping: Shaping<'_>) -> Layout<()> {
     // letter keeps its place in the text.
     let spaces = shaping.text.replace('\t', " ");
     let spaced = Shaping { text: &spaces, ..shaping };
+    if let Some(stops) = shaping.options.tab_stops {
+        // Counted in columns, which code has.
+        let columns = columns::of(cx, shaping);
+        return shape(cx, spaced, &columns.tabs(shaping.text, usize::from(stops.get())));
+    }
     let mut layout = shape(cx, spaced, &[]);
-    let gaps = to_stops(&mut layout, shaping.text);
+    let gaps = to_stops(&mut layout, shaping.text, shaping.scale);
     shape(cx, spaced, &gaps)
 }
 
-/// What each tab of `text` is longer than a space, in Parley's units, so
+/// What each tab of `text` is longer than a space, in logical pixels, so
 /// that it reaches the next stop: `layout` is that text with a space for each
 /// tab. Stops are counted from the start of a paragraph, also in the lines
 /// that it goes on in.
-fn to_stops(layout: &mut Layout<()>, text: &str) -> Vec<(usize, f32)> {
+#[expect(clippy::cast_possible_truncation, reason = "a scale is a small number")]
+fn to_stops(layout: &mut Layout<()>, text: &str, scale: f64) -> Vec<(usize, f32)> {
     layout.break_all_lines(None);
     let mut gaps = Vec::new();
     for line in layout.lines() {
@@ -217,7 +242,7 @@ fn to_stops(layout: &mut Layout<()>, text: &str) -> Vec<(usize, f32)> {
                 let apart = advance * STOPS;
                 // A tab is at least a space long.
                 let gap = (pen / apart - ROUNDING).ceil().mul_add(apart, -pen);
-                gaps.push((start, gap));
+                gaps.push((start, gap / scale as f32));
                 pen += gap;
             }
         }
@@ -226,7 +251,7 @@ fn to_stops(layout: &mut Layout<()>, text: &str) -> Vec<(usize, f32)> {
 }
 
 /// The text of `shaping` as Parley shapes it, with each letter at a place in
-/// `gaps` longer by its gap.
+/// `gaps` longer by its gap, in logical pixels.
 fn shape(cx: &mut Context, shaping: Shaping<'_>, gaps: &[(usize, f32)]) -> Layout<()> {
     let Shaping { text, families, style, options, direction, weights, scale, .. } = shaping;
     let names: Vec<FontFamilyName<'_>> =
@@ -249,9 +274,17 @@ fn shape(cx: &mut Context, shaping: Shaping<'_>, gaps: &[(usize, f32)]) -> Layou
     for (range, weight) in weights.iter().filter(|(range, _)| text.get(range.clone()).is_some()) {
         builder.push(StyleProperty::FontWeight(font_weight(weight.value())), range.clone());
     }
+    if options.tab_stops.is_some() {
+        // A word too long for the line starts after the indentation all
+        // the same, and leaves no line with nothing on it.
+        let blank = text.len() - text.trim_start_matches([' ', '\t']).len();
+        let first = text[blank..].chars().next().map_or(0, char::len_utf8);
+        if blank > 0 {
+            builder.push(StyleProperty::TextWrapMode(TextWrapMode::NoWrap), 0..blank + first);
+        }
+    }
     for &(at, gap) in gaps {
-        // Parley takes it in logical pixels.
-        builder.push(StyleProperty::LetterSpacing(gap / scale), at..=at);
+        builder.push(StyleProperty::LetterSpacing(gap), at..=at);
     }
     builder.set_base_direction(match direction {
         Direction::LeftToRight => BaseDirection::Ltr,
@@ -265,14 +298,22 @@ fn font_weight(weight: u16) -> FontWeight {
 }
 
 /// Breaks lines at `room` (none: at paragraphs alone), and at most
-/// `limit` of them, the last of which takes the rest of its paragraph.
-fn break_lines(layout: &mut Layout<()>, room: Option<f32>, limit: Option<usize>, one_line: bool) {
+/// `limit` of them, the last of which takes the rest of its paragraph. The
+/// lines after the first have `indent` less room.
+fn break_lines(
+    layout: &mut Layout<()>,
+    room: Option<f32>,
+    indent: f32,
+    limit: Option<usize>,
+    one_line: bool,
+) {
     let mut breaker = layout.break_lines();
     breaker.state_mut().set_layout_max_advance(f32::INFINITY);
     let mut lines = 0;
     loop {
         let last = one_line || limit.is_some_and(|limit| lines + 1 >= limit);
         let advance = if last { f32::INFINITY } else { room.unwrap_or(f32::INFINITY) };
+        let advance = if lines > 0 { advance - indent } else { advance };
         breaker.state_mut().set_line_max_advance(advance);
         if breaker.break_next().is_none() {
             break;
@@ -350,6 +391,7 @@ fn line_of(line: &parley::Line<'_, ()>) -> SetLine {
         ellipsis: None,
         content,
         hanging,
+        indent: 0.0,
     }
 }
 
@@ -474,7 +516,7 @@ fn dots(cx: &mut Context, dots: Shaping<'_>) -> Option<Ellipsis> {
 fn place(fonts: &Fonts, lines: &[SetLine], key: &Key, direction: Direction) -> Laid {
     let scale = key.scale();
     let logical = |length: f32| f64::from(length) / scale;
-    let widest = lines.iter().map(|line| line.content).fold(0.0, f32::max);
+    let widest = lines.iter().map(|line| line.content + line.indent).fold(0.0, f32::max);
     let room = key.width().map_or(widest, |width| width as f32 * scale as f32);
     let faces: Vec<(u64, u32)> = lines
         .iter()
@@ -583,7 +625,7 @@ fn items(line: &SetLine) -> Vec<Item<'_>> {
 /// line's end stay out of its alignment: in a text that is `right_to_left`,
 /// they are on its left.
 fn line_start(line: &SetLine, room: f32, options: &Options, right_to_left: bool) -> f32 {
-    let free = room - line.content;
+    let free = room - line.indent - line.content;
     let content_left = if free <= 0.0 {
         if right_to_left { free } else { 0.0 }
     } else {
@@ -593,7 +635,7 @@ fn line_start(line: &SetLine, room: f32, options: &Options, right_to_left: bool)
             (TextAlign::Center, _) => free / 2.0,
         }
     };
-    content_left - if right_to_left { line.hanging } else { 0.0 }
+    content_left + if right_to_left { -line.hanging } else { line.indent }
 }
 
 /// Whether `atom` of `line` is in Chinese, Japanese or Korean, whose glyphs are

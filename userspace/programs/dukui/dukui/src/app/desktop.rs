@@ -6,7 +6,9 @@
 
 #[cfg(any(test, feature = "shell"))]
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::rc::Rc;
 
 #[cfg(any(test, feature = "shell"))]
@@ -45,7 +47,10 @@ const SHOWN: &str = "dukovo-shown: ";
 
 /// Runs the app on the desktop that this process belongs to, as
 /// [`App::launch`] says.
-pub(super) fn run(mut app: App) -> Result {
+///
+/// One that `waits` hands its files to the app that runs, or to one that
+/// it starts, and returns once their windows are closed.
+pub(super) fn run(mut app: App, waits: bool) -> Result {
     let started = sysapi::time::monotonic_ns();
     let bundle = match std::env::current_exe() {
         Ok(program) => checked_bundle(&app.id, &program)?,
@@ -66,9 +71,14 @@ pub(super) fn run(mut app: App) -> Result {
             "`App::window` names the function that makes the app's first window",
         ));
     };
-    let request = Request::of_this_process();
+    let request = Request::of_this_process(windows.opens.takes_line);
     if Asked::is_past() {
         return run_past(app, windows, catalog, bundle);
+    }
+    if waits && let Ok(Some(folder)) = single::folder() {
+        let request = Request { waits, ..request };
+        return single::join_and_wait(&folder, &id, &request, single::PATIENCE, start_quietly)
+            .map_err(|error| Error::new(format!("{id} could not open the file"), error));
     }
     let serving = match joined(&id, &request, in_bundle) {
         Ok(Some(Joined::HandedOver)) => return Ok(()),
@@ -240,6 +250,16 @@ fn start_again(in_bundle: bool) {
     if let Err(error) = started {
         log::info(format_args!("the app could not be started again: {error}"));
     }
+}
+
+/// Starts this program as the app, in no window until a launch asks for one.
+fn start_quietly() -> std::io::Result<()> {
+    let mut app = std::process::Command::new(std::env::current_exe()?);
+    app.env(launch::STARTED_FOR, "client").env_remove(launch::ACTIVATION_TOKEN);
+    // It outlives the terminal's program that waits here, and says nothing
+    // in between.
+    app.process_group(0).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    app.spawn().map(drop)
 }
 
 /// Finds out whether this process is the app `id`, or hands `request` to

@@ -121,6 +121,10 @@ keymap = { path = "../../keymap" }
 jiff = { version = "0.2.43", default-features = false, features = ["std"] }
 # The rope that holds a long document (`TextDocument`).
 ropey = "1.6.1"
+# What the find bar of `code_editor` searches with, in time that is in step
+# with the text whatever the pattern, and what says where a pattern is wrong.
+regex-automata = "0.4.18"
+regex-syntax = "0.8.11"
 # The manifest of the bundle an app runs from, whose ID `launch` checks.
 manifest = { path = "../../manifest", features = ["bundle"] }
 # The battery's charge, which `system::power` tells in steps.

@@ -146,6 +146,36 @@ and can delete them there, also while the app is not running. The app hears of
 it when it tells docd the next time, and deletes them then. docd notes 500 of
 an app at the most.
 
+# FILES OF THE SYSTEM'S
+
+An app can ask that a file in its hands which the person may read but not change
+gets another text, by an administrator's yes (ADR 1351). It names the file and
+what that held when it read it, and never a path. docd looks at the file with
+the person's own rights and passes the question on to *authd*(8), which looks
+again itself, asks in its own words, and writes. A person who is no
+administrator is told so with no prompt. Nobody is asked about
+
+- a place that belongs to Dukovo itself (ADR 1235),
+- a link, for which docd says where it leads,
+- a file that has other names (hard links),
+- what is no regular file, and
+- a file or a text of more than 20 MB.
+
+One such question is open at a time for each person. An app whose questions they
+closed three times within 10 minutes is refused until that is over. An app that
+ends, or waits no longer, takes its question along, which counts as closed.
+
+docd keeps what the last 20 of these saves replaced, 60 MB at most, in its
+memory alone, so that the app can take one back. That asks for an administrator
+again. It is not among the acts of UNDO below, and gone once docd ends.
+
+Before it saves, an app can have a text checked by the program that reads such a
+file: *service check --input* _name_ (*service*(8)) or *sshd -t -f -* (*sshd*(8)).
+The app says which, and never a command. The program gets the text on its
+standard input and can reach nothing else. It has 5 seconds and says 64 KB
+at the most: of a text that is wrong all over, the first mistakes. One check
+runs at a time for each app, and 4 in all.
+
 # FILES USED LAST
 
 docd notes which files were opened or saved, by whichever program, at most
@@ -262,4 +292,4 @@ log, and 2 for a mistake in the command line.
 # SEE ALSO
 
 *atlas*(1), *open*(1), *file-job*(8), *file-worker*(8), *findd*(8),
-*files.json*(5), *documents.json*(5), *authd*(8), *bundled*(8), *timed*(8)
+*files.json*(5), *documents.json*(5), *authd*(8), *bundled*(8), *service*(8), *sshd*(8), *timed*(8)

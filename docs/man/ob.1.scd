@@ -785,8 +785,10 @@ _target/userspace/_).
 	settings file, read and changed one key at a time), *launchers* (the
 	apps in the desktop's menus, as bundles name them and as
 	*bundled*(8) lists them), *own-launcher* (a person's own launcher,
-	as its file and as the command it starts) and *rubble-wall* (a wall
-	of the game Rubble Rebound, as people send each other).
+	as its file and as the command it starts), *rubble-wall* (a wall
+	of the game Rubble Rebound, as people send each other),
+	*text-checks* (the Text editor's checks and tidying of a file) and
+	*text-schema* (a JSON Schema held against a file).
 	The TUF targets feed mutated metadata through the trusted-metadata
 	update with a fixed root, so that its signature checks run; a target
 	with an encoder checks that what it reads, it writes back and reads

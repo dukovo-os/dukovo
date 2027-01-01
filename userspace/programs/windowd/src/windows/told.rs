@@ -79,6 +79,14 @@ impl Windows {
         }
     }
 
+    /// Has `window`, a tab, be on all desktops or not, as the one in front
+    /// of its frame is.
+    pub(super) fn everywhere_as(window: &Window, on: bool) {
+        if everywhere(window) != on {
+            window.user_data().get_or_insert(Everywhere::default).0.set(on);
+        }
+    }
+
     /// Has `window`, which has not shown yet, be on all desktops from the
     /// first.
     pub fn begins_everywhere(window: &Window) {

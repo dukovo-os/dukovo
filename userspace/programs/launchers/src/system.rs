@@ -273,6 +273,7 @@ tasks = [{ id = "boot", name = "This start", arguments = ["-b"] }]
                 ("preview", false),
                 ("settings", true),
                 ("terminal", true),
+                ("text", true),
                 ("updates", false),
             ]
         );
@@ -282,15 +283,19 @@ tasks = [{ id = "boot", name = "This start", arguments = ["-b"] }]
     }
 
     #[test]
-    fn the_editor_changes_text_in_a_terminal_and_the_preview_shows_it_in_a_window() {
+    fn text_opens_in_three_apps_and_the_preview_only_shows_it() {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../launchers");
         let (all, _) = system_openers(&folder);
         let opens: Vec<_> = all.iter().filter(|(_, opens)| !opens.is_empty()).collect();
-        let [(nano, opens), (preview, _)] = opens.as_slice() else { panic!("{opens:?}") };
+        let [(nano, opens), (preview, _), (text, all)] = opens.as_slice() else {
+            panic!("{opens:?}")
+        };
         assert!(preview.launcher.id == "preview" && !preview.launcher.terminal);
         // It has a picture of its own, not that of the file manager.
         assert!(preview.launcher.icon.ends_with("/preview.svg"), "{}", preview.launcher.icon);
         assert!(nano.launcher.id == "nano" && nano.launcher.terminal);
+        assert!(text.launcher.id == "text" && !text.launcher.terminal);
+        assert!(all[0].types.starts_with(&opens[0].types) && all[0].role == Some(Role::Edit));
         let types: Vec<&str> = opens.iter().flat_map(|o| &o.types).map(|t| t.0.as_str()).collect();
         assert_eq!((types, opens[0].role), (vec!["text/plain", "text/*"], Some(Role::Edit)));
     }

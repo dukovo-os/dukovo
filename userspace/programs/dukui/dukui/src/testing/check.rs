@@ -49,6 +49,7 @@ impl TestApp {
         }
         let shown = self.engine().host.shown().tree();
         let (parts, given) = (shown.numbers_of_focusable_parts(), shown.given_names());
+        let in_lines = shown.numbers_of_parts_in_lines();
         let rows = shown.row_numbers();
         let undescribed = shown.numbers_of_undescribed_drawings();
         let alike = self.engine_mut().host.controls_alike();
@@ -60,6 +61,7 @@ impl TestApp {
             text_size,
             reachable: &reachable,
             parts: &parts,
+            in_lines: &in_lines,
             rooms: &rooms,
             given: &given,
             alike: &alike,

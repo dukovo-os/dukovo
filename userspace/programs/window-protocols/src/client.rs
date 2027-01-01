@@ -15,9 +15,10 @@
 //! machine's power (`dukovo_power_v1`, ADR 1183), saying what a
 //! program's taskbar button shows (`dukovo_taskbar_v1`), having the
 //! screens show their numbers (`dukovo_screens_v1`), showing the window
-//! of another process (`dukovo_find_window_v1`, ADR 1239), and what a
+//! of another process (`dukovo_find_window_v1`, ADR 1239), what a
 //! window needs to know of a drag from another program
-//! (`dukovo_drag_v1`, ADR 1227).
+//! (`dukovo_drag_v1`, ADR 1227), and which windows go together as tabs
+//! (`dukovo_tabs_v1`).
 //! actionsd's side of `dukovo_consent_v1` (ADR 1048) is in
 //! `client/consent.rs`, with an app's of `dukovo_app_actions_v1`,
 //! desktopd's side of `dukovo_shell_v1` (ADR 1202) in `client/shell.rs`,
@@ -58,6 +59,7 @@ mod power;
 mod screens;
 mod session_object;
 mod shell;
+mod tabs;
 mod taskbar;
 mod test_input;
 mod typed;
@@ -78,6 +80,7 @@ pub use shell::{
     SurfaceAcks, SurfaceTold, Target as SceneTarget, Told as ShellTold, Window as ShellWindow,
     Windows as ShellWindows,
 };
+pub use tabs::{Among, Tabs, Told as TabsTold};
 pub use taskbar::Taskbar;
 pub use test_input::{FramesSaid, TestInput, TextInputSaid, TreeSaid, WindowSaid, WindowsSaid};
 pub use typed::TypedEnter;

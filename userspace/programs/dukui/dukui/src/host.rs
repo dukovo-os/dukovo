@@ -100,6 +100,7 @@ mod shortcuts;
 mod sizes;
 mod spots;
 mod surfaces;
+mod tabs;
 mod taskbar;
 #[cfg(test)]
 mod tests;
@@ -126,6 +127,7 @@ use self::guard::{By, Guard};
 use crate::app;
 #[cfg(feature = "testing")]
 use crate::chain::DialogKind;
+use crate::command::Route;
 use crate::element::{Act, Kind, Node};
 #[cfg(feature = "testing")]
 use crate::feedback::Feedback;
@@ -133,7 +135,7 @@ use crate::ids::InstanceId;
 use crate::inspector::Switches;
 use crate::inspector::record::{SystemValue, Via};
 use crate::keep::Here;
-use crate::launch::single::Serving;
+use crate::launch::single::{Serving, Waiting};
 use crate::layout::Point;
 use crate::log;
 #[cfg(feature = "testing")]
@@ -268,6 +270,8 @@ pub(crate) struct AppHost<P: Platform> {
     /// What brings the requests of the launches after this one, and the
     /// service.
     serving: Option<Serving>,
+    /// The launches that end once these windows are closed.
+    waiting: Vec<(Vec<PublicId>, Waiting)>,
     /// The service AI clients use the app through.
     service: service::Service,
     /// Who is told of the app's first frame, until it is drawn.
@@ -325,6 +329,8 @@ pub(crate) struct WindowHost {
     keyboard: first_click::Keyboard,
     /// The window's size class and idiom, which its views and layout read.
     traits: WindowTraits,
+    /// The windows it shares a frame with.
+    tabs: tabs::Tabs,
     /// The window's root component.
     root: InstanceId,
     /// What the window is saved as.
@@ -555,6 +561,7 @@ impl WindowHost {
             first_click: spec.first_click,
             keyboard: first_click::Keyboard::default(),
             traits: WindowTraits::PLAIN,
+            tabs: tabs::Tabs::of(base.tabs.clone()),
             lasting: saving::Lasting::default(),
             here: Here::default(),
             tree,
@@ -733,6 +740,10 @@ impl WindowHost {
     pub(crate) fn end_turn<P: Platform>(&mut self, app: &mut Common<P>, now: u64) {
         self.rename_slow_clicks(now);
         let tipped = self.tip_now(app);
+        // An editor's word has its card once the app has said what it is.
+        if self.answer_about(app) {
+            self.lay_out(app);
+        }
         self.tick_tips(app, tipped);
         self.tick_drag(app, tipped);
         self.tick_touch(app, tipped);
@@ -893,6 +904,8 @@ impl WindowHost {
                 self.text_input(app, event);
             }
             Event::Exported { handle, .. } => self.exported(app, handle),
+            Event::NewTab(_) => app.asks.push(windows::AppAsk::NewTab(self.public)),
+            Event::Tabs { place, .. } => self.tabs.place = place,
             Event::AboutToShow(_) => app.render.note(Note::AboutToShow(self.id)),
             Event::ShowCanceled(_) => app.render.note(Note::ShowCanceled(self.id)),
             Event::Focus { focused: false, .. } => self.keyboard_left(app),
@@ -1180,11 +1193,19 @@ impl WindowHost {
     ) -> Vec<(Act, CommandState)> {
         let mut held = Vec::new();
         held_commands(view, &mut Vec::new(), &mut held);
+        let mut standards = Vec::new();
+        held_standards(view, &mut standards);
+        let steps = standards.into_iter().map(|standard| {
+            let act = Act::new(Rc::new(standard), Route::Own);
+            (act, self.undo_state(app, standard == crate::Standard::Redo))
+        });
+        let steps: Vec<_> = steps.collect();
         held.into_iter()
             .map(|(path, act)| {
                 let state = app.runtime.act_state(self.root, view, &path, &act);
                 (act, state)
             })
+            .chain(steps)
             .collect()
     }
 
@@ -1254,7 +1275,6 @@ impl WindowHost {
         self.give_focus_back();
         self.return_lent_keyboard(app);
         self.behind_dialog(app);
-        self.run_chosen_standard(app);
         self.run_chosen_details(app);
         // What shows may have changed, and access keys go only to the
         // buttons that show.
@@ -1274,6 +1294,8 @@ impl WindowHost {
             self.note_lost_focus(app);
             self.place_focus(app, first);
         }
+        // Where the focus is now is what the command is about.
+        self.run_chosen_standard(app);
         // A page's controls take the focus once they are laid out.
         self.focus_pages();
         if let Some(view) = &self.view {
@@ -1611,6 +1633,18 @@ impl<P: Platform> AppHost<P> {
         self.selected = Some(window.public);
     }
 
+    /// Runs `standard` in the window the test drives, as the person does.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot run there now: why.
+    pub(crate) fn run_standard(&mut self, standard: crate::Standard) -> Result<(), String> {
+        let driven = self.driven();
+        let window = self.windows.get_mut(driven).ok_or("the app has no window open")?;
+        window.enter();
+        window.run_standard(&mut self.app, standard)
+    }
+
     /// The place among the open windows of the one the test drives: the
     /// first, until the test names one, and once the one it named closed.
     fn driven(&self) -> usize {
@@ -1889,6 +1923,14 @@ fn held_commands(node: &Node, path: &mut Vec<usize>, into: &mut Vec<(Vec<usize>,
         held_commands(child, path, into);
         path.pop();
     }
+}
+
+/// Undo and Redo where `node` or what is in it shows them.
+fn held_standards(node: &Node, into: &mut Vec<crate::Standard>) {
+    if let Kind::Widget(kind) = &node.kind {
+        into.extend(kind.standard());
+    }
+    node.children.iter().for_each(|child| held_standards(child, into));
 }
 
 /// Whether `asked` are the commands of `kept` in the same order, each

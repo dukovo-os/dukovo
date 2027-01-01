@@ -373,6 +373,41 @@ rests on it:
 *shadow-rows*, *shadow*
 	The shadow under it.
 
+# TABS
+
+*[tabs]* is the bar of tabs in the title bar of a frame that several
+windows of a program share (*windowd*(1), *TABS*):
+
+*height*, *radius*, *widest*, *least*, *between*
+	How high a tab is, how round its upper corners, how wide it is at the
+	most, and at the least before arrows lead to those that do not fit,
+	and the room between two.
+
+*room*, *gap*, *icon-side*, *sign*, *stroke-tenths*
+	The room at a tab's sides and between the things in it, the sides of
+	the icon and of the plate behind a cross, the plus and an arrow, and
+	the thickness of their strokes in tenths of a pixel.
+
+*dot*, *edited*
+	How wide the dot of changes not saved is, and its color.
+
+*front*, *front-line*, *top-rows*, *top*
+	The tab that shows: its fill, its line, and how many rows along its
+	top are in a color of their own.
+
+*other*, *line*, *lit*
+	The fill and the line of the other tabs, and the fill of one under the
+	pointer.
+
+*sign-lit*, *sign-pressed*, *sign-line*, *sign-pressed-ink*
+	The plate of a sign under the pointer and of a pressed one, the line of
+	both, and the strokes of a pressed one if the title's color does not
+	read there.
+
+*mark-width*, *mark*, *outline*
+	The line that shows where a dragged tab goes, and the dashes around the
+	window that it makes.
+
 # THE LEVEL
 
 *[level]* is the box shown near the bottom of a screen for a moment when

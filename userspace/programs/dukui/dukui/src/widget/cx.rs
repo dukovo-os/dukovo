@@ -857,6 +857,9 @@ pub(crate) enum Effect {
     /// A menu item asks for the hover card of the element at this path of
     /// the view, once the menu has closed and the focus is back.
     Details(Vec<usize>),
+    /// The person asks for the hover card of the part of the widget that
+    /// their cursor is on.
+    OwnDetails,
     /// A widget takes the keyboard's place.
     FocusSelf,
     /// A menu moves the keyboard's place to its child with this index.
@@ -1107,6 +1110,13 @@ impl<C> EventCx<'_, C> {
     /// widget is in has closed.
     pub(crate) fn show_details(&mut self, path: Vec<usize>) {
         self.effects.push(Effect::Details(path));
+    }
+
+    /// Opens the card of the part of this widget that
+    /// [`AnyWidget::part_card`](super::AnyWidget::part_card) gives after the
+    /// next layout, if any.
+    pub(crate) fn show_own_details(&mut self) {
+        self.effects.push(Effect::OwnDetails);
     }
 
     /// Moves the keyboard's place to this widget, which a finger or a

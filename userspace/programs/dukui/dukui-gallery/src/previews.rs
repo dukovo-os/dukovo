@@ -28,6 +28,11 @@ fn fields() -> App {
 }
 
 #[dukui::preview]
+fn code() -> App {
+    app(PageName::Code)
+}
+
+#[dukui::preview]
 fn choices() -> App {
     app(PageName::Choices)
 }

@@ -614,7 +614,8 @@ impl WindowHost {
                 }
                 Reached::Own(Own::Undo) => app.runtime.undo_state(Some(self.root), false),
                 Reached::Own(Own::Redo) => app.runtime.undo_state(Some(self.root), true),
-                Reached::Keyed(..) | Reached::Own(_) => CommandState::available(),
+                Reached::Own(own) => self.tabs.state_of(*own),
+                Reached::Keyed(..) => CommandState::available(),
             };
             // Undo and Redo read as the step they would undo or redo.
             let step = match own {

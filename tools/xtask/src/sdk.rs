@@ -497,10 +497,10 @@ mod tests {
                 let text = std::fs::read_to_string(&file).unwrap();
                 // A module of tests is at the end of its file.
                 let text = text.split("#[cfg(test)]\nmod tests").next().unwrap();
-                // An example in a comment reads the file of an app.
-                let code = |line: &&str| !line.trim_start().starts_with("//");
-                let text: String = text.lines().filter(code).collect();
-                for included in text.split("include_").skip(1) {
+                // What an example in a comment includes is an app's.
+                let is_code = |line: &&str| !line.trim_start().starts_with("//");
+                let code: String = text.split_inclusive('\n').filter(is_code).collect();
+                for included in code.split("include_").skip(1) {
                     let Some(named) = included
                         .strip_prefix("str!(\"")
                         .or_else(|| included.strip_prefix("bytes!(\""))

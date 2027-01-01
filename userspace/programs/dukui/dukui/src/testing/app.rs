@@ -403,7 +403,9 @@ impl TestApp {
             if engine.host.runtime().has_input() {
                 continue;
             }
-            let tasks = engine.host.tasks_left().saturating_sub(idle);
+            // A task that waits for the test's administrator has done its part.
+            let waits = engine.host.runtime().asks_awaited();
+            let tasks = engine.host.tasks_left().saturating_sub(idle + waits);
             if tasks == 0 && engine.host.runtime().has_arrivals() {
                 continue;
             }
@@ -865,6 +867,23 @@ impl TestApp {
         self.run_from(crate::Origin::App, command);
     }
 
+    /// Runs the standard command `standard` as the person does from a menu:
+    /// what is nearest the focus and handles it runs it, or DukUI does for
+    /// its own, as those of the Window group.
+    ///
+    /// # Panics
+    ///
+    /// When nothing in the window handles it, and when it cannot run now,
+    /// naming the reason.
+    pub fn run_standard(&mut self, standard: crate::Standard) {
+        self.start();
+        self.show();
+        if let Err(why) = self.engine_mut().host.run_standard(standard) {
+            panic!("{} does not run: {why}", Commands::id(&standard));
+        }
+        self.settle();
+    }
+
     fn run_from<C: Commands>(&mut self, origin: crate::Origin, command: C) {
         self.start();
         let engine = self.engine_mut();
@@ -994,6 +1013,7 @@ impl TestApp {
             desk.keep_by(Some(Arc::clone(&self.versions) as Arc<dyn Keep>));
         }
         runtime.use_test_permissions();
+        runtime.asks_for_test = Some(Vec::new());
         runtime.look_by_hand();
         for key in self.streams.drain(..) {
             runtime.stand_in(key);
@@ -1038,7 +1058,7 @@ impl TestApp {
                 host.take_over(rehearsed, self.goes_on).map(|how| played = Some(how))
             }
             Some(windows) if panels.is_empty() => {
-                host.open_first(windows, self.asked.take().unwrap_or_default())
+                host.open_first(windows, self.asked.take().unwrap_or_default()).map(drop)
             }
             _ => {
                 host.start_motion_clock();
@@ -1475,6 +1495,17 @@ impl TestWindow<'_> {
     pub fn is_above(&self) -> bool {
         let engine = self.app.engine();
         engine.host.platform().is_above(engine.window())
+    }
+
+    /// The windows that share its frame as tabs, in the order of their tabs,
+    /// each by the number [`TestApp::window`] has it by. A window with a
+    /// frame of its own gives itself alone.
+    #[must_use]
+    pub fn tabs(&self) -> Vec<usize> {
+        let engine = self.app.engine();
+        let windows = engine.host.windows();
+        let place = |id| windows.iter().position(|window| window.window() == id);
+        engine.host.platform().tabs(engine.window()).into_iter().filter_map(place).collect()
     }
 
     /// Whether a game's view in it holds the pointer

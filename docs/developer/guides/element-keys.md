@@ -65,6 +65,7 @@ find a line, Enter picks it, and Escape leaves the choice as it was.
 | `password_field` | `PasswordField` | Enter submits the text |
 | `text_area` | `TextField` | Enter begins a new line |
 | `text_editor` | `TextField` | Enter begins a new line |
+| `code_editor` | `TextField` | Tab and Shift+Tab indent, and F6 leads out of it |
 | `number_field` | `SpinButton` | Up and Down change the number by a step |
 | `stepper` | `SpinButton` | Up and Down change the number by a step |
 | `combo_field` | `ComboBox` | Alt+Down shows the suggestions, Up and Down go through them, Enter takes one, Escape closes them |

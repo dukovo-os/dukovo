@@ -215,7 +215,10 @@ impl Atlas {
     /// The window around it.
     #[must_use]
     pub fn window(self) -> Window<Atlas> {
-        Window::new(self).size(SIZE.0, SIZE.1).min_size(LEAST.0, LEAST.1)
+        // Its tabs are of folders and are its own: a bar of windows over them
+        // would be a second row of tabs.
+        let window = Window::new(self).tabbing(Tabbing::Never);
+        window.size(SIZE.0, SIZE.1).min_size(LEAST.0, LEAST.1)
     }
 
     /// The same, which holds `place` for as long as it is open.

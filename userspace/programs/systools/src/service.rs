@@ -56,7 +56,7 @@ const USAGE: &str = "Usage: service list [--failed] [--json] [--timers]
        service NAME reload | --full-restart
        service NAME logs [log(1) options]
        service NAME enable | disable
-       service check [--brief] [NAME | FILE]... | new NAME | edit NAME
+       service check [--brief] [NAME | FILE]... | check --input NAME | new NAME | edit NAME
        service try NAME [--for SECONDS] | keep NAME | undo NAME
        service add NAME --container --spec JSON [--no-outbound] [--dry-run] [--json]
        service remove NAME [--forget] [--json]

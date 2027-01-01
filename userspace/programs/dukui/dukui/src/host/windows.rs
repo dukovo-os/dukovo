@@ -67,6 +67,9 @@ const PEEK: Duration = Duration::from_secs(1);
 pub(crate) enum AppAsk {
     /// Opens another window of the app's first kind (`app.new-window`).
     NewWindow,
+    /// Opens another beside the window, as a tab of its frame
+    /// (`window.new-tab`).
+    NewTab(PublicId),
     /// Opens the app's Preferences window, or brings it forward
     /// (`app.preferences`).
     Preferences,
@@ -96,6 +99,15 @@ pub(super) struct Opening {
     /// On whose behalf it comes forward; with none the window server
     /// shows it as a program's first.
     pub(super) claim: Option<Claim>,
+    /// The platform's window that it opens as the tab after.
+    pub(super) beside: Option<WindowId>,
+}
+
+impl Opening {
+    /// One on behalf of whom `claim` says.
+    pub(super) fn by(claim: Option<Claim>) -> Opening {
+        Opening { claim, ..Opening::default() }
+    }
 }
 
 impl<P: Platform> Common<P> {
@@ -193,6 +205,7 @@ impl<P: Platform> AppHost<P> {
             session: Session::default(),
             leaving: None,
             serving: None,
+            waiting: Vec::new(),
             service: Service::default(),
             first: None,
             inspecting: None,
@@ -237,7 +250,7 @@ impl<P: Platform> AppHost<P> {
         public: PublicId,
         root: InstanceId,
         spec: &WindowSpec,
-        Opening { owner, returning, claim }: Opening,
+        Opening { owner, returning, claim, beside }: Opening,
     ) -> Result<(), PlatformError> {
         let back = returning.is_some();
         let (lasting, place, here) = self.lasting(root, spec, returning);
@@ -246,7 +259,8 @@ impl<P: Platform> AppHost<P> {
             .and_then(|owner| self.windows.iter().find(|window| window.root == owner))
             .map(|window| (window.public, window.id));
         self.windows_changed();
-        let base = WindowOptions { name: named, claim, ..self.options.clone() };
+        let tabs = self.tab_group(root, spec, owner.is_some(), beside);
+        let base = WindowOptions { name: named, claim, tabs, ..self.options.clone() };
         let full = spec.opens_full(place.full_screen, back);
         let opened = WindowHost::open(&mut self.app, public, root, owner, (&base, spec), full);
         let mut window = match opened {
@@ -747,6 +761,7 @@ impl<P: Platform> AppHost<P> {
                 AppAsk::NewWindow => {
                     or_logged(self.open_own(OwnKind::First, Some(Claim::Person)));
                 }
+                AppAsk::NewTab(beside) => self.open_tab(beside),
                 AppAsk::Preferences => {
                     or_logged(self.open_own(OwnKind::Preferences, Some(Claim::Person)));
                 }
@@ -770,7 +785,7 @@ impl<P: Platform> AppHost<P> {
                 let root = make(&mut self.app.runtime);
                 let owner = from.filter(|_| spec.owned);
                 let claim = Some(claim_of(&origin));
-                let opening = Opening { owner, claim, returning: None };
+                let opening = Opening { owner, ..Opening::by(claim) };
                 or_logged(self.open_window(id, root, &spec, opening));
             }
             WindowCall::Focus { id, origin } => self.bring_forward(id, claim_of(&origin)),
@@ -803,6 +818,13 @@ impl<P: Platform> AppHost<P> {
                 {
                     window.enter();
                     window.replay(&mut self.app, false);
+                }
+            }
+            WindowCall::Standard(standard) => {
+                if let Some(window) =
+                    self.windows.iter_mut().find(|w| w.open && Some(w.root) == from)
+                {
+                    window.choose_standard(standard);
                 }
             }
             WindowCall::Close(None) => {
@@ -1324,9 +1346,11 @@ fn window_of(event: &Event) -> Option<WindowId> {
         | Event::Act { window, .. }
         | Event::Exported { window, .. }
         | Event::Drag { window, .. }
+        | Event::Tabs { window, .. }
         | Event::PointerHold { window, .. } => Some(*window),
         Event::Close(window)
         | Event::Free(window)
+        | Event::NewTab(window)
         | Event::AboutToShow(window)
         | Event::ShowCanceled(window) => Some(*window),
         Event::Pointer(pointer) => Some(pointer.window),

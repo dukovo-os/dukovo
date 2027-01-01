@@ -23,6 +23,13 @@ impl TestApp {
         self.open(Opened { files, ..Opened::default() }, Origin::Person);
     }
 
+    /// Opens `file` with the app at its line `line`, as `--line N` does.
+    pub fn open_file_at(&mut self, file: &TestFile, line: u32) {
+        let files = vec![FileRef::chosen(file.path().to_owned())];
+        let opened = Opened { files, ..Opened::default() };
+        self.request(Request { opened, line: Some(line), ..Request::default() });
+    }
+
     /// Opens the link `address` with the app, as one that was followed in
     /// another program by `by`: [`Origin::Person`], or a client or a page,
     /// whose mark what the app then changes carries. An app the test has
@@ -52,7 +59,10 @@ impl TestApp {
 
     /// Asks the app to open `opened`, on behalf of `by`.
     pub(crate) fn open(&mut self, opened: Opened, by: Origin) {
-        let request = Request { opened, by, ..Request::default() };
+        self.request(Request { opened, by, ..Request::default() });
+    }
+
+    fn request(&mut self, request: Request) {
         if self.waiting.is_some() {
             self.asked = Some(request);
             self.start();

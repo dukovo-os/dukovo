@@ -149,7 +149,7 @@ pub(super) fn run(mut app: App) -> io::Result<()> {
             }
             host.take_over(rehearsed, GoesOn::AsNext).map(drop)
         }
-        None => host.open_first(windows, Request::default()),
+        None => host.open_first(windows, Request::default()).map(drop),
     };
     opened.map_err(io::Error::other)?;
     if to.is_none() {

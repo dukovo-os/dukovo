@@ -42,6 +42,9 @@
 
 #[cfg(test)]
 mod across_tests;
+mod administrator;
+#[cfg(test)]
+mod administrator_tests;
 mod app;
 #[cfg(test)]
 mod app_host_tests;
@@ -175,6 +178,8 @@ mod surface_input_tests;
 #[cfg(test)]
 mod surface_tests;
 #[cfg(test)]
+mod tabs_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod time_tests;
@@ -197,6 +202,8 @@ mod windows_tests;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
+pub use administrator::AdministratorQuestion;
+pub(crate) use administrator::Before;
 pub use app::{TestApp, TestWindow, advanced};
 pub use chains::{ChainMark, ChainRecord, OpenedLink};
 pub use contrast::{assert_shape_shows, assert_words_read};

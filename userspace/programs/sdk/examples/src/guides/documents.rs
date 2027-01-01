@@ -197,5 +197,6 @@ fn it_begins_with_what_was_open_last() {
 #[test]
 fn the_manual_page_shows_this_code() {
     let page = include_str!("../../../../../../docs/man/dukui-documents.7.scd");
-    super::shows_only(page, include_str!("documents.rs"));
+    let letters = include_str!("../reference/files/letters.rs");
+    super::shows_only(page, &[include_str!("documents.rs"), letters].concat());
 }

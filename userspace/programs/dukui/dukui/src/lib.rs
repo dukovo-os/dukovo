@@ -223,6 +223,10 @@ pub use controls::{
     text_editor, text_field, toggle, token_field,
 };
 pub use controls::{
+    CodeEditor, Decoration, Decorations, Diagnostic, Diagnostics, Folds, GutterMark, GutterMarks,
+    Indent, Severity, code_editor,
+};
+pub use controls::{
     CommandBar, Crumb, Divider, InfoBar, InfoKind, IntoBarEntries, KeepVisible, Kept, NavItem,
     NavPane, Page, Tab, breadcrumb, disclosure, divider, info_bar, nav_group, nav_item, nav_pane,
     nav_pane_within, nav_section, pages, tab, tabs,
@@ -237,7 +241,7 @@ pub use dialog::{Dialog, dialog, sheet, task_dialog};
 pub use document::{
     Autosave, Doc, DocChange, DocEdit, DocRead, DocState, Document, DocumentError, DocumentReader,
     DocumentWriter, Edit, EditKind, Loaded, Package, PackageWriter, RecentDocument, StartCommand,
-    StartPage, TextDocument, ToOpen, doc_changes, recent_documents,
+    StartPage, SystemFile, TextDocument, ToOpen, doc_changes, doc_states, recent_documents,
 };
 pub use dukui_actions_protocol::ClientApp;
 pub use dukui_macros::{
@@ -248,8 +252,9 @@ pub use dukui_text::{BRAND_FAMILY, Numerals, TextAlign, TextStyle, Truncate, Wei
 pub use element::{Element, IntoElement, memo};
 pub use error::{Error, Result};
 pub use file::{
-    Access, FileChange, FileError, FileErrorKind, FileHandle, FileInfo, FileKind, FileRef,
-    FileToken, Files, READ_MOST, RelativePath,
+    Access, FileChange, FileCheck, FileError, FileErrorKind, FileHandle, FileInfo, FileKind,
+    FileMistake, FileRef, FileSaving, FileToken, Files, NeverSaved, NotChecked, NotSaved,
+    READ_MOST, RelativePath, SavedAsAdministrator,
 };
 pub use game_keys::GameKeys;
 pub use gesture::{Gesture, LongPress, Pan, Panned, long_press, long_press_at, pan};

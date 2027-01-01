@@ -47,6 +47,11 @@ the same.
 {{#include ../../../userspace/programs/dukui/dukui/examples/groceries.rs:model}}
 ```
 
+Where what `acts_on` adds shows an argument better than its own line would,
+as the lines before and after a change show the passages it replaces,
+`on.instead_of("passages")` leaves that line out. The yes is held to the
+argument all the same.
+
 ## Queries and prompts
 
 Queries answer a client's questions, and prompts offer it a task to start

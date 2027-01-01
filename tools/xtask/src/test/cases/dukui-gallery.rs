@@ -29,6 +29,7 @@ title() { case $1 in
   buttons) echo Buttons ;;
   text) echo Text ;;
   fields) echo Fields ;;
+  code) echo Editor of code ;;
   choices) echo Choices ;;
   sliders) echo Sliders and progress ;;
   display) echo Display ;;
@@ -91,11 +92,12 @@ pub fn make_disk(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> {
 }
 
 /// The page names the gallery has, in the sidebar's order.
-const PAGES: [&str; 14] = [
+const PAGES: [&str; 15] = [
     "welcome",
     "buttons",
     "text",
     "fields",
+    "code",
     "choices",
     "sliders",
     "display",

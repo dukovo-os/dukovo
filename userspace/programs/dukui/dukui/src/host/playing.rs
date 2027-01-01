@@ -88,7 +88,8 @@ impl Playing {
                 | WindowCall::Focus { .. }
                 | WindowCall::TakeKeyboard { .. }
                 | WindowCall::Undo
-                | WindowCall::Palette => {}
+                | WindowCall::Palette
+                | WindowCall::Standard(_) => {}
             }
         }
     }
@@ -113,7 +114,7 @@ impl Playing {
         self.windows.push(Shown {
             public: id,
             root,
-            spec,
+            spec: *spec,
             opening: Opening { owner, ..Opening::default() },
         });
     }
@@ -335,7 +336,7 @@ impl<P: Platform> AppHost<P> {
                 let saved = toml::from_str(window).map_err(|_| Misfit::NoWindow)?;
                 let (made, returning) = self.window_again(saved).ok_or(Misfit::NoWindow)?;
                 let returning = Some(returning);
-                return Ok((made, Opening { owner, returning, claim: None }));
+                return Ok((made, Opening { owner, returning, ..Opening::default() }));
             }
         };
         Ok((made, Opening::default()))

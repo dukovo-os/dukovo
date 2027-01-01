@@ -77,9 +77,9 @@ pub(crate) enum Cmd {
     KeepMine,
     /// The file may lose what its kind, with this name, cannot hold.
     Flatten(Text),
-    /// The app's own command that puts right why the document could not be
-    /// written, with its label.
-    Fix(Text),
+    /// The app's own command, of this place among those that help where the
+    /// document could not be written, with its label.
+    Fix(usize, Text),
     /// The file read again is as it was before.
     Undo,
     SaveOwn,
@@ -88,6 +88,17 @@ pub(crate) enum Cmd {
     SaveAgain,
     /// The person has read what the window says.
     Dismiss,
+    /// What the program that reads the file cannot use is saved all the same.
+    SaveAnyway,
+    GoToMistake,
+    /// Copies the command that has the program take the file up.
+    CopyCommand,
+    /// An administrator is asked to let the file be as it was.
+    Unsave,
+    /// The person has read that a file of the system's was saved.
+    DismissSaved,
+    /// The window is to show this line, to which another program led.
+    ToLine(u32),
 
     /// The window stays, and what was asked goes.
     Back,
@@ -162,13 +173,19 @@ impl Commands for Cmd {
         "dukui-document.use-theirs" => UseTheirs,
         "dukui-document.keep-mine" => KeepMine,
         "dukui-document.flatten" => Flatten(kind),
-        "dukui-document.fix" => Fix(label),
+        "dukui-document.fix" => Fix(place, label),
         "dukui-document.undo-reload" => Undo,
         "dukui-document.save-own" => SaveOwn,
         "dukui-document.put-back" => PutBack,
         "dukui-document.was-put-back" => WasPutBack(went),
         "dukui-document.save-again" => SaveAgain,
         "dukui-document.dismiss" => Dismiss,
+        "dukui-document.save-anyway" => SaveAnyway,
+        "dukui-document.go-to-mistake" => GoToMistake,
+        "dukui-document.copy-command" => CopyCommand,
+        "dukui-document.unsave" => Unsave,
+        "dukui-document.dismiss-saved" => DismissSaved,
+        "dukui-document.to-line" => ToLine(line),
         "dukui-document.back" => Back,
         "dukui-document.save-and-close" => SaveAndClose(way),
         "dukui-document.leave-out" => LeaveOut { untitled },
@@ -199,12 +216,17 @@ impl Commands for Cmd {
             | Cmd::UseTheirs
             | Cmd::KeepMine
             | Cmd::Flatten(_)
-            | Cmd::Fix(_)
+            | Cmd::Fix(..)
             | Cmd::Undo
             | Cmd::SaveOwn
             | Cmd::PutBack
             | Cmd::SaveAgain
             | Cmd::Dismiss
+            | Cmd::SaveAnyway
+            | Cmd::GoToMistake
+            | Cmd::CopyCommand
+            | Cmd::Unsave
+            | Cmd::DismissSaved
             | Cmd::Back
             | Cmd::SaveAndClose(_)
             | Cmd::Restore
@@ -221,6 +243,7 @@ impl Commands for Cmd {
             | Cmd::TitleLeft
             | Cmd::Chosen(_)
             | Cmd::GoTo(_)
+            | Cmd::ToLine(_)
             | Cmd::SaveTo(_)
             | Cmd::ExportTo(_)
             | Cmd::Exported(..)
@@ -235,7 +258,7 @@ impl Commands for Cmd {
 
     fn message(&self) -> Option<Text> {
         Some(match self {
-            Cmd::Fix(label) => label.clone(),
+            Cmd::Fix(_, label) => label.clone(),
             Cmd::Flatten(kind) => message("flatten").arg("kind", kind.clone()),
             Cmd::SaveAndClose(Way::Save) => message("save-now"),
             Cmd::SaveAndClose(Way::SaveAs) => message("save-now-as"),

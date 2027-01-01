@@ -222,7 +222,8 @@ impl Windows {
                 frame: frame.map(Into::into),
                 fills,
                 minimized: framed.minimized,
-                group: self.kept_group(&framed.window),
+                group: self.kept_group(self.front_tab(&framed.window)),
+                tab: self.kept_tab(&framed.window),
                 above: TitleBar::of(&framed.window).above_by_person(),
                 everywhere: framed.everywhere(),
             };

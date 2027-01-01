@@ -6,6 +6,7 @@
 pub mod bars;
 pub mod buttons;
 pub mod choices;
+
 pub mod containers;
 pub mod display;
 pub mod drawing;
@@ -17,6 +18,7 @@ pub mod numbers;
 #[path = "../../../dukui/tests/custom_widget/rating.rs"]
 mod rating;
 pub mod sliders;
+pub mod source;
 pub mod text;
 pub mod welcome;
 

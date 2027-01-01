@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "jobs.toml",
+  "description": "The system's default for people's jobs while they are signed out.",
+  "type": "object",
+  "properties": {
+    "keep_running": {
+      "title": "Keep running",
+      "description": "Whether people's jobs (crontab and at) run while their owner is signed out, unless they chose otherwise. Root's jobs always run.",
+      "type": "boolean"
+    }
+  },
+  "additionalProperties": false,
+  "required": ["keep_running"]
+}

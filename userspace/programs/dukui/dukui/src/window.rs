@@ -76,9 +76,9 @@ pub enum FirstClick {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Tabbing {
-    /// Follows the person's setting for opening windows as tabs: never, in
-    /// full screen, or always. The default of `Normal` and `Document`
-    /// windows.
+    /// Follows the person: the window has a frame of its own until they open
+    /// a new tab beside it or merge the app's windows. The default of
+    /// `Normal` and `Document` windows.
     Automatic,
     /// Opens as a tab of the window the person is working in.
     Preferred,
@@ -196,8 +196,10 @@ pub(crate) struct WindowSpec {
     pub(crate) first_click: FirstClick,
     pub(crate) extend_glass: bool,
     pub(crate) tabbing: Tabbing,
-    /// The group it tabs with; none for the windows of its factory.
+    /// The group it tabs with; none for the windows of its component.
     pub(crate) tab_group: Option<String>,
+    /// Whether the bar of tabs shows for one tab too.
+    pub(crate) tab_bar: bool,
     pub(crate) unique: Option<UniqueKey>,
     /// Whether it belongs to the window that opens it.
     pub(crate) owned: bool,
@@ -251,6 +253,7 @@ impl Default for WindowSpec {
             extend_glass: false,
             tabbing: Tabbing::Automatic,
             tab_group: None,
+            tab_bar: false,
             unique: None,
             owned: false,
             panel: None,
@@ -397,12 +400,22 @@ impl<C: Component> Window<C> {
         self
     }
 
-    /// The group of windows this one tabs with, for an app that makes one
-    /// kind of window from several factories. Without one, windows made by
-    /// the same factory tab together.
+    /// The group of windows this one tabs with, for an app whose windows of
+    /// several components go together. Without one, windows of the same
+    /// component tab together.
     #[must_use]
     pub fn tab_group(mut self, name: impl Into<String>) -> Window<C> {
         self.options.tab_group = Some(name.into());
+        self
+    }
+
+    /// The bar of tabs shows while the window is the only tab of its frame
+    /// too, for an app whose windows are the documents of one place, as an
+    /// editor's are: its button for a new tab is there from the first, and
+    /// the window goes among others by its tab.
+    #[must_use]
+    pub fn tab_bar(mut self) -> Window<C> {
+        self.options.tab_bar = true;
         self
     }
 
@@ -514,7 +527,7 @@ pub(crate) enum WindowCall {
     /// Opens the window `id`, whose root `make` starts. Its owner, for an
     /// `.owned()` window, is the window of the component that asked; a
     /// model has none.
-    Open { id: WindowId, make: MakeRoot, spec: WindowSpec, origin: Origin },
+    Open { id: WindowId, make: MakeRoot, spec: Box<WindowSpec>, origin: Origin },
     /// Brings the open window `id` forward. In front only in a chain
     /// the person began, as a window that opens
     /// ([`claim_of`]).
@@ -529,6 +542,9 @@ pub(crate) enum WindowCall {
     /// Undoes the last step of the asking component's window, as the
     /// person's Undo does.
     Undo,
+    /// Runs a standard command where the keyboard is in the asking
+    /// component's window, as its key does.
+    Standard(crate::Standard),
     /// Closes the window `id` as the person's close does, through its
     /// Close command if it has one; or, with `None`, the asking
     /// component's own window, at once, as that command does.
@@ -557,6 +573,7 @@ impl fmt::Debug for WindowCall {
             WindowCall::Palette => f.write_str("Palette"),
             WindowCall::Rekey(key) => f.debug_tuple("Rekey").field(key).finish(),
             WindowCall::Undo => f.write_str("Undo"),
+            WindowCall::Standard(standard) => f.debug_tuple("Standard").field(standard).finish(),
             WindowCall::TakeKeyboard { origin } => {
                 f.debug_struct("TakeKeyboard").field("origin", origin).finish()
             }

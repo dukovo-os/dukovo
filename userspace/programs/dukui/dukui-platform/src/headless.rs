@@ -58,14 +58,15 @@ use crate::shell::{PanelManner, PanelPlace, Pictured, ShellRequest};
 use crate::{
     Area, BarRoom, Claim, Clipboard, CursorShape, DragOut, DropEffect, Event, Frame, FrameAct,
     FrameState, Hints, Interest, Limits, Look, OverFrame, Placement, Platform, PlatformError, Rect,
-    Role, Shortcut, Size, Spots, Stale, TextInputEvent, TextInputState, Wait, Why, WindowAnswer,
-    WindowId, WindowOptions, WindowState, look_among,
+    Role, Shortcut, Size, Spots, Stale, TabAct, TabGroup, TextInputEvent, TextInputState, Wait,
+    Why, WindowAnswer, WindowId, WindowOptions, WindowState, look_among,
 };
 
 mod drag;
 mod panels;
 mod pointer_lock;
 mod popups;
+mod tabs;
 
 pub use drag::Brought;
 
@@ -125,6 +126,8 @@ struct Screenless {
     shares_bar: bool,
     bar_rows: u32,
     over: OverFrame,
+    /// Which windows it goes with as tabs.
+    tabs: Option<TabGroup>,
     /// What its taskbar button was told.
     progress: Option<f64>,
     attention: bool,
@@ -301,6 +304,9 @@ pub struct Headless {
     /// What the apps asked for the frames of their windows.
     frame_acts: Vec<(WindowId, FrameAct)>,
 
+    /// The windows that share a frame as tabs.
+    frames: tabs::Frames,
+
     /// The drag that is under way, the app's or another program's.
     drag: Option<drag::Drag>,
     /// The window with the keyboard, which the app last brought forward or
@@ -373,6 +379,7 @@ impl Headless {
             moves_popups: true,
             title_bars: None,
             frame_acts: Vec::new(),
+            frames: tabs::Frames::default(),
             drag: None,
             active: None,
             claims: BTreeMap::new(),
@@ -788,8 +795,10 @@ impl Headless {
     /// is for the app to choose.
     fn tell(&mut self, window: WindowId, size: Option<Size>) {
         let Some(screenless) = self.windows.get(&window) else { return };
+        let behind = self.frames.is_behind(window);
         let state = WindowState {
-            active: true,
+            active: !behind,
+            suspended: behind,
             above: screenless.above,
             fullscreen: screenless.before_full.is_some(),
             frame: FrameState {
@@ -801,6 +810,7 @@ impl Headless {
         };
         let scale = self.scale;
         self.events.push_back(Event::Configure { window, size, state, scale, serial: None });
+        self.frame_changed(window);
     }
 
     fn window_mut(&mut self, window: WindowId) -> Result<&mut Screenless, PlatformError> {
@@ -929,6 +939,7 @@ impl Platform for Headless {
             shares_bar: false,
             bar_rows: 0,
             over: OverFrame::default(),
+            tabs: options.tabs.clone().filter(|_| options.role == Role::Toplevel),
             progress: None,
             attention: false,
         };
@@ -952,13 +963,16 @@ impl Platform for Headless {
             return Ok(window);
         }
         self.configure(window, options.size);
+        if options.role == Role::Toplevel {
+            self.open_as_tab(window, options.tabs.as_ref());
+        }
         Ok(window)
     }
 
     fn close(&mut self, window: WindowId) {
         self.drag_window_closed(window);
         self.return_keyboard(window);
-        self.windows.remove(&window);
+        self.leaves_tabs(window);
         self.text_inputs.remove(&window);
         self.every_key.remove(&window);
         self.pointer_lock.forget(window);
@@ -1015,6 +1029,7 @@ impl Platform for Headless {
 
     fn set_hints(&mut self, window: WindowId, hints: Hints) -> Result<(), PlatformError> {
         self.toplevel_mut(window)?.hints = hints;
+        self.part_strangers(window);
         Ok(())
     }
 
@@ -1022,6 +1037,10 @@ impl Platform for Headless {
         self.toplevel_mut(window)?.asks_bar = share;
         self.settle_bar(window);
         Ok(())
+    }
+
+    fn act_on_tabs(&mut self, window: WindowId, act: TabAct) -> Result<(), PlatformError> {
+        self.ask_of_tabs(window, act)
     }
 
     fn set_over_frame(&mut self, window: WindowId, over: OverFrame) -> Result<(), PlatformError> {
@@ -1227,6 +1246,7 @@ impl Platform for Headless {
             self.push(Event::Focus { window: before, focused: false });
         }
         self.push(Event::Focus { window, focused: true });
+        self.frames.used(window);
         Ok(())
     }
 

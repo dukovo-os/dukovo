@@ -1348,6 +1348,24 @@ fn an_item_shows_the_keys_it_is_given_as_the_app_runs_in_place_of_its_command_s(
 }
 
 #[test]
+fn a_hint_shows_in_place_of_the_keys_and_the_reader_says_it() {
+    let menu = menu::Menu::<Files>::untitled(|entries| {
+        entries.push(menu::item(Files).hint(Text::verbatim("found by itself")));
+    });
+    let mut window = WindowTree::new(Env::for_tests());
+    window.show(&content(&menu.specs, &Link::new(), &Translations::english(), true));
+    window.layout(Size::new(300.0, 100.0));
+    let mut nodes = window.access_nodes();
+    let mut said = Vec::new();
+    while let Some(node) = nodes.pop() {
+        assert_eq!(node.node.shortcut(), None);
+        said.extend(node.node.description().cloned());
+        nodes.extend(node.children);
+    }
+    assert_eq!(said, [Text::verbatim("found by itself")]);
+}
+
+#[test]
 fn a_submenu_s_arrow_is_at_the_end_of_its_row_and_a_line_parts_marks_from_labels() {
     for direction in [Direction::LeftToRight, Direction::RightToLeft] {
         let mut window = drawn_menu(direction);

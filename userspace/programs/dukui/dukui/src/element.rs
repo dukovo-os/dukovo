@@ -154,6 +154,12 @@ pub(crate) trait ElementKind: Any {
         None
     }
 
+    /// The standard command of the window's own that it shows and runs, which
+    /// is no offer of the command: Undo or Redo in a command bar.
+    fn standard(&self) -> Option<crate::Standard> {
+        None
+    }
+
     /// Whether it shows the label of its [`command`](ElementKind::command)
     /// where the view gives it no content of its own, so that a tooltip has
     /// no need to.

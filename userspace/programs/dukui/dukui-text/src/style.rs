@@ -8,6 +8,7 @@
 
 use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
+use std::num::NonZeroU8;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -134,6 +135,14 @@ pub struct Options {
     /// The ranges of the text, in bytes, that have a weight other than its
     /// style's. One that does not begin and end on a character is ignored.
     pub weights: Vec<(Range<usize>, Weight)>,
+    /// How many columns, each as wide as a digit, there are from one tab
+    /// stop to the next, for text set as code: a tab ends at the next stop,
+    /// and the lines a wrapped line goes on in keep its indentation. `None`
+    /// sets the text as prose, where a tab is a space.
+    pub tab_stops: Option<NonZeroU8>,
+    /// Whether the text is a part of a longer one, which reads as `direction`
+    /// says whatever the letters of the part are.
+    pub is_part: bool,
 }
 
 impl Options {
@@ -227,6 +236,17 @@ impl TextStyle {
         let px = px.clamp(0.0, LARGEST_SIZE);
         self.line_height = if self.size > 0.0 { self.line_height * px / self.size } else { px };
         self.size = px;
+        self
+    }
+
+    /// With its lines `times` as high as they are, for the space between
+    /// them that a person reads best with: from 0.8 to 2, and one that is not
+    /// a number leaves them as they were.
+    #[must_use]
+    pub fn taller_lines(mut self, times: f32) -> Self {
+        if !times.is_nan() {
+            self.line_height *= times.clamp(0.8, 2.0);
+        }
         self
     }
 

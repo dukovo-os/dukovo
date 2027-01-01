@@ -359,7 +359,11 @@ impl WindowHost {
                 }
                 self.tree.show_ring(false);
                 self.keys.used = false;
-                self.tree.focus_pressed(&chain);
+                // A card takes the pointer and not the keyboard: its button
+                // leaves the person in what the card is about.
+                if !self.pointer_in_card() {
+                    self.tree.focus_pressed(&chain);
+                }
                 self.pressed_outside_field(&chain);
                 let pressed = self.pointer.pressed.take();
                 let first = pressed.is_none();

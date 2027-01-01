@@ -222,6 +222,7 @@ fn play_authd(
             AskedOfAuthd::Running(_) => stream.write_all(b"ok\n").unwrap(),
             AskedOfAuthd::Shared(news) => panic!("nothing is shared here: {news:?}"),
             AskedOfAuthd::Bundled => panic!("no app is asked about here"),
+            AskedOfAuthd::Write { .. } => panic!("no app has a file here"),
             AskedOfAuthd::Allow { program } => {
                 assert_eq!(program, 7);
                 let [plan, reports, words]: [OwnedFd; 3] = given.try_into().unwrap();

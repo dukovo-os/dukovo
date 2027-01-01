@@ -30,7 +30,7 @@ use crate::command::{Commands, Uses};
 use crate::controls::button::button;
 use crate::controls::look::{at_start, control_height, from_start, paint_icon, text_options};
 use crate::element::{Element, ElementKind, IntoElement, Kind, MadeAt};
-use crate::layout::{Align, Arrangement, arrange};
+use crate::layout::{Align, Arrangement, Space, arrange};
 use crate::render::Painter;
 use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx,
@@ -110,7 +110,7 @@ impl InfoKind {
 pub struct InfoBar<C> {
     kind: InfoKind,
     text: Text,
-    button: Option<Element<C>>,
+    buttons: Vec<Element<C>>,
     /// Where the app's code made it.
     made: MadeAt,
 }
@@ -118,17 +118,18 @@ pub struct InfoBar<C> {
 /// A bar of the given `kind` that says `text`.
 #[track_caller]
 pub fn info_bar<C>(kind: InfoKind, text: impl Into<Text>) -> InfoBar<C> {
-    InfoBar { kind, text: text.into(), button: None, made: MadeAt::here() }
+    InfoBar { kind, text: text.into(), buttons: Vec::new(), made: MadeAt::here() }
 }
 
 impl<C> InfoBar<C> {
-    /// Gives the bar a button that sends `command`, such as Try Again.
+    /// Gives the bar a button that sends `command`, such as Try Again. A
+    /// second one stands after the first.
     #[must_use]
     pub fn command<G: Commands>(mut self, command: G) -> InfoBar<C>
     where
         C: Uses<G>,
     {
-        self.button = Some(button(command).into_element());
+        self.buttons.push(button(command).into_element());
         self
     }
 }
@@ -160,8 +161,13 @@ impl<C> IntoElement<C> for InfoBar<C> {
         let made = self.made;
         let (kind, text) = (self.kind, self.text);
         let kind = InfoBarKind { kind, lead: None, text, region: false, strip: false };
-        Element::new(Kind::Widget(Rc::new(kind)), self.button.into_iter().collect(), false)
-            .made(made)
+        let mut buttons = self.buttons;
+        if buttons.len() > 1 {
+            // They wrap where the bar is narrow.
+            let together = arrange(Arrangement::Wrap, buttons).spacing(Space::Related);
+            buttons = vec![together];
+        }
+        Element::new(Kind::Widget(Rc::new(kind)), buttons, false).made(made)
     }
 }
 

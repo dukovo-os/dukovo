@@ -83,7 +83,7 @@ pub(crate) use layer::{pixels, record, rows, thumb_layer};
 #[cfg(feature = "preview")]
 pub(crate) use position::PageTurn;
 pub use position::{Edge, ScrollPosition, Snap};
-pub(crate) use position::{ScrollOptions, Told, next_page};
+pub(crate) use position::{MOVING_EVERY, ScrollOptions, Told, next_page};
 pub(crate) use stride::Stride;
 
 /// How far a length may pass another before it counts as larger.

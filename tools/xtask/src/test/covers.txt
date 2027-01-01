@@ -480,6 +480,10 @@ cloud-config userspace/programs/systools/src/rdisk.rs userspace/programs/systool
 cloud-config userspace/programs/systools/src/netd.rs
 cloud-metadata userspace/programs/systools/src/cloud.rs userspace/programs/systools/src/cloud/
 cloud-metadata userspace/defaults/spark/services/cloud-setup.toml
+code-service userspace/programs/code-parser/ userspace/programs/coded/ userspace/programs/code-test/
+code-service userspace/programs/dukui/dukui-code/ userspace/programs/dukui/dukui-code-protocol/
+code-service userspace/programs/dukui/dukui/src/document/ userspace/programs/sysapi/src/walls.rs
+code-service userspace/defaults/spark/services/coded.toml
 console-access kernel/lib/fbcon/ tools/xtask/src/screen.rs userspace/defaults/console/
 console-access userspace/programs/consoled/ userspace/programs/systools/src/reader.rs
 console-screens kernel/lib/display/ kernel/radix/src/display/ kernel/drivers/virtio/ userspace/programs/display/
@@ -884,6 +888,13 @@ dukui-gallery kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xke
 dukui-gallery userspace/programs/sysapi/src/memory.rs userspace/programs/sysapi/src/memory/ kernel/radix/src/user/memory/
 dukui-gallery userspace/programs/patches/smithay-0.7.0.patch userspace/programs/patches/crates.toml
 dukui-gallery tools/xtask/src/userspace.rs tools/xtask/src/test/cases/dukui-gallery.rs tools/xtask/src/test/cases/dukui-window.rs tools/xtask/src/test/cases/desktop-windows.rs
+window-tabs userspace/programs/windowd/ userspace/programs/window-protocols/ userspace/programs/dukui/ userspace/programs/consoled/
+window-tabs userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
+window-tabs kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/ kernel/radix/src/fs/kmsg.rs
+window-tabs kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/ userspace/programs/window-frame/
+window-tabs userspace/programs/sysapi/src/memory.rs userspace/programs/sysapi/src/memory/ kernel/radix/src/user/memory/
+window-tabs userspace/programs/patches/smithay-0.7.0.patch userspace/programs/patches/crates.toml
+window-tabs tools/xtask/src/userspace.rs tools/xtask/src/test/cases/window-tabs.rs tools/xtask/src/test/cases/dukui-window.rs tools/xtask/src/test/cases/desktop-windows.rs
 dukui-reader-v2 userspace/programs/desktop-reader/ userspace/programs/reading/ userspace/programs/terminal/ ports/jetbrains-mono/ tools/xtask/src/userspace.rs
 dukui-reader-v2 userspace/programs/windowd/ userspace/programs/window-test/ userspace/programs/consoled/ userspace/programs/window-protocols/
 dukui-reader-v2 userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
@@ -1705,6 +1716,14 @@ storage-uas kernel/fs/block/ userspace/storage/
 storage-usb kernel/drivers/scsi/ kernel/drivers/usb/ kernel/drivers/usbhc/ kernel/drivers/xhci/
 storage-usb kernel/fs/block/ userspace/storage/
 swap kernel/mm/ userspace/posix/swaptest.c userspace/programs/systools/src/swap.rs
+text-editor userspace/programs/text/ userspace/programs/dukui/dukui/src/controls/field/ userspace/programs/dukui/dukui-code/
+text-editor userspace/programs/dukui/dukui/src/launch/ userspace/programs/dukui/dukui/src/file/ userspace/programs/file-kit/
+text-editor userspace/programs/launchers/ userspace/launchers/ userspace/programs/systools/src/open.rs userspace/programs/systools/src/open/
+text-editor userspace/programs/windowd/ tools/xtask/src/bundles/system.rs
+text-system-file userspace/programs/docd/ userspace/programs/file-work/ userspace/programs/file-job/
+text-system-file userspace/programs/systools/src/authd/ userspace/programs/systools/src/authd.rs
+text-system-file userspace/programs/systools/src/servicefiles.rs userspace/programs/sessiond/
+text-system-file userspace/programs/dukui/dukui/ userspace/programs/dukui/dukui-test/
 timers userspace/programs/systools/src/timerd.rs userspace/programs/systools/src/timerd/
 timers userspace/spark/tests/services/timers/ userspace/programs/manifest/
 timers userspace/defaults/spark/services/timerd.toml userspace/programs/systools/src/service.rs

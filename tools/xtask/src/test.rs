@@ -682,6 +682,10 @@ const DUKUI_TIME_FILES: u8 = 72;
 /// ([`cases::dukui_gallery::make_disk`]).
 const DUKUI_GALLERY_FILES: u8 = 73;
 
+/// [`Disk::fat`] for the same programs with the script of the `window-tabs`
+/// test ([`cases::window_tabs::make_disk`]).
+const WINDOW_TABS_FILES: u8 = 86;
+
 /// [`Disk::fat`] for the bundle of the app of notes of the `dukui-actions`
 /// test ([`cases::dukui_actions::make_disk`]).
 const DUKUI_ACTIONS_FILES: u8 = 74;
@@ -689,6 +693,10 @@ const DUKUI_ACTIONS_FILES: u8 = 74;
 /// [`Disk::fat`] for the bundle of the app `slips` of the `atlas-apps` test
 /// ([`cases::atlas_apps::make_disk`]).
 const ATLAS_APPS_FILES: u8 = 83;
+
+/// [`Disk::fat`] for the bundle of the app `mends` of the `text-system-file`
+/// test ([`cases::text_system_file::make_disk`]).
+const TEXT_SYSTEM_FILES: u8 = 87;
 
 /// [`Disk::fat`] for the programs of [`DUKUI_FILES`] with the script of the
 /// `desktop-restart` test ([`cases::desktop_restart::make_disk`]).
@@ -2328,6 +2336,7 @@ fn needs_dukui_programs(case: &Case) -> bool {
                 | DUKUI_WIDGETS_FILES
                 | SDK_TRACE_FILES
                 | SDK_WATCH_FILES
+                | WINDOW_TABS_FILES
         )
     })
 }
@@ -6518,8 +6527,18 @@ fn make_disks(
             made.push(image);
             continue;
         }
+        if disk.fat == TEXT_SYSTEM_FILES {
+            cases::text_system_file::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
         if disk.fat == DUKUI_GALLERY_FILES {
             cases::dukui_gallery::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == WINDOW_TABS_FILES {
+            cases::window_tabs::make_disk(ctx, disk, &image.path)?;
             made.push(image);
             continue;
         }
@@ -14408,7 +14427,8 @@ mod tests {
         let mut seconds: Vec<u32> = cases.iter().map(|case| case_seconds(case)).collect();
         let place = cases.iter().position(|case| case.name == "desktop-yours").unwrap();
         assert!(needs_dukui_programs(cases[place]));
-        for measured in 1..=300 {
+        // Beyond that they take more than an even share, and are shared out.
+        for measured in 1..=200 {
             seconds[place] = measured;
             let shard_of = shards_of(&cases, &seconds, affected::MOST_PARTS);
             let builds = |&(case, _): &(&&Case, usize)| needs_dukui_programs(case);

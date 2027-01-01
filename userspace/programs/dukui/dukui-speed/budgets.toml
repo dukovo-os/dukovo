@@ -262,12 +262,12 @@ read = 1_373_315
 window = 303_660_253
 
 [rows.start_counter]
-why = "Every app has what the window of a game needs: sprites, layers that are drawn by parts, a loop with a fixed step, held keys and full screen; its program is larger by as much"
+why = "A window says which windows it shares a frame with and hears its place among their tabs, and the window server keeps that frame; the program is smaller without its symbol table"
 [rows.start_counter.counted]
-machine = 59_124_009
-program = 34_593_160
-read = 687_790
-window = 51_519_044
+machine = 60_446_527
+program = 30_778_336
+read = 687_846
+window = 52_141_240
 
 [rows.start_editor]
 why = "Every app has what the window of a game needs: sprites, layers that are drawn by parts, a loop with a fixed step, held keys and full screen; its program is larger by as much"

@@ -42,7 +42,7 @@ use super::frame::{
     AREA_LINES, DRAFT_PAD, NATURAL_WIDTH, NoteKind, Notes, PAD_X, PAD_Y, free_before, ink,
     paint_box, text_box,
 };
-use super::input::{Input, Outcome, PASTE_CUT, PASTE_MOST, Rules, on_one_line};
+use super::input::{Input, Outcome, PASTE_CUT, PASTE_MOST, Plain, Rules, on_one_line};
 use super::number::Numbers;
 use super::steps::{FieldState, Steps};
 use super::suggestions::{
@@ -1294,7 +1294,7 @@ impl<V: Value> AnyWidget for LineWidget<V> {
                     painter,
                     outer,
                     ink(cx, self.shown.available),
-                    &[],
+                    &Plain,
                     self.focused,
                 ),
             }

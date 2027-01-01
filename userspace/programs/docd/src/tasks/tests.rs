@@ -18,13 +18,16 @@ use file_work::wire::{BESIDE_MAX, Reader};
 use launchers::openers::{self, Opener, Openers, Step};
 
 use super::*;
+use crate::authd::Authd;
 use crate::bundled::Bundled;
+use crate::checks::Checks;
 use crate::documents::{Common, tidy};
 use crate::drafts::Drafts;
 use crate::hands::{Entry, Hands};
 use crate::kept::Changed;
 use crate::kept::tests::Folder;
 use crate::recent::Recents;
+use crate::saving::Saves;
 use crate::versions;
 use crate::who::App;
 
@@ -103,7 +106,10 @@ impl World {
             Ok(ours)
         });
         let versions = versions::Versions::new(versions::tests::given(&root));
-        let handing = Handing { common, bundled: Arc::new(bundled), versions };
+        let authd = Authd::at(&folder.0.join("authd"));
+        let saves = Saves::new(authd, &common.home);
+        let checks = Checks::default();
+        let handing = Handing { common, bundled: Arc::new(bundled), saves, checks, versions };
         World { folder, handing, _changed: Mutex::new(hears) }
     }
 

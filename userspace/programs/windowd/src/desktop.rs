@@ -773,6 +773,7 @@ where
         let (places, wrong) = Places::read(file, again_at, desks_stay);
         self.shell.windows.set_desks(places.desks().clone());
         self.shell.windows.number_groups_after(places.highest_group());
+        self.shell.windows.number_tabs_after(places.highest_set());
         self.shell.places = places;
         self.said.extend(wrong.map(|wrong| format!("the windows' places: {wrong}")));
     }
@@ -1470,6 +1471,7 @@ where
                 self.manager.asked(&mut self.shell, asked, pointer.current_location());
             }
         }
+        self.shell.ask_tabs();
         self.manager.check(&mut self.shell);
         self.settle_drives();
         if self.shell.desktopd.take_clients_asked() && !self.locked {
@@ -1490,6 +1492,7 @@ where
             let keys = self.shell.shortcuts.own.words("card", "Super+A");
             let (consents, keys) = (&self.shell.consents, keys.as_deref());
             let own = Own::of(self.manager.showing(), &self.banners, &self.shell.windows)
+                .with_tabs(&self.shell.windows)
                 .with_clients(consents, self.status.first(), self.locked, keys)
                 .with_card(self.shell.cards.reads(), keys);
             if listens {
@@ -1509,6 +1512,7 @@ where
         self.settle_views();
         let changed = core::mem::take(&mut self.shell.changed);
         if changed.windows {
+            self.shell.settle_tabs();
             self.shell.windows.prune_groups();
             self.find_under();
             let placed = self.shell.windows.placed();
@@ -1655,6 +1659,12 @@ where
         self.manager.menu_beside()
     }
 
+    /// How many boxes of the manager's own lie over the windows.
+    #[cfg(test)]
+    pub fn boxes_over(&self) -> usize {
+        self.manager.overs().len()
+    }
+
     /// Whether a tip shows.
     #[cfg(test)]
     pub fn tip_shows(&self) -> bool {
@@ -1773,6 +1783,10 @@ where
             let (windows, cards) = (&self.shell.windows, &mut self.shell.cards);
             cards.screens(&dress, |at| windows.on_at(at));
         }
+        let mirrored = self.languages().first().is_some_and(|first| reads_from_the_right(first));
+        self.shell.windows.mirror_tabs(mirrored);
+        let on_tabs = self.manager.on_tabs(&self.shell, under);
+        self.shell.windows.touch_tabs(on_tabs);
         let mut changed = self.shell.windows.redraw(active.as_ref(), hot, pressed);
         self.shell.ask_icons();
         let own = match self.shell.clipboard.drag_shape() {
@@ -2778,12 +2792,14 @@ where
         self.settle();
     }
 
-    /// Scrolls the card, or the list of AI clients, by `rows` of the
-    /// desktop, if the pointer is on it. Returns whether it is: no program
+    /// Scrolls the card, the list of AI clients or a bar of tabs by `rows`
+    /// of the desktop, if the pointer is on it. Returns whether it is: no program
     /// hears of it then.
     fn own_scrolls(&mut self, rows: f64) -> bool {
         let (dress, at) = (self.shell.windows.dress().clone(), self.shell.pointer_at());
-        if !self.shell.cards.scroll(&dress, rows) && !self.manager.scroll(&mut self.shell, at, rows)
+        if !self.shell.cards.scroll(&dress, rows)
+            && !self.manager.scroll(&mut self.shell, at, rows)
+            && !self.manager.scroll_tabs(&mut self.shell, &self.under, rows)
         {
             return false;
         }

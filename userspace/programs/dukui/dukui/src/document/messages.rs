@@ -54,7 +54,7 @@ impl<T: Document, C: Component> DocumentWindow<T, C> {
             .height(Length::Fill)
             .window_title(self.title())
             .edited(edited && !self.is_blank())
-            .dialog(self.question())
+            .dialog(self.question().or_else(|| self.asks_of_program()))
             .modified(|modifiers| {
                 modifiers.popover = self.title_sheet().map(Box::new);
                 modifiers.title_opens = Some(self.doc().is_some() && self.versions.is_none());
@@ -119,7 +119,12 @@ impl<T: Document, C: Component> DocumentWindow<T, C> {
         if let Some(held) = self.saves(|saves| self.held(saves)).flatten() {
             return Some(held);
         }
-        match self.note.as_ref()? {
+        let of_system = || {
+            let open = self.doc()?.0.get();
+            Self::of_system(open.saves()?, open.told())
+        };
+        let Some(note) = &self.note else { return of_system() };
+        match note {
             Note::Reloaded => {
                 let undo = link(Cmd::Undo).words(Text::message("dukui-bar-undo"));
                 let buttons = vec![undo.into_element(), dismiss()];
@@ -195,9 +200,10 @@ impl<T: Document, C: Component> DocumentWindow<T, C> {
             Hold::Refused => {
                 let kept = trouble.is_some_and(|why| why.in_draft);
                 let rest = message(if kept { "kept-here" } else { "kept-in-memory" });
-                let label = trouble.and_then(|why| Some(label_message(&**why.fix.as_ref()?)));
-                let ways = [label.map(Cmd::Fix), Some(Cmd::SaveOwn)];
-                warns(reason(), rest, ways.into_iter().flatten().collect())
+                let fixes = trouble.map_or(&[][..], |why| &why.fixes);
+                let fixes = fixes.iter().enumerate();
+                let ways = fixes.map(|(at, fix)| Cmd::Fix(at, label_message(&**fix)));
+                warns(reason(), rest, ways.chain([Cmd::SaveOwn]).collect())
             }
             Hold::Lossy => {
                 let what = saves.lossy.clone().unwrap_or_else(|| message("lossy"));
@@ -210,10 +216,16 @@ impl<T: Document, C: Component> DocumentWindow<T, C> {
                 }
                 None => tells(message("only-read-kind")),
             },
-            Hold::ReadOnly => tells(match saves.file.as_ref().and_then(FileRef::owner) {
-                Some(owner) => message("only-read-of").arg("owner", Text::data(&owner)),
-                None => message("only-read"),
-            }),
+            Hold::ReadOnly => {
+                let owner = || saves.file.as_ref().and_then(FileRef::owner);
+                tells(match saves.why_only_read() {
+                    Some(why) => why,
+                    None => match owner() {
+                        Some(owner) => message("only-read-of").arg("owner", Text::data(&owner)),
+                        None => message("only-read"),
+                    },
+                })
+            }
         })
     }
 

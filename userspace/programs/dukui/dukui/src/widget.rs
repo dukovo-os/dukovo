@@ -84,7 +84,7 @@ pub use crate::window_tree::env::Direction;
 use crate::CommandState;
 use crate::access;
 use crate::controls::menu;
-use crate::controls::{Offered, SuggestionsAsk, TokenLook};
+use crate::controls::{AboutAsk, Offered, SuggestionsAsk, TokenLook};
 use crate::element::{Act, ElementKind, Node};
 use crate::game::link::Link;
 use crate::keep::Kept;
@@ -275,8 +275,8 @@ pub(crate) trait AnyWidget: Any {
     }
 
     /// Whether the window is to ask it after each layout: whether its kind
-    /// has a `surface`, a `menu_ask`, a `suggestions_ask` or a `due` of its
-    /// own. The window finds those that do once a view.
+    /// has a `surface`, a `menu_ask`, a `suggestions_ask`, an `about_ask` or
+    /// a `due` of its own. The window finds those that do once a view.
     fn wants_window(&self) -> bool {
         false
     }
@@ -325,6 +325,12 @@ pub(crate) trait AnyWidget: Any {
     /// Whether it is a game's view, which hears of the keyboard as the
     /// window has it: none while a dialog, a menu or another app does.
     fn plays(&self) -> bool {
+        false
+    }
+
+    /// Whether Tab is its own key, as an editor of code's, which F6 leads out
+    /// of as Tab leads out of others.
+    fn keeps_tab(&self) -> bool {
         false
     }
 
@@ -570,6 +576,42 @@ pub(crate) trait AnyWidget: Any {
         _looks: Option<Vec<Option<TokenLook>>>,
     ) -> Vec<crate::text::Text> {
         Vec::new()
+    }
+
+    /// What it asks the window about a place in its text, which the
+    /// component's method answers. The host asks after each layout and
+    /// answers with [`AnyWidget::about_give`].
+    fn about_ask(&self) -> Option<AboutAsk> {
+        None
+    }
+
+    /// The commands it has to send that come of no event of the person's:
+    /// where it is scrolled to. The host asks each widget that wants the
+    /// window (`wants_window`) as a turn ends, at `now` on the window's
+    /// clock.
+    fn take_sends(&mut self, _now: Duration) -> Vec<Act> {
+        Vec::new()
+    }
+
+    /// What it has to say to the reader that comes of no event of the
+    /// person's: what a search found. The host asks as it does for
+    /// [`AnyWidget::take_sends`].
+    fn take_said(&mut self) -> Vec<crate::Text> {
+        Vec::new()
+    }
+
+    /// The window's answer to [`AnyWidget::about_ask`]: what the app says of
+    /// the place, if anything. Returns what the screen reader is to say.
+    fn about_give(&mut self, _about: Option<Rc<Node>>) -> Vec<crate::text::Text> {
+        Vec::new()
+    }
+
+    /// The hover card of the part of it that the person rests on, and the
+    /// part's place in it: the same `Rc` for as long as it is the same card.
+    /// `on_card` asks for the one the pointer has gone on to from its part,
+    /// which stays until what it is about changes.
+    fn part_card(&self, _on_card: bool) -> Option<(Rc<Node>, Rect)> {
+        None
     }
 
     /// When, on the window's clock, it next needs the window to call

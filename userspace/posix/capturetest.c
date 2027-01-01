@@ -566,7 +566,7 @@ static void filters(void) {
 		many[i] = (struct insn){0x06, 0, 0, 0};
 	CHECK_ERROR(set_filter(fd, many, 4097), EINVAL);
 	CHECK(set_filter(fd, many, 4096) == 0);
-	struct radix_capture_counts small;
+	struct radix_capture_counts small = {0};
 	CHECK_ERROR(control(fd, RADIX_NETWORK_CAPTURE_COUNTS, &small, 8), EINVAL);
 	CHECK_ERROR(control(fd, 0x52430099, &small, sizeof(small)), ENOTTY);
 	close(fd);

@@ -43,6 +43,9 @@ impl Face {
     fn look(&self) -> Look<'_> {
         Look {
             title: &self.bar.title,
+            // Windows share a frame only on Dukovo, whose window server
+            // draws the tabs.
+            tabs: None,
             acting: None,
             active: self.active,
             // Drawn over the general one, in its own colors.

@@ -238,6 +238,13 @@ pub(crate) struct Runtime {
     shell_asks: Vec<(ShellRequest, bool)>,
     /// What the app asks about the windows of other programs.
     window_asks: Vec<WindowAsk>,
+    /// What a test has not yet answered of what docd would be asked, where
+    /// the app runs in one.
+    #[cfg(feature = "testing")]
+    pub(crate) asks_for_test: Option<Vec<administrator::Asks>>,
+    /// What the files that a test's administrator let be saved held before.
+    #[cfg(feature = "testing")]
+    pub(crate) saved_for_test: crate::testing::Before,
     /// The notifications the app has posted.
     pub(crate) notifications: notifications::Notifications,
     /// The sign-in that waits for its answer.
@@ -795,6 +802,10 @@ impl Runtime {
             links: Vec::new(),
             shell_asks: Vec::new(),
             window_asks: Vec::new(),
+            #[cfg(feature = "testing")]
+            asks_for_test: None,
+            #[cfg(feature = "testing")]
+            saved_for_test: Vec::new(),
             notifications: notifications::Notifications::default(),
             signing_in: None,
             recorder: None,
@@ -2838,6 +2849,7 @@ impl Runtime {
             links,
             shell_asks,
             window_asks,
+            administrator_asks,
             permission_calls,
             notices,
             sign_ins,
@@ -2855,6 +2867,7 @@ impl Runtime {
         self.shortcuts.propose(proposals);
         self.take_shell_asks(&chain, shell_asks);
         self.take_window_asks(&chain, window_asks);
+        self.take_administrator_asks(administrator_asks);
         chain.note_reads(&reads);
         chain.note_target(to);
         self.hand_on(&chain, handing);
@@ -3351,6 +3364,7 @@ impl Runtime {
             links,
             shell_asks,
             window_asks,
+            administrator_asks,
             permission_calls,
             notices,
             sign_ins,
@@ -3365,6 +3379,7 @@ impl Runtime {
         self.shortcuts.propose(shortcuts);
         self.take_shell_asks(&chain, shell_asks);
         self.take_window_asks(&chain, window_asks);
+        self.take_administrator_asks(administrator_asks);
         self.feedback.extend(feedback);
         for link in links {
             self.open_link(me, &chain, WorkOf::start(), link);
@@ -4215,6 +4230,7 @@ impl Runtime {
     }
 }
 
+pub(crate) mod administrator;
 #[cfg(test)]
 mod asking_tests;
 #[cfg(test)]
