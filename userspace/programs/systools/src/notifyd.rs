@@ -145,12 +145,17 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     });
     let accounts = Accounts::open(Path::new(STATE), Path::new(PICTURES), exists, clock, zone)
         .map_err(|e| util::failed(&STATE, e))?;
-    let apps = listen(APPS_SOCKET)?;
-    if let Err(why) = sysapi::lineage::keep(&apps) {
-        eprintln!("<4>notifyd: apps go by their processes' names: {why}");
+    let doors = vec![
+        Door { listener: listen(SOCKET)?, apps: false },
+        Door { listener: listen(APPS_SOCKET)?, apps: true },
+    ];
+    // What tells an app in a sandbox, and the window server of an account's
+    // desktop, from a program that only has its name.
+    for Door { listener, .. } in &doors {
+        if let Err(why) = sysapi::lineage::keep(listener) {
+            eprintln!("<4>notifyd: apps and desktops go by their processes' names: {why}");
+        }
     }
-    let doors =
-        vec![Door { listener: listen(SOCKET)?, apps: false }, Door { listener: apps, apps: true }];
     eprintln!("notifyd: taking notifications at {SOCKET}");
     Notifyd::new(doors, accounts, clock).run().map_err(|e| util::failed(&"notifyd", e))?;
     for socket in [SOCKET, APPS_SOCKET] {
