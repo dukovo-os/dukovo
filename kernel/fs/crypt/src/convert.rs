@@ -20,7 +20,7 @@
 
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use radix_block::mem::{self, CachePage, KVec};
+use radix_block::mem::{self, CachePage, KBox, KVec};
 use radix_block::{
     BlockDevice, Converted, DeviceRef, Error, Health, Info, Page, SECTOR, Segment, SegmentMut,
     SelfTest, SelfTestState, Write, check, check_discard,
@@ -90,8 +90,10 @@ impl Map {
 /// A filesystem being encrypted in place.
 pub struct Converting {
     device: DeviceRef,
-    front: Encrypted,
-    home: Encrypted,
+    // These and the gates are on the heap, as whoever opens one has it on
+    // the kernel's stack for a while.
+    front: KBox<Encrypted>,
+    home: KBox<Encrypted>,
     info: Info,
     /// Authenticates the record.
     key: Zeroizing<[u8; KEY]>,
@@ -99,7 +101,7 @@ pub struct Converting {
     /// what is moving waits for.
     record: Mutex<Record>,
     map: SpinLock<Map>,
-    gates: [Mutex<()>; GATES],
+    gates: KVec<Mutex<()>>,
     gate: AtomicUsize,
     /// Set once all is [`Phase::Home`], and the map changes no more.
     done: AtomicBool,
@@ -136,9 +138,13 @@ impl Converting {
             discards,
         };
         let end = (record.size + SHIFT) / SECTOR;
-        let home = Encrypted::open(device.clone(), spec, key)?;
-        let front =
-            Encrypted::open(device.clone(), Spec { start: end, sectors: FRONT, ..spec }, key)?;
+        let home = mem::boxed(Encrypted::open(device.clone(), spec, key)?)?;
+        let front = Spec { start: end, sectors: FRONT, ..spec };
+        let front = mem::boxed(Encrypted::open(device.clone(), front, key)?)?;
+        let mut gates = mem::vec_with_capacity(GATES)?;
+        for _ in 0..GATES {
+            mem::push(&mut gates, Mutex::new(()))?;
+        }
         Ok(Converting {
             info: home.info(),
             device,
@@ -148,7 +154,7 @@ impl Converting {
             map: SpinLock::new(Map::of(&record, (0, 0))),
             done: AtomicBool::new(record.phase == Phase::Home),
             record: Mutex::new(record),
-            gates: [const { Mutex::new(()) }; GATES],
+            gates,
             gate: AtomicUsize::new(0),
             stuck: AtomicBool::new(false),
             gone: AtomicBool::new(false),
@@ -232,9 +238,9 @@ impl Converting {
         pages: &mut KVec<CachePage>,
     ) -> Result<(), Error> {
         let (source, target): (&dyn BlockDevice, &Encrypted) = match (phase, from < FRONT) {
-            (Phase::Whole, _) => (&*self.device, &self.front),
-            (_, true) => (&self.front, &self.home),
-            (_, false) => (&*self.device, &self.home),
+            (Phase::Whole, _) => (&*self.device, &*self.front),
+            (_, true) => (&*self.front, &*self.home),
+            (_, false) => (&*self.device, &*self.home),
         };
         let at_once = self.info.max_segments.max(1);
         let mut at = from;
@@ -317,8 +323,8 @@ impl Converting {
     fn at(&self, place: Place) -> &dyn BlockDevice {
         match place {
             Place::Plain => &*self.device,
-            Place::Front => &self.front,
-            Place::Home => &self.home,
+            Place::Front => &*self.front,
+            Place::Home => &*self.home,
         }
     }
 
