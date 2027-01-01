@@ -7,8 +7,9 @@
 //!
 //! [`asking`] decides what shows and what a key does, [`keys`] reads the
 //! layout, [`keyboards`] and [`display`] are the devices. The place ends
-//! when the disk is open, or at once when there is no graphics card or no
-//! keyboard, and closing its files gives the screens back.
+//! when the disk is open, or at once when there is no graphics card, and
+//! closing its files gives the screens back. With no keyboard it asks for one
+//! and waits: one that is plugged in works.
 //!
 //! When the screen has no question, the log says why in a line that begins
 //! with `unlock-root:`. The boot test `encrypted-root` covers it.
@@ -41,9 +42,9 @@ mod keys;
 /// The fonts of the theme, as the startup archive has them.
 const FONTS: &str = "/system/resources/fonts";
 
-/// How long the place waits for a first keyboard: USB keyboards are still
-/// being found when the question is asked.
-const KEYBOARD_WAIT: Duration = Duration::from_secs(10);
+/// How long there may be no keyboard before the screen asks for one: USB
+/// keyboards are still being found when the question is asked.
+const KEYBOARD_WAIT: Duration = Duration::from_secs(5);
 
 /// Adds the screen as a place. `root` is what the disk's header says of how
 /// to ask.
@@ -130,14 +131,13 @@ fn serve(root: &tokens::Root, mut ear: Ear, answers: &Sender<Answer>) -> io::Res
     };
     let keyboard_by = Instant::now() + KEYBOARD_WAIT;
     loop {
+        let waiting = !screen.keyboards.any() && Instant::now() < keyboard_by;
+        let missing = !screen.keyboards.any() && !waiting;
+        screen.dirty |= screen.asking.keyboard_missing(missing);
         if screen.dirty {
             screen.paint();
         }
-        let until = (!screen.keyboards.seen()).then_some(keyboard_by);
-        if until.is_some_and(|until| Instant::now() >= until) {
-            return Err(io::Error::new(io::ErrorKind::NotFound, "there is no keyboard"));
-        }
-        let ready = screen.wait(&ear, until)?;
+        let ready = screen.wait(&ear, waiting.then_some(keyboard_by))?;
         if ready.told {
             while let Some(tell) = ear.next()? {
                 if screen.told(tell) {

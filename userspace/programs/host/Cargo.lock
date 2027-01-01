@@ -189,6 +189,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
+name = "adpcm"
+version = "1.0.0-alpha.2"
+
+[[package]]
 name = "aead"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1014,19 +1018,6 @@ checksum = "62ce3946557b35e71d1bbe07ec385073ce9eda05043f95de134eb578fcf1a298"
 dependencies = [
  "byteorder",
  "cipher 0.5.2",
-]
-
-[[package]]
-name = "boot-manager"
-version = "1.0.0-alpha.2"
-dependencies = [
- "efiapi",
- "fatmap",
- "radix-hda",
- "radix-hw",
- "radix-look",
- "slots",
- "startup-image",
 ]
 
 [[package]]
@@ -2824,15 +2815,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "efiapi"
-version = "1.0.0-alpha.2"
-dependencies = [
- "measured",
- "r-efi 7.2.0",
- "radix-hw",
-]
-
-[[package]]
 name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3043,10 +3025,6 @@ name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
-
-[[package]]
-name = "fatmap"
-version = "1.0.0-alpha.2"
 
 [[package]]
 name = "fax"
@@ -6993,23 +6971,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
-name = "r-efi"
-version = "7.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
-
-[[package]]
 name = "radix-abi"
 version = "1.0.0-alpha.2"
 dependencies = [
  "ridlc",
-]
-
-[[package]]
-name = "radix-audio"
-version = "1.0.0-alpha.2"
-dependencies = [
- "radix-abi",
 ]
 
 [[package]]
@@ -7105,14 +7070,6 @@ dependencies = [
  "radix-pstate",
  "radix-sensors",
  "radix-vmware",
-]
-
-[[package]]
-name = "radix-hda"
-version = "1.0.0-alpha.2"
-dependencies = [
- "radix-audio",
- "radix-hw",
 ]
 
 [[package]]
@@ -10092,8 +10049,8 @@ dependencies = [
 name = "unlock-root"
 version = "1.0.0-alpha.2"
 dependencies = [
+ "adpcm",
  "audio",
- "boot-manager",
  "disk",
  "display",
  "input",

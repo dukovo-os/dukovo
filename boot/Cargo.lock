@@ -3,6 +3,10 @@
 version = 4
 
 [[package]]
+name = "adpcm"
+version = "1.0.0-alpha.2"
+
+[[package]]
 name = "block-buffer"
 version = "0.10.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -15,6 +19,7 @@ dependencies = [
 name = "boot-manager"
 version = "1.0.0-alpha.2"
 dependencies = [
+ "adpcm",
  "efiapi",
  "fatmap",
  "radix-hda",

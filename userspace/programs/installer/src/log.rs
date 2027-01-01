@@ -141,7 +141,7 @@ pub enum Event {
     /// Turning on Secure Boot ended: `Ok` with what to tell, or why it
     /// did not.
     SecureBoot(Result<String, String>),
-    /// The TPM could not be set up to open the disk, and why.
+    /// The TPM is not set up yet to open the disk, and why.
     Unsealed(String),
     /// The copy has written `done` of the release's `total` bytes.
     Copied {
@@ -271,11 +271,12 @@ impl Log {
         self.tell(Event::SecureBoot(outcome));
     }
 
-    /// Notes that the TPM was not set up to open the disk, and `why`, in
-    /// the log and on the console, and tells the watcher for the last page.
+    /// Notes that the TPM does not open the disk at the first start, which
+    /// sets it up if that can be, and `why`, in the log and on the console,
+    /// and tells the watcher for the last page.
     pub fn unsealed(&mut self, why: &str) {
         self.problem(&format!(
-            "the TPM does not open the disk: the first start asks for the passphrase: {why}"
+            "the first start asks for the disk's passphrase and then sets the TPM up: {why}"
         ));
         self.tell(Event::Unsealed(why.to_string()));
     }

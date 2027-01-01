@@ -58,6 +58,16 @@ fn each_question_has_its_words_field_and_buttons() {
 }
 
 #[test]
+fn a_keyboard_is_asked_for_while_there_is_none() {
+    let mut asking = asked(question(What::Passphrase, None, false));
+    assert!(!asking.keyboard_missing(false));
+    assert!(asking.keyboard_missing(true));
+    assert_eq!(prompt_of(&asking).lines[0].words, "Connect a keyboard to this computer");
+    assert!(asking.keyboard_missing(false));
+    assert!(prompt_of(&asking).lines.is_empty());
+}
+
+#[test]
 fn what_is_typed_shows_only_as_a_count_until_show_is_chosen() {
     let mut asking = asked(question(What::Passphrase, None, false));
     type_in(&mut asking, "QXZ J\u{e9}");

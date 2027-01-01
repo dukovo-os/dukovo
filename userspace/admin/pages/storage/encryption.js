@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 // Storage's page of the system's disk (ADR 0978): /storage/encryption, with
-// one card, whether the disk is encrypted, how far that is, what opens it at the start
-// and the changes to that. It reads `encrypt status system --json`, which is
-// root's, so an administrator unlocks to see it, and reads it again while
-// it is shown, so that the progress moves.
+// one card: whether the disk is encrypted, how far that is, what opens it at
+// the start, and the changes to that. It reads `encrypt status system
+// --json`, which is root's, so an administrator unlocks to see it, and reads
+// it again while it is shown, so that the progress moves.
 
 import { h, icon, sheet } from '../../dom.js';
 import { adminReader, makeCard, unlocked } from '../security/card.js';

@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "adpcm"
+description = "IMA ADPCM, the coding of the recorded voice that the boot manager and unlock-root(8) speak with"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# `make` adds the encoder, which `ob boot speech` uses.
+[features]
+make = []
+
+[lints]
+workspace = true

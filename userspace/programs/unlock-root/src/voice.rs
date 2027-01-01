@@ -17,16 +17,18 @@ use std::io::{self, Write as _};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread::{self, JoinHandle};
 
+use adpcm::Decoder;
 use audio::convert;
 use audio::resample::Resampler;
-use boot_manager::speech::adpcm::Decoder;
-use boot_manager::speech::data::RATE;
 use radix_abi::audio as abi;
 use sysapi::kernel;
 
 use crate::people::What;
 
 const SPEECH: &str = "/devices/audio/speech";
+
+/// The samples a second of the recordings.
+const RATE: u32 = 22_050;
 
 /// A recording, as `boot/speech/clips.toml` describes it.
 struct Clip {
@@ -207,6 +209,7 @@ mod tests {
             ("Access Denied", "0256", &ACCESS_DENIED),
             ("Starting", "0040", &STARTING),
         ];
+        assert!(manifest.contains(&format!("\nsample_rate = {RATE}\n")));
         for (text, file, clip) in clips {
             let entry = manifest
                 .split("[[clip]]")

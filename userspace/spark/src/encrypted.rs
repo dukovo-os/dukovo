@@ -14,13 +14,12 @@ use libradix::abi::block;
 use libradix::abi::capability::Rights;
 use libradix::abi::directory::{FileKind, OpenFlags};
 use libradix::abi::startup::SLOT_RANDOM;
-use libradix::abi::{file, random};
+use libradix::abi::{file, power, random};
 use radix_rt::fs::Dir;
 use radix_rt::{SYS, println};
 use spark_api::swap;
 
-use crate::supervisor::Program;
-use crate::{Given, run_posix};
+use crate::{Given, POWER, run_posix};
 
 /// The program, in the startup archive.
 const UNLOCKER: &str = "/system/commands/unlock-root";
@@ -38,23 +37,34 @@ const HANDED: &str = "tmp/unlock-root";
 const KEPT: &str = "system/state/encryption";
 const KEY: &str = "machine.key";
 
+/// What the unlocker exits with when somebody pressed the power key instead
+/// of typing the passphrase.
+const POWER_OFF: u32 = 3;
+
 /// The bytes read of a device to tell whether it starts as LUKS2 does.
 const PAGE: usize = 4096;
 
 /// Opens the disks of an encrypted root, which may take as long as whoever
 /// is asked for the passphrase does. With no LUKS2 on any disk it costs a
-/// read of each.
+/// read of each. The machine is turned off if that person presses the power
+/// key: nothing is mounted yet.
 pub fn unlock(root: &Dir) {
     if !any_luks2(root) {
         return;
     }
     let given = Given { network: None, names: None, firewall: None, jit: None };
     match run_posix(root, UNLOCKER, &[UNLOCKER], given) {
-        Ok(program) => {
-            if let Err(why) = Program::finish(program) {
-                println!("spark: {UNLOCKER} {why}");
+        Ok(program) => match program.finish() {
+            Ok(0) => {}
+            Ok(POWER_OFF) => {
+                println!("spark: turning the computer off, as its power key was pressed");
+                if let Err(status) = power::power_off(&SYS, POWER) {
+                    println!("spark: it cannot be turned off: {:#x}", status.0);
+                }
             }
-        }
+            Ok(code) => println!("spark: {UNLOCKER} exited with code {code}"),
+            Err(why) => println!("spark: {UNLOCKER} {why}"),
+        },
         Err(why) => println!("spark: cannot unlock the disks: {why}"),
     }
 }

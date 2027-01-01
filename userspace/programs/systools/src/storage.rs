@@ -147,9 +147,9 @@ fn number_of(root: &Path, name: &str, what: &str) -> Option<u64> {
 }
 
 /// The disks `root` lists, in the order of their names, each with its
-/// partitions and unlocked devices. An entry whose size is not given is left out, as is a
-/// partition that does not say where it begins or that is on no disk
-/// listed: the kernel always gives these, so what lacks them is not a
+/// partitions and unlocked devices. An entry whose size is not given is left
+/// out, as is a partition that does not say where it begins or that is on no
+/// disk listed: the kernel always gives these, so what lacks them is not a
 /// device this can describe.
 fn layout(root: &Path) -> Vec<Group> {
     let Ok(entries) = fs::read_dir(root) else { return Vec::new() };

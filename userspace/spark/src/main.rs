@@ -128,8 +128,11 @@ const ROOT_MISSING_RESTART: u64 = 30;
 /// installed system's boot menu does.
 static ROOT_MISSING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
-/// Where the kernel gave Spark its network capability, after the memory
-/// for programs, the services' domain and the power capability.
+/// Where the kernel gave Spark the power capability, after the memory for
+/// programs and the services' domain.
+const POWER: u32 = SLOT_FIRST_EXTRA + 2;
+
+/// Where the kernel gave Spark its network capability.
 const NETWORK: u32 = SLOT_FIRST_EXTRA + 3;
 
 /// Where the kernel gave Spark the names capability, after the network

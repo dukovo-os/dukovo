@@ -230,7 +230,7 @@ disk-manual-note = opens the rdisk screen
 ## The encryption page, on the disk step's way
 
 encrypt-question = Encrypt this computer's disk?
-encrypt-note = Nobody can read the disk without the passphrase, also not in another computer.
+encrypt-note = Nobody can read the disk without the passphrase, not even in another computer.
 encrypt-bios = Encryption is not offered: this computer starts with BIOS, and an encrypted disk needs UEFI.
 encrypt-passphrase = Passphrase
 encrypt-repeat = Repeat passphrase
@@ -440,7 +440,7 @@ installed-line = { $medium ->
     [disc] Dukovo { $version } is installed on { $disk }. Remove the install disc, then restart.
    *[stick] Dukovo { $version } is installed on { $disk }. Remove the install stick, then restart.
 }
-done-unsealed = The TPM was not set up, so the first start asks for the passphrase: { $why }
+done-unsealed = The first start asks for the disk's passphrase and then sets the TPM up: { $why }
 done-saved = Your answers were saved as /system/settings/install/answers.json.
 done-remove = { $medium ->
     [disc] Remove the install disc, then restart.

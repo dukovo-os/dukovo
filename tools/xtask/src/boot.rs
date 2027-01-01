@@ -25,7 +25,7 @@ pub const TARGET: &str = "x86_64-unknown-uefi";
 
 /// The boot workspace's libraries that make no firmware calls, tested on
 /// the host.
-pub const HOST_LIBRARIES: &[&str] = &["fatmap", "measured", "startup-image"];
+pub const HOST_LIBRARIES: &[&str] = &["adpcm", "fatmap", "measured", "startup-image"];
 
 /// The boot programs whose library holds their decisions: the host tests
 /// it, with `--lib --tests`, since the program itself is UEFI only.

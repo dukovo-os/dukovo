@@ -36,7 +36,7 @@ export async function openEncrypt(view, reader) {
     title: 'Encrypt this computer',
     icon: 'lock',
     lead: [
-      'Nobody can read the disk without the passphrase, also not in another computer. The disk is encrypted after a restart, while you use the computer. Have a backup: a disk that is about to break may break.',
+      'Nobody can read the disk without the passphrase, not even in another computer. The disk is encrypted after a restart, while you use the computer. Have a backup: a disk that is about to break may break.',
     ],
     fields: [
       passphrase.element,

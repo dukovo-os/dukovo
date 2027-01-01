@@ -708,6 +708,9 @@ const STATE_PLACE: &str = "/system/state";
 /// The folder of those keys in the system state (ADR 0978).
 const KEYS: &str = "encryption";
 
+/// The copy that the keys are taken out of, beside the snapshots.
+const KEYLESS: &str = ".backup-without-keys";
+
 /// Makes the snapshot of time `time` that backups of `backed` are made from.
 fn take_snapshot(backed: &Backed, time: &str) -> Result<(), Fail> {
     let snapshot = backed.snapshot(time);
@@ -717,7 +720,11 @@ fn take_snapshot(backed: &Backed, time: &str) -> Result<(), Fail> {
     // A backup would hold what opens the disk: the keys are taken out of a
     // copy that can be written, and the backups are made from a snapshot of
     // that.
-    let writable = backed.place.folder.join(format!(".{PREFIX}{time}"));
+    let writable = backed.place.folder.join(KEYLESS);
+    if writable.exists() {
+        // A power cut kept an earlier run from removing its own.
+        subvolume::remove(&writable)?;
+    }
     subvolume::snapshot_to(&backed.place.top, &writable, false)?;
     let made =
         leave_out_keys(&writable).and_then(|()| subvolume::snapshot_to(&writable, &snapshot, true));

@@ -11,10 +11,16 @@
 //! and `speech.dat` keep beside its bytes, and the nibbles, the low half
 //! of a byte first. The predictor is the value the first nibble is added
 //! to, so a clip of N samples holds N nibbles. [`Decoder`] plays one back
-//! in the boot manager; [`encode`] (the `make` feature, which `ob boot
+//! in the boot manager and in unlock-root(8); [`encode`] (the `make` feature, which `ob boot
 //! speech` uses) makes one. When a clip sounds wrong, decode the bytes in
 //! `boot/speech/clips/` with the tests' `Decoder` and compare them with
 //! what `ob boot speech` recorded.
+
+#![no_std]
+#![forbid(unsafe_code)]
+
+#[cfg(any(test, feature = "make"))]
+extern crate alloc;
 
 /// How far one nibble moves the step index: by the nibble's low three
 /// bits.

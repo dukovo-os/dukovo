@@ -540,8 +540,8 @@ fn members(root: &Path) -> Vec<String> {
 }
 
 /// The whole disks the kernel has, by name, in order: the entries of
-/// `/kernel/block` that are neither partitions nor unlocked devices, then the disks behind RAID
-/// controllers.
+/// `/kernel/block` that are neither partitions nor unlocked devices, then the
+/// disks behind RAID controllers.
 pub(crate) fn disks() -> io::Result<Vec<String>> {
     let mut names = Vec::new();
     for entry in fs::read_dir(BLOCKS)? {

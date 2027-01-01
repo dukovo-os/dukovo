@@ -25,7 +25,8 @@ use crate::authd::console::clients;
 /// The areas whose changes decide who gets in to the machine: the
 /// accounts, each person's own account, the sign-in rules, SSH, the
 /// private network, the disk's passphrases and recovery key, and the
-/// console's own settings, which hold the MCP clients. A client reads them and never asks to change them.
+/// console's own settings, which hold the MCP clients. A client reads them
+/// and never asks to change them.
 pub const WHO_GETS_IN: [&str; 7] =
     ["account", "accounts", "console", "encryption", "private", "security", "ssh"];
 

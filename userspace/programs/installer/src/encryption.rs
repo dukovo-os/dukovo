@@ -188,7 +188,9 @@ impl Volumes {
 
     /// Keeps the machine's key in the new system's `state` folder, and with
     /// the TPM asked for, how it is asked and a secret of its own for the
-    /// system in `slot`.
+    /// system in `slot`. None is sealed if the next start is the first with
+    /// Secure Boot (`is_new_to_secure_boot`): what the firmware measures of
+    /// the programs' signatures is in no log yet, and that start seals it.
     ///
     /// # Errors
     ///
@@ -199,6 +201,7 @@ impl Volumes {
         wanted: &Encryption,
         state: &Path,
         slot: &Path,
+        is_new_to_secure_boot: bool,
         log: &mut Log,
     ) -> Result<(), String> {
         let files = Files::in_state(state);
@@ -209,7 +212,12 @@ impl Volumes {
         }
         let how = Asked::with_pin(wanted.pin.as_deref().unwrap_or_default()).map_err(problem)?;
         files.keep_tpm(Some(&how)).map_err(problem)?;
-        match self.seal(slot, &how) {
+        let sealed = if is_new_to_secure_boot {
+            Err("it is the first with Secure Boot on".into())
+        } else {
+            self.seal(slot, &how)
+        };
+        match sealed {
             Ok(()) => log.note("the TPM opens the disk at each start"),
             Err(why) => log.unsealed(&why),
         }

@@ -40,8 +40,10 @@ encrypt(8)).
 On the installer's disk step, answer *Encrypt this computer's disk?* with
 yes, and type a passphrase twice, of at least 8 characters. If the
 computer has a TPM, you can also let it open the disk without asking at
-each start, with or without a PIN. An install from an
-[answers file](installing.md#writing-the-answers) says the same in its `encryption` object.
+each start, with or without a PIN. If the install also turns Secure Boot
+on, the first start asks for the passphrase once. An install from an
+[answers file](installing.md#writing-the-answers) says the same in its
+`encryption` object.
 
 After the disks are written, the installer shows the **recovery key**: 48
 digits that open the disk when the passphrase is forgotten or the TPM

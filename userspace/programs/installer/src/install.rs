@@ -249,8 +249,9 @@ const ENROLL: [&str; 4] = ["enroll", "dukovo", "--microsoft", "--yes"];
 /// the restart, and says how it went in the log and on the last page.
 /// What fails, a firmware that is not in setup mode among it, does not fail
 /// the install: the system then starts with Secure Boot off, as it was.
-fn secure_boot(answers: &Answers, log: &mut Log) {
-    secure_boot_by(answers, log, |log| log.run("secureboot", &ENROLL));
+/// Whether it is on from the next start.
+fn secure_boot(answers: &Answers, log: &mut Log) -> bool {
+    secure_boot_by(answers, log, |log| log.run("secureboot", &ENROLL))
 }
 
 /// As [`secure_boot`], with `enroll` the command that turns it on.
@@ -258,16 +259,18 @@ fn secure_boot_by(
     answers: &Answers,
     log: &mut Log,
     enroll: impl FnOnce(&mut Log) -> Result<String, String>,
-) {
+) -> bool {
     if !answers.secure_boot {
-        return;
+        return false;
     }
     log.note(&messages::text("secure-boot-enrolling"));
     let outcome = match enroll(log) {
         Ok(_) => Ok(messages::text("secure-boot-done")),
         Err(why) => Err(messages::with("secure-boot-failed", &[("why", Arg::Text(&why))])),
     };
+    let is_on = outcome.is_ok();
     log.secure_boot(outcome);
+    is_on
 }
 
 /// Works out the change of each disk the answers' layout touches (ADR
@@ -497,11 +500,9 @@ fn fill_root(
     let console = answers.serial_console(machine::on_serial_console());
     install_startup(parts, root, console, speech, log)?;
     install_rescue(&parts.boot, source, log)?;
-    // Before the TPM's secret is sealed, which is to what the firmware
-    // measures with its keys as they are then.
-    secure_boot(answers, log);
+    let is_new_to_secure_boot = secure_boot(answers, log);
     if let (Some(volumes), Some(wanted)) = (volumes, &answers.encryption) {
-        volumes.keep(wanted, target.state, target.slot, log)?;
+        volumes.keep(wanted, target.state, target.slot, is_new_to_secure_boot, log)?;
     }
     save(answers, &target, log)
 }
@@ -1036,10 +1037,10 @@ mod tests {
     fn secure_boot_is_turned_on_only_when_the_answers_ask() {
         let mut asked = false;
         let log = logged("sb-off", |log| {
-            secure_boot_by(&answers(false), log, |_| {
+            assert!(!secure_boot_by(&answers(false), log, |_| {
                 asked = true;
                 Ok(String::new())
-            });
+            }));
         });
         assert!(!asked);
         assert!(!log.contains("Secure Boot"), "{log}");
@@ -1050,10 +1051,10 @@ mod tests {
         assert_eq!(ENROLL.join(" "), "enroll dukovo --microsoft --yes");
         let mut ran = 0;
         let log = logged("sb-on", |log| {
-            secure_boot_by(&answers(true), log, |_| {
+            assert!(secure_boot_by(&answers(true), log, |_| {
                 ran += 1;
                 Ok("done".into())
-            });
+            }));
         });
         assert_eq!(ran, 1);
         assert!(log.contains("Turning on Secure Boot with Dukovo's certificate"), "{log}");
@@ -1066,10 +1067,11 @@ mod tests {
         let (tell, events) = std::sync::mpsc::channel();
         let path = std::env::temp_dir().join(format!("install-sb-fail-{}.log", std::process::id()));
         let mut log = Log::create(&path, false).unwrap().watched(tell);
-        secure_boot_by(&answers(true), &mut log, |_| {
+        let is_on = secure_boot_by(&answers(true), &mut log, |_| {
             Err("secureboot enroll failed (exit status: 1): the firmware is not in setup mode"
                 .into())
         });
+        assert!(!is_on);
         let text = fs::read_to_string(&path).unwrap();
         fs::remove_file(&path).unwrap();
         assert!(text.contains("problem: Secure Boot was not turned on"), "{text}");

@@ -16,9 +16,9 @@ const KEY = '100001-200002-300003-400004-500005-600006-700007-712345';
 test('the progress is a percent, what is left and about how long, and never over 100', () => {
   const found = progressOf({ left: 300e9, all: 400e9, seconds_left: 7260, stopped: null });
   assert.equal(found.percent, 25);
-  assert.equal(found.words, '25 percent done, 300.0 GB left, about 2 h 1 min');
+  assert.equal(found.words, '25 percent done, 300 GB left, about 2 h 1 min');
   assert.equal(progressOf({ left: 0, all: 0, seconds_left: null }).percent, 100);
-  assert.equal(progressOf({ left: 5, all: 10, seconds_left: 5 }).words, '50 percent done, 5 B left, about 1 min');
+  assert.equal(progressOf({ left: 5, all: 10, seconds_left: 5 }).words, '50 percent done, 5 B left, about 5 s');
   assert.equal(progressOf(null), null);
   assert.equal(progressOf({ left: -1, all: 10 }), null);
 });

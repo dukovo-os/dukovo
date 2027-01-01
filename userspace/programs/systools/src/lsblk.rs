@@ -81,9 +81,9 @@ impl Device {
     }
 
     /// Its TYPE, as Linux's lsblk has it: `crypt` for an unlocked device,
-    /// `part` for a partition, `rom`
-    /// for an optical drive (whose `/kernel/block` entry says what disc is
-    /// in it, ADR 0431), `disk` for the rest.
+    /// `part` for a partition, `rom` for an optical drive (whose
+    /// `/kernel/block` entry says what disc is in it, ADR 0431), `disk` for
+    /// the rest.
     fn kind(&self) -> &'static str {
         if probe::under(&self.name).is_some() {
             "crypt"

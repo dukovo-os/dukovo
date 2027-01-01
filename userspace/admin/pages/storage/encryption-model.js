@@ -6,6 +6,9 @@
 // tpm_problem}`, and of the answers that carry a recovery key. Nothing here
 // touches the page.
 
+import { bytesWords } from '../../lib/size-words.js';
+import { duration } from '../../lib/time.js';
+
 /** The state in words. A state this console does not know is said as it is. */
 export function stateWords(state) {
   const words = {
@@ -17,26 +20,6 @@ export function stateWords(state) {
   return Object.hasOwn(words, state) ? words[state] : String(state);
 }
 
-/** `bytes` in the units that `df -h` uses. */
-function size(bytes) {
-  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-  let value = bytes;
-  let at = 0;
-  while (value >= 1000 && at < units.length - 1) {
-    value /= 1000;
-    at += 1;
-  }
-  return `${at === 0 ? value : value.toFixed(1)} ${units[at]}`;
-}
-
-/** About how long `seconds` are. */
-function duration(seconds) {
-  const minutes = Math.max(1, Math.round(seconds / 60));
-  if (minutes < 60) return `${minutes} min`;
-  const rest = minutes % 60;
-  return rest === 0 ? `${Math.floor(minutes / 60)} h` : `${Math.floor(minutes / 60)} h ${rest} min`;
-}
-
 /** How far the encryption is: `{percent, words, stopped}`, or null when nothing says. */
 export function progressOf(progress) {
   if (!progress || !(progress.all >= 0) || !(progress.left >= 0)) return null;
@@ -45,7 +28,7 @@ export function progressOf(progress) {
   const time = Number.isFinite(progress.seconds_left) ? `, about ${duration(progress.seconds_left)}` : '';
   return {
     percent,
-    words: `${percent} percent done, ${size(progress.left)} left${time}`,
+    words: `${percent} percent done, ${bytesWords(progress.left)} left${time}`,
     stopped: progress.stopped ?? null,
   };
 }

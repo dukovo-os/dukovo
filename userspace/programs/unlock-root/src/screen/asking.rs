@@ -41,6 +41,7 @@ pub struct Asking {
     focus: Control,
     trying: bool,
     caps: bool,
+    keyboard_missing: bool,
 }
 
 fn room() -> Zeroizing<String> {
@@ -57,7 +58,20 @@ fn field_of(what: What) -> Field {
 impl Asking {
     pub fn new() -> Asking {
         let focus = Control::Field(Field::Passphrase);
-        Asking { question: None, typed: room(), shown: false, focus, trying: false, caps: false }
+        Asking {
+            question: None,
+            typed: room(),
+            shown: false,
+            focus,
+            trying: false,
+            caps: false,
+            keyboard_missing: false,
+        }
+    }
+
+    /// Takes whether the computer has no keyboard; whether that is new.
+    pub fn keyboard_missing(&mut self, missing: bool) -> bool {
+        std::mem::replace(&mut self.keyboard_missing, missing) != missing
     }
 
     /// Takes what the place is told, and says what is to be said aloud.
@@ -200,6 +214,9 @@ impl Asking {
         let wrong = self.question.as_ref().and_then(|question| question.wrong.as_deref());
         let mut lines: Vec<Line> =
             wrong.map(|words| line(Mark::Wrong, words)).into_iter().collect();
+        if self.keyboard_missing {
+            lines.push(line(Mark::Warning, "Connect a keyboard to this computer"));
+        }
         if self.caps {
             lines.push(line(Mark::Warning, "Caps Lock is on"));
         }

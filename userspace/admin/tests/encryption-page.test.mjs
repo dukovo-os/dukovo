@@ -53,7 +53,7 @@ test('a disk being encrypted shows the bar and what opens it, and a TPM that wil
     }),
   });
   const card = page.card('disk');
-  assert.match(card.textContent, /75 percent done, 1\.0 GB left, about 2 min/);
+  assert.match(card.textContent, /75 percent done, 1 GB left, about 2 min/);
   assert.match(card.textContent, /Opens it at each start, with a PIN/);
   assert.match(card.textContent, /The next start asks for the passphrase: the startup files changed/);
   assert.ok(control(card, 'encryption-tpm-off'));

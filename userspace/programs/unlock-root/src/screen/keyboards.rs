@@ -44,9 +44,15 @@ pub struct Keyboards {
     control: File,
     /// The holder the devices are tied to.
     holder: u32,
-    devices: Vec<(u32, Device<Raw>)>,
-    /// Whether one with letters was ever there.
-    seen: bool,
+    devices: Vec<Keyed>,
+}
+
+/// An input device with keys.
+struct Keyed {
+    number: u32,
+    device: Device<Raw>,
+    /// Whether letters are among them: a power button has none.
+    letters: bool,
 }
 
 fn open_file(path: &str) -> io::Result<File> {
@@ -62,21 +68,20 @@ impl Keyboards {
     pub fn open(holder: u32) -> io::Result<Keyboards> {
         let control = Raw(open_file(&format!("{DEVICES}/control"))?);
         let numbers = input::devices(&control)?;
-        let mut keyboards =
-            Keyboards { control: control.0, holder, devices: Vec::new(), seen: false };
+        let mut keyboards = Keyboards { control: control.0, holder, devices: Vec::new() };
         for number in numbers {
             keyboards.add(number);
         }
         Ok(keyboards)
     }
 
-    /// Whether a keyboard was ever there.
-    pub fn seen(&self) -> bool {
-        self.seen
+    /// Whether a keyboard is there.
+    pub fn any(&self) -> bool {
+        self.devices.iter().any(|keyed| keyed.letters)
     }
 
     fn add(&mut self, number: u32) {
-        if self.devices.iter().any(|(known, _)| *known == number) {
+        if self.devices.iter().any(|known| known.number == number) {
             return;
         }
         // One that went again before it was opened is no error.
@@ -89,13 +94,12 @@ impl Keyboards {
         if let Err(err) = device.tie(self.holder) {
             println!("unlock-root: input device {number} cannot be tied to the screens: {err}");
         }
-        self.seen |= kind::has(&keys, KEY_A);
-        self.devices.push((number, device));
+        self.devices.push(Keyed { number, device, letters: kind::has(&keys, KEY_A) });
     }
 
     /// What to wait on: the control file, then each device.
     pub fn waited_on(&self) -> Vec<BorrowedFd<'_>> {
-        let devices = self.devices.iter().map(|(_, device)| device.file().0.as_fd());
+        let devices = self.devices.iter().map(|keyed| keyed.device.file().0.as_fd());
         std::iter::once(self.control.as_fd()).chain(devices).collect()
     }
 
@@ -104,7 +108,7 @@ impl Keyboards {
     pub fn read(&mut self, ready: &[usize]) -> Vec<Said> {
         let mut said = Vec::new();
         let mut gone = Vec::new();
-        for (number, device) in
+        for Keyed { number, device, .. } in
             ready.iter().filter_map(|&at| at.checked_sub(1)).filter_map(|at| self.devices.get(at))
         {
             let mut bytes = [0u8; 64 * InputEvent::SIZE];
@@ -118,7 +122,7 @@ impl Keyboards {
             bytes.fill(0);
         }
         if !gone.is_empty() {
-            self.devices.retain(|(number, _)| !gone.contains(number));
+            self.devices.retain(|keyed| !gone.contains(&keyed.number));
             said.push(Said::Lost);
         }
         if ready.contains(&0) {
@@ -133,7 +137,7 @@ impl Keyboards {
             for change in wire::changes(&bytes[..read]) {
                 match change.what {
                     DEVICE_ADDED => self.add(change.device),
-                    DEVICE_REMOVED => self.devices.retain(|(number, _)| *number != change.device),
+                    DEVICE_REMOVED => self.devices.retain(|keyed| keyed.number != change.device),
                     // Changes were lost: list them again.
                     _ => {
                         let control = Raw(match self.control.try_clone() {
