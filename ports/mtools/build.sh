@@ -20,8 +20,8 @@ make -j"$JOBS" mtools mtools.1 mtools.5 >make.log 2>&1 || {
 	exit 1
 }
 
-printf 'links:\n\t@printf "%%s\\n" $(LINKS)\n' >links.mk
-make -s -f Makefile -f links.mk links | sort >links
+printf 'print-links:\n\t@printf "%%s\\n" $(LINKS)\n' >links.mk
+make -s -f Makefile -f links.mk print-links | sort >links
 sed -n 's/^\([a-z]*\) = "mtools"$/\1/p' "$PORT_DIR/recipe.toml" | grep -v '^name$' | sort >aliases
 if ! diff -u aliases links >&2; then
 	echo "mtools: the recipe's aliases (-) are not the commands the Makefile links (+)" >&2
