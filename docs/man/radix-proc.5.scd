@@ -88,8 +88,9 @@ _/processes/_*n*_/status_
 	*domain*
 		The path below the root of the resource domain it is charged
 		to: *services/sshd* for a service's, *people/alice* for alice's
-		sessions, *people/alice/linux-7* for a run of *linux*(1), and
-		*system* for the root domain itself (ADR 0630).
+		sessions, *people/alice/app-7* and *people/alice/linux-7* for a
+		run of an app (*bundle*(1)) and of *linux*(1), and *system* for
+		the root domain itself (ADR 0630).
 
 	*domain_id*
 		What tells that domain from every other, for a program that

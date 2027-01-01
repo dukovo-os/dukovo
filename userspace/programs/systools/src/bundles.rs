@@ -63,6 +63,8 @@ mod key;
 pub(crate) mod keyring;
 pub(crate) mod names;
 pub(crate) mod openers;
+#[cfg(target_os = "radix")]
+pub(crate) mod own_domain;
 pub(crate) mod protocol;
 pub(crate) mod python_index;
 pub(crate) mod registry;

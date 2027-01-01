@@ -207,18 +207,32 @@ pub(super) fn same_user(one: &ProcessRef, other: &ProcessRef) -> bool {
     one.user() == other.user()
 }
 
-/// Whether the tree and the user maps let `sender` do `reach` to `target`:
-/// what `tree`'s `may_signal` says and, of two processes in user maps,
-/// [`users::may_reach`].
+/// Whether the tree, the domains and the user maps let `sender` do `reach`
+/// to `target`: what `tree`'s `may_signal` says, [`enclosure_lets`] and, of
+/// two processes in user maps, [`users::may_reach`].
 fn may_reach(tree: &Tree<ProcessRef, Kmalloc>, sender: u64, target: u64, reach: Reach) -> bool {
-    let maps_let = |one: &ProcessRef, other: &ProcessRef, _| users::may_reach(one, other, reach);
-    tree.may_signal(sender, target, same_user, same_domain, maps_let)
+    let lets = |one: &ProcessRef, other: &ProcessRef, _| {
+        enclosure_lets(one, other) && users::may_reach(one, other, reach)
+    };
+    tree.may_signal(sender, target, same_user, in_domain, lets)
+}
+
+/// Whether `one` may reach `other` for all that encloses it: an app's
+/// processes reach none outside the domain of its run (ADR 1481).
+fn enclosure_lets(one: &ProcessRef, other: &ProcessRef) -> bool {
+    one.account().domain().lets_reach(other.account().domain())
+}
+
+/// Whether `other` is in `one`'s resource domain for `kill`'s rule: the two
+/// share it (ADR 0526), or `other` is in an enclosed domain made in it, as
+/// an app that a person started is for their other programs (ADR 1481).
+fn in_domain(one: &ProcessRef, other: &ProcessRef) -> bool {
+    one.account().domain().has_as_own(other.account().domain())
 }
 
 /// Whether two processes charge the same resource domain: those of one
-/// service, which Spark starts in a domain of its own, or of the sign-ins
-/// authd starts in its. `kill` lets them signal each other when they act
-/// for the same user, as a service's processes do on Linux (ADR 0526).
+/// service, which Spark starts in a domain of its own, or of a person's
+/// sign-ins, which authd starts in theirs.
 pub(super) fn same_domain(one: &ProcessRef, other: &ProcessRef) -> bool {
     alloc::sync::Arc::ptr_eq(one.account().domain(), other.account().domain())
 }
@@ -614,13 +628,22 @@ pub fn orphan_settings(
 ///
 /// # Errors
 ///
-/// no_such_process if no member of the tree is numbered `pid`.
+/// no_such_process if no member of the tree is numbered `pid`, or if
+/// [`finds`] keeps `me` from it.
 pub(crate) fn find_process(me: &ProcessRef, pid: u64) -> Result<ProcessRef> {
     with_tree(|tree| {
         join(tree, me)?;
         let member = tree.get(pid).ok_or(error(Kernel::NoSuchProcess))?;
+        finds(me, &member.handle)?;
         Ok(member.handle.clone())
     })
+}
+
+/// Fails with no_such_process if what encloses `me` keeps it from reaching
+/// `process` (ADR 1481): a call that only looks at another process finds
+/// none that `me` could not signal for that.
+pub(super) fn finds(me: &ProcessRef, process: &ProcessRef) -> Result<()> {
+    if enclosure_lets(me, process) { Ok(()) } else { Err(error(Kernel::NoSuchProcess)) }
 }
 
 /// The process numbered `pid` (a machine number), as [`find_process`]
@@ -631,9 +654,14 @@ pub(crate) fn find_process(me: &ProcessRef, pid: u64) -> Result<ProcessRef> {
 ///
 /// # Errors
 ///
-/// no_such_process if no process has the number.
+/// no_such_process if no process has the number, or if [`finds`] keeps `me`
+/// from it.
 pub(crate) fn find_any_process(me: &ProcessRef, pid: u64) -> Result<ProcessRef> {
-    find_process(me, pid).or_else(|err| crate::user::objects::process_by_number(pid).ok_or(err))
+    find_process(me, pid).or_else(|err| {
+        let process = crate::user::objects::process_by_number(pid).ok_or(err)?;
+        finds(me, &process)?;
+        Ok(process)
+    })
 }
 
 /// Where process `pid` is in the tree, for `/processes`: its parent, process
@@ -1048,6 +1076,7 @@ pub fn method(
                 join(tree, me)?;
                 let pid = if a.pid == 0 { me.number() } else { a.pid };
                 let member = tree.get(pid).ok_or(error(Kernel::NoSuchProcess))?;
+                finds(me, &member.handle)?;
                 Ok(process::IdsResults {
                     pid,
                     parent: member.parent,
@@ -1061,7 +1090,7 @@ pub fn method(
             let a = process::SetGroupArgs::decode(args)?;
             with_tree(|tree| -> Result<()> {
                 join(tree, me)?;
-                tree.set_group(me.number(), a.pid, a.group).map_err(tree_error)?;
+                tree.set_group(me.number(), a.pid, a.group, enclosure_lets).map_err(tree_error)?;
                 // The group it left may have been a reaped leader's.
                 let moved = if a.pid == 0 { me.number() } else { a.pid };
                 if let Some(moved) = tree.get(moved).map(|member| member.handle.clone()) {
@@ -1133,12 +1162,12 @@ pub fn method(
         }
         process::TRACE => {
             let a = process::TraceArgs::decode(args)?;
-            let target = with_tree(|tree| -> Result<(ProcessRef, bool)> {
+            let (target, permitted) = with_tree(|tree| -> Result<(ProcessRef, bool)> {
                 join(tree, me)?;
                 let target = find(tree, a.pid).ok_or(error(Kernel::NoSuchProcess))?;
+                finds(me, &target)?;
                 Ok((target, tree.may_trace(me.number(), a.pid)))
             })?;
-            let (target, permitted) = target;
             if !permitted || !users::may_reach(me, &target, Reach::Trace) {
                 return Err(error(Kernel::NotPermitted));
             }
@@ -1455,10 +1484,12 @@ fn kill(me: &ProcessRef, pid: i64, sig: u32, info: Info) -> Result<()> {
             // In a user map, SIGCONT reaches every process of the sender's
             // session, as on Linux, where a shell's job may have become
             // another user.
-            let maps_let = |one: &ProcessRef, other: &ProcessRef, same_session| {
-                sig == SIGCONT && same_session || users::may_reach(one, other, Reach::Signal)
+            let lets = |one: &ProcessRef, other: &ProcessRef, same_session| {
+                enclosure_lets(one, other)
+                    && (sig == SIGCONT && same_session
+                        || users::may_reach(one, other, Reach::Signal))
             };
-            if !tree.may_signal(sender, member.pid, same_user, same_domain, maps_let) {
+            if !tree.may_signal(sender, member.pid, same_user, in_domain, lets) {
                 return;
             }
             allowed += 1;
@@ -1536,13 +1567,15 @@ fn cpu_time(user: &UserRef, id: u64, process: bool) -> Result<u64> {
         join(tree, me)?;
         find(tree, id).ok_or(error(Kernel::NoSuchProcess))
     })?;
+    finds(me, &target)?;
     Ok(cpu_ns(&target))
 }
 
 /// Whether `owner`, a description's owner, is still there: a thread,
 /// process or process group that has ended no longer is, and one with
 /// number 0 is none, which needs nothing. A process counts until it is
-/// waited for, as the tree holds it, and a group while it has a member.
+/// waited for, as the tree holds it, and a group while it has a member, of
+/// those that [`finds`] does not keep `user`'s process from.
 pub fn owner_lives(user: &UserRef, owner: Owner) -> Result<bool> {
     if owner.id == 0 {
         return Ok(true);
@@ -1551,13 +1584,14 @@ pub fn owner_lives(user: &UserRef, owner: Owner) -> Result<bool> {
     match owner.kind {
         OwnerKind::Process => with_tree(|tree| {
             join(tree, me)?;
-            Ok(tree.get(owner.id).is_some())
+            Ok(tree.get(owner.id).is_some_and(|member| finds(me, &member.handle).is_ok()))
         }),
         // Not by `kill`'s lookup of a negative number: -1 names every
         // process there, not group 1.
         OwnerKind::Group => with_tree(|tree| {
             join(tree, me)?;
-            Ok(tree.members().any(|member| member.group == owner.id))
+            let mut group = tree.members().filter(|member| member.group == owner.id);
+            Ok(group.any(|member| finds(me, &member.handle).is_ok()))
         }),
         OwnerKind::Thread => match priority::thread_named(user, owner.id) {
             Ok(_) => Ok(true),

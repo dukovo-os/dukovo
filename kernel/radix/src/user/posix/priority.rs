@@ -32,7 +32,7 @@ use radix_mm::Kmalloc;
 use radix_posix::tree::{Life, Member};
 use radix_sched::CpuSet;
 
-use super::{find, find_thread, join, kmalloc, may_reach, with_tree};
+use super::{find, find_thread, finds, join, kmalloc, may_reach, with_tree};
 use crate::Arch;
 use crate::sched::{self, Policy, ThreadRef};
 use crate::user::methods::{Answer, answer};
@@ -269,8 +269,8 @@ fn processes_named(
 }
 
 /// The live processes `wanted` says yes to, given the caller's own entry in
-/// the tree and each other's, and whether the caller, `user`'s process, may
-/// change each.
+/// the tree and each other's, of those that what encloses the caller,
+/// `user`'s process, lets it find, and whether it may change each.
 fn processes_where(
     user: &UserRef,
     wanted: impl Fn(&Member<ProcessRef>, &Member<ProcessRef>) -> bool,
@@ -282,7 +282,10 @@ fn processes_where(
         let tree = &*tree;
         let own = tree.get(me.number()).ok_or(error(Kernel::NoSuchProcess))?;
         for member in tree.members() {
-            if matches!(member.life, Life::Zombie { .. }) || !wanted(own, member) {
+            if matches!(member.life, Life::Zombie { .. })
+                || !wanted(own, member)
+                || finds(me, &member.handle).is_err()
+            {
                 continue;
             }
             processes.try_reserve(1).map_err(|_| error(Kernel::NoMemory))?;
@@ -325,6 +328,7 @@ pub(super) fn thread_named(user: &UserRef, number: u64) -> Result<Named> {
         Ok(find(tree, number).map(|process| (process, permitted)))
     })?;
     if let Some((process, permitted)) = process {
+        finds(me, &process)?;
         let (thread, target) = find_thread(&process, number).ok_or(error(Kernel::NoSuchProcess))?;
         return Ok((thread, target, permitted));
     }

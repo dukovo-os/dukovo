@@ -34,6 +34,7 @@
 use radix_cap::{KINDS, Rights};
 use radix_klog::{error, info, warn};
 
+use crate::domains::{self, DomainRef, OomClass, Settings};
 use crate::sched;
 use crate::user::launch::{self, Group, Spec};
 use crate::user::{EXIT_FAULT, EXIT_STOPPED};
@@ -237,11 +238,56 @@ pub fn user() {
             outcome.check(fault, &group, EXIT_FAULT);
         }
     }
+    enclosed(&mut outcome);
     outcome.nothing_left(before.as_ref());
     outcome.end(format_args!(
         "the probe passed every check and {} kinds of fault each ended only their program",
         FAULTS.len()
     ));
+}
+
+/// Whom processes reach by `kill`'s rule in the domains of a person, of two
+/// of their apps, and of two parts of the first app, one of them enclosed as
+/// the apps are (ADR 1481).
+fn enclosed(outcome: &mut Outcome) {
+    let make = |name, above: &DomainRef, encloses: bool| {
+        let domain = domains::create(name, above, Settings::new(OomClass::App), None).ok()?;
+        if encloses {
+            domain.enclose();
+        }
+        Some(domain)
+    };
+    let tree = || {
+        let person = make("person", &domains::root(), false)?;
+        let (app, other) = (make("app", &person, true)?, make("other", &person, true)?);
+        let (part, open) = (make("part", &app, true)?, make("open", &app, false)?);
+        Some([person, app, other, part, open])
+    };
+    let Some(made) = tree() else {
+        return outcome.fail(format_args!("enclosed: no domains"));
+    };
+    let [person, app, other, part, open] = &made;
+    // Who and whom, whether it may at all, and whether it is one of its own.
+    for (from, to, lets, own) in [
+        (person, app, true, true),
+        (person, part, true, true),
+        (person, open, true, true),
+        (app, app, true, true),
+        (app, part, true, true),
+        (app, open, true, false),
+        (open, app, true, false),
+        (part, app, false, false),
+        (app, person, false, false),
+        (open, person, false, false),
+        (app, other, false, false),
+    ] {
+        if (from.lets_reach(to), from.has_as_own(to)) != (lets, own) {
+            outcome.fail(format_args!("enclosed: `{}` and `{}`", from.name(), to.name()));
+        }
+    }
+    for domain in &made {
+        domains::remove(domain);
+    }
 }
 
 /// Two programs sharing an endpoint and two notifications.

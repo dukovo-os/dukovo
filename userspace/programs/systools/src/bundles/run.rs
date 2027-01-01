@@ -108,7 +108,8 @@ pub const ARCH: Arch = Arch::X86_64;
 /// which a window's pixels are shared in. It has no `/devices/shm`,
 /// where it would find other programs' files by their names. Whether the
 /// machine has a network every app may know, and netd's file of it says no
-/// more (ADR 1174). A place this system lacks is left out.
+/// more (ADR 1174). Of `/processes` it has the folders of its own processes
+/// alone (ADR 1481). A place this system lacks is left out.
 #[cfg_attr(not(target_os = "radix"), allow(dead_code))]
 pub const ALWAYS: &[(&str, bool)] = &[
     ("/system/commands", false),
@@ -1721,10 +1722,12 @@ pub(crate) mod sandbox {
     use super::{ALWAYS, DISCOVERY, Given, NETWORK, Plan, left_of, say_within, stopped_line, tree};
     use crate::bundles::advice::{self, Following, Listening};
     use crate::bundles::handed::{self, Handed};
+    use crate::bundles::own_domain::{self, OwnDomain};
     use crate::bundles::protocol::Answer;
     use crate::bundles::tracing::{self, Tracing};
     use crate::bundles::{desktop, keyring, started};
     use crate::notifyd;
+    use crate::proc::PROC;
     use crate::signin::{self, Spares};
     use crate::sys::{self, SYS};
     use crate::util;
@@ -1776,11 +1779,16 @@ pub(crate) mod sandbox {
         let tracing = Tracing::of(plan)?;
         // A process has one trace.
         let following = if tracing.is_none() { Following::of(plan) } else { None };
+        // A person's app runs in a domain of its own or not at all. It is
+        // kept until the app has ended.
+        let domain = OwnDomain::make_enclosed("app", plan.run.is_some())?;
+        let domain = domain.as_ref().map(OwnDomain::slot);
         let spares = Spares::new(7).map_err(|e| format!("no slots: {e}"))?;
         let [base, view, given, scratch, child, network, trace] =
             [0, 1, 2, 3, 4, 5, 6].map(|i| spares.slot(i));
         let slots = Slots { base, view, given, scratch, child, network, trace };
-        let number = build_and_start(plan, &slots, &links, &mut documents, tracing.as_ref())?;
+        let traced = tracing.as_ref();
+        let number = build_and_start(plan, &slots, domain, &links, &mut documents, traced)?;
         let trace = spares.into_last();
         // Before the app is followed: what it was refused is said after it.
         if let Some(run) = plan.run {
@@ -2011,6 +2019,7 @@ pub(crate) mod sandbox {
     fn build_and_start(
         plan: &Plan<'_>,
         s: &Slots,
+        domain: Option<u32>,
         links: &[(String, Vec<u8>)],
         documents: &mut Option<(Handed, OwnedFd)>,
         tracing: Option<&Tracing>,
@@ -2041,8 +2050,10 @@ pub(crate) mod sandbox {
             attached.map_err(failed(format!("attaching {path}")))
         };
         for &(path, write) in ALWAYS {
-            if std::fs::symlink_metadata(path).is_ok() {
-                attach(path, write)?;
+            match domain.filter(|_| path == PROC) {
+                Some(domain) => own_domain::attach_processes(domain, s.view, s.scratch)?,
+                None if std::fs::symlink_metadata(path).is_ok() => attach(path, write)?,
+                None => {}
             }
         }
         for path in NETWORK.iter().filter(|_| plan.given.outbound || plan.given.local) {
@@ -2127,8 +2138,7 @@ pub(crate) mod sandbox {
         }
         // The app's first process, by whose number bundled knows it from here
         // on, and docd what files it has.
-        process::create(&SYS, startup::SLOT_PROCESS, ObjectKind::Process, signin::SLOTS, s.child)
-            .map_err(failed("making its process".into()))?;
+        own_domain::make_process(domain, s.child).map_err(failed("making its process".into()))?;
         let number = process::info(&SYS, s.child).map_err(failed("its number".into()))?.number;
         let starting = plan.run.map(|run| run.starting(number)).transpose()?;
         if let Some((files, root)) = documents {

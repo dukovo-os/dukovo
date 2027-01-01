@@ -7,11 +7,13 @@
 //! sandbox: its home is its data folder, which it may change and her
 //! other programs do not reach (ADR 1099); it sees only its own folders of
 //! alice's home, not her files; it cannot change the system's settings;
-//! and it holds no network capability, so it cannot make a socket
-//! (netgrant none). authd starts it, beside the run
-//! that asked (ADR 1098), and it is a job of her shell's all the same: it
-//! takes a pipe, Ctrl+Z stops it, *fg* and its next line go on, its exit
-//! status is the command's, and Ctrl+C ends it. A signal sent to the
+//! it holds no network capability, so it cannot make a socket; and it
+//! finds no process outside its run (netgrant none apart, ADR 1481).
+//! authd starts it, beside the run that asked (ADR 1098), and it is a job
+//! of her shell's all the same: it takes a pipe, Ctrl+Z stops it, *fg* and
+//! its next line go on, its exit status is the command's, and Ctrl+C ends
+//! it. Two other programs of hers, one in the shell's session and one in
+//! its own, it neither finds nor ends. A signal sent to the
 //! process beside the `bundle run` alone reaches the command, and killing
 //! that `bundle run` hangs the command up. The second asks to connect out
 //! and to listen on ports 8000 to 8009 and 9000, and gets exactly that,
@@ -50,15 +52,24 @@ pub const CASE: Case = Case {
 
 /// The first bundle's command: a script that tells what its sandbox
 /// holds, then runs netgrant, which it carries, to check that it holds no
-/// network capability. As `offline pass` it passes its input on in
-/// capitals, as `offline wait` it waits for a line, and as `offline told` it
-/// says that it runs, and which signal ends it.
+/// network capability and finds no process but its own. As `offline pass`
+/// it passes its input on in capitals, as `offline wait` it waits for a
+/// line, as `offline told` it says that it runs, and which signal ends it,
+/// and as `offline reach` it runs [`REACH`].
 const OFFLINE: &str = "#!/bin/sh\\ncase $1 in pass) exec tr a-z A-Z;; wait) echo waits; read line; \
                        echo heard $line; exit 7;; told) for s in HUP TERM; do trap \"echo told \
                        $s; exit 5\" $s; done; echo runs; while :; do sleep 1; done;; \
+                       reach) shift; exec $(dirname $0)/reach $*;; \
                        esac\\necho home $HOME\\nls /users/alice\\ncat /users/alice/secret.txt\\n\
                        echo secret $?\\ntouch $HOME/kept\\necho data $?\\ntouch /system/settings/x\\n\
-                       echo settings $?\\nexec $(dirname $0)/netgrant none\\n";
+                       echo settings $?\\nexec $(dirname $0)/netgrant none apart\\n";
+
+/// A script that says whether an app finds its own process, and which of
+/// those whose numbers it is given it finds and can end: an x for each.
+pub(super) const REACH: &str = "#!/bin/sh\\nall=/processes\\ntest -d $all || all=/proc\\n\
+                                test -e $all/$$ && own=x\\nfor n; do test -e $all/$n && \
+                                finds=x$finds; kill $n && ends=x$ends; done\\necho own \
+                                ${own:-none}, finds ${finds:-none}, ends ${ends:-none}\\n";
 
 /// The second bundle's permissions, as its manifest writes them.
 const ONLINE: &str = r#"{"network.outbound": {"need": "required"}, "network.listen": {"need": "required", "ports": ["8000-8009", 9000]}}"#;
@@ -78,7 +89,8 @@ fn bundle_run(vm: &mut Vm, case: &Case) -> Result<(), String> {
         &format!(
             "clear; cd; echo secret > secret.txt; bundle new org.example.offline offline > \
              /dev/null; cp /system/tests/posix/netgrant offline/bin/; printf '{OFFLINE}' > \
-             offline/bin/offline; chmod 755 offline/bin/offline; bundle pack offline -o \
+             offline/bin/offline; printf '{REACH}' > offline/bin/reach; chmod 755 \
+             offline/bin/offline offline/bin/reach; bundle pack offline -o \
              offline.dkv > /dev/null; bundle install --yes offline.dkv | tail -1; rm -r offline \
              offline.dkv"
         ),
@@ -115,6 +127,7 @@ fn bundle_run(vm: &mut Vm, case: &Case) -> Result<(), String> {
         "/system/commands/bundle",
     ])?;
     is_a_job(vm)?;
+    runs_apart(vm, "offline reach")?;
     // Unsealed by an administrator, it no longer runs.
     answer_prompt(
         vm,
@@ -186,6 +199,19 @@ fn bundle_run(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.expect_exit(QEMU_EXIT_POWER_OFF)
 }
 
+/// An app whose command `reach` runs [`REACH`] finds and ends neither a
+/// program of the same POSIX session nor ssh-agent, which has one of its
+/// own, and alice's shell ends both after it (ADR 1481).
+pub(super) fn runs_apart(vm: &mut Vm, reach: &str) -> Result<(), String> {
+    let run = format!(
+        "clear; eval $(ssh-agent) > /dev/null; sleep 600 & {reach} $! $SSH_AGENT_PID; for n in $! \
+         $SSH_AGENT_PID; do kill $n && left=x$left; done; echo \"left ${{left:-none}}\"; \
+         unset left"
+    );
+    answer_prompt(vm, "$", &run)?;
+    vm.expect_screen(&["own x, finds none, ends none", "left xx"])
+}
+
 /// The first bundle's command is a job of alice's shell as any program is,
 /// though authd started what runs in the sandbox (ADR 1098).
 fn is_a_job(vm: &mut Vm) -> Result<(), String> {
@@ -206,10 +232,16 @@ fn is_a_job(vm: &mut Vm) -> Result<(), String> {
     vm.press(&["ctrl-c"])?;
     answer_prompt(vm, "$", "echo \"status $?\"")?;
     vm.expect_screen(&["status 130"])?;
-    // The runner is sent a signal, and then the program that asked for it is
+    // The runner is sent a signal, then the app itself, which is the first
+    // process of its domain, and then the program that asked for it is
     // killed, which can pass nothing on.
     for (ends, told, status) in [
         ("pkill -f run-started", "told TERM", "status 5"),
+        (
+            r"kill $(ps -o pid,domain | sed -n 's/^ *\([0-9]*\).*\/app-.*/\1/p' | head -1)",
+            "told TERM",
+            "status 5",
+        ),
         ("kill -9 $!", "told HUP", "status 137"),
     ] {
         let run = format!(
