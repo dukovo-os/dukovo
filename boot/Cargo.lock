@@ -167,7 +167,6 @@ version = "1.0.0-alpha.2"
 name = "startup-image"
 version = "1.0.0-alpha.2"
 dependencies = [
- "measured",
  "radix-bootinfo",
  "sha2",
 ]

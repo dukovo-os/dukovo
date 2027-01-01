@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
+use startup_image::cmdline::{SlotStart, rescue_start, slot_start, stick_start, trial_start};
 use startup_image::pe::{self, Layout};
 
 use super::*;
@@ -38,13 +39,16 @@ fn files_and_the_command_line() {
     assert_eq!((measured.pcr, &*measured.hashed), (PCR_COMMAND_LINE, &b"quiet"[..]));
 }
 
+fn odd(before: &str, after: &str) -> String {
+    odd_words(&Request { before: before.into(), after: after.into(), ..Request::default() })
+}
+
 #[test]
 fn only_the_listed_words_are_ordinary() {
-    let ordinary = "fallback=a fallback=b essentials no-desktop firmware-from=a \
-                    firmware-from=b root=UUID=0d6b1f1a-8e7c-4a0e-9d59-0f6f2f3b7a11 slot=a \
-                    slot=b panic=10 quiet console=tty0 console=ttyS1,57600n8 loader=dukovo \
-                    image=1.2.0";
-    assert_eq!(odd_words(ordinary), "");
+    let ordinary = "fallback=a essentials no-desktop firmware-from=b \
+                    root=UUID=0d6b1f1a-8e7c-4a0e-9d59-0f6f2f3b7a11 slot=a panic=10 quiet \
+                    console=tty0";
+    assert_eq!(odd(ordinary, "console=ttyS1,57600n8"), "");
     for word in [
         "startup-trouble",
         "fallback=c",
@@ -56,10 +60,72 @@ fn only_the_listed_words_are_ordinary() {
         "root=/devices/sda1",
         "console=lp0",
         "console=ttyS0;x",
+        // The stub's own words, which no request has.
+        "loader=dukovo",
+        "image=1.2.0",
         "--",
         "Quiet",
     ] {
-        assert_eq!(odd_words(word), word);
+        assert_eq!(odd(word, ""), word);
+        assert_eq!(odd("", word), word);
     }
-    assert_eq!(odd_words("  quiet  a   slot=a b "), "a b");
+    assert_eq!(odd("  quiet  a ", "  slot=a b "), "a b");
+}
+
+/// The kernel takes one of two words with the same key, so a second one may
+/// undo what the first says.
+#[test]
+fn a_repeated_word_is_odd() {
+    let root = "root=UUID=0d6b1f1a-8e7c-4a0e-9d59-0f6f2f3b7a11";
+    assert_eq!(odd(&format!("{root} slot=a"), "slot=b"), "slot=b");
+    assert_eq!(odd(root, root), root);
+    assert_eq!(odd("slot=x slot=a", ""), "slot=x slot=a");
+}
+
+/// PCR 11 holds the image's flags whether or not they were used, so a start
+/// without them has to show in the words.
+#[test]
+fn leaving_out_the_images_flags_is_odd() {
+    let mut request = Request { before: "quiet trial=3".into(), ..Request::default() };
+    request.image_flags = false;
+    assert_eq!(odd_words(&request), "image-flags=no trial=3");
+}
+
+/// What PCR 11 measures of each kind of start. A word a builder gains must be
+/// added here, as ordinary or as odd, on purpose: an odd word changes the
+/// register, and what is sealed to it no longer opens by itself.
+#[test]
+fn odd_words_of_every_builder() {
+    const ROOT: &str = "0d6b1f1a-8e7c-4a0e-9d59-0f6f2f3b7a11";
+    let start = |word, slot, quiet, console, machine_flags| {
+        odd_words(&slot_start(&SlotStart { word, root: ROOT, slot, quiet, console, machine_flags }))
+    };
+    // A slot's start as the boot manager makes it, with each entry's word:
+    // ordinary but for startup trouble.
+    for (word, measured) in [
+        ("", ""),
+        ("fallback=b", ""),
+        ("essentials", ""),
+        ("no-desktop", ""),
+        ("firmware-from=a", ""),
+        ("startup-trouble", "startup-trouble"),
+    ] {
+        assert_eq!(start(word, "a", true, " console=ttyS0", ""), measured, "{word}");
+        assert_eq!(start(word, "b", false, "", ""), measured, "{word}");
+    }
+    // The machine's flags are the ESP's, so they are measured.
+    assert_eq!(start("", "a", true, "", "nokaslr -- -v"), "nokaslr -- -v");
+
+    assert_eq!(
+        odd_words(&trial_start("7", ROOT, "b", "loglevel=7")),
+        "image-flags=no trial=7 loglevel=7"
+    );
+    assert_eq!(
+        odd_words(&rescue_start(ROOT, " console=ttyS0", "x=1")),
+        format!("rescue={ROOT} x=1")
+    );
+    assert_eq!(
+        odd_words(&stick_start("install edition=desktop", "y=2")),
+        "install edition=desktop console-sign-in=off y=2"
+    );
 }

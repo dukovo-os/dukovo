@@ -387,11 +387,14 @@ do not include it.
 
 The ordinary words of a request are *fallback=a* and *b*, *essentials*,
 *no-desktop*, *firmware-from=a* and *b*, *root=UUID=*_uuid_, *slot=a* and
-*b*, *panic=10*, *quiet*, *console=tty*_..._ (letters, digits and commas),
-*loader=*_..._ and *image=*_..._. Every other word is measured: among
-them *startup-trouble*, whose menu resets a password, and any flag from
-the files of the EFI system partition or the menu's editor, which anyone
-with the disk can write.
+*b*, *panic=10*, *quiet* and *console=tty*_..._ (letters, digits and
+commas). Each but *console=* is ordinary only the first time it is given.
+Every other word is measured: among them *startup-trouble*, whose menu
+resets a password, and any flag from the files of the EFI system partition
+or the menu's editor, which anyone with the disk can write. A request with
+*image-flags=no* is measured as if *image-flags=no* were its first odd
+word, because the image's own flags are in the register whether they were
+used or not.
 
 As the system starts, *dukovo:root-open* is extended into PCR 11 after
 these, so that a secret sealed to the stub's value is no longer given

@@ -37,11 +37,13 @@ PCR 11 can be computed from the image and the words alone, so the system
 that installs an update can seal to the new slot before it starts. It
 holds no file's hash but through `.modules`, which names them all.
 
-The *odd words* are the words of the start request that are not ordinary.
-Ordinary ones are those the boot manager writes for any start of an
-installed system, such as the slot, the root and `quiet`. Any other word
-is measured: `startup-trouble`, whose menu resets a password (ADR 0253),
-and every flag from the EFI system partition or the menu's editor. The
+The *odd words* are what the start request asks for that is not ordinary.
+Ordinary words are those the boot manager writes for any start of an
+installed system, such as the slot, the root and `quiet`, each once. Any
+other word is measured: `startup-trouble`, whose menu resets a password
+(ADR 0253), every flag from the EFI system partition or the menu's editor,
+a word given a second time, which might undo the first, and a request to
+leave out the image's own flags, which the register holds all the same. The
 list is in `boot/measured`, with a test that runs every builder of a
 request through it, so that a new word cannot be added without the choice.
 

@@ -67,7 +67,7 @@ pub fn read(firmware: &Firmware) -> Result<Own, Failure> {
         .trim_matches(|c: char| c.is_whitespace() || c == '\0')
         .into();
     let (request, _) = request_in(&loaded.load_options)?;
-    let words = parts::odd_words(&format!("{} {}", request.before, request.after));
+    let words = parts::odd_words(&request);
     let image_measurements = parts::image(&sections, &words).collect();
     let Some(device) = loaded.device_handle else {
         return Err(Failure::refused(

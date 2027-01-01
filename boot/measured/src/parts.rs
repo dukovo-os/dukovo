@@ -21,6 +21,7 @@ use alloc::vec::Vec;
 
 use startup_image::hash::Sha256;
 use startup_image::pe::Sections;
+use startup_image::request::Request;
 
 use crate::log::extend;
 
@@ -120,21 +121,49 @@ pub fn sha256(bytes: &[u8]) -> [u8; 32] {
     sha256.finish()
 }
 
-/// The words of a start request that are not ordinary, joined by single
-/// spaces. The ordinary ones are those the boot manager writes for any start
-/// of an installed system, which change from start to start with nothing to
-/// hide; any other word may come from someone with the disk, by the machine's
-/// flags on the ESP or the menu's editor, or asks for a start that must not
-/// open what is sealed, as `startup-trouble` does, whose menu resets a
-/// password (ADR 0253).
-pub fn odd_words(words: &str) -> String {
-    let odd: Vec<&str> = words.split_ascii_whitespace().filter(|word| !ordinary(word)).collect();
-    odd.join(" ")
+/// What a start request asks for that is not ordinary, joined by single
+/// spaces. Ordinary are the words the boot manager writes for any start of an
+/// installed system, which change from start to start with nothing to hide,
+/// each at most once; the consoles alone may be several. Any other word may
+/// come from someone with the disk, by the machine's flags on the ESP or the
+/// menu's editor, or asks for a start that must not open what is sealed, as
+/// `startup-trouble` does, whose menu resets a password (ADR 0253). A request
+/// that leaves out the image's own flags is odd too: the register holds those
+/// flags as if they were used.
+pub fn odd_words(request: &Request) -> String {
+    let words = || {
+        let parts = [request.before.as_str(), &request.after];
+        parts.into_iter().flat_map(str::split_ascii_whitespace)
+    };
+    let mut odd = String::new();
+    let mut push = |word: &str| {
+        if !odd.is_empty() {
+            odd.push(' ');
+        }
+        odd.push_str(word);
+    };
+    if !request.image_flags {
+        push("image-flags=no");
+    }
+    for (index, word) in words().enumerate() {
+        let repeated = || words().take(index).any(|earlier| key(earlier) == key(word));
+        if !ordinary(word) || (key(word) != CONSOLE && repeated()) {
+            push(word);
+        }
+    }
+    odd
+}
+
+/// The key of a console's word, which may be given more than once.
+const CONSOLE: &str = "console";
+
+/// What comes before a word's `=`, or the whole word.
+fn key(word: &str) -> &str {
+    word.split_once('=').map_or(word, |(key, _)| key)
 }
 
 fn ordinary(word: &str) -> bool {
     const FIXED: [&str; 4] = ["essentials", "no-desktop", "panic=10", "quiet"];
-    let slot = |value: &str| matches!(value, "a" | "b");
     if FIXED.contains(&word) {
         return true;
     }
@@ -142,15 +171,13 @@ fn ordinary(word: &str) -> bool {
         return false;
     };
     match key {
-        "fallback" | "firmware-from" | "slot" => slot(value),
+        "fallback" | "firmware-from" | "slot" => matches!(value, "a" | "b"),
         "root" => value.strip_prefix("UUID=").is_some_and(is_uuid),
         // A serial port's or a virtual terminal's name, with its speed.
-        "console" => {
+        CONSOLE => {
             value.starts_with("tty")
                 && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b',')
         }
-        // The stub's own words (`startup_image::cmdline::kernel_line`).
-        "loader" | "image" => true,
         _ => false,
     }
 }

@@ -18,8 +18,6 @@ test-stub = []
 sha2 = { version = "0.10.9", default-features = false }
 
 [dev-dependencies]
-# Which of the builders' words are ordinary, for PCR 11.
-measured = { path = "../measured" }
 radix-bootinfo = { path = "../../kernel/lib/bootinfo" }
 
 [lints]

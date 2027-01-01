@@ -139,36 +139,3 @@ fn command_line_joins_words_with_single_spaces_and_keeps_a_lone_double_dash_last
     let request = Request { image_flags: false, ..request };
     assert_eq!(kernel_line(&request, "f g", Some("9")), "a b loader=dukovo image=9 -- c d");
 }
-
-/// What PCR 11 measures of each kind of start (`measured::parts::odd_words`):
-/// the request's words that are not ordinary. A word a builder gains must be
-/// added here, as ordinary or as odd, on purpose: an odd word changes the
-/// register, and what is sealed to it no longer opens by itself.
-#[test]
-fn odd_words_of_every_builder() {
-    let odd = |request: &Request| {
-        measured::parts::odd_words(&format!("{} {}", request.before, request.after))
-    };
-    // A slot's start as the boot manager makes it, with each entry's word:
-    // ordinary but for startup trouble.
-    for (word, measured) in [
-        ("", ""),
-        ("fallback=b", ""),
-        ("essentials", ""),
-        ("no-desktop", ""),
-        ("firmware-from=a", ""),
-        ("startup-trouble", "startup-trouble"),
-    ] {
-        assert_eq!(odd(&slot(word, "a", true, " console=ttyS0", "")), measured, "{word}");
-        assert_eq!(odd(&slot(word, "b", false, "", "")), measured, "{word}");
-    }
-    // The machine's flags are the ESP's, so they are measured.
-    assert_eq!(odd(&slot("", "a", true, "", "nokaslr -- -v")), "nokaslr -- -v");
-
-    assert_eq!(odd(&trial_start("7", ROOT, "b", "loglevel=7")), "trial=7 loglevel=7");
-    assert_eq!(odd(&rescue_start(ROOT, " console=ttyS0", "x=1")), format!("rescue={ROOT} x=1"));
-    assert_eq!(
-        odd(&stick_start("install edition=desktop", "y=2")),
-        "install edition=desktop console-sign-in=off y=2"
-    );
-}
