@@ -538,10 +538,16 @@ impl Prompts {
             }
             return Typed::Taken;
         }
+        self.password_key(at, bytes);
+        Typed::Taken
+    }
+
+    /// Bytes a key sent at the password prompt `at`.
+    fn password_key(&mut self, at: usize, bytes: &[u8]) {
         let (id, locked) = (self.asks[at].id, self.asks[at].locked);
         let busy = self.proofs().next().is_some();
         let Asking::Password { name, typed, by_key, way, .. } = &mut self.asks[at].what else {
-            return Typed::Taken;
+            return;
         };
         match bytes {
             b"\x1b" | b"\x03" => {
@@ -592,7 +598,6 @@ impl Prompts {
             }
             _ => {}
         }
-        Typed::Taken
     }
 }
 

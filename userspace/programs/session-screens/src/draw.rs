@@ -853,8 +853,7 @@ impl<'a> Scene<'a> {
             y = self.entry(&panel.entry_of(), (left, y), (width - go_width, go_width, height), on);
             if let Some(way) = panel.other_way {
                 let wide = self.width(self.fine(LINK_SIZE, 400), way.words());
-                let on = other_way(Some(way), panel.checking).is_some();
-                self.link(way, (mid - wide / 2, y + self.p(6)), on);
+                self.link(way, (mid - wide / 2, y + self.p(6)), panel.checking);
                 y += self.p(6) + self.p(KEY_ROW);
             }
         }
@@ -1365,8 +1364,7 @@ impl<'a> Scene<'a> {
             self.drive_key(*key, (left, y + self.p(8)), !prompt.checking);
         }
         if let Some(way) = prompt.other_way {
-            let on = other_way(Some(way), prompt.checking).is_some();
-            self.link(way, (left, y + self.p(8)), on);
+            self.link(way, (left, y + self.p(8)), prompt.checking);
         }
     }
 
@@ -1406,12 +1404,13 @@ impl<'a> Scene<'a> {
             y += row;
         }
         if let Some(button) = key.instead {
-            self.link(button, (left, y), on);
+            self.link(button, (left, y), !on);
         }
     }
 
-    /// The button `button` as a link, in a row of its own from `at` on.
-    fn link(&mut self, button: Button, at: (i32, i32), on: bool) {
+    /// The button `button` as a link, in a row of its own from `at` on, and
+    /// dimmed where it does nothing while authd is `checking`.
+    fn link(&mut self, button: Button, at: (i32, i32), checking: bool) {
         let (face, row, words) = (self.fine(LINK_SIZE, 400), self.p(KEY_ROW), button.words());
         let rect = Rect::new(at.0, at.1, self.width(face, words), row);
         let ink = if self.palette.high { self.palette.text } else { self.palette.ring };
@@ -1421,7 +1420,7 @@ impl<'a> Scene<'a> {
             let under = Rect::new(rect.x, top + self.rows(face), rect.w, self.hairline());
             self.canvas.fill(under, ink);
         }
-        if !on {
+        if other_way(Some(button), checking).is_none() {
             self.dim(rect);
         }
         self.register(Control::Button(button), rect, self.p(3));
