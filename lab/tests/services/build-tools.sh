@@ -13,7 +13,9 @@
 # build gives it, in a folder of its own in /tmp, and prints ok-NAME for
 # each check that held and FAIL-NAME for each that did not, with the end
 # of what its commands printed, then how many held. It exits with 1 if one
-# did not.
+# did not. With BUNDLES set to a folder of bundles, as /applications, the
+# tools are run by their paths in their bundles there, as a script runs
+# them, which asks no question.
 set -u
 
 work=/tmp/build-tools
@@ -241,8 +243,62 @@ mdbook_steps() {
 	check mdbook-search sh -c 'ls book/book/searchindex*.js'
 }
 
+# The commands the steps above do not run, the other names some answer to
+# among them: each does its least work, or says what it is.
+commands_steps() {
+	check pkgconf prints 3.0.11 pkgconf --version
+	check pkg-config prints 3.0.11 pkg-config --version
+	check ccmake prints 'ccmake version 4.5.2' ccmake --version
+	for name in autoheader autom4te autoscan autoupdate ifnames; do
+		check "$name" prints "$name (GNU Autoconf) 2.73" "$name" --version
+	done
+	for name in aclocal-1.20 automake-1.20; do
+		check "$name" prints ') 1.20' "$name" --version
+	done
+	for name in mtools $mtools_names; do
+		check "$name" prints "$name (GNU mtools) 4.0.51" "$name" --version
+	done
+	for name in osirrox xorrecord xorrisofs; do
+		check "$name" prints 'xorriso version   :  1.5.8' "$name" -version
+	done
+	printf '=head1 NAME\n\nsteps - a B<bold> word\n\n=head1 SYNOPSIS\n\nsteps now\n\n=cut\n' >steps.pod
+	printf '{"b":[1]}\n' >steps.json
+	printf 'MODULE = Steps PACKAGE = Steps\n\nint\nabs(n)\n\tint n\n' >steps.xs
+	check corelist prints 'List::Util was first released with perl' corelist List::Util
+	# Its first run asks how to set itself up, and here nobody answers.
+	check cpan prints 'CPAN.pm version' sh -c 'HOME=$PWD cpan -v </dev/null'
+	check json_pp prints '"b" : [' sh -c 'json_pp <steps.json'
+	check perldoc prints 'push ARRAY,LIST' perldoc -T -f push
+	check pod2html prints '<b>bold</b>' pod2html --cachedir=. steps.pod
+	check pod2usage prints 'steps now' sh -c 'pod2usage -exit 0 steps.pod'
+	check podchecker prints 'steps.pod pod syntax OK.' podchecker steps.pod
+	check shasum prints 'e3b0c442' shasum -a 256 /dev/null
+	check xsubpp prints 'XS_Steps_abs' xsubpp steps.xs
+}
+
+mtools_names='mattrib mbadblocks mcat mcd mcopy mdel mdeltree mdir mdoctorfat mdu
+	mformat minfo mlabel mmd mmount mmove mpartition mrd mren mshortname mshowfat
+	mtoolstest mtype mzip'
+
 rm -rf "$work"
-mkdir -p "$work" || exit
+mkdir -p "$work/names" || exit
+if [ -n "${BUNDLES-}" ]; then
+	for bundle in autoconf automake bash cmake libtool m4 make mdbook meson mtools ninja \
+		perl pkgconf python xorriso; do
+		PATH=$BUNDLES/$bundle/bin:$PATH
+	done
+	for name in $mtools_names; do
+		ln -s "$BUNDLES/mtools/bin/mtools" "$work/names/$name"
+	done
+	for name in osirrox xorrecord xorrisofs; do
+		ln -s "$BUNDLES/xorriso/bin/xorriso" "$work/names/$name"
+	done
+	ln -s "$BUNDLES/automake/bin/aclocal" "$work/names/aclocal-1.20"
+	ln -s "$BUNDLES/automake/bin/automake" "$work/names/automake-1.20"
+	ln -s "$BUNDLES/pkgconf/bin/pkgconf" "$work/names/pkg-config"
+	PATH=$work/names:$PATH
+	export PATH
+fi
 for tool; do
 	held=0 checked=0
 	mkdir "$work/$tool" && cd "$work/$tool" || exit

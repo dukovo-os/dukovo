@@ -21,6 +21,9 @@ set -eu
 
 # config.sub is not executable in the archive, and ob puts its own before it.
 chmod +x "$PORT_SRC/support/config.sub"
+# GNU's patches change configure.ac and the configure made from it; the
+# second is as new as the first, so that make does not ask for Autoconf.
+touch "$PORT_SRC/configure"
 cd "$PORT_BUILD"
 ac_cv_func_strcoll_works=yes \
 	bash_cv_getcwd_malloc=yes \

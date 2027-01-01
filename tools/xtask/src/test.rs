@@ -722,6 +722,11 @@ const DUKUI_DOCUMENTS_FILES: u8 = 84;
 /// ([`cases::developer_tools::make_disk`]).
 const DEV_TOOLS_FILES: u8 = 67;
 
+/// [`Disk::fat`] for a [`BUNDLE_FILES`] disk that holds the bundles of the
+/// catalog's build tools and of those they use, with the script of checks,
+/// for the `build-tools` test ([`cases::build_tools::make_disk`]).
+const BUILD_TOOLS_FILES: u8 = 86;
+
 /// [`Disk::fat`] for a disk of zeros, sparse on the host, that a test makes
 /// a Btrfs on and fills, which the host then checks with `btrfs check`
 /// ([`btrfs_checked`]): `dirty-limit`'s, larger than the machine's memory.
@@ -2276,6 +2281,7 @@ fn needs_packing(case: &Case) -> bool {
         matches!(
             disk.fat,
             BUNDLE_FILES
+                | BUILD_TOOLS_FILES
                 | CADDY_FILES
                 | CATALOG_SITE
                 | DEV_TOOLS_FILES
@@ -6352,6 +6358,11 @@ fn make_disks(
             made.push(image);
             continue;
         }
+        if disk.fat == BUILD_TOOLS_FILES {
+            cases::build_tools::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
         if disk.fat == CADDY_FILES {
             cases::caddy::make_disk(ctx, disk, &image.path)?;
             made.push(image);
@@ -7205,7 +7216,8 @@ fn fsck(disk: &DiskImage, _log: &str) -> Result<(), String> {
 /// bundle, about 72 MiB, is on the disks of the two runs that install it
 /// ([`GO_TOOLCHAIN_FILES`]), the programs' on the disks of theirs
 /// ([`GO_APPS_FILES`]), the developer tools' on theirs
-/// ([`DEV_TOOLS_FILES`]), the games' on theirs ([`GAMES_FILES`]),
+/// ([`DEV_TOOLS_FILES`]), the build tools' on theirs
+/// ([`BUILD_TOOLS_FILES`]), the games' on theirs ([`GAMES_FILES`]),
 /// Ollama's, Hollama's and Open WebUI's on their tests'
 /// ([`OLLAMA_FILES`], [`HOLLAMA_FILES`], [`OPEN_WEBUI_FILES`]), the
 /// Linux base's and Node.js's on the disks of the tests that run Linux
@@ -7229,6 +7241,7 @@ fn make_bundle_files(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> 
                 .any(|prefix| name.starts_with(prefix))
             && !cases::developer_tools::BUNDLE_PREFIXES
                 .iter()
+                .chain(&cases::build_tools::BUNDLE_PREFIXES)
                 .any(|prefix| name.starts_with(prefix))
             && !is_go_app_bundle(name)
             && !cases::games_play::is_game(name)

@@ -236,3 +236,23 @@ starts with `#!/usr/bin/env perl` runs as it is; one that starts with
 be changed, so it offers to put modules into a folder in your home the
 first time; say yes, and add the lines it prints to your shell's
 settings. Modules written in C need a C compiler.
+
+<!-- guide: org.gnu.xorriso -->
+
+## xorriso
+
+GNU xorriso makes images of CDs and DVDs and reads them: the ISO files
+that systems are installed from are of this kind.
+
+```
+$ bundle install org.gnu.xorriso
+$ xorrisofs -J -R -V PHOTOS -o photos.iso photos
+$ xorriso -indev photos.iso -find
+$ osirrox -indev photos.iso -extract / copy
+```
+
+The first makes an image of a folder, with long names, the second lists
+what is in it, and the third copies it all out. `xorrisofs` takes the
+options of `mkisofs`, and `xorrecord` those of `cdrecord`. On Dukovo
+xorriso works with image files and disks, and does not write to a CD or
+DVD drive.

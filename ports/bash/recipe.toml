@@ -29,8 +29,7 @@ sha256 = "0d5cd86965f869a26cf64f4b71be7b96f90a3ba8b3d74e27e8e9d9d5550f31ba"
 mirrors = ["https://mirrors.kernel.org/gnu/bash/bash-5.3.tar.gz"]
 
 [upstream]
-git = "https://git.savannah.gnu.org/git/bash.git"
-tag = "bash-5.3"
+none = "its repository tags the release 5.3 alone, and not the patches to it that the version counts"
 
 [bundle]
 id = "org.gnu.bash"

@@ -1,0 +1,43 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# GNU xorriso (ADR 1440), which makes, changes and reads ISO 9660 images,
+# the filesystem of CDs and DVDs and of the images systems are installed
+# from. ob writes Dukovo's install image with it. A bundle of the Dukovo
+# catalog, not of the image (ADR 0370), of one program, xorriso, which
+# takes the options of mkisofs, cdrecord and osirrox by the names the
+# release gives it for each: xorrisofs, xorrecord and osirrox.
+# The release archive holds libisofs, libburn, libisoburn and libjte, and
+# the configure script and the manual pages, so that neither Autoconf nor
+# Texinfo is needed to build it. libburn has no driver of a CD burner for
+# Dukovo: it writes to files and disks, and sees no drive. The window for
+# it in Tcl/Tk and a script that finds disks through Linux's /sys are left
+# out.
+# Its commands run with the access of whoever runs them, as command-line
+# tools do.
+name = "xorriso"
+version = "1.5.8.pl02"
+summary = "GNU xorriso, which makes and reads ISO 9660 images"
+license = "GPL-3.0-or-later"
+homepage = "https://www.gnu.org/software/xorriso/"
+depends = ["mlibc", "bzip2", "libedit", "libiconv", "zlib"]
+notices = ["COPYING", "COPYRIGHT"]
+
+[source]
+url = "https://ftp.gnu.org/gnu/xorriso/xorriso-1.5.8.pl02.tar.gz"
+sha256 = "b1455ecafbf0692ddafe1d71002a96f2ce2d77f4deae602678261ce033f97bc8"
+mirrors = ["https://mirrors.kernel.org/gnu/xorriso/xorriso-1.5.8.pl02.tar.gz"]
+
+[upstream]
+none = "the GNU release is put together from libburnia's repositories, which tag the libraries alone"
+
+[bundle]
+id = "org.gnu.xorriso"
+name = "xorriso"
+commands = ["xorriso"]
+links = ["mlibc", "bzip2", "libedit", "libiconv", "ncurses", "zlib"]
+
+[bundle.aliases]
+osirrox = "xorriso"
+xorrecord = "xorriso"
+xorrisofs = "xorriso"

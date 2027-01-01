@@ -59,6 +59,9 @@ Four things about these tools are not as they are on Linux:
 - **CMake uses Dukovo's libraries**, not the copies in its source:
   libarchive, curl with the system's certificates, libuv, zlib and
   ncurses. A fault in one is mended in one place.
+- **xorriso uses GNU libiconv**, a port of its own, as Dukovo's C library
+  has no `iconv`. Its header is in a folder that a port must name to use
+  it, so that no other port's configure script finds it by chance.
 - **Scripts run with the Perl or Python on PATH**, started by
   `/usr/bin/env` or, for Meson, by a short script that says which bundle
   to install when there is none. Meson carries its modules' bytecode for
@@ -79,6 +82,9 @@ Four things about these tools are not as they are on Linux:
   it, but the compilers' target, Rust's `target_os` and Python's
   `sys.platform` are Radix, and projects that have taken a case for it
   have it under that name.
+- **iconv in the C library.** More programs could use it, but its tables
+  of characters would be in every bundle with a C library of its own, and
+  xorriso is the first that cannot do without.
 - **A Linux machine's tools in a container.** They work (Hull runs Linux
   programs), and a devbox stays the way to use a tool that is not
   ported. Building Dukovo on Dukovo should not need Linux.
