@@ -117,6 +117,9 @@ sysapi = { path = "../sysapi" }
 # BitLocker volumes' metadata, and their keys unwrapped with a password
 # or recovery key, for unlock(8) (ADR 0240).
 radix-bitlocker = { path = "../../../kernel/fs/bitlocker", features = ["keys"] }
+# LUKS volumes' headers, for unlock(8), encrypt(8) and blkid(8) (ADR
+# 0975).
+luks = { path = "../luks" }
 # Hull's seccomp profiles (ADR 0637): the OCI profile compiled to the
 # classic BPF program that the kernel's checks and interpreter take
 # (radix-bpf, ADR 0623), over the Linux call numbers of the kernel's Linux

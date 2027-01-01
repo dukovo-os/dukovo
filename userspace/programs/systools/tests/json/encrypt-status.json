@@ -1,0 +1,54 @@
+{
+  "format": 1,
+  "volumes": [
+    {
+      "data_offset": 16777216,
+      "device": "/devices/sdb1",
+      "flags": [],
+      "header_damaged": false,
+      "keyslots": [
+        {
+          "hash": null,
+          "id": 0,
+          "iterations": null,
+          "kdf": "argon2id",
+          "lanes": 4,
+          "memory_kib": 64,
+          "priority": 1,
+          "time": 4
+        },
+        {
+          "hash": "sha256",
+          "id": 1,
+          "iterations": 1000,
+          "kdf": "pbkdf2",
+          "lanes": null,
+          "memory_kib": null,
+          "priority": 1,
+          "time": null
+        }
+      ],
+      "label": "backup",
+      "sector_size": 4096,
+      "tokens": [],
+      "type": "LUKS",
+      "unlocked": false,
+      "uuid": "00112233-4455-4677-8899-aabbccddeeff",
+      "version": 2
+    },
+    {
+      "data_offset": null,
+      "device": "/devices/sda3",
+      "flags": null,
+      "header_damaged": null,
+      "keyslots": null,
+      "label": null,
+      "sector_size": null,
+      "tokens": null,
+      "type": "BitLocker",
+      "unlocked": false,
+      "uuid": null,
+      "version": null
+    }
+  ]
+}

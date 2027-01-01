@@ -21,8 +21,9 @@ pub struct Signature {
 
 /// Where each mark is, and what it is: the boot sector's names of FAT,
 /// exFAT, NTFS and BitLocker, Btrfs's superblocks (the three copies),
-/// ext2 to ext4's magic, Linux's swap area and ISO 9660's descriptor.
-const MARKS: [(&str, u64, &[u8]); 11] = [
+/// ext2 to ext4's magic, Linux's swap area, ISO 9660's descriptor, and
+/// LUKS's header with each place its second copy may be.
+const MARKS: [(&str, u64, &[u8]); 21] = [
     ("exfat", 3, b"EXFAT   "),
     ("ntfs", 3, b"NTFS    "),
     ("BitLocker", 3, b"-FVE-FS-"),
@@ -34,6 +35,16 @@ const MARKS: [(&str, u64, &[u8]); 11] = [
     ("ext4", 1080, &[0x53, 0xef]),
     ("swap", 4086, b"SWAPSPACE2"),
     ("iso9660", 32769, b"CD001"),
+    ("crypto_LUKS", 0, b"LUKS\xba\xbe"),
+    ("crypto_LUKS", 16 << 10, b"SKUL\xba\xbe"),
+    ("crypto_LUKS", 32 << 10, b"SKUL\xba\xbe"),
+    ("crypto_LUKS", 64 << 10, b"SKUL\xba\xbe"),
+    ("crypto_LUKS", 128 << 10, b"SKUL\xba\xbe"),
+    ("crypto_LUKS", 256 << 10, b"SKUL\xba\xbe"),
+    ("crypto_LUKS", 512 << 10, b"SKUL\xba\xbe"),
+    ("crypto_LUKS", 1 << 20, b"SKUL\xba\xbe"),
+    ("crypto_LUKS", 2 << 20, b"SKUL\xba\xbe"),
+    ("crypto_LUKS", 4 << 20, b"SKUL\xba\xbe"),
 ];
 
 /// The marks on `device`.
@@ -43,7 +54,7 @@ pub fn find(device: &Device) -> Vec<Signature> {
     let boot = device.read_at(0, &mut first).is_ok() && first[510..512] == [0x55, 0xaa];
     for (name, offset, magic) in MARKS {
         // A boot sector's names count only in a boot sector.
-        if offset < 512 && !boot {
+        if (1..512).contains(&offset) && !boot {
             continue;
         }
         let mut bytes = vec![0u8; magic.len()];

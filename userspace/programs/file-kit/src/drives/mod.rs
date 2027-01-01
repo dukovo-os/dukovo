@@ -201,7 +201,10 @@ impl Drive {
             return t!("file-kit-drive-in-use", name = names::shown(other).into_owned());
         }
         match (self.said.state, self.room) {
-            (State::Locked, _) => t!("file-kit-drive-locked", size = size(self.said.size)),
+            (State::Locked, _) => {
+                let lock = self.said.format.clone().unwrap_or_default();
+                t!("file-kit-drive-locked", size = size(self.said.size), lock = lock)
+            }
             (State::Unreadable, _) => t!("file-kit-drive-unreadable"),
             (State::ReadOnly | State::Asleep, _) => {
                 t!("file-kit-drive-read-only", size = size(self.said.size))
@@ -219,7 +222,10 @@ impl Drive {
             return Some(t!("file-kit-drive-of-other", name = names::shown(other).into_owned()));
         }
         Some(match self.said.state {
-            State::Locked => t!("file-kit-drive-is-locked"),
+            State::Locked => {
+                let lock = self.said.format.clone().unwrap_or_default();
+                t!("file-kit-drive-is-locked", lock = lock)
+            }
             State::Unreadable => t!("file-kit-drive-is-unreadable"),
             State::Asleep => t!("file-kit-drive-is-asleep"),
             State::ReadOnly if self.said.kind == Kind::Disc => t!("file-kit-drive-is-disc"),
@@ -408,7 +414,7 @@ mod tests {
             place: is_open.then(|| format!("/volumes/{name}")),
             kind,
             state,
-            format: None,
+            format: (state == State::Locked).then(|| "BitLocker".into()),
             size: 32_000_000_000,
             maker: None,
             number: Some("0700".into()),

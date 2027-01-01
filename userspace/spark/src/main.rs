@@ -1139,6 +1139,16 @@ fn restore_state(
     Ok(())
 }
 
+/// What locks the volume whose first sector is `boot`, if unlock(8) opens
+/// it: BitLocker, or LUKS by its first header's magic and version.
+fn lock_of(boot: &[u8; 512]) -> Option<&'static str> {
+    if boot.starts_with(b"LUKS\xba\xbe\x00") && matches!(boot[7], 1 | 2) {
+        Some("LUKS")
+    } else {
+        radix_bitlocker::format::volume(boot).map(|_| "BitLocker")
+    }
+}
+
 /// Mounts the filesystem on `/devices/<name>` at `/volumes/<name>`: FAT,
 /// exFAT, NTFS, Btrfs or ext4, read-only if the disk is. A filesystem that
 /// the disk or Radix cannot write (yet) mounts read-only, as Linux's
@@ -1220,13 +1230,14 @@ fn mount_disk(root: &Dir, name: &str, compress: bool, read_only: bool) -> Option
         Err(err) => {
             let _ = root.remove(&at);
             let mut boot = [0u8; 512];
-            let locked = err.is(FileError::UnknownFilesystem)
-                && device.read_at(0, &mut boot).is_ok_and(|got| got == boot.len())
-                && radix_bitlocker::format::volume(&boot).is_some();
-            if locked {
+            let lock = (err.is(FileError::UnknownFilesystem)
+                && device.read_at(0, &mut boot).is_ok_and(|got| got == boot.len()))
+            .then(|| lock_of(&boot))
+            .flatten();
+            if let Some(lock) = lock {
                 // unlock(8) unlocks it, and volumed(8) mounts what it
-                // unlocks (ADR 0240).
-                println!("spark: {name} is a locked BitLocker volume; `unlock {name}` unlocks it");
+                // unlocks (ADRs 0240 and 0975).
+                println!("spark: {name} is a locked {lock} volume; `unlock {name}` unlocks it");
             } else if err.is(FileError::UnknownFilesystem) {
                 println!(
                     "spark: {name} holds no FAT, exFAT, NTFS, Btrfs, ext4, UDF or ISO 9660 filesystem; left alone"

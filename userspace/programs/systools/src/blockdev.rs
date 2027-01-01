@@ -31,7 +31,8 @@ pub struct Opened {
     pub sector: u32,
     /// Whether it was opened to write.
     pub writable: bool,
-    file: File,
+    /// The device or file itself.
+    pub file: File,
 }
 
 impl Opened {
@@ -106,7 +107,7 @@ pub fn in_use(name: &str, flags: u32) -> String {
         what.push("is a disk of a Btrfs mounted from another".to_string());
     }
     if flags & block::IN_USE_UNLOCKED != 0 {
-        what.push(format!("has its BitLocker volume unlocked as {name}-unlocked"));
+        what.push(format!("has its encrypted volume unlocked as {name}-unlocked"));
     }
     if what.is_empty() {
         what.push("is in use".to_string());
@@ -219,7 +220,7 @@ mod tests {
         );
         assert_eq!(
             in_use("sdb", block::IN_USE_BTRFS | block::IN_USE_UNLOCKED),
-            "sdb is a disk of a Btrfs mounted from another, and has its BitLocker volume unlocked \
+            "sdb is a disk of a Btrfs mounted from another, and has its encrypted volume unlocked \
              as sdb-unlocked"
         );
         assert_eq!(in_use("vdc", 0), "vdc is in use");

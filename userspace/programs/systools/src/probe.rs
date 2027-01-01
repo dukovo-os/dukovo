@@ -21,7 +21,7 @@ pub const BLOCKS: &str = "/kernel/block";
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Filesystem {
     /// libblkid's name for its kind: `vfat`, `exfat`, `ntfs`, `ext4`,
-    /// `btrfs`, `udf`, `iso9660`, `swap`, `BitLocker`.
+    /// `btrfs`, `udf`, `iso9660`, `swap`, `BitLocker`, `crypto_LUKS`.
     pub kind: &'static str,
     /// Its version, as lsblk's FSVER shows it: `FAT32`, `1.0`.
     pub version: String,
@@ -31,6 +31,18 @@ pub struct Filesystem {
     pub uuid_sub: Option<String>,
     /// The size of its sectors or blocks, as libblkid's BLOCK_SIZE.
     pub block_size: Option<u32>,
+}
+
+impl Filesystem {
+    /// What locks it, by the name people know, if it is an encrypted volume
+    /// that unlock(8) opens.
+    pub fn lock(&self) -> Option<&'static str> {
+        match self.kind {
+            "BitLocker" => Some("BitLocker"),
+            "crypto_LUKS" => Some("LUKS"),
+            _ => None,
+        }
+    }
 }
 
 /// A disk's partition table.
@@ -131,6 +143,11 @@ fn serial(value: u32) -> String {
 
 /// The filesystem on a device, if it holds one libblkid would name.
 pub fn filesystem(read: &mut Read<'_>) -> Option<Filesystem> {
+    // Before the rest: LUKS zeroes what was there before it, and its own
+    // first bytes are no filesystem's.
+    if let Some(found) = read(0, 512).and_then(|first| luks(&first)) {
+        return Some(found);
+    }
     if let Some(found) = read(64 * 1024, 4096).and_then(|s| btrfs(&s)) {
         return Some(found);
     }
@@ -149,6 +166,14 @@ pub fn filesystem(read: &mut Read<'_>) -> Option<Filesystem> {
     if let Some(found) = iso9660(read) {
         return Some(found);
     }
+    // Last, as another filesystem made over a LUKS2 volume may leave its
+    // second header: one whose first header is damaged, which its second
+    // one, 16 KiB on as Linux's tool puts it, still opens.
+    boot_sector(read).or_else(|| read(16 << 10, 512).and_then(|second| luks(&second)))
+}
+
+/// The filesystem that the first sector, a boot sector, is of.
+fn boot_sector(read: &mut Read<'_>) -> Option<Filesystem> {
     let boot = read(0, 512)?;
     if boot[510..512] != [0x55, 0xaa] {
         return None;
@@ -165,6 +190,19 @@ pub fn filesystem(read: &mut Read<'_>) -> Option<Filesystem> {
         return Some(ntfs(&boot, read));
     }
     fat(&boot, read)
+}
+
+/// A LUKS volume, from a header (ADR 0975): libblkid's version, UUID and
+/// label.
+fn luks(header: &[u8]) -> Option<Filesystem> {
+    let found = ::luks::identify(header)?;
+    Some(Filesystem {
+        kind: "crypto_LUKS",
+        version: found.version.to_string(),
+        label: found.label,
+        uuid: Some(found.uuid),
+        ..Filesystem::default()
+    })
 }
 
 /// A BitLocker volume, from its first sector (ADR 0240): libblkid's
@@ -592,6 +630,24 @@ mod tests {
         assert_eq!((found.kind, found.uuid.as_str()), ("dos", "deadbeef"));
         let ids = partition_ids(&mut reading(&image), 512, 2);
         assert_eq!(ids.uuid.as_deref(), Some("deadbeef-02"));
+    }
+
+    #[test]
+    fn finds_luks_by_either_header() {
+        let store = ::luks::Memory::from(vec![0u8; (16 << 20) + 4096]);
+        let options = ::luks::Options { label: "backup".into(), unit: None };
+        let (volume, _) = ::luks::Volume::create(&store, &options).unwrap();
+        let mut image = store.bytes();
+        for damaged in [false, true] {
+            if damaged {
+                image[..4096].fill(0);
+            }
+            let found = filesystem(&mut reading(&image)).unwrap();
+            assert_eq!((found.kind, found.version.as_str()), ("crypto_LUKS", "2"));
+            assert_eq!(found.label.as_deref(), Some("backup"));
+            assert_eq!(found.uuid.as_deref(), Some(volume.uuid()));
+            assert_eq!(found.lock(), Some("LUKS"));
+        }
     }
 
     #[test]

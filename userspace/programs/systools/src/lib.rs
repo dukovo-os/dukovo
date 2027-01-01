@@ -52,6 +52,8 @@
 //! firmware sends its console to (ADRs 0318, 0480 and 0481); `serial` lists
 //! the ports and sets which have a console and carry the kernel log at the
 //! next start, and which the boot menu shows on.
+//! `unlock` opens BitLocker and LUKS volumes and locks them again, and
+//! `encrypt` makes LUKS ones (ADRs 0240 and 0977);
 //! `rdisk` partitions disks, `mkfs-fat` and `mkfs-exfat` make FAT and
 //! exFAT filesystems, and `fsck-fat` checks and mends FAT ones, with the
 //! disk engine (ADRs 0300 to 0302); `mkfs-btrfs` makes a Btrfs, and
@@ -170,6 +172,7 @@ mod ectool;
 mod efiboot;
 mod eject;
 mod elevate;
+mod encrypt;
 mod facl;
 mod feature;
 mod findmnt;
@@ -393,6 +396,7 @@ const TOOLS: &[(&str, Tool)] = &[
     ("efiboot", efiboot::main),
     ("efibootmgr", efiboot::main),
     ("eject", eject::main),
+    ("encrypt", encrypt::main),
     ("elevate", elevate::main),
     ("feature", feature::main),
     ("findmnt", findmnt::main),

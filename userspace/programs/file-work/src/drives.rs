@@ -94,7 +94,8 @@ pub struct Drive {
     pub kind: Kind,
     /// Whether it can be used.
     pub state: State,
-    /// Its filesystem by its usual name, such as `exFAT`.
+    /// Its filesystem by its usual name, such as `exFAT`; of a locked drive,
+    /// what locked it, `BitLocker` or `LUKS`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
     /// How many bytes the drive has in all.
@@ -150,7 +151,7 @@ pub enum State {
     ReadOnly,
     /// It can be read only, because Windows left it asleep.
     Asleep,
-    /// BitLocker locked it: [`Ask::Unlock`] opens it.
+    /// BitLocker or LUKS locked it: [`Ask::Unlock`] opens it.
     Locked,
     /// It has nothing Dukovo can read.
     Unreadable,

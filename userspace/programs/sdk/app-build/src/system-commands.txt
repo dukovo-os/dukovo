@@ -113,6 +113,7 @@ efibootmgr
 egrep
 eject
 elevate
+encrypt
 env
 espeak-ng
 ex

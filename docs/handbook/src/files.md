@@ -241,6 +241,12 @@ unlock: sdb is unlocked as /devices/sdb-unlocked
 Without a terminal, open the drive in Atlas: Dukovo asks for the password or the
 recovery key, and no administrator is needed.
 
+A disk or stick encrypted by Linux (LUKS) is unlocked the same way, with its
+passphrase. `encrypt format sdb1` makes one (encrypt(8)): it is LUKS2, which
+Linux opens too, and `unlock --lock sdb1` locks it again. Without one of its
+passphrases its files are lost for good. If one does not open, `encrypt
+status sdb1` says what its header holds and whether a copy of it is damaged.
+
 A disc image written to a USB stick or kept on a
 disk, ISO 9660 (with Rock Ridge's or Joliet's long names) or UDF (DVDs,
 Blu-ray discs and Windows' installation media), mounts read-only, as a

@@ -258,6 +258,7 @@ pub const STD_LINKS: &[(&str, &str)] = &[
     ("system/commands/efibootmgr", "systools"),
     ("system/commands/eject", "systools"),
     ("system/commands/elevate", "systools"),
+    ("system/commands/encrypt", "systools"),
     ("system/commands/feature", "systools"),
     ("system/commands/findmnt", "systools"),
     ("system/commands/firewall", "systools"),
