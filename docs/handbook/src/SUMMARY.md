@@ -21,6 +21,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 - [Bundles and permissions](bundles.md)
 - [Command-line tools from the catalog](tools.md)
 - [Build tools from the catalog](build-tools.md)
+- [Compilers from the catalog](compilers.md)
 - [Users and administration](users.md)
 - [Your keyring](keyring.md)
 - [Networking](networking.md)

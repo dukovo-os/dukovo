@@ -134,7 +134,7 @@ _target/userspace/_).
 		If it fails, the build must not be used; CI then builds from
 		nothing.
 
-*ports* [*--rebuild* _name_]... [*--no-python-apps*]
+*ports* [*--rebuild* _name_]... [*--no-python-apps*] [*--compilers*]
 	Build the ports in _ports/_, software from elsewhere built for Radix,
 	each after the ports it needs: the C library (mlibc) and the
 	C++ headers it is built with, Rust's standard library, the C.UTF-8
@@ -187,6 +187,12 @@ _target/userspace/_).
 		removed. CI's Ports job builds the ports so, and its wheels job
 		builds the rest after the wheels.
 
+	*--compilers*
+		Take the compilers that run on Dukovo too: the ports whose recipe
+		says _compiler = true_, and every port that needs one. They take
+		hours to build, so that every other build of the ports leaves
+		them out, as it says for each.
+
 *ports outdated* [*--tsv*]
 	Ask each port's git repository for its tags and list, for each port,
 	whether its upstream has released a newer version of the same series
@@ -208,14 +214,14 @@ _target/userspace/_).
 	cargo-audit --locked*). A vulnerability fails it; crates that are only
 	unmaintained or unsound are shown. CI runs it each day.
 
-*ports stamps* [*--no-python-apps*]
+*ports stamps* [*--no-python-apps*] [*--compilers*]
 	Print each port's name and the stamp a build of it would have, a
 	port a line, without fetching or building anything. A stamp counts
 	what *ports* compares to decide whether to build a port again: its
 	directory, the toolchain, the system call headers and the stamps of
 	the ports it needs. CI names its cache of the built ports by them
-	(ADR 0920). With *--no-python-apps*, only those of the ports that
-	*ports --no-python-apps* builds are printed.
+	(ADR 0920). Only those of the ports that *ports* builds with the
+	same options are printed.
 
 *crates*
 	Fetch each crate from crates.io that _kernel/patches/crates.toml_

@@ -494,6 +494,8 @@ pub fn install(ctx: &Ctx, staging: &Path, extras: &Extras<'_>) -> Result<String>
 /// that lets the package go under its own license, and the macros of
 /// Automake and Libtool are under the FSF's two short licenses, which let
 /// anyone copy them, changed or not, as long as the notice stays.
+/// LLVM's regular expressions (ADR 1442) are Henry Spencer's of 1994, under
+/// an earlier wording of the license PostgreSQL's are.
 const BUNDLE_EXTRA_ALLOW: &[&str] = &[
     "Artistic-2.0",
     "BlueOak-1.0.0",
@@ -509,6 +511,7 @@ const BUNDLE_EXTRA_ALLOW: &[&str] = &[
     "LicenseRef-crypt-blowfish-public-domain",
     "LicenseRef-re2c-public-domain",
     "PostgreSQL",
+    "Spencer-94",
     "Spencer-99",
     "Artistic-1.0-Perl",
     "LicenseRef-pg-dump-Warner",
@@ -2268,7 +2271,9 @@ pub fn text_source(root: &Path, id: &str) -> PathBuf {
 /// A parsed SPDX license expression.
 #[derive(Debug, PartialEq, Eq)]
 enum Expr {
-    /// A license, or `<license> WITH <exception>`.
+    /// A license, or `<license> WITH <exception>`. A license whose name
+    /// ends in `+` is that version or a later one, so that the version
+    /// named is one it may be taken under.
     License {
         id: String,
         exception: Option<String>,
@@ -2339,7 +2344,9 @@ impl Expr {
     /// LLVM-exception`.
     fn satisfied_by(&self, allowed: &[String]) -> bool {
         match self {
-            Expr::License { id, exception: None } => allowed.iter().any(|a| a == id),
+            Expr::License { id, exception: None } => {
+                allowed.iter().any(|a| a == id || Some(a.as_str()) == id.strip_suffix('+'))
+            }
             Expr::License { id, exception: Some(exception) } => {
                 allowed.iter().any(|a| *a == format!("{id} WITH {exception}"))
             }
@@ -2351,7 +2358,7 @@ impl Expr {
     fn collect_ids(&self, ids: &mut BTreeSet<String>) {
         match self {
             Expr::License { id, exception } => {
-                ids.insert(id.clone());
+                ids.insert(id.strip_suffix('+').unwrap_or(id).to_string());
                 ids.extend(exception.clone());
             }
             Expr::And(a, b) | Expr::Or(a, b) => {
@@ -2579,6 +2586,13 @@ mod tests {
         assert!(!ok("MIT AND GPL-2.0-only", &["MIT"]));
         assert!(!ok("Apache-2.0 WITH LLVM-exception", &["Apache-2.0"]));
         assert!(ok("Apache-2.0 WITH LLVM-exception", &["Apache-2.0 WITH LLVM-exception"]));
+        // That version or a later one: taken under the one it names, whose
+        // text goes with it.
+        assert!(ok("MPL-2.0+", &["MPL-2.0"]));
+        assert!(!ok("MPL-1.1+", &["MPL-2.0"]));
+        let mut ids = BTreeSet::new();
+        Expr::parse("MPL-2.0+").unwrap().collect_ids(&mut ids);
+        assert_eq!(ids.into_iter().collect::<Vec<_>>(), ["MPL-2.0"]);
     }
 
     #[test]

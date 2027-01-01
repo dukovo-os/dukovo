@@ -1,0 +1,132 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The catalog's compilers (ADR 1442): the bundles install from nothing and
+# start on the lab machine's C library, and build and run programs of the
+# kinds Dukovo is made of, by the script the boot test `compilers` runs
+# (compilers.sh). Each is run by the name of its command, found in its
+# bundle's folder, so that no question is asked:
+#
+#   LLVM      /applications/llvm/bin/llvm, by the names clang, cc, c++,
+#             cpp, ld.lld, lld-link, llvm-objcopy and its others; clangd
+#             and clang-format
+#   Rust      /applications/rust/bin/rustc, rustdoc, cargo, rustfmt,
+#             cargo-fmt, cargo-clippy, clippy-driver and rust-analyzer
+#
+# The compilers take hours to build, so `ob lab` does not: the test runs
+# when `./ob ports --compilers` has packed them in this tree, and is
+# skipped when it has not.
+about = "the compilers from the catalog install and work: Clang and LLD build C and C++ programs that hold their libraries or load them, kernels and a UEFI program, and Rust with Cargo builds, runs, tests and documents a workspace"
+time = "15m"
+host_needs = ["scp"]
+
+[[step]]
+host = "sh {here}/copy-bundle.sh org.gnu.make {machine} {machine-port:22}"
+expect = "copied: org.gnu.make"
+[[step]]
+host = "sh {here}/copy-bundle.sh io.github.pkgconf.pkgconf {machine} {machine-port:22}"
+expect = "copied: io.github.pkgconf.pkgconf"
+[[step]]
+host = "sh {here}/copy-bundle.sh org.python.python {machine} {machine-port:22}"
+expect = "copied: org.python.python"
+[[step]]
+host = "sh {here}/copy-bundle.sh org.ninja-build.ninja {machine} {machine-port:22}"
+expect = "copied: org.ninja-build.ninja"
+[[step]]
+host = "sh {here}/copy-bundle.sh org.cmake.cmake {machine} {machine-port:22}"
+expect = "copied: org.cmake.cmake"
+[[step]]
+host = "sh {here}/copy-bundle.sh com.mesonbuild.meson {machine} {machine-port:22}"
+expect = "copied: com.mesonbuild.meson"
+[[step]]
+host = "sh {here}/copy-bundle.sh org.llvm.llvm {machine} {machine-port:22}"
+expect = "copied: org.llvm.llvm"
+[[step]]
+host = "sh {here}/copy-bundle.sh org.rust-lang.rust {machine} {machine-port:22}"
+expect = "copied: org.rust-lang.rust"
+[[step]]
+host = "sh {here}/copy-file.sh {here}/compilers.sh {machine} {machine-port:22}"
+expect = "copied: compilers.sh"
+# From nothing: a run before may have left any of them installed.
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge org.gnu.make > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/org.gnu.make.dkv | tail -1'"
+root = true
+expect = "installed org.gnu.make"
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge io.github.pkgconf.pkgconf > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/io.github.pkgconf.pkgconf.dkv | tail -1'"
+root = true
+expect = "installed io.github.pkgconf.pkgconf"
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge org.python.python > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/org.python.python.dkv | tail -1'"
+root = true
+expect = "installed org.python.python"
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge org.ninja-build.ninja > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/org.ninja-build.ninja.dkv | tail -1'"
+root = true
+expect = "installed org.ninja-build.ninja"
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge org.cmake.cmake > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/org.cmake.cmake.dkv | tail -1'"
+root = true
+expect = "installed org.cmake.cmake"
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge com.mesonbuild.meson > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/com.mesonbuild.meson.dkv | tail -1'"
+root = true
+expect = "installed com.mesonbuild.meson"
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge org.llvm.llvm > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/org.llvm.llvm.dkv | tail -1'"
+root = true
+expect = "installed org.llvm.llvm"
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge org.rust-lang.rust > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/org.rust-lang.rust.dkv | tail -1'"
+root = true
+expect = "installed org.rust-lang.rust"
+[[step]]
+run = "env BUNDLES=/applications sh /users/lab/compilers.sh c"
+expect = "c 24 of 24"
+[[step]]
+run = "env BUNDLES=/applications sh /users/lab/compilers.sh cxx"
+expect = "cxx 11 of 11"
+[[step]]
+run = "env BUNDLES=/applications sh /users/lab/compilers.sh bare"
+expect = "bare 9 of 9"
+[[step]]
+run = "env BUNDLES=/applications sh /users/lab/compilers.sh rustc"
+expect = "rustc 12 of 12"
+[[step]]
+run = "env BUNDLES=/applications sh /users/lab/compilers.sh cargo"
+expect = "cargo 14 of 14"
+[[step]]
+run = "env BUNDLES=/applications sh /users/lab/compilers.sh names"
+expect = "names 48 of 48"
+[[step]]
+run = "bundle remove --for-everyone --purge org.rust-lang.rust"
+root = true
+expect = "removed org.rust-lang.rust"
+[[step]]
+run = "bundle remove --for-everyone --purge org.llvm.llvm"
+root = true
+expect = "removed org.llvm.llvm"
+[[step]]
+run = "bundle remove --for-everyone --purge com.mesonbuild.meson"
+root = true
+expect = "removed com.mesonbuild.meson"
+[[step]]
+run = "bundle remove --for-everyone --purge org.cmake.cmake"
+root = true
+expect = "removed org.cmake.cmake"
+[[step]]
+run = "bundle remove --for-everyone --purge org.ninja-build.ninja"
+root = true
+expect = "removed org.ninja-build.ninja"
+[[step]]
+run = "bundle remove --for-everyone --purge org.python.python"
+root = true
+expect = "removed org.python.python"
+[[step]]
+run = "bundle remove --for-everyone --purge io.github.pkgconf.pkgconf"
+root = true
+expect = "removed io.github.pkgconf.pkgconf"
+[[step]]
+run = "bundle remove --for-everyone --purge org.gnu.make"
+root = true
+expect = "removed org.gnu.make"

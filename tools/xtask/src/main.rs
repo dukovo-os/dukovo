@@ -319,10 +319,10 @@ newer than the build, so that Cargo builds again just what the change
 reaches. If `adopt` fails, the restored build must not be used."
         }
         "ports" => {
-            "Usage: ./ob ports [--rebuild <name>]... [--no-python-apps]
+            "Usage: ./ob ports [--rebuild <name>]... [--no-python-apps] [--compilers]
        ./ob ports outdated [--tsv]
        ./ob ports audit
-       ./ob ports stamps [--no-python-apps]
+       ./ob ports stamps [--no-python-apps] [--compilers]
 
 Builds the ports in ports/, each after those it needs: the C library
 (mlibc), the C++ headers it is built with, and programs from elsewhere.
@@ -346,6 +346,10 @@ other ports (ADRs 0934, 0936 and 1141): `./ob ports` builds the other
 ports, then the wheels, each only when what it is built from changed, then
 these. No other command that builds the ports builds these.
 
+A port whose recipe says `compiler = true` is one of the compilers that run
+on Dukovo, which take hours to build: only `./ob ports --compilers` builds
+them, with the other ports (ADR 1442).
+
 `outdated` lists the ports whose upstream has released a newer version than
 the tag the recipe pins: a port pinned to a git tag is asked in its own
 repository, and a port pinned by a release archive in the repository its
@@ -360,7 +364,8 @@ cache of the built ports by them.
   --rebuild <name>   Build this port even if nothing changed; repeat for more
   --no-python-apps   Leave out the ports of Python applications and the ports
                      that need one: build, fetch and print the stamps of
-                     the others only"
+                     the others only
+  --compilers        Take the compilers that run on Dukovo too"
         }
         "image" => {
             "Usage: ./ob image [--iso | --installed | --cloud | --lab [--lab-key <file>] [--lab-password <file>]]
@@ -1521,14 +1526,14 @@ impl Args {
     }
 }
 
-/// `./ob ports` and `./ob ports stamps`: whether `--no-python-apps` leaves
-/// out the ports of Python applications, whose wheels `./ob wheels` builds
-/// after the other ports (ADR 0936).
-fn python_apps(args: &mut Args) -> ports::PythonApps {
-    if args.flag("--no-python-apps") {
-        ports::PythonApps::LeftOut
-    } else {
-        ports::PythonApps::Built
+/// `./ob ports` and `./ob ports stamps`: the ports they take. The Python
+/// applications', whose wheels `./ob wheels` builds after the other ports
+/// (ADR 0936), are taken without `--no-python-apps`, and the compilers that
+/// run on Dukovo, which take hours to build (ADR 1442), with `--compilers`.
+fn port_set(args: &mut Args) -> ports::PortSet {
+    ports::PortSet {
+        python_apps: !args.flag("--no-python-apps"),
+        compilers: args.flag("--compilers"),
     }
 }
 
@@ -1610,10 +1615,10 @@ fn dispatch(argv: Vec<String>) -> Result<()> {
                     return upstream::audit(&ctx);
                 }
                 Some("stamps") => {
-                    let apps = python_apps(&mut args);
+                    let set = port_set(&mut args);
                     args.finish()?;
                     userspace::install_headers(&ctx)?;
-                    return ports::print_stamps(&ctx, apps);
+                    return ports::print_stamps(&ctx, set);
                 }
                 Some(other) => bail!("`./ob ports` has no `{other}`; see `./ob help ports`"),
                 None => {}
@@ -1622,12 +1627,13 @@ fn dispatch(argv: Vec<String>) -> Result<()> {
             while let Some(name) = args.value("--rebuild")? {
                 rebuild.push(name);
             }
-            let apps = python_apps(&mut args);
+            let set = port_set(&mut args);
             args.finish()?;
             userspace::install_headers(&ctx)?;
-            match apps {
-                ports::PythonApps::Built => ports::build_and_pack_with_wheels(&ctx, &rebuild),
-                ports::PythonApps::LeftOut => ports::build_and_pack(&ctx, &rebuild, apps),
+            if set.python_apps {
+                ports::build_and_pack_with_wheels(&ctx, &rebuild, set.compilers)
+            } else {
+                ports::build_and_pack(&ctx, &rebuild, set)
             }
             .map(|_| ())
         }
