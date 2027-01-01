@@ -353,6 +353,7 @@ dependencies = [
 name = "spark-api"
 version = "1.0.0-alpha.2"
 dependencies = [
+ "radix-abi",
  "serde",
  "serde_json",
 ]

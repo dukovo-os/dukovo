@@ -559,6 +559,9 @@ mod tests {
             "authd/keyrings/1000.new",
             "authd/keyrings/01000",
             "authd/keyrings/owner",
+            // The keys of the encrypted disks stay on their machine.
+            "encryption/machine.key",
+            "authd/encryption",
             "authd/console/owner.toml.new",
             "authd/console/owner",
             "authd/console/../passwords",

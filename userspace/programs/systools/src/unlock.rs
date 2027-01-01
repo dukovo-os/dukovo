@@ -25,12 +25,14 @@ use file_work::drives::Ask;
 use radix_abi::{Status, block};
 use radix_bitlocker::format::{self, METADATA_AREA, Metadata, protection};
 use radix_bitlocker::keys::{self, Key, Zeroizing};
+use sysapi::mounts::UNLOCKED;
 
 use crate::args::{Arg, Args};
 use crate::blockdev::{self, control};
 use crate::drives::ask::{asks_for, have_done};
 use crate::prompt::{self, Answer};
 use crate::sys;
+use crate::sysupdate::place;
 use crate::util::{self, Fail, usage};
 use crate::{probe, proc};
 
@@ -51,6 +53,13 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         }
     }
     let Some(what) = what else { return Err(usage("no device given".into())) };
+    let named = what.strip_prefix("/devices/").unwrap_or(&what);
+    if place::holds_the_root(named) {
+        return Err(util::fail(format!(
+            "{named} holds the system that runs, which opened it as it started: it is neither \
+             unlocked nor locked here"
+        )));
+    }
     if lock {
         return lock_again(&what);
     }
@@ -78,8 +87,8 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
 /// or the device it was unlocked from.
 fn lock_again(what: &str) -> Result<i32, Fail> {
     let name = what.strip_prefix("/devices/").unwrap_or(what);
-    let name = name.strip_suffix("-unlocked").unwrap_or(name);
-    let unlocked = format!("{name}-unlocked");
+    let name = probe::under(name).unwrap_or(name);
+    let unlocked = format!("{name}{UNLOCKED}");
     let path = format!("/devices/{unlocked}");
     if probe::block_text(&unlocked, "size").is_none() {
         return Err(util::fail(format!("{name} is not unlocked")));

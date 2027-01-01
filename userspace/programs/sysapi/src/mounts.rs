@@ -112,11 +112,19 @@ pub fn parse_mounts(text: &[u8]) -> Vec<Mount> {
 /// of what is encrypted on it, once it is unlocked (radix-block(2)).
 pub const UNLOCKED: &str = "-unlocked";
 
+/// The disk or partition that `name` is the unlocked device of: `sda3` for
+/// `sda3-unlocked`; `None` for any other name. The kernel lists an unlocked
+/// device beside the disks, with no `partition` file, but it is no disk.
+#[must_use]
+pub fn under(name: &str) -> Option<&str> {
+    name.strip_suffix(UNLOCKED)
+}
+
 /// The disk a partition is on: `sda` for `sda1`, `nvme0n1` for
 /// `nvme0n1p1`; also for what the kernel opened on one, `sda1-unlocked`.
 #[must_use]
 pub fn disk_of(name: &str) -> &str {
-    let name = name.strip_suffix(UNLOCKED).unwrap_or(name);
+    let name = under(name).unwrap_or(name);
     let stem = name.trim_end_matches(|c: char| c.is_ascii_digit());
     match stem.strip_suffix('p') {
         Some(disk) if disk.ends_with(|c: char| c.is_ascii_digit()) => disk,
@@ -126,7 +134,7 @@ pub fn disk_of(name: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::{Mount, disk_of, parse_mounts, unescape};
+    use super::{Mount, disk_of, parse_mounts, under, unescape};
 
     #[test]
     fn escapes_are_undone() {
@@ -145,6 +153,13 @@ mod tests {
         ] {
             assert_eq!(disk_of(name), disk);
         }
+    }
+
+    #[test]
+    fn only_an_unlocked_device_is_under_another() {
+        assert_eq!(under("sda3-unlocked"), Some("sda3"));
+        assert_eq!(under("nvme0n1p3-unlocked"), Some("nvme0n1p3"));
+        assert_eq!((under("sda3"), under("nvme0n1")), (None, None));
     }
 
     #[test]

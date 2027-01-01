@@ -45,6 +45,7 @@ use serde::{Deserialize, Serialize};
 use crate::alerts::protocol::{About, Alert, Severity, key_part};
 use crate::args::{Arg, Args};
 use crate::disk_errors;
+use crate::probe;
 use crate::raid;
 use crate::selftest::{self, Outcome};
 use crate::sys::{self, SYS};
@@ -539,14 +540,15 @@ fn members(root: &Path) -> Vec<String> {
 }
 
 /// The whole disks the kernel has, by name, in order: the entries of
-/// `/kernel/block` that are not partitions, then the disks behind RAID
+/// `/kernel/block` that are neither partitions nor unlocked devices, then the disks behind RAID
 /// controllers.
 pub(crate) fn disks() -> io::Result<Vec<String>> {
     let mut names = Vec::new();
     for entry in fs::read_dir(BLOCKS)? {
         let entry = entry?;
-        if !entry.path().join("partition").exists() {
-            names.push(entry.file_name().to_string_lossy().into_owned());
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !entry.path().join("partition").exists() && probe::under(&name).is_none() {
+            names.push(name);
         }
     }
     names.sort();

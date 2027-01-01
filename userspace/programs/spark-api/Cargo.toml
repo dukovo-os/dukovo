@@ -11,6 +11,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The request that opens an encrypted swap area.
+radix-abi = { path = "../../../kernel/abi" }
 # Without the standard library, so that Spark, which has none, writes
 # the show answer with the types its clients read it with.
 serde = { version = "1", default-features = false, features = ["alloc", "derive"] }

@@ -26,16 +26,13 @@ use libradix::abi::directory::{FileKind, OpenFlags};
 use libradix::abi::file;
 use radix_rt::fs::Dir;
 use radix_rt::{SYS, println};
+use spark_api::swap::{MAGIC, PAGE};
 
 use crate::encrypted;
 
 /// The type of a swap partition, as `/kernel/block` gives it: Linux swap
 /// in a GPT, and in an MBR.
 pub const SWAP: [&str; 2] = ["0657fd6d-a4ab-43c4-84e5-0933c84b4f4f", "0x82"];
-
-/// A swap area's header fills its first page, which ends with this.
-const PAGE: usize = 4096;
-pub const MAGIC: &[u8; 10] = b"SWAPSPACE2";
 
 /// The disk the partition `name` is on: `vda` for `vda3`, and `nvme0n1`
 /// for `nvme0n1p3`, whose disk's own name ends in a digit; also for what was

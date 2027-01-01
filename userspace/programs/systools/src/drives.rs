@@ -230,7 +230,8 @@ fn found() -> io::Result<Vec<Drive>> {
     let names: BTreeSet<String> = probe::devices()?.into_iter().map(|(name, _)| name).collect();
     let parts = names.iter().filter(|name| {
         // An unlocked volume is the drive then, and not the one it is in.
-        volumed::is_volume(name, &names) && !names.contains(&format!("{name}-unlocked"))
+        volumed::is_volume(name, &names)
+            && !names.iter().any(|other| probe::under(other) == Some(name.as_str()))
     });
     Ok(drives_of(parts.map(|name| Part::read(name, &mounts)).collect()))
 }

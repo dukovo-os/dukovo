@@ -13,6 +13,10 @@
 //! shrunk, so there is nothing to undo and no trial: growing loses
 //! nothing and cannot cut anyone off.
 //!
+//! On an encrypted disk the filesystem is on the partition's unlocked
+//! device, which keeps the size it was unlocked with: the partition is grown
+//! first, and the filesystem by running the command again after a restart.
+//!
 //! The checks come before the first write, so that nothing is grown that
 //! the command then refuses: a partition that is not Btrfs is left as it
 //! is. When the partition has no room to grow, the filesystem is still
@@ -39,6 +43,11 @@ struct Held {
     kind: Option<String>,
     uuid: Option<String>,
 }
+
+/// The most of a partition that the header of the volume on it takes, and
+/// the end an encryption in place leaves: an unlocked device this much
+/// smaller than its partition has all of it.
+const HEADER_MOST: u64 = 32 << 20;
 
 /// What `grow` reads of the machine and does to it.
 trait Machine {
@@ -129,7 +138,10 @@ fn grow(machine: &dyn Machine, disk: &str, out: &mut dyn Write) -> Result<i32, F
         .last()
         .ok_or_else(|| fail(format!("{disk} has no partition to grow: make one with rdisk")))?
         .clone();
-    let held = machine.held(&last.name);
+    // The filesystem of an encrypted partition is on its unlocked device.
+    let opened = group.unlocked.iter().find(|it| probe::under(&it.name) == Some(&last.name));
+    let on = opened.map_or(last.name.as_str(), |it| it.name.as_str());
+    let held = machine.held(on);
     if held.kind.as_deref() != Some("btrfs") {
         let what = match &held.kind {
             Some(kind) => format!("is {kind}"),
@@ -142,37 +154,61 @@ fn grow(machine: &dyn Machine, disk: &str, out: &mut dyn Write) -> Result<i32, F
     machine.grow_partition(disk)?;
     let size = partition_now(machine, disk, &last.name).map_or(last.size, |part| part.size);
     let grew = size > last.size;
-    let mount = held.uuid.as_deref().and_then(|uuid| machine.mount_of(uuid));
+    if let Some(opened) = opened
+        && size.saturating_sub(opened.size) > HEADER_MOST
+    {
+        writeln!(
+            out,
+            "{} is {} now, but what is unlocked on it keeps its size until the computer \
+             restarts: restart, then run storage grow {disk} again.",
+            last.name,
+            util::human(size, false)
+        )?;
+        return Ok(0);
+    }
+    let part = (last.name.as_str(), size, grew);
+    grow_filesystem(machine, held.uuid.as_deref(), on, part, disk, out)?;
+    if !grew {
+        writeln!(out, "{disk} has no room after its last partition.")?;
+    }
+    Ok(0)
+}
+
+/// Grows the Btrfs filesystem `uuid` on the device `on`, which is the
+/// partition `part` of `disk` or on it, if it is mounted; `part` has its
+/// name, its size now and whether it grew.
+fn grow_filesystem(
+    machine: &dyn Machine,
+    uuid: Option<&str>,
+    on: &str,
+    part: (&str, u64, bool),
+    disk: &str,
+    out: &mut dyn Write,
+) -> Result<(), Fail> {
+    let (name, size, grew) = part;
+    let mount = uuid.and_then(|uuid| machine.mount_of(uuid));
     match mount {
         Some(mount) => {
-            let devid = machine.devid(&last.name).ok_or_else(|| {
-                fail(format!(
-                    "{}: its Btrfs superblock cannot be read, to grow its filesystem",
-                    last.name
-                ))
+            let devid = machine.devid(on).ok_or_else(|| {
+                fail(format!("{on}: its Btrfs superblock cannot be read, to grow its filesystem"))
             })?;
             machine.resize(devid, &mount)?;
             if grew {
                 writeln!(
                     out,
-                    "{} and the Btrfs filesystem on it are {} now.",
-                    last.name,
+                    "{name} and the Btrfs filesystem on it are {} now.",
                     util::human(size, false)
                 )?;
             }
         }
         None if grew => writeln!(
             out,
-            "{} is not mounted, so its Btrfs filesystem is not grown: run storage grow {disk} \
-             again once it is.",
-            last.name
+            "{name} is not mounted, so its Btrfs filesystem is not grown: run storage grow \
+             {disk} again once it is."
         )?,
         None => {}
     }
-    if !grew {
-        writeln!(out, "{disk} has no room after its last partition.")?;
-    }
-    Ok(0)
+    Ok(())
 }
 
 /// `storage grow DISK`.
@@ -291,6 +327,34 @@ mod tests {
         );
         let size = util::human((832 + 900) * 512, false);
         assert_eq!(said, format!("vdb2 and the Btrfs filesystem on it are {size} now.\n"));
+    }
+
+    #[test]
+    fn an_encrypted_partition_grows_now_and_its_filesystem_after_a_restart() {
+        const MIB: u64 = 2048;
+        let mut machine = Fake::new();
+        machine.blocks.disk("vdb", 500 * MIB);
+        machine.blocks.partition("vdb2", 2, 192, 100 * MIB);
+        machine.blocks.disk("vdb2-unlocked", 84 * MIB);
+        machine.gain = 100 * MIB;
+        machine.held[1] = ("vdb2", Some("crypto_LUKS"), None);
+        machine.held.push(("vdb2-unlocked", Some("btrfs"), Some("U-1")));
+        let (result, said) = run_on(&machine, "vdb");
+        assert_eq!(result.unwrap(), 0);
+        assert_eq!(machine.done(), ["rdisk --grow vdb"]);
+        assert!(said.contains("restart, then run storage grow vdb again"), "{said}");
+
+        // After the restart the unlocked device has the partition's room.
+        machine.blocks.disk("vdb2-unlocked", 184 * MIB);
+        machine.gain = 0;
+        machine.done.borrow_mut().clear();
+        let (result, said) = run_on(&machine, "vdb");
+        assert_eq!(result.unwrap(), 0);
+        assert_eq!(
+            machine.done()[1..],
+            ["mount U-1", "devid vdb2-unlocked", "device resize 2:max /volumes/LAB"]
+        );
+        assert_eq!(said, "vdb has no room after its last partition.\n");
     }
 
     #[test]

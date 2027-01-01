@@ -9,7 +9,6 @@
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
-use alloc::vec::Vec;
 
 use libradix::abi::block;
 use libradix::abi::capability::Rights;
@@ -18,6 +17,7 @@ use libradix::abi::startup::SLOT_RANDOM;
 use libradix::abi::{file, random};
 use radix_rt::fs::Dir;
 use radix_rt::{SYS, println};
+use spark_api::swap;
 
 use crate::supervisor::Program;
 use crate::{Given, run_posix};
@@ -38,12 +38,8 @@ const HANDED: &str = "tmp/unlock-root";
 const KEPT: &str = "system/state/encryption";
 const KEY: &str = "machine.key";
 
-/// The bytes of a page, and of a unit of the encrypted swap.
+/// The bytes read of a device to tell whether it starts as LUKS2 does.
 const PAGE: usize = 4096;
-
-/// Where the encrypted swap starts on its partition, whose own swap header
-/// before it says what the partition is for, and keeps its name.
-const SWAP_START: u64 = 1 << 20;
 
 /// Opens the disks of an encrypted root, which may take as long as whoever
 /// is asked for the passphrase does. With no LUKS2 on any disk it costs a
@@ -112,58 +108,40 @@ pub fn keep_machine_key(root: &Dir) {
     }
 }
 
-/// Opens the swap partition `name` with a key that nobody knows and that
-/// goes with this start, so that no memory is ever on the disk in the
-/// clear, and makes an empty swap area in it. Returns that one's name.
+/// Opens the swap partition `name` with a key that goes with this start,
+/// and makes an empty swap area in it ([`spark_api::swap`]). Returns that
+/// one's name.
 pub fn open_swap(root: &Dir, name: &str) -> Result<String, String> {
     let sectors = root.read_file(&format!("kernel/block/{name}/size")).ok();
     let sectors: Option<u64> = sectors.and_then(|size| {
         core::str::from_utf8(&size).ok().and_then(|size| size.trim().parse().ok())
     });
-    let room = sectors.unwrap_or(0).saturating_mul(512).saturating_sub(SWAP_START);
-    let length = room - room % PAGE as u64;
-    let last_page = u32::try_from(length / PAGE as u64).unwrap_or(u32::MAX).saturating_sub(1);
-    if last_page == 0 {
-        return Err("it is too small to encrypt".into());
-    }
-    let key = random::words(&SYS, SLOT_RANDOM)
+    let random = random::words(&SYS, SLOT_RANDOM)
         .map_err(|status| format!("there is no random key for it ({:#x})", status.0))?;
-    let mut value = Vec::with_capacity(block::OPEN_ENCRYPTED_SIZE as usize);
-    for word in [block::CIPHER_AES_XTS, block::UNLOCK_DISCARDS] {
-        value.extend_from_slice(&word.to_le_bytes());
+    let mut key = [0; 64];
+    for (bytes, word) in key.as_chunks_mut::<8>().0.iter_mut().zip(random.words) {
+        *bytes = word.to_le_bytes();
     }
-    for word in [SWAP_START, length, 0] {
-        value.extend_from_slice(&word.to_le_bytes());
-    }
-    for word in [PAGE as u32, 64] {
-        value.extend_from_slice(&word.to_le_bytes());
-    }
-    for word in key.words {
-        value.extend_from_slice(&word.to_le_bytes());
-    }
+    let mut area = swap::encrypted(sectors.unwrap_or(0), &key)
+        .ok_or_else(|| String::from("it is too small to encrypt"))?;
     let rights = Rights::READ.union(Rights::WRITE);
     let device = root
         .open(&format!("devices/{name}"), OpenFlags::NONE, rights)
         .map_err(|err| format!("cannot open it: {err}"))?;
-    let address = value.as_mut_ptr() as u64;
+    let address = area.request.as_mut_ptr() as u64;
     let opened = file::control(
         &SYS,
         device.slot(),
         block::OPEN_ENCRYPTED,
         address,
         address,
-        value.len() as u64,
+        area.request.len() as u64,
     );
     opened.map_err(|status| format!("the kernel did not encrypt it ({:#x})", status.0))?;
 
     let opened = format!("{name}{UNLOCKED}");
-    // As mkswap(8) makes one: version 1, its last page, and no bad pages.
-    let mut header = vec![0u8; PAGE];
-    header[1024..1028].copy_from_slice(&1u32.to_le_bytes());
-    header[1028..1032].copy_from_slice(&last_page.to_le_bytes());
-    header[PAGE - crate::swap::MAGIC.len()..].copy_from_slice(crate::swap::MAGIC);
     root.open(&format!("devices/{opened}"), OpenFlags::NONE, rights)
-        .and_then(|area| area.write_all_at(0, &header))
+        .and_then(|device| device.write_all_at(0, &area.header))
         .map_err(|err| format!("cannot write to it once encrypted: {err}"))?;
     Ok(opened)
 }

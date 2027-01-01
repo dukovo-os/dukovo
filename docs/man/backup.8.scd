@@ -57,7 +57,9 @@ and times.
 
 A round of backups makes a read-only snapshot of each place, named
 *backup-*_time_ in the place's *@snapshots* folder, with the services'
-backup hooks run around it (*service.toml*(5)). Each destination then
+backup hooks run around it (*service.toml*(5)). A place that is
+*/system/state* is backed up without _/system/state/encryption_, which
+holds what opens the encrypted disks (ADR 0978). Each destination then
 gets the stream of that snapshot's changes from the snapshot it took
 before, or a whole one. A snapshot that no destination needs as the
 start of its next backup is removed.
@@ -321,7 +323,8 @@ cannot check the tags, needs *--unchecked*.
 	passwords, second steps, keyrings, settings, files and apps again,
 	and each app the permissions it was given. A record of format 1
 	carries none of authd's files: its accounts keep this machine's
-	passwords. A place not on the root,
+	passwords. No backup holds _/system/state/encryption_, and a restore
+	keeps the one this machine has, with the keys of its own disks. A place not on the root,
 	as a disk's in */volumes*, is restored as *restored-*_time_ in its
 	own *@snapshots* folder, if this machine has it. While a restore is
 	staged, another is refused (BAK-104) until the restart carries it

@@ -30,6 +30,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use sysapi::mounts;
+
 use super::sockets::Energy;
 use crate::diskhealth::{self, Live};
 use crate::hardware::ras::Record;
@@ -388,15 +390,17 @@ fn parse_disk(name: &str, text: &str) -> Option<Disk> {
 }
 
 /// The disks of `block` that keep a `stat`, which are the ones without a
-/// `partition` file: a partition's numbers are in its disk's.
+/// `partition` file that are no unlocked device: the numbers of a
+/// partition, and of what is unlocked on one, are in its disk's.
 fn read_disks(block: &Path) -> Vec<Disk> {
     let Ok(entries) = fs::read_dir(block) else { return Vec::new() };
     let mut disks: Vec<Disk> = entries
         .flatten()
         .filter(|entry| !entry.path().join("partition").exists())
         .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
             let text = fs::read_to_string(entry.path().join("stat")).ok()?;
-            parse_disk(entry.file_name().to_str()?, &text)
+            parse_disk(&name, &text).filter(|_| mounts::under(&name).is_none())
         })
         .collect();
     disks.sort_by(|a, b| a.name.cmp(&b.name));

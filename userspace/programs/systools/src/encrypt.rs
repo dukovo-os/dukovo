@@ -31,6 +31,7 @@ use crate::args::{Arg, Args};
 use crate::blockdev::{self, Opened};
 use crate::prompt::{self, Answer};
 use crate::secureboot::passphrase::Passphrase;
+use crate::sysupdate::place;
 use crate::util::{self, Fail, fail, usage};
 use crate::{json, probe, unlock};
 
@@ -282,8 +283,14 @@ fn confirm_loss(opened: &Opened, doing: &str, yes: bool) -> Result<(), Fail> {
 fn format(device: &str, options: &Options) -> Result<i32, Fail> {
     let opened = open(device, true)?;
     let name = name_of(&opened).to_string();
-    if name.ends_with("-unlocked") {
+    if probe::under(&name).is_some() {
         return Err(fail(format!("{name} is an unlocked volume: it is encrypted already")));
+    }
+    if place::holds_the_root(&name) {
+        return Err(fail(format!(
+            "{name} holds the system that runs: it is not formatted; `encrypt system` encrypts \
+             the system's disk"
+        )));
     }
     refuse_in_use(&opened, false)?;
     confirm_loss(&opened, "encrypt it", options.yes)?;
