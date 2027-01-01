@@ -106,6 +106,10 @@ pub struct Attach {
     /// (ADR 0639): what is there to keep something else from being seen or
     /// changed.
     pub locked: bool,
+    /// Whether it is a folder of the person's or of another app's that the
+    /// program was given: one in its bundle's sandbox reaches no socket there
+    /// (ADR 1482).
+    pub given: bool,
 }
 
 /// A symbolic link of the view.
@@ -240,7 +244,9 @@ pub struct View {
 
 impl View {
     fn attach(&mut self, at: &str, source: Source, write: bool) {
-        self.attaches.push(Attach { at: at.into(), source, write, under: false, locked: false });
+        let at = at.into();
+        let (under, locked, given) = (false, false, false);
+        self.attaches.push(Attach { at, source, write, under, locked, given });
     }
 
     fn link(&mut self, at: &str, target: &str) {
@@ -532,6 +538,7 @@ fn folders(inputs: &Inputs<'_>, view: &mut View) -> Result<(), String> {
             if folder.bundle { Source::Bundle } else { Source::Person(folder.path.clone()) };
         view.attach(&folder.path, source, write);
         if let Some(last) = view.attaches.last_mut() {
+            last.given = !folder.bundle && folder.path != inputs.data;
             last.locked = !shown.is_empty();
             let mut on_top = inputs.handed.iter().map(|(at, _)| at.as_str()).chain(apart);
             last.under = (last.locked && !whole) || on_top.any(|at| within(at, &folder.path));
@@ -546,6 +553,7 @@ fn folders(inputs: &Inputs<'_>, view: &mut View) -> Result<(), String> {
                 write: place.way,
                 under: place.way,
                 locked: true,
+                given: true,
             });
         }
     }
@@ -556,6 +564,10 @@ fn folders(inputs: &Inputs<'_>, view: &mut View) -> Result<(), String> {
     for (at, write) in inputs.handed {
         view.mount(at, "dukovo", *write);
         view.attach(at, Source::Handed, *write);
+        // Its own it may change, and another app's not.
+        if let Some(last) = view.attaches.last_mut() {
+            last.given = !write;
+        }
     }
     Ok(())
 }
@@ -1179,6 +1191,23 @@ mod tests {
         }
         assert_eq!(view.working, "/users/alice/app-data/codium");
         assert!(view.attaches.iter().all(|attach| !attach.under));
+    }
+
+    /// Given: no socket is reached there (ADR 1482).
+    #[test]
+    fn the_persons_folders_are_given_and_what_is_the_programs_own_is_not() {
+        let mut facts = handed();
+        facts.whole_home = true;
+        let given = |facts: &Run| {
+            let view = facts.plan().unwrap();
+            let given = view.attaches.iter().filter(|attach| attach.given);
+            given.map(|attach| attach.at.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(given(&facts), ["/users/alice", "/users/alice/app-data/mail"]);
+        // Its data is its own, whether bundled gave it or it is found by its
+        // path.
+        (facts.whole_home, facts.handed) = (false, Vec::new());
+        assert_eq!(given(&facts), [""; 0]);
     }
 
     #[test]

@@ -587,6 +587,11 @@ other programs, which may signal them, as *kill*(1) does from any of your
 terminals. What it uses is counted apart, as *ps -o domain* shows. A
 program for Linux runs the same way, in *linux-*_PID_ (*linux*(1)).
 
+bundle exits when the program does. What the program leaves running goes on,
+and the runner with it: until the last of it ends, *bundled*(8) counts the
+bundle as running, and a permission taken away or a version withdrawn stops
+it (ADR 1483).
+
 *authd*(8) starts the program, through a second bundle process, its runner
 (ADR 1098). The program is part of the job your shell started: Ctrl+C, Ctrl+\\
 and Ctrl+Z reach it as they reach any other. *SIGTERM*, *SIGHUP*, *SIGUSR1*
@@ -966,7 +971,9 @@ runs a command of a bundle installed for everyone as its own, as
 does.
 
 Given, a permission is part of the program's view, each place at its
-real path:
+real path. A folder gives its files: the program reaches no socket that is in
+one (EACCES), though it may make one there if it may change the folder, and
+it moves no folder from there to its own data but by a copy (ADR 1482):
 
 - *files.folder*: the folders of yours it names, such as
   _~/documents_, read-only or not as given, each made if it is not
@@ -1065,14 +1072,14 @@ the publisher's key it was said of.
 
 Taking a permission away with *bundle revoke* reaches each run of the
 bundle that holds it at once. A view keeps what is attached to it and a
-socket outlives the capability it was made with, so the program and
-what it started are stopped, *SIGTERM* and two seconds later *SIGKILL*,
-and bundle exits with 143; its next run goes without.
+socket outlives the capability it was made with, so all that runs of it
+is stopped, *SIGTERM* and two seconds later *SIGKILL*, and bundle exits
+with 143; its next run goes without.
 
 Every run follows *bundled*(8) so, whether it holds a permission or
 not. When a catalog or a feed withdraws the version it runs as
 malicious (WITHDRAWALS), bundle prints *bundle: id was stopped: why*
-and stops the program and what it started in the same way. *bundle run*
+and stops all that runs of it in the same way. *bundle run*
 of a stopped bundle, or a command of it, fails with "stopped by catalog
 c: why; remove it, or *bundle update* id takes a fixed version".
 

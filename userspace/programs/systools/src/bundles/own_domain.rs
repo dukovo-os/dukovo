@@ -14,7 +14,9 @@
 use radix_abi::capability::{self, ObjectKind};
 use radix_abi::resource_domain::{self, NO_LIMIT, OomClass, WEIGHT_DEFAULT};
 use radix_abi::{Status, directory, process, startup};
+use sysapi::kernel::new_descriptor;
 
+use super::folder::Dir;
 use super::run::sandbox::failed;
 use crate::proc::PROC;
 use crate::signin::{self, Spares};
@@ -79,6 +81,28 @@ impl OwnDomain {
     /// The slot that holds it, with every right.
     pub(crate) fn slot(&self) -> u32 {
         self.0.slot(0)
+    }
+
+    /// The numbers of the processes in it and below it, whoever started them.
+    /// None while the kernel has no room to say. Their folder comes with the
+    /// read right alone, so it is read itself and not by a copy.
+    pub(crate) fn processes(&self) -> Vec<u64> {
+        let folder =
+            new_descriptor(|to| resource_domain::processes(&SYS, self.slot(), to)).map(Dir::from);
+        let names = folder.ok().and_then(|folder| folder.into_names().ok()).unwrap_or_default();
+        names.iter().filter_map(|name| name.parse().ok()).collect()
+    }
+
+    /// Whether a program runs in it or below it.
+    pub(crate) fn is_used(&self) -> bool {
+        resource_domain::usage(&SYS, self.slot()).is_ok_and(|usage| usage.threads > 0)
+    }
+
+    /// Kills all that runs in it and below it, at once: nothing there can
+    /// start a process that is missed.
+    pub(crate) fn stop(&self) {
+        // It fails for no domain that this holds with every right.
+        let _ = resource_domain::stop(&SYS, self.slot());
     }
 }
 

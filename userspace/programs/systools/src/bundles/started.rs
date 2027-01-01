@@ -53,12 +53,14 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use accounts::request::Request;
 use dkv::develop::{LINE_MOST, News, TRACE_MOST, between_lines};
 use manifest::bundle::{Manifest, START_AGAIN};
+use sysapi::fd::{Standard, redirect};
 use sysapi::poll::{PollFd, poll};
 use sysapi::process::{self, Who};
 use sysapi::signal::{self, Caught};
@@ -466,6 +468,11 @@ static RUNNER_SENT: Caught = Caught::new();
 /// asked to end. It is so once for each time the app starts.
 static ENDS_IN_TIME: AtomicBool = AtomicBool::new(false);
 
+/// How soon it is looked at first whether what an app left running ended, and
+/// how seldom at last, twice as long each time.
+const LOOK_FIRST: Duration = Duration::from_millis(20);
+const LOOK_MOST: Duration = Duration::from_secs(5);
+
 /// How far a run is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
@@ -477,6 +484,27 @@ enum Stage {
     Ended,
     /// So it was, and who asked for it has ended too.
     HungUp,
+}
+
+/// What an app's first process left running when it ended.
+pub(crate) struct Left {
+    /// Hangs up once nothing follows it any more: bundled went away, or had
+    /// it end.
+    pub(crate) followed: Receiver<()>,
+    /// Whether any of it still runs.
+    pub(crate) goes_on: Box<dyn Fn() -> bool>,
+}
+
+impl Left {
+    /// Waits until none of it runs or nothing follows it.
+    fn outlast(&self) {
+        let mut pause = LOOK_FIRST;
+        while (self.goes_on)()
+            && self.followed.recv_timeout(pause) == Err(RecvTimeoutError::Timeout)
+        {
+            pause = (pause * 2).min(LOOK_MOST);
+        }
+    }
 }
 
 /// A run authd started, as its runner has it.
@@ -493,6 +521,9 @@ pub(crate) struct Run {
     last: AtomicU64,
     /// Whether bundled had it end.
     by_bundled: AtomicBool,
+    /// What its app left running, and each app before it if it was started
+    /// again.
+    left: Mutex<Vec<Left>>,
 }
 
 fn locked(stage: &Mutex<Stage>) -> MutexGuard<'_, Stage> {
@@ -579,8 +610,17 @@ impl Run {
         self.say_news(opened::started(manifest));
     }
 
-    /// The app was waited for: its number is no longer its.
+    /// The app's first process was waited for: its number is no longer its,
+    /// which bundled is told too.
     pub(crate) fn ended(&self) {
+        self.waited();
+        // bundled may have gone away.
+        let _ = (&self.proof).write_all(protocol::ENDED_LINE.as_bytes());
+    }
+
+    /// What [`Run::follows`] said runs was waited for: its number is no longer
+    /// its.
+    pub(super) fn waited(&self) {
         let before = std::mem::replace(&mut *locked(&self.stage), Stage::Ended);
         if let Stage::Runs(app) = before {
             self.last.store(app, Ordering::Relaxed);
@@ -590,6 +630,31 @@ impl Run {
     /// The app ended because bundled had it end, and the runner said why.
     pub(crate) fn ended_by_bundled(&self) {
         self.by_bundled.store(true, Ordering::Relaxed);
+    }
+
+    /// The app ended and left this running.
+    pub(crate) fn leaves(&self, left: Left) {
+        self.left.lock().unwrap_or_else(PoisonError::into_inner).push(left);
+    }
+
+    /// Stays, once whoever asked knows how the app ended, for as long as what
+    /// it left running does, so that a permission taken away or a version
+    /// withdrawn ends that as it does the app.
+    fn outlasts_what_is_left(self) {
+        let mut left = self.left.into_inner().unwrap_or_else(PoisonError::into_inner);
+        left.retain(|left| (left.goes_on)());
+        if left.is_empty() {
+            return;
+        }
+        // No terminal, pipe or folder of whoever asked is kept busy by it.
+        let _ = process::new_session();
+        let _ = std::env::set_current_dir("/");
+        if let Ok(null) = File::options().read(true).write(true).open("/devices/null") {
+            for standard in [Standard::Input, Standard::Output, Standard::Error] {
+                let _ = redirect(standard, &null);
+            }
+        }
+        left.iter().for_each(Left::outlast);
     }
 
     /// The news that the app ended with the status `code`, after it was
@@ -824,19 +889,21 @@ pub(super) fn main(args: &mut Args) -> Result<i32, Fail> {
         news: false,
         last: AtomicU64::new(0),
         by_bundled: AtomicBool::new(false),
+        left: Mutex::new(Vec::new()),
     };
     let result = started(&id, &mut run, chosen.choice()?, (!lends).then_some(shows));
-    if run.link.is_none() {
-        return result;
-    }
     let (said, code) = match result {
         Ok(code) => (Said::Done(code), code),
         Err(why) => {
+            if run.link.is_none() {
+                eprintln!("bundle: {}", why.message);
+            }
             let code = why.code;
             (Said::Failed(why), code)
         }
     };
     run.say(&said);
+    run.outlasts_what_is_left();
     Ok(code)
 }
 
@@ -1021,6 +1088,7 @@ mod tests {
             news: false,
             last: AtomicU64::new(0),
             by_bundled: AtomicBool::new(false),
+            left: Mutex::new(Vec::new()),
         }
     }
 
@@ -1090,6 +1158,38 @@ mod tests {
         assert_eq!(why(&run).as_deref(), Some("ended by SIGTERM"));
         run.ended_by_bundled();
         assert_eq!(why(&run), None);
+    }
+
+    #[test]
+    fn bundled_hears_that_the_app_ended_and_of_a_command_nothing() {
+        let (proof, mut bundled) = UnixStream::pair().unwrap();
+        let (link, _asker) = UnixStream::pair().unwrap();
+        let run = run_of(proof, link, Arc::new(Mutex::new(Stage::Runs(640))));
+        run.waited();
+        assert_eq!(*locked(&run.stage), Stage::Ended);
+        *locked(&run.stage) = Stage::Runs(641);
+        run.ended();
+        assert_eq!(*locked(&run.stage), Stage::Ended);
+        drop(run);
+        let mut said = String::new();
+        bundled.read_to_string(&mut said).unwrap();
+        assert_eq!(said, protocol::ENDED_LINE);
+    }
+
+    #[test]
+    fn a_runner_outlasts_what_an_app_left_while_something_follows_it() {
+        // It ends by itself: looked at until then.
+        let (_follows, followed) = std::sync::mpsc::channel();
+        let looks = AtomicU64::new(0);
+        let looks: &'static AtomicU64 = Box::leak(Box::new(looks));
+        let goes_on = Box::new(|| looks.fetch_add(1, Ordering::Relaxed) < 3);
+        Left { followed, goes_on }.outlast();
+        assert_eq!(looks.load(Ordering::Relaxed), 4);
+        // Nothing follows it any more, so neither does the runner.
+        let (follows, followed) = std::sync::mpsc::channel();
+        let ends = std::thread::spawn(move || drop(follows));
+        Left { followed, goes_on: Box::new(|| true) }.outlast();
+        ends.join().unwrap();
     }
 
     #[test]

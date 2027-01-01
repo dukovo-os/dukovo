@@ -220,7 +220,9 @@ app's program signals nothing outside its domain and finds only what runs
 there in _/proc_ (ADR 1481).
 
 When the program ends, *linux* ends linuxd with SIGTERM, removes
-_/tmp/.linux-PID_, and exits.
+_/tmp/.linux-PID_, and exits. What an app's program leaves running goes on
+without linuxd, until it ends or a permission of the app's is taken away
+(*bundle*(1), ADR 1483).
 
 # JOB CONTROL
 

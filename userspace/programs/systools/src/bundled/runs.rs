@@ -61,8 +61,8 @@ use crate::bundles::folder::Dir;
 use crate::bundles::grants::{self, Grant, Said, Step};
 use crate::bundles::minisign::PublicKey;
 use crate::bundles::protocol::{
-    Answer, AppFrom, DATA_LINE_MAX, LINE_MAX, Offering, Request, RunOf, STARTED_MAX, Started,
-    app_socket, data_others, started_process,
+    Answer, AppFrom, DATA_LINE_MAX, ENDED_LINE, LINE_MAX, Offering, RUNNER_MAX, Request, RunOf,
+    Started, app_socket, data_others, started_process,
 };
 use crate::bundles::registry::{Installed, Place, Registry};
 use crate::{signin, util};
@@ -128,10 +128,35 @@ pub(super) struct Watcher {
     app: Option<App>,
 }
 
+/// The first process of an app that authd started, by what its runner said.
+enum First {
+    /// Nothing yet.
+    Unsaid,
+    Runs(u64),
+    /// It was waited for: its number may be another's. What it started may
+    /// run on.
+    Ended,
+}
+
+impl First {
+    /// Takes note of `line`, which the runner said. Whether it is one that
+    /// comes next: each comes once.
+    fn hears(&mut self, line: &[u8]) -> bool {
+        let next = match self {
+            First::Unsaid => started_process(line).map(First::Runs),
+            First::Runs(_) => (line == ENDED_LINE.as_bytes()).then_some(First::Ended),
+            First::Ended => None,
+        };
+        next.is_some_and(|next| {
+            *self = next;
+            true
+        })
+    }
+}
+
 /// An app that authd started.
 struct App {
-    /// Its first process, once its runner said which it is.
-    process: Option<u64>,
+    first: First,
     how: Started,
     key: PublicKey,
     version: String,
@@ -148,26 +173,31 @@ impl App {
     fn handed(&self) -> bool {
         self.handed.load(Ordering::SeqCst)
     }
+
+    /// Its first process, while it runs.
+    fn process(&self) -> Option<u64> {
+        if let First::Runs(process) = self.first { Some(process) } else { None }
+    }
 }
 
 impl Watcher {
     /// Whether the run goes on, after reading what its runner said since. A
-    /// runner that has its data says one thing, which process the app is, so
-    /// any other word is the end of its connection.
+    /// runner that has its data says which process the app is and when that
+    /// ended, so any other word is the end of its connection.
     fn goes_on(&mut self) -> bool {
         if self.app.as_ref().is_some_and(|app| !app.handed()) {
             return true;
         }
-        if readable(&self.stream, Instant::now()).is_err() {
-            return true;
+        // To the end, which may have come with its last word.
+        while readable(&self.stream, Instant::now()).is_ok() {
+            let Some(app) = &mut self.app else { return false };
+            let mut said = [0u8; RUNNER_MAX];
+            let Ok(read @ 1..) = (&self.stream).read(&mut said) else { return false };
+            if !said[..read].split_inclusive(|&b| b == b'\n').all(|line| app.first.hears(line)) {
+                return false;
+            }
         }
-        let Some(app) = self.app.as_mut().filter(|app| app.process.is_none()) else {
-            return false;
-        };
-        let mut line = [0u8; STARTED_MAX];
-        let Ok(read) = (&self.stream).read(&mut line) else { return false };
-        app.process = started_process(&line[..read]);
-        app.process.is_some()
+        true
     }
 }
 
@@ -423,7 +453,7 @@ fn follow(
         None => installed_manifest(&registry, installed.place, id)?,
     };
     let app = App {
-        process: None,
+        first: First::Unsaid,
         how,
         key: installed.key,
         version: installed.version.clone(),
@@ -772,7 +802,7 @@ pub(super) fn is_running(shared: &Shared, uid: u32, id: &str) -> bool {
 pub(super) fn app_processes(shared: &Shared) -> Vec<u64> {
     let mut watchers = shared.watchers();
     watchers.retain_mut(Watcher::goes_on);
-    watchers.iter().filter_map(|w| w.app.as_ref()?.process).collect()
+    watchers.iter().filter_map(|w| w.app.as_ref()?.process()).collect()
 }
 
 /// Ends the runs of `uid`'s apps from folders that `key` signed, and says
@@ -805,7 +835,7 @@ pub(super) fn end_from_folder(
 /// Waits for the runner at the other end of `stream` to go, up to `until`:
 /// whether it did.
 fn has_gone(mut stream: &UnixStream, until: Instant) -> bool {
-    let mut said = [0u8; STARTED_MAX];
+    let mut said = [0u8; RUNNER_MAX];
     while readable(stream, until).is_ok() {
         // What it says of a process that starts is of no use any more.
         if !stream.read(&mut said).is_ok_and(|read| read > 0) {
@@ -844,7 +874,7 @@ fn run_of(shared: &Shared, uid: u32, process: u64) -> Result<RunOf, String> {
     let mut watchers = shared.watchers();
     watchers.retain_mut(Watcher::goes_on);
     let run = watchers.iter().filter(|w| w.uid == uid).find_map(|w| {
-        let app = w.app.as_ref().filter(|app| app.process == Some(process))?;
+        let app = w.app.as_ref().filter(|app| app.process() == Some(process))?;
         let (id, version) = (w.id.clone(), app.version.clone());
         let App { key, how, critical, network, .. } = *app;
         Some(RunOf { id, key, how, version, critical, network })
@@ -898,7 +928,7 @@ pub(super) mod tests {
         let key = SecretKey::generate(&[7; 40]).unwrap().public();
         let handed = Arc::new(AtomicBool::new(true));
         let app = App {
-            process: None,
+            first: First::Unsaid,
             how,
             key,
             version: "1.2".into(),
@@ -958,6 +988,39 @@ pub(super) mod tests {
         assert!(!is_running(&shared, 1000, "org.example.mail"), "it ended");
         assert!(run_of(&shared, 1000, 71).is_err(), "it ended");
         assert!(shared.watchers().is_empty());
+    }
+
+    #[test]
+    fn an_app_that_ended_gives_its_number_back_and_what_it_left_running_is_followed() {
+        let shared = shared();
+        let mut runner = run(&shared, 1000, "org.example.mail", Started::Launched);
+        // Both words may be there before anybody asks.
+        runner.write_all(started_line(71).as_bytes()).unwrap();
+        runner.write_all(ENDED_LINE.as_bytes()).unwrap();
+        assert!(run_of(&shared, 1000, 71).is_err(), "another process may have the number");
+        assert!(app_processes(&shared).is_empty());
+        assert!(is_running(&shared, 1000, "org.example.mail"), "what it left runs");
+        end_from_folders(&shared, 1000, |_, _| true, "gone");
+        assert!(is_running(&shared, 1000, "org.example.mail"), "it is from no folder");
+        drop(runner);
+        assert!(!is_running(&shared, 1000, "org.example.mail"), "that ended too");
+        // The end comes with the word, and each word once and in its order.
+        let mut runner = run(&shared, 1000, "org.example.mail", Started::Launched);
+        runner.write_all(started_line(72).as_bytes()).unwrap();
+        runner.write_all(ENDED_LINE.as_bytes()).unwrap();
+        drop(runner);
+        assert!(!is_running(&shared, 1000, "org.example.mail"));
+        let again = started_line(73);
+        for words in [
+            vec![ENDED_LINE],
+            vec![&again, &again],
+            vec![&again, ENDED_LINE, ENDED_LINE],
+            vec![&again, ENDED_LINE, &again],
+        ] {
+            let mut runner = run(&shared, 1000, "org.example.mail", Started::Launched);
+            runner.write_all(words.concat().as_bytes()).unwrap();
+            assert!(!is_running(&shared, 1000, "org.example.mail"), "{words:?}");
+        }
     }
 
     #[test]
