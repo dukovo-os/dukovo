@@ -35,7 +35,10 @@ vda     256M  0 disk
 ```
 
 The filesystem columns come from what *blkid*(8) finds on each device,
-and the space from *statvfs*(3) on where it is mounted.
+and the space from *statvfs*(3) on where it is mounted. An encrypted
+volume's *FSTYPE* is *crypto_LUKS*, with the LUKS version as *FSVER*, or
+*BitLocker*; unlocked, it has a device of its own, _-unlocked_
+(*unlock*(8)).
 
 # OPTIONS
 
