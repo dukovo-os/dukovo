@@ -461,6 +461,7 @@ fn first_boot(vm: &mut Vm, case: &Case) -> Result<(), String> {
 /// encrypted disk fails as the command says. Nothing is encrypted.
 fn encryption(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
     test.read_refused_for_both("encryption.show", "/api/1/encryption")?;
+    test.read_refused_for_both("encryption.secrets", "/api/1/encryption/secrets")?;
     let passphrase = "correct horse battery staple";
     let changes = [
         ("encryption.encrypt", "encrypt", json!({"passphrase": passphrase, "tpm": false})),
@@ -469,6 +470,8 @@ fn encryption(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
         ("encryption.tpm-off", "tpm/off", json!({})),
         ("encryption.recovery-key", "recovery-key", json!({})),
         ("encryption.passphrase", "passphrase", json!({"old": passphrase, "new": passphrase})),
+        ("encryption.secrets-on", "secrets/on", json!({})),
+        ("encryption.secrets-off", "secrets/off", json!({})),
     ];
     for (what, path, body) in &changes {
         test.refused_for_both(what, &format!("/api/1/encryption/{path}"), body)?;

@@ -93,3 +93,15 @@ test('encrypting sends the passphrase once, holds the recovery key until its las
   assert.equal(page.dialog(), null);
   assert.ok(!everything(page).some((text) => text.includes('712345')));
 });
+
+test('secrets that the TPM cannot seal say why, and ones it has not opened offer no button', async (context) => {
+  const secrets = (more) => ({ ok: true, result: { sealed: false, locked: false, why_not: null, files: [], ...more } });
+  const page = await open(context, { 'encryption.show': status(), 'encryption.secrets': secrets() });
+  assert.ok(control(page.card('secrets'), 'encryption-secrets-on'));
+  const without = await open(context, { 'encryption.show': status(), 'encryption.secrets': secrets({ why_not: 'no TPM' }) });
+  assert.match(without.card('secrets').textContent, /does not seal them: no TPM/);
+  assert.equal(control(without.card('secrets'), 'encryption-secrets-on'), null);
+  const locked = await open(context, { 'encryption.show': status(), 'encryption.secrets': secrets({ sealed: true, locked: true }) });
+  assert.match(locked.card('secrets').textContent, /has not opened them/);
+  assert.equal(control(locked.card('secrets'), 'encryption-secrets-off'), null);
+});

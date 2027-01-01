@@ -159,3 +159,21 @@ export async function cancelEncryption(view, reader, { button, errors }) {
   });
   if (result.ok) reader.read();
 }
+
+/** Have the TPM seal the secrets, or stop, after asking. */
+export async function sealSecrets(view, reader, on, { button, errors }) {
+  const choice = await ask({
+    title: on ? 'Seal the secrets?' : 'Keep the secrets without the TPM?',
+    words: on
+      ? 'A disk taken out or thrown away then does not hold the secrets of services and the keys of backups. If the TPM is cleared or changed, or the disk moves to another computer, they are lost and have to be set again. Backup recovery keys still open the backups. Somebody who starts another system on this computer can still open them. If you may go back to an older version of the system, its services cannot read them.'
+      : 'They are then plain files that only root reads.',
+    iconName: 'warn',
+    choices: [{ label: 'Cancel', value: 'keep', kind: 'default', safe: true }, { label: on ? 'Seal them' : 'Stop sealing', value: 'go', kind: 'danger' }],
+  });
+  if (choice !== 'go') return;
+  const words = on
+    ? { unlock: 'seal the secrets', done: 'The TPM seals the secrets. Restart the services that have secrets.' }
+    : { unlock: 'stop sealing the secrets', done: 'The secrets are no longer sealed. Restart the services that have secrets.' };
+  const result = await view.api.run(`encryption.secrets-${on ? 'on' : 'off'}`, {}, { button, where: { slot: errors }, words });
+  if (result.ok) reader.read();
+}

@@ -83,11 +83,12 @@ fn names(folder: &Path) -> io::Result<Vec<String>> {
 /// `tpm secrets …`: `has_tpm` is whether the kernel found a TPM.
 pub(super) fn main(args: &mut Args, has_tpm: bool, out: &mut dyn Write) -> Result<i32, Fail> {
     let command = args.subcommand().map(|name| name.to_string_lossy().into_owned());
-    let (mut json, mut yes) = (false, false);
+    let (mut json, mut yes, mut forget) = (false, false, false);
     while let Some(arg) = args.next()? {
         match arg {
             Arg::Long(name) if name == "json" => json = true,
             Arg::Long(name) if name == "yes" => yes = true,
+            Arg::Long(name) if name == "forget" => forget = true,
             other => return Err(args.unknown(&other)),
         }
     }
@@ -102,7 +103,7 @@ pub(super) fn main(args: &mut Args, has_tpm: bool, out: &mut dyn Write) -> Resul
     let paths = paths(Path::new("/")).map_err(|err| failed(&"cannot list the secrets", err))?;
     match command.as_str() {
         "on" => on(&files, &paths, why_not(has_tpm), yes, out),
-        "off" => off(&files, &paths, yes, out),
+        "off" => off(&files, &paths, yes, forget, out),
         "open" => open(&files, &paths),
         _ => status(&files, &paths, why_not(has_tpm), json, out),
     }
@@ -192,6 +193,7 @@ fn off(
     files: &SecretFiles,
     paths: &[String],
     yes: bool,
+    forget: bool,
     out: &mut dyn Write,
 ) -> Result<i32, Fail> {
     if !files.are_sealed() {
@@ -205,8 +207,9 @@ fn off(
         // again gets a working machine back.
         let _ = writeln!(out, "This computer's TPM does not open the secrets: {err}\n");
         let _ = write!(out, "These are lost and have to be set again:\n{}", listed(paths));
-        if !agreed("Remove them and stop sealing?", yes)? {
-            let _ = writeln!(out, "Nothing was changed.");
+        // Not on --yes, which was said to turning sealing off, not to this.
+        if !forget && (yes || !agreed("Remove them and stop sealing?", false)?) {
+            let _ = writeln!(out, "Nothing was changed. `tpm secrets off --forget` removes them.");
             return Ok(1);
         }
         files.forget(paths).map_err(|err| failed(&"cannot remove the sealed files", err))?;

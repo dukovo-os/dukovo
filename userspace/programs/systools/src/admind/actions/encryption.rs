@@ -339,6 +339,76 @@ impl Action for Passphrase {
     }
 }
 
+/// `tpm secrets status --json`: whether the TPM seals the secrets on this
+/// disk (ADR 0985).
+pub struct Secrets;
+
+impl Action for Secrets {
+    const ID: &'static str = "encryption.secrets";
+    const AREA: &'static str = AREA;
+    const CHANGES: bool = false;
+    const PATH: &'static str = "/api/1/encryption/secrets";
+    const RUNS: Runs = Runs::AsAdministrator;
+    const TESTS: Tests = TESTS;
+    const TITLE: &'static str = "Show whether the TPM seals the secrets";
+    type Args = Nothing;
+
+    fn argv(_: &Nothing) -> Vec<String> {
+        ["tpm", "secrets", "status", "--json"].map(String::from).to_vec()
+    }
+
+    fn examples() -> Examples<Nothing> {
+        Examples { good: vec![Nothing {}], bad: vec![json!({ "all": true })], undo: None }
+    }
+}
+
+/// `tpm secrets on`: has the TPM seal them.
+pub struct SecretsOn;
+
+impl Action for SecretsOn {
+    const ID: &'static str = "encryption.secrets-on";
+    const AREA: &'static str = AREA;
+    const CHANGES: bool = true;
+    const PATH: &'static str = "/api/1/encryption/secrets/on";
+    const RUNS: Runs = Runs::AsAdministrator;
+    const PERSON_ONLY: bool = true;
+    const TESTS: Tests = TESTS;
+    const TITLE: &'static str = "Have the TPM seal the secrets";
+    type Args = Nothing;
+
+    fn argv(_: &Nothing) -> Vec<String> {
+        ["tpm", "secrets", "on", "--yes"].map(String::from).to_vec()
+    }
+
+    fn examples() -> Examples<Nothing> {
+        Examples { good: vec![Nothing {}], bad: vec![json!({ "all": true })], undo: None }
+    }
+}
+
+/// `tpm secrets off`: has them as plain files again. It never removes what
+/// the TPM does not open, which takes `--forget` at a terminal.
+pub struct SecretsOff;
+
+impl Action for SecretsOff {
+    const ID: &'static str = "encryption.secrets-off";
+    const AREA: &'static str = AREA;
+    const CHANGES: bool = true;
+    const PATH: &'static str = "/api/1/encryption/secrets/off";
+    const RUNS: Runs = Runs::AsAdministrator;
+    const PERSON_ONLY: bool = true;
+    const TESTS: Tests = TESTS;
+    const TITLE: &'static str = "Keep the secrets without the TPM";
+    type Args = Nothing;
+
+    fn argv(_: &Nothing) -> Vec<String> {
+        ["tpm", "secrets", "off", "--yes"].map(String::from).to_vec()
+    }
+
+    fn examples() -> Examples<Nothing> {
+        Examples { good: vec![Nothing {}], bad: vec![json!({ "all": true })], undo: None }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::Value;

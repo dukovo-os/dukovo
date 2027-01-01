@@ -2459,6 +2459,42 @@ compares = false
 tests = { checks = "admind::actions::encryption::tests", route = "admin-storage", same_as_command = "admin-storage", browser = "web-console/encryption", ansible = "web-console/ansible" }
 
 [[action]]
+id = "encryption.secrets"
+title = "Show whether the TPM seals the secrets"
+area = "encryption"
+changes = false
+method = "GET"
+path = "/api/1/encryption/secrets"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::encryption::tests", route = "admin-storage", same_as_command = "admin-storage", browser = "web-console/encryption", ansible = "web-console/ansible" }
+
+[[action]]
+id = "encryption.secrets-on"
+title = "Have the TPM seal the secrets"
+area = "encryption"
+changes = true
+method = "POST"
+path = "/api/1/encryption/secrets/on"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::encryption::tests", route = "admin-storage", same_as_command = "admin-storage", browser = "web-console/encryption", ansible = "web-console/ansible" }
+
+[[action]]
+id = "encryption.secrets-off"
+title = "Keep the secrets without the TPM"
+area = "encryption"
+changes = true
+method = "POST"
+path = "/api/1/encryption/secrets/off"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::encryption::tests", route = "admin-storage", same_as_command = "admin-storage", browser = "web-console/encryption", ansible = "web-console/ansible" }
+
+[[action]]
 id = "snapshots.list"
 title = "List the snapshots"
 area = "snapshots"
