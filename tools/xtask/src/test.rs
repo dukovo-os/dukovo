@@ -89,7 +89,7 @@ const PORT_LINE: &str = "<port line>";
 /// which is swtpm's, a TPM 2.0 in software that the harness starts for the
 /// case with no state yet ([`start_tpm`], the `tpm` case). It ends with
 /// QEMU, and a restart of the guest resets it as a computer's resets its
-/// own, so a case keeps one TPM for its restarts but not for a second boot.
+/// own. A second boot gets one with the first's state ([`run_tpm`]).
 const TPM_LINE: &str = "<tpm line>";
 /// In a case's `qemu`, what comes after this boots a second machine, the
 /// peer, from the same image beside the first once QEMU has started it:
@@ -5642,18 +5642,28 @@ pub fn port_line(dir: &Path, name: &str) -> PathBuf {
     dir.join(format!("{name}.port"))
 }
 
-/// Starts swtpm for case `name` in the test's directory `dir`, and gives
-/// `-chardev`'s argument for it ([`TPM_LINE`]).
+/// Starts swtpm for case `name` in the test's directory `dir`, with no
+/// state yet, and gives `-chardev`'s argument for it ([`TPM_LINE`]).
 fn start_tpm(dir: &Path, name: &str) -> Result<String, String> {
-    let socket = dir.join(format!("{name}.tpm"));
     let state = dir.join(format!("{name}.tpm-state"));
-    for old in [std::fs::remove_file(&socket), std::fs::remove_dir_all(&state)] {
-        old.or_else(
-            |err| if err.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(err) },
-        )
-        .map_err(|err| format!("removing the last TPM of {name}: {err}"))?;
-    }
+    gone(std::fs::remove_dir_all(&state), name)?;
     std::fs::create_dir(&state).map_err(|err| format!("making {}: {err}", state.display()))?;
+    run_tpm(dir, name)
+}
+
+/// That what was removed of the last TPM of `name` is gone.
+fn gone(removed: std::io::Result<()>, name: &str) -> Result<(), String> {
+    removed
+        .or_else(|err| if err.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(err) })
+        .map_err(|err| format!("removing the last TPM of {name}: {err}"))
+}
+
+/// Starts swtpm on the state it has, as a computer's TPM keeps its own over
+/// a power off: for a case's second boot, on the first's socket.
+fn run_tpm(dir: &Path, name: &str) -> Result<String, String> {
+    let socket = dir.join(format!("{name}.tpm"));
+    gone(std::fs::remove_file(&socket), name)?;
+    let state = dir.join(format!("{name}.tpm-state"));
     let (socket, state) = (qemu::option_value(&socket), qemu::option_value(&state));
     // It answers as soon as the command returns, and goes when QEMU's
     // connection does.
@@ -6151,6 +6161,12 @@ fn run_case(
     if let (Ok(()), Some(second)) = (&result, &case.second) {
         let name = format!("{}-reboot", case.name);
         result = (second.before)(case, &disks)
+            .and_then(|()| {
+                if case.qemu.contains(&TPM_LINE) {
+                    run_tpm(dir, case.name)?;
+                }
+                Ok(())
+            })
             .and_then(|()| match &disk_machine {
                 Some(machine) => run(machine, &name, second.script),
                 None if second.cmdline == AS_IT_WAS => {

@@ -44,6 +44,10 @@
 //! What the pane's commands print reaches the host through nc, to a port on
 //! the host's loopback that QEMU's user network gives the guest at
 //! 10.0.2.2.
+//!
+//! The encryption of the system's disk, which is plain here, is held to what
+//! *encrypt status system* says, and its changes are refused to those who
+//! may not make them.
 
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -64,7 +68,7 @@ const GROWN_MOUNT: &str = "/volumes/vdc1";
 /// The test.
 pub const CASE: Case = Case {
     name: "admin-storage",
-    about: "The web console's Storage: GET /api/1/storage is what storage show --json prints in alice's pane, and bob's the same, with the RAID1 pair's profiles raid1, its two disks as the kernel says them to anyone, and its mount, size, used and free as df -B1 gives them, every disk's size as lsblk -b does, and the GPT name, filesystem and label of a partition not mounted told to root alone; storage.health is ADM-122 for bob and ADM-106 for alice locked, the attributes of the SATA disk when unlocked, none for a virtio disk and DSK-101 for a disk that is none; storage.scrub is a task that ends done with no errors, and storage show has it kept for the volume; storage.usage is a list or ADM-123 as the command says; storage.log is logtrim --show --json, storage.log-set changes the one line of the settings file and changes nothing the second time, its undo puts the file back, and storage.log-trim is done; with a disk made 64 MiB larger between boots, storage show gives the room after its last partition, storage.grow refuses a name that is none, a partition and a disk with no partition, grows the partition and its mounted Btrfs so that a file larger than they were fits, and changes nothing the second time (ADR 0561)",
+    about: "The web console's Storage: GET /api/1/storage is what storage show --json prints in alice's pane, and bob's the same, with the RAID1 pair's profiles raid1, its two disks as the kernel says them to anyone, and its mount, size, used and free as df -B1 gives them, every disk's size as lsblk -b does, and the GPT name, filesystem and label of a partition not mounted told to root alone; storage.health is ADM-122 for bob and ADM-106 for alice locked, the attributes of the SATA disk when unlocked, none for a virtio disk and DSK-101 for a disk that is none; storage.scrub is a task that ends done with no errors, and storage show has it kept for the volume; storage.usage is a list or ADM-123 as the command says; storage.log is logtrim --show --json, storage.log-set changes the one line of the settings file and changes nothing the second time, its undo puts the file back, and storage.log-trim is done; encryption.show is encrypt status system --json of the plain disk, and each change of it is refused for bob and for alice locked; with a disk made 64 MiB larger between boots, storage show gives the room after its last partition, storage.grow refuses a name that is none, a partition and a disk with no partition, grows the partition and its mounted Btrfs so that a file larger than they were fits, and changes nothing the second time (ADRs 0561 and 0978)",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // As a normal boot: Spark starts the services, admind among them.
@@ -443,11 +447,41 @@ fn first_boot(vm: &mut Vm, case: &Case) -> Result<(), String> {
     a_scrub(vm, &mut test)?;
     usage(vm, &mut test)?;
     the_log(vm, &mut test)?;
+    encryption(vm, &mut test)?;
 
     vm.press_power_button()?;
     vm.expect("spark: every service has stopped")?;
     vm.expect("Power: `spark` asked to power off the machine; syncing the filesystems")?;
     vm.expect_exit(QEMU_EXIT_POWER_OFF)
+}
+
+/// The system's disk, which is plain: `GET /api/1/encryption` is what
+/// `encrypt status system --json` prints, for an administrator alone, each
+/// change is refused for bob and for alice locked, and one that needs an
+/// encrypted disk fails as the command says. Nothing is encrypted.
+fn encryption(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
+    test.read_refused_for_both("encryption.show", "/api/1/encryption")?;
+    let passphrase = "correct horse battery staple";
+    let changes = [
+        ("encryption.encrypt", "encrypt", json!({"passphrase": passphrase, "tpm": false})),
+        ("encryption.cancel", "cancel", json!({})),
+        ("encryption.tpm-on", "tpm/on", json!({})),
+        ("encryption.tpm-off", "tpm/off", json!({})),
+        ("encryption.recovery-key", "recovery-key", json!({})),
+        ("encryption.passphrase", "passphrase", json!({"old": passphrase, "new": passphrase})),
+    ];
+    for (what, path, body) in &changes {
+        test.refused_for_both(what, &format!("/api/1/encryption/{path}"), body)?;
+    }
+    test.unlocked()?;
+    let route = test.read(Who::Alice, "/api/1/encryption")?;
+    let typed = test.typed(vm, "elevate encrypt status system --json")?;
+    if route != typed || route["state"] != json!("plain") {
+        return Err(format!("the route says {route}, the command {typed}, of a plain disk"));
+    }
+    let off = test.post(Who::Alice, "/api/1/encryption/tpm/off", &json!({}))?;
+    off.refused("the TPM turned off on a plain disk", 422, "ADM-123")?;
+    Ok(())
 }
 
 /// `vdc` gets its GPT with one partition of 128 MiB, and a Btrfs on it,

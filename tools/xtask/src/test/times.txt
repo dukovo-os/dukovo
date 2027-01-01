@@ -191,6 +191,11 @@ dukui-widgets 173
 dukui-window 307
 efi-boot-entries 87
 elevate 124
+encrypt-in-place 600
+encrypted-mirror 300
+encrypted-mirror-second 300
+encrypted-rescue 360
+encrypted-root 420
 essentials 94
 exfat-write 56
 ext4-power-cut 55

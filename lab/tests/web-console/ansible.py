@@ -352,6 +352,9 @@ SET_UP = {
     "reports.redact", "reports.send", "reports.retry", "reports.delete",
     "hardware.profile-change", "hardware.profile-text", "hardware.profile-send", "hardware.profile-delete",
     "console.client-remove",
+    # They would encrypt the lab's disk, or need one that is.
+    "encryption.encrypt", "encryption.cancel", "encryption.tpm-on", "encryption.tpm-off",
+    "encryption.recovery-key", "encryption.passphrase",
 }
 # storage.grow's example grows vdb, a boot test's second disk with room after its last
 # partition; a lab machine has no such disk, and a grow of its own cannot be undone.

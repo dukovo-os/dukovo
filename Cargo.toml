@@ -93,6 +93,13 @@ opt-level = 3
 [profile.dev.package.radix-btrfs]
 opt-level = 3
 
+# And the encrypted boot tests decrypt a whole root with the kernel's XTS.
+[profile.dev.package.radix-crypt]
+opt-level = 3
+
+[profile.dev.package."aes@0.8.4"]
+opt-level = 3
+
 # And it writes an image's EFI system partition, some 200 MiB, with the
 # kernel's FAT crate (ADR 0306).
 [profile.dev.package.radix-fat]
