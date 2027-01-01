@@ -19,6 +19,7 @@ use std::path::Path;
 use measured::log::{Algorithm, EV_NO_ACTION, Event, Log, extend};
 use measured::parts::{self, EV_IPL};
 use serde_json::{Value, json};
+use tpm2::Tpm;
 
 use crate::args::{Arg, Args};
 use crate::prompt::{self, Answer};
@@ -60,9 +61,22 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     run(args, Path::new(SYSFS), &open, &typed, &mut out)
 }
 
+impl Chip for Tpm {
+    fn pcr(&mut self, index: u32) -> io::Result<[u8; 32]> {
+        self.register(index).map_err(io::Error::other)
+    }
+
+    fn clear(&mut self) -> io::Result<()> {
+        Tpm::clear(self).map_err(io::Error::other)
+    }
+}
+
 /// The chip behind `/devices/tpm0`.
 fn open() -> io::Result<Box<dyn Chip>> {
-    Err(io::Error::new(io::ErrorKind::Unsupported, "this build cannot send the TPM commands"))
+    if sysapi::process::euid() != 0 {
+        return Err(io::Error::other("only root may: run tpm with elevate"));
+    }
+    Ok(Box::new(Tpm::open().map_err(io::Error::other)?))
 }
 
 /// The line typed after the question, or nothing when the question was

@@ -9,8 +9,9 @@
 //! buffers ([`buffers`]). A chip on the LPC or SPI bus's fixed page also has
 //! locality registers below it. A firmware TPM may have its control area
 //! and buffers in memory the firmware reserved, and may need an ACPI method
-//! to notice the start register (start methods 2 and 8); such a one has no
-//! `cmdReady` and `goIdle`, as Linux drives it.
+//! to notice the start register (start methods 2 and 8); such a one is used
+//! without localities, `cmdReady` and `goIdle`, as Linux drives it
+//! (`drivers/char/tpm/tpm_crb.c`).
 
 use crate::{
     BUFFER_SIZE, COMMAND_TIMEOUT_US, Error, HEADER_SIZE, Registers, TIMEOUT_A_US, TIMEOUT_B_US,
@@ -129,6 +130,18 @@ impl<R: Registers> Crb<R> {
         })
     }
 
+    /// Gives the locality back, and waits until the chip has taken it: the
+    /// next command would otherwise see it still held and go on with a
+    /// locality that is then gone.
+    fn give_up_locality(&self) {
+        let Some(locality) = &self.locality else { return };
+        locality.write32(LOC_CTRL, LOC_RELINQUISH);
+        // A chip that keeps it leaves it to the next command, which asks.
+        let _ = wait_for(locality, TIMEOUT_C_US, || {
+            locality.read32(LOC_STATE) & LOC_STATE_ASSIGNED == 0
+        });
+    }
+
     /// Asks for `request` and waits until the chip has done it, which it
     /// shows by clearing the bit.
     fn request(&self, request: u32) -> Result<(), Error> {
@@ -199,9 +212,7 @@ impl<R: Registers> Transport for Crb<R> {
             // next command, which fails if it cannot.
             let _ = self.request(REQUEST_GO_IDLE);
         }
-        if let Some(locality) = &self.locality {
-            locality.write32(LOC_CTRL, LOC_RELINQUISH);
-        }
+        self.give_up_locality();
         answer
     }
 }

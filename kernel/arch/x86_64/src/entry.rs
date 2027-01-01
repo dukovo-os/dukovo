@@ -60,7 +60,7 @@ pub static EFI_MEMORY_MAP: Once<EfiMemoryMap<'static>> = Once::new();
 pub static SECURE_BOOT: Once<SecureBoot> = Once::new();
 
 /// Most boot modules the kernel hands on.
-const MAX_MODULES: usize = 8;
+const MAX_MODULES: usize = 16;
 
 static MODULES: TakeOnce<[BootModule; MAX_MODULES]> =
     TakeOnce::new([BootModule { command_line: "", bytes: &[] }; MAX_MODULES]);

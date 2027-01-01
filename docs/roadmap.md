@@ -764,8 +764,8 @@ Phase 21 makes a Dukovo machine trustworthy from power-on to the running system:
 | 1a | The boot manager, a Rust UEFI program in the design's look; the startup image and its stub, which name the kernel and modules by SHA-256; the startup files on the EFI system partition, a folder per slot; the move from GRUB through `BootNext`; `reboot --into` (ADRs 0960 to 0964) | Done |
 | 1c | Speech in the boot menu (ADR 0971) | Done |
 | 1b | Secure Boot: keys, the signer, lockdown and `secureboot` (ADRs 0965 to 0969) | Done |
-| 2 | The TPM driver, `tpmd` and measured boot; 21a ends | Not started |
-| 3 | LUKS2 and LUKS1 volumes | Not started |
+| 2 | The TPM 2.0 driver, measured boot with the event log, and `tpm` (ADRs 0972, 0973); 21a ends | Done |
+| 3 | LUKS2 and LUKS1 volumes in `unlock`, `encrypt`, and AES with the processor's instructions in the kernel (ADRs 0974 to 0977) | Done |
 | 4a | An encrypted root: installer, early unlock, TPM sealing, recovery key | Not started |
 | 4b | Encrypting an installed system in place | Not started |
 | 5 | The network key server and client | Not started |
@@ -1054,7 +1054,7 @@ Dukovo 1.0 ships when every item below passes, automated in QEMU where possible 
 
 After 1.0.0, work is planned as phases that continue the pre-1.0 numbering: Phases 20 to 50, each split into lettered sub-phases (20a, 20b, 20c). A phase number names a piece of work, not a place in line; the order lives in the build order below and can change without renaming anything. OS versions are cut separately, on the monthly release train described under Version numbers, and carry whatever phases have finished; the first-party apps follow their own app track beside it. Release numbers used before 2026-12-07 map one to one: release 1.N is Phase 19+N, and its patch versions .0, .1 and .2 are sub-phases a, b and c.
 
-**Build order:** the default desktop first. Done are sub-phase 21a, signed boot, except its TPM step; 22a (graphical sign-in, lock screen, fast user switching and laptop input) and 22b (laptop sleep, power profiles, `power usage` and the battery gate's scripts); 23a to 23c (DukUI, commands and app MCP, and the speed gate); 24a, the SDK's first half; Phase 25, the default desktop; and Phase 26, the file manager. After them: 21a's TPM step with 21b, then 21c, and Phases 27 to 50 in number order. The SDK's second half, 24b, comes with DukUI 1.0 and the other languages, once apps have proved the Rust SDK. 21b may start beside the desktop work when there is room.
+**Build order:** the default desktop first. Done are sub-phase 21a, signed and measured boot; 22a (graphical sign-in, lock screen, fast user switching and laptop input) and 22b (laptop sleep, power profiles, `power usage` and the battery gate's scripts); 23a to 23c (DukUI, commands and app MCP, and the speed gate); 24a, the SDK's first half; Phase 25, the default desktop; and Phase 26, the file manager. After them: 21a's TPM step with 21b, then 21c, and Phases 27 to 50 in number order. The SDK's second half, 24b, comes with DukUI 1.0 and the other languages, once apps have proved the Rust SDK. 21b may start beside the desktop work when there is room.
 
 ### Version numbers
 

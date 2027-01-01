@@ -396,9 +396,9 @@ or the menu's editor, which anyone with the disk can write. A request with
 word, because the image's own flags are in the register whether they were
 used or not.
 
-As the system starts, *dukovo:root-open* is extended into PCR 11 after
-these, so that a secret sealed to the stub's value is no longer given
-out.
+As the system starts, before it mounts any disk, *spark*(8) extends
+*dukovo:root-open* into PCR 11 after these, so that a secret sealed to the
+stub's value is no longer given out.
 
 The stub gives the kernel a copy of the firmware's event log, with the
 events of leaving the boot services appended, as the module *tpm-log*,

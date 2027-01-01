@@ -47,8 +47,9 @@ leave out the image's own flags, which the register holds all the same. The
 list is in `boot/measured`, with a test that runs every builder of a
 request through it, so that a new word cannot be added without the choice.
 
-As the system starts, `dukovo:root-open` is extended into PCR 11, so that
-what was sealed to the stub's value is not given out afterward.
+As the system starts, Spark extends `dukovo:root-open` into PCR 11 before it
+mounts any disk, so that nothing a disk holds can ask for what was sealed to
+the stub's value, whichever disk it is.
 
 The rules are in one crate, `measured`, used by the stub and by `tpm`. It
 reads the TCG event log, which the stub copies for the kernel and appends

@@ -333,7 +333,7 @@ bisect userspace/programs/systools/src/bundles.rs userspace/programs/systools/sr
 bisect userspace/programs/systools/src/changes.rs userspace/programs/systools/src/sign_in_notices.rs
 bisect userspace/programs/systools/src/sysupdate.rs userspace/programs/systools/src/sysupdate/
 bisect userspace/spark/src/supervisor/starting.rs
-bitlocker kernel/fs/bitlocker/ userspace/programs/systools/src/nvme.rs
+bitlocker kernel/fs/bitlocker/ kernel/fs/crypt/ userspace/programs/systools/src/nvme.rs
 bitlocker userspace/programs/systools/src/unlock.rs userspace/programs/systools/src/volumed.rs
 blocking kernel/net/ kernel/radix/src/net/firewall.rs ports/openssh/
 blocking userspace/defaults/blocking.toml userspace/defaults/spark/services/netd.toml
@@ -1156,6 +1156,9 @@ ls-grants userspace/programs/systools/src/reach.rs userspace/programs/systools/s
 ls-grants userspace/programs/systools/src/signin.rs
 ls-views ports/git/ ports/uutils-coreutils/ userspace/defaults/nukesh/colors.toml
 ls-views userspace/programs/nukesh/src/colors.rs
+luks kernel/fs/crypt/ kernel/lib/hw/src/aes.rs kernel/lib/hw/src/vectors.rs kernel/radix/src/fs/disk/unlocked.rs
+luks userspace/programs/luks/ userspace/programs/systools/src/encrypt.rs userspace/programs/systools/src/unlock.rs
+luks userspace/programs/systools/src/volumed.rs userspace/programs/systools/src/probe.rs
 machine-check kernel/lib/mca/
 machine-check-program kernel/lib/mca/ userspace/posix/memfail.c
 machine-restore kernel/fs/btrfs/ kernel/fs/exfat/ userspace/programs/slots/src/machine.rs
@@ -1698,6 +1701,9 @@ timers userspace/defaults/spark/services/timerd.toml userspace/programs/systools
 timers userspace/spark/src/ userspace/programs/systools/src/servicefiles.rs
 tlb kernel/arch/ kernel/mm/
 tls kernel/net/ ports/ca-certificates/ userspace/programs/tls-test/
+tpm boot/measured/ boot/stub/ boot/efiapi/ kernel/drivers/tpm/ kernel/lib/acpi/src/tpm2.rs kernel/radix/src/tpm.rs
+tpm kernel/radix/src/fs/tpm.rs userspace/spark/src/tpm.rs userspace/programs/tpm2/ userspace/programs/systools/src/tpm.rs
+tpm-crb kernel/drivers/tpm/ kernel/lib/acpi/src/tpm2.rs kernel/radix/src/tpm.rs boot/efiapi/src/tcg2.rs
 troubleshoot userspace/defaults/spark/services/sysupdate.toml userspace/programs/systools/src/changes.rs
 troubleshoot userspace/programs/systools/src/sysupdate/ userspace/programs/systools/src/troubleshoot.rs
 troubleshoot userspace/programs/systools/src/troubleshoot/ userspace/troubleshoot/

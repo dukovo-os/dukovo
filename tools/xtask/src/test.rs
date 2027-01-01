@@ -85,6 +85,12 @@ const DISC_DRIVE_LINE: &str = "<disc drive line>";
 /// that QEMU listens on and the script connects to as the program on the
 /// host ([`port_line`], the `virtio-ports` case, ADR 0327).
 const PORT_LINE: &str = "<port line>";
+/// The machine's TPM, as `-chardev`'s argument: the character device `tpm`,
+/// which is swtpm's, a TPM 2.0 in software that the harness starts for the
+/// case with no state yet ([`start_tpm`], the `tpm` case). It ends with
+/// QEMU, and a restart of the guest resets it as a computer's resets its
+/// own, so a case keeps one TPM for its restarts but not for a second boot.
+const TPM_LINE: &str = "<tpm line>";
 /// In a case's `qemu`, what comes after this boots a second machine, the
 /// peer, from the same image beside the first once QEMU has started it:
 /// the peer's command line, then its own arguments. The script reaches
@@ -467,6 +473,10 @@ const NTFS_EMPTY: u8 = 14;
 /// [`Disk::fat`] for a disk BitLocker encrypted, holding an NTFS, as the
 /// `bitlocker` test makes it (ADR 0240).
 const BITLOCKER: u8 = 15;
+
+/// [`Disk::fat`] for a disk that is a LUKS1 volume QEMU's tools made of a
+/// FAT holding a file, as the `luks` test makes it (ADR 0975).
+const LUKS: u8 = 86;
 
 /// [`Disk::fat`] for a disk of [`raw_bytes`] that Dukovo's mkfs-btrfs
 /// makes a Btrfs on, which the host then checks with `btrfs check`
@@ -5631,6 +5641,29 @@ pub fn port_line(dir: &Path, name: &str) -> PathBuf {
     dir.join(format!("{name}.port"))
 }
 
+/// Starts swtpm for case `name` in the test's directory `dir`, and gives
+/// `-chardev`'s argument for it ([`TPM_LINE`]).
+fn start_tpm(dir: &Path, name: &str) -> Result<String, String> {
+    let socket = dir.join(format!("{name}.tpm"));
+    let state = dir.join(format!("{name}.tpm-state"));
+    for old in [std::fs::remove_file(&socket), std::fs::remove_dir_all(&state)] {
+        old.or_else(
+            |err| if err.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(err) },
+        )
+        .map_err(|err| format!("removing the last TPM of {name}: {err}"))?;
+    }
+    std::fs::create_dir(&state).map_err(|err| format!("making {}: {err}", state.display()))?;
+    let (socket, state) = (qemu::option_value(&socket), qemu::option_value(&state));
+    // It answers as soon as the command returns, and goes when QEMU's
+    // connection does.
+    let mut swtpm = std::process::Command::new("swtpm");
+    swtpm.args(["socket", "--tpm2", "--daemon", "--terminate"]);
+    swtpm.args(["--tpmstate", &format!("dir={state}")]);
+    swtpm.args(["--ctrl", &format!("type=unixio,path={socket}")]);
+    host_tool(&mut swtpm).map_err(|err| format!("{err} (`ob doctor` says how to install it)"))?;
+    Ok(format!("socket,id=tpm,path={socket}"))
+}
+
 /// A serial port of the machine's, through the Unix socket QEMU listens
 /// on for its character device ([`SERIAL_LINE`], [`PORT_LINE`]): what the
 /// port sends, as a thread collects it, and typing on it.
@@ -5771,6 +5804,8 @@ fn run_case(
         } else if *arg == PORT_LINE {
             let line = qemu::option_value(&port_line(dir, case.name));
             *arg = format!("socket,id=port,path={line},server=on,wait=off");
+        } else if *arg == TPM_LINE {
+            *arg = start_tpm(dir, case.name)?;
         } else if *arg == SERIAL_LINE[0] {
             *arg = format!("socket,id=line0,path={socket},server=on,wait=off");
         } else if *arg == SERIAL_LINE[1] {
@@ -6328,6 +6363,11 @@ fn make_disks(
         }
         if disk.fat == BITLOCKER {
             cases::bitlocker::make(disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == LUKS {
+            cases::luks::make(disk, &image.path)?;
             made.push(image);
             continue;
         }

@@ -230,6 +230,8 @@ jiff = { version = "0.2.43", default-features = false, features = ["std"] }
 # What tpm(8) reads the event log with, and what the stub measured where
 # (ADR 0973).
 measured = { path = "../../../boot/measured" }
+# The TPM itself, for tpm(8).
+tpm2 = { path = "../tpm2" }
 # The network stack's DHCP messages (0BSD), which netd(8) reads and
 # writes with it (ADR 0191); the socket feature only for the crate to
 # build.

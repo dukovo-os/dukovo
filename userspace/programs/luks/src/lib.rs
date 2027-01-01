@@ -177,7 +177,7 @@ pub struct Slot {
     pub priority: u8,
 }
 
-/// The four first bytes of the header that name what it is.
+/// What the start of a header says of its volume.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Identity {
     /// 1 or 2.

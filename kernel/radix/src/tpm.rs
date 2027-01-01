@@ -60,8 +60,8 @@ const METHOD_FIFO: u32 = 6;
 const METHOD_CRB: u32 = 7;
 const METHOD_CRB_ACPI: u32 = 8;
 
-/// Where the fixed page of localities ends: a control area below it there
-/// has its locality registers at the start of its page.
+/// Where the fixed pages of the localities end: a control area in one of them
+/// has its locality's registers at the start of its page.
 const LOCALITIES_END: u64 = tis::ADDRESS + 5 * tis::SIZE as u64;
 
 /// A window of the TPM's registers or buffers.
@@ -277,16 +277,35 @@ fn probe(sdt: &Sdt<'_>) -> Result<(), Failed> {
     Ok(())
 }
 
+/// How often, and after how many ns each time, a chip that asks for a command
+/// again gets it: a second in all, which its tests of itself take at most.
+const TRIES: u32 = 50;
+const PAUSE_NS: u64 = 20_000_000;
+
+/// Sends `command` again for as long as the chip asks for that, as it does
+/// while it tests itself after a start.
+fn patiently<T>(
+    mut command: impl FnMut() -> Result<T, radix_tpm::Error>,
+) -> Result<T, radix_tpm::Error> {
+    for _ in 1..TRIES {
+        match command() {
+            Err(err) if command::asks_again(&err) => sched::sleep_ns(PAUSE_NS),
+            done => return done,
+        }
+    }
+    command()
+}
+
 /// Mixes 32 bytes of the chip's generator into the pool, which claims no
 /// entropy for them, and asks the chip who made it.
 fn identify(device: &mut Device) -> Result<(TextBuf<4>, [u16; 4]), Failed> {
     let Device { chip, buffer } = device;
     let chip = chip.as_mut().ok_or(radix_tpm::Error::NoDevice)?;
     let mut random = [0; 32];
-    let got = command::random(chip, buffer, &mut random)?;
+    let got = patiently(|| command::random(chip, buffer, &mut random))?;
     radix_random::mix(&random[..got]);
     random.zeroize();
-    let properties = command::properties(chip, buffer)?;
+    let properties = patiently(|| command::properties(chip, buffer))?;
     let mut maker = TextBuf::<4>::new();
     for byte in properties.manufacturer.into_iter().take_while(|&byte| byte != 0) {
         let _ = maker.write_char(if byte.is_ascii_graphic() { char::from(byte) } else { ' ' });
@@ -305,7 +324,7 @@ fn command_buffer(control: u64, method: u32) -> Result<Crb<Window>, Failed> {
         ))?;
         area.device = Some(node);
     }
-    let locality = if (tis::ADDRESS..LOCALITIES_END).contains(&control) {
+    let locality = if !acpi && (tis::ADDRESS..LOCALITIES_END).contains(&control) {
         Some(window(control & !(tis::SIZE as u64 - 1), crb::LOCALITY_SIZE)?)
     } else {
         None

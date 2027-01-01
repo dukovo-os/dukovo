@@ -60,7 +60,8 @@ work and closes (ADR 0972).
 
 A command may run for two minutes, as making an RSA key can; then the
 kernel cancels it and the write fails with *ETIMEDOUT*. A TPM that fails
-the exchange gives *EIO*, and the log says why.
+the exchange gives *EIO*, and the log says why. A signal does not end the
+wait: the chip takes nothing else until it has answered.
 
 # FILES
 

@@ -653,15 +653,11 @@ impl Header {
                 }
             };
             let mut derived = Zeroizing::new(vec![0u8; way.area_key_len]);
-            let limit = memory_kib;
-            match way.kdf.derive(secret.bytes(), &way.salt, &mut derived, limit) {
-                Ok(()) => tried = true,
-                Err(err @ Error::Memory { .. }) => {
-                    passed_over = Some(err);
-                    continue;
-                }
-                Err(err) => return Err(err),
+            if let Err(err) = way.kdf.derive(secret.bytes(), &way.salt, &mut derived, memory_kib) {
+                passed_over = Some(err);
+                continue;
             }
+            tried = true;
             let area_key = Xts::new(&derived).ok_or_else(|| damaged("a key of an odd length"))?;
             let key = crypto::read_material(store, slot.offset, slot.key_len, &area_key, way.hash)?;
             if self.meta.is_key(&key) {

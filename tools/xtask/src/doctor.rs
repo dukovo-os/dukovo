@@ -546,6 +546,13 @@ fn requirements() -> Vec<Requirement> {
             fallback: None,
         },
         Requirement {
+            name: "swtpm",
+            purpose: "a TPM 2.0 in software, for the tpm2 crate's tests and the boot test tpm",
+            found: |_| program_version("/usr/bin/swtpm", "--version"),
+            packages: Packages { apt: Some("swtpm"), dnf: Some("swtpm"), pacman: Some("swtpm") },
+            fallback: None,
+        },
+        Requirement {
             name: "OpenSSH's server",
             purpose: "answers the ssh test's client, through QEMU's network, as the computer it signs in to",
             found: |_| program_version("/usr/sbin/sshd", "-V"),

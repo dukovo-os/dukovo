@@ -22,7 +22,7 @@ RUN apt-get update \
         ca-certificates curl git build-essential \
         qemu-system-x86 ovmf \
         flex gawk musl-tools xorriso mtools dosfstools exfatprogs gdisk fdisk sleuthkit \
-        btrfs-progs e2fsprogs ntfs-3g dislocker libbde-utils openssh-server samba smbclient krb5-kdc krb5-admin-server scdoc mandoc gdb default-jre-headless \
+        btrfs-progs e2fsprogs ntfs-3g dislocker libbde-utils cryptsetup-bin swtpm openssh-server samba smbclient krb5-kdc krb5-admin-server scdoc mandoc gdb default-jre-headless \
         udftools udfclient genisoimage \
         sbsigntool osslsigncode efitools python3-cryptography \
         clang-20 lld-20 llvm-20 libclang-rt-20-dev meson ninja-build cmake bison pkgconf autoconf libsqlite3-dev libpixman-1-dev libxkbcommon-dev xkb-data xz-utils \

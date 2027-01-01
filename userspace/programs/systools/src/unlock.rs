@@ -174,13 +174,17 @@ impl Locked {
     /// What was written of it when it was encrypted: by Windows the
     /// computer's name, the volume's and the day, and for LUKS its label.
     pub(crate) fn description(&self) -> Option<String> {
+        // Anyone who wrote to the disk chose it, so it must not reach a
+        // terminal as commands.
+        let shown = |c: char| if c.is_control() { char::REPLACEMENT_CHARACTER } else { c };
         match &self.header {
             Header::BitLocker { .. } => {
                 let metadata = self.metadata()?.ok()?;
                 let units = char::decode_utf16(metadata.description()?);
-                Some(units.map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect())
+                let text = units.map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER));
+                Some(text.map(shown).collect())
             }
-            Header::Luks(volume) => volume.label(),
+            Header::Luks(volume) => Some(volume.label()?.chars().map(shown).collect()),
         }
     }
 

@@ -82,6 +82,7 @@ mod settings;
 mod sockets;
 mod supervisor;
 mod swap;
+mod tpm;
 mod views;
 mod way;
 
@@ -554,6 +555,9 @@ fn build(root: &Dir, volumes: bool, compress: &[&str]) -> bool {
             return false;
         }
     }
+    // Before any disk is mounted: nothing on one may ask the TPM for what
+    // was sealed to this start (ADR 0973).
+    tpm::close_seals(root);
     let named = named_root(root);
     let live = kernel_flag(root, "live");
     let boot = slot_boot(root);

@@ -1006,6 +1006,7 @@ version = "1.0.0-alpha.2"
 dependencies = [
  "aes",
  "ccm",
+ "radix-crypt",
  "sha2",
  "zeroize",
 ]
@@ -1036,6 +1037,13 @@ dependencies = [
 [[package]]
 name = "radix-cpuflaws"
 version = "1.0.0-alpha.2"
+
+[[package]]
+name = "radix-crypt"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "aes",
+]
 
 [[package]]
 name = "radix-elf"

@@ -51,6 +51,10 @@ shows what it holds now, and wants its name typed. It asks for the
 passphrase twice. A device that is mounted, swapped to, unlocked or part
 of a mounted filesystem is refused, as is a disk with a partition in use.
 
+Only the first 16 MiB of _device_ are written over. The rest of what was
+there can still be read from the bare device until the new filesystem has
+written over it, so a disk that held secrets is wiped first.
+
 The volume has a header of 16 MiB, AES-XTS with a key of 512 bits, and
 sectors of 4096 bytes when the device's size allows it. It has no
 filesystem yet: unlock it, then make one on

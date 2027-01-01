@@ -18,6 +18,11 @@ const SESSIONS: u16 = 0x8002;
 const VERSION_12: u16 = 0x00c4;
 /// TPM_RC_INITIALIZE: no Startup since the TPM's reset.
 pub const RC_INITIALIZE: u32 = 0x100;
+/// The warnings that ask for the same command again a little later: the
+/// command was put off, the chip is testing itself, it writes its memory too
+/// often, or it cannot take a command yet (TPM_RC_YIELDED, _TESTING,
+/// _NV_RATE and _RETRY).
+const LATER: [u32; 4] = [0x908, 0x90a, 0x920, 0x922];
 
 /// TPM2_Startup(TPM_SU_CLEAR).
 pub const STARTUP_CLEAR: [u8; 12] = [0x80, 0x01, 0, 0, 0, 12, 0, 0, 0x01, 0x44, 0, 0];
@@ -58,6 +63,11 @@ pub fn send<'a>(
     buffer.get_mut(..command.len()).ok_or(Error::BadCommand)?.copy_from_slice(command);
     let len = tpm.transmit(buffer, command.len())?;
     body(buffer.get(..len).ok_or(Error::BadAnswer)?)
+}
+
+/// Whether `error` is the chip asking for the same command a little later.
+pub fn asks_again(error: &Error) -> bool {
+    matches!(error, Error::Refused(code) if LATER.contains(code))
 }
 
 /// What follows the header of `answer`, if it is a success.

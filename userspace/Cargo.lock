@@ -147,8 +147,15 @@ dependencies = [
 name = "radix-bitlocker"
 version = "1.0.0-alpha.2"
 dependencies = [
- "aes",
+ "radix-crypt",
  "zeroize",
+]
+
+[[package]]
+name = "radix-crypt"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "aes",
 ]
 
 [[package]]
