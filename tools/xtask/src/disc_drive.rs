@@ -10,7 +10,7 @@
 //! QEMU's `usb-redir` device plugs it into the machine's USB bus: QEMU
 //! listens on a Unix socket, this side connects to it and speaks the
 //! usbredir protocol as the "usb-host" a real device would be behind
-//! ([`redir`]), the device is a Bulk-Only mass storage device ([`usb`]),
+//! ([`crate::usbredir`]), the device is a Bulk-Only mass storage device ([`usb`]),
 //! and the drive answers the SCSI and MMC commands it carries ([`mmc`])
 //! over the disc in it ([`disc`]).
 //!
@@ -26,7 +26,6 @@
 pub mod disc;
 pub mod mmc;
 pub mod record;
-pub mod redir;
 pub mod usb;
 
 #[cfg(test)]
@@ -37,12 +36,12 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use self::disc::Disc;
 use self::mmc::Drive;
-use self::redir::{Endpoint, Packet, Wire, status};
 use self::usb::Device;
+use crate::usbredir::{self, Endpoint, Packet, Wire, status};
 use crate::{Args, Ctx, Error, Result, bail};
 
 /// What the drive is asked to do, by the test or the lab's harness.
@@ -75,30 +74,10 @@ impl DiscDrive {
     /// QEMU listens on (trying for up to ten seconds, while QEMU starts),
     /// and plugs the drive in, with `disc` in it.
     pub fn plug_in(socket: &Path, disc: Option<Disc>) -> io::Result<DiscDrive> {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let stream = loop {
-            match UnixStream::connect(socket) {
-                Ok(stream) => break stream,
-                Err(err) if Instant::now() >= deadline => return Err(err),
-                Err(_) => thread::sleep(Duration::from_millis(100)),
-            }
-        };
+        let (wire, packets) = usbredir::open(socket, "dukovo test disc drive")?;
         let (asks, heard) = mpsc::channel();
-        let reader = stream.try_clone()?;
-        let wire = Wire::hello(stream, "dukovo test disc drive")?;
-        let mut packets = wire.sharing(reader);
-        let to_drive = asks.clone();
-        thread::spawn(move || {
-            loop {
-                let heard = match packets.read() {
-                    Ok(packet) => Heard::Packet(packet),
-                    Err(_) => Heard::Closed,
-                };
-                let closed = matches!(heard, Heard::Closed);
-                if to_drive.send(heard).is_err() || closed {
-                    return;
-                }
-            }
+        usbredir::forward(packets, asks.clone(), |packet| {
+            packet.map_or(Heard::Closed, Heard::Packet)
         });
         let thread = thread::spawn(move || serve(wire, Device::new(Drive::new(disc)), &heard));
         Ok(DiscDrive { asks, thread: Some(thread) })
@@ -146,9 +125,15 @@ impl DiscDrive {
 
 /// The device's endpoints, as usbredir's endpoint information says them.
 fn endpoints() -> [Endpoint; 4] {
-    let control =
-        |address| Endpoint { address, kind: 0, interface: 0, max_packet: usb::CONTROL_PACKET };
-    let bulk = |address| Endpoint { address, kind: 2, interface: 0, max_packet: usb::BULK_PACKET };
+    let endpoint = |address, kind, max_packet| Endpoint {
+        address,
+        kind,
+        interval: 0,
+        interface: 0,
+        max_packet,
+    };
+    let control = |address| endpoint(address, 0, usb::CONTROL_PACKET);
+    let bulk = |address| endpoint(address, 2, usb::BULK_PACKET);
     [control(0x00), control(0x80), bulk(usb::BULK_IN), bulk(usb::BULK_OUT)]
 }
 
@@ -160,7 +145,7 @@ fn serve(
     heard: &Receiver<Heard>,
 ) -> io::Result<()> {
     let ids = [usb::VENDOR_ID, usb::PRODUCT_ID, usb::DEVICE_VERSION];
-    wire.connect(&endpoints(), usb::INTERFACE, ids)?;
+    wire.connect(&endpoints(), &[usb::INTERFACE], ids)?;
     // Transfers in that wait for data: their ids and lengths.
     let mut waiting: Vec<(u64, u32)> = Vec::new();
     while let Ok(heard) = heard.recv() {
@@ -203,7 +188,7 @@ fn packet_for(
         Packet::SetConfiguration { id, configuration } => {
             let done = device.set_configuration(configuration);
             wire.endpoints(&endpoints())?;
-            wire.interface(usb::INTERFACE)?;
+            wire.interfaces(&[usb::INTERFACE])?;
             let status = if done { status::SUCCESS } else { status::STALL };
             wire.configuration_status(id, status, device.configuration())
         }
@@ -213,7 +198,7 @@ fn packet_for(
         Packet::SetAltSetting { id, interface, alt } => {
             let done = interface == 0 && alt == 0;
             wire.endpoints(&endpoints())?;
-            wire.interface(usb::INTERFACE)?;
+            wire.interfaces(&[usb::INTERFACE])?;
             let status = if done { status::SUCCESS } else { status::STALL };
             wire.alt_setting_status(id, status, interface, 0)
         }
@@ -253,6 +238,13 @@ fn packet_for(
                 wire.bulk_reply(id, usb::BULK_IN, status::CANCELLED, 0, &[])?;
             }
             Ok(())
+        }
+        // The drive has no interrupt endpoint.
+        Packet::StartInterrupt { id, endpoint } | Packet::StopInterrupt { id, endpoint } => {
+            wire.interrupt_receiving_status(id, status::INVAL, endpoint)
+        }
+        Packet::Interrupt { id, endpoint, .. } => {
+            wire.interrupt_reply(id, endpoint, status::INVAL, 0)
         }
         Packet::Other(_) => Ok(()),
     }

@@ -80,6 +80,13 @@ const BRAILLE_LINE: &str = "<braille line>";
 /// [`crate::disc_drive::DiscDrive::plug_in`]). QEMU plugs the drive in once
 /// the script connects.
 const DISC_DRIVE_LINE: &str = "<disc drive line>";
+/// The virtual security key's line, as `-chardev`'s argument: the
+/// character device `securitykey`, a Unix socket `<case>.key` in the
+/// test's directory that QEMU's `usb-redir` listens on, and the script
+/// connects to as the key ([`security_key_line`],
+/// [`crate::security_key::SecurityKey::plug_in`]). QEMU plugs the key in
+/// once the script connects.
+const SECURITY_KEY_LINE: &str = "<security key line>";
 /// A virtio console port's line, as `-chardev`'s argument: the character
 /// device `port`, a Unix socket `<case>.port` in the test's directory
 /// that QEMU listens on and the script connects to as the program on the
@@ -5636,6 +5643,12 @@ pub fn disc_drive_line(dir: &Path, name: &str) -> PathBuf {
     dir.join(format!("{name}.disc"))
 }
 
+/// The socket of case `name`'s virtual security key ([`SECURITY_KEY_LINE`])
+/// in the test's directory `dir`.
+pub fn security_key_line(dir: &Path, name: &str) -> PathBuf {
+    dir.join(format!("{name}.key"))
+}
+
 /// The socket of case `name`'s virtio console port ([`PORT_LINE`]) in the
 /// test's directory `dir`.
 pub fn port_line(dir: &Path, name: &str) -> PathBuf {
@@ -5812,6 +5825,9 @@ fn run_case(
         } else if *arg == DISC_DRIVE_LINE {
             let line = qemu::option_value(&disc_drive_line(dir, case.name));
             *arg = format!("socket,id=discdrive,path={line},server=on,wait=off");
+        } else if *arg == SECURITY_KEY_LINE {
+            let line = qemu::option_value(&security_key_line(dir, case.name));
+            *arg = format!("socket,id=securitykey,path={line},server=on,wait=off");
         } else if *arg == PORT_LINE {
             let line = qemu::option_value(&port_line(dir, case.name));
             *arg = format!("socket,id=port,path={line},server=on,wait=off");
