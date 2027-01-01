@@ -16,7 +16,6 @@
 use super::super::*;
 use super::encrypted_root::*;
 use super::install_uefi::nothing;
-use super::rescue::alice_signs_in;
 
 pub const CASE: Case = Case {
     name: "encrypt-in-place",
@@ -78,14 +77,14 @@ fn reset_midway(vm: &mut Vm) -> Result<(), String> {
     )?;
     vm.monitor("system_reset")?;
     open_at_start(vm)?;
-    alice_signs_in(vm)
+    sign_in(vm)
 }
 
 /// The second boot, from the installed disk, and the starts after it.
 fn encrypted(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     vm.expect("spark: /system is Dukovo's root on ")?;
-    vm.expect("sysupdate: this start of slot A (Dukovo ")?;
-    alice_signs_in(vm)?;
+    sign_in(vm)?;
+    logged(vm, "sysupdate: this start of slot A (Dukovo ", LONG_SECONDS)?;
     let (first, second) = MARKER.split_once('-').ok_or("the marker has no hyphen")?;
     as_root(
         vm,
@@ -114,7 +113,7 @@ fn encrypted(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     // The start from the volume, which asks.
     restart(vm)?;
     open_at_start(vm)?;
-    alice_signs_in(vm)?;
+    sign_in(vm)?;
     write_file(vm, "during-1", 32)?;
     reset_midway(vm)?;
     write_file(vm, "during-2", 32)?;

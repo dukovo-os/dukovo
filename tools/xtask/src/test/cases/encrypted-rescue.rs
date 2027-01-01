@@ -13,7 +13,7 @@
 use super::super::*;
 use super::encrypted_root::*;
 use super::install_uefi::{PASSWORD, nothing};
-use super::rescue::{NEVER_HEALTHY, alice_signs_in, choose, sign_in_at_screen};
+use super::rescue::{NEVER_HEALTHY, choose, sign_in_at_screen};
 
 pub const CASE: Case = Case {
     name: "encrypted-rescue",
@@ -43,8 +43,8 @@ fn install(vm: &mut Vm, _case: &Case) -> Result<(), String> {
 /// The second boot, from the installed disk, and the starts after it.
 fn rescued(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     open_at_start(vm)?;
-    vm.expect("sysupdate: this start of slot A (Dukovo ")?;
-    alice_signs_in(vm)?;
+    sign_in(vm)?;
+    logged(vm, "sysupdate: this start of slot A (Dukovo ", LONG_SECONDS)?;
     answer_prompt(
         vm,
         "$",

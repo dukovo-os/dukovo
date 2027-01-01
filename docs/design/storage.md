@@ -857,7 +857,7 @@ with no lock held, `writeback::throttle` looks at the sum: over a tenth of memor
 the thread for an immediate `Vfs::sync_all`, and over a fifth the writer
 waits for the thread in 100 ms slices until the count is under, or until
 30 seconds have gone with no page written. `/processes/meminfo` shows
-the pages of files as `dirty`. Each time the caches have grown by a 256th of
+the pages of files as `dirty`. Each time the caches have changed by a 256th of
 memory, the writer also looks at free memory, and when it is short waits
 for the reclaim thread: a writer that fills the caches with what it
 wrote would otherwise run memory out while it holds its file's cache,
