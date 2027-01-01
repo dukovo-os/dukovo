@@ -16,6 +16,8 @@
 set -eu
 
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$PORT_DIR/recipe.toml")
+# Perl's source is read-only, and perl-cross brings some of the same files.
+chmod -R u+w "$PORT_SRC"
 cp -R "$PORT_SRC/perl-cross/." "$PORT_SRC/"
 cd "$PORT_SRC"
 prefix=/applications/perl
