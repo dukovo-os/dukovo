@@ -122,9 +122,12 @@ pub fn answer_start(vm: &mut Vm, text: &str) -> Result<(), String> {
 }
 
 /// Answers the start's question, which must come, and waits for the system.
+/// That the disk is open is known by what the port is told: the log's line
+/// that says so may come while the log is still kept off the port, in the
+/// moment after the question's end.
 pub fn open_at_start(vm: &mut Vm) -> Result<(), String> {
     answer_start(vm, PASSPHRASE)?;
-    vm.expect("unlock-root: opened on the serial console ttyS0")?;
+    vm.expect("Unlocked on the serial console ttyS0.")?;
     vm.expect("spark: /system is Dukovo's root on ")?;
     // The installs of these tests all make a swap partition.
     vm.expect(", encrypted with a key of this start's own")
@@ -245,7 +248,7 @@ fn updated(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     answer_start(vm, "not the passphrase")?;
     vm.expect("That passphrase is not right.")?;
     answer_start(vm, PASSPHRASE)?;
-    vm.expect("unlock-root: opened on the serial console ttyS0")?;
+    vm.expect("Unlocked on the serial console ttyS0.")?;
     vm.expect("spark: started slot b, @system.b")?;
     sign_in(vm)?;
     power_off(vm)
