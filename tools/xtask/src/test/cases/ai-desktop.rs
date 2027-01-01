@@ -88,6 +88,7 @@ sends '"method":"notifications/initialized"'
 /// quotes, as the commands take it too.
 const CLIENT: &str = r#"of() { mark=$(mark "$1") && printf '%s\n' "$answer" | tr '}' '\n' | grep "\"app\":\"$mark\""; }
 number() { of "$1" | sed 's/.*"window":"\([0-9]*\)".*/\1/'; }
+behind_lock() { has 'The screen is locked.'; }
 place() { of "$1" | sed 's/.*"place":\["\([-0-9]*\)","\([-0-9]*\)",.*/\1 \2/'; }
 until pgrep -x atlas > /devices/null; do sleep 1; done
 says may request_access '{"app":"desktop"}'
@@ -103,9 +104,9 @@ logger "Settings is closed"
 says volume desktop_set_volume '{"percent":40}'
 until ask desktop_quick_settings; has '"volume":40'; do sleep 1; done
 logger "the volume is 40"
-until session list | grep -q ' alice .*locked'; do sleep 1; done
+until ask desktop_windows; behind_lock; do sleep 1; done
 says locked desktop_close_window "{\"window\":\"$atlas\"}"
-until session list | grep -q ' alice .*front'; do sleep 1; done
+while ask desktop_windows; behind_lock; do sleep 1; done
 says dark desktop_set_dark '{"on":false}'
 until grep -q '"light"' ~/.config/windowd.json; do sleep 1; done
 says stopped desktop_close_window "{\"window\":\"$atlas\"}"
@@ -325,6 +326,8 @@ mod tests {
 
     /// `actions mcp` for the script: it notes each request, and answers with
     /// the line of the file `recorded` that the state of the desktop asks for.
+    /// The screen locks once the volume is set, and unlocks a moment after a
+    /// window was not closed for that.
     const ACTIONS: &str = r#"#!/bin/sh
 dark=$HOME/.config/windowd.json
 while read -r request; do
@@ -334,12 +337,15 @@ case $request in
 *) continue;;
 esac
 case $request in
-*'"desktop_windows"'*) line=1; [ ! -e arranged ] || line=2; [ ! -e closed ] || line=3;;
+*'"desktop_windows"'*) line=1; [ ! -e arranged ] || line=2; [ ! -e closed ] || line=3
+if [ -e locked ]; then line=6; [ ! -e refused ] || rm locked; fi;;
 *'"desktop_arrange_windows"'*) : > arranged; line=4;;
 *'"desktop_close_window"'*'"window":"12"}'*) : > closed; line=4;;
+*'"desktop_set_volume"'*) : > locked; line=4;;
 *'"desktop_quick_settings"'*) line=5; [ ! -e stopped ] || line=7;;
-*'"desktop_close_window"'*) line=6; if [ -e on ]; then : > stopped; echo '{}' > "$dark"; line=7; fi;;
-*'"desktop_set_dark"'*) : > on; echo '{"theme":"light"}' > "$dark"; line=4;;
+*'"desktop_close_window"'*) line=4; [ ! -e locked ] || { : > refused; line=6; }
+if [ -e on ]; then : > stopped; echo '{}' > "$dark"; line=7; fi;;
+*'"desktop_set_dark"'*) line=6; [ -e locked ] || { : > on; echo '{"theme":"light"}' > "$dark"; line=4; };;
 *) line=4;;
 esac
 number=${request#*'"id":'}
@@ -357,7 +363,6 @@ done
             ("actions", ACTIONS),
             ("logger", "#!/bin/sh\nprintf '%s\\n' \"$*\" >> said\n"),
             ("pgrep", "#!/bin/sh\n"),
-            ("session", "#!/bin/sh\necho ' 3 alice locked, in front'\n"),
         ];
         for (command, does) in commands {
             fs::write(folder.join(command), does).unwrap();
