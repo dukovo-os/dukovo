@@ -215,6 +215,7 @@ fn boot(
             format!("file={},if=virtio,format=raw", qemu::option_value(disk)),
         ],
         write_log: None,
+        keeps_image: false,
         direct: Some(DirectBoot {
             kernel: kernel.to_path_buf(),
             initrd: initrd.to_path_buf(),

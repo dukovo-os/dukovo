@@ -597,15 +597,16 @@ impl<'a> Canvas<'a> {
         covers
     }
 
-    /// Puts `colour` over each pixel that lies no further than `reach`
-    /// from one of `points`, by how many of the pixel's samples
-    /// `inside` holds. A pixel of which `meets`, asked of its middle, says
-    /// that it lies wholly outside is not sampled.
+    /// Puts the colour that `colour_of` gives for its row over each pixel
+    /// that lies no further than `reach` from one of `points`, by how many
+    /// of the pixel's samples `inside` holds. A pixel of which `meets`,
+    /// asked of its middle, says that it lies wholly outside is not
+    /// sampled.
     fn sampled(
         &mut self,
         points: impl Iterator<Item = (f32, f32)>,
         reach: f32,
-        colour: Colour,
+        colour_of: impl Fn(i32) -> Colour,
         meets: impl Fn(f32, f32) -> bool,
         inside: impl Fn(f32, f32) -> bool,
     ) {
@@ -626,6 +627,7 @@ impl<'a> Canvas<'a> {
         let drawn = around.shared(&self.rect);
         let step = 1.0 / SAMPLES as f32;
         for y in drawn.y..drawn.bottom() {
+            let colour = colour_of(y);
             for x in drawn.x..drawn.right() {
                 if !meets(x as f32 + 0.5, y as f32 + 0.5) {
                     continue;
@@ -647,9 +649,13 @@ impl<'a> Canvas<'a> {
         let ends = lines.iter().flat_map(|line| [line.from, line.to]);
         let strokes: Vec<_> = lines.iter().filter_map(|line| Stroke::of(line, width)).collect();
         let meets = |x: f32, y: f32| strokes.iter().any(|stroke| stroke.meets(x, y));
-        self.sampled(ends, width / 2.0, colour, meets, |x, y| {
-            strokes.iter().any(|stroke| stroke.covers(x, y))
-        });
+        self.sampled(
+            ends,
+            width / 2.0,
+            |_| colour,
+            meets,
+            |x, y| strokes.iter().any(|stroke| stroke.covers(x, y)),
+        );
     }
 
     /// Fills the shape whose corners are `corners`, in their order
@@ -657,11 +663,17 @@ impl<'a> Canvas<'a> {
     /// is in the shape when a line from it to the right crosses an odd
     /// number of edges.
     pub fn shape(&mut self, corners: &[(f32, f32)], colour: Colour) {
+        self.shape_rows(corners, |_| colour);
+    }
+
+    /// Fills the shape of [`Canvas::shape`], each row with the colour
+    /// `colour_of` gives for it.
+    pub fn shape_rows(&mut self, corners: &[(f32, f32)], colour_of: impl Fn(i32) -> Colour) {
         let edges = || corners.iter().zip(corners.iter().cycle().skip(1));
         self.sampled(
             corners.iter().copied(),
             0.0,
-            colour,
+            colour_of,
             |_, _| true,
             |x, y| {
                 let crossed = |(from, to): &(&(f32, f32), &(f32, f32))| {
@@ -969,6 +981,11 @@ mod tests {
         let open = drawn(rect, |canvas| canvas.shape(&notched, white));
         assert_eq!((at(&open, rect, 4, 1), at(&open, rect, 0, 1)), ([0; 4], [255; 4]));
         assert_eq!((at(&open, rect, 7, 1), at(&open, rect, 4, 7)), ([255; 4], [255; 4]));
+        // Each row may have a colour of its own.
+        let rows = drawn(rect, |canvas| {
+            canvas.shape_rows(&corners, |y| if y < 7 { white } else { Colour::BLACK });
+        });
+        assert_eq!((at(&rows, rect, 4, 4), at(&rows, rect, 4, 7)), ([255; 4], [0, 0, 0, 255]));
         // Cut to the canvas, as everything is.
         let part = Rect::new(4, 4, 4, 4);
         let cut = drawn(part, |canvas| canvas.shape(&corners, white));
