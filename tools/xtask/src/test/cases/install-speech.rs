@@ -148,10 +148,12 @@ fn with_speech(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     vm.expect("readerd: says: o.")?;
     vm.press(&["ret"])?;
 
-    // Disk: the blank disk, as its choice; Software: Desktop, by Enter
-    // on the first edition.
+    // Disk: the blank disk, as its choice; Encryption, left off;
+    // Software: Desktop, by Enter on the first edition.
     vm.expect("readerd: says: Disk, step 3 of 6.")?;
     vm.press(&["spc", "ret"])?;
+    vm.expect("readerd: says: Encryption, step 3 of 6.")?;
+    vm.press(&["ret"])?;
     vm.expect("readerd: says: Software, step 4 of 6.")?;
     vm.press(&["ret"])?;
 

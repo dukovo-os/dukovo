@@ -54,6 +54,12 @@ screenshot = "disks"
 [[step]]
 keys = ["spc", "ret"]
 
+# Encryption, on the disk's step: off, and left so.
+[[step]]
+screen = ["Step 3 of 6", "Encryption"]
+[[step]]
+keys = ["ret"]
+
 # Software: the Server edition, which its menu entry picked, File
 # sharing ticked, then Next past the web console's box and Back.
 [[step]]
