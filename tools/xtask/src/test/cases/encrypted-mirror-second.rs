@@ -53,6 +53,6 @@ fn at_the_screen(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     }
     vm.keep_picture("typed")?;
     vm.type_text("\n")?;
-    vm.expect("unlock-root: opened at the screen")?;
+    vm.expect("Unlocked at the screen.")?;
     runs_on_one_disk(vm)
 }
