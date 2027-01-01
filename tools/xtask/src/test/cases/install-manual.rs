@@ -124,6 +124,10 @@ fn screens(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     vm.expect_screen(&["make Dukovo root on vda", "Pending changes: 5"])?;
     vm.press(&["ret"])?;
 
+    // Encryption, after the partitions: off, and left so.
+    vm.expect_screen(&["Step 3 of 6", "Encryption"])?;
+    vm.press(&["ret"])?;
+
     // Software: Server as it starts, on to You: Up from the first field
     // wraps round to Help, then Next.
     vm.expect_screen(&["Step 4 of 6", "What is this machine for?"])?;
