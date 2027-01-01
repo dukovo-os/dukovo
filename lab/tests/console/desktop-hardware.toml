@@ -1,0 +1,140 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# What a person does with the desktop that depends on the machine's own
+# screen, keyboard and sound: Settings opens at its page of the screens, a
+# turned screen is asked about and goes back by itself after 15 seconds,
+# stays when it is kept and goes back with Ctrl+Alt+Shift+R, Print takes a
+# picture of the whole screen, and the sound plays while the desktop runs.
+# The machine starts at the text console again at the end.
+about = "the desktop on the machine's own screen, keyboard and sound: Settings opens at the screens' page, a turn of the screen goes back by itself after 15 seconds and stays when it is kept, Print and Enter save a picture of the whole screen, and sound plays beside the desktop. Check the screenshots desktop-hardware-screens, -asked, -kept, -print and -saved by hand"
+time = "15m"
+fresh = true
+host_needs = ["scp"]
+
+[[step]]
+host = "sh {here}/../services/copy-file.sh {here}/graphical-sign-in.sh {machine} {machine-port:22}"
+expect = "copied: graphical-sign-in.sh"
+[[step]]
+host = "sh {here}/../services/copy-file.sh {here}/desktop-hardware.sh {machine} {machine-port:22}"
+expect = "copied: desktop-hardware.sh"
+[[step]]
+run = "sh /users/lab/desktop-hardware.sh ready"
+expect = "desktop-hardware: ready"
+[[step]]
+run = "sh /users/lab/graphical-sign-in.sh on"
+root = true
+expect = "graphical sign-in: on"
+[[step]]
+run = "sync"
+[[step]]
+power = "reset"
+
+[[step]]
+serial = "sessiond: the screens show the name and password"
+[[step]]
+wait = "ready"
+[[step]]
+type = "lab"
+[[step]]
+keys = ["tab"]
+[[step]]
+type = "{password}\n"
+[[step]]
+serial = "desktopd drew the desktop within "
+
+# Settings, by the box of Super+R.
+[[step]]
+keys = ["meta_l-r"]
+[[step]]
+wait = "2s"
+[[step]]
+type = "settings display\n"
+[[step]]
+wait = "5s"
+[[step]]
+run = "ps -C settings -o user= -o comm="
+expect = ["lab", "settings"]
+[[step]]
+screenshot = "screens"
+
+# Nobody answers: the screen goes back, and so does the file.
+[[step]]
+run = "sh /users/lab/desktop-hardware.sh turn 180"
+expect = "desktop-hardware: turn"
+[[step]]
+wait = "4s"
+[[step]]
+screenshot = "asked"
+[[step]]
+run = "sh /users/lab/desktop-hardware.sh turned"
+expect = "it is turned"
+[[step]]
+wait = "16s"
+[[step]]
+run = "sh /users/lab/desktop-hardware.sh turned"
+expect = "it is not turned"
+
+# Kept, by the keyboard: Super+A goes to the card, on the button that says
+# no, and Tab to the other. Then the keys put the screen back.
+[[step]]
+run = "sh /users/lab/desktop-hardware.sh turn 180"
+expect = "desktop-hardware: turn"
+[[step]]
+wait = "2s"
+[[step]]
+keys = ["meta_l-a", "tab", "ret"]
+[[step]]
+wait = "18s"
+[[step]]
+run = "sh /users/lab/desktop-hardware.sh turned"
+expect = "it is turned"
+[[step]]
+screenshot = "kept"
+[[step]]
+keys = ["ctrl-alt-shift-r"]
+[[step]]
+wait = "3s"
+[[step]]
+run = "sh /users/lab/desktop-hardware.sh turned"
+expect = "it is not turned"
+
+# A picture of the whole screen.
+[[step]]
+keys = ["print"]
+[[step]]
+wait = "2s"
+[[step]]
+screenshot = "print"
+[[step]]
+keys = ["ret"]
+[[step]]
+wait = "4s"
+[[step]]
+screenshot = "saved"
+[[step]]
+run = "sh -c 'ls -l ~/pictures/screenshots; ls ~/pictures/screenshots | grep -c png'"
+expect = "1"
+
+# The tones play on the machine's own output while the desktop shows.
+[[step]]
+run = "sh -c 'audio; audio volume 30 && audio test; audio volume 70'"
+root = true
+expect = ["left: 440 Hz", "right: 660 Hz"]
+
+# Off again: the next start is the text console's.
+[[step]]
+run = "sh /users/lab/desktop-hardware.sh back"
+expect = "desktop-hardware: back"
+[[step]]
+run = "sh /users/lab/graphical-sign-in.sh off"
+root = true
+expect = "graphical sign-in: off"
+[[step]]
+run = "sync"
+[[step]]
+power = "reset"
+[[step]]
+screen = "Name:"
+[[step]]
+wait = "ready"
