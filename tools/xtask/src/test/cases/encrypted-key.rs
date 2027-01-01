@@ -61,7 +61,7 @@ fn add_the_key(vm: &mut Vm, key: &SecurityKey) -> Result<(), String> {
     run_answering(vm, "elevate -v && elevate encrypt security-key add", &answers)?;
     key.touch_when_it_blinks(false);
     answer_prompt(vm, "$", "clear; elevate encrypt status")?;
-    vm.expect_screen(&["security key"])
+    vm.expect_screen(&["Security key: number 1, added "])
 }
 
 /// Waits for the start's question for the key's PIN, keeps the screen's
