@@ -8338,6 +8338,7 @@ dependencies = [
  "cbc",
  "getrandom 0.4.3",
  "hmac 0.13.0",
+ "libc",
  "p256",
  "radix-abi",
  "sha2 0.11.1",

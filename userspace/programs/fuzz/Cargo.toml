@@ -74,6 +74,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.140", features = ["float_roundtrip"] }
 settings-file = { path = "../settings-file" }
 slots = { path = "../slots" }
+security-key = { path = "../security-key" }
 sftp = { path = "../sftp" }
 startup-image = { path = "../../../boot/startup-image", features = ["test-stub"] }
 sysapi = { path = "../sysapi" }
@@ -440,3 +441,10 @@ debug = 1
 [workspace.package]
 # Keep in step with the root Cargo.toml (a unit test of ob checks it).
 version = "1.0.0-alpha.2"
+
+[[bin]]
+name = "security-key"
+path = "fuzz_targets/security-key.rs"
+test = false
+doc = false
+bench = false

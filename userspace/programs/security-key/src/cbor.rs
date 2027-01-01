@@ -1,9 +1,13 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The part of CBOR (RFC 8949) that WebAuthn's registrations use: an
+//! The part of CBOR (RFC 8949) that WebAuthn and CTAP2 use: an
 //! attestation object, the COSE key in it, and the extensions after it
-//! (ADR 0514).
+//! (ADR 0514), and what a security key is asked and answers.
+//!
+//! [`encode`] writes CTAP2's canonical form (CTAP 2.1, 8), which a key may
+//! insist on: every head as short as it goes, and a map's pairs in the
+//! order of their keys.
 //!
 //! Integers, byte and text strings, arrays and maps of definite length,
 //! `false`, `true` and `null`. Everything else is refused: lengths left
@@ -47,6 +51,16 @@ pub enum Item<'a> {
 }
 
 impl Item<'_> {
+    /// The item that holds the integer `n`.
+    #[must_use]
+    pub fn int(n: i64) -> Self {
+        match u64::try_from(n) {
+            Ok(n) => Item::Unsigned(n),
+            // -1 - n has no sign, so it is n's bits turned over.
+            Err(_) => Item::Negative((!n).cast_unsigned()),
+        }
+    }
+
     /// The integer, when it is one that fits an `i64`.
     pub fn integer(&self) -> Option<i64> {
         match *self {
@@ -116,6 +130,64 @@ pub fn decode_whole(input: &[u8]) -> Result<Item<'_>, Error> {
         // Something after the item is as wrong as a cut-off one.
         _ => Err(Error::Short),
     }
+}
+
+/// `item` in CTAP2's canonical form.
+#[must_use]
+pub fn encode(item: &Item<'_>) -> Vec<u8> {
+    let mut out = Vec::new();
+    write(item, &mut out);
+    out
+}
+
+fn write(item: &Item<'_>, out: &mut Vec<u8>) {
+    match item {
+        Item::Unsigned(n) => head(0, *n, out),
+        Item::Negative(n) => head(1, *n, out),
+        Item::Bytes(bytes) => {
+            head(2, bytes.len() as u64, out);
+            out.extend_from_slice(bytes);
+        }
+        Item::Text(text) => {
+            head(3, text.len() as u64, out);
+            out.extend_from_slice(text.as_bytes());
+        }
+        Item::Array(items) => {
+            head(4, items.len() as u64, out);
+            for item in items {
+                write(item, out);
+            }
+        }
+        Item::Map(pairs) => {
+            head(5, pairs.len() as u64, out);
+            let mut sorted: Vec<_> =
+                pairs.iter().map(|(key, value)| (encode(key), value)).collect();
+            // By major type, then the shorter key, then byte by byte.
+            sorted.sort_by(|(a, _), (b, _)| (a[0] >> 5, a.len(), a).cmp(&(b[0] >> 5, b.len(), b)));
+            for (key, value) in sorted {
+                out.extend(key);
+                write(value, out);
+            }
+        }
+        Item::Bool(value) => out.push(0xf4 + u8::from(*value)),
+        Item::Null => out.push(0xf6),
+    }
+}
+
+/// An item's head: its major type, and its value or length in as few bytes
+/// as hold it.
+fn head(major: u8, argument: u64, out: &mut Vec<u8>) {
+    let bytes = argument.to_be_bytes();
+    let (info, width) = match argument {
+        // The casts keep the whole of a number that the arm has bounded.
+        0..=23 => (argument as u8, 0),
+        24..=0xff => (24, 1),
+        0x100..=0xffff => (25, 2),
+        0x1_0000..=0xffff_ffff => (26, 4),
+        _ => (27, 8),
+    };
+    out.push((major << 5) | info);
+    out.extend_from_slice(&bytes[8 - width..]);
 }
 
 struct Reader<'a> {
@@ -374,5 +446,59 @@ mod tests {
         let mut big = vec![0x59, 0x40, 0x01];
         big.extend(std::iter::repeat_n(0u8, INPUT_MAX - 2));
         assert_eq!(decode(&big), Err(Error::TooLong));
+    }
+
+    #[test]
+    fn writing_gives_back_rfc_8949s_shortest_forms() {
+        for text in [
+            "00",
+            "17",
+            "1818",
+            "18ff",
+            "190100",
+            "1903e8",
+            "1a000f4240",
+            "1b000000e8d4a51000",
+            "1bffffffffffffffff",
+            "20",
+            "3863",
+            "3903e7",
+            "40",
+            "4401020304",
+            "6449455446",
+            "8301820203820405",
+            "a26161016162820203",
+            "f4",
+            "f5",
+            "f6",
+        ] {
+            assert_eq!(encode(&whole(text).unwrap()), hex(text), "{text}");
+        }
+        assert_eq!(encode(&Item::int(-25)), hex("3818"));
+        assert_eq!(Item::int(i64::MIN).integer(), Some(i64::MIN));
+        assert_eq!(Item::int(-1), Item::Negative(0));
+    }
+
+    #[test]
+    fn a_maps_keys_are_put_in_ctap2s_order() {
+        // CTAP 2.1, 8: by major type, then length, then bytes.
+        let item = Item::Map(
+            [
+                Item::Text("aa"),
+                Item::Text("b"),
+                Item::int(-1),
+                Item::int(256),
+                Item::int(3),
+                Item::Text("a"),
+                Item::int(-100),
+                Item::int(24),
+            ]
+            .into_iter()
+            .map(|key| (key, Item::Null))
+            .collect(),
+        );
+        let keys = ["03", "1818", "190100", "20", "3863", "6161", "6162", "626161"];
+        let wanted = keys.join("f6") + "f6";
+        assert_eq!(encode(&item), hex(&format!("a8{wanted}")));
     }
 }
