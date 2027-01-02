@@ -1783,10 +1783,12 @@ fn build_std(
     check_patched(ctx, toolchain, &std_build_args(Profile::Debug, lab))?;
     let programs = ctx.target.join("programs").join(STD_TARGET_NAME);
     let mut files = Vec::new();
+    let usual = programs.join(profile.dir());
+    let startup = programs.join(STARTUP_PROFILE);
     for (path, package) in STD_ARCHIVE {
         let built = match profile {
-            Profile::Release if *package == UNLOCK_ROOT => programs.join(STARTUP_PROFILE),
-            _ => programs.join(profile.dir()),
+            Profile::Release if *package == UNLOCK_ROOT => &startup,
+            _ => &usual,
         };
         let installed = ctx.out.join("sysroot").join(path);
         // A program that an older build left as a link to another is
@@ -1800,7 +1802,7 @@ fn build_std(
         files.push((path.to_string(), installed));
     }
     let library = ctx.out.join("sysroot").join(shared_dukui::PATH);
-    process::copy(&built.join(shared_dukui::FILE), &library)?;
+    process::copy(&usual.join(shared_dukui::FILE), &library)?;
     files.push((shared_dukui::PATH.to_string(), library));
     for (path, target) in STD_LINKS {
         let link = ctx.out.join("sysroot").join(path);
