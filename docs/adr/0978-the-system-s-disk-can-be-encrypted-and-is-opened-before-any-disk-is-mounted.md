@@ -61,8 +61,8 @@ Encryption of the system's disk is offered at the install and later
   recovery key. A release without `unlock-root` cannot be put in a slot of
   an encrypted disk.
 - The startup archive grows by `unlock-root`, built for size, and one
-  font, to some 2.9 MiB. Both are packed (ADR 0939), and the
-  `installed-uefi` boot test holds the archive to 3 MiB.
+  font, to some 3 MiB. Both are packed (ADR 0939), and the
+  `installed-uefi` boot test holds the archive to 3.5 MiB.
 - **The archive's memory is given back.** It used to stay where the boot
   loader put it for as long as the computer ran (ADR 0307), which took
   3 MiB from every computer, encrypted or not. Once a disk is `/system`,
