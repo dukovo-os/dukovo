@@ -2251,7 +2251,8 @@ nothing. The screen reader reads it as it reads the window menu.
 - *Show* ends the sign-out, tells each session object *sign_out_canceled*
   and *sessiond* *sign-out canceled*, and brings that window to the front
   with the keyboard so that the person can save its work.
-- *Cancel* does the same without a window.
+- *Cancel* does the same without a window. A program that has closed its
+  windows by then is not started again.
 - *Sign out anyway* says *sign-out ready*.
 
 The sheet goes with any of them, and when *sessiond* says the session is

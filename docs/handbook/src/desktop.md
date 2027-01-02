@@ -944,7 +944,10 @@ and its title. The sheet has the keys and the mouse while it shows.
 
 - Show brings that window to the front and cancels the sign-out, so that
   you can save.
-- Cancel, or Esc, cancels the sign-out and leaves everything as it was.
+- Cancel, or Esc, cancels the sign-out. The windows in the sheet stay open
+  as they were. Programs that had nothing unsaved have closed by then and
+  stay closed, and so does one that keeps your unsaved words itself, such as
+  the Text editor: they are there when you open it again.
 - Sign out anyway signs out and loses what is not saved.
 
 A program that does not answer in five seconds is treated as one that

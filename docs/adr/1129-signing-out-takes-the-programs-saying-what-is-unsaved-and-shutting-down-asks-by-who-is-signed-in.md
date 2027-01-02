@@ -39,8 +39,9 @@ lock screen could end someone else's day.
   them. Cancel has the keys first and Esc is Cancel. Show and Cancel end
   the sign-out, which tells the programs `sign_out_canceled` and
   sessiond that it was canceled, and Show gives that window the keyboard
-  so the person can save. Sign out anyway says `sign-out ready`. A press
-  beside the sheet does nothing. The sheet goes when the session locks.
+  so the person can save. A program that has closed by then stays closed.
+  Sign out anyway says `sign-out ready`. A press beside the sheet does
+  nothing. The sheet goes when the session locks.
 - **A sign-out nobody may hold** is forced: `session end N`, and every
   session when the machine shuts down or restarts. windowd sends
   `signing_out` with `forced`, shows no sheet, and says `sign-out ready`
