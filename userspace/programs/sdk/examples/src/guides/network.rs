@@ -1,34 +1,29 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The guide to the network, by recipes from a server, fetched with
-//! `reqwest`.
+//! The guide to the network, by recipes from a server.
 
-use std::io::{self, Read, Write};
-use std::net::TcpListener;
 use std::path::PathBuf;
-use std::thread;
 
 use dukui::access::Role;
 use dukui::format::DurationStyle;
-use dukui::outbound::outbound;
 use dukui::prelude::*;
-use dukui::serde::{Deserialize, Serialize};
+use dukui::serde::Deserialize;
 use dukui::testing::{TestApp, TestNetwork};
-use reqwest::{Client, ClientBuilder, Proxy, Response, StatusCode};
-use rustls::crypto::ring;
+use web_client::recorded::{Exchange, Recorded};
+use web_client::{Client, Problem};
 
 use crate::shown;
 
 // ANCHOR: client
 /// The app's client. Make one: its copies share the connections it keeps.
-fn client() -> ClientBuilder {
-    Client::builder().connect_timeout(Duration::from_secs(10)).read_timeout(Duration::from_secs(20))
+fn client() -> Client {
+    Client::new("Recipes/1.0")
 }
 // ANCHOR_END: client
 
 // ANCHOR: fetch
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(crate = "dukui::serde")]
 struct Recipe {
     name: String,
@@ -36,26 +31,17 @@ struct Recipe {
 }
 
 async fn recipes(client: Client, from: Url) -> Result<Vec<Recipe>, Text> {
-    ask(&client, &from).await?.json().await.map_err(reason)
-}
-
-/// Asks the server, once it is sure that this may be sent.
-async fn ask(client: &Client, url: &Url) -> Result<Response, Text> {
-    outbound(url).await.map_err(|refused| refused.reason())?;
-    let answer = client.get(url.as_str()).send().await;
-    answer.and_then(Response::error_for_status).map_err(reason)
+    let answer = client.get(&from).send().await;
+    answer.and_then(|answer| answer.json()).map_err(|problem| reason(&problem))
 }
 // ANCHOR_END: fetch
 
 // ANCHOR: reason
 /// What went wrong, in words for the person.
-fn reason(error: reqwest::Error) -> Text {
-    match error.status() {
-        Some(StatusCode::NOT_FOUND | StatusCode::GONE) => t!("fetch-gone"),
-        Some(_) => t!("fetch-refused"),
-        None if error.is_timeout() => t!("fetch-slow"),
-        None if error.is_decode() => t!("fetch-unreadable"),
-        None => t!("fetch-no-answer"),
+fn reason(problem: &Problem) -> Text {
+    match problem.status() {
+        Some(404 | 410) => t!("fetch-gone"),
+        _ => problem.reason(),
     }
 }
 // ANCHOR_END: reason
@@ -63,21 +49,17 @@ fn reason(error: reqwest::Error) -> Text {
 // ANCHOR: download
 /// Fetches a file to `to`, which has the whole of it or is as it was.
 async fn download(client: Client, from: Url, to: PathBuf, progress: Progress) -> Result<(), Text> {
-    let mut answer = ask(&client, &from).await?;
-    let size = answer.content_length();
-    let mut bytes = Vec::new();
-    while let Some(piece) = answer.chunk().await.map_err(reason)? {
-        bytes.extend_from_slice(&piece);
-        match size {
-            Some(size) => {
-                progress.report(bytes.len() as f64 / size as f64, t!("recipes-loading"));
-            }
-            None => progress.report_text(t!("recipes-loading")),
-        }
-    }
-    FileRef::at(to).write(bytes).await.map_err(|error| error.reason())
+    let heard = |there: u64, whole: Option<u64>| match whole {
+        Some(whole) => progress.report(there as f64 / whole as f64, t!("recipes-loading")),
+        None => progress.report_text(t!("recipes-loading")),
+    };
+    let book = client.get(&from).at_most(500_000_000);
+    book.download(&to, heard).await.map_err(|problem| reason(&problem))
 }
 // ANCHOR_END: download
+
+const LIST: &str = "https://recipes.example.org/all.json";
+const BOOK: &str = "https://recipes.example.org/book.pdf";
 
 struct Recipes {
     client: Client,
@@ -190,12 +172,8 @@ impl Component for Recipes {
     }
 }
 
-fn with(client: ClientBuilder) -> Recipes {
-    // The cryptography that this tree builds. An app's `reqwest` brings its
-    // own.
-    let _ = ring::default_provider().install_default();
-    let url = |at: &str| Url::parse(&format!("http://recipes.example.org/{at}")).unwrap();
-    let (client, urls) = (client.build().unwrap(), [url("all.json"), url("book.pdf")]);
+fn with(client: Client) -> Recipes {
+    let urls = [LIST, BOOK].map(|url| Url::parse(url).unwrap());
     Recipes { client, urls, list: Vec::new(), problem: None, fetching: None, has_book: false }
 }
 
@@ -210,43 +188,35 @@ fn run_picture() -> App {
     shown(pictured, 360.0, 200.0)
 }
 
-// ANCHOR: server
-/// An app that asks a small server of the test's in place of the real one.
-/// It gives each request the next of `answers`.
-fn answered(answers: Vec<(u32, &'static str)>) -> Recipes {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = format!("http://{}", listener.local_addr().unwrap());
-    thread::spawn(move || {
-        for (status, body) in answers {
-            let (mut asked, _) = listener.accept()?;
-            let _ = asked.read(&mut [0; 4096])?;
-            let head = format!("HTTP/1.1 {status} -\r\nConnection: close\r\n");
-            write!(asked, "{head}Content-Length: {}\r\n\r\n{body}", body.len())?;
-        }
-        io::Result::Ok(())
-    });
-    with(client().proxy(Proxy::all(address).unwrap()))
+/// An app that is given `answers` in place of the server.
+fn answered(answers: impl IntoIterator<Item = Exchange>) -> TestApp {
+    let server = answers.into_iter().fold(Recorded::new(), Recorded::answer);
+    TestApp::showing(with(server.client(Client::builder("Recipes/1.0"))))
 }
-// ANCHOR_END: server
 
 // ANCHOR: test
 #[test]
 fn recipes_that_came_stay_when_the_server_fails() {
-    let soup = r#"[{ "name": "Barley soup", "minutes": 40 }]"#;
-    let mut app = TestApp::showing(answered(vec![(200, soup), (503, "")]));
+    let list = || Exchange::get("https://recipes.example.org/all.json");
+    let server = Recorded::new()
+        .answer(list().json(r#"[{ "name": "Barley soup", "minutes": 40 }]"#))
+        .answer(list().status(500));
+    let client = server.client(Client::builder("Recipes/1.0"));
+    let mut app = TestApp::showing(with(client));
     app.click(Role::Button, "Get recipes");
     app.settle();
     app.expect(Role::Label, "Barley soup");
     app.click(Role::Button, "Get recipes");
     app.settle();
-    app.expect(Role::Label, "The server could not answer. Try again later.");
+    app.find_containing(Role::Label, "Try again later.");
     app.expect(Role::Label, "Barley soup");
 }
 // ANCHOR_END: test
 
 #[test]
 fn a_file_is_there_once_it_is_whole() {
-    let mut app = TestApp::showing(answered(vec![(200, "All the recipes"), (404, "")]));
+    let book = || Exchange::get(BOOK);
+    let mut app = answered([book().body("All the recipes"), book().status(404)]);
     app.click(Role::Button, "Get the whole book");
     app.settle();
     app.expect(Role::Label, "The book is on this computer.");
@@ -260,12 +230,12 @@ fn a_file_is_there_once_it_is_whole() {
 
 #[test]
 fn a_network_that_costs_money_or_is_not_there_is_said() {
-    let mut app = TestApp::showing(answered(Vec::new()));
+    let mut app = answered([Exchange::get(LIST).without_network()]);
     app.set_network(TestNetwork::offline());
     app.expect(Role::Label, "You are offline. These are the recipes from last time.");
     app.set_network(TestNetwork::metered());
     app.expect(Role::Label, "This network may cost money, so the book waits for you to ask.");
     app.click(Role::Button, "Get recipes");
     app.settle();
-    app.expect(Role::Label, "The server cannot be reached.");
+    app.expect(Role::Label, "This computer has no network.");
 }

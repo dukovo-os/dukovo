@@ -2,14 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The crates of the SDK that a build for the developer's own computer is
-//! given: DukUI, and those DukUI needs changed.
+//! given: DukUI, `dukui-code`, `web-client`, and those they need changed.
 //!
-//! An app's `Cargo.toml` asks for DukUI by its version, and the copy it gets
-//! is in the SDK's package and in no registry, so Cargo is told of it each
-//! time. It resolves a workspace whole, whichever package it is asked for,
-//! so what any package of the workspace takes counts. It also warns of each
-//! crate it is told of and does not use, so a workspace is given only what
-//! its `Cargo.lock` has.
+//! An app's `Cargo.toml` asks for DukUI by its version, as for the other two,
+//! and the copy it gets is in the SDK's package and in no registry, so Cargo
+//! is told of it each time. Cargo resolves a workspace whole, whichever
+//! package it is asked for, so what any package of the workspace takes counts.
+//! It also warns of each crate it is told of and does not use, so a workspace
+//! is given only what its `Cargo.lock` has.
 //!
 //! A lock may not have it yet: there is none, or a package began to ask for
 //! DukUI a moment ago. It is brought up to date first then, with all of the

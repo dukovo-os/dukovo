@@ -11,7 +11,7 @@
 //! | `lib/` | Rust's standard library, the C library and its start files |
 //! | `include/` | The C library's headers, for C code inside a Rust app |
 //! | `crates/` | The crates Dukovo needs changed |
-//! | `dukui/` | DukUI and the crates it is made of |
+//! | `dukui/` | DukUI, the client for servers (ADR 1478) and the crates they are made of |
 //! | `Cargo.lock` | The version of each crate the SDK was tried with |
 //! | `.whole` | The SHA-256 of the archive it was unpacked from |
 //!
@@ -60,8 +60,9 @@ pub struct About {
     /// The toolchain of Rust's that the standard library was built with,
     /// and that alone can use it, `nightly-2026-10-15`.
     pub rust: String,
-    /// The crates every build of an app is given: DukUI, and those DukUI
-    /// needs changed, on a developer's computer as on Dukovo.
+    /// The crates of the tree that an app may name, DukUI, `dukui-code` and
+    /// `web-client`, and those they need changed. Every build of an app is given the ones
+    /// that it uses, on a developer's computer as on Dukovo.
     pub given: Vec<Crate>,
     /// The crates Dukovo needs changed, which only a build for it is given.
     pub changed: Vec<Crate>,
