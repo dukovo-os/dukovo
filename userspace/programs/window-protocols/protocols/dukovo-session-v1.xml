@@ -168,6 +168,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <description summary="the program has said all it will">
         Says that the program has closed what it will for the sign-out
         of serial and has said unsaved for each window that holds it.
+        A program with such a window may leave its others open until the
+        person chose: the person is not shown them.
         The window server waits for the done of every session object
         for at most 5 seconds. It is ignored for a serial that is not
         the present one.

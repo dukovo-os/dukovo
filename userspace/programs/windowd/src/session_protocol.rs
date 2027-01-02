@@ -15,7 +15,8 @@
 //! sent xdg-shell's `close`. The programs close their windows and say
 //! `unsaved` for each that holds the sign-out and then `done`. A
 //! sign-out that nothing forces waits until every object said `done`
-//! and no toplevel is left but those that hold it, at most
+//! and no toplevel is left but those that hold it and the others of
+//! their programs, which may stay open until the person chose, at most
 //! [`SIGN_OUT_WAIT_NS`]. With no toplevel left windowd says `sign-out
 //! ready`; otherwise the person is shown the sign-out sheet
 //! ([`crate::sign_out`]) and chooses. A forced sign-out is told to the
@@ -119,6 +120,8 @@ struct Asking {
 pub struct Open {
     /// Its surface.
     pub surface: WlSurface,
+    /// Its program.
+    pub client: ClientId,
     /// The name windowd has for the program.
     pub app: String,
     /// The window's title.
@@ -489,12 +492,21 @@ impl Sessions {
 
     /// Settles a sign-out that nothing forces, at `now_ns`, once every
     /// object said `done` and no toplevel of `open` is left but those
-    /// that hold it, or when the time is over. It is settled once.
+    /// that hold it and the others of their programs, or when the time is
+    /// over. It is settled once.
     pub fn progress(&mut self, now_ns: u64, open: &[Open]) -> Option<Step> {
         let signing = self.signing.as_mut().filter(|signing| !signing.decided)?;
         let holds = |window: &Open| signing.held.iter().any(|(_, held)| *held == window.surface);
-        let (held, others): (Vec<&Open>, Vec<&Open>) = open.iter().partition(|open| holds(open));
-        let all_done = self.objects.iter().all(|object| object.done == signing.serial);
+        let (held, mut others): (Vec<&Open>, Vec<&Open>) =
+            open.iter().partition(|open| holds(open));
+        let done = |object: &Object| object.done == signing.serial;
+        // These have nothing to save: their program said so with `done`.
+        others.retain(|window| {
+            let of_its_program = |object: &&Object| object.client == window.client;
+            !(held.iter().any(|held| held.client == window.client)
+                && self.objects.iter().filter(of_its_program).all(done))
+        });
+        let all_done = self.objects.iter().all(done);
         if !(all_done && others.is_empty()) && now_ns < signing.until {
             return None;
         }
@@ -667,7 +679,8 @@ pub fn open_of(shell: &Shell) -> Vec<Open> {
         let surface = toplevel.wl_surface().clone();
         let Some(client) = surface.client() else { continue };
         let title = shell.title_of(&surface);
-        open.push(Open { surface, app: names_of(Peer::of(&client)).app, title });
+        let app = names_of(Peer::of(&client)).app;
+        open.push(Open { surface, client: client.id(), app, title });
     }
     open
 }
@@ -942,7 +955,12 @@ mod tests {
     }
 
     fn open(surface: &WlSurface, title: &str) -> Open {
-        Open { surface: surface.clone(), app: "Notes".to_owned(), title: title.to_owned() }
+        Open {
+            surface: surface.clone(),
+            client: surface.client().unwrap().id(),
+            app: "Notes".to_owned(),
+            title: title.to_owned(),
+        }
     }
 
     #[test]
@@ -1009,6 +1027,29 @@ mod tests {
         assert_eq!(rig.sessions.take_says(), [Says::SignOutReady]);
         rig.flush();
         assert!(notes.heard().is_empty());
+    }
+
+    #[test]
+    fn the_other_windows_of_a_program_that_holds_the_sign_out_are_not_listed() {
+        let mut rig = Rig::new();
+        let (browser, late) = (rig.program(), rig.program());
+        let (object, other) = (rig.object(&browser, Kind::Own), rig.object(&late, Kind::Own));
+        let surfaces = [rig.surface(&browser), rig.surface(&browser), rig.surface(&late)];
+        let windows =
+            [open(&surfaces[0], "Letter"), open(&surfaces[1], "News"), open(&surfaces[2], "Todo")];
+        rig.sessions.sign_out(0, false, &[]);
+        rig.sessions.unsaved(&object, 1, surfaces[0].clone());
+        rig.sessions.done(&other, 1);
+        // The one that holds it has not said all it will.
+        assert!(rig.sessions.progress(SECOND, &windows[..2]).is_none());
+        rig.sessions.done(&object, 1);
+        // A window of a program that holds nothing is waited for.
+        assert!(rig.sessions.progress(SECOND, &windows).is_none());
+        let Some(Step::Sheet(listed)) = rig.sessions.progress(SECOND, &windows[..2]) else {
+            panic!("the sheet is not shown");
+        };
+        let titles: Vec<&str> = listed.iter().map(|window| window.title.as_str()).collect();
+        assert_eq!(titles, ["Letter"]);
     }
 
     #[test]

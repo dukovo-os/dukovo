@@ -948,9 +948,11 @@ and its title. The sheet has the keys and the mouse while it shows.
 - Sign out anyway signs out and loses what is not saved.
 
 A program that does not answer in five seconds is treated as one that
-cannot be asked, and its windows are listed. When the system ends the
-session for a shutdown, there is no sheet: the programs are told, and the
-session ends a few seconds later whatever is open.
+cannot be asked, and its windows are listed. A program with something
+unsaved in one window may leave its other windows open as well: the sheet
+does not list those. When the system ends the session for a shutdown,
+there is no sheet: the programs are told, and the session ends a few
+seconds later whatever is open.
 
 ## Confirming it is you
 
