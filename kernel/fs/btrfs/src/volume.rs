@@ -13,6 +13,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use radix_block::DeviceRef;
 use radix_block::cache::BlockCache;
+use radix_sync::barrier;
 use radix_sync::rcu::RcuCell;
 use radix_sync::{Mutex, Once};
 use radix_vfs::mem::{self, Alloc, KBox, KVec};
@@ -483,6 +484,26 @@ impl Volume {
     /// until it is looked up again.
     pub(crate) fn names_changed(&self, tree: u64, dir: u64) {
         self.name_word(tree, dir).fetch_add(1, Ordering::Release);
+    }
+
+    /// [`Volume::names_changed`] before a change asks who holds a node
+    /// that an entry of the directory leads to, to take the node's items
+    /// with its last name if no one does. Lookups take a kept name's node
+    /// without a lock, at any moment: one that took it first is seen to
+    /// hold it, and one that took it after finds the count moved
+    /// ([`Volume::names_same`]) and lets go of it.
+    pub(crate) fn names_going(&self, tree: u64, dir: u64) {
+        self.names_changed(tree, dir);
+        barrier::after_rmw();
+    }
+
+    /// Whether the count of changes still is `seen`, for a lookup that has
+    /// just taken the node of a name kept with it, which counted it among
+    /// the node's holders: if not, the node's items may be gone
+    /// ([`Volume::names_going`]).
+    pub(crate) fn names_same(&self, tree: u64, dir: u64, seen: u64) -> bool {
+        barrier::after_rmw();
+        self.names_seen(tree, dir) == seen
     }
 
     /// Notes that any directory's entries may have changed, as when a

@@ -102,7 +102,8 @@ pub struct BtrfsNode {
     /// Whether it has no names left: its items go when it does.
     removed: AtomicBool,
     /// Whether its items went with its last name, as no one had it open:
-    /// none are left for it to free.
+    /// none are left for it to free. No one opens it after
+    /// ([`Volume::names_going`](crate::volume::Volume::names_going)).
     freed: AtomicBool,
     /// Whether the filesystem keeps it for the next sync.
     pinned: AtomicBool,
@@ -121,6 +122,17 @@ pub struct BtrfsNode {
     me: Once<Weak<BtrfsNode, Alloc>>,
     /// A directory's names looked up, with the nodes they led to.
     names: Names,
+}
+
+/// What a change leaves of an inode that it took a name from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Left {
+    /// Other names.
+    Names,
+    /// Its items, for who has it open: they go when its node does.
+    Orphan,
+    /// Nothing: no one had it open.
+    Nothing,
 }
 
 /// The inode number of the empty directory a snapshot has where its
@@ -1089,8 +1101,8 @@ impl BtrfsNode {
 
     /// Takes away the name the inode `ino` (`old`) has in directory `dir`
     /// as part of a change, and the inode with it once it has none; the
-    /// inode stays while `live` is a node of it, as an orphan. Returns
-    /// whether the inode has no names left.
+    /// inode stays while `live` is a node of it, as an orphan. Returns what
+    /// is left of it.
     fn unname(
         files: &mut Files<'_>,
         dir: u64,
@@ -1099,7 +1111,7 @@ impl BtrfsNode {
         old: &Inode,
         live: bool,
         time: u64,
-    ) -> Result<bool> {
+    ) -> Result<Left> {
         files.remove_entry(dir, name, ino, time)?;
         // A directory has one name, as Btrfs counts them.
         let nlink = if old.kind()? == Kind::Directory { 0 } else { old.nlink.saturating_sub(1) };
@@ -1107,15 +1119,16 @@ impl BtrfsNode {
             put_u32(d, at::NLINK, nlink);
             put_time(d, at::CTIME, time);
         })?;
-        if nlink == 0 {
-            if live {
-                files.add_orphan(ino)?;
-            } else {
-                // No orphan item: it had a name until now.
-                files.free_inode(ino, false)?;
-            }
-        }
-        Ok(nlink == 0)
+        Ok(if nlink > 0 {
+            Left::Names
+        } else if live {
+            files.add_orphan(ino)?;
+            Left::Orphan
+        } else {
+            // No orphan item: it had a name until now.
+            files.free_inode(ino, false)?;
+            Left::Nothing
+        })
     }
 
     /// What `name` in this directory names, checked as a change needs it:
@@ -1195,11 +1208,14 @@ impl BtrfsNode {
         Ok(())
     }
 
-    /// After a change to inode `ino`: its node in use reads its item again,
-    /// and is marked removed if it has no names left.
-    fn after(&self, files: &Files<'_>, ino: u64, gone: bool) -> Result<()> {
+    /// After a change to inode `ino` that left `left` of it: its node in use
+    /// reads its item again, and is marked removed if it has no names left.
+    fn after(&self, files: &Files<'_>, ino: u64, left: Left) -> Result<()> {
+        // One whose items went is in use only by who lets go of it: a lookup
+        // that took it too late ([`crate::volume::Volume::names_going`]).
         let Some(node) = self.fs.live(self.subvol, ino) else { return Ok(()) };
-        if gone {
+        if left != Left::Names {
+            node.freed.store(left == Left::Nothing, Ordering::Release);
             node.removed.store(true, Ordering::Release);
             // Its stat counts no names and has the time it lost the last,
             // as a file open past its last name does on Linux: its item as
@@ -1430,7 +1446,9 @@ impl Node for BtrfsNode {
         self.is_dir()?;
         // Read before the walk: a change the walk misses moves it past.
         let seen = self.fs.volume.names_seen(self.subvol, self.ino);
-        if let Some(node) = self.names.find(name, seen) {
+        if let Some(node) = self.names.find(name, seen)
+            && self.fs.volume.names_same(self.subvol, self.ino, seen)
+        {
             return Ok(node);
         }
         let _reading = self.fs.reading();
@@ -1653,10 +1671,7 @@ impl Node for BtrfsNode {
         let time = now();
         self.fs.change(|txn| {
             // A file still open without a name keeps its item, which
-            // changes as on Linux; one whose items went has none.
-            if self.freed.load(Ordering::Acquire) {
-                return Err(Error::NotFound);
-            }
+            // changes as on Linux.
             let mut files = txn.files(&self.fs.volume, self.subvol);
             files.whole(|f| {
                 f.change_inode(self.ino, |d| {
@@ -1795,6 +1810,7 @@ impl Node for BtrfsNode {
             if old.kind()? == Kind::Directory && !files.is_empty_dir(ino)? {
                 return Err(Error::NotEmpty);
             }
+            self.fs.volume.names_going(self.subvol, self.ino);
             let live = self.fs.live(self.subvol, ino);
             // A file no one has open, kept only for the sync, goes with its
             // last name, as Linux evicts an inode then: its pages are never
@@ -1804,7 +1820,7 @@ impl Node for BtrfsNode {
             if idle {
                 taken.clone_from(&live);
             }
-            let gone = files.whole(|f| {
+            let left = files.whole(|f| {
                 let open = live.is_some() && !idle;
                 BtrfsNode::unname(f, self.ino, name.as_bytes(), ino, &old, open, time)
             })?;
@@ -1813,7 +1829,7 @@ impl Node for BtrfsNode {
                 node.freed.store(true, Ordering::Release);
             }
             self.reload(&files)?;
-            self.after(&files, ino, gone)
+            self.after(&files, ino, left)
         });
         // Taken for nothing, the name staying: back to the sync, or written
         // now without the memory to keep it.
@@ -1976,6 +1992,7 @@ impl Node for BtrfsNode {
                         (false, true) => return Err(Error::IsDirectory),
                         _ => {}
                     }
+                    self.fs.volume.names_going(self.subvol, target.ino);
                     Some((ino, old, self.fs.live(self.subvol, ino)))
                 }
                 None => None,
@@ -1986,10 +2003,10 @@ impl Node for BtrfsNode {
             }
             let index = files.next_index(target.ino)?;
             let ft = file_type(inode.kind()?);
-            let gone = files.whole(|f| {
-                let mut gone = false;
+            let left = files.whole(|f| {
+                let mut left = Left::Names;
                 if let Some((ino, old, live)) = &replaced {
-                    gone = BtrfsNode::unname(
+                    left = BtrfsNode::unname(
                         f,
                         target.ino,
                         to.as_bytes(),
@@ -2002,13 +2019,13 @@ impl Node for BtrfsNode {
                 f.remove_entry(self.ino, from.as_bytes(), moving, time)?;
                 f.add_entry(target.ino, to.as_bytes(), moving, ft, index, time)?;
                 f.change_inode(moving, |d| put_time(d, at::CTIME, time))?;
-                Ok(gone)
+                Ok(left)
             })?;
             self.reload(&files)?;
             target.reload(&files)?;
-            self.after(&files, moving, false)?;
+            self.after(&files, moving, Left::Names)?;
             if let Some((ino, _, _)) = replaced {
-                self.after(&files, ino, gone)?;
+                self.after(&files, ino, left)?;
             }
             Ok(())
         })
@@ -2094,9 +2111,6 @@ impl BtrfsNode {
         self.may_change()?;
         let time = now();
         let changed = self.fs.change(|txn| {
-            if self.freed.load(Ordering::Acquire) {
-                return Err(Error::NotFound);
-            }
             let mut files = txn.files(&self.fs.volume, self.subvol);
             let found = check(&files)?;
             files.whole(|f| change(f, &found, time))?;
