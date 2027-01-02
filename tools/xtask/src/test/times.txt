@@ -253,7 +253,7 @@ ipmi 141
 ipmi-watchdog 75
 kdb 42
 kerberos 74
-key-server 480
+key-server 285
 keyring 84
 limits 79
 linux-node 161
