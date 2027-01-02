@@ -31,6 +31,7 @@ use crate::listed::{ListId, Listed};
 use crate::pane::{Pane, PaneId};
 use crate::parts;
 use crate::window::Atlas;
+use file_kit::folder_lines::keep_offered;
 
 /// The files of `pane`, as its view shows them.
 pub fn shown(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
@@ -68,7 +69,10 @@ impl Atlas {
             return self.folder_menu(pane.list());
         }
         let goals = common.drives().goals();
-        let openers = common.openers().of_menu(chosen.iter().map(|item| item.kind));
+        let mut openers = common.openers().of_menu(chosen.iter().map(|item| item.kind));
+        let folder = pane.path().unwrap_or("/");
+        let paths = || chosen.iter().map(|item| (item.path(folder), item.is_folder()));
+        keep_offered(&mut openers, paths, common.places().home());
         let around = Around { openers: &openers, ..self.around(&common, pane, &chosen, &goals) };
         self.context(&common, around.menu(), &pane.about())
     }

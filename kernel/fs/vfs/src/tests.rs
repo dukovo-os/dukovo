@@ -4122,6 +4122,68 @@ fn a_place_without_sockets_leads_to_none_and_gives_none_away() {
     assert_eq!(reaches(&view, "both/agent"), Err(Error::Denied), "it takes writes again");
 }
 
+/// A view that a program has is the one its maker attaches to (ADR 1471):
+/// each capability to its root, as `share`, `fork` and `exec` hand it on, is
+/// to the same view, so a folder attached later is there at once for the
+/// program and for what it started, as the folder itself. Once it is detached
+/// its names are gone, and what was opened there stays open.
+#[test]
+fn a_folder_attached_to_a_view_in_use_is_there_for_all_who_have_it_until_it_is_detached() {
+    let vfs = vfs();
+    let root = vfs.root();
+    for folder in ["home", "home/alice", "home/alice/data", "home/alice/code"] {
+        vfs.make_directory(&K, &root, folder, owned(&ALICE, 0o755)).unwrap();
+    }
+    for folder in ["home/alice/code/kite", "home/alice/code/kite/.git", "home/alice/code/other"] {
+        vfs.make_directory(&K, &root, folder, owned(&ALICE, 0o755)).unwrap();
+    }
+    let made = makes(owned(&ALICE, 0o644));
+    vfs.open(&ALICE, &root, "home/alice/code/kite/plan", made).unwrap();
+    write(&vfs, &root, "home/alice/code/kite/plan", b"first").unwrap();
+    let place = |path: &str| vfs.open(&ALICE, &root, path, OpenFlags::default()).unwrap();
+    let control = vfs.make_view(&ALICE, 1, 0).unwrap();
+    vfs.attach(&control, "home/alice/data", &place("home/alice/data"), &ALICE, RW).unwrap();
+    // The program's root, and its child's.
+    let (program, child) = (control.clone(), control.clone());
+    let is_gone = |path: &str| vfs.stat(&ALICE, &child, path).err() == Some(Error::NotFound);
+    let (plan, kite) = ("home/alice/code/kite/plan", "home/alice/code/kite");
+    assert!(is_gone(plan));
+
+    let held = place(kite).without_sockets();
+    vfs.attach(&control, kite, &held, &ALICE, RW).unwrap();
+    for view in [&program, &child] {
+        // One file with who works outside, so that locks and watches meet.
+        let inside = vfs.open(&ALICE, view, plan, OpenFlags::default()).unwrap();
+        assert!(KArc::ptr_eq(&inside.node, &place(plan).node));
+        assert_eq!(real(&vfs, view, plan), plan);
+    }
+    // All that `/documents` has not: a link, another name, a rename over.
+    vfs.make_link(&ALICE, &program, "home/alice/code/kite/to", "plan", owned(&ALICE, 0)).unwrap();
+    assert_eq!(vfs.stat(&ALICE, &child, "home/alice/code/kite/to").unwrap().size, 5);
+    let second = "home/alice/code/kite/second";
+    vfs.link(&ALICE, &program, plan, &ALICE, &program, second, false).unwrap();
+    vfs.rename(&ALICE, &program, second, &ALICE, &program, "home/alice/code/kite/.git/x").unwrap();
+    assert_eq!(vfs.stat(&ALICE, &root, "home/alice/code/kite/.git/x").unwrap().size, 5);
+    // Nothing beside it.
+    assert!(is_gone("home/alice/code/other"));
+
+    // One around it goes on once the inner one is off, and what is open stays.
+    let open = vfs.open(&ALICE, &program, plan, OpenFlags::default()).unwrap();
+    let around = place("home/alice/code").without_sockets();
+    let attach = || vfs.attach(&control, "home/alice/code", &around, &ALICE, RW);
+    assert_eq!(attach(), Err(Error::Exists));
+    vfs.detach(&control, kite, false).unwrap();
+    attach().unwrap();
+    assert!(!is_gone(plan) && !is_gone("home/alice/code/other"));
+    // Inside one that is there, none is attached.
+    assert_eq!(vfs.attach(&control, kite, &held, &ALICE, RW), Err(Error::InUse));
+
+    vfs.detach(&control, "home/alice/code", false).unwrap();
+    assert!(is_gone(plan) && is_gone("home/alice/code") && !is_gone("home/alice/data"));
+    open.node.write(0, &Slice(b"later")).unwrap();
+    assert_eq!(read_all(&place(plan).node), b"later");
+}
+
 /// An access list's attribute value, from (tag, perm, id) entries.
 fn acl_value(entries: &[(u16, u16, u32)]) -> Vec<u8> {
     let mut value = 2u32.to_le_bytes().to_vec();

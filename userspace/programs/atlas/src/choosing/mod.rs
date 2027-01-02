@@ -36,7 +36,7 @@ use file_kit::places::Where;
 use file_kit::views::View;
 use file_kit::work::{Failure, Told, WithEnd};
 use file_types::Class;
-use file_work::apps::{Along, Choosing, How, Kind};
+use file_work::apps::{Along, Choosing, How, Kind, NotInPlace};
 use file_work::names::stem_and_ending;
 
 use self::acts::Found;
@@ -86,6 +86,8 @@ pub enum OnChoosing {
     Taken(u64, Result<(), Failure>),
     /// What goes along with the files at these paths.
     Along(Vec<String>, Vec<Along>),
+    /// Whether the program may work in the folder at this path.
+    May(String, Result<(), NotInPlace>),
     /// The program no longer waits.
     Gone,
     /// Nothing that changes the window.
@@ -173,6 +175,8 @@ pub struct Chooser {
     about: (Where, Keys<Name>),
     /// What goes along with what is chosen, once docd said that.
     along: Vec<Along>,
+    /// Why the program may not work in the folder that it would get.
+    kept: Option<NotInPlace>,
     /// What the window was made of, which goes on until the program waits no
     /// longer.
     waits: Rc<RefCell<Option<WithEnd<Choosing>>>>,
@@ -183,7 +187,7 @@ impl Chooser {
         let Choosing { choose, app, .. } = asked;
         let each = (0..choose.kinds.len()).map(Shown::Kind);
         let list: Vec<_> = match &choose.how {
-            How::Folder | How::FolderToRead => Vec::new(),
+            How::Folder | How::FolderToRead | How::FolderInPlace => Vec::new(),
             How::Save(_) => each.collect(),
             How::One | How::Many => {
                 let together = (each.len() > 1).then_some(Shown::Together);
@@ -212,6 +216,7 @@ impl Chooser {
             choice: 0,
             about: (begins, Keys::new()),
             along: Vec::new(),
+            kept: None,
             waits: Rc::default(),
         }
     }
@@ -247,7 +252,7 @@ impl Chooser {
             Only::Endings(kinds.iter().flat_map(|kind| kind.endings.iter().cloned()).collect())
         };
         match (&self.how, self.list.get(self.shows)) {
-            (How::Folder | How::FolderToRead, _) => Only::Folders,
+            (How::Folder | How::FolderToRead | How::FolderInPlace, _) => Only::Folders,
             // What is there already is seen, whatever is saved.
             (How::Save(_), _) | (_, None | Some(Shown::All)) => Only::All,
             (_, Some(Shown::Together)) => endings(&self.kinds),

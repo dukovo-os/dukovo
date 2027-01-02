@@ -114,6 +114,38 @@ pub fn poll_until(fds: &mut [PollFd<'_>], deadline: Option<Instant>) -> io::Resu
     Ok(ready as usize)
 }
 
+/// Waits as [`poll`] does, and lets `signal`, which the caller has blocked
+/// ([`signal::block`](crate::signal::block)), in for as long as it waits: one
+/// that came since it was blocked, or comes, ends the wait. So a caller that
+/// looks at what the signal told of, and then waits, misses none that comes
+/// between the two.
+///
+/// # Errors
+///
+/// As [`poll`]; EINVAL for a `signal` that is none.
+pub fn poll_letting_in(
+    fds: &mut [PollFd<'_>],
+    timeout: Option<Duration>,
+    signal: libc::c_int,
+) -> io::Result<usize> {
+    let mask = crate::signal::mask_without(signal)?;
+    let timeout = timeout.map(|timeout| libc::timespec {
+        tv_sec: libc::time_t::try_from(timeout.as_secs()).unwrap_or(libc::time_t::MAX),
+        tv_nsec: i64::from(timeout.subsec_nanos()),
+    });
+    let count = libc::nfds_t::try_from(fds.len())
+        .map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
+    let timeout = timeout.as_ref().map_or(ptr::null(), ptr::from_ref);
+    // SAFETY: PollFd is a transparent pollfd, so the slice is `count`
+    // pollfds, whose `revents` ppoll writes; each descriptor is borrowed
+    // for the slice's life, so it is open. The timeout and the mask live
+    // until the call returns.
+    let ready =
+        checked(unsafe { ppoll(fds.as_mut_ptr().cast(), count, timeout, &raw const mask) })?;
+    // The count of a call that did not fail is never negative.
+    Ok(ready as usize)
+}
+
 /// Whether `fd` has something to read, or its other end closed, within
 /// `timeout`. A signal that interrupts the wait does not end it early.
 ///
@@ -140,6 +172,24 @@ mod tests {
 
     use super::{PollFd, poll, poll_until, wait_readable};
     use crate::fd;
+
+    #[test]
+    fn a_signal_that_came_before_the_wait_ends_it() {
+        static CAUGHT: crate::signal::Caught = crate::signal::Caught::new();
+        // A signal that no other test uses.
+        let signal = libc::SIGVTALRM;
+        crate::signal::catch(signal, &CAUGHT, 0).unwrap();
+        crate::signal::block(&[signal]).unwrap();
+        crate::signal::raise(signal).unwrap();
+        assert!(!CAUGHT.is_set());
+        let ended = super::poll_letting_in(&mut [], Some(Duration::from_secs(20)), signal);
+        assert_eq!(ended.unwrap_err().kind(), std::io::ErrorKind::Interrupted);
+        assert!(CAUGHT.take());
+        // With none, the time passes.
+        let short = Some(Duration::from_millis(5));
+        assert_eq!(super::poll_letting_in(&mut [], short, signal).unwrap(), 0);
+        crate::signal::unblock(&[signal]).unwrap();
+    }
 
     #[test]
     fn a_pipe_with_bytes_is_readable_and_an_empty_one_is_not() {

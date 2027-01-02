@@ -1759,6 +1759,7 @@ fn answer_directory(
         directory::MOUNT_FUSE => mount_fuse_method(user, found, label, args),
         directory::SERVE_FUSE => serve_fuse_method(user, found, label, args),
         directory::MEMORY_FILESYSTEM => memory_filesystem_method(user, found, label, args),
+        directory::TEMPORARY_FILESYSTEM => temporary_filesystem_method(user, found, label, args),
         directory::MAP_OWNERS => map_owners_method(user, found, label, args),
         directory::WITHOUT_SOCKETS => without_sockets_method(user, found, label, args),
         directory::UNMOUNT => {
@@ -2649,6 +2650,31 @@ fn memory_filesystem_method(
         .union(Rights::COPY)
         .union(Rights::TRANSFER)
         .union(Rights::BYPASS);
+    install_file(user, to, ObjectKind::Directory, rights, object, false)?;
+    answer(label, 0, [0; 8])
+}
+
+/// `temporary_filesystem`: a tmpfs of its own, on a mount in no tree, with
+/// a capability to its root for a view to attach, as `memory_filesystem`
+/// gives one, with the write right for the same reason. No bypass right: its
+/// maker makes what is in it as its own name.
+#[inline(never)]
+fn temporary_filesystem_method(
+    user: &UserRef,
+    found: &Found,
+    label: u32,
+    args: &[u64; 8],
+) -> Result<Answer> {
+    let a = directory::TemporaryFilesystemArgs::decode(args)?;
+    let dir = directory_of(found, Rights::WRITE)?;
+    let to = SlotRef::new(user.cspace, a.to);
+    must_be_empty(to)?;
+    let domain = super::domain::to_charge(user, a.domain)?;
+    let (root, mount) = fs::tmpfs_apart(a.size, domain).map_err(fs::status)?;
+    let object = FileObject::new(Location::new(mount, root), dir.name.clone())
+        .ok_or(error(Kernel::NoMemory))?;
+    // Never control: nothing is mounted on it.
+    let rights = Rights::READ.union(Rights::WRITE).union(Rights::COPY).union(Rights::TRANSFER);
     install_file(user, to, ObjectKind::Directory, rights, object, false)?;
     answer(label, 0, [0; 8])
 }

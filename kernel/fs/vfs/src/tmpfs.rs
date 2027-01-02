@@ -53,6 +53,17 @@ pub const ATTRIBUTES_MAX: u64 = 128 << 10;
 /// them the file holds.
 const PAGE: u64 = radix_block::PAGE_SIZE as u64;
 
+/// What the pages of a tmpfs's files are charged to beside its own limit,
+/// as the kernel's resource domains are (ADR 1472).
+pub trait Payer: Send + Sync {
+    /// Charges `pages` more, or none of them and fails with
+    /// [`Error::NoSpace`].
+    fn charge(&self, pages: u64) -> Result<()>;
+
+    /// Gives back `pages` that were charged.
+    fn uncharge(&self, pages: u64);
+}
+
 /// What every node of one tmpfs shares.
 struct Shared {
     /// The most bytes it may be charged: its files' pages, its links'
@@ -66,6 +77,8 @@ struct Shared {
     /// their first.
     files: AtomicU64,
     next_id: AtomicU64,
+    /// Who pays for its files' pages.
+    payer: Option<KArc<dyn Payer>>,
     /// Held while names are made, removed or moved, so that a move sees
     /// both directories unchanged and two moves cannot make a loop. Only
     /// one directory is locked at a time under it.
@@ -82,6 +95,24 @@ impl Shared {
             return Err(Error::NoSpace);
         }
         Ok(())
+    }
+
+    /// Charges `pages` of a file to the limit and to the payer, or to
+    /// neither.
+    fn charge_pages(&self, pages: u64) -> Result<()> {
+        self.charge(pages * PAGE)?;
+        let paid = self.payer.as_ref().map_or(Ok(()), |payer| payer.charge(pages));
+        paid.inspect_err(|_| {
+            self.used.fetch_sub(pages * PAGE, Ordering::Relaxed);
+        })
+    }
+
+    /// Gives back what [`Shared::charge_pages`] took.
+    fn release_pages(&self, pages: u64) {
+        self.used.fetch_sub(pages * PAGE, Ordering::Relaxed);
+        if let Some(payer) = &self.payer {
+            payer.uncharge(pages);
+        }
     }
 
     /// Counts one more file, or name, against the limit.
@@ -337,12 +368,24 @@ impl Tmpfs {
     /// which may hold `max_files` files and directories, its root
     /// included. Its root belongs to user 0 and has mode `root_mode`.
     pub fn new(max: u64, max_files: u64, root_mode: u16) -> Result<KArc<Tmpfs>> {
+        Tmpfs::paid_by(None, max, max_files, root_mode)
+    }
+
+    /// As [`Tmpfs::new`], with the pages of its files charged to `payer`
+    /// too, if there is one.
+    pub fn paid_by(
+        payer: Option<KArc<dyn Payer>>,
+        max: u64,
+        max_files: u64,
+        root_mode: u16,
+    ) -> Result<KArc<Tmpfs>> {
         let shared = mem::arc(Shared {
             max,
             used: AtomicU64::new(0),
             max_files,
             files: AtomicU64::new(0),
             next_id: AtomicU64::new(2),
+            payer,
             namespace: Mutex::new(()),
         })?;
         let access = Access { owner: 0, group: 0, mode: root_mode & crate::mode::ALL };
@@ -638,16 +681,16 @@ impl Backing for Charge<'_> {
     }
 
     fn reserve_pages(&self, pages: usize) -> Result<()> {
-        let bytes = pages as u64 * PAGE;
-        self.shared.charge(bytes)?;
-        self.charged.fetch_add(bytes, Ordering::Relaxed);
+        let pages = pages as u64;
+        self.shared.charge_pages(pages)?;
+        self.charged.fetch_add(pages * PAGE, Ordering::Relaxed);
         Ok(())
     }
 
     fn release_pages(&self, pages: usize) {
-        let bytes = pages as u64 * PAGE;
-        self.charged.fetch_sub(bytes, Ordering::Relaxed);
-        self.shared.used.fetch_sub(bytes, Ordering::Relaxed);
+        let pages = pages as u64;
+        self.charged.fetch_sub(pages * PAGE, Ordering::Relaxed);
+        self.shared.release_pages(pages);
     }
 
     // The pages a cut takes are given back as they go, by
@@ -660,13 +703,16 @@ impl Backing for Charge<'_> {
 impl Drop for TmpNode {
     fn drop(&mut self) {
         self.shared.files.fetch_sub(1, Ordering::Relaxed);
-        let charged = match &self.body {
-            Body::File { charged, .. } => charged.load(Ordering::Relaxed),
+        let bytes = match &self.body {
+            Body::File { charged, .. } => {
+                self.shared.release_pages(charged.load(Ordering::Relaxed) / PAGE);
+                0
+            }
             Body::Link { target, .. } => target.len() as u64,
             Body::Dir(..) | Body::Socket { .. } | Body::Special { .. } => 0,
         };
         let attributes = self.attributes.get_mut().bytes;
-        self.shared.used.fetch_sub(charged + attributes, Ordering::Relaxed);
+        self.shared.used.fetch_sub(bytes + attributes, Ordering::Relaxed);
     }
 }
 
@@ -1331,5 +1377,64 @@ mod tests {
         }
         assert_eq!(rooms, [4, 8, 16, 32, 64, PIECE]);
         assert_eq!(room(), [PIECE, FIRST_ROOM]);
+    }
+
+    /// A payer with room for so many pages.
+    struct Purse(AtomicU64);
+
+    impl Payer for Purse {
+        fn charge(&self, pages: u64) -> Result<()> {
+            let took = self
+                .0
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(pages));
+            took.map(drop).map_err(|_| Error::NoSpace)
+        }
+
+        fn uncharge(&self, pages: u64) {
+            self.0.fetch_add(pages, Ordering::Relaxed);
+        }
+    }
+
+    /// The pages of its files are paid for twice, by its own limit and by
+    /// who pays for it, and given back to both: cut, removed and left open,
+    /// and with the filesystem. What one of them refuses takes nothing from
+    /// the other.
+    #[test]
+    fn who_pays_for_it_has_its_pages_back() {
+        let purse = mem::arc(Purse(AtomicU64::new(4))).unwrap();
+        let left = || purse.0.load(Ordering::Relaxed);
+        let fs = Tmpfs::paid_by(Some(purse.clone()), 6 * PAGE, u64::MAX, 0o755).unwrap();
+        let used = || fs.shared.used.load(Ordering::Relaxed) / PAGE;
+        let page = [1; PAGE as usize];
+        let write = |file: &NodeRef, at: u64| file.write(at * PAGE, &crate::Slice(&page));
+
+        let one = fs.root.create("one", Kind::File, FILE).unwrap();
+        for at in 0..3 {
+            write(&one, at).unwrap();
+        }
+        // Written once more, it costs nothing.
+        write(&one, 0).unwrap();
+        assert_eq!((left(), used()), (1, 3));
+        let two = fs.root.create("two", Kind::File, FILE).unwrap();
+        write(&two, 0).unwrap();
+        assert_eq!(write(&two, 1), Err(Error::NoSpace));
+        assert_eq!((left(), used()), (0, 4));
+
+        one.set_size(PAGE).unwrap();
+        assert_eq!((left(), used()), (2, 2));
+        fs.root.remove("two").unwrap();
+        assert_eq!((left(), used()), (2, 2));
+        drop(two);
+        assert_eq!((left(), used()), (3, 1));
+
+        // Its own limit refuses what the purse has room for.
+        purse.0.fetch_add(10, Ordering::Relaxed);
+        for at in 1..6 {
+            write(&one, at).unwrap();
+        }
+        assert_eq!(write(&one, 6), Err(Error::NoSpace));
+        assert_eq!((left(), used()), (8, 6));
+        drop((one, fs));
+        assert_eq!(left(), 14);
     }
 }

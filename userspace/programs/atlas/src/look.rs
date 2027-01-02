@@ -29,7 +29,7 @@ pub use room::{room, used};
 pub use sign::{Sign, sign};
 pub use steps::{Folded, steps};
 pub use stops::{Stop, Stops, stops};
-pub use tag::{Tone, tag};
+pub use tag::{Tone, spoken_tag, tag};
 
 /// The line at the foot of a window with what is said there and its buttons.
 #[must_use]

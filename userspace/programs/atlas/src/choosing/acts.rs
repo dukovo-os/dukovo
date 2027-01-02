@@ -16,7 +16,7 @@ use file_kit::names::Name;
 use file_kit::naming;
 use file_kit::places::Where;
 use file_kit::work::{Failure, words};
-use file_work::apps::{How, Refused};
+use file_work::apps::{How, NotInPlace, Refused};
 use file_work::plan::Seen;
 use file_work::said::Why;
 use file_work::{join, names, split};
@@ -104,8 +104,20 @@ impl Atlas {
                     // The file came, or was changed, while the person looked:
                     // they are asked about the one that is there now.
                     self.accept(cx);
+                } else if let Failure::App(Refused::InPlace(why)) = why
+                    && is_of_the_folder(why)
+                    && choice == chooser.choice
+                {
+                    chooser.kept = Some(why);
                 } else {
                     self.trouble = Some(words::refused(&why, self.common.get().places()));
+                }
+            }
+            OnChoosing::May(of, may) => {
+                if self.folder_to_give().is_some_and(|folder| folder == of)
+                    && let Some(chooser) = self.chooser.as_deref_mut()
+                {
+                    chooser.kept = may.err();
                 }
             }
             OnChoosing::Along(of, along) => {
@@ -149,8 +161,11 @@ impl Atlas {
         let Some(chooser) = self.chooser.as_deref_mut() else { return };
         chooser.about = about;
         chooser.along.clear();
+        chooser.kept = None;
         chooser.thinks_again();
-        if is_files && !chooser.saves() {
+        if chooser.how == How::FolderInPlace {
+            self.ask_may(cx);
+        } else if is_files && !chooser.saves() {
             self.ask_along(cx);
         }
     }
@@ -196,6 +211,24 @@ impl Atlas {
             .replacing("choosing.along");
     }
 
+    /// Asks docd whether the program may work in the folder that it would get,
+    /// so that the person reads why not before they press anything.
+    pub(crate) fn ask_may(&self, cx: &mut Cx<Atlas>) {
+        let chooser = self.chooser.as_deref().filter(|chooser| chooser.how == How::FolderInPlace);
+        let (Some(chooser), Some(folder)) = (chooser, self.folder_to_give()) else { return };
+        let (number, docd) = (chooser.number, self.common.get().docd().clone());
+        let ask = async move { (docd.may_choose(number, folder.clone()).await, folder) };
+        cx.spawn(ask, |(may, folder)| {
+            let kept = match may {
+                Err(Failure::App(Refused::InPlace(why))) if is_of_the_folder(why) => Err(why),
+                // What else there is to say is said once the person chose.
+                _ => Ok(()),
+            };
+            says(OnChoosing::May(folder, kept))
+        })
+        .replacing("choosing.may");
+    }
+
     /// The rows `keys` were opened: a folder is gone into, and files are the
     /// choice.
     pub(crate) fn open_in_chooser(&mut self, keys: &[Name], cx: &mut Cx<Atlas>) {
@@ -222,11 +255,17 @@ impl Atlas {
     pub(crate) fn cannot_accept(&self) -> Option<Text> {
         let chooser = self.chooser.as_deref()?;
         if chooser.foot == Foot::Sent {
-            return Some(t!("atlas-chooser-on-its-way"));
+            return Some(match chooser.how {
+                How::FolderInPlace => t!("atlas-chooser-looks-through"),
+                _ => t!("atlas-chooser-on-its-way"),
+            });
+        }
+        if let Some(why) = chooser.kept {
+            return Some(words::not_in_place(why));
         }
         let pane = self.used();
         match &chooser.how {
-            How::Folder | How::FolderToRead => {
+            How::Folder | How::FolderToRead | How::FolderInPlace => {
                 self.folder_to_give().is_none().then(|| t!("atlas-chooser-no-folder"))
             }
             How::One | How::Many => {
@@ -280,6 +319,12 @@ impl Atlas {
             How::Folder | How::FolderToRead => {
                 let Some(folder) = self.folder_to_give() else { return };
                 Box::new(move || files(&[folder]))
+            }
+            // docd says that a link is one, so the path goes there as it is.
+            How::FolderInPlace => {
+                let Some(folder) = self.folder_to_give() else { return };
+                self.give(vec![folder], None, cx);
+                return;
             }
             How::One | How::Many => {
                 let chosen = self.used().chosen_items();
@@ -337,6 +382,12 @@ impl Atlas {
             says(OnChoosing::Taken(choice, taken))
         });
     }
+}
+
+/// Whether `why` says what the folder is, so that another has to be chosen.
+/// The rest may be otherwise at the next press.
+fn is_of_the_folder(why: NotInPlace) -> bool {
+    !matches!(why, NotInPlace::Moved | NotInPlace::Failed)
 }
 
 /// The real paths of the files or folders at `paths`.

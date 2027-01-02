@@ -27,13 +27,19 @@ pub fn list(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     let grid = grid_list(move |atlas: &Atlas| atlas.keys(id), cells)
         .columns(GridColumns::Fill(COLUMN))
         .flow(GridFlow::Down);
-    let grid = files!(grid, atlas, pane).anchor(Edge::Start).inset(Space::Related);
+    let grid = files!(grid, atlas, pane)
+        // A cell is read by its name alone, unlike a row of Details.
+        .row_name(move |atlas: &Atlas, key: &Name| cells::spoken_with_branch(atlas, id, key))
+        .anchor(Edge::Start)
+        .inset(Space::Related);
     grouped!(grid, pane.own())
 }
 
 fn cell(atlas: &Atlas, id: ListId, key: &Name) -> Element<AtlasCommand> {
     let Some(item) = atlas.row(id, key) else { return Element::empty() };
     let name = text(cells::name_of(atlas, id, item)).single_line();
-    let line = row![cells::icon_of(atlas, id, item, ICON), name].spacing(6.0).align(Align::Center);
+    let name = name.shrink_priority(1);
+    let line = row![cells::icon_of(atlas, id, item, ICON), name, cells::branch(atlas, id, item)];
+    let line = line.spacing(6.0).align(Align::Center);
     line.padding(Inset::vertical(2.0).horizontal(6.0)).tooltip(cells::tip(atlas, id, item))
 }

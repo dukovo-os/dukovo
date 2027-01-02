@@ -24,7 +24,7 @@ use crate::apps::Installed;
 use crate::commands::{AtlasCommand, OnList};
 use crate::common::Common;
 use crate::listed::ListId;
-use crate::look::{Tone, app_icon, sized, tag};
+use crate::look::{Tone, app_icon, sized, spoken_tag, tag};
 use crate::window::Atlas;
 use crate::words;
 
@@ -84,6 +84,13 @@ pub fn gone_since(atlas: &Atlas, list: ListId, item: &Item) -> Option<Element<At
     atlas.is_gone_since(list, item).then(|| tag(Tone::Past, t!("atlas-earlier-gone")))
 }
 
+/// The branch that `item` of the list `list` is at, a small word beside its
+/// name.
+pub fn branch(atlas: &Atlas, list: ListId, item: &Item) -> Option<Element<AtlasCommand>> {
+    let branch = atlas.branch_of(list, item)?;
+    Some(spoken_tag(Tone::Quiet, branch.short(), branch.spoken()))
+}
+
 /// The name of `item` in the list `list` as the settings show it, or what
 /// people call it.
 pub fn name_of(atlas: &Atlas, list: ListId, item: &Item) -> Text {
@@ -127,9 +134,12 @@ pub fn tip(atlas: &Atlas, list: ListId, item: &Item) -> Text {
     let when = words::cell(item, Column::Changed, &common, atlas.now);
     let when = when.map(|when| t!("atlas-tip-changed", when = when));
     let gone = atlas.is_gone_since(list, item).then(|| t!("atlas-earlier-gone-since"));
+    let branch = atlas.branch_of(list, item);
+    let branch = branch.map(|branch| t!("atlas-tip-branch", branch = branch.words()));
     let lines = [what]
         .into_iter()
         .chain(when)
+        .chain(branch)
         .chain(gone)
         .chain(marks_of(atlas, &common, list, item).map(Mark::words));
     lines.fold(whole_name(atlas, &common, list, item), |above, below| {
@@ -142,6 +152,15 @@ pub fn tip(atlas: &Atlas, list: ListId, item: &Item) -> Text {
 pub fn spoken(atlas: &Atlas, list: ListId, key: &Name) -> Text {
     let Some(item) = atlas.row(list, key) else { return words::none() };
     whole_name(atlas, &atlas.common.get(), list, item)
+}
+
+/// The same with the branch that the row is at, if it is at one.
+pub fn spoken_with_branch(atlas: &Atlas, list: ListId, key: &Name) -> Text {
+    let name = spoken(atlas, list, key);
+    match atlas.row(list, key).and_then(|item| atlas.branch_of(list, item)) {
+        Some(branch) => t!("atlas-name-and-branch", name = name, branch = branch.spoken()),
+        None => name,
+    }
 }
 
 /// What people call `item` in the list `list`, else its whole name.

@@ -9,4 +9,15 @@ args = [{ name = "0", type = "native" }, { name = "1", type = "native" }]
 args = [{ name = "value", type = "native" }]
 value = "value"
 
+[internal.folders]
+args = [{ name = "0", type = "native" }, { name = "1", type = "list", of = "string" }]
+
+[internal.branches]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.head]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
 [internal.settings]

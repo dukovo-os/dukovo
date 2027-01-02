@@ -15,10 +15,10 @@
 //! shell keeps, the desktop a person is signed in to, jobs that borrow from
 //! the thread that waits for them, files and folders that change, a daemon's
 //! wait for its signals, the devices and who is at the screen, what an
-//! app says of itself in its trace, and on Linux what the lab's Linux
-//! programs need. It is the one place in user space, beside the runtime,
-//! where such a call is written, so it is where a review of how a program
-//! meets the system starts.
+//! app says of itself in its trace, a child with less than its app, and on
+//! Linux what the lab's Linux programs need. It is the one place in user
+//! space, beside the runtime, where such a call is written, so it is where a
+//! review of how a program meets the system starts.
 //!
 //! Each function takes descriptors as `AsFd` and gives new ones as
 //! `OwnedFd`, never as numbers, so that a program cannot close or use a
@@ -72,6 +72,8 @@ pub mod ipmi;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod kernel;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
+pub mod less;
+#[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod lineage;
 #[cfg(target_os = "linux")]
 pub mod linux;
@@ -113,6 +115,7 @@ pub mod terminal;
 pub mod text;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod time;
+pub mod tree_change;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod users;
 #[cfg(any(target_os = "linux", target_os = "radix"))]

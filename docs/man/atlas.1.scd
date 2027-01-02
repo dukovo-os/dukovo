@@ -92,7 +92,18 @@ installs it.
 
 An app can add lines to the menu of files, such as _Count words_ (*file_actions*
 in *manifest.json*(5)). One is there where it is for every file chosen, and
-hands the app those files and nothing else.
+hands the app those files and nothing else. The app's name stands beside its
+line. A line can also be for folders that
+hold a certain entry, and for files in them: Atlas looks whether the entry is
+there, in the folder and those above it up to your home or the drive, and not
+into it. Folders on other computers and on phones have no such line.
+
+A folder that Git keeps the history of shows the branch it is on beside its
+name in Details and List, in its tip, and in the details at the foot of the
+window: _main_, or _at 1a2b3c4_ for a commit that is on no branch. Atlas reads
+the first line of _.git/HEAD_ for it and starts no program. Folders on other
+computers and on phones show none until *branches* in *files.json*(5) says so,
+which also turns it off. Settings has it under Atlas.
 
 Files can be dragged, or copied and pasted, between Atlas, the desktop and the
 windows of apps. A drag within a drive moves, one to another drive or another

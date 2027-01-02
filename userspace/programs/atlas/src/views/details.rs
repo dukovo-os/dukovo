@@ -91,11 +91,16 @@ fn cell(atlas: &Atlas, id: ListId, key: &Name, column: Column) -> Option<Element
     if column == Column::Name {
         let name = text(cells::name_of(atlas, id, item)).single_line();
         return Some(
-            row![cells::icon_of(atlas, id, item, ICON), name, cells::gone_since(atlas, id, item)]
-                .spacing(7.0)
-                .align(Align::Center)
-                .min_height(ROW)
-                .tooltip(cells::tip(atlas, id, item)),
+            row![
+                cells::icon_of(atlas, id, item, ICON),
+                name.shrink_priority(1),
+                cells::gone_since(atlas, id, item),
+                cells::branch(atlas, id, item)
+            ]
+            .spacing(7.0)
+            .align(Align::Center)
+            .min_height(ROW)
+            .tooltip(cells::tip(atlas, id, item)),
         );
     }
     let common = atlas.common.get();

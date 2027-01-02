@@ -81,6 +81,10 @@ atlas-free-label = Free
 atlas-free = { $free } of { $all }
 
 atlas-fact = { $fact }:
+atlas-branch = Git branch
+# What the screen reader says of a folder in the view List: "letters, on branch
+# main".
+atlas-name-and-branch = { $name }, { $branch }
 atlas-folders = Folders
 atlas-files = Files
 atlas-hidden = Hidden
@@ -100,6 +104,8 @@ atlas-tip =
     { $below }
 atlas-tip-size = { $what }, { $size }
 atlas-tip-changed = Changed { $when }
+# The branch of a folder that Git keeps the history of, or "at 1a2b3c4".
+atlas-tip-branch = Git branch: { $branch }
 
 # What a column says.
 atlas-dash = —
@@ -177,6 +183,7 @@ atlas-read = Close
 
 # A folder with nothing to show.
 atlas-empty = This folder is empty
+atlas-no-folders = No folders here
 atlas-empty-computer = { $computer } shares no folders
 atlas-new-folder = New folder
 atlas-only-hidden = Only hidden files here
@@ -886,6 +893,15 @@ atlas-chooser-gets-its-folder = { $count ->
 }
 atlas-chooser-gets-folder = { $app } will be able to change everything inside “{ $folder }”.
 atlas-chooser-reads-folder = { $app } will be able to read everything inside “{ $folder }”, and change nothing.
+# Two more lines below the one before, where the program works in the folder at
+# its own place. The first is for a person who never used Git too.
+atlas-chooser-runs-later = What it changes there can run on your computer later: when you build or start something in this folder, or use Git there.
+atlas-chooser-keeps = It keeps this folder until you take it back in Settings.
+# What a screen reader calls these lines and the buttons under them.
+atlas-chooser-means = What your choice means
+# The choice was made, and the folder is looked through for files that no
+# program may have. It can take half a minute.
+atlas-chooser-looks-through = Looking through the folder…
 # Why the button that takes the choice does nothing.
 atlas-chooser-nothing = Nothing is chosen yet.
 atlas-chooser-files-alone = Choose files alone, without folders.

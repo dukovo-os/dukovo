@@ -9,6 +9,7 @@ use dukui::format;
 use dukui::icon;
 use dukui::prelude::*;
 use dukui::{TextStyle, Weight};
+use file_kit::branch::Branch;
 use file_kit::list::{Count, Item};
 use file_kit::network::words as network;
 use file_kit::order::Column;
@@ -105,13 +106,19 @@ fn of_item(atlas: &Atlas, list: ListId, item: &Item) -> Element<AtlasCommand> {
         let size = format::file_size(facts.on_drive);
         (facts.on_drive > 0).then(|| (t!("atlas-properties-on-drive"), size))
     });
+    let branch = atlas.branch_of(list, item).as_ref().map(branch_fact);
     let facts = Facts {
-        first: first.iter().filter_map(fact).chain(may).collect(),
+        first: first.iter().filter_map(fact).chain(may).chain(branch).collect(),
         more: more.iter().filter_map(fact).chain(on_drive).collect(),
     };
     let picture = cells::icon_of(atlas, list, item, ICON);
     let kind = cells::kind_of(atlas, list, item);
     beside(picture, cells::spoken(atlas, list, &item.key), kind, facts)
+}
+
+/// The branch that a folder is at, as a fact.
+fn branch_fact(branch: &Branch) -> (Text, Text) {
+    (t!("atlas-branch"), branch.words())
 }
 
 /// How many folders and files `count` has, as facts.
@@ -177,7 +184,12 @@ fn of_folder(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
         .path()
         .and_then(|path| common.places().place(path))
         .and_then(file_kit::places::Place::line);
-    let mut facts = Facts { first: free.into_iter().collect(), more: counted(count) };
+    let branch = match pane.place() {
+        Where::Folder(path) => atlas.branch_at(path).as_ref().map(branch_fact),
+        _ => None,
+    };
+    let first = free.into_iter().chain(branch).collect();
+    let mut facts = Facts { first, more: counted(count) };
     if rows.hidden_count() > 0 {
         facts.more.push((t!("atlas-hidden"), t!("atlas-number", count = rows.hidden_count())));
     }

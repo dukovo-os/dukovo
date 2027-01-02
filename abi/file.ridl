@@ -147,9 +147,10 @@ flags Seals: u32 {
 }
 
 /// The most watches one account's watch files may hold, together
-/// (Linux's fs.inotify.max_user_watches is larger; this is per account).
+/// (Linux's fs.inotify.max_user_watches is for a user; this is per
+/// account). Each is charged to the account's domain as it is made.
 /// (Since version 14, ADR 0615.)
-const WATCHES_MAX: u32 = 8192;
+const WATCHES_MAX: u32 = 65536;
 /// The most watch files one account may have made and not closed, as
 /// Linux's fs.inotify.max_user_instances is for a user. (Since version
 /// 18.)

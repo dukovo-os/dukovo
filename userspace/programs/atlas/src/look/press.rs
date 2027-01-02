@@ -37,11 +37,6 @@ pub enum Face {
     Framed,
     /// A step of the address, or the arrow between two.
     Step,
-    /// A round button that says what is looked for.
-    Chip {
-        /// It counts.
-        on: bool,
-    },
 }
 
 /// Something to press, built with [`press`].
@@ -226,12 +221,10 @@ impl<C: Commands> Widget<C> for Pressed<C> {
             }
             Face::Framed => edge(painter, bounds, STEP_CORNER, cx.color(Token::Border)),
             Face::Sign | Face::Step => {}
-            Face::Chip { on } => chip(cx, painter, bounds, on, lit),
         }
         cx.paint_child(0, painter);
         if cx.ringed() {
             let corner = match self.press.face {
-                Face::Chip { .. } => bounds.height() / 2.0,
                 Face::Tab { .. } => TAB_CORNER,
                 Face::Sign | Face::Framed | Face::Step => STEP_CORNER,
             };
@@ -261,13 +254,10 @@ impl<C: Commands> Widget<C> for Pressed<C> {
         node.set_role(match (self.press.face, self.press.opens) {
             (Face::Tab { .. }, _) => Role::Tab,
             (_, Some(_)) => Role::PopupButton,
-            (Face::Chip { .. }, _) => Role::ToggleButton,
             _ => Role::Button,
         });
-        match self.press.face {
-            Face::Tab { shown: true } => node.set_state(State::Selected),
-            Face::Chip { on: true } => node.set_state(State::Checked),
-            _ => {}
+        if self.press.face == (Face::Tab { shown: true }) {
+            node.set_state(State::Selected);
         }
         if let Some(open) = self.press.opens {
             node.set_state(if open { State::Expanded } else { State::Collapsed });
@@ -317,29 +307,6 @@ fn tab(cx: &PaintCx<'_>, painter: &mut Painter<'_>, rect: Rect, shown: bool, lit
             }
         }
     });
-}
-
-/// The ground of a round button, filled where it is `on`.
-fn chip(cx: &PaintCx<'_>, painter: &mut Painter<'_>, rect: Rect, on: bool, lit: bool) {
-    let corner = rect.height() / 2.0;
-    let shape = RoundedRect::new(rect, corner);
-    let (fill, line) = match (cx.scheme(), on) {
-        (Scheme::Dark, true) => (Color::hex("#1d4a80"), Color::hex("#4c8fd6")),
-        (Scheme::Dark, false) => (cx.color(Token::Background), cx.color(Token::Border)),
-        (Scheme::Light, true) => (Color::hex("#c9e0fa"), Color::hex("#4a86c8")),
-        (Scheme::Light, false) => (cx.color(Token::Background), cx.color(Token::Border)),
-        (_, true) => (cx.color(Token::Background), cx.color(Token::Accent)),
-        (_, false) => (cx.color(Token::Background), cx.color(Token::Text)),
-    };
-    painter.fill(&shape, fill);
-    if lit && matches!(cx.scheme(), Scheme::Dark | Scheme::Light) {
-        painter.fill(&shape, Color::rgb8(110, 175, 240).with_alpha(0.2));
-    }
-    edge(painter, rect, corner, line);
-    if on && !matches!(cx.scheme(), Scheme::Dark | Scheme::Light) {
-        // Color alone does not say it: the line is twice as thick.
-        edge(painter, rect.inset(1.0), corner - 1.0, line);
-    }
 }
 
 /// What lights up under the pointer behind a step or a sign.

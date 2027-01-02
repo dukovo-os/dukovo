@@ -83,10 +83,12 @@ use radix_klog::{error, info, warn};
 use radix_mm::{FRAMES, Kmalloc, PAGE_SIZE};
 use radix_sync::{Mutex, Once, SpinLock};
 use radix_vfs::mount::{Location, OpenFlags, Vfs};
+use radix_vfs::tmpfs::{Payer, Tmpfs};
 use radix_vfs::writes::Writer;
 use radix_vfs::{Error, FileSystem, FsRef, Kind, NodeRef, Who, mem};
 
 use crate::Arch;
+use crate::domains::DomainRef;
 use crate::user::names::Identity;
 
 /// A file or directory object, shared.
@@ -1094,8 +1096,46 @@ const TMPFS_MODE: u16 = 0o1777;
 /// An empty tmpfs whose files may hold `max` bytes together, and whose
 /// root has `mode`. As on Linux, it may hold one file or directory for
 /// every two pages of memory.
-fn tmpfs(max: u64, mode: u16) -> radix_vfs::Result<radix_vfs::KArc<radix_vfs::tmpfs::Tmpfs>> {
-    radix_vfs::tmpfs::Tmpfs::new(max, FRAMES.managed_pages() / 2, mode)
+fn tmpfs(max: u64, mode: u16) -> radix_vfs::Result<radix_vfs::KArc<Tmpfs>> {
+    Tmpfs::new(max, FRAMES.managed_pages() / 2, mode)
+}
+
+/// The domain that the pages of a tmpfs's files are charged to.
+struct Pays(DomainRef);
+
+impl Payer for Pays {
+    fn charge(&self, pages: u64) -> radix_vfs::Result<()> {
+        self.0.charge(pages).map_err(|_| Error::NoSpace)
+    }
+
+    fn uncharge(&self, pages: u64) {
+        self.0.uncharge(pages);
+    }
+}
+
+/// A tmpfs on a mount in no tree, and its root (radix-directory(2)'s
+/// `temporary_filesystem`): an app's child has one as its `/tmp` (ADR 1472).
+/// Its files hold `size` bytes together, or half of memory if that is 0 or
+/// more than that, charged to `domain`, and it may hold a file or directory
+/// for each page of them.
+///
+/// # Errors
+///
+/// [`Error::NoMemory`] if the kernel's memory for it runs out.
+pub fn tmpfs_apart(
+    size: u64,
+    domain: DomainRef,
+) -> radix_vfs::Result<(NodeRef, radix_vfs::mount::MountRef)> {
+    const PAGE: u64 = PAGE_SIZE as u64;
+    let most = FRAMES.managed_pages() / 2;
+    let pages = match size.div_ceil(PAGE) {
+        0 => most,
+        pages => pages.min(most),
+    };
+    let payer: radix_vfs::KArc<dyn Payer> = mem::arc(Pays(domain))?;
+    let fs = Tmpfs::paid_by(Some(payer), pages * PAGE, pages, TMPFS_MODE)?;
+    let root = fs.root();
+    Ok((root, radix_vfs::mount::Mount::apart(fs_ref(fs)?, "tmpfs")?))
 }
 
 /// A filesystem, as the mount table takes it.

@@ -7,7 +7,7 @@
 use dukui::StatusPage;
 use dukui::format;
 use dukui::prelude::*;
-use file_kit::list::{Folder, Phase};
+use file_kit::list::{Folder, Only, Phase};
 use file_kit::menus::{Does, Line};
 use file_kit::names;
 use file_kit::phones;
@@ -173,6 +173,10 @@ pub fn nothing_here(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     let common = atlas.common.get();
     let phone = pane.path().and_then(|path| common.phone(path)).filter(|phone| !phone.is_open);
     let computer = pane.path().and_then(computer_of);
+    // A chooser for a folder lists nothing else, and there may be files.
+    let chooses = atlas.chooser.as_ref().map(|chooser| chooser.only());
+    let folders = matches!(chooses, Some(Only::Folders));
+    let only = |words| if folders { t!("atlas-no-folders") } else { words };
     let page = if pane.is_sifted() && !pane.sifted().is_empty() {
         status_page("edit-find", t!("atlas-search-nothing"))
     } else if let Some((title, below)) = phone.and_then(phones::words::closed) {
@@ -190,11 +194,11 @@ pub fn nothing_here(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
             .description(t!("atlas-shared-empty-why"))
     } else if rows.hidden_count() > 0 && !rows.shows_hidden() {
         let show = named(atlas, pane, Does::ShowHidden, t!("atlas-show-them"));
-        status_page("folder", t!("atlas-only-hidden"))
+        status_page("folder", only(t!("atlas-only-hidden")))
             .description(t!("atlas-only-hidden-count", count = rows.hidden_count()))
             .command(show)
     } else if rows.may().change && pane.was().is_none() {
-        let page = status_page("folder", t!("atlas-empty"));
+        let page = status_page("folder", only(t!("atlas-empty")));
         let new = named(atlas, pane, Does::NewFolder, t!("atlas-new-folder"));
         let page = page.command(new);
         if dukui::system::clipboard().has(DataKind::Files) {
@@ -203,7 +207,7 @@ pub fn nothing_here(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
             page
         }
     } else {
-        status_page("folder", t!("atlas-empty"))
+        status_page("folder", only(t!("atlas-empty")))
     };
     page.into_element()
 }

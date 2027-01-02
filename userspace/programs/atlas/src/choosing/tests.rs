@@ -10,12 +10,15 @@ use dukui::access::Role;
 use dukui::clipboard::ClipboardData;
 use dukui::drag::DropOperation;
 use dukui::prelude::*;
-use dukui::testing::{Modifiers, TestApp};
+use dukui::testing::{Direction, Modifiers, TestApp, Variants};
 use file_kit::search::Finder;
-use file_work::apps::{Along, Answer, Choose, Choosing, How, Kind, Manage, Recent, Refused};
+use file_work::apps::{
+    Along, Answer, Choose, Choosing, How, Kind, Manage, NotInPlace, Recent, Refused,
+};
 use file_work::ask::{self, Ask};
 use file_work::plan::{Act, Moment, Seen};
 use file_work::said::{self, Group};
+use file_work::split;
 use finding::ask::{Answer as Finds, Ask as Asks};
 use finding::class::Class;
 use finding::order::Why;
@@ -60,6 +63,16 @@ fn texts() -> Vec<Kind> {
 fn asks(how: How, kinds: Vec<Kind>) -> Choosing {
     let choose = Choose { how, kinds, title: None, window: "cards".into(), folder: None };
     Choosing { choose, app: Some(APP.into()), folder: None }
+}
+
+/// What docd says of a program that would work in the folder at `folder`.
+fn may(folder: &str) -> Answer {
+    let why = match split(folder) {
+        Some((_, "keys")) => NotInPlace::Keys,
+        Some((_, "link")) => NotInPlace::Link,
+        _ => return Answer::Ok,
+    };
+    Answer::Refused(Refused::InPlace(why))
 }
 
 /// The chooser that `asked` is for, and the docd behind it.
@@ -113,6 +126,7 @@ fn chooser_where(
         Ask::Manage(Manage::Along { .. }) => {
             vec![ask::Answer::App(Answer::Along(along.clone()))]
         }
+        Ask::Manage(Manage::MayChoose { folder, .. }) => vec![ask::Answer::App(may(folder))],
         Ask::Manage(Manage::Chosen { files, .. }) => vec![ask::Answer::App(takes(files))],
         Ask::Do(_) => vec![is_done(None, Vec::new())],
         _ => Vec::new(),
@@ -422,6 +436,160 @@ fn a_folder_to_read_is_chosen_the_same_way_and_the_window_says_what_is_given() {
     app.settle();
     assert_eq!(chosen(&docd), [home.path("documents/taxes")]);
 }
+
+const RUNS_LATER: &str = "What it changes there can run on your computer later: when you build or \
+                          start something in this folder, or use Git there.";
+const MEANS: &str = "What your choice means";
+const KEEPS: &str = "It keeps this folder until you take it back in Settings.";
+
+/// What such a folder means is said in the system's own words.
+#[test]
+fn before_a_program_works_in_a_folder_the_person_reads_what_that_means() {
+    let home = home();
+    let mut asked = asks(How::FolderInPlace, Vec::new());
+    asked.choose.title = Some("Choose a picture".into());
+    let (mut app, docd) = chooser(&home, asked);
+    app.find(Role::Dialog, "Choose a folder");
+    assert!(!app.has(Role::Dialog, "Choose a picture"), "not in the program's words");
+    app.double_click(Role::Row, "taxes");
+    app.settle();
+    app.find_containing(Role::Label, "will be able to change everything inside “taxes”.");
+    app.find(Role::Label, RUNS_LATER);
+    app.find(Role::Label, KEEPS);
+    app.check_accessibility();
+    app.find(Role::Group, MEANS).snapshot("chooser-in-place");
+    app.resize(420, 480);
+    app.settle();
+    let looks = Variants::DEFAULT
+        .union(Variants::one(Scheme::HighContrast, 100, Direction::LeftToRight))
+        .union(Variants::one(Scheme::Dark, 100, Direction::RightToLeft));
+    app.find(Role::Group, MEANS).snapshot_in("chooser-in-place-narrow", looks);
+    app.click(Role::Button, "Choose this folder");
+    app.settle();
+    assert_eq!(chosen(&docd), [home.path("documents/taxes")]);
+}
+
+/// The boot test `atlas-in-place` chooses with the same keys.
+#[test]
+fn a_folder_to_work_in_is_chosen_by_the_keyboard_alone() {
+    let home = home();
+    home.folder("documents/taxes/plans");
+    let (mut app, docd) = chooser(&home, asks(How::FolderInPlace, Vec::new()));
+    app.press("ctrl+l");
+    app.type_text(&home.path("documents/taxes"));
+    app.press("enter");
+    app.settle();
+    // Past the line between the places and the folder.
+    app.press("tab");
+    app.press("tab");
+    assert_eq!(app.focused().expect("the button").text(), "Choose this folder");
+    app.press("enter");
+    app.settle();
+    assert_eq!(chosen(&docd), [home.path("documents/taxes")]);
+}
+
+#[test]
+fn an_empty_folder_to_work_in_is_chosen_by_the_keyboard_alone() {
+    let home = home();
+    home.write("documents/taxes/2025.txt", "Paid");
+    let (mut app, docd) = chooser(&home, asks(How::FolderInPlace, Vec::new()));
+    app.press("ctrl+l");
+    app.type_text(&home.path("documents/taxes"));
+    app.press("enter");
+    app.settle();
+    app.find(Role::Heading, "No folders here");
+    // "New folder", the line between the places and the folder, the button.
+    for _ in 0..3 {
+        app.press("tab");
+    }
+    assert_eq!(app.focused().expect("the button").text(), "Choose this folder");
+    app.press("enter");
+    app.settle();
+    assert_eq!(chosen(&docd), [home.path("documents/taxes")]);
+}
+
+/// Why the folder can't be chosen stands over the button, so no tip says it
+/// again over that line, and one Escape goes to the window.
+#[test]
+fn escape_closes_the_window_while_the_pointer_is_on_the_button_that_is_off() {
+    let home = home();
+    home.folder("documents/keys");
+    let (mut app, docd) = chooser(&home, asks(How::FolderInPlace, Vec::new()));
+    app.click(Role::Row, "keys");
+    app.settle();
+    app.hover(Role::Button, "Choose this folder");
+    app.advance(Duration::from_secs(1));
+    app.press("escape");
+    app.settle();
+    got_nothing(&docd);
+    assert_eq!(app.windows(), 0);
+}
+
+/// The button is off, and one line says why.
+#[test]
+fn a_folder_that_no_program_works_in_cannot_be_chosen_for_it() {
+    let home = home();
+    home.folder("documents/keys");
+    home.folder("documents/taxes/plans");
+    std::os::unix::fs::symlink(home.path("documents/taxes/plans"), home.path("documents/link"))
+        .expect("a link");
+    let (mut app, docd) = chooser(&home, asks(How::FolderInPlace, Vec::new()));
+    for (name, why) in [
+        (
+            "keys",
+            "This folder holds keys, or files that programs start from. Choose another, or one in it \
+             that has none.",
+        ),
+        ("link", "This is a link. Choose the folder it leads to."),
+    ] {
+        app.click(Role::Row, name);
+        app.settle();
+        app.find(Role::Label, why);
+        assert!(!app.has(Role::Label, RUNS_LATER), "one line alone");
+        assert!(!app.find(Role::Button, "Choose this folder").is_enabled(), "{name}");
+        if name == "keys" {
+            app.find(Role::Group, MEANS).snapshot("chooser-in-place-kept");
+        }
+    }
+    got_nothing(&docd);
+    app.click(Role::Row, "taxes");
+    app.settle();
+    app.find(Role::Label, KEEPS);
+    assert!(app.find(Role::Button, "Choose this folder").is_enabled());
+}
+
+#[test]
+fn what_is_found_as_the_folder_is_looked_through_is_said_and_another_can_be_chosen() {
+    let home = home();
+    home.folder("documents/plans");
+    let (goes, waits) = std::sync::mpsc::channel::<()>();
+    let (mut app, docd) =
+        chooser_where(&home, asks(How::FolderInPlace, Vec::new()), Vec::new(), move |files| {
+            if files[0].ends_with("plans") {
+                return Answer::Ok;
+            }
+            waits.recv().expect("the test ended");
+            Answer::Refused(Refused::InPlace(NotInPlace::OtherName))
+        });
+    app.click(Role::Row, "taxes");
+    app.settle();
+    app.click(Role::Button, "Choose this folder");
+    app.find(Role::Label, "Looking through the folder…");
+    assert!(!app.find(Role::Button, "Choose this folder").is_enabled());
+    assert!(app.find(Role::Button, "Cancel").is_enabled());
+    goes.send(()).expect("docd waits");
+    until(&mut app, Role::Label, OTHER_NAME);
+    assert_eq!(chosen(&docd), [home.path("documents/taxes")]);
+    app.click(Role::Row, "plans");
+    app.settle();
+    assert!(!app.has(Role::Label, OTHER_NAME));
+    app.click(Role::Button, "Choose this folder");
+    app.settle();
+    assert_eq!(chosen(&docd), [home.path("documents/plans")]);
+}
+
+const OTHER_NAME: &str = "A file in this folder is also one of your keys or settings, under a \
+                          second name. Choose another folder.";
 
 /// Runs `app` until something with `role` is called `name`.
 fn until(app: &mut TestApp, role: Role, name: &str) {

@@ -635,7 +635,7 @@ struct ScrubProgress {
 }
 
 /// A directory.
-interface directory = 0x000b version 25 {
+interface directory = 0x000b version 26 {
     kind = directory;
     /// Opens the file or directory at `path` (`.` for this one) and puts
     /// a capability to it with `rights` in slot `to`. Returns what it is.
@@ -1651,4 +1651,20 @@ interface directory = 0x000b version 25 {
     /// 25, ADR 1482.)
     method without_sockets = 71 (to: slot) -> ()
         raises [no_such_slot, empty_slot, occupied, no_memory];
+    /// As `memory_filesystem`, but a tmpfs, as `/tmp` is: it holds
+    /// directories, symbolic links and all else that a tree does, and no
+    /// System V objects. Puts in slot `to` a capability to its root, acting
+    /// for this capability's name, with the read, write, copy and transfer
+    /// rights. Its root has mode 1777 and root as its owner. Its files hold
+    /// `size` bytes together at most, and half of memory if `size` is 0 or
+    /// more than that, and it may hold a file or directory for each page of
+    /// that. The pages of its files are charged to the resource domain in
+    /// slot `domain` as `memory_filesystem`'s are: a write for which the
+    /// domain has no room is no_space. It goes with the last capability to
+    /// it or to anything in it. Needs the write right on this directory,
+    /// and no other: only the capability reaches it. (Since version 26,
+    /// ADR 1472.)
+    method temporary_filesystem = 72 (to: slot, size: u64, domain: slot) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, occupied, no_memory,
+                denied];
 }

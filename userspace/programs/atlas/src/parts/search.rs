@@ -6,7 +6,6 @@
 
 use dukui::menu;
 use dukui::prelude::*;
-use dukui::style::Token;
 use file_kit::order::Group;
 use file_kit::places::Where;
 use file_kit::search::{KINDS, SIZES, Search, Within, class_words, kind_words, size_words};
@@ -14,15 +13,13 @@ use file_kit::search::{changes, when_words};
 
 use super::name_of;
 use crate::commands::{AtlasCommand, MenuOf};
-use crate::look::{Face, Ground, Sign, ground, press, sign};
+use crate::look::{Face, Ground, ground, press};
 use crate::pane::Pane;
 use crate::searching::{LeftOut, OnSearch, SearchField, says};
 use crate::window::Atlas;
 
 /// How wide the field is, in points.
 const WIDTH: f64 = 189.0;
-/// The signs on a button.
-const SIGN: f64 = 8.0;
 
 /// The field for what `pane` looks for.
 pub fn field(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
@@ -103,8 +100,7 @@ pub fn chips(atlas: &Atlas, pane: &Pane, search: &Search) -> Element<AtlasComman
 
 /// A button that is `on` or not.
 fn chip(on: bool, words: Text, command: AtlasCommand) -> Element<AtlasCommand> {
-    press(Face::Chip { on }, words.clone(), command)
-        .holds(text(words).single_line().padding(Inset::vertical(2.0).horizontal(9.0)))
+    filter_chip(words, on, command).into_element()
 }
 
 /// A button that offers one of several, and has the one that is chosen on
@@ -120,22 +116,17 @@ struct Choices {
 fn choices(pane: &Pane, choices: Choices) -> Element<AtlasCommand> {
     let id = pane.id();
     let Choices { words, chosen, takes_off, menu, offers } = choices;
-    let laid = |words: Text, sign| {
-        let line = row![text(words).single_line(), sign].spacing(5.0).align(Align::Center);
-        line.padding(Inset::vertical(2.0).horizontal(9.0))
-    };
     if let Some(chosen) = chosen {
-        return press(Face::Chip { on: true }, chosen.clone(), says(id, takes_off))
-            .holds(laid(chosen, sign(Sign::Cross, SIGN, Token::Text)));
+        return filter_chip(chosen, true, says(id, takes_off)).removable().into_element();
     }
     let lines = menu::Menu::untitled(|entries| {
         for (words, said) in offers {
             entries.push(item(AtlasCommand::choice(words, "edit-find", says(id, said))));
         }
     });
-    press(Face::Chip { on: false }, words.clone(), AtlasCommand::Opens(menu))
-        .opens(false)
-        .holds(laid(words, sign(Sign::Below, SIGN, Token::Text)))
+    filter_chip(words, false, AtlasCommand::Opens(menu))
+        .menu(false)
+        .into_element()
         .id(menu)
         .context_menu(lines)
 }

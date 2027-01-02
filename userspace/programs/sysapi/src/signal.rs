@@ -475,6 +475,25 @@ pub fn unblock(signals: &[c_int]) -> io::Result<()> {
     }
 }
 
+/// The calling thread's mask of blocked signals, with `signal` let through.
+///
+/// # Errors
+///
+/// EINVAL for a number that is no signal.
+pub(crate) fn mask_without(signal: c_int) -> io::Result<libc::sigset_t> {
+    let mut mask = set_of(&[])?;
+    // SAFETY: with no set given, pthread_sigmask changes nothing and writes
+    // the mask there is.
+    match unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), &raw mut mask) } {
+        0 => {}
+        errno => return Err(io::Error::from_raw_os_error(errno)),
+    }
+    // SAFETY: sigdelset writes the set it is given; it fails with EINVAL for
+    // a number that is no signal.
+    checked(unsafe { libc::sigdelset(&raw mut mask, signal) })?;
+    Ok(mask)
+}
+
 /// Unblocks every signal for the calling thread, as a shell's child does
 /// before it starts a program, which should not find any blocked that the
 /// shell blocked for itself.

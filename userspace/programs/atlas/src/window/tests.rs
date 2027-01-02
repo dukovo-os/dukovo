@@ -25,10 +25,12 @@ use crate::scratch::Scratch;
 use file_work::testing::{PATIENCE, Played};
 
 mod archives;
+mod branches;
 mod chosen;
 mod details;
 mod earlier;
 mod elsewhere;
+mod folder_lines;
 mod free_room;
 mod links;
 mod new_folders;

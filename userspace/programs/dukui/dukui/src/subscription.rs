@@ -14,13 +14,15 @@
 //!
 //! `changes` and `changed_keys` follow a model, `every` and `at` the clock
 //! (`runtime/timers.rs` keeps when each is due), `system::events` what
-//! changes of the system, and [`stream`], [`service`] and [`watch`] what
+//! changes of the system, and [`stream`], [`service`], [`watch`] and
+//! [`watch_tree`] what
 //! comes from outside the app, by tasks (`runtime/flows.rs`). A subscriber
 //! that hears nothing: the runtime's `read_subscriptions` is where one
 //! starts and stops.
 
 mod backoff;
 pub(crate) mod stream;
+mod watch_tree;
 
 use std::any::{Any, TypeId};
 use std::cell::Cell;
@@ -43,6 +45,7 @@ pub use backoff::Backoff;
 use futures_core::Stream;
 pub use stream::{Connection, Connects, Streaming, stream};
 use stream::{Flow, unboxed};
+pub use watch_tree::watch_tree;
 
 /// Holds the subscriptions a component or a model asks for now, for its
 /// commands `C`. `subscriptions![..]` builds one, as do `Subscriptions::none()` and

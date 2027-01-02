@@ -20,8 +20,8 @@ radix-abi = { path = "../../../kernel/abi" }
 # The registers and DMA memory of a card a driver program holds, as the
 # kernel's drivers reach theirs (ADR 0198).
 radix-hw = { path = "../../../kernel/lib/hw" }
-# For `watch::AsyncWatch`, which a program with tokio's runtime turns on.
-tokio = { version = "1.54.1", default-features = false, features = ["net"], optional = true }
+# For `watch::AsyncWatch` and `watch::AsyncWatchTree`, which a program with tokio's runtime turns on.
+tokio = { version = "1.54.1", default-features = false, features = ["net", "time"], optional = true }
 
 # macOS and Windows, where an app is previewed on a developer's computer.
 [target.'cfg(not(any(target_os = "linux", target_os = "radix")))'.dependencies]
@@ -36,7 +36,8 @@ rustix = { version = "1.1", default-features = false, features = ["std", "stdio"
 windows-sys = { version = "0.61.2", features = ["Win32_System_Console"] }
 
 [features]
-# `watch::AsyncWatch`, a file watch a task of tokio's runtime waits on.
+# `watch::AsyncWatch` and `watch::AsyncWatchTree`, watches a task of tokio's
+# runtime waits on.
 tokio = ["dep:tokio"]
 
 [dev-dependencies]

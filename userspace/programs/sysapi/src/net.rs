@@ -474,6 +474,22 @@ pub fn set_keepalive(socket: impl AsFd, on: bool) -> io::Result<()> {
     Ok(())
 }
 
+/// Writes from `bytes` to `stream`, as write(2) does, and returns how many
+/// were taken. With the other end closed it only fails: SIGPIPE, at which a
+/// program that leaves the signal at its default would end, does not come.
+///
+/// # Errors
+///
+/// EPIPE when the other end is closed, and EAGAIN when a stream that does not
+/// block has no room.
+pub fn write_quietly(stream: &UnixStream, bytes: &[u8]) -> io::Result<usize> {
+    // SAFETY: send reads at most `bytes.len()` bytes from the slice.
+    let sent = unsafe {
+        libc::send(stream.as_raw_fd(), bytes.as_ptr().cast(), bytes.len(), libc::MSG_NOSIGNAL)
+    };
+    usize::try_from(sent).map_err(|_| io::Error::last_os_error())
+}
+
 /// A connection to the local socket at `path` that does not block, made
 /// at once or not at all, for a loop that must never wait, not even for a
 /// server that does not accept.
@@ -542,7 +558,7 @@ pub fn connect_beneath(folder: impl AsFd, path: &Path) -> io::Result<UnixStream>
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write;
+    use std::io::{self, Write};
     use std::os::fd::AsFd;
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::time::Duration;
@@ -550,10 +566,18 @@ mod tests {
     use super::{
         FDS_MAX, ReceiveFlags, connect_beneath, connect_now, name_of, peer_user, receive_message,
         receive_now, receive_with_fds, receive_with_fds_now, send_with_fds, set_int_option,
-        set_keepalive,
+        set_keepalive, write_quietly,
     };
     use crate::fd;
     use crate::poll::{PollFd, poll};
+
+    #[test]
+    fn a_write_to_a_closed_stream_only_fails() {
+        let (one, other) = UnixStream::pair().unwrap();
+        assert_eq!(write_quietly(&one, b"ab").unwrap(), 2);
+        drop(other);
+        assert_eq!(write_quietly(&one, b"ab").unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+    }
 
     #[test]
     fn the_user_at_the_other_end_is_the_one_who_connected() {

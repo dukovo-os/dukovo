@@ -180,7 +180,7 @@ fn the_buttons_say_how_far_and_for_what_it_looks() {
     let find = asked.lock().unwrap().pop().unwrap();
     assert_eq!(find.question.kinds, [Kind::Class(Class::Picture)]);
     // A press on it takes it off again.
-    assert_eq!(asked_after(&mut app, &asked, (Role::ToggleButton, "Pictures")).question.kinds, []);
+    assert_eq!(asked_after(&mut app, &asked, (Role::Button, "Pictures")).question.kinds, []);
     // What was left out is looked through, too.
     assert!(asked_after(&mut app, &asked, (Role::Button, "Look there too")).hidden);
     app.expect_none(Role::Button, "Look there too");

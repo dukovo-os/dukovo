@@ -108,6 +108,8 @@ pub struct Atlas {
     pub(crate) asker: Asker,
     /// Whose pictures it asked for last.
     pub(crate) pictures: Vec<Wanted>,
+    /// The folders whose branches it asked for last.
+    pub(crate) folders: Vec<String>,
     /// What is asked before anything else.
     pub(crate) question: Option<Question>,
     /// What came to be asked while that is open, for when it is answered.
@@ -184,6 +186,7 @@ impl Atlas {
             working: Working::default(),
             asker: Asker::default(),
             pictures: Vec::new(),
+            folders: Vec::new(),
             question: None,
             questions: VecDeque::new(),
             sheet: None,
@@ -566,6 +569,7 @@ impl Component for Atlas {
         self.read_moments(cx);
         self.follow_lately();
         self.show_pictures(cx);
+        self.show_branches(cx);
         self.follow_chosen(cx);
         self.lay_photos(cx);
         self.follow_choice(cx);
@@ -580,6 +584,7 @@ impl Component for Atlas {
         for pane in self.halves().iter().filter(|pane| pane.photos.is_some()) {
             self.read_ledger(pane.id(), cx);
         }
+        self.ask_may(cx);
     }
 
     fn command_state(&self, command: &AtlasCommand) -> CommandState {

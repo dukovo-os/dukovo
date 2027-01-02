@@ -51,6 +51,8 @@ pub(crate) fn window(atlas: &Atlas, chooser: &Chooser) -> Element<AtlasCommand> 
 
 fn title(chooser: &Chooser) -> Text {
     match (&chooser.title, &chooser.how) {
+        // No words of the program's stand over what it asks for here.
+        (_, How::FolderInPlace) => t!("atlas-chooser-folder"),
         (Some(title), _) => Text::data(&format::file_name(title)),
         (None, How::One) => t!("atlas-chooser-one"),
         (None, How::Many) => t!("atlas-chooser-many"),
@@ -152,20 +154,25 @@ fn foot(atlas: &Atlas, chooser: &Chooser) -> Element<AtlasCommand> {
     let last = match &chooser.foot {
         Foot::Replace(taken) => question(atlas, taken),
         Foot::Buttons | Foot::Sent => {
-            let gets = gets(atlas, chooser, &common).map(|gets| text(gets).caption());
+            let gets = lines(atlas, chooser, &common).into_iter().enumerate();
+            let gets = col(gets.map(|(at, line)| text(line).caption().key(at)));
             let accepts = match chooser.how {
                 How::One | How::Many => Accepts::Files,
-                How::Folder | How::FolderToRead => Accepts::Folder,
+                How::Folder | How::FolderToRead | How::FolderInPlace => Accepts::Folder,
                 How::Save(_) => Accepts::Save,
             };
-            row![
-                col![gets].width(Length::Fill),
-                button(says(OnChoosing::Accept(accepts))).primary(),
-                button(says(OnChoosing::Cancel)),
-            ]
-            .spacing(Space::Related)
-            .align(Align::Center)
-            .into_element()
+            let accept = button(says(OnChoosing::Accept(accepts))).primary();
+            let cancel = button(says(OnChoosing::Cancel));
+            if chooser.how == How::FolderInPlace {
+                // What there is to read has the whole width, above the press.
+                let buttons = row![spacer(), accept, cancel].spacing(Space::Related);
+                let foot = col![gets, buttons].spacing(Space::Related);
+                return foot.accessible_name(t!("atlas-chooser-means"));
+            }
+            row![gets.width(Length::Fill), accept, cancel]
+                .spacing(Space::Related)
+                .align(Align::Center)
+                .into_element()
         }
     };
     col![name, kinds, last].spacing(Space::Related).into_element()
@@ -201,6 +208,19 @@ fn question(atlas: &Atlas, taken: &Taken) -> Element<AtlasCommand> {
     ];
     let content = content.spacing(Space::Related).align(Align::Center);
     ground(Ground::Asks, content.padding(Inset::vertical(7.0).horizontal(12.0)))
+}
+
+/// What stands beside the buttons. Before a program works in a folder of the
+/// person's they read what that means, or why it cannot.
+fn lines(atlas: &Atlas, chooser: &Chooser, common: &Common) -> Vec<Text> {
+    let gets = gets(atlas, chooser, common);
+    if chooser.how != How::FolderInPlace {
+        return gets.into_iter().collect();
+    }
+    if let Some(why) = atlas.cannot_accept() {
+        return vec![why];
+    }
+    gets.into_iter().chain([t!("atlas-chooser-runs-later"), t!("atlas-chooser-keeps")]).collect()
 }
 
 /// What the program gets, if it sees nothing else.

@@ -14,6 +14,14 @@ use std::path::Path;
 use crate::checked;
 use crate::fd::read;
 
+mod tree;
+
+#[cfg(feature = "tokio")]
+pub use tree::AsyncWatchTree;
+pub use tree::{LONGEST, QUIET, WatchTree};
+
+pub use crate::tree_change::TreeChange;
+
 // SAFETY: these are the C library's functions as sys/inotify.h declares
 // them, in glibc and in mlibc alike; the libc crate names them only for
 // Linux.
@@ -59,6 +67,10 @@ const HEADER: usize = 16;
 /// The room for a read: many changes, and always one with the longest
 /// name there is.
 const ROOM: usize = 4096;
+
+/// The most reads at once: as many as the 16,384 events take that the kernel
+/// keeps for a watch, each with a name of up to 47 bytes.
+const READS_MAX: usize = 256;
 
 /// Files and folders that are watched.
 #[derive(Debug)]
@@ -186,7 +198,9 @@ impl Watch {
     }
 
     /// The changes since it was last asked, in their order, none where
-    /// nothing changed. Never waits.
+    /// nothing changed. Never waits. While programs change files faster than
+    /// this reads, it gives what there is so far, and its descriptor still has
+    /// some to read.
     ///
     /// # Errors
     ///
@@ -194,14 +208,15 @@ impl Watch {
     pub fn changes(&self) -> io::Result<Vec<Changed>> {
         let mut found = Vec::new();
         let mut room = [0; ROOM];
-        loop {
+        for _ in 0..READS_MAX {
             match read(self.fd.as_fd(), &mut room) {
                 Ok(count) => parse(&room[..count], &mut found),
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(found),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
                 Err(error) => return Err(error),
             }
         }
+        Ok(found)
     }
 }
 

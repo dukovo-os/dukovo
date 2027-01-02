@@ -62,6 +62,27 @@ impl Dir {
         owned(unsafe { libc::open(path.as_ptr(), flags) }).map(Dir)
     }
 
+    /// Opens the folder at `path`, a whole one, through no link at all: who
+    /// writes to a folder on the way leads nobody elsewhere by it.
+    ///
+    /// # Errors
+    ///
+    /// `ErrorKind::InvalidInput` for a path that does not start with a `/` or
+    /// goes up, ELOOP or ENOTDIR for one with a link in it or that is no
+    /// folder.
+    pub fn open_through_none(path: &str) -> io::Result<Dir> {
+        let steps = path.strip_prefix('/').ok_or(io::ErrorKind::InvalidInput)?;
+        let mut steps = steps.split('/').filter(|step| !step.is_empty()).peekable();
+        let mut folder = Dir::open("/")?;
+        while let Some(step) = steps.next() {
+            // One on the way may be closed to who passes through it.
+            let on_the_way = if steps.peek().is_some() { libc::O_PATH } else { 0 };
+            let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+            folder = folder.open_with(step, flags | on_the_way, 0).map(Dir)?;
+        }
+        Ok(folder)
+    }
+
     /// Opens `name` beneath it, without following a link, and without
     /// waiting for a named pipe's writer: a descriptor to read, for a
     /// folder or a file.
@@ -1004,6 +1025,32 @@ mod tests {
         let mut names = dir.into_names().unwrap();
         names.sort();
         assert_eq!(names, ["a", "b"]);
+        std::fs::remove_dir_all(&path).unwrap();
+    }
+
+    #[test]
+    fn a_folder_opens_by_its_path_and_through_no_link() {
+        let (path, _) = scratch("through-none");
+        let path = path.canonicalize().unwrap();
+        std::fs::create_dir_all(path.join("work/in")).unwrap();
+        std::fs::write(path.join("file"), "").unwrap();
+        std::os::unix::fs::symlink("work", path.join("link")).unwrap();
+        let open = |name: &str| Dir::open_through_none(path.join(name).to_str().unwrap());
+        let same_as = |name: &str| {
+            let there = std::fs::metadata(path.join(name)).unwrap();
+            std::os::unix::fs::MetadataExt::ino(&there)
+        };
+        assert_eq!(open("work/in").unwrap().stat().unwrap().st_ino, same_as("work/in"));
+        assert_eq!(open("work//in/").unwrap().stat().unwrap().st_ino, same_as("work/in"));
+        // It is open to read, not only to name.
+        assert_eq!(open("work").unwrap().names().unwrap(), ["in"]);
+        for name in ["link", "link/in", "file", "none"] {
+            open(name).unwrap_err();
+        }
+        for path in ["", "work", "/../etc", "/a/../b"] {
+            Dir::open_through_none(path).unwrap_err();
+        }
+        Dir::open_through_none("/").unwrap();
         std::fs::remove_dir_all(&path).unwrap();
     }
 
