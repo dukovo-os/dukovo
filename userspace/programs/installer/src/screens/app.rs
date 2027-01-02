@@ -1469,7 +1469,7 @@ impl App {
             Some(Encryption { pin: None, .. }) => "review-encrypted-tpm",
             Some(_) => "review-encrypted-pin",
         };
-        rows.push(Row::Text(messages::text(encrypted), Look::Plain));
+        rows.push(Row::Text(label("review-encrypt", messages::text(encrypted)), Look::Plain));
         rows.push(Row::Text(
             label(
                 "review-install",
