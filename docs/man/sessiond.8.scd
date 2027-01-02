@@ -253,10 +253,20 @@ server *sign-out* on the link. The window server closes its windows and
 answers *sign-out ready* when none holds unsaved work. It answers *sign-out
 canceled* if the person cancels. sessiond then sends *authd*
 *end-screen-session*. *authd* ends the processes of the session, and
-sessiond shows the tiles. *session end* _N_ and the end of an account
-send *sign-out forced*, after which the session ends whatever is open.
-A window that holds unsaved work makes the window server show its
-sign-out sheet, say *sign-out held*, and wait for the person (ADR 1129).
+sessiond shows the tiles. A window that holds unsaved work makes the window
+server show its sign-out sheet, say *sign-out held*, and wait for the person
+(ADR 1129).
+
+*session end* _N_ sends *sign-out forced*, which nothing can hold: the
+programs are told, windowd answers *sign-out ready* once their windows are
+closed or after 5 seconds, and a session whose window server does not answer
+is ended after 6. A session whose person is past their hours ends at once,
+as its programs are paused.
+
+The same happens to every session when the machine shuts down or restarts,
+whoever asked for it: *spark*(8) says so before it stops the first service,
+and goes on once the last session has ended, or after 10 seconds. An account
+that *authd* ends is not waited for: its processes end at once.
 
 While a job of the person's file service still copies, moves or deletes, and
 the session is their last, whose end would stop it, sessiond asks first, over
@@ -723,7 +733,7 @@ Who asks is what the kernel says of the connection (*socket_peer*).
 	the session opened, or *-*.
 
 *end* _N_
-	Root. Ends session _N_ as forced.
+	Root. Ends session _N_ as forced (*SIGNING OUT*).
 
 *start* _NAME_
 	Root. Opens _NAME_'s session with no password, as *session start*

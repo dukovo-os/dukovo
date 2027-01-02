@@ -36,6 +36,11 @@ pub const GIVE_BACK_WITHIN: u64 = 500_000_000;
 /// nanoseconds, before the session is ended (SES-102).
 pub const UP_WITHIN: u64 = 15_000_000_000;
 
+/// How long a session has for a sign-out that nothing may hold, in
+/// nanoseconds, before it is ended whatever its window server says. A
+/// window server that answers waits for the programs for 5 seconds.
+pub const FORCED_WITHIN: u64 = 6_000_000_000;
+
 /// The text consoles a session may ask for.
 pub const CONSOLES: std::ops::RangeInclusive<u32> = 1..=6;
 
@@ -90,6 +95,8 @@ pub struct Session {
     pub inhibits: BTreeSet<u32>,
     /// Whether it is signing out, and so waits for `sign-out ready`.
     pub signing_out: bool,
+    /// When it is ended, if nothing may hold its sign-out.
+    pub ends_at: Option<u64>,
     /// The processes of the terminals authd started in it, the oldest
     /// first, which a window server that starts again is told of.
     pub terminals: Vec<u64>,
@@ -423,7 +430,8 @@ impl Sessions {
     pub fn due(&self) -> Option<u64> {
         let opening = self.sessions.values().filter_map(|session| match session.phase {
             Phase::Opening(since) => Some(since.saturating_add(UP_WITHIN)),
-            _ => None,
+            Phase::Ending => None,
+            Phase::Up | Phase::Restarting => session.ends_at,
         });
         // A loan asked back is taken back when its time is up, but not
         // while the raise is sessiond's, which ends it otherwise.
@@ -446,6 +454,7 @@ impl Sessions {
             look: None,
             inhibits: BTreeSet::new(),
             signing_out: false,
+            ends_at: None,
             terminals: Vec::new(),
             programs: Vec::new(),
         };
@@ -485,6 +494,7 @@ impl Sessions {
             look: None,
             inhibits: BTreeSet::new(),
             signing_out: false,
+            ends_at: None,
             terminals: Vec::new(),
             programs: Vec::new(),
         });
@@ -660,7 +670,11 @@ impl Sessions {
                 session.phase = Phase::Ending;
                 done.push(Do::End(number, false));
             }
-            Says::SignOutCanceled if session.signing_out => session.signing_out = false,
+            // The person's Cancel may cross a sign-out that nothing may
+            // hold, which goes on.
+            Says::SignOutCanceled if session.signing_out => {
+                session.signing_out = session.ends_at.is_some();
+            }
             // Its sheet asks the person, who takes the time they need.
             Says::SignOutHeld if session.signing_out => {}
             Says::SignOutReady | Says::SignOutHeld | Says::SignOutCanceled => {
@@ -751,9 +765,10 @@ impl Sessions {
         done
     }
 
-    /// Session `number` is to sign out; a forced sign-out may not be
-    /// held. The window server says `sign-out ready` when it may end.
-    pub fn sign_out(&mut self, number: Number, forced: bool) -> Vec<Do> {
+    /// Session `number` is to sign out, from `now` on. The window server
+    /// says `sign-out ready` when it may end. Nothing holds a `forced`
+    /// sign-out: the session ends [`FORCED_WITHIN`] later at the latest.
+    pub fn sign_out(&mut self, number: Number, forced: bool, now: u64) -> Vec<Do> {
         let Some(session) = self.sessions.get_mut(&number) else { return Vec::new() };
         if session.phase == Phase::Ending {
             return Vec::new();
@@ -764,11 +779,15 @@ impl Sessions {
             return vec![Do::End(number, forced)];
         }
         session.signing_out = true;
+        if forced && session.ends_at.is_none() {
+            session.ends_at = Some(now.saturating_add(FORCED_WITHIN));
+        }
         vec![Do::Say(number, Said::SignOut { forced })]
     }
 
-    /// Session `number` is to end at once, as `session end` and a
-    /// window server that never came up end it.
+    /// Session `number` is to end at once, as one does whose window
+    /// server never came up, or whose programs are paused and so can save
+    /// nothing.
     pub fn end(&mut self, number: Number, now: u64) -> Vec<Do> {
         let Some(session) = self.sessions.get_mut(&number) else { return Vec::new() };
         if session.phase == Phase::Ending {
@@ -959,7 +978,9 @@ impl Sessions {
             // The layer says EVENT_FRONT, which ends the loan.
             self.asked_back = Some((Why::Lock, u64::MAX));
         }
-        for (number, _) in self.late(now) {
+        let over = self.sessions.values().filter(|s| s.ends_at.is_some_and(|at| at <= now));
+        let over: Vec<Number> = over.map(|s| s.number).collect();
+        for number in self.late(now).into_iter().map(|(number, _)| number).chain(over) {
             done.extend(self.end(number, now));
         }
         done
@@ -1590,10 +1611,13 @@ mod tests {
     #[test]
     fn signing_out_waits_for_the_window_server_and_ends_the_session() {
         let mut sessions = ana_in_front();
-        assert_eq!(sessions.sign_out(40, false), [Do::Say(40, Said::SignOut { forced: false })]);
+        assert_eq!(
+            sessions.sign_out(40, false, 9 * S),
+            [Do::Say(40, Said::SignOut { forced: false })]
+        );
         assert_eq!(sessions.said(40, Says::SignOutCanceled, 10 * S).unwrap(), []);
         assert!(sessions.said(40, Says::SignOutReady, 10 * S).is_err());
-        sessions.sign_out(40, false);
+        sessions.sign_out(40, false, 10 * S);
         let done = sessions.said(40, Says::SignOutReady, 11 * S).unwrap();
         assert_eq!(done[0], Do::End(40, false));
         assert_eq!(done[1], Do::Say(40, Said::GiveBack(Why::Switch)));
@@ -1603,9 +1627,33 @@ mod tests {
     }
 
     #[test]
+    fn a_sign_out_that_nothing_may_hold_ends_the_session_when_its_time_is_over() {
+        let forced = [Do::Say(40, Said::SignOut { forced: true })];
+        let mut sessions = ana_in_front();
+        assert_eq!(sessions.sign_out(40, true, 10 * S), forced);
+        assert_eq!(sessions.due(), Some(10 * S + FORCED_WITHIN));
+        // A second one takes no longer, and no Cancel ends it.
+        assert_eq!(sessions.sign_out(40, true, 12 * S), forced);
+        assert_eq!(sessions.said(40, Says::SignOutCanceled, 12 * S).unwrap(), []);
+        assert_eq!(sessions.tick(10 * S + FORCED_WITHIN - 1), []);
+        assert_eq!(sessions.tick(10 * S + FORCED_WITHIN)[0], Do::End(40, true));
+        assert!(!sessions.tick(20 * S).contains(&Do::End(40, true)), "it is ended once");
+        // A window server that answers ends it as any sign-out.
+        let mut sessions = ana_in_front();
+        sessions.sign_out(40, true, 10 * S);
+        let done = sessions.said(40, Says::SignOutReady, 11 * S).unwrap();
+        assert_eq!(done[0], Do::End(40, false));
+        // One that starts again has no time to ask the programs anew.
+        let mut sessions = ana_in_front();
+        sessions.sign_out(40, true, 10 * S);
+        sessions.layer(Layer::BorrowerEnded, 11 * S);
+        assert!(sessions.tick(10 * S + FORCED_WITHIN).contains(&Do::End(40, true)));
+    }
+
+    #[test]
     fn a_sign_out_s_sheet_keeps_the_front_until_the_person_answered() {
         let mut sessions = ana_in_front();
-        sessions.sign_out(40, false);
+        sessions.sign_out(40, false, 10 * S);
         assert_eq!(sessions.said(40, Says::SignOutHeld, 10 * S).unwrap(), []);
         assert_eq!(sessions.front(), Some(40));
         assert!(!sessions.may_prompt(40), "no prompt comes over the sheet");
@@ -1623,7 +1671,7 @@ mod tests {
     #[test]
     fn a_window_server_that_starts_again_has_no_sign_out_to_answer() {
         let mut sessions = ana_in_front();
-        sessions.sign_out(40, false);
+        sessions.sign_out(40, false, 10 * S);
         sessions.said(40, Says::SignOutHeld, 10 * S).unwrap();
         sessions.layer(Layer::BorrowerEnded, 11 * S);
         sessions.layer(Layer::Front, 11 * S);

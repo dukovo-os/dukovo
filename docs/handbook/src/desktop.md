@@ -950,9 +950,10 @@ and its title. The sheet has the keys and the mouse while it shows.
 A program that does not answer in five seconds is treated as one that
 cannot be asked, and its windows are listed. A program with something
 unsaved in one window may leave its other windows open as well: the sheet
-does not list those. When the system ends the session for a shutdown,
-there is no sheet: the programs are told, and the session ends a few
-seconds later whatever is open.
+does not list those. When the computer shuts down or restarts for another
+reason, such as `shutdown` in a terminal, an update at night or Restart at
+the lock screen, there is no sheet: the programs are told, and the session
+ends a few seconds later whatever is open.
 
 ## Confirming it is you
 

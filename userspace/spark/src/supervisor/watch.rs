@@ -27,7 +27,7 @@ use alloc::vec::Vec;
 
 use radix_rt::println;
 
-use super::{Connection, MS, SECOND, Shutdown, State, Supervisor, ending, now};
+use super::{Connection, MS, SECOND, State, Supervisor, ending, now};
 
 /// The most watches at once.
 pub(super) const WATCHES_MAX: usize = 4;
@@ -223,7 +223,7 @@ impl Supervisor {
         }
         let service = &self.services[watch.index];
         let name = &service.spec.name;
-        if matches!(self.shutdown, Some(Shutdown::Stopping { .. })) {
+        if self.shuts_down().is_some() {
             return Some(String::from("error: the machine is shutting down\n"));
         }
         if time >= watch.until {

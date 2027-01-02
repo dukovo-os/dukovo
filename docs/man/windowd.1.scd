@@ -2230,22 +2230,23 @@ programs and waits for them to close their windows, as far as the
 person may still say no.
 
 Each program that has a *dukovo_session_v1* object (*THE SESSION OBJECT*)
-is sent *signing_out* with a serial of this sign-out. Each toplevel of
-a program that has none is sent xdg-shell's *close*. A program closes
-its windows and says *unsaved* for each that holds the sign-out, then
-*done*. windowd waits until every session object has said *done* and no
-toplevel is open but those that hold the sign-out, and for at most 5
+is sent *signing_out* with a serial of this sign-out. Each toplevel of a
+program that has none is sent xdg-shell's *close*. A program closes its
+windows and says *unsaved* for each that holds the sign-out, then *done*.
+windowd waits until every session object has said *done* and no toplevel
+is open but those that hold the sign-out and the others of their
+programs, which may stay open until the person chose, and for at most 5
 seconds. Then, if no toplevel is open, it says *sign-out ready* to
 *sessiond*, which ends the session.
 
 Otherwise windowd shows the *sign-out sheet* over the desktop, its own
 panel as the list of windows is, and it has the keys and the pointer
 while it shows. It says *These windows have unsaved work*, then a row for
-each window that holds the sign-out and each toplevel still open, with
-the name of its program, the window's title and *Show*, then *Sign out
-anyway* and *Cancel*. Cancel has the keys first, and Esc is Cancel. A
-press beside the sheet does nothing. The screen reader reads it as it
-reads the window menu.
+each window that holds the sign-out and each toplevel still open of a
+program that holds it with no window, with the name of its program, the
+window's title and *Show*, then *Sign out anyway* and *Cancel*. Cancel
+has the keys first, and Esc is Cancel. A press beside the sheet does
+nothing. The screen reader reads it as it reads the window menu.
 
 - *Show* ends the sign-out, tells each session object *sign_out_canceled*
   and *sessiond* *sign-out canceled*, and brings that window to the front
@@ -2259,9 +2260,9 @@ A *sign-out* that arrives while another runs begins again with a new
 serial, and what a program says of an old serial is ignored.
 
 A sign-out that nothing may hold (*sign-out forced*, from *session end*
-or a shutdown) is told to the programs with *forced* set, and windowd
-says nothing more: the session ends a few seconds later whatever is open,
-and no sheet shows.
+or a shutdown) is told to the programs with *forced* set, and no sheet
+shows. windowd says *sign-out ready* once every session object has said
+*done* and no toplevel is open, or after 5 seconds whatever is open.
 
 # THE SESSION OBJECT
 

@@ -18,9 +18,10 @@ shutdown - stop the system, now or later
 # DESCRIPTION
 
 shutdown asks Spark, over its control socket _/system/live/spark/control_
-(*spark*(8)), to stop the system at _time_: Spark stops the services,
-the most recently started group first, and then powers the machine
-off, restarts it or halts it. The Radix kernel writes back every
+(*spark*(8)), to stop the system at _time_: Spark has the people at the
+screens signed out, which nobody can hold (*sessiond*(8)), stops the
+services, the most recently started group first, and then powers the
+machine off, restarts it or halts it. The Radix kernel writes back every
 filesystem's changes before the machine goes (*radix-power*(2)).
 
 _time_ is *now*, *+*_minutes_ from now, or _hh_:_mm_, the next time the

@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! What is said at Spark's power socket (spark(8), ADR 1182): who puts the
-//! machine to sleep, who hears of it before and after, and who keeps it
-//! awake.
+//! machine to sleep, who hears of it before and after, who keeps it awake,
+//! and who hears that it is about to shut down.
 //!
 //! A client writes one [`Request`] on a line. `sleep` is answered once the
 //! machine is awake again, by [`woke`]'s line or an `error:`. `awake` is
@@ -36,6 +36,11 @@ pub const WHY_MOST: usize = 200;
 /// sleeps without the word of those that have not, in seconds.
 pub const READY_WITHIN: u64 = 5;
 
+/// How long Spark waits for the watchers to get ready before it stops the
+/// services for a shutdown, a restart or a halt, in seconds. What a person
+/// has open closes in that time.
+pub const SHUT_DOWN_WITHIN: u64 = 10;
+
 /// How long a watcher that hears the power button has to take a press
 /// before Spark powers the machine off for it, in seconds.
 pub const TAKEN_WITHIN: u64 = 3;
@@ -45,8 +50,8 @@ pub const TAKEN_WITHIN: u64 = 3;
 pub enum Request {
     /// `sleep [for=SECONDS] [idle]`.
     Sleep(Sleep),
-    /// `watch [button]`: to hear when the machine sleeps and wakes, and
-    /// with `button` each press of the power button.
+    /// `watch [button]`: to hear when the machine sleeps, wakes and shuts
+    /// down, and with `button` each press of the power button.
     Watch {
         /// Whether the presses of the power button go to it.
         button: bool,
@@ -212,6 +217,10 @@ pub enum Event {
     /// The power button was pressed: the watcher answers [`Reply::Taken`]
     /// within [`TAKEN_WITHIN`] and decides what it does.
     Button,
+    /// The machine is about to power off, restart or halt, and every
+    /// service runs yet: the watcher does what it must first and answers
+    /// [`Reply::Ready`], within [`SHUT_DOWN_WITHIN`]. Nothing calls it off.
+    ShutDown,
 }
 
 impl Event {
@@ -221,6 +230,7 @@ impl Event {
         match words[..] {
             ["sleep"] => Some(Event::Sleep),
             ["button"] => Some(Event::Button),
+            ["shut-down"] => Some(Event::ShutDown),
             ["woke"] => Some(Event::Woke(None)),
             ["woke", reason, seconds] => {
                 Some(Event::Woke(Some((Woken::named(reason)?, seconds.parse().ok()?))))
@@ -235,6 +245,7 @@ impl Display for Event {
         match self {
             Event::Sleep => f.write_str("sleep"),
             Event::Button => f.write_str("button"),
+            Event::ShutDown => f.write_str("shut-down"),
             Event::Woke(None) => f.write_str("woke"),
             Event::Woke(Some((woken, seconds))) => write!(f, "woke {} {seconds}", woken.word()),
         }
@@ -244,7 +255,7 @@ impl Display for Event {
 /// What a watcher answers, as a line of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reply {
-    /// The machine may sleep: `ready [low=PERCENT]`.
+    /// The machine may sleep or shut down: `ready [low=PERCENT]`.
     Ready {
         /// How many percent of its battery wake it when no charger is
         /// plugged in, as the watcher does something then; 0 for none.
@@ -414,7 +425,8 @@ mod tests {
     #[test]
     fn an_event_and_a_reply_read_as_they_are_written() {
         let woke = Woken::ALL.map(|woken| Event::Woke(Some((woken, 90))));
-        for event in [Event::Sleep, Event::Button, Event::Woke(None)].into_iter().chain(woke) {
+        let plain = [Event::Sleep, Event::Button, Event::ShutDown, Event::Woke(None)];
+        for event in plain.into_iter().chain(woke) {
             assert_eq!(Event::parse(&event.to_string()), Some(event));
         }
         assert_eq!(Event::parse("woke bell 3"), None);

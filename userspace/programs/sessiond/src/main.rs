@@ -561,6 +561,7 @@ impl Sessiond {
                 link.read_by(readers);
             }
             self.ready_to_sleep(now);
+            self.ready_to_shut_down(now);
             self.say_who_is_there();
             self.speak(now);
             self.draw(now);
@@ -1455,7 +1456,12 @@ impl Sessiond {
 
     /// Session `number` ended `how`, at `now`.
     fn ended(&mut self, number: Number, how: Ended, now: u64) {
-        let name = self.sessions.get(number).map(|session| session.name.clone());
+        let session = self.sessions.get(number);
+        let name = session.map(|session| session.name.clone());
+        // authd only hears that its programs were hung up, as they are for
+        // a person who signs out.
+        let forced = how == Ended::SignedOut && session.is_some_and(|s| s.ends_at.is_some());
+        let how = if forced { Ended::Forced } else { how };
         if name.is_some() {
             eprintln!("sessiond: session {number} ended: {}", how.word());
             self.followers.tell(&format!("ended {number}"));
@@ -1669,8 +1675,7 @@ impl Sessiond {
                 Answer::Refused(format!("there is no screen session {number}"))
             }
             Asking::End(number) => {
-                let done = self.sessions.end(number, now);
-                self.perform(done, now);
+                self.end_session(number, now);
                 Answer::Done(String::new())
             }
             Asking::Show if peer.kind != Some(LoginKind::Console) => {
@@ -2557,7 +2562,7 @@ impl Sessiond {
             Leaving::ShutDown => Some(PowerItem::ShutDown),
             Leaving::Restart => Some(PowerItem::Restart),
         };
-        let done = self.sessions.sign_out(number, false);
+        let done = self.sessions.sign_out(number, false, now);
         self.perform(done, now);
         let Some(item) = item else { return };
         // While the work ran, someone else may have signed in.
@@ -2567,6 +2572,18 @@ impl Sessiond {
         } else {
             self.going = Some(Going::after(number, item, now));
         }
+    }
+
+    /// Ends session `number`, which nobody may hold, from `now` on: its
+    /// programs are told and have a few seconds to keep what is unsaved. The
+    /// programs of a person past their hours are paused, so it ends at once.
+    fn end_session(&mut self, number: Number, now: u64) {
+        let done = if self.frozen.contains_key(&number) {
+            self.sessions.end(number, now)
+        } else {
+            self.sessions.sign_out(number, true, now)
+        };
+        self.perform(done, now);
     }
 
     /// authd said what `work` on files runs for session `number`, at `now`,

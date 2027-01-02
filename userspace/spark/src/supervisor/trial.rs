@@ -85,7 +85,7 @@ impl Supervisor {
         if self.rescue {
             return Err("Rescue tries nothing: change the files, then start the services".into());
         }
-        if matches!(self.shutdown, Some(super::Shutdown::Stopping { .. })) {
+        if self.shuts_down().is_some() {
             return Err("shutting down".into());
         }
         let request = Request::parse(words)?;

@@ -241,9 +241,11 @@ fn the_sheet_goes_when_the_session_locks_and_a_forced_sign_out_never_shows_it() 
     world.desktop.lock(false, now);
     let now = world.now();
     world.desktop.sign_out(now, true);
-    world.desktop.sign_out_step(now + 60 * SECOND);
+    world.desktop.sign_out_step(now + 4 * SECOND);
+    assert!(world.desktop.take_says().is_empty(), "the window may still close");
+    world.desktop.sign_out_step(now + 5 * SECOND);
     assert!(world.desktop.sheet_rows().is_none());
-    assert!(world.desktop.take_says().is_empty());
+    assert_eq!(world.desktop.take_says(), [Says::SignOutReady]);
 }
 
 #[test]

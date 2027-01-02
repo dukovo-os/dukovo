@@ -41,11 +41,15 @@ lock screen could end someone else's day.
   sessiond that it was canceled, and Show gives that window the keyboard
   so the person can save. Sign out anyway says `sign-out ready`. A press
   beside the sheet does nothing. The sheet goes when the session locks.
-- **A sign-out nobody may hold** is forced: `session end N` and `user end`. windowd
-  sends `signing_out` with `forced`, shows no sheet, and the session ends
-  a few seconds later whatever is open. sessiond sends authd
-  `end-screen-session` after `sign-out ready`, or at once for a session
-  with no window server to ask.
+- **A sign-out nobody may hold** is forced: `session end N`, and every
+  session when the machine shuts down or restarts. windowd sends
+  `signing_out` with `forced`, shows no sheet, and says `sign-out ready`
+  once every window is closed, or after 5 seconds whatever is open.
+  sessiond sends authd `end-screen-session` after `sign-out ready`, or at
+  once for a session with no window server to ask or whose programs are
+  paused, and ends one whose window server does not answer after 6
+  seconds. An account that is ended or disabled ends at once, with nothing
+  told: what it runs is not to run on.
 - **Shutting down and restarting ask by who is signed in**, in sessiond
   (`power.rs`):
   - At the secure screen of an unlocked session with no other session,
@@ -72,10 +76,16 @@ lock screen could end someone else's day.
   from the graphical borrower only, so another program cannot power the
   machine off through it. If consoled is away, the screen says so and
   nothing happens.
-- **The other sessions end with the machine.** sessiond asks consoled
-  for the power as soon as the password, if one was asked, is right. It
-  does not end the other people's sessions first, and no sheet shows for
-  them: the machine stops, and what is open goes with it.
+- **Every session ends before the machine does.** sessiond asks consoled
+  for the power as soon as the password, if one was asked, is right, and
+  asks nobody else: no sheet shows for the other people. However the
+  shutdown was asked for, `shutdown` at a shell, the power button or a
+  restart at night for an update among them, Spark tells the watchers of
+  its power socket (ADR 1182) `shut-down` before it stops the first
+  service. sessiond then signs out every session, forced, and answers
+  `ready` when the last has ended. Spark waits for 10 seconds at the most,
+  and longer for nobody, as a machine whose battery or host is about to
+  cut its power must go. `poweroff --force` tells nobody.
 
 ## Consequences
 

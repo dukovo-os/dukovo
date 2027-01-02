@@ -44,23 +44,24 @@
 //!
 //! Spark hears of its children's ends from a notification the kernel
 //! signals (radix-process(2)'s `notify_children`), and waits in `poll`
-//! for it, the services' output, the program it was asked to run, and the
-//! control socket, `/system/live/spark/control`: shutdown(8), reboot(8),
-//! poweroff(8), halt(8) and service(8) send a request there, one line, and
-//! read the answer. Shutting down stops the services the highest stop
-//! rank first, so that each stops before the services it names (ADR
-//! 0470): each service of a group gets its own stop signal at once, and
-//! its domain is stopped once its own timeout has passed; the group is
-//! done when each of them has ended. Then Spark calls the power
-//! capability (radix-power(2)); it tells the kernel first, as the
-//! shutdown begins (`begin_shutdown`, ADR 0932), so that the serial
-//! consoles show it even where a sign-in holds one. Pressing
-//! the power button, which the kernel tells of through another
-//! notification (`notify_button`), powers the machine off the same way,
-//! at once, as systemd-logind's default HandlePowerKey=poweroff does. The
-//! host of a virtual machine asking it to restart, which the kernel tells
-//! of through a third (`notify_restart`, ADR 0424), restarts it the same
-//! way, at once.
+//! for it, the services' output, the program it was asked to run, and
+//! the control socket, `/system/live/spark/control`: shutdown(8),
+//! reboot(8), poweroff(8), halt(8) and service(8) send a request
+//! there, one line, and read the answer. Shutting down first has the
+//! graphical sign-in sign out the people at the screens (`sleep`, ADR
+//! 1129), then stops the services the highest stop rank first, so that
+//! each stops before the services it names (ADR 0470): each service of
+//! a group gets its own stop signal at once, and its domain is stopped
+//! once its own timeout has passed; the group is done when each of
+//! them has ended. Then Spark calls the power capability
+//! (radix-power(2)); it tells the kernel first, as the shutdown begins
+//! (`begin_shutdown`, ADR 0932), so that the serial consoles show it
+//! even where a sign-in holds one. Pressing the power button, which
+//! the kernel tells of through another notification (`notify_button`),
+//! powers the machine off the same way, at once, as systemd-logind's
+//! default HandlePowerKey=poweroff does. The host of a virtual machine
+//! asking it to restart, which the kernel tells of through a third
+//! (`notify_restart`, ADR 0424), restarts it the same way, at once.
 //!
 //! Once it supervises, Spark starts the hardware watchdog, if the kernel
 //! drives one, with a timeout of WATCHDOG_SECONDS, and pets it each third
@@ -928,6 +929,9 @@ impl End {
 enum Shutdown {
     /// To start at this time.
     Pending { end: End, at: u64 },
+    /// Begun: the watchers of the power socket were told, and the services
+    /// stop once each is ready, or at `by`.
+    Told { end: End, by: u64 },
     /// Stopping the services of stop rank `rank` and above, each asked to
     /// stop and its domain stopped once its own timeout has passed;
     /// `deadline` is when those still not ended are as good as gone.
@@ -1847,7 +1851,7 @@ impl Supervisor {
     /// not be made, an end before it was ready, a restart for failed
     /// health checks, or a failing end within STEADY of being ready.
     fn schedule(&mut self, index: usize, status: Option<u32>) {
-        let shutting_down = matches!(self.shutdown, Some(Shutdown::Stopping { .. }));
+        let shutting_down = self.shuts_down().is_some();
         let time = now();
         let service = &mut self.services[index];
         service.last = status;
@@ -1940,7 +1944,7 @@ impl Supervisor {
     /// its sockets are closed, unless its stop asked to keep them. Only a
     /// service whose `ready.when` is `ended` is done when it ends well.
     fn settle_end(&mut self, index: usize, status: Option<u32>) {
-        let shutting_down = matches!(self.shutdown, Some(Shutdown::Stopping { .. }));
+        let shutting_down = self.shuts_down().is_some();
         let service = &mut self.services[index];
         if let Some(status) = status.filter(|&status| failed(status))
             && service.why.is_none()
@@ -2319,7 +2323,9 @@ impl Supervisor {
                     audit!("the {} was cancelled, by process {peer}", end.words());
                     "ok: cancelled\n".into()
                 }
-                Some(Shutdown::Stopping { .. }) => "error: shutting down already\n".into(),
+                Some(Shutdown::Told { .. } | Shutdown::Stopping { .. }) => {
+                    "error: shutting down already\n".into()
+                }
                 None => "error: no shutdown is pending\n".into(),
             },
             "status" => self.answer_status(),
@@ -2474,7 +2480,7 @@ impl Supervisor {
                 }
             }
         }
-        if matches!(self.shutdown, Some(Shutdown::Stopping { .. })) {
+        if self.shuts_down().is_some() {
             return ("error: shutting down\n".into(), None);
         }
         // A file added since boot, as `service new` adds one, is read when
@@ -2783,11 +2789,19 @@ impl Supervisor {
         self.want(index, Wanted::Connection);
     }
 
+    /// What the machine ends in, once its shutdown has begun.
+    fn shuts_down(&self) -> Option<End> {
+        match self.shutdown {
+            Some(Shutdown::Told { end, .. } | Shutdown::Stopping { end, .. }) => Some(end),
+            Some(Shutdown::Pending { .. }) | None => None,
+        }
+    }
+
     /// The power button was pressed: the watcher that asked for its presses
     /// decides (ADR 1182), or without one the machine powers off, unless it
     /// is shutting down already.
     fn button_pressed(&mut self) {
-        if let Some(Shutdown::Stopping { end, .. }) = self.shutdown {
+        if let Some(end) = self.shuts_down() {
             println!("spark: the power button was pressed; going to {} already", end.words());
             return;
         }
@@ -2818,7 +2832,7 @@ impl Supervisor {
     /// now, unless it is shutting down already. A shutdown set for later
     /// is moved to now, and becomes a restart.
     fn host_restart(&mut self) {
-        if let Some(Shutdown::Stopping { end, .. }) = self.shutdown {
+        if let Some(end) = self.shuts_down() {
             println!("spark: the host asks for a restart; going to {} already", end.words());
             return;
         }
@@ -2875,8 +2889,9 @@ impl Supervisor {
         last
     }
 
-    /// Moves a shutdown on: starts it when it is due, and stops the
-    /// services one group at a time, then ends the machine.
+    /// Moves a shutdown on: starts it when it is due, has the watchers of
+    /// the power socket get ready while every service runs yet, and stops
+    /// the services one group at a time, then ends the machine.
     fn step_shutdown(&mut self) {
         let time = now();
         match self.shutdown {
@@ -2888,27 +2903,23 @@ impl Supervisor {
                 if let Some(power) = self.power {
                     let _ = power::begin_shutdown(&SYS, power);
                 }
-                let running = self.services.iter().filter(|s| s.state.pid().is_some());
-                println!(
-                    "spark: shutting down to {}: stopping {} services",
-                    end.words(),
-                    running.count()
-                );
-                // A connection no longer starts anything; the sockets close
-                // as the machine ends.
-                for service in &mut self.services {
-                    if matches!(
-                        service.state,
-                        State::Waiting(_) | State::Pending | State::Listening(_)
-                    ) {
-                        service.set(State::Stopped);
-                    }
+                let by = self.tell_of_shutdown(time);
+                if by > time {
+                    println!("spark: shutting down to {}: signing out the screens", end.words());
+                    self.shutdown = Some(Shutdown::Told { end, by });
+                } else {
+                    self.stop_services(end, time);
                 }
-                if let Some(program) = &self.program {
-                    let _ =
-                        process::kill(&SYS, SLOT_PROCESS, program.number as i64, signal::SIGTERM);
+            }
+            Some(Shutdown::Told { end, by }) => {
+                let late = self.unready();
+                if late > 0 && by > time {
+                    return;
                 }
-                self.next_group(end, time);
+                if late > 0 {
+                    println!("spark: shutting down without the word of {late} of its watchers");
+                }
+                self.stop_services(end, time);
             }
             Some(Shutdown::Stopping { end, rank, deadline }) => {
                 if !self.services.iter().any(|s| Self::runs_from(s, rank)) {
@@ -2929,6 +2940,23 @@ impl Supervisor {
             }
             _ => {}
         }
+    }
+
+    /// Begins to stop the services for the shutdown to `end`, at `time`.
+    fn stop_services(&mut self, end: End, time: u64) {
+        let running = self.services.iter().filter(|s| s.state.pid().is_some()).count();
+        println!("spark: shutting down to {}: stopping {running} services", end.words());
+        // A connection no longer starts anything; the sockets close as the
+        // machine ends.
+        for service in &mut self.services {
+            if matches!(service.state, State::Waiting(_) | State::Pending | State::Listening(_)) {
+                service.set(State::Stopped);
+            }
+        }
+        if let Some(program) = &self.program {
+            let _ = process::kill(&SYS, SLOT_PROCESS, program.number as i64, signal::SIGTERM);
+        }
+        self.next_group(end, time);
     }
 
     /// Stops the next group of services, or once none runs, what their
@@ -2960,6 +2988,7 @@ impl Supervisor {
         let restarts = self.services.iter().filter_map(|s| s.next_look(time));
         let shutdown = match self.shutdown {
             Some(Shutdown::Pending { at, .. }) => Some(at),
+            Some(Shutdown::Told { by, .. }) => Some(by),
             Some(Shutdown::Stopping { deadline, .. }) => Some(deadline),
             None => None,
         };

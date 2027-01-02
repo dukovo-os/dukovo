@@ -33,7 +33,8 @@ delay or block a sleep, reached over a message bus.
 - **`watch`** hears of every sleep before and after it. As it gets ready it
   may name the charge of the battery that wakes the machine, since it is
   the one that does something then, whoever asked. With `button` it
-  gets the presses of the power button too. A press that the watcher
+  gets the presses of the power button too, and it hears that the machine
+  is about to shut down (ADR 1129). A press that the watcher
   does not take in three seconds powers the machine off, so that the
   button works when the program that watches hangs.
 - **`awake`** is anyone's. It keeps the machine from a sleep that nobody

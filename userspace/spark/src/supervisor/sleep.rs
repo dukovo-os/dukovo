@@ -20,6 +20,10 @@
 //! not take the press in time, as when it hangs, Spark powers the machine
 //! off as it does when nobody watches: the button always works.
 //!
+//! The watchers also hear that the machine is about to shut down, before
+//! the first service is stopped, so that the graphical sign-in signs out
+//! the people at the screens first (ADR 1129).
+//!
 //! The words of the socket are [`spark_api::power`]'s, whose tests cover
 //! them; the `power-sleep` boot test covers this file.
 
@@ -33,11 +37,12 @@ use libradix::abi::process::{self, ClockKind};
 use libradix::abi::startup::SLOT_PROCESS;
 use radix_rt::{SYS, println};
 use spark_api::power::{
-    Event, Hold, Last, READY_WITHIN, Reply, Request, Sleep, Status, TAKEN_WITHIN, Woken, woke,
+    Event, Hold, Last, READY_WITHIN, Reply, Request, SHUT_DOWN_WITHIN, Sleep, Status, TAKEN_WITHIN,
+    Woken, woke,
 };
 
 use super::read::Door;
-use super::{CONNECTION_WAIT, Connection, SECOND, Shutdown, Supervisor, now};
+use super::{CONNECTION_WAIT, Connection, SECOND, Supervisor, now};
 
 /// The power socket, beneath the root, and its mode: anyone may write to
 /// it, which connecting takes (unix(7)).
@@ -64,10 +69,12 @@ const UNREAD_MOST: usize = 1024;
 pub(super) enum Role {
     /// It asked for the sleep under way, and gets its answer afterwards.
     Sleeper,
-    /// It hears of each sleep, and of the button's presses if `button`.
+    /// It hears of each sleep and of the shutdown, and of the button's
+    /// presses if `button`.
     Watcher {
         button: bool,
-        /// Whether the sleep under way waits for its `ready`.
+        /// Whether the sleep or the shutdown under way waits for its
+        /// `ready`.
         owes_ready: bool,
         /// Whether a press waits for its `taken`.
         owes_taken: bool,
@@ -210,14 +217,29 @@ impl Supervisor {
     }
 
     /// Tells every watcher `event`. Each owes its `ready` from
-    /// [`Event::Sleep`] until it answers or the machine woke.
+    /// [`Event::Sleep`] until it answers or the machine woke, and from
+    /// [`Event::ShutDown`] until it answers.
     fn tell_watchers(&mut self, event: Event) {
         for connection in &mut self.connections {
             if let Some(Role::Watcher { owes_ready, .. }) = &mut connection.role {
-                *owes_ready = event == Event::Sleep;
+                *owes_ready = matches!(event, Event::Sleep | Event::ShutDown);
                 connection.tell(event);
             }
         }
+    }
+
+    /// Tells the watchers that the machine is about to shut down; returns
+    /// until when their word is waited for, or `time` with nobody to wait
+    /// for.
+    pub(super) fn tell_of_shutdown(&mut self, time: u64) -> u64 {
+        self.tell_watchers(Event::ShutDown);
+        if self.unready() == 0 { time } else { time + SHUT_DOWN_WITHIN * SECOND }
+    }
+
+    /// How many watchers owe their `ready`.
+    pub(super) fn unready(&self) -> usize {
+        let owes = |c: &&Connection| matches!(c.role, Some(Role::Watcher { owes_ready: true, .. }));
+        self.connections.iter().filter(owes).count()
     }
 
     /// Reads what the client of connection `index`, which stays open, sent,
@@ -284,7 +306,7 @@ impl Supervisor {
 
     /// Moves the sleep under way on, and a press nobody took, as of `time`.
     pub(super) fn step_power(&mut self, time: u64) {
-        if matches!(self.shutdown, Some(Shutdown::Stopping { .. })) {
+        if self.shuts_down().is_some() {
             // The machine ends as it was asked to before the press.
             self.sleep.pressed = None;
         }
@@ -306,11 +328,7 @@ impl Supervisor {
         if self.shutdown.is_some() {
             return self.stay_awake(asker, "the machine is shutting down");
         }
-        let late = self
-            .connections
-            .iter()
-            .filter(|c| matches!(c.role, Some(Role::Watcher { owes_ready: true, .. })));
-        let late = late.count();
+        let late = self.unready();
         if late > 0 && by > time {
             return;
         }

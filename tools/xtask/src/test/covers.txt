@@ -1677,6 +1677,7 @@ services-at-rest kernel/radix/src/sched/ kernel/radix/src/work.rs kernel/radix/s
 services userspace/defaults/spark/ userspace/posix/servicetest.c userspace/programs/manifest/
 services userspace/programs/systools/src/servicefiles.rs
 session-laptop userspace/programs/sessiond/ userspace/programs/windowd/ userspace/programs/supplies/ userspace/programs/inputd/ userspace/programs/display/src/screen_link.rs
+session-laptop userspace/programs/spark-api/ userspace/spark/src/supervisor/
 session-laptop userspace/programs/systools/src/battery.rs userspace/programs/systools/src/brightness.rs kernel/radix/src/backlight/ kernel/radix/src/acpi/ userspace/defaults/spark/services/sessiond.toml
 session-sleep userspace/programs/sessiond/ userspace/programs/windowd/ userspace/programs/supplies/ userspace/programs/inputd/ userspace/programs/display/src/screen_link.rs
 session-sleep userspace/programs/spark-api/ kernel/radix/src/sleep/ kernel/radix/src/acpi/ userspace/defaults/spark/services/sessiond.toml

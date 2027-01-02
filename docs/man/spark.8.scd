@@ -757,7 +757,8 @@ reason.
 # POWER SOCKET
 
 Spark holds the kernel's *power* capability, so every sleep of the machine
-goes through it (ADR 1182). It listens at _/system/live/spark/power_, mode
+goes through it (ADR 1182), and it says here that the machine is about to
+shut down (ADR 1129). It listens at _/system/live/spark/power_, mode
 0666. A client writes one request on a line of its own, and some
 connections stay open after the answer. *power*(8) and *sessiond*(8) are
 its clients. A refusal is a line that begins *error:*.
@@ -778,7 +779,8 @@ its clients. A refusal is a line that begins *error:*.
 	*woke* alone if the machine did not sleep. It answers *sleep* with
 	*ready*, or with *ready low=*_PERCENT_ to have the machine wake when
 	no battery has more than so much left and no charger is plugged in.
-	With *button* it hears *button* for each press of the power
+	It hears *shut-down* as a shutdown, restart or halt begins, and
+	answers *ready* to that as well (*SHUTTING DOWN*). With *button* it hears *button* for each press of the power
 	button, and answers *taken* if it deals with it. If it does not
 	within 3 seconds, Spark shuts the machine down as it does when
 	nobody watches. The last that asked for them hears the presses.
@@ -806,7 +808,13 @@ When a shutdown is due, Spark first tells the kernel it has begun
 (*radix-power*(2)'s *begin_shutdown*), so that the kernel log goes out
 from then on on every serial console that carries it, also one where a
 sign-in from *serial-console*(8) holds the line, as a server's BMC
-console does. It then stops the services in groups by their
+console does. It then tells the watchers of its power socket (*POWER
+SOCKET*) *shut-down*, and waits for 10 seconds at the most until each is
+ready, while every service still runs. *sessiond*(8), which watches, has the
+programs of the people at the screens keep their work and signs the people
+out. A shutdown that has come this far is not called off.
+
+Spark then stops the services in groups by their
 stop rank, the highest first: a service's *order*, raised above the
 rank of each service it requires, wants or starts after, so that it
 stops before them. It sends each in the group SIGTERM, waits up to 5

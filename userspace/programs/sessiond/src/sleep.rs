@@ -1,15 +1,21 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The machine's sleep at the screens (ADR 1183): the lid, idle, the sleep
-//! key, the power menu and the power button ask Spark for it, and sessiond
-//! gets the screens ready for every sleep, whoever asked.
+//! The machine's sleep and its end at the screens. Sleep (ADR 1183): the
+//! lid, idle, the sleep key, the power menu and the power button ask Spark
+//! for it, and sessiond gets the screens ready for every sleep, whoever
+//! asked.
 //!
 //! Before one, the session the person works in locks if they have it lock
 //! when the lid closes, the programs of every session are told and have
 //! [`GRACE`] to act on it, and the screens turn off. After one, the screens
 //! turn on if the person woke the machine. Otherwise they stay off, and
 //! idle puts it back to sleep.
+//!
+//! Before the machine shuts down, whoever asked, every session signs out
+//! and nobody may hold it (ADR 1129): the programs are told while every
+//! service runs yet, and Spark goes on once the last session has ended, or
+//! after [`SHUT_DOWN_MOST`].
 //!
 //! An almost empty battery is dealt with here as well: the person is told,
 //! and [`CRITICAL_WAIT`] seconds later the machine shuts down or sleeps,
@@ -33,6 +39,10 @@ const GRACE: u64 = SECOND / 2;
 /// The longest a sleep waits for the front to come back from a session and
 /// for a window server to read what it is told, in nanoseconds.
 const READY_MOST: u64 = 2 * SECOND;
+
+/// The longest a shutdown waits for the sessions to end, in nanoseconds. A
+/// session has [`FORCED_WITHIN`](crate::sessions::FORCED_WITHIN) of it.
+const SHUT_DOWN_MOST: u64 = 9 * SECOND;
 
 /// How many seconds after the person is told of an almost empty battery the
 /// machine rests.
@@ -58,6 +68,9 @@ struct Falling {
 pub struct Sleeping {
     pub spark: Spark,
     falling: Option<Falling>,
+    /// Until when the machine, which is about to shut down, waits for the
+    /// sessions to end.
+    shuts_down: Option<u64>,
     /// Whether the lid is closed.
     lid_closed: bool,
     /// Idle asks for no sleep before this time, as it just did or as the
@@ -77,6 +90,7 @@ impl Sleeping {
         Sleeping {
             spark: Spark::watch(button != PowerButton::ShutDown, now),
             falling: None,
+            shuts_down: None,
             lid_closed: false,
             awake_until: 0,
             critical_at: None,
@@ -98,7 +112,8 @@ impl Sleeping {
     pub fn due(&self, now: u64) -> Option<u64> {
         let falling = self.falling.filter(|falling| !falling.ready);
         let ready = falling.map(|falling| looks_at(falling.since, now));
-        [self.spark.due(), self.critical_at, ready].into_iter().flatten().min()
+        let due = [self.spark.due(), self.critical_at, ready, self.shuts_down];
+        due.into_iter().flatten().min()
     }
 }
 
@@ -244,6 +259,7 @@ impl Sessiond {
             match heard {
                 Heard::Event(Event::Sleep) => self.falls_asleep(now),
                 Heard::Event(Event::Woke(woke)) => self.woke(woke, now),
+                Heard::Event(Event::ShutDown) => self.shuts_down(now),
                 Heard::Event(Event::Button) => {
                     self.sleeping.spark.reply(Reply::Taken);
                     if self.settings.power.button == PowerButton::Sleep {
@@ -289,6 +305,38 @@ impl Sessiond {
             }
         }
         self.sleeping.spark.reply(Reply::Ready { low: self.low() });
+    }
+
+    /// The machine is about to power off, restart or halt, at `now`: every
+    /// session ends first.
+    fn shuts_down(&mut self, now: u64) {
+        let (sessions, names): (Vec<Number>, Vec<&str>) =
+            self.sessions.all().map(|session| (session.number, session.name.as_str())).unzip();
+        if !names.is_empty() {
+            eprintln!("sessiond: the machine shuts down: signing out {}", names.join(", "));
+        }
+        self.sleeping.shuts_down = Some(now + SHUT_DOWN_MOST);
+        // The machine goes as Spark was asked last, not as the person at a
+        // session's secure screen chose before.
+        self.going = None;
+        for number in sessions {
+            self.end_session(number, now);
+        }
+    }
+
+    /// Tells Spark that the machine may shut down, once every session has
+    /// ended or the time for it is over at `now`.
+    pub fn ready_to_shut_down(&mut self, now: u64) {
+        let Some(by) = self.sleeping.shuts_down else { return };
+        let left = self.sessions.all().count();
+        if left > 0 && now < by {
+            return;
+        }
+        if left > 0 {
+            eprintln!("sessiond: the machine shuts down with sessions open: {left}");
+        }
+        self.sleeping.shuts_down = None;
+        self.sleeping.spark.reply(Reply::Ready { low: 0 });
     }
 
     /// The machine is awake again at `now`: why, and after how many seconds,
@@ -416,6 +464,12 @@ mod tests {
         assert_eq!(looks_at(since, since + GRACE), since + READY_MOST);
         // Spark waits for longer than that.
         const { assert!(READY_MOST < spark_api::power::READY_WITHIN * SECOND) };
+    }
+
+    #[test]
+    fn a_session_that_hangs_is_ended_before_spark_shuts_the_machine_down() {
+        const { assert!(crate::sessions::FORCED_WITHIN < SHUT_DOWN_MOST) };
+        const { assert!(SHUT_DOWN_MOST < spark_api::power::SHUT_DOWN_WITHIN * SECOND) };
     }
 
     #[test]

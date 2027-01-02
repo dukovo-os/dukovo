@@ -22,7 +22,9 @@
 //! the step: the backlight goes a step up, as its class file says, her
 //! desktop shows the level pixel for pixel as window-frame draws it,
 //! and `brightness` says how bright that looks. Pulling the adapter is
-//! said (`On battery, 75%`), and `battery` says so.
+//! said (`On battery, 75%`), and `battery` says so. The power button then
+//! turns the machine off: Spark has sessiond sign her out before it stops
+//! the first service (ADR 1129).
 //!
 //! Not checked here: the battery in the sign-in screens' corner, which
 //! session-screens' host tests compare pixel for pixel.
@@ -54,7 +56,7 @@ const QEMU: &[&str] = &[
 /// The test.
 pub const CASE: Case = Case {
     name: "session-laptop",
-    about: "the lid, the brightness and the battery at the screens (ADRs 1134 to 1136), on acpi-power's machine: with alice signed in at the sign-in screen, plugging the adapter in is said by sessiond; closing the lid locks her session and turns the screens off, a key turns them on to the lock screen; a brightness key that her window server hears moves the backlight a step through sessiond, as the class file and brightness say; pulling the adapter is said, and battery says so",
+    about: "the lid, the brightness and the battery at the screens (ADRs 1134 to 1136), on acpi-power's machine: with alice signed in at the sign-in screen, plugging the adapter in is said by sessiond; closing the lid locks her session and turns the screens off, a key turns them on to the lock screen; a brightness key that her window server hears moves the backlight a step through sessiond, as the class file and brightness say; pulling the adapter is said, and battery says so; the power button signs her out before the services stop",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep",
@@ -126,6 +128,10 @@ fn laptop(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     vm.expect_screen(&["75% on battery"])?;
 
     vm.press_power_button()?;
+    vm.expect("spark: shutting down to power off: signing out the screens")?;
+    vm.expect("sessiond: the machine shuts down: signing out alice")?;
+    vm.expect(&format!("sessiond: session {alice} ended: forced"))?;
+    vm.expect("spark: shutting down to power off: stopping ")?;
     vm.expect("spark: every service has stopped")?;
     vm.expect_exit(QEMU_EXIT_POWER_OFF)
 }

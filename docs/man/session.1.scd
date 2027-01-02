@@ -70,8 +70,9 @@ _/system/live/authd/socket_, which keeps the guest's account.
 	prints only the heading, or *[]*.
 
 *session end* _N_
-	Root only. Ends session _N_ and what it runs, as *user end* does for
-	an account. What was not saved is lost.
+	Root only. Ends session _N_ and what it runs. Its programs are told
+	first and have a few seconds to keep what is unsaved, and nobody can
+	hold it (*sessiond*(8)).
 
 *session start* _NAME_ [*--* _COMMAND_...]
 	Root only. Opens _NAME_'s session on the screens with no password,
