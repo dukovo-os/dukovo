@@ -767,6 +767,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "Dukovo's queue has as many places as a process may have files open"
+    )]
     fn a_service_with_no_room_is_not_waited_for() {
         let folder = folder("full");
         let path = folder.join(SOCKET);

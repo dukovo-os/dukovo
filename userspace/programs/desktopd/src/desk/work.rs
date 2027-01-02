@@ -447,14 +447,8 @@ impl Desk {
     fn start(&mut self, start: Start, token: Option<String>, cx: &mut ModelCx<Desk>) {
         let app = launcher_of(&start.with);
         self.history.starting(&app, &self.list.windows, self.now);
-        let start = Box::new(start);
-        let work = move || {
-            let done = match &token {
-                Some(token) => opening::start_for(&start, token),
-                None => opening::start(&start),
-            };
-            (done, start)
-        };
+        let (start, start_app) = (Box::new(start), self.places.start_app);
+        let work = move || (start_app(&start, token.as_deref()), start);
         cx.spawn_blocking(work, |(done, start)| {
             DeskCommand::Work(WorkCommand::Started(start, done))
         });

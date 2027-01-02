@@ -354,10 +354,16 @@ impl Sleepers {
         Sleepers((0..count).map(sleeper).collect())
     }
 
+    /// `T` for each that stands still, and `S` for each that goes on.
     fn states(&self) -> String {
         let state = |child: &Child| {
-            let stat = fs::read_to_string(format!("/proc/{}/stat", child.id())).expect("a process");
-            stat.split(") ").nth(1).and_then(|rest| rest.chars().next()).expect("a state")
+            let (file, still) = if cfg!(target_os = "radix") {
+                (format!("/processes/{}/status", child.id()), "\nrun: stopped\n")
+            } else {
+                (format!("/proc/{}/stat", child.id()), ") T ")
+            };
+            let text = fs::read_to_string(file).expect("a process");
+            if text.contains(still) { 'T' } else { 'S' }
         };
         // A signal is there when `kill` returns, and its work a moment later.
         std::thread::sleep(Duration::from_millis(50));

@@ -9,18 +9,22 @@
 // sockets: bind, listen, connect and accept, their names and errors, the
 // backlog, and connections from another process. And descriptors passed
 // with SCM_RIGHTS: pipes, files and directories, between processes too,
-// MSG_CTRUNC, MSG_CMSG_CLOEXEC, the bytes they ride on, and the limits.
+// MSG_CTRUNC, MSG_CMSG_CLOEXEC, the bytes they ride on, and the limits; and
+// that none goes where another thread's open is to put its file (ADR 1456).
 // And MSG_PEEK, of bytes and of descriptors (ADR 0341). And that a
 // connection wakes one of the processes blocked in accept (ADR 0650). And a
 // process that keeps a socket alone of all it could reach others by
 // (radix-process(2)'s keep), is handed a file by it, and ends by itself or by
-// a timer of its processor time. The datagram sockets are datagram.c's.
+// a timer of its processor time. And the most time a receive, a send, an
+// accept and a connect wait (SO_RCVTIMEO and SO_SNDTIMEO, ADR 1449), on
+// every kind of local socket. The rest of datagram sockets is datagram.c's.
 
 #include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
 #include <pthread.h>
 #include <radix/radix.h>
+#include <stdatomic.h>
 #include <stddef.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
@@ -30,6 +34,10 @@
 #include <sys/un.h>
 
 #include "check.h"
+
+// The named pipe and the file of the tests of an open beside a receive.
+#define PIPE "/tmp/socket-test-pipe"
+#define MADE "/tmp/socket-test-made"
 
 // The name the named sockets' tests bind.
 #define NAME "/tmp/socket-test"
@@ -846,8 +854,107 @@ static void passing(void) {
 	close(fds[1]);
 }
 
-// A child opens a file and sends it to its parent, which reads it after
-// the child has gone; and the parent sends the child a pipe to answer on.
+// An open of PIPE to read, with `flags`, and the descriptor it gave.
+struct opener {
+	int flags;
+	int fd;
+};
+
+static void *open_pipe(void *data) {
+	struct opener *opener = data;
+	opener->fd = open(PIPE, O_RDONLY | opener->flags, 0600);
+	return NULL;
+}
+
+// A descriptor that another thread receives goes past the one that an open
+// is to give, which waits for the pipe's other end.
+static void receiving_beside_an_open_that_waits(void) {
+	int fds[2];
+	CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+	int file = open("/dev/null", O_RDONLY);
+	CHECK(file >= 0);
+	CHECK(mkfifo(PIPE, 0600) == 0);
+	static const int flags[] = {0, O_CREAT};
+	for(size_t i = 0; i < sizeof(flags) / sizeof(*flags); i++) {
+		int past = 0;
+		// Again where the thread had not come to its open yet.
+		for(int tries = 0; tries < 100 && !past; tries++) {
+			struct opener opener = {.flags = flags[i], .fd = -1};
+			pthread_t thread;
+			CHECK(pthread_create(&thread, NULL, open_pipe, &opener) == 0);
+			usleep(10000);
+			char byte;
+			int got = -1;
+			int count;
+			int said;
+			CHECK(send_fds(fds[0], 'f', &file, 1) == 1);
+			CHECK(receive_fds(fds[1], &byte, 1, &got, 1, &count, 0, &said) == 1 && count == 1);
+			int writer = open(PIPE, O_WRONLY);
+			CHECK(writer >= 0);
+			CHECK(pthread_join(thread, NULL) == 0);
+			CHECK(opener.fd >= 0);
+			past = opener.fd < got;
+			// The two ends that met are each other's.
+			CHECK(write(writer, "w", 1) == 1);
+			CHECK(read(opener.fd, &byte, 1) == 1 && byte == 'w');
+			close(writer);
+			close(opener.fd);
+			close(got);
+		}
+		CHECK(past);
+	}
+	CHECK(unlink(PIPE) == 0);
+	close(file);
+	close(fds[0]);
+	close(fds[1]);
+}
+
+// The ends of a pair that a thread sends descriptors over, to itself,
+// until it is to stop.
+struct passer {
+	int fds[2];
+	atomic_int stop;
+};
+
+static void *pass_on(void *data) {
+	struct passer *passer = data;
+	int file = open("/dev/null", O_RDONLY);
+	CHECK(file >= 0);
+	while(!atomic_load(&passer->stop)) {
+		char byte;
+		int got = -1;
+		int count;
+		int said;
+		CHECK(send_fds(passer->fds[0], 'f', &file, 1) == 1);
+		CHECK(receive_fds(passer->fds[1], &byte, 1, &got, 1, &count, 0, &said) == 1);
+		CHECK(count == 1 && close(got) == 0);
+	}
+	close(file);
+	return NULL;
+}
+
+// A file that an open makes is made once, so that one with O_EXCL never
+// finds its own, however many descriptors other threads receive.
+static void making_beside_receives(void) {
+	struct passer passer = {.stop = 0};
+	CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, passer.fds) == 0);
+	pthread_t thread;
+	CHECK(pthread_create(&thread, NULL, pass_on, &passer) == 0);
+	int refused = 0;
+	for(int i = 0; i < 5000; i++) {
+		int fd = open(MADE, O_WRONLY | O_CREAT | O_EXCL, 0600);
+		if(fd < 0)
+			refused++;
+		close(fd);
+		unlink(MADE);
+	}
+	CHECK(refused == 0);
+	atomic_store(&passer.stop, 1);
+	CHECK(pthread_join(thread, NULL) == 0);
+	close(passer.fds[0]);
+	close(passer.fds[1]);
+}
+
 // MSG_PEEK (ADR 0341): what a peek gets stays for the next receive, and
 // descriptors riding on it come as copies, as on Linux, to each peek and
 // to the receive that takes their byte.
@@ -892,6 +999,8 @@ static void peeking(void) {
 	close(fds[1]);
 }
 
+// A child opens a file and sends it to its parent, which reads it after
+// the child has gone; and the parent sends the child a pipe to answer on.
 static void between(void) {
 	int fds[2];
 	CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
@@ -1005,6 +1114,187 @@ static void shut_in(void) {
 	shut_in_until(1);
 }
 
+// Sets time limit `option` of `fd` to `ms` milliseconds.
+static void limit(int fd, int option, long ms) {
+	struct timeval time = {.tv_sec = ms / 1000, .tv_usec = ms % 1000 * 1000};
+	CHECK(setsockopt(fd, SOL_SOCKET, option, &time, sizeof(time)) == 0);
+}
+
+// Milliseconds since `start`, a time of check_now_ns's.
+static long long ms_since(long long start) {
+	return (check_now_ns() - start) / 1000000;
+}
+
+// Writes the byte that the reader of `arg`, a descriptor, waits for, once
+// it surely waits.
+static void *write_later(void *arg) {
+	check_sleep_ms(50);
+	CHECK(write(*(int *)arg, "l", 1) == 1);
+	return NULL;
+}
+
+// Takes all that waits for `arg`, a descriptor, once the writer surely
+// waits: Linux wakes a writer only once most of it has gone.
+static void *read_later(void *arg) {
+	static char taken[1 << 16];
+	check_sleep_ms(50);
+	while(recv(*(int *)arg, taken, sizeof(taken), MSG_DONTWAIT) > 0) {}
+	return NULL;
+}
+
+// The limits of a pair of kind `type`: read back as they were set, kept
+// by each receive and send, and no matter to what comes in time.
+static void limits_of(int type) {
+	static char block[1 << 20];
+	int fds[2];
+	CHECK(socketpair(AF_UNIX, type, 0, fds) == 0);
+	// None to begin with, and what is not a time is not taken.
+	struct timeval time = {1, 1};
+	socklen_t size = sizeof(time);
+	CHECK(getsockopt(fds[0], SOL_SOCKET, SO_RCVTIMEO, &time, &size) == 0);
+	CHECK(size == sizeof(time) && time.tv_sec == 0 && time.tv_usec == 0);
+	time = (struct timeval){.tv_usec = 1000000};
+	CHECK_ERROR(setsockopt(fds[0], SOL_SOCKET, SO_RCVTIMEO, &time, sizeof(time)), EDOM);
+	CHECK_ERROR(setsockopt(fds[0], SOL_SOCKET, SO_RCVTIMEO, &time, sizeof(int)), EINVAL);
+	limit(fds[0], SO_RCVTIMEO, 2500);
+	limit(fds[0], SO_SNDTIMEO, 100);
+	CHECK(getsockopt(fds[0], SOL_SOCKET, SO_RCVTIMEO, &time, &size) == 0);
+	CHECK(time.tv_sec == 2 && time.tv_usec == 500000);
+	CHECK(getsockopt(fds[0], SOL_SOCKET, SO_SNDTIMEO, &time, &size) == 0);
+	CHECK(time.tv_sec == 0 && time.tv_usec == 100000);
+	// The other end keeps its own.
+	CHECK(getsockopt(fds[1], SOL_SOCKET, SO_SNDTIMEO, &time, &size) == 0);
+	CHECK(time.tv_sec == 0 && time.tv_usec == 0);
+
+	// A receive ends after its time, by every call, and at once where it
+	// may not wait.
+	limit(fds[0], SO_RCVTIMEO, 100);
+	char byte = 0;
+	long long start = check_now_ns();
+	CHECK_ERROR(recv(fds[0], &byte, 1, 0), EAGAIN);
+	CHECK(ms_since(start) >= 99);
+	start = check_now_ns();
+	CHECK_ERROR(read(fds[0], &byte, 1), EAGAIN);
+	CHECK(ms_since(start) >= 99);
+	struct iovec part = {&byte, 1};
+	struct msghdr message = {.msg_iov = &part, .msg_iovlen = 1};
+	start = check_now_ns();
+	CHECK_ERROR(recvmsg(fds[0], &message, MSG_PEEK), EAGAIN);
+	CHECK(ms_since(start) >= 99);
+	limit(fds[0], SO_RCVTIMEO, 3600000);
+	CHECK_ERROR(recv(fds[0], &byte, 1, MSG_DONTWAIT), EAGAIN);
+	// What comes in time is received.
+	pthread_t thread;
+	CHECK(pthread_create(&thread, NULL, write_later, &fds[1]) == 0);
+	CHECK(recv(fds[0], &byte, 1, 0) == 1 && byte == 'l');
+	CHECK(pthread_join(thread, NULL) == 0);
+
+	// A send that finds no room ends after its time. A stream's gives
+	// what went, if anything did.
+	size_t piece = type == SOCK_STREAM ? sizeof(block) : 16384;
+	ssize_t sent;
+	start = check_now_ns();
+	while((sent = write(fds[0], block, piece)) == (ssize_t)piece) {
+		CHECK(check_now_ns() - start < 60 * 1000000000LL);
+		start = check_now_ns();
+	}
+	CHECK(ms_since(start) >= 99);
+	if(type == SOCK_STREAM) {
+		CHECK(sent > 0 && sent < (ssize_t)piece);
+		start = check_now_ns();
+		CHECK_ERROR(write(fds[0], block, piece), EAGAIN);
+		CHECK(ms_since(start) >= 99);
+	} else {
+		CHECK(sent < 0 && errno == EAGAIN);
+	}
+	CHECK_ERROR(send(fds[0], block, piece, MSG_DONTWAIT), EAGAIN);
+	// One that finds it in time goes.
+	limit(fds[0], SO_SNDTIMEO, 3600000);
+	CHECK(pthread_create(&thread, NULL, read_later, &fds[1]) == 0);
+	CHECK(send(fds[0], block, 4096, 0) == 4096);
+	CHECK(pthread_join(thread, NULL) == 0);
+	close(fds[0]);
+	close(fds[1]);
+}
+
+static void stream_limits(void) { limits_of(SOCK_STREAM); }
+static void datagram_limits(void) { limits_of(SOCK_DGRAM); }
+static void record_limits(void) { limits_of(SOCK_SEQPACKET); }
+
+// accept ends after the listening socket's time for receives, and connect
+// after the connecting one's for sends.
+static void listening_limits(void) {
+	unlink(NAME);
+	int s = listening(0);
+	limit(s, SO_RCVTIMEO, 100);
+	long long start = check_now_ns();
+	CHECK_ERROR(accept(s, NULL, NULL), EAGAIN);
+	CHECK(ms_since(start) >= 99);
+	int error;
+	int first = connected(0, &error);
+	CHECK(first >= 0);
+	// The backlog is full.
+	int second = socket(AF_UNIX, SOCK_STREAM, 0);
+	CHECK(second >= 0);
+	limit(second, SO_SNDTIMEO, 100);
+	struct sockaddr_un addr = {.sun_family = AF_UNIX, .sun_path = NAME};
+	start = check_now_ns();
+	CHECK_ERROR(connect(second, (struct sockaddr *)&addr, sizeof(addr)), EAGAIN);
+	CHECK(ms_since(start) >= 99);
+	// Once there is room it connects, and what accept gives has no limit
+	// of its own.
+	int a = accept(s, NULL, NULL);
+	CHECK(a >= 0);
+	CHECK(connect(second, (struct sockaddr *)&addr, sizeof(addr)) == 0);
+	struct timeval time = {1, 1};
+	socklen_t size = sizeof(time);
+	CHECK(getsockopt(a, SOL_SOCKET, SO_RCVTIMEO, &time, &size) == 0);
+	CHECK(time.tv_sec == 0 && time.tv_usec == 0);
+	close(a);
+	close(first);
+	close(second);
+	close(s);
+	unlink(NAME);
+}
+
+static volatile sig_atomic_t alarms;
+
+static void on_alarm(int number) {
+	(void)number;
+	alarms++;
+}
+
+// A receive with a limit that a handler interrupts is not made again,
+// SA_RESTART or not, as on Linux; one without is.
+static void limits_and_signals(void) {
+	int fds[2];
+	CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+	struct sigaction action = {.sa_handler = on_alarm, .sa_flags = SA_RESTART};
+	struct sigaction old;
+	sigemptyset(&action.sa_mask);
+	CHECK(sigaction(SIGALRM, &action, &old) == 0);
+	struct itimerval soon = {.it_value = {.tv_usec = 50000}};
+	limit(fds[0], SO_RCVTIMEO, 3600000);
+	char byte;
+	CHECK(setitimer(ITIMER_REAL, &soon, NULL) == 0);
+	CHECK_ERROR(recv(fds[0], &byte, 1, 0), EINTR);
+	CHECK(alarms == 1);
+	limit(fds[0], SO_RCVTIMEO, 0);
+	pid_t pid = check_fork();
+	if(pid == 0) {
+		check_sleep_ms(200);
+		CHECK(write(fds[1], "r", 1) == 1);
+		check_exit_child();
+	}
+	CHECK(setitimer(ITIMER_REAL, &soon, NULL) == 0);
+	CHECK(recv(fds[0], &byte, 1, 0) == 1 && byte == 'r');
+	CHECK(alarms == 2);
+	CHECK_CHILD(pid);
+	CHECK(sigaction(SIGALRM, &old, NULL) == 0);
+	close(fds[0]);
+	close(fds[1]);
+}
+
 int main(void) {
 	check_start("socket");
 	RUN(basics);
@@ -1020,8 +1310,15 @@ int main(void) {
 	RUN(backlog);
 	RUN(accepting);
 	RUN(passing);
+	RUN(receiving_beside_an_open_that_waits);
+	RUN(making_beside_receives);
 	RUN(peeking);
 	RUN(between);
+	RUN(stream_limits);
+	RUN(datagram_limits);
+	RUN(record_limits);
+	RUN(listening_limits);
+	RUN(limits_and_signals);
 	RUN(shut_in);
 	return check_end();
 }

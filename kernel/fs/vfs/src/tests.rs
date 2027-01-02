@@ -68,7 +68,7 @@ fn read_all(node: &NodeRef) -> Vec<u8> {
 
 fn names(vfs: &Vfs, at: &Location) -> Vec<(String, Kind)> {
     let mut found = Vec::new();
-    vfs.list(&K, at, 0, &mut |_, name, kind| {
+    vfs.list(&K, at, 0, u64::MAX, &mut |_, name, kind| {
         found.push((String::from(name), kind));
         true
     })
@@ -356,8 +356,11 @@ fn the_second_gate_narrows_what_a_name_may_do() {
     assert_eq!(vfs.open(&bobs_group, &root, notes, opens(both)).err(), Some(Error::Denied));
     assert!(vfs.open(&BOB, &root, notes, opens(both)).is_ok());
     let home_bob = vfs.resolve(&K, &root, "home/bob").unwrap();
-    assert_eq!(vfs.list(&ALICE, &home_bob, 0, &mut |_, _, _| true).err(), Some(Error::Denied));
-    assert!(vfs.list(&BOB, &home_bob, 0, &mut |_, _, _| true).is_ok());
+    assert_eq!(
+        vfs.list(&ALICE, &home_bob, 0, u64::MAX, &mut |_, _, _| true).err(),
+        Some(Error::Denied)
+    );
+    assert!(vfs.list(&BOB, &home_bob, 0, u64::MAX, &mut |_, _, _| true).is_ok());
     // `.` alone is the directory itself, as fstat(2) sees it, which
     // needs no search; anything in it does.
     assert!(vfs.stat(&ALICE, &home_bob, ".").is_ok());
@@ -1782,11 +1785,12 @@ fn renames() {
 
 /// Lists `dir` one entry at a time, calling `each` with every name.
 fn list_one_by_one(vfs: &Vfs, dir: &Location, mut each: impl FnMut(&str)) -> Vec<String> {
+    let end = vfs.list_end(dir).unwrap();
     let mut seen = Vec::new();
     let mut cursor = 0;
     loop {
         let mut got = None;
-        vfs.list(&K, dir, cursor, &mut |next, name, _| {
+        vfs.list(&K, dir, cursor, end, &mut |next, name, _| {
             got = Some((next, String::from(name)));
             false
         })
@@ -1819,6 +1823,33 @@ fn listing_with_cursors() {
     vfs.rename(&K, &root, "d", &K, &root, "b").unwrap();
     assert_eq!(list_one_by_one(&vfs, &root, |_| {}), ["b", "e", "c"]);
     assert_eq!(vfs.stat(&K, &root, "d").err(), Some(Error::NotFound));
+}
+
+#[test]
+fn a_listing_ends_although_each_name_it_gives_makes_another() {
+    let vfs = vfs();
+    let root = vfs.root();
+    vfs.make_directory(&K, &root, "dir", DIR).unwrap();
+    let dir = vfs.resolve(&K, &root, "dir").unwrap();
+    assert!(list_one_by_one(&vfs, &dir, |_| {}).is_empty());
+    for name in ["a", "b", "c"] {
+        write(&vfs, &dir, name, b"").unwrap();
+    }
+    let seen = list_one_by_one(&vfs, &dir, |name| {
+        write(&vfs, &dir, &format!("{name}.new"), b"").unwrap();
+    });
+    assert_eq!(seen, ["a", "b", "c"]);
+    // The next listing has them all, and one of a view over the folder
+    // ends there too, and then gives the view's own names.
+    let all = ["a", "b", "c", "a.new", "b.new", "c.new"];
+    assert_eq!(list_one_by_one(&vfs, &dir, |_| {}), all);
+    let view = vfs.make_view(&K, 1, 0).unwrap();
+    vfs.attach_under(&view, ".", &dir, &K, RW).unwrap();
+    vfs.attach_link(&view, "own", "a").unwrap();
+    let seen = list_one_by_one(&vfs, &view, |name| {
+        write(&vfs, &dir, &format!("{name}.newer"), b"").unwrap();
+    });
+    assert_eq!(seen, [&all[..], &["own"]].concat());
 }
 
 #[test]
@@ -3422,6 +3453,42 @@ fn files_have_hard_links_that_count_against_the_limit() {
     assert_eq!(vfs.link(&K, &root, "target", &K, &sub, "x", false).err(), Some(Error::CrossMount));
 }
 
+/// A directory that was removed while a program holds it open takes nothing
+/// more, as on Linux: nothing would lead to what was made there.
+#[test]
+fn a_removed_tmpfs_directory_takes_no_entry() {
+    let fs = Tmpfs::new(1 << 20, 16, 0o755).unwrap();
+    let vfs = Vfs::new(fs.clone(), "tmpfs").unwrap();
+    let root = vfs.root();
+    write(&vfs, &root, "file", b"kept").unwrap();
+    let gone = |vfs: &Vfs, held: &Location| {
+        assert_eq!(held.node.stat().links, 0);
+        let refused = Some(Error::NotFound);
+        assert_eq!(vfs.open(&K, held, "new", create()).err(), refused);
+        assert_eq!(vfs.make_directory(&K, held, "new", DIR).err(), refused);
+        assert_eq!(vfs.make_link(&K, held, "new", "target", LINK).err(), refused);
+        assert_eq!(vfs.link(&K, &root, "file", &K, held, "new", false).err(), refused);
+        assert_eq!(vfs.rename(&K, &root, "file", &K, held, "new").err(), refused);
+        assert_eq!(read_all(&vfs.resolve(&K, &root, "file").unwrap().node), b"kept");
+    };
+    vfs.make_directory(&K, &root, "removed", DIR).unwrap();
+    let held = vfs.resolve(&K, &root, "removed").unwrap();
+    write(&vfs, &held, "before", b"").unwrap();
+    vfs.remove(&K, &held, "before").unwrap();
+    vfs.remove(&K, &root, "removed").unwrap();
+    gone(&vfs, &held);
+    // One that a rename put another directory in place of is gone as well,
+    // and the other is not.
+    vfs.make_directory(&K, &root, "replaced", DIR).unwrap();
+    vfs.make_directory(&K, &root, "other", DIR).unwrap();
+    let held = vfs.resolve(&K, &root, "replaced").unwrap();
+    let other = vfs.resolve(&K, &root, "other").unwrap();
+    vfs.rename(&K, &root, "other", &K, &root, "replaced").unwrap();
+    gone(&vfs, &held);
+    write(&vfs, &other, "new", b"").unwrap();
+    assert_eq!(vfs.stat(&K, &root, "replaced/new").unwrap().kind, Kind::File);
+}
+
 #[test]
 fn special_files_hold_their_kind_and_number() {
     let fs = Tmpfs::new(1 << 20, 16, 0o755).unwrap();
@@ -3712,7 +3779,7 @@ fn a_view_s_folder_lies_over_a_directory() {
     let mut one_by_one = Vec::new();
     loop {
         let mut next = None;
-        vfs.list(&K, &view, cursor, &mut |after, name, _| {
+        vfs.list(&K, &view, cursor, u64::MAX, &mut |after, name, _| {
             next = Some(after);
             one_by_one.push(String::from(name));
             false

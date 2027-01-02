@@ -371,7 +371,7 @@ mod tests {
     ) -> (Vec<News>, i32) {
         let start = |number: RawFd| {
             let mut command = Command::new("sh");
-            command.args(["-c", script]).env("news", format!("/proc/self/fd/{number}"));
+            command.args(["-c", script]).env("news", format!("/dev/fd/{number}"));
             command
         };
         news_of_start(start, during)

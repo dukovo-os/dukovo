@@ -442,7 +442,8 @@ pub(crate) fn run_bundle(run: BundleRun<'_>) -> Result<i32, Fail> {
         }
     }
     let given = if your_access {
-        Given { outbound: true, local: true, jit: given.jit, ..Given::default() }
+        let listen = run::sandbox::listens();
+        Given { outbound: true, local: true, listen, jit: given.jit, ..Given::default() }
     } else {
         given
     };

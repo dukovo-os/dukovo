@@ -46,7 +46,6 @@ impl Write for Line {
 impl Stream for Line {
     fn give_up_at(&mut self, until: Instant) {
         let left = until.saturating_duration_since(Instant::now()).max(Duration::from_millis(1));
-        #[allow(clippy::disallowed_methods, reason = "the tests run on Linux, where it works")]
         self.0.set_read_timeout(Some(left)).unwrap();
     }
 }

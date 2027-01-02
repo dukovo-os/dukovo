@@ -974,21 +974,27 @@ mod tests {
         assert_eq!(kinds(&out), [Kind::Screen, Kind::Rate, Kind::Console]);
     }
 
-    /// Has `borrowed` say long lines until consoled, which reads
-    /// nothing, takes no more. Returns the line, and how many of them
-    /// consoled is to read: those written whole, and the last if a part
-    /// of it was written, which waits then; one that waits whole is
-    /// dropped with the speech that waits.
-    fn fill(borrowed: &mut Borrowed) -> (Ask, usize) {
-        let long = "word ".repeat(700);
-        let mut said = 0;
-        while !borrowed.writes() {
-            borrowed.say(say(&long));
-            said += 1;
-            assert!(said < 10_000, "the connection never filled");
+    /// Has `borrowed` say lines until consoled, which reads nothing,
+    /// takes no more: long ones, and then short ones, as where a line
+    /// goes in whole or not at all a short one may fit where a long one
+    /// does not. Returns those consoled is to read: the ones written
+    /// whole, and the last if a part of it was written. That one waits
+    /// then, or one that waits whole and is dropped with the speech that
+    /// waits.
+    fn fill(borrowed: &mut Borrowed) -> Vec<Ask> {
+        let mut said = Vec::new();
+        for words in ["word ".repeat(700), "a".to_owned()] {
+            borrowed.out.drop_all(Kind::Speech);
+            while !borrowed.writes() {
+                borrowed.say(say(&words));
+                said.push(Ask::parse(&Ask::Speech(say(&words)).line()).unwrap());
+                assert!(said.len() < 20_000, "the connection never filled");
+            }
+            if borrowed.out.written == 0 {
+                said.pop();
+            }
         }
-        let long = Ask::parse(&Ask::Speech(say(&long)).line()).unwrap();
-        (long, said - usize::from(borrowed.out.written == 0))
+        said
     }
 
     #[test]
@@ -996,7 +1002,7 @@ mod tests {
         let (mut borrowed, mut consoled) = lent();
         consoled.write_all(Told::Reader(BOTH).line().as_bytes()).unwrap();
         borrowed.hear(0);
-        let (long, whole) = fill(&mut borrowed);
+        let said = fill(&mut borrowed);
         borrowed.say(say("waits"));
         borrowed.show(&screen("first"));
         borrowed.say(Speech::Slower);
@@ -1014,7 +1020,7 @@ mod tests {
             borrowed.write();
         }
         read.extend(asked(&consoled));
-        assert_eq!(read[..whole], vec![long; whole]);
+        assert_eq!(read[..said.len()], said);
         let rest = [
             Ask::Console(3),
             Ask::Speech(Speech::Slower),
@@ -1023,7 +1029,7 @@ mod tests {
             Ask::Row("second".into()),
             Ask::Speech(say("after")),
         ];
-        assert_eq!(read[whole..], rest);
+        assert_eq!(read[said.len()..], rest);
     }
 
     #[test]

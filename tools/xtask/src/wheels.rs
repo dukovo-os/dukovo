@@ -1544,7 +1544,10 @@ impl Build<'_> {
             // CMake builds for Radix with the toolchain's file, which makes
             // the compilers and the sysroot its own.
             Backend::ScikitBuildCore => {
-                cmd.env("CMAKE_TOOLCHAIN_FILE", self.toolchain.cmake_toolchain_file());
+                let runs_python = self.work.join("runs-python");
+                ports::write_script(&runs_python, &runs_python_script(self.env))?;
+                cmd.env("CMAKE_TOOLCHAIN_FILE", self.toolchain.cmake_toolchain_file())
+                    .env("CMAKE_CROSSCOMPILING_EMULATOR", runs_python);
             }
             _ => {}
         }
@@ -1666,6 +1669,23 @@ fn rustc_script() -> String {
          \t[ \"${{arg#--target=}}\" = '{RUST_TARGET}' ] && custom=yes\n\
          done\n\
          exec rustc ${{custom:+-Zunstable-options}} \"$@\"\n"
+    )
+}
+
+/// What CMake runs the target's programs with. Since 4.1 it asks a Python
+/// for its headers in a cross build only through this (its policy CMP0190),
+/// and it gets the build's Python, which answers for the target's. No other
+/// program is run: one made for Radix does not belong on the build machine.
+fn runs_python_script(env: &Path) -> String {
+    format!(
+        "#!/bin/sh\n\
+         # Written by ob (ob(1), WHEELS): runs the build's Python for CMake.\n\
+         case $1 in\n\
+         '{env}'/bin/python*) exec \"$@\" ;;\n\
+         esac\n\
+         echo \"only the build's Python runs on the build machine, not $1\" >&2\n\
+         exit 126\n",
+        env = env.display()
     )
 }
 
@@ -1974,6 +1994,29 @@ mod tests {
             ..PythonExports::default()
         };
         inspect(&members, &name, &policy(), &python)
+    }
+
+    /// CMake's `try_run` would start a program for Radix with the same
+    /// script: it must not run.
+    #[test]
+    fn cmake_runs_the_builds_python_and_nothing_else() {
+        let env = std::env::temp_dir().join(format!("ob-runs-python-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&env);
+        std::fs::create_dir_all(env.join("bin")).unwrap();
+        for name in ["python3", "other"] {
+            std::os::unix::fs::symlink("/bin/sh", env.join("bin").join(name)).unwrap();
+        }
+        let script = env.join("runs-python");
+        std::fs::write(&script, runs_python_script(&env)).unwrap();
+        let run = |name: &str| {
+            let program = env.join("bin").join(name);
+            let mut cmd = Command::new("sh");
+            let said = cmd.arg(&script).arg(program).args(["-c", "echo ran"]).output().unwrap();
+            (said.status.code(), String::from_utf8(said.stdout).unwrap())
+        };
+        assert_eq!(run("python3"), (Some(0), "ran\n".to_string()));
+        assert_eq!(run("other"), (Some(126), String::new()));
+        std::fs::remove_dir_all(&env).unwrap();
     }
 
     #[test]

@@ -55,6 +55,7 @@ pub mod map_file;
 pub mod namespace_file;
 pub mod notify;
 mod own_file;
+mod patience;
 pub mod pipe;
 pub mod process_file;
 pub mod procfs;
@@ -70,7 +71,7 @@ pub mod tunnel;
 pub mod watch_file;
 pub mod writeback;
 
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use radix_abi::Status;
 use radix_abi::errors::{File as FileError, Kernel};
@@ -439,6 +440,10 @@ pub struct FileObject {
     /// for the length of such a read or write, so that two of them on the
     /// description follow one another, as POSIX asks.
     pub offset: Mutex<u64>,
+    /// Where the listing of a directory ends that goes on
+    /// ([`radix_vfs::mount::Vfs::list_end`]), found out when it began; 0
+    /// before the first.
+    pub list_end: AtomicU64,
     /// Its [`Description`], as bits.
     flags: AtomicU32,
     /// Its owner, which `owner` and `set_owner` read and change.
@@ -598,6 +603,7 @@ impl FileObject {
         unsafe {
             (&raw mut (*place).at).write(at);
             (&raw mut (*place).offset).write(Mutex::new(offset));
+            (&raw mut (*place).list_end).write(AtomicU64::new(0));
             (&raw mut (*place).flags).write(AtomicU32::new(description.bits()));
             (&raw mut (*place).owner).write(SpinLock::new(Owner::NONE));
             (&raw mut (*place).locked).write(AtomicBool::new(false));
@@ -1443,12 +1449,12 @@ fn warn_missing(name: &str, fs: &radix_btrfs::BtrfsFs) {
 }
 
 /// Warns of each Btrfs mounted that a disk failed and was left out since
-/// the log last said (ADR 0153), as the mount warns of a disk missing.
-/// The writeback thread asks after each of its rounds, so the log says
-/// within seconds of the failure, holding no lock.
+/// the log last said (ADR 0153), as the mount warns of a disk missing, and
+/// of each that a change failed half made on, after which it takes no
+/// other (ADR 0129). The writeback thread asks after each of its rounds,
+/// so the log says within seconds of the failure, holding no lock.
 pub fn warn_failed_disks() {
-    let mut failed = mem::vec();
-    let mut held = mem::vec();
+    let mut volumes = mem::vec();
     {
         let mut mounted = BTRFS.lock();
         for m in mounted.iter_mut().flatten() {
@@ -1458,24 +1464,31 @@ pub fn warn_failed_disks() {
             m.missing = missing;
             // Dropped once the lock is let go: the last reference
             // unmounts.
-            let _ = if more {
-                mem::push(&mut failed, (m.first.clone(), fs))
-            } else {
-                mem::push(&mut held, (m.first.clone(), fs))
-            };
+            let _ = mem::push(&mut volumes, (m.first.clone(), fs, more));
         }
     }
-    drop(held);
-    for (device, fs) in &failed {
-        let (disks, missing) = fs.disks();
+    for (device, fs, more) in &volumes {
+        let broken = fs.broken_off();
+        if !more && broken.is_none() {
+            continue;
+        }
         let name = disk::name_of(device);
         let name = name.as_ref().map_or("?", |n| n.as_str());
-        warn!(
-            "Btrfs: {name}: a disk failed and was left out; {missing} of its {disks} disks \
-             missing now, read from the copies on the others. Replace the missing (device ID \
-             {}), or a disk more lost may lose data",
-            MissingDisks(fs)
-        );
+        if *more {
+            let (disks, missing) = fs.disks();
+            warn!(
+                "Btrfs: {name}: a disk failed and was left out; {missing} of its {disks} disks \
+                 missing now, read from the copies on the others. Replace the missing (device \
+                 ID {}), or a disk more lost may lose data",
+                MissingDisks(fs)
+            );
+        }
+        if let Some(radix_btrfs::cow::Broken { why, at }) = broken {
+            warn!(
+                "Btrfs: {name}: a change failed half made: {why} ({at}). Nothing is written to \
+                 it until it is mounted again, so that its last commit stays whole"
+            );
+        }
     }
 }
 

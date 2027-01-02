@@ -29,6 +29,25 @@ pub enum Assigned {
     Array { name: String, append: bool, elements: Vec<(Option<String>, String)> },
 }
 
+/// The first file `name` in the folders of `path` that can run, or with
+/// `any`, if none can, the first file of that name.
+fn search(path: &str, name: &str, any: bool) -> Option<String> {
+    let mut first = None;
+    for dir in path.split(':') {
+        let dir = if dir.is_empty() { "." } else { dir.trim_end_matches('/') };
+        let candidate = format!("{dir}/{name}");
+        if std::fs::metadata(text::to_os(&candidate)).is_ok_and(|meta| meta.is_file()) {
+            if sys::executable(&candidate) {
+                return Some(candidate);
+            }
+            if any && first.is_none() {
+                first = Some(candidate);
+            }
+        }
+    }
+    first
+}
+
 impl Shell {
     pub fn run_program(&mut self, program: &Program) -> Res {
         let mut status = 0;
@@ -1434,8 +1453,17 @@ impl Shell {
 
     // Programs.
 
+    /// Where the hash table has `name`. The table is for the shell's own
+    /// `PATH`, so it has nothing where a command was given one, as in bash.
+    pub fn hashed(&self, name: &str) -> Option<&String> {
+        if self.vars.is_temp("PATH") { None } else { self.hash.get(name) }
+    }
+
     /// Where `name` is on `PATH`, if anywhere.
     pub fn find_command(&mut self, name: &str) -> Option<String> {
+        if self.vars.is_temp("PATH") {
+            return self.search_path(name, true);
+        }
         if let Some(path) = self.hash.get(name) {
             if sys::executable(path) {
                 let path = path.clone();
@@ -1456,21 +1484,18 @@ impl Shell {
     /// none can, the first file of that name: looking only, as `type`
     /// does, with the hash table neither read nor changed.
     pub fn search_path(&self, name: &str, any: bool) -> Option<String> {
-        let path = self.get("PATH").unwrap_or_default();
-        let mut first = None;
-        for dir in path.split(':') {
-            let dir = if dir.is_empty() { "." } else { dir.trim_end_matches('/') };
-            let candidate = format!("{dir}/{name}");
-            if std::fs::metadata(text::to_os(&candidate)).is_ok_and(|meta| meta.is_file()) {
-                if sys::executable(&candidate) {
-                    return Some(candidate);
-                }
-                if any && first.is_none() {
-                    first = Some(candidate);
-                }
+        search(&self.get("PATH").unwrap_or_default(), name, any)
+    }
+
+    /// The `PATH` that a command's own assignments give it, if they do.
+    fn assigned_path(&self, assigns: &[Assigned]) -> Option<String> {
+        assigns.iter().fold(None, |path, assigned| match assigned {
+            Assigned::Scalar { name, index: None, append, value } if name == "PATH" => {
+                let before = append.then(|| path.or_else(|| self.get("PATH"))).flatten();
+                Some(before.unwrap_or_default() + value)
             }
-        }
-        first
+            _ => path,
+        })
     }
 
     /// The file running `name` runs: the first executable file of that
@@ -1497,7 +1522,14 @@ impl Shell {
         command: Option<&SimpleCommand>,
     ) -> Res {
         let name = &fields[0];
-        let path = if name.contains('/') { Some(name.clone()) } else { self.find_program(name) };
+        let path = if name.contains('/') {
+            Some(name.clone())
+        } else if let Some(path) = self.assigned_path(&assigns) {
+            // `PATH=... command` looks for it there, as in bash and dash.
+            search(&path, name, true)
+        } else {
+            self.find_program(name)
+        };
         let Some(path) = path else {
             if let Some(handler) = self.functions.get("command_not_found_handle").cloned() {
                 let mut handler_args = vec!["command_not_found_handle".to_string()];

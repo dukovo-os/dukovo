@@ -32,6 +32,7 @@ use super::{XorShift, scratch, set_clock, tool};
 use crate::files::{ORPHAN_ITEM, object};
 use crate::format::{Key, item, tree};
 use crate::fs::BtrfsFs;
+use crate::node::BtrfsNode;
 use crate::tree::find;
 
 /// The kernel's own calls, past the second gate.
@@ -890,6 +891,33 @@ fn full(args: &[&str]) {
     synced(&fs, &disk, &model, &format!("{args:?} full again"));
 }
 
+/// A commit that the disk does not take leaves the last one on it, and the
+/// mount refuses every change and says once what it failed of.
+#[test]
+fn a_change_that_fails_half_made_is_told_once_with_its_error_and_place() {
+    let disk = writable(&mkfs_empty(&[]));
+    let fs = mount_rw(&disk);
+    fs.root().create("kept", Kind::File, FILE).unwrap();
+    fs.sync().unwrap();
+    assert!(fs.broken_off().is_none());
+    fs.root().create("lost", Kind::File, FILE).unwrap();
+    disk.fail_after(0);
+    assert_eq!(fs.sync(), Err(Error::Io));
+    disk.fail_after(u32::MAX);
+    assert_eq!(fs.sync(), Err(Error::ReadOnly));
+    assert_eq!(fs.root().create("late", Kind::File, FILE).err(), Some(Error::ReadOnly));
+    let broken = fs.broken_off().unwrap();
+    assert_eq!(broken.why, Error::Io);
+    assert!(broken.at.file().ends_with("commit.rs"), "{broken:?}");
+    assert!(fs.broken_off().is_none());
+    drop(fs);
+    let fs = mount_rw(&disk);
+    assert!(fs.root().lookup("kept").is_ok());
+    assert_eq!(fs.root().lookup("lost").err(), Some(Error::NotFound));
+    fs.root().create("late", Kind::File, FILE).unwrap();
+    fs.sync().unwrap();
+}
+
 #[test]
 fn a_full_filesystem_fails_the_write_not_the_sync_and_empties() {
     full(&[]);
@@ -1085,4 +1113,23 @@ fn nothing_in_a_read_only_subvolume_changes() {
     fs.sync().unwrap();
     assert_eq!(contents(&*file, 4096).unwrap(), b"kept");
     assert_checks(&image_of(&disk, SIZE as usize));
+}
+
+/// The time a program gives a file stays, also when the file is just being
+/// written back with the time that its data changed.
+#[test]
+fn a_time_set_while_the_file_is_written_back_stays() {
+    set_clock();
+    let fs = mount_rw(&writable(&mkfs_empty(&[])));
+    let file = fs.root().create("dated", Kind::File, FILE).unwrap();
+    for n in 1..=2000 {
+        file.write(0, &Slice(b"made")).unwrap();
+        std::thread::scope(|scope| {
+            let synced = scope.spawn(|| fs.sync());
+            file.set_times(None, Some(n)).unwrap();
+            synced.join().unwrap().unwrap();
+        });
+        let node = radix_vfs::downcast::<BtrfsNode>(&*file).unwrap();
+        assert_eq!((file.stat().modified, node.inode().mtime), (n, n));
+    }
 }

@@ -988,6 +988,9 @@ fn replace_own(
     // process's domain, so that a supervisor counting the domain's threads
     // never finds two for this one.
     process.number_next_thread();
+    // It starts with the caller's scheduling, which nobody changes until it
+    // has the caller's place.
+    let settled = process.rescheduling.lock();
     let started = ProcessObject::start(
         process,
         Start::Fresh(start.at),
@@ -1006,6 +1009,7 @@ fn replace_own(
             Ok(())
         },
     );
+    drop(settled);
     if let Err(err) = started {
         warn!("User: process {} could not start its new program: {:#x}", process.number(), err.0);
         process.posix.lock().ended_by.get_or_insert(radix_abi::signal::SIGKILL);

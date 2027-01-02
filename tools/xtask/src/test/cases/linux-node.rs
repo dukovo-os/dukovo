@@ -22,7 +22,8 @@
 //! runs line 24 and asks, on its first run, whether it may run with her
 //! access; plain node runs the newest, 26. In the project, whose .nvmrc
 //! says 24, node is line 24, and in a folder below whose .node-version
-//! says 26 it is line 26. `npm ci` installs the locked packages from the
+//! says 26 it is line 26. A server of the project listens on a port that
+//! she may listen on, and on no other. `npm ci` installs the locked packages from the
 //! cache with no network, running the install scripts that allowScripts
 //! lets run, and the work's four steps make, on Dukovo, what they made on
 //! Linux. In her home, `npm install -g` with line 26 puts semver in that
@@ -122,7 +123,7 @@ const DISKS: &[Disk] = &[
 /// The test.
 pub const CASE: Case = Case {
     name: "linux-node",
-    about: "Node.js runs a project's work on Dukovo (ADR 0627): the Linux base and the bundles of Node.js 24 and 26, packed from Node.js's own Linux builds, install for one person; node-24 runs line 24 and asks on its first run whether it may run with her access, plain node runs 26, a project's .nvmrc chooses 24 and a .node-version below it 26; npm ci installs the locked packages from an npm cache with no network, running the install scripts allowScripts lets run; esbuild bundles through npx, Rollup through its API, SWC compiles TypeScript and sharp resizes a picture, each making what it made on the build machine's Linux; npm install -g puts semver in line 26's add-ons and its command runs; and ob checks on the build machine, under strace, that every Linux call the releases make is one Dukovo has or does without",
+    about: "Node.js runs a project's work on Dukovo (ADR 0627): the Linux base and the bundles of Node.js 24 and 26, packed from Node.js's own Linux builds, install for one person; node-24 runs line 24 and asks on its first run whether it may run with her access, plain node runs 26, a project's .nvmrc chooses 24 and a .node-version below it 26; a server listens on port 3000 and may not on port 80; npm ci installs the locked packages from an npm cache with no network, running the install scripts allowScripts lets run; esbuild bundles through npx, Rollup through its API, SWC compiles TypeScript and sharp resizes a picture, each making what it made on the build machine's Linux; npm install -g puts semver in line 26's add-ons and its command runs; and ob checks on the build machine, under strace, that every Linux call the releases make is one Dukovo has or does without",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep",
@@ -552,6 +553,10 @@ fn linux_node(vm: &mut Vm, case: &Case) -> Result<(), String> {
         "clear; echo \"here: $(node --version)\"; echo \"below: $(cd below; node --version)\"",
     )?;
     vm.expect_screen(&[&format!("here: v{version_24}"), &format!("below: v{version_26}")])?;
+
+    // A server of hers listens on the ports that she may (ADR 1455).
+    run_within(vm, "clear; node serves.mjs", QUICK_SECONDS)?;
+    vm.expect_screen(&["port 3000: served", "port 80: EACCES"])?;
 
     // npm ci, from the cache with no network: the packages the lock names,
     // and the install scripts of esbuild and SWC, which allowScripts lets

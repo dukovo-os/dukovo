@@ -80,6 +80,7 @@ const FIELD_NAMES: &[(&str, &str, &str)] = &[
     ("stat", "st_atime_nsec", "st_atim.tv_nsec"),
     ("stat", "st_mtime_nsec", "st_mtim.tv_nsec"),
     ("stat", "st_ctime_nsec", "st_ctim.tv_nsec"),
+    ("stat", "st_birthtime_nsec", "st_birthtim.tv_nsec"),
     ("termios", "c_ispeed", "c_ibaud"),
     ("termios", "c_ospeed", "c_obaud"),
 ];

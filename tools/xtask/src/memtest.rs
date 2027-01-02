@@ -8,18 +8,19 @@
 //! the install stick.
 //!
 //! The release's tarball is fetched once, checked against its SHA-256,
-//! and built with the build machine's GCC into `.cache/memtest/<version>`,
-//! which holds the program and its license; [`RECIPE`] names what the
-//! build depends on, so a change to it builds memtest86+ again. It is
-//! built with `GIT=none`, so that the version it shows does not depend on
-//! whether the build machine has git; nothing else in it names the time
-//! or the machine it was built on.
+//! and built with Clang and LLD, which the ports are built with too (ADR
+//! 1446), into `.cache/memtest/<version>`, which holds the program and
+//! its license; [`RECIPE`], [`PATCH`] and the compiler's version name what
+//! the build depends on, so a change to one of them builds memtest86+
+//! again. It is built with `GIT=none`, so that the version it shows does
+//! not depend on whether the build machine has git; nothing else in it
+//! names the time or the machine it was built on.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::process::{self, step};
-use crate::{Context, Ctx, Error, Result, secure_boot};
+use crate::{Context, Ctx, Error, Result, ports, secure_boot};
 
 /// The release built.
 pub const VERSION: &str = "8.10";
@@ -40,9 +41,12 @@ const URLS: &[&str] =
 /// The directory the tarball unpacks into.
 const SOURCE: &str = "memtest86plus-memtest86plus-494689a";
 
-/// What a build depends on, kept beside it: when this changes, memtest86+
-/// is built again.
-const RECIPE: &str = "memtest86+ 8.10, 5a823ed5, make -C build/x86_64 GIT=none mt86plus, recipe 1";
+/// What its source needs changed for Clang and LLD.
+const PATCH: &str = include_str!("../memtest/0001-build-with-clang-and-lld.patch");
+
+/// What a build depends on besides the patch and the compiler, kept
+/// beside it: when this changes, memtest86+ is built again.
+const RECIPE: &str = "memtest86+ 8.10, 5a823ed5, make -C build/x86_64 GIT=none mt86plus, recipe 2";
 
 /// memtest86+, built.
 pub struct Memtest {
@@ -63,9 +67,9 @@ fn cache(ctx: &Ctx) -> PathBuf {
 ///
 /// # Errors
 ///
-/// If it cannot be fetched or built: the tools its build needs (GCC,
-/// make, GNU ld and objcopy) are missing, say, or the program cannot be
-/// signed.
+/// If it cannot be fetched or built: the tools its build needs (Clang,
+/// LLD, LLVM's tools, make and patch) are missing, say, or the program
+/// cannot be signed.
 pub fn build(ctx: &Ctx) -> Result<Memtest> {
     let built = unsigned(ctx)?;
     let signed = built.program.with_file_name("mt86plus.signed");
@@ -77,8 +81,10 @@ pub fn build(ctx: &Ctx) -> Result<Memtest> {
 fn unsigned(ctx: &Ctx) -> Result<Memtest> {
     let dir = cache(ctx);
     let built = Memtest { program: dir.join("mt86plus"), license: dir.join("LICENSE") };
+    let toolchain = ports::find_toolchain(ctx)?;
+    let recipe = format!("{RECIPE}\n{PATCH}\n{}", toolchain.identity());
     let stamp = dir.join("recipe");
-    if std::fs::read_to_string(&stamp).is_ok_and(|text| text == RECIPE)
+    if std::fs::read_to_string(&stamp).is_ok_and(|text| text == recipe)
         && built.program.exists()
         && built.license.exists()
     {
@@ -86,9 +92,9 @@ fn unsigned(ctx: &Ctx) -> Result<Memtest> {
     }
     for (tool, purpose) in [
         ("make", "build memtest86+"),
-        ("gcc", "compile memtest86+"),
-        ("ld", "link memtest86+"),
-        ("objcopy", "make memtest86+'s program"),
+        ("patch", "patch memtest86+"),
+        ("nm", "find memtest86+'s parts"),
+        ("size", "measure memtest86+'s parts"),
         ("tar", "unpack memtest86+"),
     ] {
         if process::find_program(tool).is_none() {
@@ -109,11 +115,20 @@ fn unsigned(ctx: &Ctx) -> Result<Memtest> {
     step(&format!("Unpacking memtest86+ {VERSION}"));
     process::run(ctx, Command::new("tar").arg("-xzf").arg(&tarball).arg("-C").arg(&work))?;
     let source = work.join(SOURCE);
+    let patch = work.join("clang-and-lld.patch");
+    std::fs::write(&patch, PATCH).context(|| format!("writing {}", patch.display()))?;
+    process::run(
+        ctx,
+        Command::new("patch").args(["-p1", "-s", "-i"]).arg(&patch).current_dir(&source),
+    )?;
     let jobs = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
     step(&format!("Building memtest86+ {VERSION}, with {jobs} jobs"));
     let mut make = Command::new("make");
     make.arg(format!("-j{jobs}"))
         .args(["-C", "build/x86_64", "GIT=none", "mt86plus"])
+        .arg(format!("CC={}", toolchain.clang().display()))
+        .arg(format!("LD={}", toolchain.host_tool("ld").display()))
+        .arg(format!("OBJCOPY={}", toolchain.host_tool("objcopy").display()))
         .current_dir(&source);
     logged(ctx, &mut make, &work.join("make.log"))?;
     if dir.exists() {
@@ -122,7 +137,7 @@ fn unsigned(ctx: &Ctx) -> Result<Memtest> {
     process::create_dir(&dir)?;
     process::copy(&source.join("build/x86_64/mt86plus"), &built.program)?;
     process::copy(&source.join("LICENSE"), &built.license)?;
-    std::fs::write(&stamp, RECIPE).context(|| format!("writing {}", stamp.display()))?;
+    std::fs::write(&stamp, recipe).context(|| format!("writing {}", stamp.display()))?;
     let _ = std::fs::remove_dir_all(&work);
     Ok(built)
 }

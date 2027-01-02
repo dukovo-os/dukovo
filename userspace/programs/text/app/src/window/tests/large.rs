@@ -9,6 +9,7 @@ use std::io::{Seek, SeekFrom, Write};
 use dukui::Edit;
 
 use super::*;
+use crate::follow::{self, Found, Spot};
 use crate::sizes::{HUGE, PART};
 
 /// A log of over [`HUGE`] bytes, of which only the first part and the last
@@ -83,6 +84,20 @@ fn a_log_that_begins_anew_is_followed_after_a_line_between() {
     fs::write(log.path(), "three\n").unwrap();
     a_second(&mut app, "the line between", |app| text(app).ends_with("anew ───\n"));
     a_second(&mut app, "three", |app| text(app).ends_with("anew ───\nthree\n"));
+}
+
+#[test]
+fn what_two_looks_find_in_a_log_is_added_once() {
+    let (mut app, _folder, log) = editor_of("shop.log", "one\n");
+    app.run(EditorCommand::Follow(true));
+    append(&log, "two\n");
+    a_second(&mut app, "two", |app| text(app) == "one\ntwo\n");
+    // One that was asked for before the other's answer came.
+    let from = Spot::new(log.path().to_owned(), 4);
+    let found = follow::look(&from);
+    assert!(matches!(&found, Ok(Found::More { bytes, .. }) if bytes == b"two\n"));
+    app.run(EditorCommand::Added(dukui::Carried::new((from, found))));
+    assert_eq!(text(&mut app), "one\ntwo\n");
 }
 
 #[test]

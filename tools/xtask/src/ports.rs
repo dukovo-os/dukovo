@@ -7,11 +7,10 @@
 //!
 //! - `recipe.toml`: the port's version, license and home page, the git
 //!   commit or the release archive's SHA-256 its source is pinned to (or,
-//!   for Rust's standard library, the pinned Rust toolchain's rust-src, or,
 //!   for libraries taken from a distribution's container image, the layers
-//!   of the image, each pinned by its digest and size),
-//!   for a release archive the project's git repository and the tag of
-//!   the release (`[upstream]`), any other sources unpacked into its tree
+//!   of the image, each pinned by its digest and size), for a release
+//!   archive the project's git repository and the tag of the release
+//!   (`[upstream]`), any other sources unpacked into its tree
 //!   and crates from crates.io, each pinned by its SHA-256, the ports it
 //!   needs built first, and the files it adds to the boot archive;
 //! - `patches/*.patch`, applied in name order with `patch -p1`;
@@ -357,8 +356,8 @@ impl RunsWith {
 }
 
 /// Where a source comes from: a git repository and a commit in it, a
-/// release archive, the layers of an image in a registry, or rust-src;
-/// none of them for a port of crates or of extra sources alone.
+/// release archive, or the layers of an image in a registry; none of them
+/// for a port of crates or of extra sources alone.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Source {
@@ -390,9 +389,12 @@ pub struct Source {
     /// release archives, unchanged, as `<name>_<version>.orig.tar.*`.
     #[serde(default)]
     pub mirrors: Vec<String>,
-    /// Whether the source is the `library` directory of the pinned Rust
-    /// toolchain's rust-src component, with the crates it vendors: the
-    /// toolchain pins it, and it needs no fetching.
+    /// Whether the archive is the rust-src component of the pinned Rust
+    /// toolchain, whose `library` directory, with the crates it vendors,
+    /// is the source. It is fetched, and not taken from the toolchain that
+    /// is installed: Rust's bundle for Dukovo has the library as
+    /// `ports/rust` patched it, and the port's patches are for the library
+    /// as Rust published it.
     #[serde(default, rename = "rust-src")]
     pub rust_src: bool,
     /// For a bundle of Dukovo's own code, which the catalog carries and
@@ -867,14 +869,10 @@ fn check(ctx: &Ctx, recipe: &Recipe, dir: &Path) -> Result<()> {
     let (git, archive) = (!source.git.is_empty(), !source.url.is_empty());
     let image = source.is_image();
     let tree = !source.tree.is_empty();
-    let kinds = usize::from(git)
-        + usize::from(archive)
-        + usize::from(image)
-        + usize::from(source.rust_src)
-        + usize::from(tree);
+    let kinds = usize::from(git) + usize::from(archive) + usize::from(image) + usize::from(tree);
     if kinds > 1 {
         return Err(Error::new(format!(
-            "{what}: a source is one of git, url, layers, rust-src and tree, not more"
+            "{what}: a source is one of git, url, layers and tree, not more"
         )));
     }
     if let Some(problem) = tree_problem(&ctx.root, recipe) {
@@ -886,6 +884,9 @@ fn check(ctx: &Ctx, recipe: &Recipe, dir: &Path) -> Result<()> {
     if source.rust_src && !recipe.toolchain {
         return Err(Error::new(format!("{what}: only a toolchain port builds rust-src")));
     }
+    if source.rust_src && !archive {
+        return Err(Error::new(format!("{what}: rust-src goes with the url of its archive")));
+    }
     if kinds == 0
         && recipe.crates.is_empty()
         && recipe.modules.is_empty()
@@ -893,7 +894,7 @@ fn check(ctx: &Ctx, recipe: &Recipe, dir: &Path) -> Result<()> {
     {
         return Err(Error::new(format!(
             "{what}: a port needs a source: git and commit, url and sha256, an image's layers, \
-             rust-src, tree, crates, Go modules or extra sources"
+             tree, crates, Go modules or extra sources"
         )));
     }
     if !git && (!source.commit.is_empty() || (source.tag.is_some() && !image)) {
@@ -1487,12 +1488,13 @@ pub fn llvm_packages(major: u32) -> String {
 pub fn find_builtins(clang: &Path) -> Option<(PathBuf, PathBuf)> {
     let out = Command::new(clang).arg("-print-resource-dir").output().ok()?;
     let resource = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
-    // Distributions put them in one of these.
+    // Distributions, Dukovo among them, put them in one of these.
     let builtins = [
         "lib/linux/libclang_rt.builtins-x86_64.a",
         "lib/x86_64-pc-linux-gnu/libclang_rt.builtins.a",
         "lib/x86_64-unknown-linux-gnu/libclang_rt.builtins.a",
         "lib/x86_64-redhat-linux-gnu/libclang_rt.builtins.a",
+        "lib/x86_64-unknown-radix/libclang_rt.builtins.a",
     ]
     .iter()
     .map(|path| resource.join(path))
@@ -1611,9 +1613,33 @@ impl Toolchain {
         self.bin().join(format!("{TRIPLE}-cc"))
     }
 
+    /// The C compiler wrapper by the name that rustc links with it by. Rustc
+    /// tells from a linker's name what arguments it takes, and this is one
+    /// it knows for a C compiler. Of [`Toolchain::cc`]'s it cannot tell, and
+    /// gives it those of the target's own linker: in Rust for Dukovo, which
+    /// has the target built in, that is LLD itself (ADR 1442).
+    fn rust_linker(&self) -> PathBuf {
+        self.bin().join(format!("{TRIPLE}-clang"))
+    }
+
     /// The C++ compiler wrapper.
     pub fn cxx(&self) -> PathBuf {
         self.bin().join(format!("{TRIPLE}-c++"))
+    }
+
+    /// Clang itself, for what is not for Radix: GRUB and memtest86+.
+    pub fn clang(&self) -> &Path {
+        &self.clang
+    }
+
+    /// The LLVM tool that [`TOOLS`] names `name`, itself and not the
+    /// wrapper for Radix.
+    ///
+    /// # Panics
+    ///
+    /// If [`TOOLS`] has no such name.
+    pub fn host_tool(&self, name: &str) -> &Path {
+        self.tools.get(name).unwrap_or_else(|| panic!("the toolchain has no {name}"))
     }
 
     /// Clang's C++ driver, beside Clang: clang++-20 for clang-20.
@@ -1692,6 +1718,9 @@ impl Toolchain {
         let maps = crate::repro::cc_flags(ctx);
         write_script(&self.cc(), &self.compiler_script(&sysroot, &maps, false))?;
         write_script(&self.cxx(), &self.compiler_script(&sysroot, &maps, true))?;
+        let linker = self.rust_linker();
+        std::os::unix::fs::symlink(format!("{TRIPLE}-cc"), &linker)
+            .context(|| format!("linking {}", linker.display()))?;
         let script = |name: &str, path: &Path| {
             format!(
                 "#!/bin/sh\n# Written by ob (ob(1), PORTS): the Radix toolchain's {name}.\n\
@@ -1702,8 +1731,9 @@ impl Toolchain {
         for (name, path) in &self.tools {
             write_script(&self.bin().join(format!("{TRIPLE}-{name}")), &script(name, path))?;
         }
-        // The C library is built for no OS, for which Clang hands linking
-        // to the host's GCC, and GCC takes `-fuse-ld=lld` to mean the first
+        // Meson asks the C library's compiler, which is for no OS, for its
+        // linker, and Clang may hand that to the host's GCC, as it does all
+        // linking for no OS. GCC takes `-fuse-ld=lld` to mean the first
         // `ld.lld` on PATH: this one, the toolchain's own LLD, rather than
         // whichever the host has, if any (Ubuntu's lld-20 installs only
         // `ld.lld-20`).
@@ -1811,7 +1841,9 @@ if [ -n "$link" ]; then
 	shared) start= libc=-Bdynamic; set -- -Wl,--as-needed "$@" ;;
 	esac
 	[ -n "$cxxlib" ] && cxx='{libraries}' || cxx=
+	# Some distributions' Clang asks for the last two by itself.
 	set -- -fuse-ld=lld -nostdlib -Wl,-z,max-page-size=4096 -Wl,--gc-sections \
+		-Wl,--hash-style=gnu -Wl,--build-id=sha1 \
 		${{start:+"$start"}} '{lib}/crti.o' "$@" \
 		-L'{lib}' -Wl,$libc $cxx -lc '{builtins}' '{lib}/crtn.o'
 fi
@@ -2024,7 +2056,10 @@ export RUSTUP_TOOLCHAIN='{channel}'
 # The caller's own CARGO_ENCODED_RUSTFLAGS follow ours: maturin gives
 # -C target-feature=-crt-static for a shared library that way.
 export CARGO_ENCODED_RUSTFLAGS='--sysroot={rust}'"$us"-Zunstable-options{remaps}${{CARGO_ENCODED_RUSTFLAGS:+"$us$CARGO_ENCODED_RUSTFLAGS"}}
-export CARGO_TARGET_X86_64_UNKNOWN_RADIX_LINKER='{cc}'
+# rustdoc, which builds the examples in the documentation as tests, needs
+# the same standard library and target.
+export CARGO_ENCODED_RUSTDOCFLAGS='--sysroot={rust}'"$us"-Zunstable-options${{CARGO_ENCODED_RUSTDOCFLAGS:+"$us$CARGO_ENCODED_RUSTDOCFLAGS"}}
+export CARGO_TARGET_X86_64_UNKNOWN_RADIX_LINKER='{linker}'
 export CC_x86_64_unknown_radix='{cc}'
 export AR_x86_64_unknown_radix='{ar}'
 # tree-sitter's own endian.h knows the systems that have one by name, and
@@ -2046,6 +2081,7 @@ exec cargo "$command" "$@"
             targets = targets.display(),
             name = crate::userspace::STD_TARGET_NAME,
             rust = self.rust().display(),
+            linker = self.rust_linker().display(),
             cc = self.cc().display(),
             ar = tool("ar").display(),
         ))
@@ -2214,6 +2250,10 @@ exec '{root}/bin/go' "$@"
     /// as an error makes mlibc's ifunc check fail, as it must there. The
     /// sysroot's headers come after all others, for the kernel's
     /// (`radix/`) only: the C library has its own.
+    ///
+    /// It is linked for the target that programs are (`compiler_script`):
+    /// for no OS, Clang 21 and older hand linking to the host's GCC, and 23
+    /// makes no shared library.
     fn libc_cross(&self, sysroot: &Path, maps: &[String]) -> String {
         let clangxx = self.clangxx();
         format!(
@@ -2233,8 +2273,10 @@ exec '{root}/bin/go' "$@"
              cpp_args = ['-fPIC', '-ffunction-sections', '-fdata-sections', \
              '-Werror=unknown-attributes', '-D__radix__', '-D__dukovo__', '-D__unix__', \
              '-idirafter', '{radix}'{maps}]\n\
-             c_link_args = ['-nostdlib', '{builtins}']\n\
-             cpp_link_args = ['-nostdlib', '{builtins}']\n\
+             c_link_args = ['--target=x86_64-unknown-linux-musl', '-nostdlib', \
+             '-Wl,--hash-style=gnu', '-Wl,--build-id=sha1', '{builtins}']\n\
+             cpp_link_args = ['--target=x86_64-unknown-linux-musl', '-nostdlib', \
+             '-Wl,--hash-style=gnu', '-Wl,--build-id=sha1', '{builtins}']\n\
              \n{host}",
             clang = self.clang.display(),
             clangxx = clangxx.display(),
@@ -2320,10 +2362,9 @@ pub fn rust_channel(ctx: &Ctx) -> Result<String> {
 /// for a port that has no source of its own.
 pub fn fetch_source(ctx: &Ctx, recipe: &Recipe) -> Result<Option<PathBuf>> {
     let source = &recipe.source;
-    Ok(if source.rust_src {
-        Some(rust_src(ctx)?.0)
-    } else if !source.url.is_empty() {
-        Some(fetch_archive(ctx, &recipe.name, source)?)
+    Ok(if !source.url.is_empty() {
+        let archive = fetch_archive(ctx, &recipe.name, source)?;
+        Some(if source.rust_src { rust_library(&archive)? } else { archive })
     } else if source.is_image() {
         Some(fetch_image(ctx, &recipe.name, source)?)
     } else if !source.git.is_empty() {
@@ -2344,6 +2385,10 @@ pub fn fetch_extra(ctx: &Ctx, extra: &Extra) -> Result<PathBuf> {
 /// packed or removed, and neither is a port that needs one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PortSet {
+    /// Those with a `[bundle]`, which are the catalog's, and the ports that
+    /// those alone are built with ([`FOR_BUNDLES`]). `./ob ports` takes them,
+    /// and so does a boot test that installs bundles.
+    pub bundles: bool,
     /// Those with a `[python]`, the bundles of Python applications (ADR
     /// 0934). Their packages come from the wheels in `out/wheels`, which
     /// `./ob wheels` builds on the other ports, so such a port is built
@@ -2354,19 +2399,99 @@ pub struct PortSet {
     /// The compilers that run on Dukovo, which take hours to build (ADR
     /// 1442): `./ob ports --compilers` alone takes them.
     pub compilers: bool,
+    /// Of the ports an image does not need, only those of this part of them,
+    /// as `./ob ports --part` builds them (ADR 1450).
+    pub part: Option<Part>,
+}
+
+/// One of several even parts of the ports that no image needs, each built by a
+/// machine of its own where every port has to be built: part `number`, from 1,
+/// of `of`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Part {
+    number: usize,
+    of: usize,
+}
+
+impl std::str::FromStr for Part {
+    type Err = Error;
+
+    /// A part as `--part` takes it: `2/3`.
+    fn from_str(text: &str) -> Result<Self> {
+        let part = text.split_once('/').and_then(|(number, of)| {
+            Some(Self { number: number.parse().ok()?, of: of.parse().ok()? })
+        });
+        match part {
+            Some(part) if (1..=part.of).contains(&part.number) => Ok(part),
+            _ => Err(Error::new(format!("`{text}` is no part of the ports"))
+                .hint("the second of three parts is `2/3`")),
+        }
+    }
 }
 
 impl PortSet {
-    /// Without any of them: what every build of the ports takes that a
-    /// command makes on its way to something else.
-    pub const BASE: Self = Self { python_apps: false, compilers: false };
+    /// Without any of them: what Dukovo itself is built with (ADR 1448), and
+    /// so what every build of the ports takes that a command makes on its
+    /// way to something else.
+    pub const IMAGE: Self =
+        Self { bundles: false, python_apps: false, compilers: false, part: None };
+
+    /// The bundles that are built on the ports alone.
+    pub const BASE: Self = Self { bundles: true, ..Self::IMAGE };
 }
 
-/// Builds every port of [`PortSet::BASE`] that changed, in order, and
+/// The ports without a `[bundle]` that only bundles and wheels are built
+/// with, which no image needs. One that is missing here is built for an image
+/// too, which takes time; one that the image's programs link must not be here.
+const FOR_BUNDLES: &[&str] = &[
+    "abseil-cpp",
+    "freetype",
+    "go",
+    "go-modules",
+    "libedit",
+    "libiconv",
+    "libjpeg-turbo",
+    "libwebp",
+    "libxml2",
+    "libxslt",
+    "libyaml",
+    "maturin",
+    "re2",
+];
+
+/// The minutes that a build takes on CI's runners of each port that no image
+/// needs and that takes two or more, rounded, as measured on 2027-01-01. They
+/// make the parts of [`Part`] even, and nothing else depends on them: a port
+/// that is missing here, or whose time changed, makes one part longer.
+const MINUTES: &[(&str, u32)] = &[
+    ("caddy", 2),
+    ("cmake", 11),
+    ("glab", 2),
+    ("go", 4),
+    ("go-radix", 5),
+    ("maturin", 2),
+    ("meander", 6),
+    ("mosaic", 5),
+    ("ollama", 12),
+    ("perl", 3),
+    ("php", 3),
+    ("postgresql", 3),
+    ("python", 7),
+    ("python3.12", 6),
+    ("qemu", 6),
+    ("rubble", 5),
+    ("suits", 5),
+    ("zappers", 5),
+];
+
+/// The seconds that every other of them counts for.
+const SHORT_PORT: u32 = 20;
+
+/// Builds every port of [`PortSet::IMAGE`] that changed, in order, and
 /// returns them: what the commands that build on the ports need, `./ob
 /// build` first among them.
 pub fn build_all(ctx: &Ctx, rebuild: &[String]) -> Result<Ports> {
-    build_ports(ctx, rebuild, false, PortSet::BASE)
+    build_ports(ctx, rebuild, false, PortSet::IMAGE)
 }
 
 /// Builds every port of `set` that changed, as [`build_all`] does, and
@@ -2383,8 +2508,10 @@ pub fn build_and_pack(ctx: &Ctx, rebuild: &[String], set: PortSet) -> Result<Por
 /// 0936 and 1141). Each port `rebuild` names is built again in the step
 /// that builds it. `compilers` is whether the compilers are taken too.
 pub fn build_and_pack_with_wheels(ctx: &Ctx, rebuild: &[String], compilers: bool) -> Result<Ports> {
-    let (first, all) =
-        (PortSet { python_apps: false, compilers }, PortSet { python_apps: true, compilers });
+    let (first, all) = (
+        PortSet { compilers, ..PortSet::BASE },
+        PortSet { compilers, python_apps: true, ..PortSet::BASE },
+    );
     let apps = left_out(&recipes(ctx)?, PortSet { compilers: true, ..first });
     let (later, now): (Vec<String>, Vec<String>) =
         rebuild.iter().cloned().partition(|name| apps.contains_key(name));
@@ -2417,9 +2544,18 @@ fn build_ports(ctx: &Ctx, rebuild: &[String], pack: bool, set: PortSet) -> Resul
     check_listed(ctx, &lists)?;
     uninstall_gone(ctx, &recipes, &mut lists)?;
     let mut ports = Vec::new();
+    if !set.bundles {
+        step(&format!(
+            "{} of the {} ports are for bundles, and left out: `./ob ports` builds them",
+            left_out.len(),
+            recipes.len()
+        ));
+    }
     for (recipe, dir) in recipes {
         if let Some(why) = left_out.get(&recipe.name) {
-            step(&format!("Port {} {} is left out: {why}", recipe.name, recipe.version));
+            if set.bundles {
+                step(&format!("Port {} {} is left out: {why}", recipe.name, recipe.version));
+            }
             continue;
         }
         let source = fetch_source(ctx, &recipe)?;
@@ -2544,20 +2680,68 @@ fn taken_stamps(
 /// leaves out, each with why: those `set` does not take, and each that
 /// needs one of those, directly or through others.
 fn left_out(recipes: &[(Recipe, PathBuf)], set: PortSet) -> BTreeMap<String, String> {
+    let parts = set.part.map(|part| (part, parts(recipes, set, part.of)));
     let mut out = BTreeMap::new();
     for (recipe, _) in recipes {
         let why = if recipe.python.is_some() && !set.python_apps {
             "a Python application's, which `./ob ports` builds after the wheels".to_string()
         } else if recipe.compiler && !set.compilers {
             "a compiler's, which takes hours: `./ob ports --compilers` builds it".to_string()
+        } else if !set.bundles
+            && (recipe.bundle.is_some() || FOR_BUNDLES.contains(&recipe.name.as_str()))
+        {
+            "for bundles, which no image holds: `./ob ports` builds it".to_string()
         } else if let Some(dep) = recipe.depends.iter().find(|dep| out.contains_key(*dep)) {
             format!("it needs {dep}, which is left out")
+        } else if let Some((part, parts)) = &parts
+            && let Some(other) = parts.get(&recipe.name)
+            && *other != part.number
+        {
+            format!("in part {other} of {}", part.of)
         } else {
             continue;
         };
         out.insert(recipe.name.clone(), why);
     }
     out
+}
+
+/// The ports of `recipes` that a build of all of `set` takes and one for an
+/// image does not, each with its part, from 1, of `count` that take about as
+/// long as each other. A port is in one part with those it needs, so that no
+/// part waits for another: the ports fall into families, and the longest
+/// that is left goes to the part with the least to do.
+fn parts(recipes: &[(Recipe, PathBuf)], set: PortSet, count: usize) -> BTreeMap<String, usize> {
+    let not_taken = left_out(recipes, PortSet { part: None, ..set });
+    let others = left_out(recipes, PortSet::IMAGE);
+    let mut families: Vec<(u32, BTreeSet<&str>)> = Vec::new();
+    for (recipe, _) in recipes {
+        let name = recipe.name.as_str();
+        if not_taken.contains_key(name) || !others.contains_key(name) {
+            continue;
+        }
+        let minutes = MINUTES.iter().find(|(port, _)| *port == name);
+        let mut seconds = minutes.map_or(SHORT_PORT, |(_, minutes)| minutes * 60);
+        let mut family = BTreeSet::from([name]);
+        families.retain_mut(|(time, ports)| {
+            let needed = recipe.depends.iter().any(|dep| ports.contains(dep.as_str()));
+            if needed {
+                seconds += *time;
+                family.append(ports);
+            }
+            !needed
+        });
+        families.push((seconds, family));
+    }
+    families.sort_by(|(a, _), (b, _)| b.cmp(a));
+    let mut times = vec![0; count];
+    let mut parts = BTreeMap::new();
+    for (time, family) in families {
+        let shortest = (0..count).min_by_key(|&part| times[part]).unwrap_or(0);
+        times[shortest] += time;
+        parts.extend(family.iter().map(|&name| (name.to_owned(), shortest + 1)));
+    }
+    parts
 }
 
 /// What [`with_dependents`] gives for `rebuild`, less the ports a build
@@ -2640,13 +2824,13 @@ pub const PORT_TIME: &str = "1767225600";
 const INSTALL_LISTS: &str = "install lists 1";
 
 /// What went into a port's build: its directory's files, and those of a
-/// folder in it that is a link to another's, the toolchain
-/// (its version, and the wrappers, cross files and site file ob writes),
-/// what the environment ob gives build.sh names the toolchain's programs
-/// and how its Rust crates are named, the time it is built at
-/// ([`PORT_TIME`]), for a port of rust-src the target's description, that its files in the sysroot are listed
-/// ([`INSTALL_LISTS`]), the kernel's system call headers, and the builds
-/// of the ports it needs.
+/// folder in it that is a link to another's, the toolchain (its version,
+/// and the wrappers, cross files and site file ob writes), what the
+/// environment ob gives build.sh names the toolchain's programs and how its
+/// Rust crates are named, the time it is built at ([`PORT_TIME`]), for a
+/// port of rust-src the target's description, that its files in the sysroot
+/// are listed ([`INSTALL_LISTS`]), the kernel's system call headers, and
+/// the builds of the ports it needs.
 fn inputs_hash(
     ctx: &Ctx,
     dir: &Path,
@@ -2671,7 +2855,7 @@ fn inputs_hash(
     PORT_TIME.hash(&mut hasher);
     INSTALL_LISTS.hash(&mut hasher);
     if recipe.source.rust_src {
-        rust_src(ctx)?.1.hash(&mut hasher);
+        rustc_version(ctx)?.hash(&mut hasher);
         // The target the library is built for: a change to it, such as
         // `dynamic-linking` (ADR 0914), builds the library again.
         let spec = ctx.root.join(crate::userspace::STD_TARGET_SPEC);
@@ -2832,21 +3016,23 @@ pub fn list_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     Ok(())
 }
 
-/// The pinned Rust toolchain's rust-src library, and its `rustc -vV`,
-/// which says which it is.
-fn rust_src(ctx: &Ctx) -> Result<(PathBuf, String)> {
+/// What `rustc -vV` of the pinned Rust toolchain says, which tells which
+/// it is.
+fn rustc_version(ctx: &Ctx) -> Result<String> {
     let mut cmd = Command::new("rustc");
     cmd.current_dir(&ctx.root).arg("-vV");
-    let version = String::from_utf8_lossy(&process::output(ctx, &mut cmd)?.stdout).into_owned();
-    let mut cmd = Command::new("rustc");
-    cmd.current_dir(&ctx.root).args(["--print", "sysroot"]);
-    let sysroot = String::from_utf8_lossy(&process::output(ctx, &mut cmd)?.stdout).into_owned();
-    let library = PathBuf::from(sysroot.trim()).join("lib/rustlib/src/rust/library");
+    Ok(String::from_utf8_lossy(&process::output(ctx, &mut cmd)?.stdout).into_owned())
+}
+
+/// The standard library, with the crates it vendors, in the rust-src
+/// component that is unpacked in `archive`.
+fn rust_library(archive: &Path) -> Result<PathBuf> {
+    let library = archive.join("rust-src/lib/rustlib/src/rust/library");
     if !library.join("vendor").is_dir() {
-        return Err(Error::new(format!("rust-src is not in {}", library.display()))
-            .hint("run `./ob setup`, which installs the toolchain's rust-src component"));
+        return Err(Error::new(format!("there is no Rust library in {}", library.display()))
+            .hint("the recipe's url must be that of the toolchain's rust-src component"));
     }
-    Ok((library, version))
+    Ok(library)
 }
 
 /// Fetches commit `commit` of `git` into `target/ports/sources`, once,
@@ -3933,6 +4119,9 @@ fn build(ctx: &Ctx, toolchain: &Toolchain, port: &Port) -> Result<()> {
     }
     copy_downloads(ctx, recipe, &src)?;
     apply_patches(ctx, dir, &src)?;
+    if crate::doctor::on_dukovo() {
+        answer_config_guess(&src)?;
+    }
     // The lock, at the top of the patched source, and an npm cache that
     // holds every package of it, for an `npm ci` without the network.
     let mut npm_env = Vec::new();
@@ -4122,6 +4311,39 @@ pub fn apply_patch_files(ctx: &Ctx, files: &[PathBuf], src: &Path) -> Result<()>
     Ok(())
 }
 
+/// What each `config.guess` of a port's source is on Dukovo: GNU's script
+/// that names the computer it runs on gives up there, and with it every
+/// configure script and `CMakeLists.txt` that asks it, as ncurses's does
+/// for the `tic` it runs while it builds. It says what it says on Linux,
+/// whose interface Dukovo's C library follows (radix-posix(7)): a name
+/// each `config.sub` knows, and the same build as there.
+/// `x86_64-radix-configure` names the build machine without it on Dukovo.
+const CONFIG_GUESS: &str = "#!/bin/sh\n\
+    # Written by ob on Dukovo, which config.guess does not know (ob(1), PORTS).\n\
+    echo x86_64-pc-linux-gnu\n";
+
+/// Puts [`CONFIG_GUESS`] in the place of every `config.guess` under `src`,
+/// SQLite's `autosetup-config.guess` among them.
+fn answer_config_guess(src: &Path) -> Result<()> {
+    let mut folders = vec![src.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        let reading = || format!("reading {}", folder.display());
+        for entry in std::fs::read_dir(&folder).context(reading)? {
+            let entry = entry.context(reading)?;
+            let (path, kind) = (entry.path(), entry.file_type().context(reading)?);
+            let guess = entry.file_name().as_encoded_bytes().ends_with(b"config.guess");
+            if kind.is_dir() {
+                folders.push(path);
+            } else if kind.is_file() && guess {
+                // Made anew, as a source may be for reading only.
+                std::fs::remove_file(&path).context(|| format!("removing {}", path.display()))?;
+                write_script(&path, CONFIG_GUESS)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Where a port's build.sh leaves what ob needs to know of the build
 /// (`$PORT_INFO`): `image`, the files it installed for the image beyond
 /// those the recipe names, one path beneath the sysroot a line, such as
@@ -4193,6 +4415,40 @@ pub fn image_files(ctx: &Ctx, recipe: &Recipe, sysroot: &Path) -> Result<Vec<(St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a build for an image leaves out puts no file into the image, and
+    /// is needed by nothing that the build takes.
+    #[test]
+    fn a_build_for_an_image_leaves_out_what_only_bundles_need() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut all: BTreeMap<String, (Recipe, bool)> = BTreeMap::new();
+        for dir in std::fs::read_dir(root.join("ports")).unwrap() {
+            let dir = dir.unwrap().path();
+            let Ok(text) = std::fs::read_to_string(dir.join("recipe.toml")) else { continue };
+            let recipe: Recipe = toml::from_str(&text).unwrap();
+            // A port lists its files in its recipe, or its build does.
+            let build = std::fs::read_to_string(dir.join("build.sh")).unwrap_or_default();
+            let in_image = !recipe.image.is_empty() || build.contains("$PORT_INFO/image");
+            all.insert(recipe.name.clone(), (recipe, in_image));
+        }
+        let left_out = |recipe: &Recipe| {
+            recipe.bundle.is_some()
+                || recipe.compiler
+                || FOR_BUNDLES.contains(&recipe.name.as_str())
+        };
+        for name in FOR_BUNDLES {
+            assert!(all[*name].0.bundle.is_none(), "{name} is a bundle, and left out as one");
+        }
+        for (name, (recipe, in_image)) in &all {
+            if left_out(recipe) {
+                assert!(!in_image, "{name} has files in the image");
+                continue;
+            }
+            for needed in &recipe.depends {
+                assert!(!left_out(&all[needed].0), "{name} needs {needed}, which is left out");
+            }
+        }
+    }
 
     #[test]
     fn ports_are_built_at_the_start_of_2026() {
@@ -4297,9 +4553,10 @@ mod tests {
             (recipe, dir)
         };
         let app = "[python]\nline = \"3.12\"\nlock = \"requirements.lock\"\n";
+        let bundle = "[bundle]\nid = \"org.x.pager\"\nname = \"pager\"\ncommands = [\"pager\"]\n";
         // In build order: the application after its Python, a plugin of it
-        // after the application, a compiler with a port that needs it, and a
-        // port that needs neither.
+        // after the application, a compiler with a port that needs it, a port
+        // that needs neither, a bundle with it, and a port for bundles alone.
         let recipes = [
             recipe("libc", "", ""),
             recipe("python3.12", "\"libc\"", ""),
@@ -4308,18 +4565,24 @@ mod tests {
             compiler("clang", "\"libc\""),
             recipe("clang-tidy", "\"clang\"", ""),
             recipe("zlib", "\"libc\"", ""),
+            recipe("pager", "\"zlib\"", bundle),
+            recipe("go", "", ""),
         ];
-        let everything = PortSet { python_apps: true, compilers: true };
-        let apps = PortSet { python_apps: true, compilers: false };
+        let everything = PortSet { bundles: true, python_apps: true, compilers: true, part: None };
+        let apps = PortSet { compilers: false, ..everything };
         let names = |set| left_out(&recipes, set).into_keys().collect::<Vec<_>>();
         assert!(names(everything).is_empty());
         assert_eq!(names(apps), ["clang", "clang-tidy"]);
         assert_eq!(names(PortSet { compilers: true, ..PortSet::BASE }), ["webui", "webui-plugin"]);
         assert_eq!(names(PortSet::BASE), ["clang", "clang-tidy", "webui", "webui-plugin"]);
+        assert_eq!(
+            names(PortSet::IMAGE),
+            ["clang", "clang-tidy", "go", "pager", "webui", "webui-plugin"]
+        );
         let all = taken_stamps(&ctx, &toolchain, &recipes, everything).unwrap();
         assert_eq!(all, stamps(&ctx, &toolchain, &recipes).unwrap());
         let taken = taken_stamps(&ctx, &toolchain, &recipes, PortSet::BASE).unwrap();
-        assert_eq!(taken.keys().collect::<Vec<_>>(), ["libc", "python3.12", "zlib"]);
+        assert_eq!(taken.keys().collect::<Vec<_>>(), ["go", "libc", "pager", "python3.12", "zlib"]);
         // The ports both lists hold have the same stamps in each, so that the
         // ports built without the others are those a build with them
         // finds up to date.
@@ -4346,7 +4609,62 @@ mod tests {
         refused("webui", PortSet::BASE, "after the wheels");
         refused("clang", apps, "./ob ports --compilers");
         refused("clang-tidy", apps, "needs clang");
+        refused("pager", PortSet::IMAGE, "no image holds");
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// CI builds each part of the bundles' ports on a machine of its own (ADR
+    /// 1450): every port is in one part, no part needs a port of another, and
+    /// none takes much longer than its share.
+    #[test]
+    fn the_parts_of_the_ports_hold_each_once_and_take_about_as_long() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let recipes = recipes(&test_ctx(&root)).unwrap();
+        let image = left_out(&recipes, PortSet::IMAGE);
+        let base = left_out(&recipes, PortSet::BASE);
+        let workflow = std::fs::read_to_string(root.join(".github/workflows/ports.yml")).unwrap();
+        let matrix = workflow.lines().find_map(|line| line.trim().strip_prefix("part: [")).unwrap();
+        let count = matrix.trim_end_matches(']').split(',').count();
+        let mut taken = BTreeMap::new();
+        let mut times = Vec::new();
+        for number in 1..=count {
+            let part = Part { number, of: count };
+            let out = left_out(&recipes, PortSet { part: Some(part), ..PortSet::BASE });
+            let mut seconds = 0;
+            for (recipe, _) in &recipes {
+                let name = recipe.name.as_str();
+                if out.contains_key(name) {
+                    continue;
+                }
+                for dep in &recipe.depends {
+                    assert!(!out.contains_key(dep), "{name} is in part {number}, {dep} is not");
+                }
+                if image.contains_key(name) {
+                    assert_eq!(taken.insert(name, number), None, "{name} is in two parts");
+                    let minutes = MINUTES.iter().find(|(port, _)| *port == name);
+                    seconds += minutes.map_or(SHORT_PORT, |(_, minutes)| minutes * 60);
+                }
+            }
+            times.push(seconds);
+        }
+        for name in image.keys() {
+            assert_eq!(taken.contains_key(name.as_str()), !base.contains_key(name), "{name}");
+        }
+        for (name, _) in MINUTES {
+            assert!(taken.contains_key(name), "MINUTES has {name}, which is in no part");
+        }
+        let share = times.iter().sum::<u32>() / u32::try_from(count).unwrap();
+        for time in &times {
+            assert!(*time <= share + share / 4, "the parts take {times:?} seconds");
+        }
+    }
+
+    #[test]
+    fn a_part_is_read_as_its_number_of_how_many() {
+        assert_eq!("2/3".parse::<Part>().unwrap(), Part { number: 2, of: 3 });
+        for wrong in ["", "2", "0/3", "4/3", "1/0", "a/3", "1/3/5", "-1/3"] {
+            assert!(wrong.parse::<Part>().is_err(), "{wrong}");
+        }
     }
 
     /// Whether `name` matches `pattern`, whose `*` stands for any run of
@@ -4435,7 +4753,7 @@ mod tests {
                 if matches!(words.first(), Some(&("outdated" | "audit"))) {
                     continue;
                 }
-                if !words.contains(&"--no-python-apps") {
+                if !["--no-python-apps", "--image", "--part"].iter().any(|o| words.contains(o)) {
                     building.push(format!("{}: {line}", file.display()));
                 }
             }
@@ -4446,7 +4764,7 @@ mod tests {
 
     /// The compilers that run on Dukovo are the pinned toolchain's version
     /// (ADR 1442): ports/rust's source is that nightly's own, and the bundle's
-    /// version names its day.
+    /// version names its day. So is the library that ports/rust-std builds.
     #[test]
     fn the_rust_that_runs_on_dukovo_is_the_pinned_toolchain() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -4455,14 +4773,18 @@ mod tests {
         let day = pin["toolchain"]["channel"].as_str().unwrap();
         let day = day.strip_prefix("nightly-").expect("the toolchain is a nightly");
 
-        let recipe = std::fs::read_to_string(root.join("ports/rust/recipe.toml")).unwrap();
-        let recipe: toml::Table = recipe.parse().unwrap();
-        let url = recipe["source"]["url"].as_str().unwrap();
-        assert_eq!(
-            url,
-            format!("https://static.rust-lang.org/dist/{day}/rustc-nightly-src.tar.xz"),
-            "ports/rust has another day's source than rust-toolchain.toml"
-        );
+        let read = |port: &str, archive: &str| {
+            let recipe = root.join("ports").join(port).join("recipe.toml");
+            let recipe: toml::Table = std::fs::read_to_string(recipe).unwrap().parse().unwrap();
+            assert_eq!(
+                recipe["source"]["url"].as_str().unwrap(),
+                format!("https://static.rust-lang.org/dist/{day}/{archive}"),
+                "ports/{port} has another day's source than rust-toolchain.toml"
+            );
+            recipe
+        };
+        read("rust-std", "rust-src-nightly.tar.xz");
+        let recipe = read("rust", "rustc-nightly-src.tar.xz");
         let version = recipe["version"].as_str().unwrap();
         let suffix = format!("-nightly.{}", day.replace('-', ""));
         assert!(version.ends_with(&suffix), "{version} does not end in {suffix}");
@@ -4724,6 +5046,32 @@ mod tests {
         let found = fetch_download(&ctx, &recipe.downloads[0]);
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(found.unwrap(), held);
+    }
+
+    /// On Dukovo each `config.guess` of a source answers as on Linux,
+    /// wherever it lies and although it was for reading only; no other
+    /// file changes.
+    #[test]
+    fn config_guess_has_an_answer_on_dukovo() {
+        use std::os::unix::fs::PermissionsExt;
+        let src = std::env::temp_dir().join(format!("ob-config-guess-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&src);
+        let guesses = [src.join("config.guess"), src.join("build/aux/autosetup-config.guess")];
+        std::fs::create_dir_all(src.join("build/aux")).unwrap();
+        for guess in &guesses {
+            std::fs::write(guess, "exit 1\n").unwrap();
+            std::fs::set_permissions(guess, std::fs::Permissions::from_mode(0o444)).unwrap();
+        }
+        std::fs::write(src.join("build/aux/config.sub"), "theirs\n").unwrap();
+        answer_config_guess(&src).unwrap();
+        for guess in &guesses {
+            let said = Command::new("sh").arg(guess).output().unwrap();
+            assert!(said.status.success());
+            assert_eq!(std::fs::metadata(guess).unwrap().permissions().mode() & 0o777, 0o755);
+            assert_eq!(said.stdout, b"x86_64-pc-linux-gnu\n");
+        }
+        assert_eq!(std::fs::read(src.join("build/aux/config.sub")).unwrap(), b"theirs\n");
+        std::fs::remove_dir_all(&src).unwrap();
     }
 
     /// A context whose folders are in a new folder of the temporary one.
@@ -5579,6 +5927,9 @@ mod tests {
             .cargo_script_of(&ctx, Some(&only), &ctx.root.join(crate::userspace::STD_TARGET_FOLDER))
             .unwrap();
         assert!(!whole.contains("*) continue"), "{whole}");
+        // Rustc knows a C compiler by its name, and by this one alone of
+        // the two the wrapper has.
+        assert!(whole.contains("_RADIX_LINKER='") && whole.contains("/x86_64-radix-clang'\n"));
         assert_eq!(filtered.lines().count(), whole.lines().count() + 4);
     }
 
@@ -6077,11 +6428,14 @@ mod tests {
         // The layers are a source of their own, and no other goes with them.
         assert_eq!(checked(&layers).err(), None::<String>);
         let with_url = format!("url = \"https://example.org/a.tar.xz\"\n{layers}");
-        assert!(
-            checked(&with_url).unwrap_err().contains("one of git, url, layers, rust-src and tree")
-        );
+        assert!(checked(&with_url).unwrap_err().contains("one of git, url, layers and tree"));
         let with_commit = format!("commit = \"{}\"\n{layers}", "0".repeat(40));
         assert!(checked(&with_commit).unwrap_err().contains("commit and tag go with git"));
+        // rust-src says what is in an archive, and is no source by itself.
+        assert!(checked("rust-src = true").unwrap_err().contains("only a toolchain port"));
+        let library = Recipe { toolchain: true, ..recipe("rust-src = true") };
+        let problem = check(&ctx, &library, &dir).unwrap_err().to_string();
+        assert!(problem.contains("rust-src goes with the url"), "{problem}");
         std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
 

@@ -62,8 +62,17 @@ struct State {
 #[derive(Default)]
 pub(crate) struct Faulty(Mutex<State>);
 
+/// Where the open folder `at` is.
 fn path_of(at: impl AsFd) -> PathBuf {
-    fs::read_link(format!("/proc/self/fd/{}", at.as_fd().as_raw_fd())).unwrap()
+    let number = at.as_fd().as_raw_fd();
+    if cfg!(target_os = "linux") {
+        return fs::read_link(format!("/proc/self/fd/{number}")).unwrap();
+    }
+    // Dukovo says it in the last field of the descriptor's line.
+    let files = fs::read_to_string(format!("/processes/{}/files", std::process::id())).unwrap();
+    let start = format!("fd={number} ");
+    let line = files.lines().find(|line| line.starts_with(&start)).unwrap();
+    line.split_once(" path=").unwrap().1.into()
 }
 
 impl Faulty {

@@ -9,6 +9,8 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
+use file_work::apps::Refused;
+
 use super::commands::Cmd as Shell;
 use super::disk::Moved;
 use super::drafts::Drafts;
@@ -17,6 +19,7 @@ use super::start::StartPage;
 use super::tests_letter::{Letter, button, press, says, titles};
 use super::window::{free_name_beside, moved};
 use crate::access::Role;
+use crate::file::service::{NotDone, Service};
 use crate::file::tests::Folder;
 use crate::file::within::keep_within;
 use crate::print::PrintOutcome;
@@ -362,6 +365,18 @@ fn stay_within(root: &Path) {
     assert!(moved(&theirs, Some("other.letter"), None).is_err());
     assert!(moved(&theirs, None, Some(&FileRef::at(root.join("run")))).is_err());
     assert!(moved(&mine, None, Some(&outside)).is_err());
+    // docd, which is none of the run's, is asked for none of it either.
+    let docd = Service::at(root.join("no-docd"), root.join("documents"), false);
+    let [mine_at, theirs_at] = [mine.path(), theirs.path()];
+    for asked in [
+        docd.move_file(&theirs_at, Some("other.letter".into()), None).map(drop),
+        docd.move_file(&mine_at, None, Some(root)).map(drop),
+        docd.put_back(&theirs_at),
+        docd.version(&theirs_at, "1".into()).map(drop),
+    ] {
+        assert!(matches!(asked, Err(NotDone::Refused(Refused::NotAllowed))), "{asked:?}");
+    }
+    assert!(matches!(docd.put_back(&mine_at), Err(NotDone::Gone(_))));
     assert_eq!(free_name_beside(&theirs, false), None);
     assert!(PackageWriter::to(root.join("Trip.book")).is_err());
     assert!(free_name_beside(&mine, false).is_some());

@@ -260,14 +260,14 @@ advisory against it is found by reading the project's release
 announcements. `docs/deferred.md` keeps the list of these ports.
 
 A port that takes only data from its source, such as the locale tables of
-glibc and none of its code, says so with `data_only`, and a reason of one
+glibc and none of its code in the image, says so with `data_only`, and a reason of one
 line:
 
 ```toml
-data_only = "only the locale sources and character maps are taken, and the host's localedef compiles them; no glibc code is built"
+data_only = "only what glibc's localedef writes from the locale sources is taken, and it runs on nothing else; no glibc code is in the image"
 ```
 
-The flaws of the project are in code the port does not build, so the scan
+The flaws of the project are in code that no image has, so the scan
 does not ask about them. It lists the port as not asked about, with the
 reason, as it does a port with no repository. A port with `data_only` has
 a source, and lists no crates.

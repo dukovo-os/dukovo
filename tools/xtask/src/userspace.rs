@@ -684,14 +684,17 @@ pub fn std_cargo_with(
 /// read its `sqlite3.h` there, so that a program and the system's other
 /// SQLite users have one library to update (ADR 0511). `SQLITE3_STATIC`
 /// makes the link static, as a program on Radix has its own copy of each
-/// library but the C library's and DukUI's. The crate
-/// asks pkg-config first, which a build for another target does not take
-/// an answer from, and then links `sqlite3` from `SQLITE3_LIB_DIR`.
-pub fn sqlite_env(sysroot: &Path) -> [(&'static str, PathBuf); 3] {
+/// library but the C library's and DukUI's, and `SQLITE3_NO_PKG_CONFIG`
+/// has the crate link `sqlite3` from `SQLITE3_LIB_DIR`: it asks pkg-config
+/// first, which a build for another target does not take an answer from,
+/// but a build on Dukovo does. The answer there is the machine's own shared
+/// library, which a program that loads none does not start with.
+pub fn sqlite_env(sysroot: &Path) -> [(&'static str, PathBuf); 4] {
     [
         ("SQLITE3_LIB_DIR", sysroot.join("system/libraries")),
         ("SQLITE3_INCLUDE_DIR", sysroot.join("system/include")),
         ("SQLITE3_STATIC", PathBuf::from("1")),
+        ("SQLITE3_NO_PKG_CONFIG", PathBuf::from("1")),
     ]
 }
 
@@ -948,23 +951,54 @@ pub fn host_cargo(ctx: &Ctx, subcommand: &str) -> Result<[Command; 2]> {
     Ok([of(HOST_TESTED)?, of(HOST_TESTED_APART)?])
 }
 
-/// One of [`host_cargo`] for `packages` alone.
+/// One of [`host_cargo`] for `packages` alone. On Dukovo this machine is
+/// the system that the programs are for, so they are built there as the
+/// image's are, by the ports' Cargo: crates.io's crates do not know Dukovo
+/// (ADR 1445).
 ///
 /// # Errors
 ///
-/// If a patched crate cannot be made.
+/// If a patched crate cannot be made, or, on Dukovo, the ports' toolchain
+/// or libraries are not there.
 pub fn host_cargo_of(ctx: &Ctx, subcommand: &str, packages: &[&str]) -> Result<Command> {
-    patched::ensure(ctx, &patched::PROGRAMS)?;
-    let mut cmd = process::cargo(ctx);
-    cmd.args([subcommand, "--manifest-path", STD_MANIFEST])
-        .arg("--config")
-        .arg(format!(r#"resolver.lockfile-path="{}""#, ctx.root.join(HOST_LOCK).display()))
-        .arg("--target-dir")
-        .arg(ctx.target.join("programs-host"));
+    let target = ctx.target.join("programs-host");
+    let mut cmd = if doctor::on_dukovo() {
+        let toolchain = ports::find_toolchain(ctx)?;
+        forget_stale_programs_in(ctx, &toolchain, &target)?;
+        std_cargo(ctx, subcommand, &toolchain)?
+    } else {
+        patched::ensure(ctx, &patched::PROGRAMS)?;
+        let mut cmd = process::cargo(ctx);
+        cmd.args([subcommand, "--manifest-path", STD_MANIFEST])
+            .arg("--config")
+            .arg(format!(r#"resolver.lockfile-path="{}""#, ctx.root.join(HOST_LOCK).display()));
+        cmd
+    };
+    cmd.env("CARGO_TARGET_DIR", &target);
     for package in packages {
         cmd.args(["-p", package]);
     }
     Ok(cmd)
+}
+
+/// Builds the program `program` of the package `package` for this machine,
+/// optimized with `release`, and gives its path.
+///
+/// # Errors
+///
+/// As [`host_cargo_of`], or if the program does not build.
+pub fn host_program(ctx: &Ctx, package: &str, program: &str, release: bool) -> Result<PathBuf> {
+    let mut cmd = host_cargo_of(ctx, "build", &[package])?;
+    cmd.args(["--bin", program]);
+    if release {
+        cmd.arg("--release");
+    }
+    process::run(ctx, &mut cmd)?;
+    let mut folder = ctx.target.join("programs-host");
+    if doctor::on_dukovo() {
+        folder.push(STD_TARGET_NAME);
+    }
+    Ok(folder.join(if release { "release" } else { "debug" }).join(program))
 }
 
 /// Builds `packages`, `windowd` among them, optimised and with the window
@@ -1517,14 +1551,12 @@ fn install_tree(
 /// Makes Help's pages with `help-pack`, built for this machine, with the
 /// manual pages of the ports that lie as HTML in `programs`.
 fn help_pages(ctx: &Ctx, programs: &Path) -> Result<PathBuf> {
-    let mut build = host_cargo_of(ctx, "build", &["help-pack"])?;
-    build.args(["--bin", "help-pack"]);
-    process::run(ctx, &mut build)?;
+    let program = host_program(ctx, "help-pack", "help-pack", false)?;
     let out = ctx.out.join("sysroot").join(HELP_PAGES_PATH);
     if let Some(folder) = out.parent() {
         std::fs::create_dir_all(folder).context(|| format!("making {}", folder.display()))?;
     }
-    let mut pack = std::process::Command::new(ctx.target.join("programs-host/debug/help-pack"));
+    let mut pack = std::process::Command::new(program);
     for folder in ["docs/handbook/src", "docs/man", "docs/help/answers"] {
         pack.arg(ctx.root.join(folder));
     }
@@ -2329,6 +2361,7 @@ mod tests {
                 ("SQLITE3_LIB_DIR", PathBuf::from("/build/out/sysroot/system/libraries")),
                 ("SQLITE3_INCLUDE_DIR", PathBuf::from("/build/out/sysroot/system/include")),
                 ("SQLITE3_STATIC", PathBuf::from("1")),
+                ("SQLITE3_NO_PKG_CONFIG", PathBuf::from("1")),
             ]
         );
         assert!(STD_ARCHIVE.contains(&("system/tests/posix/sqlite-test", "sqlite-test")));

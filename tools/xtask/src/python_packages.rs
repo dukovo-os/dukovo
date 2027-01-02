@@ -1672,7 +1672,10 @@ mod tests {
         );
         // A symbol that no library the module needs defines.
         let bad = Fixture::new().needed(b"libc.so").undefined("SSL_new").bytes();
-        std::fs::write(site.join("ext/_speed.cpython-312-x86_64-radix.so"), &bad).unwrap();
+        let file = site.join("ext/_speed.cpython-312-x86_64-radix.so");
+        // Another file in its place: pip 26.3 lets nobody write what it installed.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::write(&file, &bad).unwrap();
         let found = compiled_problems(&site, &policy, &exports, &resolved).unwrap();
         assert_eq!(
             found,

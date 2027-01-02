@@ -1056,6 +1056,37 @@ int set_option(uint32_t slot, enum radix_socket_option option, uint64_t value) {
 	return status ? inet_errno(status) : 0;
 }
 
+// Gives option `option` of `slot`, a time, as a struct timeval, of which
+// as much as `*size` bytes hold goes to `buffer`, as on Linux.
+int get_time(uint32_t slot, enum radix_socket_option option, void *buffer, socklen_t *size) {
+	uint64_t value;
+	if(int e = get_option(slot, option, &value); e)
+		return e;
+	struct timeval tv;
+	tv.tv_sec = static_cast<time_t>(value / 1000000000);
+	tv.tv_usec = static_cast<suseconds_t>(value % 1000000000 / 1000);
+	socklen_t len = *size < sizeof(tv) ? *size : sizeof(tv);
+	memcpy(buffer, &tv, len);
+	*size = len;
+	return 0;
+}
+
+// Sets option `option` of `slot`, a time, to the struct timeval in the
+// `size` bytes of `buffer`; one too long to count is as long as can be.
+int set_time(uint32_t slot, enum radix_socket_option option, const void *buffer, socklen_t size) {
+	struct timeval tv;
+	if(size < sizeof(tv))
+		return EINVAL;
+	memcpy(&tv, buffer, sizeof(tv));
+	if(tv.tv_sec < 0 || tv.tv_usec < 0 || tv.tv_usec >= 1000000)
+		return EDOM;
+	uint64_t value;
+	if(__builtin_mul_overflow(static_cast<uint64_t>(tv.tv_sec), 1000000000, &value)
+			|| __builtin_add_overflow(value, static_cast<uint64_t>(tv.tv_usec) * 1000, &value))
+		value = UINT64_MAX;
+	return set_option(slot, option, value);
+}
+
 // SO_BINDTODEVICE of `slot`, as Linux gives it: the interface's name and
 // its NUL, or nothing for a socket bound to none.
 int get_device(uint32_t slot, void *buffer, socklen_t *size) {
@@ -1319,6 +1350,8 @@ int inet_getsockopt(uint32_t slot, int type, int layer, int number, void *buffer
 		if(int e = get_option(slot, RADIX_SOCKET_OPTION_TYPE_OF_SERVICE, &value); e)
 			return e;
 	} else if(inet_option(layer, number, &option, &time)) {
+		if(time)
+			return get_time(slot, option, buffer, size);
 		if(int e = get_option(slot, option, &value); e)
 			return e;
 		// Errors come back from the calls, and SO_ERROR as an errno.
@@ -1326,15 +1359,6 @@ int inet_getsockopt(uint32_t slot, int type, int layer, int number, void *buffer
 			value = static_cast<uint64_t>(radix::to_errno(value));
 	} else {
 		return ENOPROTOOPT;
-	}
-	if(time) {
-		struct timeval tv;
-		tv.tv_sec = static_cast<time_t>(value / 1000000000);
-		tv.tv_usec = static_cast<suseconds_t>(value % 1000000000 / 1000);
-		socklen_t len = *size < sizeof(tv) ? *size : sizeof(tv);
-		memcpy(buffer, &tv, len);
-		*size = len;
-		return 0;
 	}
 	// A byte for less room, as Linux gives it.
 	if(byte_option(layer, number) && *size > 0 && *size < sizeof(int)) {
@@ -1400,58 +1424,47 @@ int inet_setsockopt(uint32_t slot, int layer, int number, const void *buffer, so
 	bool time;
 	if(!inet_option(layer, number, &option, &time))
 		return ENOPROTOOPT;
-	uint64_t value;
-	if(time) {
-		struct timeval tv;
-		if(size < sizeof(tv))
-			return EINVAL;
-		memcpy(&tv, buffer, sizeof(tv));
-		if(tv.tv_sec < 0 || tv.tv_usec < 0 || tv.tv_usec >= 1000000)
-			return EDOM;
-		value = static_cast<uint64_t>(tv.tv_sec) * 1000000000
-				+ static_cast<uint64_t>(tv.tv_usec) * 1000;
+	if(time)
+		return set_time(slot, option, buffer, size);
+	int as_int;
+	if(byte_option(layer, number) && size > 0 && size < sizeof(int)) {
+		unsigned char byte;
+		memcpy(&byte, buffer, 1);
+		as_int = byte;
 	} else {
-		int as_int;
-		if(byte_option(layer, number) && size > 0 && size < sizeof(int)) {
-			unsigned char byte;
-			memcpy(&byte, buffer, 1);
-			as_int = byte;
-		} else {
-			if(size < sizeof(int))
-				return EINVAL;
-			memcpy(&as_int, buffer, sizeof(int));
-		}
-		switch(option) {
-		// A time to live or hop limit of -1 is the default, as on Linux.
-		case RADIX_SOCKET_OPTION_TIME_TO_LIVE:
-			if(as_int == -1)
-				as_int = 64;
-			if(as_int < 1 || as_int > 255)
-				return EINVAL;
-			break;
-		// A group's datagrams go no further than the network by default,
-		// and 0 keeps them on this machine (ADR 0336).
-		case RADIX_SOCKET_OPTION_MULTICAST_HOPS:
-			if(as_int == -1)
-				as_int = 1;
-			if(as_int < 0 || as_int > 255)
-				return EINVAL;
-			break;
-		// IPv6's takes 0 and 1 alone; IPv4's any number, as on Linux.
-		case RADIX_SOCKET_OPTION_MULTICAST_LOOP:
-			if(layer == IPPROTO_IPV6 && as_int != 0 && as_int != 1)
-				return EINVAL;
-			as_int = as_int != 0;
-			break;
-		case RADIX_SOCKET_OPTION_REUSE_PORT:
-		case RADIX_SOCKET_OPTION_PACKET_INFO:
-		case RADIX_SOCKET_OPTION_RECEIVE_ERRORS: as_int = as_int != 0; break;
-		case RADIX_SOCKET_OPTION_ERROR: return ENOPROTOOPT;
-		default: break;
-		}
-		value = static_cast<uint64_t>(as_int < 0 ? 0 : as_int);
+		if(size < sizeof(int))
+			return EINVAL;
+		memcpy(&as_int, buffer, sizeof(int));
 	}
-	return set_option(slot, option, value);
+	switch(option) {
+	// A time to live or hop limit of -1 is the default, as on Linux.
+	case RADIX_SOCKET_OPTION_TIME_TO_LIVE:
+		if(as_int == -1)
+			as_int = 64;
+		if(as_int < 1 || as_int > 255)
+			return EINVAL;
+		break;
+	// A group's datagrams go no further than the network by default,
+	// and 0 keeps them on this machine (ADR 0336).
+	case RADIX_SOCKET_OPTION_MULTICAST_HOPS:
+		if(as_int == -1)
+			as_int = 1;
+		if(as_int < 0 || as_int > 255)
+			return EINVAL;
+		break;
+	// IPv6's takes 0 and 1 alone; IPv4's any number, as on Linux.
+	case RADIX_SOCKET_OPTION_MULTICAST_LOOP:
+		if(layer == IPPROTO_IPV6 && as_int != 0 && as_int != 1)
+			return EINVAL;
+		as_int = as_int != 0;
+		break;
+	case RADIX_SOCKET_OPTION_REUSE_PORT:
+	case RADIX_SOCKET_OPTION_PACKET_INFO:
+	case RADIX_SOCKET_OPTION_RECEIVE_ERRORS: as_int = as_int != 0; break;
+	case RADIX_SOCKET_OPTION_ERROR: return ENOPROTOOPT;
+	default: break;
+	}
+	return set_option(slot, option, static_cast<uint64_t>(as_int < 0 ? 0 : as_int));
 }
 
 } // namespace
@@ -1991,6 +2004,9 @@ int Sysdeps<GetSockopt>::operator()(int fd, int layer, int number, void *__restr
 	int value;
 	uint64_t option;
 	switch(number) {
+	// The most time a receive and a send wait (ADR 1449).
+	case SO_RCVTIMEO: return get_time(slot, RADIX_SOCKET_OPTION_RECEIVE_TIMEOUT, buffer, size);
+	case SO_SNDTIMEO: return get_time(slot, RADIX_SOCKET_OPTION_SEND_TIMEOUT, buffer, size);
 	case SO_TYPE:
 		if(int e = get_option(slot, RADIX_SOCKET_OPTION_UNIX_KIND, &option); e)
 			return e;
@@ -2050,6 +2066,9 @@ int Sysdeps<SetSockopt>::operator()(int fd, int layer, int number, const void *b
 		if(size < sizeof(int))
 			return EINVAL;
 		return 0;
+	// The most time a receive and a send wait (ADR 1449).
+	case SO_RCVTIMEO: return set_time(slot, RADIX_SOCKET_OPTION_RECEIVE_TIMEOUT, buffer, size);
+	case SO_SNDTIMEO: return set_time(slot, RADIX_SOCKET_OPTION_SEND_TIMEOUT, buffer, size);
 	// Whether each receive gives the sender's credentials (ADR 0525).
 	case SO_PASSCRED: {
 		int as_int;

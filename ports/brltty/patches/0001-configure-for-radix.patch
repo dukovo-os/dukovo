@@ -6,35 +6,39 @@ symbols (BRLTTY is built with its drivers in it, so it loads none), a
 shared object or library would be made with -shared as on the other ELF
 systems, and the screen driver is Dukovo's, dk (ADR 0326).
 
+BRLTTY configures itself once more for the build machine, which may be
+Dukovo (ob(1)): with the same answers, and with the name configure was
+given for it, as config.guess does not know Dukovo.
+
 --- a/configure.ac
 +++ b/configure.ac
-@@ -447,6 +447,7 @@
+@@ -447,6 +447,7 @@ in
     openbsd* ) LDFLAGS_DYNAMIC="-export-dynamic";;
     osf*     ) LDFLAGS_DYNAMIC="";;
     *qnx*    ) LDFLAGS_DYNAMIC="-export-dynamic";;
-+   radix*   ) LDFLAGS_DYNAMIC="";;
++   radix*|dukovo*) LDFLAGS_DYNAMIC="";;
     solaris* ) LDFLAGS_DYNAMIC="";;
     *) AC_MSG_ERROR([dynamic linkage not supported for ${host_os}]);;
  esac
-@@ -505,7 +506,7 @@
+@@ -505,7 +506,7 @@ AC_SUBST([can_make_BrlAPIref])
  AC_CACHE_CHECK([for shared object creation command], [brltty_cv_prog_make_object_shared], [dnl
     case "${host_os}"
     in
 -      linux*|gnu*|openbsd*|freebsd*|kfreebsd*|netbsd*|*qnx*|cygwin*|mingw*|msdos*|elf*|haiku*)
-+      linux*|gnu*|openbsd*|freebsd*|kfreebsd*|netbsd*|*qnx*|cygwin*|mingw*|msdos*|elf*|haiku*|radix*)
++      linux*|gnu*|openbsd*|freebsd*|kfreebsd*|netbsd*|*qnx*|cygwin*|mingw*|msdos*|elf*|haiku*|radix*|dukovo*)
           brltty_mkshr_ld_make="-shared"
           ;;
        solaris*)
-@@ -544,7 +545,7 @@
+@@ -544,7 +545,7 @@ AC_SUBST([MKSHR], ["${brltty_cv_prog_make_object_shared}"])
  AC_CACHE_CHECK([for dynamic library creation command], [brltty_cv_prog_mklib], [dnl
  case "${host_os}"
  in
 -   linux*|gnu*|openbsd*|freebsd*|kfreebsd*|netbsd*|*qnx*|elf*|haiku*)
-+   linux*|gnu*|openbsd*|freebsd*|kfreebsd*|netbsd*|*qnx*|elf*|haiku*|radix*)
++   linux*|gnu*|openbsd*|freebsd*|kfreebsd*|netbsd*|*qnx*|elf*|haiku*|radix*|dukovo*)
        brltty_mklib_ld_make="-shared"
        brltty_mklib_ld_options="-soname"
        ;;
-@@ -1896,6 +1897,9 @@
+@@ -1896,6 +1897,9 @@ in
     elf*)
        BRLTTY_SCREEN_DRIVER([gb], [Grub])
        ;;
@@ -44,3 +48,13 @@ systems, and the screen driver is Dukovo's, dk (ADR 0326).
     *)
        AC_MSG_WARN([no native screen driver for ${host_os}])
        ;;
+--- a/mk4build
++++ b/mk4build
+@@ -66,6 +66,7 @@ then
+    done
+ 
+    "${sourceRoot}/configure" \
++      --build="${buildSystem}" \
+       --disable-api \
+       --disable-expat \
+       --disable-gpm \

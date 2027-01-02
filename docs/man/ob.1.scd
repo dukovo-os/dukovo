@@ -59,16 +59,18 @@ _target/userspace/_).
 	hardware abstraction layer against it), then run *doctor* and
 	*crates*, so that editors' Rust tools find the crates the kernel
 	patches. Run it once after cloning and again whenever the pinned
-	toolchain changes.
+	toolchain changes. On Dukovo itself the toolchain is a bundle of the
+	catalog, which *setup* does not install: it runs *doctor* and
+	*crates*.
 
 *doctor*
 	Check every host tool the build needs: rustup, the pinned toolchain
 	with its sources and AArch64 target, QEMU, OVMF, the tools that build
-	GRUB (GCC, flex and gawk), musl's *musl-gcc* (for the Linux programs the
+	GRUB (Bison, flex and gawk, with Clang and LLD), musl's *musl-gcc* (for the Linux programs the
 	*linux-programs* boot test runs), xorriso, mtools, dosfstools, exfatprogs, gdisk, fdisk, The
 	Sleuth Kit, btrfs-progs, e2fsprogs, the tools that build
 	the ports (Clang 20 or later with compiler-rt's builtins, LLD, LLVM's
-	tools, Meson 1.3 or later, Ninja, *localedef*, git, curl and patch,
+	tools, Meson 1.3 or later, Ninja, git, curl and patch,
 	the last two of which the kernel's patched crates need too), the
 	libraries that Python's port builds a Python for the host with (zlib,
 	OpenSSL, libffi, bzip2 and liblzma, with their headers), scdoc,
@@ -79,14 +81,19 @@ _target/userspace/_).
 	corpus*, and *qemu-system-riscv64* for *test riscv*. Exits with
 	status 1 when a required tool is missing.
 
+	On Dukovo itself (ADR 1445), print the *bundle install* command of
+	each bundle of the catalog that is missing, and list beside them the
+	programs that only tests use and Dukovo has not.
+
 *build* [*--debug* | *--release*]
 	Build the Radix kernel for its own target,
 	_kernel/targets/x86_64-radix-kernel.json_, write the kernel's symbol
 	table into its *.ksyms* section (see *radix-debug*(7)), and install it
 	as _out/sysroot/boot/radix_. Then write the C headers of the system
 	call interface, which *ridlc* generates from _abi/\*.ridl_, into
-	_out/sysroot/system/include/radix/_ (see *radix-ipc*(7)), build the
-	ports that changed (see *ports*), the C test programs of
+	_out/sysroot/system/include/radix/_ (see *radix-ipc*(7)), build those
+	of the ports that the image needs and that changed (see *ports*), the C
+	test programs of
 	_userspace/posix/_ and the programs on Rust's standard library in
 	_userspace/programs/_, and build the native user programs in
 	_userspace/_ for _userspace/targets/x86_64-radix-user.json_. Their
@@ -134,7 +141,8 @@ _target/userspace/_).
 		If it fails, the build must not be used; CI then builds from
 		nothing.
 
-*ports* [*--rebuild* _name_]... [*--no-python-apps*] [*--compilers*]
+*ports* [*--rebuild* _name_]... [*--no-python-apps*] [*--compilers*]++
+*ports* [*--rebuild* _name_]... (*--image* | *--part* _number_/_count_)
 	Build the ports in _ports/_, software from elsewhere built for Radix,
 	each after the ports it needs: the C library (mlibc) and the
 	C++ headers it is built with, Rust's standard library, the C.UTF-8
@@ -192,6 +200,17 @@ _target/userspace/_).
 		says _compiler = true_, and every port that needs one. They take
 		hours to build, so that every other build of the ports leaves
 		them out, as it says for each.
+
+	*--image*
+		Build only the ports that an image needs, as *build* does.
+
+	*--part* _number_/_count_
+		Build the ports that an image needs, and one part of the
+		others, but those of Python applications and the compilers:
+		part _number_ of _count_ that take about as long as each
+		other. No part needs a port of another. When every port has to
+		be built, CI's Ports job builds each part on a machine of its
+		own (ADR 1450).
 
 *ports outdated* [*--tsv*]
 	Ask each port's git repository for its tags and list, for each port,
@@ -355,7 +374,8 @@ _target/userspace/_).
 	Both start Dukovo's boot manager under UEFI, which *ob* builds from
 	_boot/_ (ADR 0960), and GRUB 2.12 under a BIOS, which *ob* builds
 	from the GNU project's tarball the first time, checked against its pinned SHA-256, into
-	_.cache/grub_, with GCC, flex, gawk and Bison (some two minutes).
+	_.cache/grub_, with Clang, LLD, flex, gawk and Bison (some two minutes;
+	ADR 1446).
 	The disk image is a GPT that Dukovo's own code makes: a BIOS boot
 	partition holding GRUB's _core.img_, the EFI system partition,
 	FAT32, which the kernel's FAT crate fills with the boot manager, the
@@ -567,6 +587,12 @@ _target/userspace/_).
 	24.04's btrfs-progs 6.6 does, *test* fetches Ubuntu 26.04's
 	btrfs-progs package (6.17.1), checks its SHA-256, and unpacks it into
 	_.cache/btrfs-progs/_ with *dpkg-deb*(1), without installing it.
+
+	On Dukovo itself *unit* builds the ports the image needs first, and the
+	tests as the image's programs are built. It leaves out those that need
+	another system, and names them: the tests of the filesystems, for which
+	Linux's programs make and check disks, and of DukUI's windows of the
+	developer's own desktop.
 
 	*kani* checks the Kani proof harnesses of the kernel's memory manager,
 	capability core, scheduling policy and IPC arithmetic instead (see
@@ -3460,13 +3486,12 @@ _recipe.toml_
 	*paths*, the only directories of a large repository it needs, of
 	which nothing else is fetched), a
 	release archive (*url*, *sha256* and *mirrors* that serve the same
-	file, ADR 0086), an image of a container registry (*registry*,
-	*repository*, the *tag* that names the image, and its *layers*, the
-	SHA-256 *digest* and the *size* in bytes of each, ADR 0622),
-	*rust-src = true* for the _library_ directory of
-	the pinned Rust
-	toolchain's *rust-src* component, with the crates it vendors, or,
-	for a bundle's port that is built from this repository, *tree*, the
+	file, ADR 0086; with *rust-src = true*, the archive of the pinned Rust
+	toolchain's *rust-src* component, whose _library_ directory, with the
+	crates it vendors, is the source), an image of a container registry
+	(*registry*, *repository*, the *tag* that names the image, and its
+	*layers*, the SHA-256 *digest* and the *size* in bytes of each,
+	ADR 0622), or, for a bundle's port that is built from this repository, *tree*, the
 	folders and files of the repository the build reads, as paths from
 	its root (ADR 0860): nothing is fetched or copied, the build reads
 	them where they are, a change beneath any of them builds the port
@@ -3719,9 +3744,12 @@ The toolchain is the host's Clang, LLD and LLVM tools, made to target
 Radix by the scripts and Meson cross files *ob* writes into
 _out/toolchain/_: _bin/x86_64-radix-cc_, _-ar_, _-nm_ and the rest, and
 _meson/radix.ini_ for programs and _meson/radix-libc.ini_ for the C
-library itself. The C library is built for no operating system, for
-which Clang hands linking to the host's GCC, so _bin/ld.lld_ is there
-too: the LLD that GCC finds first on *PATH*. *x86_64-radix-cc* compiles for Radix's ABI, which
+library itself. The C library is compiled for no operating system and
+linked as programs are. Meson asks which linker that is without saying
+so, for which Clang on Linux calls GCC, so _bin/ld.lld_ is there too:
+the LLD that GCC finds first on *PATH*. On Dukovo each _config.guess_
+in a port's source, which does not know Dukovo, is replaced by one that
+answers as on Linux. *x86_64-radix-cc* compiles for Radix's ABI, which
 is Linux's x86-64 one (see *radix-posix*(7)), with *\_\_radix\_\_* and
 *\_\_dukovo\_\_* defined and Linux's own macros not, against the
 sysroot's headers only. It links a static position-independent program,
@@ -3762,7 +3790,8 @@ a program for Radix to find out, and *CONFIG_SHELL* to _/bin/sh_.
 _bin/x86_64-radix-cargo_ is Cargo for programs on Rust's standard
 library for Radix (ADR 0080), used as *cargo* is: it builds for the
 *x86_64-unknown-radix* target against the rust-std port's sysroot,
-links with *x86_64-radix-cc*, and gives the program the crates the
+links with *x86_64-radix-cc*, which it names _bin/x86_64-radix-clang_, as
+rustc knows a C compiler by its name, and gives the program the crates the
 rust-crates port patched for Radix in place of crates.io's, each one
 the workspace's Cargo.lock names (all of them when there is no
 Cargo.lock yet), and the libc crate the rust-std port patched. It gives
@@ -4041,6 +4070,11 @@ requirements of the line, the recipes in _wheels/_ or the policy and its
 check change.
 
 # ENVIRONMENT
+
+*CARGO_BUILD_JOBS*
+	How many Rust compilers run at once. On Dukovo *ob* sets it if it is
+	not set: one for each processor, but no more than one for every 4 GB of
+	memory. Elsewhere Cargo runs one for each processor.
 
 *GOROOT_BOOTSTRAP*
 	The tree of a Go release, Go 1.24.6 or later, that builds the *go*

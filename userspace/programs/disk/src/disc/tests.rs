@@ -256,6 +256,7 @@ fn udf_reads_back_the_same_tree() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "isoinfo and udfinfo are Linux's")]
 fn the_reference_tools_read_the_images() {
     let dir = std::env::temp_dir().join(format!("disk-disc-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

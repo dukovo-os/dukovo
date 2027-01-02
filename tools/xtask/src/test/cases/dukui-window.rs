@@ -180,11 +180,9 @@ pub(super) fn new_app(ctx: &Ctx, scratch: &Path, name: &str) -> Result<PathBuf, 
     }
     std::fs::create_dir_all(scratch)
         .map_err(|err| format!("making {}: {err}", scratch.display()))?;
-    let mut build =
-        userspace::host_cargo_of(ctx, "build", &["dukui-tool"]).map_err(|err| err.to_string())?;
-    build.args(["--bin", "dukui"]);
-    process::run(ctx, &mut build).map_err(|err| err.to_string())?;
-    let mut new = std::process::Command::new(ctx.target.join("programs-host/debug/dukui"));
+    let dukui = userspace::host_program(ctx, "dukui-tool", "dukui", false)
+        .map_err(|err| err.to_string())?;
+    let mut new = std::process::Command::new(dukui);
     new.args(["new", name]).current_dir(scratch);
     host_tool(&mut new)?;
     Ok(scratch.join(name))

@@ -756,6 +756,7 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(5));
     }
 
+    #[cfg(not(target_os = "radix"))]
     #[test]
     fn the_responder_does_not_start_where_there_is_no_dukovo() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

@@ -34,4 +34,15 @@ BASH set
 g:2:a b:[2]
 q=1 q=2
 e=6
+in a
+in b
+in b
+in b
+in b
+which1 is /b/which1
+in b
+status 127
+in a
+which1 is hashed (/a/which1)
+in b
 status=0

@@ -83,11 +83,10 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("authd-ai-store-{}", std::process::id()));
         let _ = fs::remove_dir_all(&folder);
         // The test's own numbers, which it may give a folder.
-        let mine = fs::metadata("/proc/self").unwrap();
         let user = User {
             name: "ana".into(),
-            uid: mine.uid(),
-            gid: mine.gid(),
+            uid: sysapi::process::uid(),
+            gid: sysapi::process::gid(),
             full_name: String::new(),
             home: "/users/ana".into(),
             shell: String::new(),

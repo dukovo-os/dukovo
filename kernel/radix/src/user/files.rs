@@ -26,6 +26,7 @@
 use alloc::sync::Arc;
 use core::mem::size_of;
 use core::ops::Range;
+use core::sync::atomic::Ordering;
 
 use radix_abi::capability::SlotFlags;
 use radix_abi::directory::{
@@ -1203,14 +1204,16 @@ fn answer_directory(
             let to = SlotRef::new(cspace, a.to);
             // The slot first when the open changes something, so that a
             // file is not made or cut for nothing; otherwise putting the
-            // capability there finds out (`install`).
-            if changes {
-                match crate::caps::get(to) {
-                    Err(CapError::Empty) => {}
-                    Ok(_) => return Err(error(Kernel::Occupied)),
-                    Err(err) => return Err(cap_error(err)),
+            // capability there finds out (`install`). One that may make a
+            // file keeps the slot until it is filled (ADR 1456).
+            let _made_for = if a.flags.contains(OpenFlags::CREATE) {
+                set_aside(user, a.to, paths)?
+            } else {
+                if changes {
+                    must_be_empty(to)?;
                 }
-            }
+                None
+            };
             let mut path = Path::Empty;
             let path = path.take(a.path, paths)?;
             let create = if a.flags.contains(OpenFlags::CREATE) {
@@ -1262,6 +1265,13 @@ fn answer_directory(
             }
             // The node's kind, unless it is replaced below.
             let mut known = Some(kind);
+            // An end of a named pipe ends the wait of whoever opens the
+            // other, and can't be taken back either (ADR 1456).
+            let _opened_for = if kind == Kind::Pipe && flags.create.is_none() {
+                set_aside(user, a.to, paths)?
+            } else {
+                None
+            };
             // A filesystem's named pipe, device node or socket's name opens
             // what it stands for, on a read-only mount too (ADR 0135).
             if let Some(node) = stands_for(&at, kind, wanted, description.non_blocking)? {
@@ -1346,8 +1356,7 @@ fn answer_directory(
             let a = directory::ListArgs::decode(args)?;
             let dir = directory_of(found, Rights::READ)?;
             let (address, len) = user_range(a.buffer)?;
-            let results =
-                list(&who(&me, found.cap.rights(), dir)?, &dir.at, a.cursor, address, len)?;
+            let results = list(&who(&me, found.cap.rights(), dir)?, dir, a.cursor, address, len)?;
             if notify::watched() {
                 notify::of_file(dir, IN_ACCESS);
             }
@@ -2548,11 +2557,7 @@ fn serve_fuse_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8])
     let to = SlotRef::new(user.cspace, a.to);
     // Checked first: a connection that is served is used up, even if its
     // root's capability then has nowhere to go.
-    match caps::get(to) {
-        Err(radix_cap::CapError::Empty) => {}
-        Ok(_) => return Err(error(Kernel::Occupied)),
-        Err(err) => return Err(cap_error(err)),
-    }
+    must_be_empty(to)?;
     let (_, file) = objects::file(user.cspace, a.connection, Rights::READ.union(Rights::WRITE))?;
     let conn = fs::fuse::channel_of(&file.at.node).ok_or(error(Kernel::WrongKind))?.connection();
     let maker = match a.map {
@@ -2633,11 +2638,7 @@ fn memory_filesystem_method(
     let a = directory::MemoryFilesystemArgs::decode(args)?;
     let dir = directory_of(found, Rights::WRITE)?;
     let to = SlotRef::new(user.cspace, a.to);
-    match caps::get(to) {
-        Err(radix_cap::CapError::Empty) => {}
-        Ok(_) => return Err(error(Kernel::Occupied)),
-        Err(err) => return Err(cap_error(err)),
-    }
+    must_be_empty(to)?;
     let domain = super::domain::to_charge(user, a.domain)?;
     let (root, mount) = fs::shm::apart(a.size, domain).map_err(fs::status)?;
     let object = FileObject::new(Location::new(mount, root), dir.name.clone())
@@ -2666,11 +2667,7 @@ fn pts_instance_method(
     let a = directory::PtsInstanceArgs::decode(args)?;
     let dir = directory_of(found, Rights::WRITE)?;
     let to = SlotRef::new(user.cspace, a.to);
-    match caps::get(to) {
-        Err(radix_cap::CapError::Empty) => {}
-        Ok(_) => return Err(error(Kernel::Occupied)),
-        Err(err) => return Err(cap_error(err)),
-    }
+    must_be_empty(to)?;
     let (root, mount) = tty::instance().map_err(fs::status)?;
     let object = FileObject::new(Location::new(mount, root), dir.name.clone())
         .ok_or(error(Kernel::NoMemory))?;
@@ -3203,7 +3200,22 @@ pub(super) fn list_with(
 ) -> Result<()> {
     let me = Caller::new();
     let (cap, dir) = objects::directory(user.cspace, slot, Rights::READ)?;
-    vfs()?.list(&who(&me, cap.rights(), &dir)?, &dir.at, cursor, f).map_err(fs::status)
+    let who = who(&me, cap.rights(), &dir)?;
+    vfs()?.list(&who, &dir.at, cursor, list_end(&dir, cursor)?, f).map_err(fs::status)
+}
+
+/// Where the listing of `dir` ends that is at `cursor`: one that begins
+/// finds out, and goes on to there from its later cursors. So it ends
+/// though a program adds names while it reads them, as `sed -i` does for
+/// each file that `find` gives it.
+fn list_end(dir: &FileObject, cursor: u64) -> Result<u64> {
+    let known = dir.list_end.load(Ordering::Relaxed);
+    if cursor != 0 && known != 0 {
+        return Ok(known);
+    }
+    let end = vfs()?.list_end(&dir.at).map_err(fs::status)?;
+    dir.list_end.store(end, Ordering::Relaxed);
+    Ok(end)
 }
 
 /// The Linux table's `chdir` and `fchdir` (ADR 0611): where `path` leads
@@ -3251,7 +3263,7 @@ const LIST_MAX: usize = 64 << 10;
 /// filesystem: so they are copied to the program once the listing is made.
 fn list(
     who: &Who,
-    at: &Location,
+    dir: &FileObject,
     cursor: u64,
     address: u64,
     len: usize,
@@ -3266,7 +3278,7 @@ fn list(
     let mut next = cursor;
     let mut first_too_big = false;
     vfs()?
-        .list(who, at, cursor, &mut |after, name, kind| {
+        .list(who, &dir.at, cursor, list_end(dir, cursor)?, &mut |after, name, kind| {
             let size = (directory::DirEntry::SIZE + name.len()).next_multiple_of(8);
             let Some(entry) = out.get_mut(used..used + size) else {
                 first_too_big = count == 0;
@@ -3583,11 +3595,7 @@ pub fn file_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -
             let a = file::AcceptArgs::decode(args)?;
             let (file, socket) = any_socket_of(found, Rights::READ)?;
             // The slot first, so that no connection is taken for nothing.
-            match caps::get(SlotRef::new(user.cspace, a.to)) {
-                Err(CapError::Empty) => {}
-                Ok(_) => return Err(error(Kernel::Occupied)),
-                Err(err) => return Err(cap_error(err)),
-            }
+            must_be_empty(SlotRef::new(user.cspace, a.to))?;
             let non_blocking = file.description().non_blocking;
             match socket {
                 AnySocket::Unix(socket) => {
@@ -4582,8 +4590,8 @@ fn install_received(
                 close_on_exec,
             ) {
                 Ok(()) => break Some(slot),
-                // Another thread's C library took it, which claims nothing
-                // here.
+                // Another thread's C library took it, for a call that
+                // claims nothing here.
                 Err(status) if status == error(Kernel::Occupied) => from = slot + 1,
                 Err(_) => break None,
             }
@@ -4636,6 +4644,46 @@ impl<'a> SlotClaim<'a> {
 impl Drop for SlotClaim<'_> {
     fn drop(&mut self) {
         self.user.process.linux.claims.lock().give_up(self.slot);
+    }
+}
+
+/// Claims `slot`, which is to be empty, for an open that changes something
+/// outside the program before it fills the slot: until what this returns
+/// is dropped.
+///
+/// A native call names a slot that only the program's C library knows to
+/// be taken, so without the claim a file that another thread receives
+/// could go there meanwhile. The C library would then open again, and
+/// with `O_EXCL` meet the file that its first try made (ADR 1456). The
+/// Linux table claims the slot before it calls, so it gets none here.
+///
+/// # Errors
+///
+/// occupied if it is full or another call is to fill it, no_memory.
+#[inline(never)]
+fn set_aside<'a>(user: &'a UserRef, slot: u32, paths: Paths<'_>) -> Result<Option<SlotClaim<'a>>> {
+    let claim = match paths {
+        Paths::Given(_) => None,
+        Paths::Caller => {
+            let claimed = user.process.linux.claims.lock().claim(slot);
+            if !claimed.map_err(|_| error(Kernel::NoMemory))? {
+                return Err(error(Kernel::Occupied));
+            }
+            Some(SlotClaim { user, slot })
+        }
+    };
+    must_be_empty(SlotRef::new(user.cspace, slot))?;
+    Ok(claim)
+}
+
+/// Fails with occupied if the slot `to` is full, or as the capability
+/// store does if there is none: for a call that would otherwise do its
+/// work for nothing.
+fn must_be_empty(to: SlotRef) -> Result<()> {
+    match caps::get(to) {
+        Err(CapError::Empty) => Ok(()),
+        Ok(_) => Err(error(Kernel::Occupied)),
+        Err(err) => Err(cap_error(err)),
     }
 }
 
@@ -5182,13 +5230,6 @@ fn seek(file: &FileObject, offset: i64, whence: Whence) -> Result<u64> {
     Ok(*at)
 }
 
-/// Where `path` leads from `at`, following a symbolic link that is its
-/// last name unless `flags` says no_follow.
-/// What the node `at` opened stands for, when it is a filesystem's named
-/// pipe (an end of its pipe, opened with `rights`), device node (the
-/// device, which the kernel must have) or socket's name (which no open
-/// takes: no_device, ENXIO); none for any other node. `kind` is the
-/// node's.
 /// Whether `at` is `/devices/null` or `/devices/zero`, which take writes
 /// on a read-only place too: what is written to them goes nowhere, so a
 /// service that holds its `/devices` read-only, as one with `files.disks
@@ -5200,6 +5241,11 @@ fn writes_go_nowhere(at: &Location) -> bool {
     at.mount.fs.kind() == FsKind::Dev && (node.is::<Null>() || node.is::<Zero>())
 }
 
+/// What the node `at` opened stands for, when it is a filesystem's named
+/// pipe (an end of its pipe, opened with `rights`), device node (the
+/// device, which the kernel must have) or socket's name (which no open
+/// takes: no_device, ENXIO); none for any other node. `kind` is the
+/// node's.
 fn stands_for(
     at: &Location,
     kind: Kind,
@@ -5542,6 +5588,8 @@ fn check_access(who: &Who, at: &Location, wanted: u16) -> Result<()> {
     Ok(())
 }
 
+/// Where `path` leads from `at`, following a symbolic link that is its
+/// last name unless `flags` says no_follow.
 pub(super) fn resolve(who: &Who, at: &Location, path: &str, flags: PathFlags) -> Result<Location> {
     let vfs = vfs()?;
     if flags.contains(PathFlags::NO_FOLLOW) {

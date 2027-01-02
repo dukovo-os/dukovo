@@ -33,9 +33,15 @@ for utility in $utilities; do
 	echo "system/commands/$utility"
 done >"$PORT_INFO/image"
 
-# A manual page for each utility, from its own argument definitions.
+# A manual page for each utility, from its own argument definitions. The
+# generator is a program for the build machine, which on Dukovo (ob(1)) is
+# built as those for Radix are: crates.io's libc does not know it.
 unset CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_TARGET
-cargo build --release --no-default-features --features "uudoc,$features" --bin uudoc \
+cargo=cargo host="$PORT_BUILD/host/release"
+if [ "$(uname -s)" = Dukovo ]; then
+	cargo=$CARGO_RADIX host="$PORT_BUILD/host/x86_64-unknown-radix/release"
+fi
+"$cargo" build --release --no-default-features --features "uudoc,$features" --bin uudoc \
 	--target-dir "$PORT_BUILD/host" --jobs "$JOBS"
 # The generator dates each page today; the ports' fixed build time makes
 # the same pages each build.
@@ -43,7 +49,7 @@ man="$SYSROOT/system/resources/man/man1"
 date=$(date -u -d "@$SOURCE_DATE_EPOCH" +%Y-%m-%d)
 mkdir -p "$man"
 for utility in $utilities; do
-	"$PORT_BUILD/host/release/uudoc" manpage "$utility" |
+	"$host/uudoc" manpage "$utility" |
 		sed "1,/^\.TH /s/^\(\.TH [^ ]* 1\) \"[0-9-]*\"/\1 \"$date\"/" >"$man/$utility.1"
 	echo "system/resources/man/man1/$utility.1"
 done >>"$PORT_INFO/image"

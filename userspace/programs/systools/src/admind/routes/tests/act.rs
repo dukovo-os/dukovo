@@ -103,7 +103,8 @@ fn a_read_whose_program_is_not_there_is_adm_129_naming_it() {
 }
 
 #[test]
-fn the_last_checks_are_adm_129_until_their_command_is_in_this_tree() {
+#[cfg_attr(not(target_os = "linux"), ignore = "Dukovo has the command")]
+fn the_last_checks_are_adm_129_where_their_command_is_not() {
     run(async {
         // The console's own list, not the tests'.
         let world = world("actions-checks");

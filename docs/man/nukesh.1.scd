@@ -491,7 +491,7 @@ says, as dash does, where bash does otherwise. *echo* takes escapes
 (*xpg_echo*) and no options, *alias* lists aliases without *alias*,
 *shift* past the end is an error that ends the shell, *PS4* is *+ *,
 process substitution, *[[* and *name[i]=* assignments are not taken,
-history expansion is off, and _~/.profile_ and *$ENV* are the start-up
+*&>* is *&* and then *>*, history expansion is off, and _~/.profile_ and *$ENV* are the start-up
 files. Aliases are expanded in scripts too, *.\** matches _._ and _.._,
 and a command's redirections are expanded before its assignments.
 In a signal's trap, *exit* with no number leaves the status from before

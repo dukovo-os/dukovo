@@ -31,20 +31,25 @@ find "$src" -name config.sub -type f | while IFS= read -r sub; do
 	mv "$sub" "$sub.upstream"
 	cat >"$sub" <<'EOF'
 #!/bin/sh
-# Written by x86_64-radix-configure: Radix's names, then config.sub's.
+# Written by x86_64-radix-configure: Dukovo's names, then config.sub's.
 case ${1-} in
 x86_64-radix | x86_64-*-radix) echo x86_64-pc-radix ;;
+x86_64-dukovo | x86_64-*-dukovo) echo x86_64-pc-dukovo ;;
 *) exec "$0.upstream" "$@" ;;
 esac
 EOF
 	chmod +x "$sub"
 done
 
-# ob builds on x86-64 Linux only (ob(1)), which is what a package without
+# ob builds on x86-64 Linux and on Dukovo (ob(1)). A package without
 # config.guess, since it never asks configure for the build machine's
-# name, is told.
+# name, is told Linux's. On Dukovo the build machine has another name
+# than the system built for, so that configure runs no program of that
+# there either, and every build finds out the same.
 guess=$(find "$src" -name config.guess -type f | head -n 1)
-if [ -n "$guess" ]; then
+if [ "$(uname -s)" = Dukovo ]; then
+	build=x86_64-dukovo
+elif [ -n "$guess" ]; then
 	build=$(sh "$guess")
 else
 	build=x86_64-pc-linux-gnu

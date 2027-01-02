@@ -368,8 +368,8 @@ impl Writer {
         // From here on only memory runs short, and a half made chunk
         // leaves the writer refusing changes.
         let made = self.add_chunk(volume, start, flags, layout, &picked[..disks], stripe);
-        if made.is_err() {
-            self.break_off();
+        if let Err(why) = made {
+            self.break_off(why);
         }
         made
     }

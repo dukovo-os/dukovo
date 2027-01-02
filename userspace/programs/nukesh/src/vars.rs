@@ -343,6 +343,16 @@ impl Vars {
         }
     }
 
+    /// Whether the nearest variable `name` is one assigned for a command,
+    /// as by `name=value command`.
+    pub fn is_temp(&self, name: &str) -> bool {
+        self.scopes
+            .iter()
+            .rev()
+            .find(|scope| scope.vars.contains_key(name))
+            .is_some_and(|scope| scope.temp)
+    }
+
     /// Removes the nearest variable `name`; false if it is read-only.
     pub fn unset(&mut self, name: &str) -> bool {
         for scope in self.scopes.iter_mut().rev() {

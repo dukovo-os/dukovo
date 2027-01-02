@@ -89,7 +89,7 @@ new file mode 100644
 index 0000000..e740167
 --- /dev/null
 +++ b/vendor/libc-0.2.191/src/unix/radix/mod.rs
-@@ -0,0 +1,3082 @@
+@@ -0,0 +1,3084 @@
 +//! Radix: the kernel of Dukovo, with mlibc as its C library.
 +//!
 +//! * mlibc: <https://github.com/managarm/mlibc>, built with its Radix system
@@ -168,7 +168,9 @@ index 0000000..e740167
 +        pub st_mtime_nsec: c_long,
 +        pub st_ctime: crate::time_t,
 +        pub st_ctime_nsec: c_long,
-+        __unused: Padding<[c_long; 3]>,
++        pub st_birthtime: crate::time_t,
++        pub st_birthtime_nsec: c_long,
++        __unused: Padding<c_long>,
 +    }
 +
 +    pub struct dirent {

@@ -311,7 +311,8 @@ pub struct TmpNode {
     /// When a name of it or a time was last changed; its contents'
     /// changes are its modification time, which is later then.
     changed: AtomicU64,
-    /// How many names it has.
+    /// How many names it has. The root, which has none and is never removed,
+    /// counts as one that has.
     links: AtomicU32,
     /// Who it belongs to and its mode (ADR 0213).
     access: Mutex<Access>,
@@ -346,6 +347,7 @@ impl Tmpfs {
         })?;
         let access = Access { owner: 0, group: 0, mode: root_mode & crate::mode::ALL };
         let root = TmpNode::new(1, shared.clone(), Kind::Directory, access)?;
+        root.links.store(1, Ordering::Relaxed);
         Ok(mem::arc(Tmpfs { root, shared })?)
     }
 }
@@ -531,6 +533,9 @@ impl TmpNode {
         let names = self.names()?;
         let name_bytes = mem::copy(name.as_bytes())?;
         let _namespace = self.shared.namespace.lock();
+        if self.removed() {
+            return Err(Error::NotFound);
+        }
         let mut dir = dir.lock();
         if seq_of(names, name).is_some() {
             return Err(Error::Exists);
@@ -541,7 +546,7 @@ impl TmpNode {
         if again {
             // A file whose names are all gone stays gone, as on Linux
             // (ENOENT).
-            if node.links.load(Ordering::Relaxed) == 0 {
+            if node.removed() {
                 return Err(Error::NotFound);
             }
             self.shared.count_file()?;
@@ -577,6 +582,13 @@ impl TmpNode {
             self.shared.files.fetch_sub(1, Ordering::Relaxed);
         }
         self.changed.store(time, Ordering::Relaxed);
+    }
+
+    /// Whether its last name is gone. A directory then takes no entry, as on
+    /// Linux (ENOENT): nothing would lead to it. Exact under the namespace
+    /// lock, which every change of a name holds.
+    fn removed(&self) -> bool {
+        self.links.load(Ordering::Relaxed) == 0
     }
 
     /// Whether it is a directory with nothing in it. Called with its
@@ -686,10 +698,7 @@ impl Node for TmpNode {
             changed: self.changed.load(Ordering::Relaxed).max(modified),
             // A directory's count of its subdirectories is not kept: 1,
             // as Btrfs has it, says so to programs that look.
-            links: match self.body {
-                Body::Dir(..) => 1,
-                _ => self.links.load(Ordering::Relaxed),
-            },
+            links: self.links.load(Ordering::Relaxed),
             device,
         }
     }
@@ -833,6 +842,9 @@ impl Node for TmpNode {
         }
         target.dir()?;
         let _namespace = self.shared.namespace.lock();
+        if target.removed() {
+            return Err(Error::NotFound);
+        }
         if core::ptr::eq(self, target) {
             return rename_within(&mut self.dir()?.lock(), self.names()?, from, to, replace);
         }
@@ -905,6 +917,10 @@ impl Node for TmpNode {
             }
         }
         Ok(())
+    }
+
+    fn list_end(&self) -> Result<u64> {
+        Ok(self.dir()?.lock().next_seq)
     }
 
     fn read(&self, offset: u64, out: &mut dyn Out) -> Result<usize> {

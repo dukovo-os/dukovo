@@ -34,6 +34,8 @@ use std::fmt;
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
+#[cfg(feature = "testing")]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use file_work::allow::{self, APPS_AT};
@@ -51,7 +53,7 @@ pub(super) use self::link::sealed;
 use self::link::{Asking, BESIDE_MAX};
 pub(crate) use self::link::{Lasting, asks_authd, asks_lasting};
 pub(crate) use self::open::{Open, OpenLink};
-use super::{FileError, FileErrorKind, FileRef};
+use super::{FileError, FileErrorKind, FileRef, within};
 use crate::log;
 use crate::{Reason, Text};
 
@@ -142,10 +144,35 @@ impl Eq for Service {}
 /// What an answer brings: files, each with a descriptor if one came.
 type Files = Vec<(Handed, Option<File>)>;
 
+/// Whether the program tests apps, as a [`TestApp`](crate::testing::TestApp)
+/// was made in it.
+#[cfg(feature = "testing")]
+static TESTS: AtomicBool = AtomicBool::new(false);
+
+/// Has the program's apps ask no docd of the person's from now on. A test
+/// that runs on Dukovo would else start it, and its files would be in the
+/// trash and among the earlier versions of whoever runs the test.
+#[cfg(feature = "testing")]
+pub(crate) fn leave_the_persons_alone() {
+    TESTS.store(true, Ordering::Relaxed);
+}
+
+/// Whether the program is to ask no docd of the person's.
+fn leaves_the_persons_alone() -> bool {
+    #[cfg(feature = "testing")]
+    let tests = TESTS.load(Ordering::Relaxed);
+    #[cfg(not(feature = "testing"))]
+    let tests = false;
+    cfg!(test) || tests
+}
+
 impl Service {
     /// The docd of who runs the app, if there is one: none for root, whose
-    /// files it does not look after.
+    /// files it does not look after, and none for a test.
     pub(crate) fn of_the_person() -> Option<Arc<Service>> {
+        if leaves_the_persons_alone() {
+            return None;
+        }
         static FOUND: OnceLock<Option<Arc<Service>>> = OnceLock::new();
         let found = FOUND.get_or_init(|| {
             let uid = link::euid()?;
@@ -351,7 +378,7 @@ impl Service {
     /// the app `app`, and waits until the copy is there to stay.
     pub(crate) fn keep_version(&self, path: &Path, why: Kept, app: &str) -> Result<(), NotDone> {
         let app = self.said(app);
-        let keep = apps::Ask::Keep { file: text(path)?, why, beside: false, app };
+        let keep = apps::Ask::Keep { file: reached(path)?, why, beside: false, app };
         match self.begin(keep, &[])?.answer()?.0 {
             DocumentReply::Ok => Ok(()),
             other => Err(unasked(&other)),
@@ -367,7 +394,7 @@ impl Service {
         app: &str,
     ) -> Result<(), NotDone> {
         let app = self.said(app);
-        let keep = apps::Ask::Keep { file: text(path)?, why: Kept::LeftOut, beside: true, app };
+        let keep = apps::Ask::Keep { file: reached(path)?, why: Kept::LeftOut, beside: true, app };
         match self.begin(keep, &[left_out])?.answer()?.0 {
             DocumentReply::Ok => Ok(()),
             other => Err(unasked(&other)),
@@ -380,7 +407,7 @@ impl Service {
         &self,
         path: &Path,
     ) -> Result<(Vec<Version>, Option<NoVersions>), NotDone> {
-        let mut asking = self.begin(apps::Ask::Versions { file: text(path)? }, &[])?;
+        let mut asking = self.begin(apps::Ask::Versions { file: reached(path)? }, &[])?;
         let mut versions = Vec::new();
         loop {
             match asking.answer()?.0 {
@@ -398,7 +425,7 @@ impl Service {
     /// The version `id` of the file at `path`, to be read.
     pub(crate) fn version(&self, path: &Path, id: String) -> Result<File, NotDone> {
         let (answer, beside) =
-            self.begin(apps::Ask::Version { file: text(path)?, id }, &[])?.answer()?;
+            self.begin(apps::Ask::Version { file: reached(path)?, id }, &[])?.answer()?;
         match (answer, beside.into_iter().next()) {
             (DocumentReply::Version(_), Some(file)) => Ok(file),
             (other, _) => Err(unasked(&other)),
@@ -413,8 +440,8 @@ impl Service {
         name: Option<String>,
         folder: Option<&Path>,
     ) -> Result<FileRef, NotDone> {
-        let folder = folder.map(text).transpose()?;
-        let files = self.handed(apps::Ask::Move { file: text(path)?, name, folder })?;
+        let folder = folder.map(reached).transpose()?;
+        let files = self.handed(apps::Ask::Move { file: reached(path)?, name, folder })?;
         let moved = files.into_iter().next();
         let (handed, file) = moved.ok_or(NotDone::Refused(Refused::NotYours))?;
         Ok(FileRef::given(self, handed, file, false))
@@ -422,7 +449,7 @@ impl Service {
 
     /// Takes the file that was at `path` out of the Trash.
     pub(crate) fn put_back(&self, path: &Path) -> Result<(), NotDone> {
-        match self.begin(apps::Ask::PutBack { file: text(path)? }, &[])?.answer()?.0 {
+        match self.begin(apps::Ask::PutBack { file: reached(path)? }, &[])?.answer()?.0 {
             DocumentReply::Ok => Ok(()),
             other => Err(unasked(&other)),
         }
@@ -430,7 +457,7 @@ impl Service {
 
     /// Whether the file that was at `path` is in the Trash.
     pub(crate) fn is_in_trash(&self, path: &Path) -> Result<bool, NotDone> {
-        match self.begin(apps::Ask::InTrash { file: text(path)? }, &[])?.answer()?.0 {
+        match self.begin(apps::Ask::InTrash { file: reached(path)? }, &[])?.answer()?.0 {
             Yes::Ok => Ok(true),
             Yes::Refused(Refused::Failed(Why::Missing | Why::Taken)) => Ok(false),
             Yes::Refused(why) => Err(NotDone::Refused(why)),
@@ -488,6 +515,13 @@ impl Service {
         let under = path.strip_prefix(&self.documents);
         self.confined && under.is_ok_and(|under| under.components().count() == 2)
     }
+}
+
+/// `path` as docd is told of it. docd knows nothing of the folder that the
+/// app's file calls stay within, so it is not asked about what is outside.
+fn reached(path: &Path) -> Result<String, NotDone> {
+    within::reaches(path).map_err(|_| NotDone::Refused(Refused::NotAllowed))?;
+    Ok(text(path)?)
 }
 
 /// `path` in docd's words, which are text.

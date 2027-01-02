@@ -661,6 +661,7 @@ void fill_stat(struct ::stat *st, const struct radix_file_status &f) {
 	st->st_mtim = at(f.modified);
 	st->st_ctim = at(f.changed);
 	st->st_atim = at(f.accessed);
+	st->st_birthtim = at(f.created);
 }
 
 uint64_t dir_cursor(int fd) {

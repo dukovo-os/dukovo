@@ -277,9 +277,12 @@ impl Volume {
         for name in folder.split('/').filter(|name| !name.is_empty()) {
             so_far.push('/');
             so_far.push_str(name);
-            // It fails when the folder is there already, and a copy into a
-            // folder that is not there fails and says so.
-            let _ = tool("mmd").arg("-i").arg(&self.image).arg(format!("::{so_far}")).output();
+            // It fails when the folder is there already, without asking at a
+            // terminal what to do, and a copy into a folder that is not
+            // there fails and says so.
+            let mut make = tool("mmd");
+            make.args(["-D", "s", "-i"]).arg(&self.image).arg(format!("::{so_far}"));
+            let _ = make.output();
         }
     }
 

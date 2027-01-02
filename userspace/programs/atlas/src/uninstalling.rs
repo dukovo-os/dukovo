@@ -14,7 +14,7 @@ use std::sync::Arc;
 use dukui::prelude::*;
 use dukui::{FileRef, Subscription};
 use file_kit::list::Item;
-use uninstall::{Data, ELEVATE, Facts, Question, SOCKET, Stage};
+use uninstall::{Data, ELEVATE, Facts, Question, Stage};
 
 use crate::apps::Installed;
 use crate::commands::AtlasCommand;
@@ -168,7 +168,7 @@ impl Atlas {
             self.trouble = Some(t!("atlas-app-unread"));
             return;
         };
-        let sheet = Uninstalling::of(&app, Path::new(SOCKET));
+        let sheet = Uninstalling::of(&app, self.common.get().bundled());
         sheet.look(cx);
         self.sheet = Some(Sheet::Uninstall(sheet));
     }

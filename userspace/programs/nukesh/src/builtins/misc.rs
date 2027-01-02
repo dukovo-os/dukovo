@@ -186,14 +186,14 @@ fn describe_all(
         } else {
             // Outside POSIX mode, a file that is not executable is found
             // as running it finds it, as in bash; looking hashes nothing.
-            let hashed = shell.hash.get(name).cloned();
+            let hashed = shell.hashed(name).cloned();
             match hashed.or_else(|| shell.search_path(name, !shell.posix())) {
                 Some(path) => vec![path],
                 None => Vec::new(),
             }
         };
         for path in paths {
-            let hashed = !all && shell.hash.get(name) == Some(&path) && !name.contains('/');
+            let hashed = !all && shell.hashed(name) == Some(&path) && !name.contains('/');
             let verbose = if hashed {
                 format!("{name} is hashed ({path})")
             } else {

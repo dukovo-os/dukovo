@@ -42,8 +42,8 @@ pub(super) fn write_all_at(file: &File, part: &[u8], at: u64) -> io::Result<()> 
     file.write_all_at(part, at)
 }
 
-/// Where the open `file` is now, where the system says so: Dukovo and
-/// Linux do.
+/// Where the open `file` is now, where the system says so: Linux does. On
+/// Dukovo docd knows it, of the files that it serves.
 pub(super) fn path_of(file: &File) -> io::Result<PathBuf> {
     fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
 }

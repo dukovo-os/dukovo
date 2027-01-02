@@ -472,7 +472,6 @@ fn hear(_shared: &Shared, _socket: &Path, _wait: &mut Duration) -> io::Result<()
 /// The line the next connection to `listener` sends, which is answered as
 /// notifyd answers, waiting no longer than 10 s for it.
 #[cfg(test)]
-#[expect(clippy::disallowed_methods, reason = "a test runs on Linux, whose sockets take a limit")]
 pub(crate) fn line_taken(listener: &std::os::unix::net::UnixListener) -> String {
     use std::io::{BufRead as _, Write as _};
 

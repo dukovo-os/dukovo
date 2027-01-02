@@ -85,6 +85,8 @@ impl Scratch {
     /// this computer for themselves, whoever else has the one of the test.
     pub(crate) fn common(&self) -> Common {
         let common = Common::new(Places::new(self.path("")), NOBODY);
+        // The computer's own bundled would ask the person who runs the tests.
+        let common = common.with_bundled(&self.folder.join(".others/bundled"));
         common.with_network(self.network()).with_household(self.household())
     }
 

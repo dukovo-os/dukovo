@@ -249,6 +249,8 @@ pub struct Outside {
     /// What the service is still to hear.
     heard: VecDeque<Heard>,
     programs: BTreeMap<Conn, Program>,
+    /// Those that say nothing more, whose last answers are being written.
+    leaving: Vec<Program>,
     /// The number given last, to a connection or a prompt.
     last: u64,
     /// The sockets that are served, each by the end of a pair that ends the
@@ -353,6 +355,7 @@ impl Outside {
             to,
             heard: VecDeque::new(),
             programs: BTreeMap::new(),
+            leaving: Vec::new(),
             last: 0,
             serves: Vec::new(),
             processes: Arc::new(Processes::new(start)),
@@ -397,16 +400,18 @@ impl Outside {
 
     /// Waits until something comes, and takes it in. False once it is over.
     fn turn(&mut self) -> bool {
-        let ends = self.programs.values().filter_map(|program| program.ends);
+        let ends = self.programs.values().chain(&self.leaving).filter_map(|program| program.ends);
         let next = ends.chain(self.service.next_tick()).fold(self.looks, Duration::min);
         match self.events.recv_timeout(next.saturating_sub(now().tick)) {
             Ok(event) => self.take(event),
             Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {}
         }
         let tick = now().tick;
-        for program in self.programs.values().filter(|p| p.ends.is_some_and(|ends| ends <= tick)) {
+        let all = self.programs.values().chain(&self.leaving);
+        for program in all.filter(|program| program.ends.is_some_and(|ends| ends <= tick)) {
             program.end();
         }
+        self.leaving.retain(|program| !program.outbox.is_closed());
         if self.looks <= tick {
             self.looks = tick + LOOKS_EVERY;
             self.look_for_old();
@@ -437,9 +442,13 @@ impl Outside {
         match event {
             Event::Heard(heard) => {
                 if let Heard::Left { conn } = heard
-                    && let Some(program) = self.programs.remove(&conn)
+                    && let Some(mut program) = self.programs.remove(&conn)
                 {
-                    program.end();
+                    // It may have said all it had to and still read: what it
+                    // was answered is written first.
+                    if program.finish() {
+                        self.leaving.push(program);
+                    }
                     self.insides.left(conn);
                     self.watches.left(conn);
                 }
@@ -558,7 +567,8 @@ impl Outside {
     /// Whether one more connection of `who` is taken.
     fn has_room(&self, who: &Who) -> bool {
         let count = |is: &dyn Fn(&Who) -> bool| {
-            self.programs.values().filter(|program| is(&program.who)).count()
+            let all = self.programs.values().chain(&self.leaving);
+            all.filter(|program| is(&program.who)).count()
         };
         let is_person = |who: &Who| matches!(who, Who::Person(_));
         let app = |who: &Who| who.app().map(|app| app.key.clone());
@@ -574,10 +584,7 @@ impl Outside {
             Does::Greet { conn } => self.put(conn, &Hello { version: VERSION }),
             Does::Answer { conn, id, answer } => self.put(conn, &Answered { id, answer }),
             Does::Close { conn } => {
-                if let Some(program) = self.programs.get_mut(&conn) {
-                    program.outbox.finish();
-                    program.ends.get_or_insert(now().tick + LAST_WORDS);
-                }
+                self.programs.get_mut(&conn).map(Program::finish);
             }
             Does::Real { conn, id, folder } => self.aside(move |to| {
                 let folder = real(&folder);
@@ -771,6 +778,18 @@ impl Outside {
 }
 
 impl Program {
+    /// Ends it once the answers that wait are written, or when that takes too
+    /// long. Says whether any do.
+    fn finish(&mut self) -> bool {
+        let waits = self.outbox.finish();
+        if waits {
+            self.ends.get_or_insert(now().tick + LAST_WORDS);
+        } else {
+            self.end();
+        }
+        waits
+    }
+
     fn end(&self) {
         self.outbox.close();
         let _ = self.stream.shutdown(Shutdown::Both);

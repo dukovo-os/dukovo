@@ -1,0 +1,48 @@
+SPDX-FileCopyrightText: 2004-2026 The Memtest86+ contributors
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: GPL-2.0-only
+
+Build with Clang and LLD.
+
+The list of processor features that an interrupt's function must not use
+ended in a comma, which GCC passes over and for which Clang ignores the
+whole list: its function may then change registers of the code it
+interrupts. LLD leaves the table of symbols out of a program whose linker
+script discards every section it does not name, and the build reads two
+symbols of the program it linked. And the section of relocations did not
+say that it is loaded, so that LLD 21 gives it the address 0, and the
+header of the EFI program a false place of it. Meant for upstream.
+
+--- a/app/x86/interrupt.c
++++ b/app/x86/interrupt.c
+@@ -28,7 +28,7 @@
+ #define ISR_GP_REGS_ONLY __attribute__((target( \
+   "no-mmx," \
+   "no-sse,no-sse2,no-sse3,no-ssse3,no-sse4.1,no-sse4.2," \
+-  "no-avx,no-avx2," \
++  "no-avx,no-avx2" \
+ )))
+ 
+ #define INT_DIVBY0     0
+--- a/boot/x86/header.S
++++ b/boot/x86/header.S
+@@ -957,7 +957,7 @@
+ # Pad to the declared size.
+ 	.org	(SETUP_SECS*512)
+ 
+-.section ".reloc"
++.section ".reloc", "a", @progbits
+ 	.long	0					// Page RVA
+ 	.long	10					// Block Size (2*4+2)
+ 	.word	(IMAGE_REL_BASED_ABSOLUTE << 12) + 0	// reloc 0 -> 0
+--- a/build/x86_64/ldscripts/memtest_shared.lds
++++ b/build/x86_64/ldscripts/memtest_shared.lds
+@@ -20,6 +20,8 @@
+ 	.hash       : { *(.hash) }
+ 	.gnu.hash   : { *(.gnu.hash) }
+ 	.shstrtab   : { *(.shstrtab) }
++	.symtab     : { *(.symtab) }
++	.strtab     : { *(.strtab) }
+ 
+ 	.rela.text    : { *(.rela.text   .rela.text.*) }
+ 	.rela.rodata  : { *(.rela.rodata .rela.rodata.*) }

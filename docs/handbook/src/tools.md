@@ -8,8 +8,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 The catalog has command-line tools that many people add to a server:
 a pager with syntax highlighting, a disk table, a picker, git
 interfaces, an editor, a search tool and SQLite's shell; and tools for
-developers: Git LFS for large files, GitHub's and GitLab's command lines
-and a formatter of shell scripts. CMake, Meson, Autoconf and other tools
+developers: Git LFS for large files, GitHub's and GitLab's command lines,
+a formatter of shell scripts and QEMU. CMake, Meson, Autoconf and other tools
 that builds run are on [a page of their own](build-tools.md). Each is a
 bundle. Install one for yourself, or, as an administrator, for everyone:
 
@@ -338,6 +338,34 @@ $ PKG_CONFIG_PATH=~/lib/pkgconfig pkgconf --libs mylib
 ```
 
 `man pkgconf` lists the rest.
+
+<!-- guide: org.qemu.qemu -->
+
+## QEMU
+
+QEMU emulates a whole x86-64 computer, so that you can start another
+system, or a Dukovo you are working on, without a second machine:
+
+```
+$ bundle install org.qemu.qemu
+$ qemu-img create -f qcow2 disk.qcow2 20G
+$ qemu-system-x86_64 -m 2G -smp 2 -drive file=disk.qcow2,if=virtio \
+    -cdrom install.iso -nic user,model=virtio -display vnc=localhost:0
+```
+
+It has no window on Dukovo. `-display vnc=localhost:0` shows the screen to
+a VNC viewer at port 5900, and `-nographic` puts the computer's serial
+console into your terminal, where Ctrl-A, then X ends QEMU.
+
+It emulates the processor too, as Dukovo has no KVM, so the computer runs
+many times slower than yours. To do that it writes machine code into
+memory as it goes, which is a permission that Dukovo asks you for. The
+firmware comes with it: computers start with a BIOS, and with UEFI
+when you give them OVMF, `edk2-x86_64-code.fd` in the bundle's
+`share/qemu`. With `snapshot=on`, a disk's image stays as it is, and what
+the computer writes is kept in `/tmp`, which is in memory: for more than a
+little, set `TMPDIR` to a folder of yours. `qemu-system-x86_64 -help` lists
+the rest.
 
 <!-- guide: io.github.burntsushi.ripgrep -->
 

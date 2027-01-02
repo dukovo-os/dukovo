@@ -89,7 +89,7 @@ pub const CASE: Case = Case {
 /// has them where `dukovo sdk` would have put them.
 pub fn make(ctx: &Ctx, profile: Profile) -> crate::Result<()> {
     let disk = machine::make(ctx, profile)?;
-    process::run(ctx, &mut crate::userspace::host_cargo_of(ctx, "build", &["dukovo"])?)?;
+    let program = crate::userspace::host_program(ctx, "dukovo", "dukovo", false)?;
     let dir = ctx.root.join(DIR);
     image::fresh_dir(&dir)?;
     let package = dir.join("sdk").join(sdk::number()).join(machine::PART);
@@ -98,7 +98,7 @@ pub fn make(ctx: &Ctx, profile: Profile) -> crate::Result<()> {
         symlink(to, &at).map_err(|err| Error::new(format!("linking {}: {err}", at.display())))
     };
     link(&disk, package.join("disk.qcow2"))?;
-    link(&ctx.target.join("programs-host/debug/dukovo"), dir.join("dukovo"))?;
+    link(&program, dir.join("dukovo"))?;
     // The hash of the packed file goes here once a package is unpacked
     // whole. This one never was packed.
     write(&package.join(".whole"), &format!("{:064}\n", 0))?;

@@ -345,7 +345,15 @@ static void grouping(void) {
 	OUTPUT("", "Renamed the group family to household.\n", GROUP_COMMAND, "rename", "family",
 			"household");
 	CHECK(holds(GROUP_FILE, "\nhousehold:x:1002:bob\n") && !holds(GROUP_FILE, "family"));
-	CHECK(getgrnam("family") == NULL);
+	// A group that is not there is no error.
+	errno = 0;
+	CHECK(getgrnam("family") == NULL && errno == 0);
+	struct group entry;
+	struct group *found = &entry;
+	char strings[512];
+	CHECK(getgrnam_r("family", &entry, strings, sizeof(strings), &found) == 0 && found == NULL);
+	found = &entry;
+	CHECK(getgrgid_r(64999, &entry, strings, sizeof(strings), &found) == 0 && found == NULL);
 	gr = getgrnam("household");
 	CHECK(gr && gr->gr_gid == FAMILY && gr->gr_mem[0] && !strcmp(gr->gr_mem[0], "bob"));
 	CONTAINS("1002(household)", ID, "bob");

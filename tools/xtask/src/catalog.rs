@@ -462,14 +462,7 @@ pub(crate) fn catalog_repo(ctx: &Ctx) -> Result<Command> {
 /// `release`, and gives its path.
 pub(crate) fn build(ctx: &Ctx, release: bool) -> Result<PathBuf> {
     step("Building catalog-repo for this machine");
-    let mut cmd = crate::userspace::host_cargo_of(ctx, "build", &["catalog-repo"])?;
-    cmd.args(["--bin", "catalog-repo"]);
-    if release {
-        cmd.arg("--release");
-    }
-    process::run(ctx, &mut cmd)?;
-    let profile = if release { "release" } else { "debug" };
-    Ok(ctx.target.join("programs-host").join(profile).join("catalog-repo"))
+    crate::userspace::host_program(ctx, "catalog-repo", "catalog-repo", release)
 }
 
 /// `ob catalog server setup` and `ob release server setup`: copies

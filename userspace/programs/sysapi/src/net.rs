@@ -545,6 +545,7 @@ mod tests {
     use std::io::Write;
     use std::os::fd::AsFd;
     use std::os::unix::net::{UnixListener, UnixStream};
+    use std::time::Duration;
 
     use super::{
         FDS_MAX, ReceiveFlags, connect_beneath, connect_now, name_of, peer_user, receive_message,
@@ -552,6 +553,7 @@ mod tests {
         set_keepalive,
     };
     use crate::fd;
+    use crate::poll::{PollFd, poll};
 
     #[test]
     fn the_user_at_the_other_end_is_the_one_who_connected() {
@@ -654,18 +656,24 @@ mod tests {
     #[test]
     fn a_control_message_is_given_as_its_level_kind_and_data() {
         let here = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-        set_int_option(&here, libc::IPPROTO_IP, libc::IP_RECVTTL, 1).unwrap();
-        let there = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-        there.set_ttl(42).unwrap();
-        there.send_to(b"ttl", here.local_addr().unwrap()).unwrap();
+        set_int_option(&here, libc::IPPROTO_IP, libc::IP_RECVERR, 1).unwrap();
+        // Nobody is at the port of a socket that is gone, which comes back
+        // as an ICMP error.
+        let gone = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        here.send_to(b"ping", gone).unwrap();
+        let mut waits = [PollFd::new(here.as_fd(), 0)];
+        assert_eq!(poll(&mut waits, Some(Duration::from_secs(5))).unwrap(), 1);
         let mut buffer = [0; 16];
-        let message = receive_message(&here, &mut buffer, ReceiveFlags::default()).unwrap();
-        let ttl = message
+        let flags = ReceiveFlags { errors: true, ..ReceiveFlags::default() };
+        let message = receive_message(&here, &mut buffer, flags).unwrap();
+        assert_eq!((&buffer[..message.length], message.from), (&b"ping"[..], Some(gone)));
+        let error = message
             .control
             .iter()
-            .find(|c| c.level == libc::IPPROTO_IP && c.kind == libc::IP_TTL)
-            .expect("the TTL came with it");
-        assert_eq!(ttl.data, 42i32.to_ne_bytes());
+            .find(|c| c.level == libc::IPPROTO_IP && c.kind == libc::IP_RECVERR)
+            .expect("the error came with it");
+        // Its data starts with the error's number.
+        assert!(error.data.starts_with(&libc::ECONNREFUSED.to_ne_bytes()), "{error:?}");
     }
 
     #[test]

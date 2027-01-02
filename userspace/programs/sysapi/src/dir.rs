@@ -427,8 +427,8 @@ impl Dir {
     }
 
     /// When `name` beneath it was made, itself and not what a link leads
-    /// to; none where its filesystem keeps no such time. stat(2) does not
-    /// say it, so this is a call of its own.
+    /// to; none where its filesystem keeps no such time. Linux's stat(2)
+    /// does not say it, so this is a call of its own.
     ///
     /// # Errors
     ///
@@ -846,8 +846,11 @@ mod tests {
         assert_eq!(bytes, b"held");
         assert!(same(&st, &stat(dir.open_at("renamed", false).unwrap()).unwrap()));
         assert!(dir.read("renamed", 3).is_err(), "more than the most");
-        let made = std::fs::metadata(path.join("renamed")).unwrap().created().ok();
-        assert_eq!(dir.made_at("renamed").unwrap(), made);
+        let made = dir.made_at("renamed").unwrap();
+        assert_eq!(made, std::fs::metadata(path.join("renamed")).unwrap().created().ok());
+        // Linux may have the folder of the temporary files on a drive that
+        // keeps none.
+        assert!(made.is_some() || cfg!(target_os = "linux"));
         assert!(dir.made_at("nothing").is_err());
         inner.move_to("deeper", &dir, "moved").unwrap();
         assert!(inner.stat_at("deeper").unwrap().is_none());
@@ -939,6 +942,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "a name on Dukovo is text")]
     fn names_and_targets_that_are_no_text_are_taken_byte_for_byte() {
         use std::ffi::OsStr;
         use std::os::unix::ffi::OsStrExt;

@@ -233,6 +233,10 @@ impl Node for Named {
         self.inner.list(cursor, &mut |at, name, kind| !self.has(name) || f(at, name, kind))
     }
 
+    fn list_end(&self) -> Result<u64> {
+        self.inner.list_end()
+    }
+
     fn read(&self, _offset: u64, _out: &mut dyn Out) -> Result<usize> {
         Err(Error::IsDirectory)
     }

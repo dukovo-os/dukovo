@@ -302,6 +302,7 @@ fn saving_over_a_file_asks_first_and_enter_does_not_replace() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "/proc/self, which refuses root too, is Linux's")]
 fn a_folder_that_refuses_a_save_says_so_and_the_dialog_stays() {
     let (mut app, _home) = editor();
     open(&mut app, "Save it");
@@ -572,6 +573,7 @@ fn a_typed_path_of_a_file_selects_it_in_its_folder() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "a name on Dukovo is text")]
 fn a_file_whose_name_is_not_utf8_is_opened_by_its_name() {
     let (mut app, home) = editor();
     let path = home.path().join("Documents").join(OsStr::from_bytes(b"old-\xff.txt"));

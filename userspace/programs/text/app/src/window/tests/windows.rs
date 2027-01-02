@@ -96,8 +96,9 @@ fn closing_asks_about_what_is_not_saved() {
     app.press("Escape");
     app.press("Ctrl+W");
     app.click(Role::Button, "Save");
-    assert_eq!(file.bytes(), b"one!");
     is_closed(&mut app);
+    app.finish_writes();
+    assert_eq!(file.bytes(), b"one!");
 }
 
 #[test]

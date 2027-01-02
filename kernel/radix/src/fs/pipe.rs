@@ -58,6 +58,7 @@ use radix_vfs::{
     next_id,
 };
 
+use super::patience::Patience;
 use super::{Description, FileObject, FileRef};
 use crate::sched::{self, wait::WaitCount};
 use crate::user::Fifo;
@@ -710,7 +711,7 @@ impl Pipe {
     /// `non_blocking`; returns 0 once no writer is left. Files that came
     /// with what it read are closed.
     pub fn read(&self, out: &mut dyn Out, non_blocking: bool) -> Result<usize, Status> {
-        self.read_files(out, non_blocking).map(|(read, _)| read)
+        self.read_files(out, Patience::of(non_blocking)).map(|(read, _)| read)
     }
 
     /// Reads as [`Pipe::read`] does, and returns the files that came with
@@ -719,9 +720,9 @@ impl Pipe {
     pub fn read_files(
         &self,
         out: &mut dyn Out,
-        non_blocking: bool,
+        patience: Patience,
     ) -> Result<(usize, Option<Files>), Status> {
-        self.take(out, non_blocking, false)
+        self.take(out, patience, false)
     }
 
     /// Reads as [`Pipe::read_files`] does, but leaves what it read for the
@@ -731,9 +732,9 @@ impl Pipe {
     pub fn peek_files(
         &self,
         out: &mut dyn Out,
-        non_blocking: bool,
+        patience: Patience,
     ) -> Result<(usize, Option<Files>), Status> {
-        self.take(out, non_blocking, true)
+        self.take(out, patience, true)
     }
 
     /// [`Pipe::read_files`], or with `peek` [`Pipe::peek_files`].
@@ -741,7 +742,7 @@ impl Pipe {
     fn take(
         &self,
         out: &mut dyn Out,
-        non_blocking: bool,
+        patience: Patience,
         peek: bool,
     ) -> Result<(usize, Option<Files>), Status> {
         self.touch();
@@ -797,14 +798,11 @@ impl Pipe {
                     return Ok((0, None));
                 }
             }
-            if non_blocking {
-                return Err(Kernel::WouldBlock.status(0));
-            }
-            self.waits.wait_until(self.key(), "pipe read", || {
+            patience.wait_counted(&self.waits, self.key(), "pipe read", || {
                 self.len.load(Ordering::Acquire) > 0 || self.read_is_over() || sched::interrupted()
-            });
+            })?;
             if sched::interrupted() && self.len.load(Ordering::Acquire) == 0 {
-                return Err(interrupted(Restart::Always));
+                return Err(patience.interrupted());
             }
         }
     }
@@ -813,14 +811,14 @@ impl Pipe {
     /// (ADR 0633): as much of it as `out` has room for goes there, and the
     /// rest is lost; with `peek`, all of it stays for the next read, and
     /// copies of the files riding on it come, as on Linux. Waits for a
-    /// record unless `non_blocking`; once no writer is left and none
+    /// record as `patience` says; once no writer is left and none
     /// waits, takes nothing. Returns how many bytes went into `out`, how
     /// many the record held, and the files that rode on it. A copy to
     /// `out` that fails leaves the record where it was.
     pub fn read_record(
         &self,
         out: &mut dyn Out,
-        non_blocking: bool,
+        patience: Patience,
         peek: bool,
     ) -> Result<(usize, usize, Option<Files>), Status> {
         self.touch();
@@ -870,16 +868,13 @@ impl Pipe {
                     return Ok((0, 0, None));
                 }
             }
-            if non_blocking {
-                return Err(Kernel::WouldBlock.status(0));
-            }
-            self.waits.wait_until(self.key(), "pipe read", || {
+            patience.wait_counted(&self.waits, self.key(), "pipe read", || {
                 self.records.load(Ordering::Acquire) > 0
                     || self.read_is_over()
                     || sched::interrupted()
-            });
+            })?;
             if sched::interrupted() && self.records.load(Ordering::Acquire) == 0 {
-                return Err(interrupted(Restart::Always));
+                return Err(patience.interrupted());
             }
         }
     }
@@ -889,22 +884,22 @@ impl Pipe {
     /// some had. With no reader left, it fails with gone, and with
     /// `signal` raises SIGPIPE for the writing thread first.
     pub fn write(&self, data: &dyn In, non_blocking: bool, signal: bool) -> Result<usize, Status> {
-        self.write_files(data, None, non_blocking, signal)
+        self.write_files(data, None, Patience::of(non_blocking), signal)
     }
 
-    /// Writes as [`Pipe::write`] does, with `files` riding on the first
-    /// byte of `data`; fails with too_many if they would make more than
-    /// FILES_IN_FLIGHT_MAX on their way. Files that do not go in are
-    /// closed.
+    /// Writes as [`Pipe::write`] does, waiting for room as `patience` says,
+    /// with `files` riding on the first byte of `data`; fails with too_many
+    /// if they would make more than FILES_IN_FLIGHT_MAX on their way. Files
+    /// that do not go in are closed.
     pub fn write_files(
         &self,
         data: &dyn In,
         files: Option<Files>,
-        non_blocking: bool,
+        patience: Patience,
         signal: bool,
     ) -> Result<usize, Status> {
         let mut files = files;
-        self.put(data, &mut files, None, non_blocking, signal, &mut |_| Ok(()))
+        self.put(data, &mut files, None, patience, signal, &mut |_| Ok(()))
     }
 
     /// Writes `data`, of at most [`ATOMIC`] bytes, whole and at once, with
@@ -924,23 +919,23 @@ impl Pipe {
         admit: &mut dyn FnMut(&Files) -> Result<(), Status>,
     ) -> Result<usize, Status> {
         debug_assert!(data.len() <= ATOMIC);
-        self.put(data, files, None, true, signal, admit)
+        self.put(data, files, None, Patience::Never, signal, admit)
     }
 
     /// Waits until a write of `len` bytes would put some in at once, as
     /// [`Pipe::write_files`] waits, or a record of `len` bytes would go in
     /// whole, as [`Pipe::write_record`] waits, or until no end reads the
-    /// pipe.
-    pub(super) fn wait_writable(&self, len: usize) -> Result<(), Status> {
+    /// pipe; fails with would_block once `patience` ends.
+    pub(super) fn wait_writable(&self, len: usize, patience: Patience) -> Result<(), Status> {
         let room = if len <= ATOMIC || self.keeps_records { len } else { 1 };
-        self.waits.wait_until(self.key(), "pipe write", || {
+        patience.wait_counted(&self.waits, self.key(), "pipe write", || {
             (self.free_bytes(self.len.load(Ordering::Acquire)) >= room
                 && (!self.keeps_records || self.records.load(Ordering::Acquire) < RECORDS_MAX))
                 || self.write_is_over()
                 || sched::interrupted()
-        });
+        })?;
         if sched::interrupted() {
-            return Err(interrupted(Restart::Always));
+            return Err(patience.interrupted());
         }
         Ok(())
     }
@@ -956,7 +951,8 @@ impl Pipe {
         keep: usize,
         non_blocking: bool,
     ) -> Result<usize, Status> {
-        self.put(data, &mut None, Some(keep), non_blocking, false, &mut |_| Ok(()))
+        let patience = Patience::of(non_blocking);
+        self.put(data, &mut None, Some(keep), patience, false, &mut |_| Ok(()))
     }
 
     /// [`Pipe::write_files`]. With `keep`, a write longer than [`ATOMIC`]
@@ -968,7 +964,7 @@ impl Pipe {
         data: &dyn In,
         files: &mut Option<Files>,
         keep: Option<usize>,
-        non_blocking: bool,
+        patience: Patience,
         signal: bool,
         admit: &mut dyn FnMut(&Files) -> Result<(), Status>,
     ) -> Result<usize, Status> {
@@ -1034,26 +1030,26 @@ impl Pipe {
                     return Err(Kernel::WouldBlock.status(0));
                 }
             }
-            if non_blocking {
-                return if done > 0 { Ok(done) } else { Err(Kernel::WouldBlock.status(0)) };
-            }
             let room = if atomic { total - done + keep } else { 1 };
-            self.waits.wait_until(self.key(), "pipe write", || {
+            let waited = patience.wait_counted(&self.waits, self.key(), "pipe write", || {
                 self.free_bytes(self.len.load(Ordering::Acquire)) >= room
                     || self.capacity.load(Ordering::Acquire) < room
                     || self.write_is_over()
                     || sched::interrupted()
             });
-            if sched::interrupted() {
-                return if done > 0 { Ok(done) } else { Err(interrupted(Restart::Always)) };
-            }
+            let cut_short = match waited {
+                Ok(()) if sched::interrupted() => patience.interrupted(),
+                Ok(()) => continue,
+                Err(late) => late,
+            };
+            return if done > 0 { Ok(done) } else { Err(cut_short) };
         }
         Ok(done)
     }
 
     /// Writes `data` as one record, with `files` riding on it, to a pipe
-    /// that keeps records' bounds (ADR 0633): whole, waiting unless
-    /// `non_blocking` until it fits and the pipe holds fewer than
+    /// that keeps records' bounds (ADR 0633): whole, waiting as
+    /// `patience` says until it fits and the pipe holds fewer than
     /// [`RECORDS_MAX`] records. Returns how many bytes went in, all of
     /// them. Fails with message_too_long for a record larger than the
     /// pipe can hold, with too_many as [`Pipe::write_files`] does, and
@@ -1064,10 +1060,10 @@ impl Pipe {
         &self,
         data: &dyn In,
         files: Option<Files>,
-        non_blocking: bool,
+        patience: Patience,
     ) -> Result<usize, Status> {
         let mut files = files;
-        self.put_record(data, &mut files, non_blocking, &mut |_| Ok(()))
+        self.put_record(data, &mut files, patience, &mut |_| Ok(()))
     }
 
     /// Writes `data` as one record, whole and at once, with `files` riding
@@ -1082,7 +1078,7 @@ impl Pipe {
         files: &mut Option<Files>,
         admit: &mut dyn FnMut(&Files) -> Result<(), Status>,
     ) -> Result<usize, Status> {
-        self.put_record(data, files, true, admit)
+        self.put_record(data, files, Patience::Never, admit)
     }
 
     /// [`Pipe::write_record`]. `files` stay where they are until they go
@@ -1091,7 +1087,7 @@ impl Pipe {
         &self,
         data: &dyn In,
         files: &mut Option<Files>,
-        non_blocking: bool,
+        patience: Patience,
         admit: &mut dyn FnMut(&Files) -> Result<(), Status>,
     ) -> Result<usize, Status> {
         self.touch();
@@ -1151,10 +1147,7 @@ impl Pipe {
                     return Ok(size);
                 }
             }
-            if non_blocking {
-                return Err(Kernel::WouldBlock.status(0));
-            }
-            self.wait_writable(size)?;
+            self.wait_writable(size, patience)?;
         }
     }
 }

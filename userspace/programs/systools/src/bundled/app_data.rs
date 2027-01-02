@@ -1239,6 +1239,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "a name on Dukovo is text")]
     fn a_file_with_a_name_that_is_no_text_is_looked_at_like_any() {
         use std::os::unix::ffi::OsStrExt;
         let machine = Machine::new("bytes");

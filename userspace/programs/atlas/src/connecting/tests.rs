@@ -135,7 +135,7 @@ fn a_question_that_comes_late_has_the_keyboard_as_one_that_comes_at_once() {
     stage.computers(&[computer("nas", Kind::Smb, false)]);
     stage.app.type_text("nas");
     stage.app.press("enter");
-    stage.wait("not asked", |stage| stage.other.asked().len() == 1);
+    stage.other.wait_until_asked();
     stage.app.run(AtlasCommand::Connecting(OnConnecting::Waits));
     stage.app.expect(Role::Heading, "Connecting to nas…");
     stage.other.says(Say::SignIn { name: "alex".into(), is_wrong: false, guests: false });

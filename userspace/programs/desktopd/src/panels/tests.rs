@@ -109,7 +109,7 @@ impl Stage {
     /// The person of a test, who is an administrator.
     fn person() -> Person {
         let shown = crate::super_menu::Person { name: "Dana Reyes".into(), picture: None };
-        Person { uid: 1000, shown, administrator: true, guest: false }
+        Person { uid: crate::scratch::NOBODY, shown, administrator: true, guest: false }
     }
 
     /// As [`Stage::made`], for `person`. Its notifications come from the
@@ -147,6 +147,8 @@ impl Stage {
             commands: home.join("commands"),
             runtime: Some(home.join(".run")),
             started: crate::startup::Started { session: 1, server: 1 },
+            // On Dukovo there are apps to start, and a test starts none.
+            start_app: |_, _| Err("a test starts no app".into()),
             home: home.clone(),
         };
         let mut desk = Desk::new(person, places, Follows::Nothing(Box::new(machine)));

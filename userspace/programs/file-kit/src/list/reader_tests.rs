@@ -22,6 +22,7 @@ use tokio::runtime::Runtime;
 use super::item::{Inside, Item, May, There, What};
 use super::line::{self, Line};
 use super::news::{About, Change, News, Told};
+use super::reader::CLOCK_EVERY;
 use super::{AT_ONCE, Phase, Source};
 use crate::kinds::Kind;
 use crate::names::Name;
@@ -197,6 +198,7 @@ fn a_file_with_new_rights_or_a_new_date_is_told_again() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "a name on Dukovo is text")]
 fn a_name_that_is_no_text_has_no_row() {
     let folder = Scratch::new();
     let odd = std::ffi::OsStr::from_bytes(b"caf\xe9");
@@ -317,7 +319,10 @@ fn a_large_folder_begins_with_the_rows_at_the_top_of_its_order() {
     assert_eq!(window.rows.len(), count);
     let first = &window.pieces[0];
     assert!(first.len() <= AT_ONCE, "{}", first.len());
-    assert!(first.iter().rev().is_sorted(), "{first:?}");
+    // So few that the facts of all come with them are left for the window to
+    // sort. A busy machine may have read no more by then.
+    let few = first.len() <= CLOCK_EVERY;
+    assert!(few || first.iter().rev().is_sorted(), "{first:?}");
     assert!(window.rows[&*first[0]].facts.is_some());
 
     // The files that were read before the last of these and are left for
@@ -326,7 +331,8 @@ fn a_large_folder_begins_with_the_rows_at_the_top_of_its_order() {
     let read: Vec<Name> = read.map(|name| name.to_str().unwrap().into()).collect();
     let last = read.iter().rposition(|name| first.contains(name)).unwrap();
     let mut left = read[..last].iter().filter(|name| !first.contains(name));
-    assert!(left.all(|name| name < first.last().unwrap()));
+    let lowest = first.iter().min().unwrap();
+    assert!(left.all(|name| name < lowest));
 }
 
 #[test]

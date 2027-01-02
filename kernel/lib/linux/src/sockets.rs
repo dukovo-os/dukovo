@@ -774,6 +774,12 @@ pub fn inet_option(level: i32, name: i32) -> Option<Opt> {
     Some(Opt { native, shape })
 }
 
+/// `SO_RCVTIMEO` or `SO_SNDTIMEO`, by either of its numbers, if `name` at
+/// `SOL_SOCKET` is one: every kind of socket has the two.
+pub fn time_option(name: i32) -> Option<Opt> {
+    inet_option(SOL_SOCKET, name).filter(|opt| opt.shape == Shape::Time)
+}
+
 /// The size of `struct timeval`, which a time option's value is.
 pub const TIMEVAL_SIZE: usize = 16;
 /// The size of `struct linger`.
@@ -1235,6 +1241,12 @@ mod tests {
         assert_eq!(o(1, 10), Some(SocketOption::OutOfBandInline));
         assert_eq!(o(1, 20), Some(SocketOption::ReceiveTimeout));
         assert_eq!(o(1, 66), Some(SocketOption::ReceiveTimeout));
+        let time = |name| time_option(name).map(|opt| opt.native);
+        assert_eq!(time(20), Some(SocketOption::ReceiveTimeout));
+        assert_eq!(time(66), Some(SocketOption::ReceiveTimeout));
+        assert_eq!(time(21), Some(SocketOption::SendTimeout));
+        assert_eq!(time(67), Some(SocketOption::SendTimeout));
+        assert_eq!(time(SO_RCVBUF), None);
         assert_eq!(o(1, 21), Some(SocketOption::SendTimeout));
         assert_eq!(o(6, 1), Some(SocketOption::NoDelay));
         assert_eq!(o(6, 4), Some(SocketOption::KeepIdle));

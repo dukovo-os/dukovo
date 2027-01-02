@@ -205,10 +205,7 @@ pub fn command(ctx: &Ctx, summary: Option<&str>) -> Result<()> {
         crate::bail!("bench --shell compares with bash, which is not installed")
     };
     eprintln!("    Building nukesh for this machine");
-    let mut build = crate::userspace::host_cargo_of(ctx, "build", &["nukesh"])?;
-    build.arg("--release");
-    crate::process::run(ctx, &mut build)?;
-    let nukesh = ctx.target.join("programs-host/release/nukesh");
+    let nukesh = crate::userspace::host_program(ctx, "nukesh", "nukesh", true)?;
     let dir = ctx.out.join("bench");
     let home = dir.join("shell-home");
     let _ = std::fs::remove_dir_all(&home);

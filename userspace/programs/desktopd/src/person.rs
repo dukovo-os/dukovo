@@ -7,6 +7,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use accounts::guest;
+use file_kit::opening;
+use file_work::apps::Start;
 
 use crate::startup::Started;
 use crate::super_menu;
@@ -61,7 +63,8 @@ impl Person {
     }
 }
 
-/// The files, folders and sockets that the desktop reads and asks.
+/// The files, folders and sockets that the desktop reads and asks, and how it
+/// starts an app.
 #[derive(Clone, Debug)]
 pub struct Places {
     /// The person's home folder.
@@ -100,6 +103,9 @@ pub struct Places {
     pub runtime: Option<PathBuf>,
     /// Which start of the desktop this is.
     pub started: Started,
+    /// Starts an app that docd named, by the activation token if the window
+    /// server gave one. Says why if that failed.
+    pub start_app: fn(&Start, Option<&str>) -> Result<(), String>,
 }
 
 impl Places {
@@ -129,6 +135,10 @@ impl Places {
                 std::env::var("XDG_SESSION_ID").ok().as_deref(),
                 std::os::unix::process::parent_id(),
             ),
+            start_app: |start, token| match token {
+                Some(token) => opening::start_for(start, token),
+                None => opening::start(start),
+            },
         }
     }
 }

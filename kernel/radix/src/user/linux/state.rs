@@ -45,7 +45,8 @@ pub struct LinuxProcess {
     /// The slots its calls under way are to fill with new descriptors
     /// (`user::files::claim_slot`). A program of Dukovo's has most of its
     /// own in its C library's table, and here those that come through a
-    /// socket.
+    /// socket and those of an open that makes a file or takes an end of a
+    /// named pipe (ADR 1456).
     pub claims: Mutex<Claims<Kmalloc>>,
 }
 

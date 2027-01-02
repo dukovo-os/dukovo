@@ -493,6 +493,7 @@ fn save_asks_where_to_for_a_file_that_is_gone_and_could_only_be_read() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "without docd only Linux says where a file went")]
 fn save_asks_where_to_for_a_file_in_the_trash() {
     for closes in [false, true] {
         let mut app = TestApp::new(app());

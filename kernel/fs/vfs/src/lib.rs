@@ -1051,6 +1051,15 @@ pub trait Node: Send + Sync + Any {
         Err(Error::NotDirectory)
     }
 
+    /// Where a listing of this directory that begins now ends: the cursor
+    /// after its last entry, for a filesystem that puts each new name after
+    /// all others. A listing that went on to the names added meanwhile
+    /// would never end for a program that renames each file it is given.
+    /// By default there is no such place: a new name takes an old one's.
+    fn list_end(&self) -> Result<u64> {
+        Ok(u64::MAX)
+    }
+
     /// Reads from byte `offset` into `out`; returns how many bytes it
     /// read, fewer than asked at the end of the file.
     fn read(&self, _offset: u64, _out: &mut dyn Out) -> Result<usize> {

@@ -404,7 +404,8 @@ test('a restore that is staged already is shown as staged, with Cancel and no St
   assert.ok(restart.textContent.includes('elevate reboot'));
   assert.equal(buttonOf(restart, 'Stage it'), undefined);
   assert.equal(app.ran('move.plan').length, 0);
-  buttonOf(restart, 'Cancel').click();
+  // The line above, hidden while no restart is set, has a Cancel too.
+  buttonOf(restart.querySelectorAll('.btns').at(-1), 'Cancel').click();
   await settle();
   assert.deepEqual(app.ran('move.cancel'), [{}]);
 });

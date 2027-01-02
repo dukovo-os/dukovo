@@ -243,6 +243,7 @@ pub(super) mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "it reads what Linux says in /proc")]
     fn the_kept_words_lead_through_the_programs_own_functions() {
         let mut stacks = stacks();
         let record = a_call();
@@ -258,6 +259,7 @@ pub(super) mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "it reads what Linux says in /proc")]
     fn a_stack_that_holds_anything_ends_the_way() {
         let mut stacks = stacks();
         let mut record = a_call();
@@ -275,6 +277,7 @@ pub(super) mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "it reads what Linux says in /proc")]
     fn a_file_that_the_app_names_is_not_opened() {
         // The program is another file, so no mapping is of the program, and
         // this test's folder is none of the system's.

@@ -395,21 +395,27 @@ impl Ext4Node {
         {
             cache.sync(&FileBacking(self))?;
         }
-        let modified = self.cache.as_ref().map(FileCache::modified);
-        let mut txn = self.fs.begin()?;
-        let mut meta = self.meta.lock();
-        if !meta.dirty {
-            return Ok(());
+        let save = |modified: Option<u64>| {
+            let mut txn = self.fs.begin()?;
+            let mut meta = self.meta.lock();
+            if !meta.dirty {
+                return Ok(());
+            }
+            if let Some(modified) = modified
+                && modified != meta.inode.mtime
+            {
+                meta.inode.mtime = modified;
+                meta.inode.ctime = meta.inode.ctime.max(modified);
+            }
+            self.save(&mut txn, &mut meta)?;
+            meta.dirty = meta.changes != seen;
+            Ok(())
+        };
+        match &self.cache {
+            // So that no time set meanwhile is lost to the one before it.
+            Some(cache) => cache.with_modified(|_, modified| save(Some(*modified))),
+            None => save(None),
         }
-        if let Some(modified) = modified
-            && modified != meta.inode.mtime
-        {
-            meta.inode.mtime = modified;
-            meta.inode.ctime = meta.inode.ctime.max(modified);
-        }
-        self.save(&mut txn, &mut meta)?;
-        meta.dirty = meta.changes != seen;
-        Ok(())
     }
 
     /// Drops pages of its data, which can be read again, as many as are

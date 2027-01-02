@@ -115,7 +115,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .cache/memtest
-          key: memtest-${{ hashFiles('tools/xtask/src/memtest.rs') }}
+          key: memtest-${{ hashFiles('tools/xtask/src/memtest.rs', 'tools/xtask/memtest/**') }}
 
       # The conditions the second build differs from: what the runner
       # starts with, named here so that a change to the runner's own does

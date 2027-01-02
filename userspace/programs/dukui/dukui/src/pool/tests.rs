@@ -23,7 +23,7 @@ const SOON: Duration = Duration::from_secs(5);
 
 #[test]
 fn each_class_keeps_its_threads_and_an_urgent_one_stays_at_nice_0() {
-    use sysapi::process::{Who, priority};
+    use sysapi::process::{Policy, Who, policy, priority};
     let pools = Pools::start(4, false);
     let (send, nice) = mpsc::channel();
     // Lesser work first: had a lowered thread made the next one, the
@@ -36,29 +36,17 @@ fn each_class_keeps_its_threads_and_an_urgent_one_stays_at_nice_0() {
             false,
             Box::new(move || {
                 let level = priority(Who::Process(0)).unwrap();
-                send.send((job_priority, level, scheduling_policy())).unwrap();
+                send.send((job_priority, level, policy())).unwrap();
             }),
         );
         let (ran, level, policy) = nice.recv_timeout(SOON).unwrap();
         assert_eq!(ran, job_priority);
         match job_priority {
-            Priority::Background => assert_eq!(policy, SCHED_IDLE),
-            Priority::Utility => assert_eq!((level, policy), (5, SCHED_OTHER)),
-            _ => assert_eq!((level, policy), (0, SCHED_OTHER)),
+            Priority::Background => assert_eq!(policy, Some(Policy::Idle)),
+            Priority::Utility => assert_eq!((level, policy), (5, Some(Policy::Other))),
+            _ => assert_eq!((level, policy), (0, Some(Policy::Other))),
         }
     }
-}
-
-const SCHED_OTHER: u32 = 0;
-const SCHED_IDLE: u32 = 5;
-
-/// The calling thread's scheduling policy, from field 41 of its stat file.
-fn scheduling_policy() -> u32 {
-    let stat = std::fs::read_to_string("/proc/thread-self/stat").unwrap();
-    // The fields after the name, which ends with the last ')', start at
-    // field 3.
-    let after_name = &stat[stat.rfind(')').unwrap() + 1..];
-    after_name.split_whitespace().nth(41 - 3).unwrap().parse().unwrap()
 }
 
 #[test]

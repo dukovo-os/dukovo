@@ -21,6 +21,9 @@ restart = "always"
 [limits]
 # Unpacking runs in a process of its own, in this domain.
 memory = "256M"
+# It answers a few requests at a time, and up to 512 are open with those
+# that wait (ADR 1453), some with two files.
+open_files = 4096
 
 # What it holds: the whole tree, as Spark does, past the owners and modes
 # of files: it seals each bundle as root's, in /applications and in each

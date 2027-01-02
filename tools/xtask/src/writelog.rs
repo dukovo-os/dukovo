@@ -23,8 +23,8 @@ use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::process;
 use crate::{Context as _, Error, Result};
+use crate::{doctor, process};
 
 /// The log superblock's magic number, as dm-log-writes has it.
 const MAGIC: u64 = 0x6a_7366_7773_6872;
@@ -210,14 +210,15 @@ impl Disk {
     /// Copies the image `from` to `to`, keeping its holes: a copy with
     /// `std::io::copy` writes every hole of a multi-gigabyte image out as
     /// zeros. `cp` shares the data blocks of the two files where the
-    /// filesystem allows it.
+    /// filesystem allows it, which is all that Dukovo's can do for holes.
     ///
     /// # Errors
     ///
     /// If `cp` cannot run or fails, or `to` cannot be opened after it.
     pub fn copy_of(from: &Path, to: &Path) -> Result<Disk> {
         let mut cp = Command::new("cp");
-        cp.args(["--sparse=always", "--reflink=auto", "--"]).arg(from).arg(to);
+        cp.args((!doctor::on_dukovo()).then_some("--sparse=always"));
+        cp.args(["--reflink=auto", "--"]).arg(from).arg(to);
         let output = cp.output().map_err(|err| process::spawn_error("cp", &err))?;
         if !output.status.success() {
             crate::bail!(
@@ -691,6 +692,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "Dukovo's temporary folder is in memory, where files share no blocks"
+    )]
     fn a_copy_keeps_the_holes_of_the_image() {
         use std::os::unix::fs::MetadataExt;
         let base = scratch("holes-base.img");

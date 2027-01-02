@@ -3555,11 +3555,12 @@ static ssize_t receive_record(int fd, void *buffer, size_t size, int flags, int 
 
 // AF_UNIX sequenced packet sockets keep the bounds of each send: a receive
 // takes one record, cut short with MSG_TRUNC in msg_flags, or with the
-// whole length when MSG_TRUNC is asked for; an empty record reads as 0
-// with the connection open; a record larger than any send buffer is
-// EMSGSIZE; descriptors ride with their record. A named one listens and
-// accepts as a stream socket, and refuses a stream socket's connect. The
-// end reads as 0, and a send after it fails with EPIPE without SIGPIPE.
+// whole length when MSG_TRUNC is asked for; an empty record reads as 0 with
+// the connection open; a record larger than any send buffer is EMSGSIZE;
+// descriptors ride with their record; and a receive waits no longer than
+// SO_RCVTIMEO. A named one listens and accepts as a stream socket, and
+// refuses a stream socket's connect. The end reads as 0, and a send after
+// it fails with EPIPE without SIGPIPE.
 static void seqpacket(void) {
 	int p[2];
 	CHECK(socketpair(AF_UNIX, SOCK_SEQPACKET, 0, p) == 0);
@@ -3584,6 +3585,20 @@ static void seqpacket(void) {
 	CHECK(flags & MSG_TRUNC);
 	errno = 0;
 	CHECK(recv(p[1], buffer, sizeof(buffer), MSG_DONTWAIT) == -1 && errno == EAGAIN);
+
+	// A receive waits no longer than SO_RCVTIMEO says, which reads back.
+	struct timeval limit = {.tv_usec = 100000};
+	CHECK(setsockopt(p[1], SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit)) == 0);
+	CHECK_ERROR(setsockopt(p[1], SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof(int)), EINVAL);
+	long long began = now_ns(CLOCK_MONOTONIC);
+	CHECK_ERROR(recv(p[1], buffer, sizeof(buffer), 0), EAGAIN);
+	CHECK(now_ns(CLOCK_MONOTONIC) - began >= 99 * 1000000LL);
+	memset(&limit, 0, sizeof(limit));
+	size = sizeof(limit);
+	CHECK(getsockopt(p[1], SOL_SOCKET, SO_RCVTIMEO, &limit, &size) == 0);
+	CHECK(size == sizeof(limit) && limit.tv_sec == 0 && limit.tv_usec == 100000);
+	limit.tv_usec = 0;
+	CHECK(setsockopt(p[1], SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit)) == 0);
 
 	size_t huge = 4 << 20;
 	char *big = calloc(1, huge);

@@ -9,7 +9,7 @@ use dukui::prelude::*;
 use dukui::{Edit, EditKind, stack};
 
 use super::{Editor, EditorCommand};
-use crate::follow::{self, Follow, Found};
+use crate::follow::{self, Follow, Found, Spot};
 use crate::sizes::Part;
 
 impl Editor {
@@ -57,16 +57,28 @@ impl Editor {
     /// Looks whether something was added to the file.
     pub(super) fn look_for_more(&self, cx: &mut Cx<Editor>) {
         if let Some(follow) = &self.follow {
-            let (place, made, read) = follow.from();
-            let look = move || follow::look(place, made, read);
+            let from = follow.spot().clone();
+            let look = move || {
+                let found = follow::look(&from);
+                (from, found)
+            };
             cx.spawn_blocking(look, EditorCommand::Added).latest("follow");
         }
     }
 
-    /// Puts what was added at the end of the text. It is the file's, so
-    /// there is nothing to undo or to save.
-    pub(super) fn added(&mut self, found: Result<Found, FileError>, cx: &mut Cx<Editor>) {
-        let Some(follow) = &mut self.follow else { return };
+    /// Puts what was added `from` there on at the end of the text. It is the
+    /// file's, so there is nothing to undo or to save.
+    pub(super) fn added(
+        &mut self,
+        from: &Spot,
+        found: Result<Found, FileError>,
+        cx: &mut Cx<Editor>,
+    ) {
+        // On a slow disk a look is asked for while the one before still
+        // reads, and both find the same.
+        let Some(follow) = self.follow.as_mut().filter(|follow| follow.spot() == from) else {
+            return;
+        };
         let found = match found {
             Ok(found) => found,
             Err(error) => {
@@ -76,7 +88,7 @@ impl Editor {
             }
         };
         let added = follow.add(found, &cx.words(&t!("text-log-anew")));
-        let read = follow.from().2;
+        let read = follow.read();
         if added.is_empty() {
             return;
         }

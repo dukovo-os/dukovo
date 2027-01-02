@@ -459,7 +459,7 @@ mod tests {
             format!(
                 "name = \"loose\"\n[source]\ngit = \"https://x.org/loose.git\"\ncommit = \"{commit}\""
             ),
-            "name = \"crates\"\n[source]\nrust-src = true".to_string(),
+            "name = \"crates\"".to_string(),
         ]
         .iter()
         .map(|text| recipe(text))

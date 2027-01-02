@@ -213,7 +213,10 @@ mod looks {
         let call = app.mcp_call("files.places", json!({}));
         assert!(app.card().is_none());
         let places = ends(&mut app, &call).structured().unwrap()["places"].clone();
-        assert_eq!(names(&places), ["Home", "Documents", "Music"]);
+        let mut named = names(&places);
+        // The folder for everyone is there on a Dukovo.
+        named.retain(|name| *name != "For everyone");
+        assert_eq!(named, ["Home", "Documents", "Music"]);
         let documents = &places[1]["folder"];
 
         let call = app.mcp_call("files.list", json!({ "folder": documents }));

@@ -1,0 +1,105 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# QEMU, which runs a whole x86-64 computer as a program, for starting and
+# testing Dukovo on Dukovo (ADR 1444): a bundle of the Dukovo catalog, not
+# of the image. It emulates the computer's processor (TCG): Dukovo has no
+# KVM. It is built for one kind of computer, with the disks, network cards
+# and displays QEMU has for it; its screen is seen over VNC, or not at
+# all. Its network is libslirp's, which needs no rights of its own.
+# GLib, PCRE2 and libslirp are built here, inside the program, as no other
+# port uses them. Of GLib, QEMU uses what is below its input and output
+# library (GIO), which is left out (patch 0002).
+# Its two programs find their firmware from where they are. They run with
+# the access of whoever runs them, as command-line tools do, and ask for
+# the right to make machine code, which is how QEMU runs the computer's.
+name = "qemu"
+version = "11.2.0"
+summary = "the QEMU machine emulator for x86-64, with qemu-img"
+license = "GPL-2.0-only AND GPL-2.0-or-later AND LGPL-2.1-or-later AND BSD-3-Clause AND BSD-2-Clause AND MIT"
+homepage = "https://www.qemu.org/"
+depends = ["libffi", "libiconv", "mlibc", "pixman", "zlib", "zstd"]
+notices = ["COPYING", "COPYING.LIB", "LICENSE"]
+
+[source]
+git = "https://github.com/qemu/qemu.git"
+commit = "88504569ca0b866453260fbc01f7990bbbf40b47"
+tag = "v11.2.0"
+
+# The commits of these four are those that QEMU's subprojects/*.wrap name.
+[[extra]]
+path = "subprojects/keycodemapdb"
+git = "https://gitlab.com/qemu-project/keycodemapdb.git"
+commit = "f5772a62ec52591ff6870b7e8ef32482371f22c6"
+license = "BSD-3-Clause OR GPL-2.0-only"
+
+[[extra]]
+path = "subprojects/berkeley-softfloat-3"
+git = "https://gitlab.com/qemu-project/berkeley-softfloat-3.git"
+commit = "b64af41c3276f97f0e181920400ee056b9c88037"
+license = "BSD-3-Clause"
+
+[[extra]]
+path = "subprojects/berkeley-testfloat-3"
+git = "https://gitlab.com/qemu-project/berkeley-testfloat-3.git"
+commit = "e7af9751d9f9fd3b47911f51a5cfd08af256a9ab"
+license = "BSD-3-Clause"
+
+[[extra]]
+path = "subprojects/dtc"
+git = "https://gitlab.com/qemu-project/dtc.git"
+commit = "b6910bec11614980a21e46fbccc35934b671bd81"
+license = "GPL-2.0-or-later OR BSD-2-Clause"
+
+[[extra]]
+path = "subprojects/slirp"
+git = "https://gitlab.freedesktop.org/slirp/libslirp.git"
+commit = "822342ad49160b59d73de802f2b93cb9d6ed0acc"
+license = "BSD-3-Clause"
+
+[[extra]]
+path = "glib"
+git = "https://github.com/GNOME/glib.git"
+commit = "a8df3fa38e3ab2518424c703063ba16947b3fe98"
+license = "LGPL-2.1-or-later"
+
+[[extra]]
+path = "glib/subprojects/pcre2"
+git = "https://github.com/PCRE2Project/pcre2.git"
+commit = "0553d50c83f3862d5100518110f83ff7f7fe3e49"
+license = "BSD-3-Clause WITH PCRE2-exception"
+
+# The firmware is QEMU's own builds of other projects' code, at the commits
+# that roms/ of its repository names (EDK II's is edk2-stable202608). Each
+# runs inside the emulated computer and is no part of QEMU's programs.
+[[bundled]]
+name = "SeaBIOS"
+version = "b52ca86e094d"
+license = "LGPL-3.0-only"
+homepage = "https://gitlab.com/qemu-project/seabios"
+notices = ["notices/SeaBIOS-COPYING", "notices/SeaBIOS-COPYING.LESSER"]
+
+[[bundled]]
+name = "iPXE"
+version = "4bd064de239d"
+license = "GPL-2.0-or-later"
+homepage = "https://gitlab.com/qemu-project/ipxe"
+notices = ["notices/iPXE-COPYING", "notices/iPXE-COPYING.GPLv2"]
+
+[[bundled]]
+name = "EDK II"
+version = "202608"
+license = "BSD-2-Clause-Patent AND BSD-2-Clause AND BSD-3-Clause AND MIT AND Apache-2.0"
+homepage = "https://gitlab.com/qemu-project/edk2"
+notices = ["notices/EDK-II-licenses.txt"]
+
+[bundle]
+id = "org.qemu.qemu"
+name = "QEMU"
+commands = ["qemu-system-x86_64", "qemu-img"]
+links = ["libffi", "libiconv", "mlibc", "pixman", "zlib", "zstd"]
+
+# QEMU turns the emulated computer's code into the processor's as it runs.
+[bundle.permissions."memory.jit"]
+need = "required"
+why = "it turns the emulated computer's code into machine code as it runs"
