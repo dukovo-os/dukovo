@@ -4,8 +4,8 @@
 //! Beside QEMU, whose disk tools encrypt and decrypt LUKS1 volumes with code
 //! of their own and without root: the data, and not only the header, is
 //! where the header is read to say it is, encrypted as it says. Where
-//! qemu-img is missing the test passes with a note; on CI (`CI` set) it
-//! fails.
+//! qemu-img is missing, or was built without a crypto library, as Dukovo's
+//! own, the test passes with a note; on CI (`CI` set) it fails.
 
 #![forbid(unsafe_code)]
 
@@ -20,7 +20,7 @@ const PASSPHRASE: &str = "correct horse";
 const SIZE: usize = 1 << 20;
 
 /// Runs qemu-img with the passphrase as its secret `key`; `None`, with a
-/// note, where it is not installed.
+/// note, where it is not installed or cannot encrypt.
 fn qemu_img(args: &[&str], paths: [&Path; 2]) -> Option<()> {
     let secret = format!("secret,id=key,data={PASSPHRASE}");
     let run = Command::new("qemu-img")
@@ -28,17 +28,18 @@ fn qemu_img(args: &[&str], paths: [&Path; 2]) -> Option<()> {
         .args(&args[1..])
         .args(paths)
         .output();
-    match run {
+    let why = match run {
+        Ok(out) if out.status.success() => return Some(()),
         Ok(out) => {
-            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-            Some(())
+            let said = String::from_utf8_lossy(&out.stderr).into_owned();
+            assert!(said.contains("no crypto library"), "{said}");
+            said
         }
-        Err(err) => {
-            assert!(std::env::var_os("CI").is_none(), "qemu-img does not start: {err}");
-            eprintln!("not tested: qemu-img does not start: {err}");
-            None
-        }
-    }
+        Err(err) => format!("qemu-img does not start: {err}"),
+    };
+    assert!(std::env::var_os("CI").is_none(), "{why}");
+    eprintln!("not tested: {why}");
+    None
 }
 
 /// Encrypts or decrypts `data`, the data of `volume`, with `key`.
