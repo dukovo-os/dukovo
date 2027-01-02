@@ -970,6 +970,9 @@ path = [
     "ports/automake/bundle.pl",
     "ports/automake/dirlist",
 ]
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
 # An RSA key that the SSH agent's tests sign with, in OpenSSH's form, which
 # has no room for a header.
 [[annotations]]
