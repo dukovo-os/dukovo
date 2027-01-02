@@ -170,6 +170,7 @@ impl<C> RichTextView<C> {
     /// #[derive(Commands)]
     /// enum Draft {
     ///     /// Edits the text.
+    ///     #[command(internal)]
     ///     Edit(Edit),
     /// }
     ///
