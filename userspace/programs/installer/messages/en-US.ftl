@@ -384,10 +384,11 @@ review-release = { $medium ->
     [disc] Dukovo { $version }, the disc's signed system release
    *[stick] Dukovo { $version }, the stick's signed system release
 }
-review-encrypted-no = Encrypted: no
-review-encrypted = Encrypted: yes, the passphrase at each start
-review-encrypted-tpm = Encrypted: yes, opened by the TPM
-review-encrypted-pin = Encrypted: yes, opened by the TPM with a PIN
+review-encrypt = Encrypt
+review-encrypted-no = no
+review-encrypted = yes, the passphrase at each start
+review-encrypted-tpm = yes, opened by the TPM
+review-encrypted-pin = yes, opened by the TPM with a PIN
 review-boot-encrypted = Dukovo's boot manager for UEFI (an encrypted disk does not start by BIOS)
 review-boot-encrypted-mirror = Dukovo's boot manager for UEFI on both disks (an encrypted disk does not start by BIOS)
 review-boot = Dukovo's boot manager for UEFI, and GRUB for a BIOS
