@@ -9,7 +9,8 @@
 # on ncurses, no iconv, which the C library does not have yet (so files
 # are read as UTF-8, the locale's encoding), BSD's regex code, and the
 # BSD functions it lacks from compat/. Recovery files are kept in
-# /var/tmp/vi.recover, which nvi makes.
+# /tmp/vi.recover, which nvi makes: only root can write to /var/tmp, and a
+# vi that cannot keep them says so at each start, and waits for a key.
 set -eu
 
 cd "$PORT_BUILD"
@@ -29,7 +30,7 @@ grep -q VI_VERSION version.h
 sed -e 's/^#cmakedefine \(USE_WIDECHAR\|HAVE_NCURSES_H\|HAVE_PTY_H\|HAVE_TERM_H\)$/#define \1/' \
 	-e 's/^#cmakedefine \(.*\)$/\/* #undef \1 *\//' "$src/files/config.h.in" >config.h
 sed -e 's|@vi_cv_path_msgcat@|/system/resources/vi/catalog/|' \
-	-e 's|@vi_cv_path_preserve@|/var/tmp/vi.recover/|' "$src/files/pathnames.h.in" >pathnames.h
+	-e 's|@vi_cv_path_preserve@|/tmp/vi.recover/|' "$src/files/pathnames.h.in" >pathnames.h
 
 flags="$CFLAGS -std=gnu17 -D_GNU_SOURCE -D_XOPEN_SOURCE_EXTENDED -D__REGEX_PRIVATE \
 -I$PORT_BUILD -I$src/regex -I$SYSROOT/system/include/db1 -I$PORT_DIR/compat \

@@ -232,8 +232,8 @@ fn on_disk(slot: Slot) -> [(&'static str, &'static str, MountFlags); 6] {
 }
 
 /// Directories of the mounted tmpfs that Unix programs expect there:
-/// `/var/tmp`, for temporary files that are to outlive a restart, such
-/// as vi's recovery files, once `/system/state` is on a disk.
+/// `/var/tmp`, for root's temporary files that are to outlive a restart,
+/// once `/system/state` is on a disk.
 const MOUNTED_DIRS: [&str; 1] = ["system/state/tmp"];
 
 /// The directories with links in them, and the `.hidden` file each gets:
