@@ -59,6 +59,16 @@ for page in $($D/dukui-gallery --pages); do
   retried find heading $name
   focused org.dukovo.DukuiGallery
   echo "dukui-gallery: page $page" >$L
+  case $page in code) many=16 ;; lists|work|display|choices) many=6 ;; *) many=1 ;; esac
+  retried click heading $name
+  shot=1
+  while [ $shot -le $many ]; do
+    sleep 2
+    echo "dukui-gallery: shot $page $shot" >$L
+    sleep 3
+    $D/dukui-driver scroll down 5 >/dev/null 2>&1
+    shot=$((shot + 1))
+  done
 done
 echo 'dukui-gallery: close' >$L
 $D/dukui-driver keys alt+f4 >$L 2>&1
@@ -127,6 +137,15 @@ fn dukui_gallery(vm: &mut Vm, case: &Case) -> Result<(), String> {
 
     for page in PAGES {
         vm.expect_anywhere(&format!("dukui-gallery: page {page}"))?;
+        let many = match page {
+            "code" => 16,
+            "lists" | "work" | "display" | "choices" => 6,
+            _ => 1,
+        };
+        for shot in 1..=many {
+            vm.expect_anywhere(&format!("dukui-gallery: shot {page} {shot}"))?;
+            vm.keep_picture(&format!("{page}-{shot:02}"))?;
+        }
     }
 
     // The window is closed, and the desktop ends with the script.

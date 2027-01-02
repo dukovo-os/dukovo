@@ -256,12 +256,14 @@ fn starts(vm: &mut Vm, app: &Works) -> Result<(), String> {
 fn chooses(vm: &mut Vm, path: &str) -> Result<(), String> {
     opens_a_chooser(vm)?;
     goes_to(vm, path)?;
+    vm.keep_picture(&format!("chooses-{}", vm.cursor))?;
     keys(vm, &["tab", "tab", "ret"])
 }
 
 fn a_folder_with_a_second_name_of_a_secret(vm: &mut Vm) -> Result<(), String> {
     starts(vm, &FIRST)?;
     chooses(vm, "~/w/hers")?;
+    vm.keep_picture("refused")?;
     keys(vm, &["esc"])?;
     says(vm, &FIRST, "got nothing")
 }

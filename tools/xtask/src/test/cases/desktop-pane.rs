@@ -129,6 +129,8 @@ fn works(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     on_the_card(vm, ALLOW)?;
     says(vm, "terminal Open")?;
     enters(vm)?;
+    std::thread::sleep(SHOWS);
+    vm.keep_picture("open")?;
     her_shell_is_in_the_folder(vm)?;
     a_line_of_the_apps(vm)?;
 
@@ -136,6 +138,7 @@ fn works(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     vm.type_text("sleep 4242\n")?;
     std::thread::sleep(SHOWS);
     the_app_is_killed(vm)?;
+    vm.keep_picture("goes-on")?;
     let sleeps = counted(vm, "sleeps", "^sleep 4242")?;
     if sleeps != "1" {
         return Err(format!("{sleeps} of the programs in the app's Terminal are left"));
@@ -167,6 +170,7 @@ fn opens_in_the_yard(vm: &mut Vm) -> Result<(), String> {
     std::thread::sleep(SHOWS);
     opens_a_chooser(vm)?;
     goes_to(vm, "~/w/yard")?;
+    vm.keep_picture("chooses")?;
     keys(vm, &["tab", "tab", "ret"])?;
     says(vm, &format!("works in {YARD}"))?;
     keys(vm, &["ctrl-1"])?;
@@ -194,6 +198,8 @@ fn a_line_of_the_apps(vm: &mut Vm) -> Result<(), String> {
     keys(vm, &["ctrl-f6"])?;
     keys(vm, &["ctrl-2"])?;
     says(vm, "line There")?;
+    std::thread::sleep(SHOWS);
+    vm.keep_picture("line")?;
     vm.skip_output();
     if vm.log().contains("alice: by-app") {
         return Err("the app's line ran before the person pressed Enter".to_owned());

@@ -191,6 +191,7 @@ pub(super) fn by_hand(vm: &mut Vm, line: &str) -> Result<(), String> {
 /// that says no, and presses `keys` there.
 pub(super) fn on_the_card(vm: &mut Vm, keys: &[&str]) -> Result<(), String> {
     std::thread::sleep(CARD_SHOWS);
+    vm.keep_picture(&format!("card-{}", vm.cursor))?;
     for key in ["meta_l-a"].iter().chain(keys) {
         vm.press(&[key])?;
         std::thread::sleep(KEYSTROKE);

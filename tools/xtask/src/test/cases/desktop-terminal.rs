@@ -317,6 +317,7 @@ fn lines_of_an_app(vm: &mut Vm) -> Result<(), String> {
         number += 1;
     }
     vm.skip_output();
+    vm.keep_picture("line-by-app")?;
     if vm.log().contains("alice: by-app") {
         return Err("a line ran by an Enter that was not meant for it".to_owned());
     }
@@ -330,6 +331,7 @@ fn lines_of_an_app(vm: &mut Vm) -> Result<(), String> {
     // one, such as that it cannot keep its recovery file.
     vm.type_text("vi ~/note\n")?;
     std::thread::sleep(APP_CAME);
+    vm.keep_picture("vi")?;
     vm.type_text("ikept")?;
     vm.press(&["esc"])?;
     vm.type_text(":wq\n")?;
