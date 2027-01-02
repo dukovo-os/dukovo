@@ -1,0 +1,1819 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+#
+# Git's commands, options and arguments in plain words.
+#
+# `= NAME | SAYS` starts a command. `FORM FORM | SAYS` is an option: `--x=`
+# takes a value, attached or as the next word; `--x[=]` only an attached one;
+# `-#` stands for a number such as `-3`. `--no-x` needs no line where
+# "The opposite of --x" says enough.
+# `$N [OPTION...] | SAYS` is the role of the Nth argument, `$*` of any, and
+# with options only when one of them is given (`--`: when files follow it);
+# the first that fits is said, those with an option before the rest. `$--`
+# is the role of the arguments after `--`.
+# A word after the place says what may stand there besides a plain name, so
+# that its form is said too: `commit` (`HEAD~2`, `main..side`, `origin/main`),
+# `file` (`.`, `:!docs`), `refspec` (`here:there`, `+main`).
+# `@name` starts options that commands share, which `+ name` takes in.
+
+@quiet
+-q --quiet | Says less while it works
+
+@verbose
+-v --verbose | Says more about what it does
+
+@dry
+-n --dry-run | Only shows what would happen; changes nothing
+
+@sign
+-S --gpg-sign[=] | Signs the commit with your key, so others can check it is yours
+--no-gpg-sign | Makes the commit without a signature
+
+@signoff
+-s --signoff | Adds a Signed-off-by line with your name to the message
+
+@pathspec
+--pathspec-from-file= | Reads the files to work on from this file
+--pathspec-file-nul | Takes the names in that file as separated by zero bytes
+
+@sparse
+--sparse | Also touches files outside the folders you chose to check out
+
+@resume
+--continue | Carries on after you have resolved the conflicts
+--abort | Gives up and puts everything back as it was before
+--quit | Stops here and leaves your files as they are now
+--skip | Leaves this commit out and carries on with the next
+
+@strategy
+-s --strategy= | Chooses the method that puts the two sides together
+-X --strategy-option= | Tunes that method, such as preferring one side in conflicts
+
+@merging
++ strategy
+--allow-unrelated-histories | Joins histories that share no commit
+--cleanup= | Chooses how the message is tidied, such as dropping comment lines
+--commit | Makes the merge commit right away when there are no conflicts
+--no-commit | Stops before the merge commit, so you can look first
+--edit | Opens your editor for the merge message
+--no-edit | Takes the merge message as Git writes it
+--ff | Only moves your branch forward when it can, with no merge commit
+--no-ff | Always makes a merge commit, even when moving forward would do
+--ff-only | Goes on only if your branch can simply move forward; otherwise stops
+--squash | Brings the changes in staged as one, without recording a merge
+--log[=] | Lists the commits brought in inside the merge message
+--stat --summary | Shows which files changed and by how much afterward
+-n --no-stat | Leaves out the list of changed files afterward
+--compact-summary | Notes new and removed files in the list of changed files
+--autostash | Puts your uncommitted changes aside first and brings them back after
+--verify-signatures | Stops unless the commit brought in carries a good signature
+--no-verify | Skips the checks (hooks) that run before a merge commit
+--verify | Runs the checks (hooks), as usual
+--signoff | Adds a Signed-off-by line with your name to the message
+-S --gpg-sign[=] | Signs the merge commit with your key
+--progress | Shows progress even when not in a terminal
+
+@fetching
+-a --append | Keeps what was fetched before in FETCH_HEAD too
+--depth= | Fetches only this many of the newest commits
+--deepen= | Fetches this many more commits of history
+--shallow-since= | Fetches history only back to this date
+--shallow-exclude= | Fetches history only back to this branch or tag
+--unshallow | Fetches the whole history of a shortened copy
+--update-shallow | Accepts branches that need your shortened history to change
+--dry-run | Only shows what would be fetched
+-f --force | Lets your copy of a branch be replaced even if commits drop off it
+-k --keep | Keeps what is downloaded as one pack
+-p --prune | Forgets your copies of branches that are gone from the remote
+-n --no-tags | Does not fetch tags
+-t --tags | Fetches all tags too
+--refmap= | Says which local names the fetched branches get
+--recurse-submodules[=] | Also fetches in the repositories nested inside this one
+-j --jobs= | Fetches this many things at once
+--upload-pack= | Runs this program on the other side to send the data
+--negotiation-tip= | Tells the other side only of the commits that this name leads to
+--set-upstream | Makes your branch follow the one downloaded, so later pulls need no names
+--show-forced-updates | Checks for branches whose history was rewritten
+-o --server-option= | Passes this setting to the server
+-4 --ipv4 | Connects over IPv4 only
+-6 --ipv6 | Connects over IPv6 only
+--progress | Shows progress even when not in a terminal
+--all | Fetches from every remote, not just one
+
+@difffmt
+-p -u --patch | Shows the changed lines
+-s --no-patch | Leaves out the changed lines
+-U --unified= | Shows this many unchanged lines around each change
+--raw | Lists changed files with their modes and ids
+--patch-with-raw | Shows the raw list and the changed lines
+--patch-with-stat | Shows the counts per file and the changed lines
+--stat[=] | Shows how many lines changed in each file
+--stat-width= --stat-name-width= --stat-graph-width= --stat-count= | Sets the size of that list
+--compact-summary | Marks new, removed and renamed files in the list of counts
+--numstat | Shows added and removed line counts as plain numbers
+--shortstat | Shows only the totals: files, lines added, lines removed
+-X --dirstat[=] | Shows which folders the changes are in
+--cumulative | Counts a folder's changes in the folders above it too
+--dirstat-by-file[=] | Shows which folders changed, counting files
+--summary | Notes files created, removed, renamed or with a new mode
+--name-only | Shows only the names of the changed files
+--name-status | Shows the names with what happened: added, changed, deleted
+--submodule[=] | Chooses how changes in nested repositories are shown
+--color[=] | Colors the output
+--no-color | Shows no colors
+--color-moved[=] | Colors lines that were only moved differently
+--color-moved-ws= | Chooses how spaces count when looking for moved lines
+--word-diff[=] | Marks changed words instead of whole lines
+--word-diff-regex= | Says what counts as a word
+--color-words[=] | Colors changed words instead of whole lines
+--no-renames | Shows a renamed file as one deleted and one added
+--rename-empty | Lets empty files count as renamed
+--check | Points out spaces and conflict marks the changes would add
+--ws-error-highlight= | Chooses which lines have bad spaces highlighted
+--full-index | Shows file ids in full
+--binary | Includes changes of binary files in a form that can be applied
+--abbrev[=] | Shortens ids to this many characters
+-B --break-rewrites[=] | Shows a file rewritten almost fully as removed and added
+-M --find-renames[=] | Notices files that were renamed
+-C --find-copies[=] | Notices files that were copied
+--find-copies-harder | Looks for copies in unchanged files too, which is slow
+-D --irreversible-delete | Leaves out the old text of deleted files
+-l= | Gives up finding renames beyond this many files
+--diff-filter= | Shows only files of these kinds, such as added or deleted
+-S= | Finds changes that add or remove this text
+-G= | Finds changes whose lines match this pattern
+--find-object= | Finds changes that add or remove the file with this id
+--pickaxe-all | Shows all files of a commit that the search finds
+--pickaxe-regex | Takes the text searched for as a pattern
+-O= | Orders the files as this list says
+--rotate-to= | Starts the list of files at this one
+--skip-to= | Starts the list at this file, leaving out earlier ones
+-R | Shows the two sides the other way round
+--relative[=] | Shows only this folder, with names counted from it
+-a --text | Treats every file as text
+--ignore-cr-at-eol | Ignores the Windows line ending
+--ignore-space-at-eol | Ignores spaces at the ends of lines
+-b --ignore-space-change | Ignores changes in the amount of spaces
+-w --ignore-all-space | Ignores spaces entirely
+--ignore-blank-lines | Ignores added or removed empty lines
+-I --ignore-matching-lines= | Ignores changes whose lines all match this pattern
+--inter-hunk-context= | Joins changes that are this close together
+-W --function-context | Shows the whole function around each change
+--exit-code | Also answers with status 1 if there are differences
+--quiet | Shows nothing; only the exit status says if anything differs
+--ext-diff | Lets your own comparing program be used
+--no-ext-diff | Uses Git's own comparison only
+--textconv | Lets binary files be turned into text to compare them
+--ignore-submodules[=] | Leaves out changes in nested repositories
+--src-prefix= | Writes this before names on the old side
+--dst-prefix= | Writes this before names on the new side
+--no-prefix | Writes no a/ and b/ before names
+--default-prefix | Writes a/ and b/ before names, whatever the settings say
+--line-prefix= | Writes this before every line
+--ita-invisible-in-index | Shows files only marked to be added as new
+--ita-visible-in-index | Shows files only marked to be added as empty
+--minimal | Takes more time to find the smallest set of changes
+--patience | Compares in a way that often reads better for moved code
+--histogram | Compares in a faster variant of the patience way
+--anchored= | Keeps lines starting with this text in place when comparing
+--diff-algorithm= | Chooses the way of comparing
+--indent-heuristic | Shifts changes to line up with indentation
+--output= | Writes the result to this file, replacing it
+--output-indicator-new= --output-indicator-old= --output-indicator-context= | Chooses the mark at the start of such lines
+
+@merged
+--diff-merges= | Chooses what changes to show for merge commits
+--no-diff-merges | Shows no changes for merge commits
+-m | Shows a merge commit's changes against each side it joined
+-c | Shows what a merge changed in files taken from both sides, combined
+--cc | Like -c, leaving out parts taken unchanged from one side
+--remerge-diff | Shows how a merge differs from what Git would have merged
+--combined-all-paths | Names the file on every side in combined output
+-t | Lists the files inside changed folders too
+
+@rev
+-n --max-count= | Stops after this many commits
+-# | Shows only this many commits
+--skip= | Skips this many commits first
+--since= --after= | Only commits after this date
+--since-as-filter= | Only commits after this date, looking through all of history
+--until= --before= | Only commits before this date
+--max-age= --min-age= | Limits commits by their time in seconds
+--author= | Only commits whose author matches
+--committer= | Only commits whose committer matches
+--grep-reflog= | Only reflog lines that match
+--grep= | Only commits whose message matches
+--all-match | Only commits matching every --grep
+--invert-grep | Only commits whose message does not match
+-i --regexp-ignore-case | Ignores upper and lower case when searching
+--basic-regexp | Reads search patterns the simple way
+-E --extended-regexp | Reads search patterns the extended way
+-F --fixed-strings | Searches for the text as it is, not a pattern
+-P --perl-regexp | Reads search patterns as Perl does
+--remove-empty | Stops where the file disappears
+--merges | Only merge commits
+--no-merges | Leaves merge commits out
+--min-parents= --max-parents= | Only commits that join at least or at most this many
+--first-parent | Follows only your own line of history, not what was merged in
+--exclude-first-parent-only | Leaves out only what is on the excluded branch's own line
+--not | Leaves out what the following names lead to
+--all | Includes every branch, tag and other name here
+--branches[=] | Includes every local branch
+--tags[=] | Includes every tag
+--remotes[=] | Includes your copies of remote branches
+--glob= | Includes the branches and tags whose full names match
+--exclude= | Leaves matching names out of the next --all or --branches
+--exclude-hidden= | Leaves out names a server would hide
+--reflog | Includes commits that your branches were at before
+--alternate-refs | Includes the branches of repositories it borrows from
+--single-worktree | Looks only at this work folder
+--ignore-missing | Skips names that do not exist
+--bisect | Picks commits as a search for a bad one would
+--stdin | Also reads names from what is piped in
+--cherry-mark | Marks commits that both sides have as copies
+--cherry-pick | Leaves out commits that both sides have as copies
+--left-only | Only commits of the left side of A...B
+--right-only | Only commits of the right side of A...B
+--cherry | Marks which of your commits the other side already has
+-g --walk-reflogs | Walks back through where the branch has been, not its parents
+--merge | While resolving, shows the commits that touch conflicted files
+--boundary | Also shows the commits where the range stops
+--simplify-by-decoration | Keeps only commits that a branch or tag points to
+--show-pulls | Also shows merges that first brought a change in
+--full-history | Keeps side lines of history when following a file
+--dense | Shows only the commits that matter for the files named
+--sparse | Shows all commits of the simplified history
+--simplify-merges | Drops merges that add nothing for the files named
+--ancestry-path[=] | Only commits on the way from one end of the range to the other
+--date-order | Newest first, but never a parent before its child
+--author-date-order | Like --date-order, by the time first written
+--topo-order | Keeps each line of work together
+--reverse | Shows the oldest first
+--no-walk[=] | Shows only the commits named, not their history
+--do-walk | Follows history, as usual
+--pretty[=] --format= | Chooses what is shown of each commit
+--abbrev-commit | Shows short commit ids
+--no-abbrev-commit | Shows commit ids in full
+--oneline | Shows each commit on one line
+--encoding= | Writes messages in this text encoding
+--expand-tabs[=] | Turns tabs in messages into spaces
+--no-expand-tabs | Leaves tabs in messages as they are
+--notes[=] | Shows notes attached to commits
+--no-notes | Leaves notes out
+--show-notes[=] --standard-notes --show-notes-by-default | Shows notes attached to commits
+--show-signature | Checks and shows who signed each commit
+--relative-date | Shows dates as how long ago, such as 2 days ago
+--date= | Chooses how dates are written
+--parents | Also shows each commit's parent ids
+--children | Also shows the ids of the commits that follow each one
+--left-right | Marks which side of A...B each commit is on
+--graph | Draws the lines of history beside the commits
+--show-linear-break[=] | Draws a line between separate runs of commits
+--count | Only counts the commits
+--objects | Also lists the folders and files the commits hold
+--objects-edge --objects-edge-aggressive | Also marks the commits left out, for packing
+--unpacked | Only what is not yet packed
+--quiet | Prints nothing; only the exit status answers
+
+= git | The Git program
+-C= | Works in this folder instead of the current one
+-c= | Sets a setting for this one command
+--config-env= | Sets a setting from an environment variable
+--git-dir= | Says where the repository's data is
+--work-tree= | Says which folder holds your files
+--namespace= | Works in this separate set of branches and tags
+--attr-source= | Reads the rules about files (.gitattributes) from this commit
+--bare | Treats the repository as one without work files
+-p --paginate | Shows the output a page at a time
+-P --no-pager | Prints everything at once, without a pager
+--no-replace-objects | Ignores replacement objects
+--literal-pathspecs | Takes file names exactly as written, with no patterns
+--glob-pathspecs | Takes * and ? in file names as patterns
+--noglob-pathspecs | Takes * and ? in file names as they are
+--icase-pathspecs | Ignores upper and lower case in file names
+--no-lazy-fetch | Does not fetch missing data from the server on its own
+--no-advice | Leaves out hints on what to do next
+--html-path --man-path --info-path | Says where Git's manual is
+--no-optional-locks | Does not lock the repository for tidying on the side
+--exec-path[=] | Says or sets where Git's programs are
+-v --version | Says which Git this is
+-h --help | Shows how to use it
+
+= add | Stages changes: marks what goes into the next commit
++ verbose
++ dry
++ pathspec
++ sparse
+-A --all --no-ignore-removal | Stages every change: new, edited and deleted files
+--no-all --ignore-removal | Stages new and edited files, but not deletions
+-u --update | Stages edits and deletions of files Git already tracks, no new ones
+-p --patch | Asks about each changed piece whether to stage it
+-i --interactive | Opens a menu for choosing what to stage
+-e --edit | Opens the changes in your editor, to stage them as you edit them
+-f --force | Stages files even if they are set to be ignored
+-N --intent-to-add | Notes that a new file will be added, without its content yet
+--refresh | Only rechecks file times; stages nothing
+--renormalize | Stages tracked files again with the current line ending rules
+--chmod= | Records the file as runnable (+x) or not (-x)
+--ignore-errors | Goes on when some file cannot be added
+--ignore-missing | With --dry-run, checks ignore rules even for missing files
+--no-warn-embedded-repo | Does not warn when adding a repository inside this one
+$* file | A file or folder to stage
+
+= am | Turns mailed patches into commits on your branch
++ resume
++ signoff
++ quiet
+-3 --3way | If a patch does not fit, merges it and leaves conflicts to resolve
+-k --keep | Keeps the mail's subject line as it is
+--keep-non-patch | Keeps bracketed tags other than [PATCH] in the subject
+--keep-cr | Keeps Windows line endings in the patches
+-c --scissors | Leaves out all of the mail that stands above a scissors line (-- >8 --)
+-m --message-id | Adds the mail's id to the commit message
+-u --utf8 | Writes the message in UTF-8
+-i --interactive | Asks before applying each patch
+-n --no-verify | Skips the checks (hooks) before each commit
+--verify | Runs the checks (hooks), as usual
+-C= | Needs this many unchanged lines to match around a change
+-p= | Strips this many folders from the file names in the patch
+--whitespace= | Chooses what to do about bad spaces in the patch
+--ignore-space-change --ignore-whitespace | Lets spaces differ where the patch is placed
+--directory= | Applies the patches inside this folder
+--exclude= | Skips changes to matching files
+--include= | Applies only changes to matching files
+--reject | Applies what fits and saves the rest in .rej files
+--patch-format= | Says what form the patches are in
+--resolvemsg= | Shows this text when it stops on a conflict
+-r --resolved | Same as --continue: carries on after you resolved it
+--show-current-patch[=] | Shows the patch it stopped at
+--allow-empty | Records a patch without changes as an empty commit
+--empty= | Chooses what to do with a mail that has no patch
+--committer-date-is-author-date | Dates each commit as when the patch was written
+--ignore-date | Dates each patch as now
+--rerere-autoupdate | Also stages conflicts it solved as you solved them before
+--quoted-cr= | Chooses what to do about stray carriage returns in mails
+--rebasing | Used by rebase to run this command
++ sign
+$* | A mail file or folder with the patches
+
+= apply | Changes your files as a patch says, without committing
+--stat | Only shows how much the patch would change
+--numstat | Only shows added and removed line counts
+--summary | Only shows what files the patch creates, removes or renames
+--check | Only checks whether the patch fits
+--apply | Applies the patch even with an option that only shows
+--index | Applies to your files and stages the result
+--cached | Applies only to what is staged, not to your files
+--intent-to-add -N | Notes new files from the patch as to be added
+-3 --3way | Merges the patch in, leaving conflicts to resolve where it does not fit
+--build-fake-ancestor= | Writes the files the patch was made from into this index file
+-R --reverse | Undoes the patch
+--reject | Applies what fits and saves the rest in .rej files
+-p= | Strips this many folders from the file names in the patch
+-C= | Needs this many unchanged lines to match around a change
+--unidiff-zero | Accepts patches without unchanged lines around changes
+--add | Lets the patch add lines, as usual
+--no-add | Only removes lines; leaves the added ones out
+--allow-binary-replacement --binary | Kept for old scripts; does nothing now
+--exclude= | Skips changes to matching files
+--include= | Applies only changes to matching files
+--ignore-space-change --ignore-whitespace | Lets spaces differ where the patch is placed
+--whitespace= | Chooses what to do about bad spaces in the patch
+--inaccurate-eof | Works around patches that miss the last line ending
+-v --verbose | Says what is being done
+-q --quiet | Says nothing
+--recount | Does not trust the line counts in an edited patch
+--directory= | Applies the patch inside this folder
+--unsafe-paths | Lets the patch change files outside the work folder
+--allow-empty | Accepts a patch with no changes
+--allow-overlap | Lets pieces of the patch overlap
+-z | Ends names with a zero byte in the counts
+$* | A patch file
+
+= bisect | Searches history for the commit that brought a problem in
+
+= bisect start | Starts the search between a good and a bad commit
+--term-new= --term-bad= | Uses this word instead of bad
+--term-old= --term-good= | Uses this word instead of good
+--no-checkout | Does not change your files while searching
+--first-parent | Searches only your own line of history
+$1 commit | A commit where the problem is there
+$* commit | A commit where it still worked
+$-- | A file or folder the search is limited to
+
+= bisect bad | Marks a commit as having the problem
+$* commit | The commit with the problem
+
+= bisect new | Marks a commit as having the change you look for
+$* commit | The commit with the change
+
+= bisect good | Marks a commit as working
+$* commit | A commit that works
+
+= bisect old | Marks a commit as before the change you look for
+$* commit | A commit from before the change
+
+= bisect skip | Leaves a commit that cannot be tested out of the search
+$* commit | A commit to leave out
+
+= bisect reset | Ends the search and goes back to where you were
+$1 commit | Where to go instead
+
+= bisect run | Searches by itself, running your test on each commit
+$1 | The test program: it succeeds on a working commit
+$* | Passed to the test program
+
+= bisect log | Shows what was marked so far
+
+= bisect replay | Marks commits again from a saved log
+$1 | The saved log
+
+= bisect terms | Shows the words used for good and bad
+--term-good --term-old | Shows the word for good
+--term-bad --term-new | Shows the word for bad
+
+= bisect visualize | Shows the commits still to be searched
+
+= bisect view | Shows the commits still to be searched
+
+= blame | Shows for each line of a file the commit that last changed it
+-b | Leaves the id blank for the oldest commits shown
+--root | Does not mark the very first commit as a limit
+--show-stats | Adds figures about the work done
+--progress | Shows progress
+--score-debug | Shows how sure it is about moved lines
+-f --show-name | Shows the file name each line came from
+-n --show-number | Shows each line's number in the commit it came from
+-p --porcelain | Writes the result in a form for programs
+--line-porcelain | Writes full details for every line, for programs
+--incremental | Writes results as they are found, for programs
+-c | Writes like the older annotate command
+-t | Shows times in seconds
+-l | Shows commit ids in full
+-s | Leaves out author and date
+-e --show-email | Shows the author's e-mail instead of the name
+-w | Ignores changes that only touch spaces
+--ignore-rev= | Looks past this commit to the one before it
+--ignore-revs-file= | Looks past the commits listed in this file
+--color-lines | Colors lines from the same commit alike
+--color-by-age | Colors lines by how old they are
+--minimal | Takes more time to compare well
+-S= | Takes history from this file of commits
+--contents= | Blames this file's text as if it were the current one
+-C[=] | Finds lines copied or moved from other files
+-M[=] | Finds lines moved within the file
+-L= | Shows only these lines or this function
+--abbrev[=] | Shortens ids to this many characters
+--date= | Chooses how dates are written
+--reverse | Shows the last commit in which each line still existed
+--first-parent | Follows only your own line of history
+--encoding= | Writes names and messages in this text encoding
+$1 commit file | The file, or the commit to start from
+$* commit file | A commit or the file
+$-- | The file to look at
+
+= branch | Lists, makes, renames or deletes branches
++ quiet
+-a --all | Lists your branches and your copies of remote branches
+-r --remotes | Lists, or with -d removes, your copies of remote branches
+-l --list | Lists the branches that match
+--show-current | Prints the name of the branch you are on
+-d --delete | Deletes the branch if the one it follows, or the one you are on, has its commits
+-D | Deletes the branch even if its commits are nowhere else
+-m --move | Renames a branch
+-M | Renames a branch, replacing one with that name
+-c --copy | Copies a branch with its settings
+-C | Copies a branch, replacing one with that name
+-f --force | Goes ahead even if that moves, replaces or deletes a branch with commits nowhere else
+-t --track[=] | Makes the new branch follow the one it starts from
+--no-track | Does not make the new branch follow anything
+-u --set-upstream-to= | Sets which remote branch this one follows
+--unset-upstream | Stops the branch following a remote one
+--set-upstream | No longer supported; use --track or --set-upstream-to
+--contains[=] --with[=] | Lists branches that have this commit
+--no-contains[=] --without[=] | Lists branches that lack this commit
+--merged[=] | Lists branches whose work is already in this commit
+--no-merged[=] | Lists branches with work not yet in this commit
+--points-at= | Lists branches that point right at this commit
+--sort= | Orders the list by this
+--format= | Chooses what is shown of each branch
+--color[=] | Colors the list
+--column[=] | Lists in columns
+--abbrev[=] | Shortens ids to this many characters
+-i --ignore-case | Ignores upper and lower case when sorting and matching
+--omit-empty | Prints nothing for branches whose format comes out empty
+--create-reflog | Keeps a history of where the branch has been
+--edit-description | Opens your editor to describe the branch
+--recurse-submodules | Also makes the branch in nested repositories
+-v --verbose | Shows each branch's last commit; twice, also what it follows
+$1 | The name of the new branch
+$2 commit | Where the new branch starts
+$* -d -D --delete | A branch to delete
+$1 -m -M --move -c -C --copy | The branch to rename or copy, or the new name
+$2 -m -M --move -c -C --copy | The new name
+$* -l --list -a --all -r --remotes | Only branches that match this
+$1 -f --force | The branch to make or to move
+$2 commit -f --force | Where the branch goes
+$1 -u --set-upstream-to --unset-upstream --edit-description | The branch to change
+
+= cat-file | Prints what an object in the repository holds
+-t | Prints the object's kind
+-s | Prints the object's size
+-e | Only checks that the object exists
+-p | Prints the object in a readable form
+--textconv | Prints a file turned into text
+--filters | Prints a file as it would be written to your folder
+--path= | Treats the object as the file of this name
+--batch[=] | Prints each object named on the input
+--batch-check[=] | Prints kind and size of each object named on the input
+--batch-command[=] | Reads commands and object names from the input
+--batch-all-objects | Goes through every object in the repository
+--buffer | Holds output back until asked
+--follow-symlinks | Follows links inside the tree
+--unordered | Goes through objects in any order
+--allow-unknown-type | Reads objects of unknown kinds
+--use-mailmap --mailmap | Shows names as the mailmap file corrects them
+--filter= | Leaves out objects of some kind or size
+-z | Reads names ending in a zero byte
+-Z | Reads and writes lines ending in a zero byte
+$* commit | The object to print
+
+= check-ignore | Says whether Git ignores a file, and why
++ verbose
++ quiet
+--stdin | Reads the file names from the input
+-z | Ends names with a zero byte
+-n --non-matching | Also lists files that no rule matches
+--no-index | Checks the rules even for files Git already tracks
+$* file | A file to check
+
+= checkout | Switches branches, or puts files back as Git has them
++ quiet
++ pathspec
+-b= | Makes a new branch with this name and switches to it
+-B= | Makes or moves the branch with this name and switches to it
+-l | Keeps a history of where the new branch has been
+--guess | Makes a local branch from a remote one of the same name
+--no-guess | Does not make a branch from a remote one of the same name
+--overlay | Only adds and updates files; removes none
+--no-overlay | Also removes tracked files the source does not have
+--recurse-submodules | Updates nested repositories too
+--progress | Shows progress even when not in a terminal
+-m --merge | Carries your changes over by merging them
+--conflict= | Chooses how conflicts are marked in files
+-d --detach | Goes to the commit without being on any branch
+-t --track[=] | Makes the new branch follow the one it starts from
+-f --force | Switches and throws away your uncommitted changes, and new files that are in the way
+--orphan= | Starts a branch with no history, with the files as they are
+--overwrite-ignore | Lets ignored files be replaced, as usual
+--ignore-other-worktrees | Takes the branch even if another work folder has it
+-2 --ours | Takes your side of files in conflict, dropping the other
+-3 --theirs | Takes the other side of files in conflict, dropping yours
+-p --patch | Asks about each changed piece whether to throw it away
+--ignore-skip-worktree-bits | Also restores files left out of your checkout
+$1 commit -- | The commit to take the files from
+$1 commit file | The branch or commit to switch to, or a file to put back
+$1 commit -b -B --orphan | Where the new branch starts
+$* file | A file to put back
+$-- | A file to put back as Git has it, losing its changes
+
+= cherry-pick | Copies the changes of other commits onto your branch
++ resume
++ strategy
+--rerere-autoupdate | Also stages conflicts it solved as you solved them before
++ sign
+--cleanup= | Chooses how the message is tidied, such as dropping comment lines
+-n --no-commit | Applies the changes without committing them
+--commit | Commits each one, as usual
+-e --edit | Opens your editor for each message
+-s --signoff | Adds a Signed-off-by line with your name to the message
+-m --mainline= | Says which side of a merge commit counts as its base
+-x | Notes in the message which commit it was copied from
+--ff | Just moves forward when that gives the same result
+--allow-empty | Also copies commits that changed nothing
+--allow-empty-message | Also copies commits without a message
+--keep-redundant-commits | Keeps commits that change nothing here
+--empty= | Chooses what to do with commits that change nothing here
+$* commit | A commit to copy
+
+= clean | Deletes files that Git does not track
++ dry
+-q --quiet | Only reports errors
+-f --force | Really deletes, for good; without it nothing is removed
+-i --interactive | Asks what to delete
+-d | Also deletes untracked folders
+-x | Also deletes ignored files, such as build results
+-X | Deletes only ignored files
+-e --exclude= | Keeps files matching this pattern
+$* file | Cleans only in this file or folder
+
+= clone | Copies a repository into a new folder
++ quiet
+-n --no-checkout | Copies the history without writing out the files
+--checkout | Writes out the files, as usual
+--bare | Makes a repository without work files, as servers keep them
+--mirror | Copies every branch and tag exactly, as a mirror without work files
+-l --local | Copies from a folder on this computer directly
+--no-local | Copies from a folder as if over the network
+--no-hardlinks | Makes real copies of files instead of sharing them
+--hardlinks | Shares files with the source where it can, as usual
+-s --shared | Borrows the source's objects instead of copying them
+--recurse-submodules[=] --recursive[=] | Also copies the repositories nested inside
+--shallow-submodules | Copies nested repositories with little history
+--remote-submodules | Takes the newest state of nested repositories
+-j --jobs= | Fetches this many nested repositories at once
+--template= | Takes the new repository's starting files from this folder
+--reference= | Borrows objects from this local repository
+--reference-if-able= | Borrows objects from there if it exists
+--dissociate | Copies the borrowed objects afterward, to stand alone
+-o --origin= | Names the remote this instead of origin
+-b --branch= | Checks out this branch or tag instead of the default
+-u --upload-pack= | Runs this program on the other side to send the data
+--depth= | Copies only this many of the newest commits
+--shallow-since= | Copies history only back to this date
+--shallow-exclude= | Copies history only back to this branch or tag
+--single-branch | Copies only one branch
+--no-single-branch | Copies all branches
+--no-tags | Does not copy tags
+--tags | Copies tags, as usual
+--separate-git-dir= | Puts the repository's data in another folder
+--ref-format= | Chooses how branch and tag names are stored
+--revision= | Copies only the history that leads to this commit, branch or tag
+-c --config= | Sets a setting in the new repository
+--server-option= | Passes this setting to the server
+--filter= | Leaves file contents on the server until needed
+--also-filter-submodules | Applies the filter to nested repositories too
+--sparse | Writes out only the files at the top at first
+--bundle-uri= | Gets a head start from a bundle file at this address
+--reject-shallow | Refuses to copy a source with shortened history
+--progress | Shows progress even when not in a terminal
+-4 --ipv4 | Connects over IPv4 only
+-6 --ipv6 | Connects over IPv6 only
+-v --verbose | Says more about what it does
+$1 | The repository to copy
+$2 | The new folder
+
+= commit | Saves what is staged as a new commit
++ quiet
++ dry
++ sign
++ pathspec
++ signoff
+-a --all | Stages every edit and deletion of tracked files first
+-p --patch | Asks about each changed piece whether to commit it
+--interactive | Opens a menu for choosing what to commit
+-m --message= | Uses this text as the commit message
+-F --file= | Reads the commit message from this file (- is what is piped in)
+--author= | Records this person as the author
+--date= | Records this time as when it was written
+-C --reuse-message= | Takes message and author from this commit
+-c --reedit-message= | Takes that commit's message and lets you edit it
+--fixup= | Marks the commit as a fix to fold into this one later
+--squash= | Marks the commit to be joined with this one later
+--reset-author | Makes you the author, with the time now
+--trailer= | Adds a line such as Reviewed-by at the end of the message
+-t --template= | Starts the message from this file
+-e --edit | Opens the message in your editor
+--no-edit | Keeps the message as it is, without opening the editor
+--cleanup= | Chooses how the message is tidied, such as dropping comment lines
+--status | Shows the changed files in the editor
+--no-status | Leaves that list out of the editor
+-i --include | Stages the files named and commits them with what is staged
+-o --only | Commits only the files named, leaving the rest staged
+-n --no-verify | Skips the checks (hooks) that run before committing
+--verify | Runs the checks (hooks), as usual
+--no-post-rewrite | Skips the hook that runs after rewriting a commit
+--post-rewrite | Runs that hook, as usual
+--amend | Replaces the last commit with a new one that also has what is staged
+--allow-empty | Commits even when nothing changed
+--allow-empty-message | Commits even without a message
+--short | Only lists what would be committed, briefly
+--branch | Shows the branch in that list
+--ahead-behind | Counts how far the branch is from its remote
+--porcelain | Only lists what would be committed, for programs
+--long | Only lists what would be committed, in full
+-z --null | Ends names in that list with a zero byte
+-u --untracked-files[=] | Chooses whether untracked files are listed
+-v --verbose | Shows the changes in the editor, to help write the message
+$* file | A file to commit, with its current content
+
+= commit-tree | Makes a commit from a saved folder state, moving no branch
+-p= | Makes this commit a parent of the new one
+-m= | Uses this text as the message
+-F= | Reads the message from this file (- is what is piped in)
+-S --gpg-sign[=] | Signs the commit with your key
+--no-gpg-sign | Makes the commit without a signature
+$1 commit | The folder state (tree) the commit holds
+
+@configfile
+--global | Uses your settings, for all your repositories
+--system | Uses the settings for everyone on this computer
+--local | Uses this repository's settings
+--worktree | Uses this work folder's settings
+-f --file= | Uses this settings file
+--blob= | Reads settings from a file stored in the repository
+
+@configtype
+-t --type= | Reads the value as this kind, such as bool or path
+--no-type | Reads the value as plain text
+
+@configshow
+-z --null | Ends values with a zero byte
+--name-only | Lists only the names
+--includes | Follows settings that include other files
+--show-origin | Shows which file each setting is from
+--show-scope | Shows whether each setting is yours, the system's or the repository's
+
+= config | Reads or changes Git's settings
++ configfile
++ configtype
++ configshow
+--get | Prints the setting's value
+--get-all | Prints every value of the setting
+--get-regexp | Prints the settings whose names match
+--get-urlmatch | Prints the setting that fits an address
+--replace-all | Replaces every value of the setting
+--add | Adds another value, keeping the old ones
+--unset | Removes the setting
+--unset-all | Removes every value of the setting
+--rename-section | Renames a group of settings
+--remove-section | Removes a group of settings
+-l --list | Lists all settings
+--fixed-value | Matches the old value as plain text
+-e --edit | Opens the settings file in your editor
+--get-color | Prints the color a setting stands for
+--get-colorbool | Says whether to use colors
+--bool | Reads the value as true or false
+--int | Reads the value as a number
+--bool-or-int | Reads the value as true, false or a number
+--bool-or-str | Reads the value as true, false or text
+--path | Reads the value as a file path
+--expiry-date | Reads the value as a date
+--default= | Prints this when the setting is not there
+--comment= | Writes this comment beside the setting
+$1 | The setting
+$2 | Its new value
+
+= config get | Prints a setting's value
++ configfile
++ configtype
++ configshow
+--all | Prints every value
+--regexp | Takes the name as a pattern
+--value= | Only values that match
+--fixed-value | Takes the value to match as plain text
+--default= | Prints this when the setting is not there
+--url= | The setting that fits this address
+$1 | The setting
+
+= config set | Changes a setting
++ configfile
++ configtype
+--all | Replaces every value
+--append | Adds another value, keeping the old ones
+--value= | Replaces only values that match
+--fixed-value | Takes the value to match as plain text
+--comment= | Writes this comment beside the setting
+$1 | The setting
+$2 | Its new value
+
+= config unset | Removes a setting
++ configfile
+--all | Removes every value
+--value= | Removes only values that match
+--fixed-value | Takes the value to match as plain text
+$1 | The setting
+
+= config list | Lists all settings
++ configfile
++ configtype
++ configshow
+
+= config edit | Opens the settings file in your editor
++ configfile
+
+= config rename-section | Renames a group of settings
++ configfile
+$1 | The group
+$2 | Its new name
+
+= config remove-section | Removes a group of settings
++ configfile
+$1 | The group
+
+= diff | Shows what changed, line by line
++ difffmt
+--cached --staged | Shows what is staged against the last commit
+--merge-base | Compares from where the two sides parted
+--no-index | Compares two files or folders outside any repository
+-0 | Only names files in conflict, without comparing them
+--base -1 | Compares files in conflict with what both sides began from
+--ours -2 | Compares files in conflict with your side
+--theirs -3 | Compares files in conflict with the other side
+--cc -c | Shows a conflicted file against both sides at once
+$* commit file | A commit, branch or file to compare
+$-- | A file or folder to limit it to
+
+= diff-tree | Compares two saved folder states, for programs
++ difffmt
++ merged
++ rev
+--stdin | Reads the commits from the input
+--root | Shows a first commit as all new files
+-r | Goes into folders, listing each file
+-t | Lists changed folders as well as the files in them
+--no-commit-id | Leaves out the commit id line
+--merge-base | Compares from where the two sides parted
+-v | Also shows the commit message
+-z | Ends names with a zero byte
+$1 commit | The old side
+$2 commit | The new side
+$* file | A file or folder to limit it to
+
+= fetch | Downloads new commits and leaves your files and branches as they are
++ verbose
+--atomic | Updates all your copies of the branches, or none
+-P --prune-tags | With --prune, also deletes tags the remote does not have, even ones you made
+-u --update-head-ok | Lets the fetch move the branch you are on
+--negotiate-only | Only asks which commits both sides already have
++ quiet
++ fetching
++ dry
+-m --multiple | Takes several remotes to fetch from
+--prefetch | Fetches into a hidden place, to have the data ready
+--porcelain | Writes what was updated in a form for programs
+--write-fetch-head | Notes what was fetched in FETCH_HEAD
+--no-write-fetch-head | Does not note what was fetched
+--filter= | Leaves file contents on the server until needed
+--refetch | Downloads everything again, as a fresh clone would
+--auto-maintenance --auto-gc | Tidies the repository afterward if needed
+--write-commit-graph | Updates the index of history afterward
+--recurse-submodules-default= | Used by Git for nested repositories
+--submodule-prefix= | Used by Git to name nested repositories
+--stdin | Reads what to fetch from the input
+$1 | The remote to download from
+$* refspec | The branch to download
+
+= for-each-ref | Lists branches, tags and other names for commits (refs), as asked
+-s --shell | Quotes the output for a shell script
+-p --perl | Quotes the output for Perl
+--python | Quotes the output for Python
+--tcl | Quotes the output for Tcl
+--count= | Stops after this many
+--format= | Chooses what is shown of each
+--color[=] | Colors the output
+--sort= | Orders the list by this
+--points-at= | Only names that point right at this commit
+--merged[=] | Only names whose work is already in this commit
+--no-merged[=] | Only names with work not yet in this commit
+--contains[=] | Only names that have this commit
+--no-contains[=] | Only names that lack this commit
+--ignore-case | Ignores upper and lower case
+--omit-empty | Prints nothing where the format comes out empty
+--stdin | Reads the patterns from the input
+--exclude= | Leaves matching names out
+--include-root-refs | Lists names like HEAD too
+$* | Only names that start like this or match it
+
+= format-patch | Writes commits as patch files, ready to mail
++ difffmt
++ rev
++ quiet
+-s --signoff | Adds a Signed-off-by line with your name to each message
+-p --no-stat | Writes the changed lines only, without the counts per file
+-o --output-directory= | Writes the files into this folder
+--stdout | Prints the patches instead of writing files
+-n --numbered | Numbers the subjects as 1 of N
+-N --no-numbered | Leaves the numbers out
+--start-number= | Starts numbering here
+-v --reroll-count= | Marks this as that version of the series
+--filename-max-length= | Limits the length of file names
+--rfc[=] | Marks the series as asking for comments
+--cover-letter | Adds a first mail to describe the series
+--cover-from-description= | Fills that mail from the branch's description
+--description-file= | Fills that mail from this file
+--subject-prefix= | Puts this in the brackets instead of PATCH
+-k --keep-subject | Leaves the subject as it is, with no [PATCH]
+--suffix= | Ends the file names with this
+--no-binary | Leaves changed binary content out
+--zero-commit | Writes zeros where the commit id would be
+--ignore-if-in-upstream | Leaves out changes the other side already has
+--always | Also makes patches for commits that changed nothing
+--add-header= | Adds a line to the mail's head
+--to= --cc= | Names who the mail goes to
+--from[=] | Sends as this person, keeping the author in the text
+--force-in-body-from | Always writes the author in the text
+--in-reply-to= | Makes the mails a reply to this one
+--attach[=] | Attaches the patch to the mail
+--inline[=] | Puts the patch in the mail as a shown attachment
+--no-attach | Puts the patch in the mail's text
+--thread[=] | Threads the mails together
+--signature= | Ends each mail with this
+--signature-file= | Ends each mail with this file
+--base= | Records which commit the series builds on
+--no-base | Records no base commit
+--progress | Shows progress
+--interdiff= | Shows what changed since the earlier version
+--range-diff= | Compares the commits with the earlier version
+--creation-factor= | Tunes how commits of two versions are matched
+--notes[=] | Adds the notes attached to the commits under the message
+--no-notes | Leaves those notes out
+--numbered-files | Names the files with numbers only
+--max-count= | Takes only this many commits
+-# | Takes only the newest commits, this many
+$* commit | The commits to write out: those after this one, or a range
+
+= gc | Tidies the repository to save space and time
+-q --quiet | Says less while it works
+--prune[=] | Deletes for good what no branch or tag leads to, if older than this
+--no-prune | Keeps even what no branch or tag leads to
+--cruft | Gathers what no branch or tag leads to in a file of its own
+--max-cruft-size= | Limits the size of each such file
+--expire-to= | Keeps a copy of what is removed in this folder
+--aggressive | Spends much more time to save more space
+--auto | Only tidies if it is due
+--detach | Tidies in the background
+--force | Runs even if another tidying seems to be running
+--keep-largest-pack | Leaves the biggest data file as it is
+
+= grep | Searches the files Git tracks for a pattern
+--cached | Searches what is staged
+--no-index | Searches any folder, repository or not
+--untracked | Also searches files not yet tracked
+--exclude-standard | Skips ignored files
+--recurse-submodules | Searches nested repositories too
+-v --invert-match | Shows the lines that do not match
+-i --ignore-case | Ignores upper and lower case
+-w --word-regexp | Matches whole words only
+-a --text | Treats binary files as text
+-I | Skips binary files
+--textconv | Searches binary files turned into text
+-r --recursive | Goes into all folders, as usual
+--max-depth= | Goes only this many folders deep
+-E --extended-regexp | Reads the pattern the extended way
+-G --basic-regexp | Reads the pattern the simple way
+-F --fixed-strings | Searches for the text as it is
+-P --perl-regexp | Reads the pattern as Perl does
+-n --line-number | Shows line numbers
+--column | Shows where in the line the match starts
+-h | Leaves out file names
+-H | Shows file names
+--full-name | Shows names from the top of the repository
+-l --files-with-matches --name-only | Shows only the names of files that match
+-L --files-without-match | Shows only the names of files that do not
+-z --null | Ends file names with a zero byte
+-o --only-matching | Shows only the matching text
+-c --count | Counts matching lines per file
+--color[=] | Colors the matches
+--break | Leaves an empty line between files
+--heading | Writes the file name once above its lines
+-C --context= | Shows this many lines around each match
+-# | Shows this many lines around each match
+-B --before-context= | Shows this many lines before each match
+-A --after-context= | Shows this many lines after each match
+--threads= | Searches with this many threads
+-p --show-function | Shows the function each match is in
+-W --function-context | Shows the whole function around each match
+-e= | The pattern to search for
+-f= | Reads patterns from this file
+--and | Lines must match both patterns
+--or | Lines may match either pattern
+--not | Lines must not match the next pattern
+( ) | Groups patterns
+-q --quiet | Only answers with the exit status
+--all-match | Only files that match every pattern somewhere
+-O --open-files-in-pager[=] | Opens the matching files in a viewer
+--ext-grep | Lets an outside search program be used
+-m --max-count= | Stops after this many matches per file
+$1 | The pattern to search for
+$* commit file | A commit to search, or a file or folder
+$* commit file -e -f | A commit to search, or a file or folder
+
+= init | Starts a new repository in a folder
+-q --quiet | Only reports errors
+--bare | Makes a repository without work files, as servers keep them
+--template= | Takes the starting files from this folder
+--shared[=] | Lets a group of people share the repository
+--separate-git-dir= | Puts the repository's data in another folder
+-b --initial-branch= | Names the first branch this
+--object-format= | Chooses the kind of ids: sha1 or sha256
+--ref-format= | Chooses how branch and tag names are stored
+$1 | The folder to make it in
+
+= log | Shows the history of commits
++ rev
++ difffmt
++ merged
+-q --quiet | Leaves the changed lines out
+--source | Shows by which name each commit was reached
+--use-mailmap --mailmap | Shows names as the mailmap file corrects them
+--no-use-mailmap --no-mailmap | Shows names as recorded
+--decorate[=] | Shows which branches and tags point at each commit
+--no-decorate | Leaves those names out
+--decorate-refs= | Only shows matching names beside commits
+--decorate-refs-exclude= | Never shows matching names beside commits
+--clear-decorations | Shows every kind of name beside commits
+-L= | Follows the history of these lines or this function
+--follow | Follows one file back through renames
+--log-size | Adds the length of each message
+$* commit file | A branch, commit, range or file
+$-- | Only commits that touch this file or folder
+
+= ls-files | Lists the files Git knows of, or those it does not
+-z | Ends names with a zero byte
+-t | Marks each name with its state
+-v | Marks files set to be assumed unchanged
+-f | Marks files that a watcher vouches for
+-c --cached | Lists tracked files
+-d --deleted | Lists tracked files you have deleted
+-m --modified | Lists tracked files you have edited
+-o --others | Lists files Git does not track
+-i --ignored | Lists ignored files
+-s --stage | Also shows ids, modes and conflict sides
+-k --killed | Lists files in the way of tracked ones
+--directory | Shows an untracked folder as one line
+--no-empty-directory | Leaves out empty folders
+--eol | Shows each file's line endings
+-u --unmerged | Lists files in conflict
+--resolve-undo | Lists conflicts that can be brought back
+-x --exclude= | Treats matching files as ignored
+-X --exclude-from= | Reads ignore patterns from this file
+--exclude-per-directory= | Reads ignore patterns from such a file in each folder
+--exclude-standard | Uses the usual ignore rules
+--full-name | Shows names from the top of the repository
+--recurse-submodules | Lists files of nested repositories too
+--error-unmatch | Fails if a file named is not tracked
+--with-tree= | Also counts files this commit had
+--abbrev[=] | Shortens ids
+--debug | Adds internal details
+--deduplicate | Lists each name once
+--sparse | Shows left-out folders as one entry
+--format= | Chooses what is shown of each file
+$* file | A file or folder to list
+
+= merge | Brings another branch into the one you are on
++ verbose
++ merging
+--continue | Carries on after you have resolved the conflicts
+--abort | Gives up and puts everything back as it was before
+--quit | Stops here and leaves your files as they are now
++ quiet
+-e | Opens your editor for the merge message
+-m= --message= | Uses this text for the merge commit
+-F --file= | Reads the merge message from this file
+--into-name= | Writes the message as if merging into this branch
+--rerere-autoupdate | Also stages conflicts it solved as you solved them before
+--overwrite-ignore | Lets ignored files be replaced by the ones coming in
+$* commit | The branch to bring in
+
+= merge-base | Finds the commit where two lines of history parted
+-a --all | Prints every such commit
+--octopus | Finds where all the commits parted
+--independent | Keeps only commits the others do not already contain
+--is-ancestor | Answers whether the first commit is part of the second
+--fork-point | Finds where a branch left another, looking at its reflog
+$* commit | A commit to compare
+
+= merge-tree | Tries a merge without touching your files or branches
+--write-tree | Saves the merged result and prints its id
+--trivial-merge | Uses the older way, which only prints differences
+--messages | Also prints notes about conflicts
+--name-only | Lists only the names of conflicted files
+--allow-unrelated-histories | Joins histories that share no commit
+--merge-base= | Uses this commit as where the two parted
+--stdin | Reads pairs of commits from the input
+-z | Ends names with a zero byte
+-X --strategy-option= | Tunes the merge, such as preferring one side
+--quiet | Only answers whether it would conflict
+$1 commit | One side of the merge
+$2 commit | The other side of the merge
+$3 commit | The third commit of the older form
+
+= mv | Moves or renames a file and stages that
++ dry
++ sparse
+-f --force | Moves even over an existing file, which is lost
+-k | Skips moves that would fail
+-v --verbose | Says what is moved
+$1 | What to move
+$* | Where to move it, or more to move
+
+= pull | Downloads the other side's commits and brings them into your branch
++ verbose
++ merging
++ fetching
++ quiet
+-r --rebase[=] | Puts your commits on top of theirs instead of merging
+--no-rebase | Merges theirs in instead of rebasing
+$1 | The remote to download from
+$* refspec | The branch to bring in
+
+= push | Sends your commits to a remote
++ verbose
++ quiet
++ dry
+--repo= | Sends to this remote when none is named
+--all --branches | Sends all branches
+--mirror | Makes the remote's branches and tags the same as yours, deleting all others
+-d --delete | Deletes the branch or tag on the remote, not here
+--tags | Sends your tags too
+--follow-tags | Also sends tags that have a message and belong to the commits sent
+--porcelain | Writes the result in a form for programs
+-f --force | Replaces the remote branch even if others' commits are lost
+--force-with-lease[=] | Replaces it only if nobody pushed since you last fetched
+--force-if-includes | Also stops if the branch there has commits that were never in yours
+--recurse-submodules[=] | Checks that nested repositories' commits are sent too, or sends them
+--thin | Sends less by relying on what the other side has
+--receive-pack= --exec= | Runs this program on the other side to receive
+-u --set-upstream | Remembers the remote branch, so later pull and push need no names
+--progress | Shows progress even when not in a terminal
+--prune | Deletes remote branches that you do not have
+--no-verify | Skips the checks (hooks) that run before sending
+--verify | Runs the checks (hooks), as usual
+--signed[=] | Signs the push with your key
+--atomic | Updates all the branches there, or none
+-o --push-option= | Passes this text to the server
+-4 --ipv4 | Connects over IPv4 only
+-6 --ipv6 | Connects over IPv6 only
+$1 | The remote to send to
+$* refspec | The branch to send
+$1 -d --delete | The remote to change
+$* -d --delete | The branch to delete on the remote
+
+= read-tree | Loads a saved folder state into what is staged
+-m | Merges the states given
+--reset | Like -m, dropping conflicts, and with -u also your uncommitted changes
+--prefix= | Loads it under this folder
+-u | Also updates your files to match
+-i | Merges without looking at your files
+-n --dry-run | Only checks whether it would work
+-v | Shows progress
+-q --quiet | Says nothing
+--trivial | Only merges if no file needs real merging
+--aggressive | Settles more simple cases itself
+--exclude-per-directory= | Reads ignore patterns from such a file in each folder
+--index-output= | Writes the result to this index file
+--empty | Empties what is staged
+--no-sparse-checkout | Takes every file, whatever was left out before
+--recurse-submodules | Updates nested repositories too
+--super-prefix= | Used by Git for nested repositories
+$* commit | A folder state (tree) to load
+
+= rebase | Moves your commits on top of another commit, writing them anew
+-v --verbose | Says more, and shows what changed on the target since you branched off
++ resume
++ strategy
+--rerere-autoupdate | Also stages conflicts it solved as you solved them before
++ quiet
++ signoff
++ sign
+--onto= | Puts the commits on top of this one instead
+--keep-base | Rewrites the commits but leaves them where they started from
+--verify | Runs the checks (hooks) before rebasing
+--no-verify | Skips the checks (hooks) before rebasing
+-i --interactive | Lets you reorder, join, edit or drop commits in your editor
+--edit-todo | Opens the list of remaining steps again
+--show-current-patch | Shows the commit it stopped at
+--apply | Replays the commits as patches
+-m --merge | Replays the commits by merging, as usual
+-r --rebase-merges[=] | Keeps merge commits and side branches as they are
+-p --preserve-merges | No longer supported; use --rebase-merges
+--root | Rewrites all commits, back to the first
+--autosquash | Folds fixup and squash commits into their targets
+--autostash | Puts your uncommitted changes aside first and brings them back after
+--update-refs | Also moves other branches that point into these commits
+--fork-point | Looks at where the target has been to find which commits are yours
+--no-fork-point | Takes every commit the target lacks
+-x --exec= | Runs this command after each commit
+--reschedule-failed-exec | Runs a failed command again on continue
+--no-ff -f --force-rebase | Writes every commit anew, even ones that could stay
+--ff | Keeps commits that need no change, as usual
+--keep-empty -k | Keeps commits that changed nothing
+--empty= | Chooses what to do with commits that become empty
+--allow-empty-message | Keeps commits without a message
+--reapply-cherry-picks | Keeps commits the target already has a copy of
+--committer-date-is-author-date | Dates each commit as when it was first written
+--reset-author-date --ignore-date | Dates every commit as now
+--ignore-whitespace | Lets spaces differ when replaying
+--whitespace= | Chooses what to do about bad spaces
+-C= | Needs this many unchanged lines to match around a change
+--stat | Shows what changed on the target since you branched off
+-n --no-stat | Does not show what changed on the target
+$1 commit | The branch to put your commits on top of
+$1 commit --onto | The commit that yours come after; only later ones are moved
+$1 commit --root | The branch to move, which you are switched to first
+$2 commit | The branch to move, which you are switched to first
+
+= reflog | Shows where your branches have been, which is how to find lost commits
+$* commit | The branch whose past to show
+
+= reflog show | Shows where a branch has been
++ rev
++ difffmt
+$* commit | The branch whose past to show
+
+= reflog expire | Removes old entries from the reflog
++ dry
+--expire= | Removes entries older than this
+--expire-unreachable= | Removes entries older than this that lead to lost commits
+--all | Does every branch
+--single-worktree | Leaves other work folders alone
+--rewrite | Patches up the entries left
+--updateref | Moves the branch to its newest entry left
+--stale-fix | Also removes entries pointing at broken commits
+--verbose | Says what is removed
+$* | The branch
+
+= reflog delete | Removes single entries from the reflog
++ dry
+--rewrite | Patches up the entries left
+--updateref | Moves the branch to its newest entry left
+--verbose | Says what is removed
+$* commit | The entry to remove
+
+= reflog exists | Answers whether it is kept where a branch has been
+$1 | The branch or other name
+
+= reflog list | Lists what has a history of where it has been
+
+= reflog drop | Forgets all of where a branch has been
+--all | Does every branch
+--single-worktree | Leaves other work folders alone
+$* | The branch
+
+= remote | Lists or changes the other repositories you exchange with
+-v --verbose | Shows their addresses
+
+= remote add | Remembers another repository under a short name
+-f --fetch | Downloads from it right away
+--tags | Fetches all its tags
+--no-tags | Fetches none of its tags
+-t --track= | Follows only this branch
+-m --master= | Sets which branch its HEAD stands for
+--mirror[=] | Makes this repository mirror it
+$1 | The short name
+$2 | The address
+
+= remote rename | Renames a remote
+--progress | Shows progress
+$1 | The remote
+$2 | The new name
+
+= remote remove | Forgets a remote and your copies of its branches
+$1 | The remote
+
+= remote rm | Forgets a remote and your copies of its branches
+$1 | The remote
+
+= remote set-head | Sets the remote's default branch, as you see it
+-a --auto | Asks the remote which it is
+-d --delete | Forgets it
+$1 | The remote
+$2 | The branch
+
+= remote set-branches | Chooses which branches of a remote to follow
+--add | Adds them to the ones already followed
+$1 | The remote
+$* | A branch to follow
+
+= remote get-url | Prints a remote's address
+--push | Prints the address used for pushing
+--all | Prints every address
+$1 | The remote
+
+= remote set-url | Changes a remote's address
+--push | Changes the address used for pushing
+--add | Adds another address
+--delete | Removes matching addresses
+$1 | The remote
+$2 | The new address
+$2 --delete | The addresses to remove: those that match this
+$3 | The old address to replace
+
+= remote show | Asks a remote about its branches and shows how yours stand to them
+-n | Does not ask the remote; uses what is known here
+$* | The remote
+
+= remote prune | Forgets copies of branches gone from the remote
++ dry
+$* | The remote
+
+= remote update | Downloads from all your remotes
+-p --prune | Forgets copies of branches gone there
+$* | A remote or group of remotes
+
+= reset | Moves your branch back, or unstages changes
++ quiet
++ pathspec
+--soft | Moves the branch only: your files and what is staged stay
+--mixed | Moves the branch and unstages; your files stay
+--hard | Moves the branch and makes your files match, losing changes not committed
+--merge | Moves the branch and drops what is staged, keeping changes you have not staged
+--keep | Moves the branch and your files, stopping if that would lose a change
+--refresh | Rechecks file times afterward
+--no-refresh | Skips rechecking file times
+--recurse-submodules | Updates nested repositories too
+-p --patch | Asks about each changed piece whether to unstage it
+-N --intent-to-add | Keeps removed files noted as to be added
+$1 commit -- | The commit to stage the files from
+$1 commit file | The commit to go back to, or a file to unstage
+$* file | A file to unstage
+$1 commit --soft --mixed --hard --merge --keep | The commit to go back to
+$-- | A file to unstage
+
+= restore | Puts files back as Git has them, losing their changes, or unstages them
++ quiet
++ pathspec
+-s --source= | Takes the files as they were in this commit
+-S --staged | Puts back what is staged, which unstages changes, and not your files
+-W --worktree | Puts back your files, as it does without --staged
+--ignore-unmerged | Skips files in conflict
+--overlay | Only adds and updates files; removes none
+--no-overlay | Also removes tracked files the source does not have, as usual
+--recurse-submodules | Updates nested repositories too
+--progress | Shows progress
+-m --merge | Brings a file's conflict back, losing what you did to resolve it
+--conflict= | Chooses how conflicts are marked
+-2 --ours | Takes your side of files in conflict, dropping the other
+-3 --theirs | Takes the other side of files in conflict, dropping yours
+-p --patch | Asks about each changed piece whether to put it back as it was
+--ignore-skip-worktree-bits | Also restores files left out of your checkout
+$* file | A file to put back
+
+= rev-list | Lists commit ids, for programs
+--header | Shows the full content of each commit
+--timestamp | Also shows each commit's time in seconds
++ rev
+--no-diff-merges | Shows no changes for merge commits
+--disk-usage[=] | Adds up the space the commits take
+--filter= | Leaves out some objects
+--filter-print-omitted | Lists what the filter left out
+--filter-provided-objects | Filters the named objects too
+--no-filter | Turns the filter off
+--missing= | Chooses what to do about missing objects
+--use-bitmap-index | Speeds up with a bitmap index
+--progress= | Shows progress
+--exclude-promisor-objects | Skips objects a server can still give
+--indexed-objects | Includes what is staged
+--in-commit-order | Lists files in the order of the commits
+--bisect-vars --bisect-all | Prints details for searching for a bad commit
+--object-names | Prints names beside object ids
+--no-object-names | Prints only ids
+--no-commit-header | Leaves out the commit line above a format
+--commit-header | Writes the commit line above a format
+-z | Ends entries with a zero byte
+$* commit | A commit or range to list
+
+= rev-parse | Turns names into commit ids and answers about the repository
+--verify | Checks the name and prints its full id
+-q --quiet | Says nothing when the check fails
+--short[=] | Prints a short id
+--abbrev-ref[=] | Prints the short name instead of the id
+--symbolic | Prints names close to how they were given
+--symbolic-full-name | Prints the name in full: refs/heads/main
+--not | Marks the names as left out
+--default= | Uses this when no name is given
+--prefix= | Counts file names from this folder
+--revs-only | Passes on only commit names
+--no-revs | Passes on everything but commit names
+--flags | Passes on only options
+--no-flags | Passes on everything but options
+--sq | Quotes the output for a shell
+--sq-quote | Quotes the arguments for a shell
+--parseopt | Reads options for a shell script
+--keep-dashdash | Keeps -- when reading options
+--stop-at-non-option | Stops reading options at the first argument
+--stuck-long | Writes options in long joined form
+--all --branches[=] --tags[=] --remotes[=] --glob= --exclude= --exclude-hidden= | Picks which branches and tags to print
+--disambiguate= | Prints ids starting like this
+--show-toplevel | Prints the top folder of your files
+--show-cdup | Prints the way up to the top folder
+--show-prefix | Prints where you are below the top folder
+--show-superproject-working-tree | Prints the outer repository's folder
+--git-dir | Prints the repository's data folder
+--absolute-git-dir | Prints that folder as a full path
+--git-common-dir | Prints the data folder shared by all work folders
+--is-inside-git-dir | Says whether you are inside the data folder
+--is-inside-work-tree | Says whether you are among your files
+--is-bare-repository | Says whether the repository has no work files
+--is-shallow-repository | Says whether the history is shortened
+--resolve-git-dir= | Checks that a path is a repository
+--git-path= | Prints where a file of the repository's data is
+--shared-index-path | Prints the shared index file
+--local-env-vars | Lists the environment variables tied to a repository
+--since= --after= --until= --before= | Turns a date into a limit for rev-list
+--show-object-format[=] | Prints the kind of ids used
+--show-ref-format | Prints how branch and tag names are stored
+--path-format= | Chooses full or relative paths
+--output-object-format= | Prints ids in this kind
+$* commit | The name to turn into an id
+
+= revert | Makes a new commit that undoes an earlier one
++ resume
++ strategy
+--rerere-autoupdate | Also stages conflicts it solved as you solved them before
++ sign
+--cleanup= | Chooses how the message is tidied, such as dropping comment lines
+-n --no-commit | Undoes the changes without committing
+--commit | Commits the undoing, as usual
+-e --edit | Opens your editor for the message
+--no-edit | Takes the message as Git writes it
+-s --signoff | Adds a Signed-off-by line with your name to the message
+-m --mainline= | Says which side of a merge commit counts as its base
+--reference | Names the undone commit in short form in the message
+$* commit | The commit to undo
+
+= rm | Deletes files and stages the deletion
++ dry
++ quiet
++ pathspec
++ sparse
+-f --force | Deletes even files with uncommitted changes
+-r | Deletes folders with all in them
+--cached | Stops tracking the file but leaves it on disk
+--ignore-unmatch | Succeeds even if no file matches
+$* file | A file to delete
+
+= show | Shows a commit, tag or file from history
++ rev
++ difffmt
++ merged
+-q --quiet | Leaves the changed lines out
+--source | Shows by which name each commit was reached
+--use-mailmap --mailmap | Shows names as the mailmap file corrects them
+--no-use-mailmap --no-mailmap | Shows names as recorded
+--decorate[=] | Shows which branches and tags point at the commit
+--no-decorate | Leaves those names out
+--decorate-refs= --decorate-refs-exclude= --clear-decorations | Chooses which names are shown
+-L= | Shows the history of these lines or this function
+$* commit | What to show
+$-- | Shows only this file's changes
+
+= stash push | Puts your uncommitted changes aside and cleans your files
++ quiet
++ pathspec
+-m --message= | Names the stash, to find it again
+-u --include-untracked | Also puts untracked files aside
+-a --all | Also puts untracked and ignored files aside
+-k --keep-index | Leaves what is staged in your files too
+-S --staged | Puts aside only what is staged
+-p --patch | Asks about each changed piece whether to put it aside
+$* file | Puts aside only this file's changes
+
+= stash save | The older form of stash push
++ quiet
+-u --include-untracked | Also puts untracked files aside
+-a --all | Also puts untracked and ignored files aside
+-k --keep-index | Leaves what is staged in your files too
+-S --staged | Puts aside only what is staged
+-p --patch | Asks about each changed piece whether to put it aside
+-m --message= | Names the stash
+$* | The stash's name
+
+= stash pop | Brings stashed changes back and, if they fit, removes the stash
++ quiet
+--index | Also stages again what was staged
+$1 commit | Which stash
+
+= stash apply | Brings stashed changes back and keeps the stash
++ quiet
+--index | Also stages again what was staged
+$1 commit | Which stash
+
+= stash list | Lists your stashes
++ rev
++ difffmt
+
+= stash show | Shows what a stash holds
++ difffmt
+-u --include-untracked | Also shows its untracked files
+--only-untracked | Shows only its untracked files
+$1 commit | Which stash
+
+= stash drop | Deletes one stash
++ quiet
+$1 commit | Which stash
+
+= stash clear | Deletes every stash
+
+= stash branch | Makes a branch where the stash was made, brings the changes there and drops the stash
+$1 | The new branch
+$2 commit | Which stash
+
+= stash create | Makes a stash commit without storing it
+$* | Its message
+
+= stash store | Stores a stash commit made by stash create
++ quiet
+-m --message= | Names the stash
+$1 commit | The commit to store
+
+= status | Shows what is changed, staged and untracked
+-v --verbose | Also shows the lines that are staged; twice, all changed lines
+-s --short | Lists one file per line
+-b --branch | Shows the branch in the short list
+--show-stash | Also counts your stashes
+--ahead-behind | Counts how far you are from the remote branch
+--porcelain[=] | Writes a steady form for programs
+--long | Writes the full form, as usual
+-z --null | Ends names with a zero byte
+-u --untracked-files[=] | Chooses whether untracked files are listed
+--ignored[=] | Also lists ignored files
+--ignore-submodules[=] | Leaves out changes in nested repositories
+--column[=] | Lists untracked files in columns
+--renames | Notices renamed files
+--no-renames | Shows renamed files as deleted and added
+-M --find-renames[=] | Notices renames, as alike as this
+$* file | Only looks at this file or folder
+
+= submodule | Works with repositories nested inside this one
+--quiet | Says less
+--cached | Uses the commit recorded here
+
+= submodule add | Adds another repository inside this one
+-b --branch= | Follows this branch of it
+-f --force | Adds it even if the path is ignored
+--name= | Gives it this name
+--reference= | Borrows objects from this local repository
+--depth= | Copies only this many of the newest commits
+--progress | Shows progress
+--dissociate | Copies the borrowed objects, to stand alone
+--ref-format= | Chooses how its branch names are stored
+$1 | The repository to add
+$2 | The folder for it
+
+= submodule status | Shows which commit each nested repository is at
+--cached | Shows the commit recorded here
+--recursive | Also looks inside them
+$* file | A nested repository
+
+= submodule init | Notes where nested repositories come from
+$* file | A nested repository
+
+= submodule deinit | Empties a nested repository's folder
+-f --force | Empties it even with local changes, which are lost
+--all | Does all of them
+$* file | A nested repository
+
+= submodule update | Brings nested repositories to the recorded commits
+--init | Sets up ones not set up yet
+--remote | Takes the newest commit of their branch instead
+-N --no-fetch | Downloads nothing
+--recommend-shallow | Follows the suggestion for little history
+--no-recommend-shallow | Ignores that suggestion
+-f --force | Throws away the changes made in them
+--checkout | Checks out the recorded commit, as usual
+--rebase | Puts their local commits on top
+--merge | Merges the recorded commit into their branch
+--recursive | Also updates the ones inside them
+--reference= | Borrows objects from this local repository
+--ref-format= | Chooses how their branch names are stored
+--depth= | Copies only this many of the newest commits
+--jobs= -j= | Works on this many at once
+--single-branch | Copies only one branch
+--no-single-branch | Copies all branches
+--filter= | Leaves file contents on the server until needed
+--progress | Shows progress
+--dissociate | Copies the borrowed objects, to stand alone
+$* file | A nested repository
+
+= submodule set-branch | Sets which branch of a nested repository to follow
+-b --branch= | Follows this branch
+-d --default | Follows the default branch
+$1 | The nested repository
+
+= submodule set-url | Changes a nested repository's address
+$1 | The nested repository
+$2 | The new address
+
+= submodule summary | Lists the commits nested repositories gained or lost
+--cached | Compares with what is staged
+--files | Compares with their current commits
+-n --summary-limit= | Shows at most this many commits
+$* commit | A commit or a nested repository
+
+= submodule foreach | Runs a command in every nested repository
+--recursive | Also in the ones inside them
+$* | The command
+
+= submodule sync | Copies changed addresses into the nested repositories
+--recursive | Also in the ones inside them
+$* file | A nested repository
+
+= submodule absorbgitdirs | Moves nested repositories' data into this repository
+$* file | A nested repository
+
+= switch | Switches to another branch
++ quiet
+-c --create= | Makes a new branch with this name and switches to it
+-C --force-create= | Makes or moves the branch with this name and switches to it
+--guess | Makes a local branch from a remote one of the same name
+--no-guess | Does not make a branch from a remote one of the same name
+--discard-changes | Switches and throws away your uncommitted changes
+-f --force | The same as --discard-changes
+-m --merge | Carries your changes over by merging them
+--conflict= | Chooses how conflicts are marked in files
+-d --detach | Goes to the commit without being on any branch
+-t --track[=] | Makes the new branch follow the one it starts from
+--no-track | Does not make the new branch follow anything
+--orphan= | Starts a branch with no history and no files
+--overwrite-ignore | Lets ignored files be replaced, as usual
+--ignore-other-worktrees | Takes the branch even if another work folder has it
+--recurse-submodules | Updates nested repositories too
+--progress | Shows progress even when not in a terminal
+$1 commit | The branch to switch to
+$1 commit -c -C --create --force-create --orphan | Where the new branch starts
+
+= symbolic-ref | Reads or sets a name that stands for another, such as HEAD for your branch
+-q --quiet | Says nothing if it is not such a name
+-d --delete | Deletes it
+--short | Prints the short name
+--recurse | Follows to the end, as usual
+--no-recurse | Follows only one step
+-m= | Notes this reason in the reflog
+$1 | The name, such as HEAD
+$2 | The branch it shall stand for, in full: refs/heads/main
+
+= tag | Lists, makes or deletes tags: fixed names for commits
+-l --list | Lists the tags that match
+-n[=] | Shows this many lines of each tag's message
+-d --delete | Deletes the tag here
+-v --verify | Checks a signed tag
+-a --annotate | Makes a tag with a message, author and date
+-m --message= | Uses this text as the tag's message
+-F --file= | Reads the message from this file
+--trailer= | Adds a line at the end of the message
+-e --edit | Opens the message in your editor
+-s --sign | Signs the tag with your key
+--no-sign | Makes the tag without a signature
+-u --local-user= | Signs with this key
+--cleanup= | Chooses how the message is tidied
+-f --force | Moves a tag that exists already
+--create-reflog | Keeps a history of where the tag has been
+--column[=] | Lists in columns
+--contains[=] --with[=] | Lists tags that have this commit
+--no-contains[=] --without[=] | Lists tags that lack this commit
+--merged[=] | Lists tags already part of this commit
+--no-merged[=] | Lists tags not part of this commit
+--omit-empty | Prints nothing where the format comes out empty
+--sort= | Orders the list by this
+--points-at[=] | Lists tags of this commit
+--format= | Chooses what is shown of each tag
+--color[=] | Colors the list
+-i --ignore-case | Ignores upper and lower case
+$1 | The tag's name
+$2 commit | The commit to tag
+$* -d --delete | A tag to delete
+$* -l --list | Only tags that match this
+$* -v --verify | A tag to check
+
+= update-index | Changes what is staged, file by file, for programs
+--add | Stages files that are new
+--remove | Unstages files that are gone from disk
+--force-remove | Unstages files even if they are on disk
+--replace | Lets a file replace a folder of the same name
+--refresh | Rechecks which files changed
+--really-refresh | Rechecks even files assumed unchanged
+-q | Goes on when files need updating
+--ignore-submodules | Leaves nested repositories out of the check
+--unmerged | Goes on when there are conflicts
+--ignore-missing | Ignores missing files while rechecking
+--cacheinfo= | Stages an object by mode, id and path
+--chmod= | Marks the staged file as runnable or not
+--assume-unchanged | Stops looking for changes in the file
+--no-assume-unchanged | Looks for changes in the file again
+--skip-worktree | Leaves your copy of the file alone from now on
+--no-skip-worktree | Treats the file normally again
+--ignore-skip-worktree-entries | Does not unstage files left out of your checkout
+--info-only | Records a file without saving its content
+--index-info | Reads entries to stage from the input
+-z | Takes zero bytes between input lines
+--stdin | Reads file names from the input
+--again -g | Stages again the files that differ from the last commit
+--unresolve | Brings a resolved conflict back
+--clear-resolve-undo | Forgets how to bring resolved conflicts back
+--split-index | Keeps the index in two parts, for speed
+--untracked-cache | Remembers untracked folders, for speed
+--test-untracked-cache | Checks whether that would work here
+--force-untracked-cache | Turns it on without checking
+--fsmonitor | Uses a file watcher, for speed
+--fsmonitor-valid | Trusts the watcher about the file
+--no-fsmonitor-valid | Looks at the file again
+--index-version= | Writes the index in this version
+--show-index-version | Prints the version of the index
+--force-write-index | Writes the index even if nothing changed
+--verbose | Says what is done
+$* file | A file to stage
+
+= update-ref | Sets a branch, tag or other name (ref) to a commit, for programs
+-m= | Notes this reason in the reflog
+-d | Deletes it, without asking whether its commits are kept elsewhere
+--no-deref | Changes the name itself, not the one it stands for
+-z | Takes zero bytes between input lines
+--stdin | Reads changes from the input, all done at once
+--create-reflog | Keeps a history of where it has been
+--batch-updates | Lets some changes fail while others are made
+$1 | The name to set, in full: refs/heads/main
+$2 commit | The commit it shall point at
+$3 commit | The commit it must point at now
+$1 -d | The name to delete
+$2 -d | The commit it must point at now
+
+= hash-object | Works out the id a file would have in the repository
+-w | Also saves the file's content in the repository
+-t= | Treats it as this kind of object
+--stdin | Reads the content from the input
+--stdin-paths | Reads file names from the input
+--no-filters | Takes the bytes as they are
+--filters | Applies the usual rules to the content, as usual
+--literally | Accepts any content, even a broken object
+--path= | Applies the rules for a file of this name
+$* | A file
+
+= write-tree | Saves what is staged as a folder state and prints its id
+--missing-ok | Allows staged objects that are not there
+--prefix= | Saves only this folder
+
+= worktree | Keeps several work folders for one repository
+
+= worktree add | Makes another work folder, on a branch of its own
++ quiet
+-b= | Makes a new branch with this name there
+-B= | Makes or moves the branch with this name there
+-f --force | Goes ahead even if the branch is in use elsewhere
+-d --detach | Puts the folder on a commit, on no branch
+--checkout | Writes out the files, as usual
+--no-checkout | Leaves the folder empty
+--orphan | Starts the folder on a branch with no history
+--lock | Protects the folder from being pruned
+--reason= | Notes why it is locked
+--guess-remote | Starts from a remote branch of the same name
+--track | Makes the new branch follow the one it starts from
+--relative-paths | Links the folders by relative paths
+$1 | The new folder
+$2 commit | What to check out there
+
+= worktree list | Lists your work folders
+-v --verbose | Adds details
+--porcelain | Writes a form for programs
+--expire= | Marks folders missing longer than this
+-z | Ends lines with a zero byte
+
+= worktree lock | Protects a work folder from being pruned
+--reason= | Notes why
+$1 | The work folder
+
+= worktree unlock | Lets a work folder be pruned again
+$1 | The work folder
+
+= worktree move | Moves a work folder
+-f --force | Moves even a locked folder, when given twice
+--relative-paths | Links the folders by relative paths
+$1 | The work folder
+$2 | Its new place
+
+= worktree prune | Forgets work folders that are gone
++ dry
+-v --verbose | Says what is forgotten
+--expire= | Only those gone longer than this
+
+= worktree remove | Deletes a work folder
+-f --force | Deletes it even with changes not committed, which are lost
+$1 | The work folder
+
+= worktree repair | Mends the links to work folders that were moved
+--relative-paths | Links the folders by relative paths
+$* | A work folder
+
+= archive | Packs the files of a commit into one file, such as a zip
+
+= bundle | Packs commits into one file, to carry them without a network
+
+= describe | Names a commit by the newest tag before it
+
+= filter-branch | Rewrites history, changing every commit it goes through
+
+= fsck | Checks that nothing in the repository is damaged or missing
+
+= help | Shows the manual of a command
+$1 | The command
+
+= ls-remote | Lists the branches and tags a remote has
+
+= ls-tree | Lists what a saved folder state holds
+
+= maintenance | Tidies the repository, now or at set times
+
+= notes | Adds notes to commits without changing them
+
+= prune | Deletes for good what no branch or tag leads to
+
+= range-diff | Compares two versions of a row of commits
+
+= rerere | Remembers how you resolved a conflict, to do it again
+
+= shortlog | Lists commits by who made them
+
+= show-ref | Lists branches and tags with their commits
+
+= sparse-checkout | Chooses which folders are written out as files
