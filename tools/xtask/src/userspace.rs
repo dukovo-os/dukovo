@@ -2348,6 +2348,7 @@ mod tests {
     /// builds them with the sanitizers, and they run against a keysd of
     /// their own.
     #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "Dukovo's Clang has no sanitizers")]
     fn the_pkcs11_module_passes_its_own_tests() {
         let cc = process::find_program("cc").expect("a C compiler of the host");
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
