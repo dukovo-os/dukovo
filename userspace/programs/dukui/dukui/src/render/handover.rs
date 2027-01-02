@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use dukui_platform::event_loop::Waker;
+use dukui_platform::terminal_pane::Placed;
 use dukui_platform::{FrameTiming, WindowId, WindowState};
 use dukui_render::damage::Damage;
 use dukui_render::layer::Change;
@@ -39,6 +40,8 @@ pub(crate) struct Frame {
     pub(crate) changes: Vec<Change>,
     /// The configure it answers, if any.
     pub(crate) configure: Option<u32>,
+    /// The panes that are at another place from it on.
+    pub(crate) panes: Vec<Placed>,
     /// When the earliest input it answers came, on the monotonic clock in
     /// nanoseconds.
     pub(crate) input: Option<u64>,
@@ -69,6 +72,7 @@ impl Frame {
             base: None,
             changes: Vec::new(),
             configure: None,
+            panes: Vec::new(),
             input: None,
             configured: None,
             built: (start, end),
@@ -92,6 +96,9 @@ impl Frame {
             push(&mut self.changes, change);
         }
         self.configure = newer.configure.or(self.configure);
+        // The last place that a commit names is the one that counts.
+        self.panes.retain(|placed| newer.panes.iter().all(|newer| newer.pane != placed.pane));
+        self.panes.extend(newer.panes);
         self.input = match (self.input, newer.input) {
             (Some(older), Some(newer)) => Some(older.min(newer)),
             (older, newer) => older.or(newer),

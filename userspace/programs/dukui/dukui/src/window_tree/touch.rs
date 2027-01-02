@@ -4,15 +4,17 @@
 //! Where a finger's touch lands (section 16.3 of the design). A control
 //! takes the touches in a target of 40 by 40 logical pixels around its
 //! center, however small it is drawn, and where the targets of two
-//! controls meet, the one whose center is nearer takes the touch. So a
+//! controls meet, the one whose center is nearer takes the touch. Of a
+//! control that is cut off in part, only what shows counts. So a
 //! control has too little room for a finger only where others crowd it,
 //! which the accessibility check asks here
 //! ([`WindowTree::rooms_for_a_finger`]).
 
-use dukui_render::geometry::{Point, Rect, Size};
+use dukui_render::geometry::{Point, Rect, Size, Transform};
 
 use super::focus::{self, Focus};
-use super::{Retained, WindowTree, window_place};
+use super::paint::clip_of;
+use super::{Retained, WindowTree, access};
 
 /// The least width and height of a control's touch target, in logical
 /// pixels.
@@ -41,8 +43,8 @@ impl WindowTree {
             if self.layer_of(path) != within {
                 return;
             }
-            let center = place.center();
-            let target = target_of(place.size);
+            let center = place.shown.center();
+            let target = target_of(place.shown.size);
             let (across, down) = ((point.x - center.x).abs(), (point.y - center.y).abs());
             if across <= target.width / 2.0 && down <= target.height / 2.0 {
                 near.push((across.hypot(down), center, path.to_vec()));
@@ -62,29 +64,34 @@ impl WindowTree {
     /// what the controls around it leave of that. It is measured along the
     /// two lines through the control's center.
     pub(crate) fn rooms_for_a_finger(&self) -> Vec<(u32, Size)> {
-        let mut controls: Vec<(Option<usize>, Option<u32>, Rect)> = Vec::new();
+        let mut controls = Vec::new();
         self.each_control(&mut |path, place| {
             let layer = self.layer_of(path);
-            if self.hit_within(place.center(), layer).iter().any(|hit| hit == path) {
+            let taken =
+                |rect: Rect| self.hit_within(rect.center(), layer).iter().any(|hit| hit == path);
+            if taken(place.shown) {
+                // One that is cut off in the middle has its room once a
+                // person scrolls to it.
                 let number = self.node(path).and_then(|node| node.access_id);
-                controls.push((layer, number, place));
+                controls.push((layer, number.filter(|_| taken(place.whole)), place));
             }
         });
-        let room = |at: usize, (layer, number, place): &(Option<usize>, Option<u32>, Rect)| {
+        let room = |at: usize| {
+            let (layer, number, own) = controls[at];
             let others = controls.iter().enumerate();
-            let others = others.filter(|(other, (within, ..))| *other != at && within == layer);
-            Some(((*number)?, room_among(*place, others.map(|(_, (.., place))| *place))))
+            let others = others.filter(|(other, (within, ..))| *other != at && *within == layer);
+            Some((number?, room_among(own.whole, others.map(|(_, (.., place))| place.shown))))
         };
-        controls.iter().enumerate().filter_map(|(at, control)| room(at, control)).collect()
+        (0..controls.len()).filter_map(room).collect()
     }
 
-    /// Calls `each` with the path and the place in the window of every
-    /// widget that takes the keyboard's focus and touches.
-    fn each_control(&self, each: &mut dyn FnMut(&[usize], Rect)) {
+    /// Calls `each` with the path and the place of every widget that takes
+    /// the keyboard's focus and touches, and that shows.
+    fn each_control(&self, each: &mut dyn FnMut(&[usize], Place)) {
         let Some(root) = &self.root else { return };
         focus::walk(root, &mut Vec::new(), &mut |node, path| {
             if takes_touches(node)
-                && let Some(place) = window_place(root, path)
+                && let Some(place) = place_of(root, path)
             {
                 each(path, place);
             }
@@ -109,6 +116,36 @@ impl WindowTree {
 fn takes_touches(node: &Retained) -> bool {
     focus::focusable(node) == Focus::Stop
         && !node.state.as_ref().is_some_and(|widget| widget.leaves_touches())
+}
+
+/// Where a widget is in the window.
+#[derive(Clone, Copy)]
+struct Place {
+    whole: Rect,
+    /// Without what the widgets around it cut off, such as the rows of a
+    /// list below the edge of what scrolls it.
+    shown: Rect,
+}
+
+/// The place of the widget at `path`. None when all of it is cut off, or
+/// nothing has placed it.
+fn place_of(root: &Retained, path: &[usize]) -> Option<Place> {
+    let mut node = root;
+    let mut to_window = Transform::identity();
+    let mut shows: Option<Rect> = None;
+    for &index in path {
+        let own = node.transform.map_or(to_window, |transform| transform.then(&to_window));
+        if clip_of(node).is_some() {
+            let inside = access::bounds(own, node.place);
+            shows = Some(shows.map_or(Some(inside), |shows| shows.intersect(&inside))?);
+        }
+        to_window = node.turn.map_or(own, |turn| turn.then(&own));
+        node = node.children.get(index).filter(|child| child.laid.placed)?;
+    }
+    let own = node.transform.map_or(to_window, |transform| transform.then(&to_window));
+    let whole = access::bounds(own, node.place);
+    let shown = shows.map_or(Some(whole), |shows| shows.intersect(&whole))?;
+    Some(Place { whole, shown })
 }
 
 /// The touch target of a control of `size`.

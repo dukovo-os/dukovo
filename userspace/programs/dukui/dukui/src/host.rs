@@ -107,6 +107,9 @@ mod strain;
 mod surfaces;
 mod tabs;
 mod taskbar;
+mod terminal_pane;
+#[cfg(test)]
+mod terminal_pane_tests;
 #[cfg(test)]
 mod tests;
 mod text_input;
@@ -124,6 +127,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use dukui_platform::terminal_pane::Placed;
 use dukui_platform::{
     Area, CursorShape, Event, EventLoop, Hints, Key, Look, Named, Platform, PlatformError,
     PointerKind, Role, Size, WindowId, WindowOptions, WindowState,
@@ -452,6 +456,8 @@ pub(crate) struct WindowHost {
     opening: Vec<showing::Opening>,
     /// The color from the screen that a widget waits for.
     color_asked: Option<effects::ColorAsk>,
+    /// Its places for the system's Terminal.
+    panes: terminal_pane::Panes,
     /// The drag under way, and the drops waiting for their data.
     drag: drag::Drag,
     /// The pan under way.
@@ -634,6 +640,7 @@ impl WindowHost {
             showing: Vec::new(),
             opening: Vec::new(),
             color_asked: None,
+            panes: terminal_pane::Panes::default(),
             drag: drag::Drag::default(),
             pan: pan::Pan::default(),
             dock: dock::Dock::default(),
@@ -957,6 +964,7 @@ impl WindowHost {
             | Event::Updated { .. }
             | Event::Verified { .. }
             | Event::Capture { .. }
+            | Event::Pane { .. }
             | Event::ColorPicked { .. }
             | Event::Power { .. }
             | Event::Sleep
@@ -1124,6 +1132,7 @@ impl WindowHost {
         }
         app.runtime.drop_verify_asks(self.root);
         app.runtime.drop_capture_asks(self.root);
+        app.runtime.terminals_of_closed(self.root);
         self.color_asked = None;
         app.runtime.close_root(self.root);
         app.platform.close(self.id);
@@ -1150,6 +1159,7 @@ impl WindowHost {
         self.open_emoji_asks(app);
         self.send_verify_asks(app);
         self.send_capture_asks(app);
+        self.send_pane_asks(app);
         self.ask_permission(app);
         if app.runtime.has_plans() {
             app.runtime.send_plans(app.platform.person_serial());
@@ -1407,6 +1417,8 @@ impl WindowHost {
                 || self.tree.hand_moved()
                 || self.surfaces_due()
                 || self.lists_go_on
+                || self.panes.due
+                || self.panes.moving
                 || self.motion_runs())
     }
 
@@ -1472,6 +1484,7 @@ impl WindowHost {
         self.lay_out(app);
         self.focus_came(app);
         let laid_out = (app.clock)();
+        let panes = self.place_panes(app);
         let layered = self.tree.set_layered(self.layered);
         let lifting = self.tree.set_lifting(self.lifting());
         if !self.resized
@@ -1479,7 +1492,7 @@ impl WindowHost {
             && !(layered || lifting || self.surfaces_due())
             && let Some(moves) = self.tree.take_hand_moves()
         {
-            self.draw_hand_moves(app, ((width, height), start, shows), &moves);
+            self.draw_hand_moves(app, ((width, height), start, shows), (&moves, panes));
             return;
         }
         let painting = crate::marks::paint();
@@ -1503,6 +1516,7 @@ impl WindowHost {
         let flashes = self.flashes().then(|| damage.clone());
         frame.base = Some((scene, damage));
         frame.changes = changes;
+        frame.panes = panes;
         frame.configure = self.configure.take();
         frame.input = self.input.take();
         frame.configured = self.resized_at.take();
@@ -1535,12 +1549,13 @@ impl WindowHost {
         &mut self,
         app: &mut Common<P>,
         (size, start, shows): ((u16, u16), u64, u64),
-        moves: &[(u64, [f64; 2])],
+        (moves, panes): (&[(u64, [f64; 2])], Vec<Placed>),
     ) {
         let changes = self.layering.hold(moves);
         let end = (app.clock)();
         let mut frame = Frame::new(size, self.scale, (start, end));
         frame.changes = changes;
+        frame.panes = panes;
         frame.input = self.input.take();
         frame.serial = self.layering.frame();
         frame.tells = self.shown.handed(frame.serial);
@@ -2003,13 +2018,11 @@ fn is_the_person_s(event: &Event) -> bool {
 /// Each command `node`'s subtree, at `path`, holds, with the path of its
 /// element: a control's own, and those an element offers.
 fn held_commands(node: &Node, path: &mut Vec<usize>, into: &mut Vec<(Vec<usize>, Act)>) {
-    let own = match &node.kind {
-        Kind::Widget(kind) => kind.command(),
-        Kind::Empty | Kind::Part(_) => None,
-    };
-    for act in own.into_iter().chain(&node.offers) {
-        into.push((path.clone(), act.clone()));
+    if let Kind::Widget(kind) = &node.kind {
+        let own = kind.command().cloned().into_iter().chain(kind.sends());
+        into.extend(own.map(|act| (path.clone(), act)));
     }
+    into.extend(node.offers.iter().map(|act| (path.clone(), act.clone())));
     for (index, child) in node.children.iter().enumerate() {
         path.push(index);
         held_commands(child, path, into);

@@ -18,6 +18,8 @@ pub struct Bars {
     asking: bool,
     /// The new name while the dialog asks for it.
     typed: Option<String>,
+    /// The code of a sign-in while its sheet shows it.
+    code: Option<Part<SignInCode>>,
     deleted: u32,
     hint: bool,
 }
@@ -49,6 +51,8 @@ pub enum BarsCommand {
     Name(String),
     /// Takes the new name.
     Take,
+    /// Shows the code of a sign-in.
+    SignIn,
     /// Counts one deletion.
     Delete,
     /// Shows an unavailable command.
@@ -90,6 +94,12 @@ impl Bars {
                 .on_cancel(BarsCommand::Cancel)
         })
     }
+}
+
+/// The code that a server would give, for a quarter of an hour.
+fn code(now: DateTime) -> SignInCode {
+    let page = Url::parse("https://example.org/device").expect("an address");
+    SignInCode::new("WDJB-MJHT", &page, now + Duration::from_mins(15))
 }
 
 impl Component for Bars {
@@ -143,6 +153,12 @@ impl Component for Bars {
                 col![button(BarsCommand::Rename)].dialog(self.new_name()),
             ),
             shown(
+                t!("caption-code-sheet"),
+                col![button(BarsCommand::SignIn)].dialog(
+                    part!(self.code).map(|code| code_sheet(code).on_cancel(BarsCommand::Cancel))
+                ),
+            ),
+            shown(
                 t!("caption-sheet"),
                 sheet(
                     t!("bars-hint-title"),
@@ -173,10 +189,13 @@ impl Component for Bars {
             BarsCommand::Hint => self.hint = true,
             BarsCommand::Good | BarsCommand::NoMore => self.hint = false,
             BarsCommand::Ask => self.asking = true,
-            BarsCommand::Cancel => (self.asking, self.typed) = (false, None),
+            BarsCommand::Cancel => {
+                (self.asking, self.typed, self.code) = (false, None, None);
+            }
             BarsCommand::Rename => self.typed = Some(String::new()),
             BarsCommand::Name(name) => self.typed = Some(name),
             BarsCommand::Take => self.typed = None,
+            BarsCommand::SignIn => self.code = Some(Part::new(code(cx.now()))),
             BarsCommand::Delete => {
                 self.asking = false;
                 self.deleted += 1;

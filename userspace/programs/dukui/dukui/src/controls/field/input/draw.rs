@@ -48,7 +48,7 @@ pub(in super::super) struct Plain;
 impl Dress for Plain {}
 
 /// Gives `range` the color `color` in `colors`, ranges in order and apart.
-pub(in super::super) fn cover(
+pub(in crate::controls) fn cover(
     colors: &mut Vec<(Range<usize>, Color)>,
     range: Range<usize>,
     color: Color,

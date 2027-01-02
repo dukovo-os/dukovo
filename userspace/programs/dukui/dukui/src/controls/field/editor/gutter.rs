@@ -23,6 +23,7 @@ use dukui_text::edit::Source;
 use super::Look;
 use super::diagnostics::WIDEST;
 use super::marks::Marks;
+use super::merged;
 use super::widget::EditorWidget;
 use crate::access::{self, Action, Role, State};
 use crate::command::{Commands, Uses};
@@ -177,6 +178,8 @@ pub(super) struct Gutter {
     signs: Option<(f64, f64)>,
     /// Where the numbers end.
     numbers: Option<f64>,
+    /// Where the signs of who a line is from start.
+    origins: Option<f64>,
     /// Where the fold markers start.
     markers: Option<f64>,
 }
@@ -188,6 +191,8 @@ pub(super) enum Beside {
     Signs(Range<usize>, Rect),
     /// The fold marker of the line that has these bytes.
     Marker(Range<usize>),
+    /// The bar over a region of a merge.
+    Bar(usize),
     /// Nothing that does something.
     Nothing,
 }
@@ -228,6 +233,10 @@ impl EditorWidget {
             at += digits as f64 * digit;
             gutter.numbers = Some(at);
             at += PAD;
+        }
+        if self.has_origins() {
+            gutter.origins = Some(at);
+            at += merged::SIGN + PAD;
         }
         if code.folds.is_some() {
             gutter.markers = Some(at - PAD / 2.0);
@@ -279,6 +288,12 @@ impl EditorWidget {
                 }
                 if !line.starts {
                     continue;
+                }
+                if let Some(at) = gutter.origins
+                    && let Some(origin) = self.origin_of(&line.range)
+                {
+                    let at = Point::new(outer.left() + at, middle);
+                    merged::paint_origin(cx, painter, at, origin);
                 }
                 if let Some(end) = gutter.numbers {
                     let current = line.number == self.line_of_cursor();
@@ -379,6 +394,7 @@ impl EditorWidget {
                     cx.send(act);
                 }
             }
+            Beside::Bar(region) => self.press_bar(cx, *region, true),
             Beside::Nothing => {}
         }
     }
@@ -443,6 +459,9 @@ impl EditorWidget {
 
     /// What of the strip the reader's part `key` is.
     pub(super) fn part_beside(&self, key: u64) -> Option<Beside> {
+        if key >> KIND == merged::BAR {
+            return self.bar_of(key);
+        }
         let line = usize::try_from(key & ((1 << KIND) - 1)).ok()?;
         let range = self.work.paragraph(self.work.paragraph_start(line)?);
         match key >> KIND {

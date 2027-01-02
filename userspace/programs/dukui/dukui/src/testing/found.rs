@@ -412,10 +412,7 @@ impl TestApp {
         // The number that the node has a named action of DukUI's own by.
         let named = |label: &'static str| {
             let env = self.engine().host.shown().tree().env();
-            let label = as_read(&env.text(&crate::Text::message(label)));
-            let offered = node.commands.iter().find(|command| as_read(&command.name) == label);
-            let Some(command) = offered else { panic!("{what} does not offer {label}") };
-            command.id.clone()
+            named_of(node, what, &env.text(&crate::Text::message(label)))
         };
         let (asked, offered, argument) = match action {
             Action::Default => (Asked::Press, Some(Offered::Press), String::new()),
@@ -440,6 +437,11 @@ impl TestApp {
             Action::Play => (Asked::Run, None, named("dukui-image-play")),
             Action::Pause => (Asked::Run, None, named("dukui-image-pause")),
             Action::ShowTable => (Asked::Run, None, named("dukui-chart-show-table")),
+            Action::Tick => {
+                let ticked = is_checked(node);
+                let label = if ticked { "dukui-untick-row" } else { "dukui-tick-row" };
+                (Asked::Run, None, named(label))
+            }
         };
         // The screen reader offers the focus and showing for every node,
         // and the rest only where the node says it takes them.
@@ -450,14 +452,28 @@ impl TestApp {
                 node.actions
             );
         }
+        self.send_asked(id, what, asked, &argument);
+    }
+
+    /// Sends what the screen reader asks of the node `id`, and shows what
+    /// follows.
+    fn send_asked(&mut self, id: u32, what: &str, asked: Asked, argument: &str) {
         let window = self.reader_window();
         let engine = self.engine_mut();
         assert!(
-            engine.host.platform_mut().ask(window, id, asked, &argument),
+            engine.host.platform_mut().ask(window, id, asked, argument),
             "the screen reader could not ask {asked:?} of {what}"
         );
         self.show();
     }
+}
+
+/// The number that `node`, described as `what`, offers the action `name` by.
+fn named_of(node: &Node, what: &str, name: &str) -> String {
+    let name = as_read(name);
+    let offered = node.commands.iter().find(|command| as_read(&command.name) == name);
+    let Some(command) = offered else { panic!("{what} does not offer {name}") };
+    command.id.clone()
 }
 
 /// The node of `tree` that has the keyboard's focus, unless the window
@@ -730,6 +746,13 @@ impl<'a> Found<'a> {
         is_checked(self.node())
     }
 
+    /// Whether it is partly checked, as a box that stands for several
+    /// things of which some are ticked.
+    #[must_use]
+    pub fn is_partly_checked(&self) -> bool {
+        self.node().is(State::Mixed)
+    }
+
     /// What the screen reader says to describe it, after its name, as a
     /// person reads it.
     #[must_use]
@@ -837,6 +860,21 @@ impl<'a> Found<'a> {
     pub fn perform(&mut self, action: Action) {
         let what = self.what.clone();
         self.app.ask(self.id, &what, action);
+    }
+
+    /// Runs what it offers as `name` among its own actions, as the screen
+    /// reader's list of them does: the press of a button in a list's row, or
+    /// a command.
+    ///
+    /// # Panics
+    ///
+    /// When it offers nothing of that name.
+    pub fn perform_named(&mut self, name: &str) {
+        let (id, what) = (self.id, self.what.clone());
+        let node = self.app.tree().node(id);
+        let number = node.map(|node| named_of(node, &what, name));
+        let Some(number) = number else { panic!("{what} is gone from the window") };
+        self.app.send_asked(id, &what, Asked::Run, &number);
     }
 }
 

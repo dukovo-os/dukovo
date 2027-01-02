@@ -42,6 +42,7 @@ mod follow;
 mod gutter;
 mod hidden;
 mod marks;
+mod merged;
 mod tips;
 mod tracked;
 mod typing;
@@ -65,8 +66,10 @@ pub use decorations::{Decoration, Decorations, Severity};
 pub use diagnostics::{Diagnostic, Diagnostics};
 pub use folds::Folds;
 pub use gutter::{GutterMark, GutterMarks};
+pub(in crate::controls) use hidden::{hidden_in, paint_mark, stand_ins};
 #[cfg(all(test, feature = "testing"))]
 pub(super) use marks::LOOKED_AT;
+pub(in crate::controls) use merged::Merged;
 pub use typing::Indent;
 
 use code::Code;
@@ -216,6 +219,16 @@ impl<C, G: Commands> Editor<C, G> {
         C: Uses<G>,
         G: SetsValue<Edit>,
     {
+        let (route, command) = (C::route(), self.command.clone());
+        let send = move |edit: Edit| Act::new(Rc::new(command.clone().with_value(edit)), route);
+        self.sending(code, Rc::new(send))
+    }
+
+    /// The element of an editor whose edits `send` makes the commands of.
+    fn sending(self, code: Option<Code>, send: Rc<dyn Fn(Edit) -> Act>) -> Element<C>
+    where
+        C: Uses<G>,
+    {
         let made = self.made;
         debug_assert!(
             self.name.is_some(),
@@ -223,14 +236,11 @@ impl<C, G: Commands> Editor<C, G> {
              label, so give it `.accessible_name(..)`",
             self.command
         );
-        let route = C::route();
-        let shown = Act::new(Rc::new(self.command.clone()), route);
-        let command = self.command;
-        let send = move |edit: Edit| Act::new(Rc::new(command.clone().with_value(edit)), route);
+        let shown = Act::new(Rc::new(self.command), C::route());
         let kind = EditorKind {
             document: self.document,
             shown,
-            send: Rc::new(send),
+            send,
             name: self.name,
             read_only: self.read_only,
             chosen: self.chosen,

@@ -31,6 +31,8 @@ impl Runtime {
     /// Has the permissions be a test's.
     pub(crate) fn use_test_permissions(&mut self) {
         self.permissions = Permissions::new(Box::new(TestService));
+        self.git_double().stand_in();
+        self.back_double().stand_in();
     }
 }
 

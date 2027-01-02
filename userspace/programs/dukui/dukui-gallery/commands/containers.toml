@@ -47,6 +47,18 @@ description = "Zooms the large picture."
 args = [{ name = "value", type = "transform" }]
 value = "value"
 
+[commands.compare-zoom]
+flags = ["view"]
+description = "Zooms the compared pictures."
+args = [{ name = "value", type = "transform" }]
+value = "value"
+
+[commands.compare-line]
+flags = ["view"]
+description = "Moves the line between the compared pictures."
+args = [{ name = "value", type = "f64" }]
+value = "value"
+
 [commands.share]
 description = "Shares the folder."
 args = [{ name = "value", type = "bool" }]

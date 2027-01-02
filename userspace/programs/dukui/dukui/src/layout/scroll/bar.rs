@@ -126,6 +126,27 @@ impl Bar {
     }
 }
 
+impl Bar {
+    /// How far along the thumb a press at `at` holds it, or none for a press
+    /// beside the track in `bounds`. One on the track beside the thumb brings
+    /// its middle there.
+    pub(crate) fn hold(&self, bounds: Rect, at: Point, direction: Direction) -> Option<f64> {
+        let track = self.track(bounds, direction);
+        let (length, start) = self.thumb();
+        let along = self.along(track, at, direction) - start;
+        let held = if (0.0..=length).contains(&along) { along } else { length / 2.0 };
+        track.contains(at).then_some(held)
+    }
+
+    /// How far the content is scrolled when the thumb, held `held` along it,
+    /// is under `at`.
+    pub(crate) fn held_to(&self, bounds: Rect, at: Point, held: f64, direction: Direction) -> f64 {
+        let (length, _) = self.thumb();
+        let from = self.along(self.track(bounds, direction), at, direction) - held;
+        (from / (self.length - length).max(1.0)).clamp(0.0, 1.0) * self.limit
+    }
+}
+
 /// Draws a thumb at `thumb`, shaded across a bar that runs `down` or
 /// along.
 pub(crate) fn paint_thumb(cx: &PaintCx<'_>, painter: &mut Painter<'_>, thumb: Rect, down: bool) {
@@ -169,6 +190,21 @@ mod tests {
         // A stretch past either end holds the thumb at that end.
         assert_eq!(bar(-30.0).thumb(), (40.0, 0.0));
         assert_eq!(bar(900.0).thumb(), (40.0, 160.0));
+    }
+
+    #[test]
+    fn a_held_thumb_follows_the_pointer_from_where_it_was_taken() {
+        let bounds = Rect::new(Point::new(0.0, 0.0), Size::new(100.0, 200.0));
+        let ltr = Direction::LeftToRight;
+        let bar = bar(400.0);
+        // The thumb is from 80 to 120.
+        assert_eq!(bar.hold(bounds, Point::new(50.0, 90.0), ltr), None);
+        let held = bar.hold(bounds, Point::new(95.0, 90.0), ltr).unwrap();
+        assert_eq!(held, 10.0);
+        assert_eq!(bar.held_to(bounds, Point::new(95.0, 90.0), held, ltr), 400.0);
+        assert_eq!(bar.held_to(bounds, Point::new(20.0, 500.0), held, ltr), 800.0);
+        let middle = bar.hold(bounds, Point::new(95.0, 10.0), ltr).unwrap();
+        assert_eq!(middle, 20.0, "a press beside it takes its middle");
     }
 
     #[test]

@@ -31,7 +31,6 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::reconcile::{Retained, coming_serial};
-#[cfg(any(test, feature = "shell"))]
 use crate::widget::AnyWidget;
 use crate::window_tree::WindowTree;
 use crate::window_tree::env::Direction;
@@ -298,7 +297,9 @@ impl WindowTree {
 
     /// The window's regions that F6 goes round, in view order, each with
     /// the stop the focus lands on: the widgets that answer `region()`
-    /// and hold a stop. Of the surfaces, a teaching tip is one.
+    /// and hold a stop. Of the surfaces, a teaching tip is one. A region that
+    /// begins with another, as a pane whose content has panes of its own, is one
+    /// stop with it: F6 would seem to do nothing between the two.
     pub(crate) fn regions(&self) -> Vec<(Vec<usize>, Vec<usize>)> {
         fn walk(node: &Retained, path: &mut Vec<usize>, found: &mut Vec<Vec<usize>>) {
             if !node.laid.placed {
@@ -320,7 +321,8 @@ impl WindowTree {
         let mut wholes = Vec::new();
         walk(root, &mut Vec::new(), &mut wholes);
         let stops = self.stops();
-        wholes
+        let mut found: Vec<(Vec<usize>, Vec<usize>)> = Vec::new();
+        let landed = wholes
             .into_iter()
             .filter(|whole| {
                 whole.first().is_none_or(|first| {
@@ -331,8 +333,22 @@ impl WindowTree {
             .filter_map(|whole| {
                 let landing = stops.iter().find(|stop| stop.whole.starts_with(&whole))?;
                 Some((whole, landing.landing.clone()))
-            })
-            .collect()
+            });
+        for (whole, landing) in landed {
+            let around =
+                |(outer, to): &(Vec<usize>, Vec<usize>)| whole.starts_with(outer) && *to == landing;
+            if !found.iter().any(around) {
+                found.push((whole, landing));
+            }
+        }
+        found
+    }
+
+    /// Whether the window's first stop is in one of `regions`.
+    pub(crate) fn begins_in(&self, regions: &[(Vec<usize>, Vec<usize>)]) -> bool {
+        let stops = self.stops();
+        let within = |stop: &Stop| regions.iter().any(|(whole, _)| stop.whole.starts_with(whole));
+        stops.first().is_some_and(within)
     }
 
     /// Moves the focus one `step`. Tab and Shift+Tab go round the window's
@@ -356,10 +372,15 @@ impl WindowTree {
                         stops.iter().rposition(|stop| path.starts_with(&stop.whole))
                     });
                 let count = stops.len();
+                // What has the focus may be no stop, such as a list without
+                // rows: on from where it stands.
+                let place = self.focus.path.as_deref();
+                let after = |path: &[usize]| stops.iter().position(|stop| *stop.whole > *path);
+                let before = |path: &[usize]| stops.iter().rposition(|stop| *stop.whole < *path);
                 let next = match (at, step) {
                     (_, _) if count == 0 => return None,
-                    (None, Step::Next) => 0,
-                    (None, _) => count - 1,
+                    (None, Step::Next) => place.and_then(after).unwrap_or(0),
+                    (None, _) => place.and_then(before).unwrap_or(count - 1),
                     (Some(at), Step::Next) => (at + 1) % count,
                     (Some(at), _) => (at + count - 1) % count,
                 };
@@ -963,7 +984,6 @@ pub(super) fn walk(
 impl WindowTree {
     /// Calls `each` with every widget that has a place in the window, and
     /// its path, in view order.
-    #[cfg(any(test, feature = "shell"))]
     pub(crate) fn each_widget(&self, each: &mut dyn FnMut(&dyn AnyWidget, &[usize])) {
         let Some(root) = &self.root else { return };
         walk(root, &mut Vec::new(), &mut |node, path| {

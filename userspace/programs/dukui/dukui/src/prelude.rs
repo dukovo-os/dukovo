@@ -25,6 +25,7 @@ pub use crate::chart::{
 pub use crate::drag::{DataKind, DragData, DropData, DropOffer, DropOperation};
 pub use crate::feedback::Sound;
 pub use crate::format::{DateStyle, NameStyle, PersonName, Width};
+pub use crate::graph::{GraphCell, GraphWords, Lanes, LanesBuilder, graph_cell, graph_cell_of};
 pub use crate::image::{Image, ImageFailure, ImageSource};
 pub use crate::layout::{
     Align, Anchor, Children, Circle, Constraints, Gap, Grid, Inset, Layout, Length, Line, Path,
@@ -41,6 +42,7 @@ pub use crate::render::Painter;
 pub use crate::style::{Color, Gradient, Outline, Scheme, Token};
 pub use crate::subscription::stream;
 pub use crate::system::Feature;
+pub use crate::terminal_pane::{LaidLine, TerminalPane, TerminalState, terminal_pane};
 pub use crate::time::{Date, Time};
 pub use crate::widget::{Edge, KeyCode, KeySet, PointerEvent, PointerPhase};
 pub use crate::{
@@ -52,31 +54,35 @@ pub use crate::{
     FontFamily, FontField, GameKeys, GridColumns, GridFlow, Idiom, InfoKind, InputPattern,
     IntoElement, IntoWindow, Job, JobState, KeepVisible, Keys, Later, Loaded, Model, ModelCx, Move,
     Names, NeverSaved, NotChecked, NotSaved, Notification, NumberFormat, Opened, Origin, Pace,
-    Page, Pane, Panned, Part, PermissionKind, PermissionRequest, PermissionState, Place, Presence,
-    Priority, Progress, Prompt, QueryValue, Quoted, Random, RangeShortcut, Reason, Report, Restore,
-    Room, RowState, SavedAsAdministrator, ScrollMark, Secret, Selecting, Selection,
-    SelectionChange, SetsValue, Settings, SettingsPage, Shared, Shortcut, SizeClass, Sort, Sorted,
-    Sorts, Standard, StartPage, Stored, Subscriptions, Suggestion, SystemEvent, Tabbing, Taken,
-    TaskEnd, Text, TextStyle, TimeField, TimeRuler, TokenLook, TreeChildren, TrimLevel, Url, Uses,
-    Window, WindowId, WindowKind, adaptive, address_bar, after, app, at, avatar, avatar_stack,
-    badge, breadcrumb, browser_column, button, button_row, calendar, can_show_windows, canvas,
-    card, changed_keys, changes, choice, choices, col, collate, color_well, column_browser,
-    combo_field, command_bar, context_menu, cover, crop_frame, date_field, date_range_field,
-    dialog, disclosure, divider, doc_changes, double_tap_at, every, facts, figure, file_field,
-    folder_field, font_field, form, form_row, format, frames, full_view, game_canvas, grid_list,
-    icon, image, info_bar, job_list, job_view, key_field, keys_label, labeled, link, list,
-    long_press, long_press_at, menu, menu_bar, meter, nav_group, nav_item, nav_pane,
-    nav_pane_within, nav_section, next_keys, number_field, outcomes, pager, pages, pan, pane, part,
-    password_field, pdf, pen_gesture, plate, popover_button, print, progress, prompts, queries,
-    range_slider, rating, rating_shown, render, responsive, rich_text, row, row_edit, sample_rows,
-    search_field, section, service, shelf, shortcut_field, slider, split, stack, status_bar,
-    status_page, stepper, submenu, subscription, subscriptions, swatch, system, t, tab, table,
-    table_column, tabs, task_dialog, teaching_tip, text, text_area, text_editor, text_field,
-    text_table, time_field, time_ruler, toggle, token_field, tree, watch, week, wrap, zoomable,
+    Page, Pane, Panned, Part, PermissionKind, PermissionRequest, PermissionState,
+    PictureDifference, Place, Presence, Priority, Progress, Prompt, QueryValue, Quoted, Random,
+    RangeShortcut, Reason, Report, Restore, Room, RowState, SavedAsAdministrator, ScrollMark,
+    SearchPart, SearchQuery, Secret, Selecting, Selection, SelectionChange, SetsValue, Settings,
+    SettingsPage, Shared, Shortcut, SignInCode, SizeClass, Sort, Sorted, Sorts, Standard,
+    StartPage, Stored, Subscriptions, Suggestion, SystemEvent, Tabbing, Taken, TaskEnd, Text,
+    TextStyle, TickState, TimeField, TimeRuler, TokenLook, TreeChange, TreeChildren, TrimLevel,
+    Url, Uses, Window, WindowId, WindowKind, adaptive, address_bar, after, app, at, avatar,
+    avatar_stack, badge, breadcrumb, browser_column, button, button_row, calendar,
+    can_show_windows, canvas, card, changed_keys, changes, choice, choices, code_sheet, col,
+    collate, color_well, column_browser, combo_field, command_bar, context_menu, cover, crop_frame,
+    date_field, date_range_field, dialog, disclosure, divider, doc_changes, double_tap_at, every,
+    facts, figure, file_field, filter_chip, folder_field, font_field, form, form_row, format,
+    frames, full_view, game_canvas, grid_list, icon, image, info_bar, job_list, job_view,
+    key_field, keys_label, labeled, link, list, long_press, long_press_at, menu, menu_bar, meter,
+    nav_group, nav_item, nav_pane, nav_pane_within, nav_section, next_keys, number_field, outcomes,
+    pager, pages, pan, pane, part, password_field, pdf, pen_gesture, picture_compare, plate,
+    popover_button, print, progress, prompts, queries, range_slider, rating, rating_shown, render,
+    responsive, rich_text, row, row_edit, sample_rows, search_field, section, service, shelf,
+    shortcut_field, slider, split, stack, status_bar, status_page, step_row, stepper, submenu,
+    subscription, subscriptions, swatch, system, t, tab, table, table_column, tabs, task_dialog,
+    teaching_tip, text, text_area, text_editor, text_field, text_table, time_field, time_ruler,
+    toggle, token_field, tree, watch, watch_tree, week, wrap, zoomable,
 };
 pub use crate::{BoxLine, LineBox, box_line, line_box};
 pub use crate::{
     Decoration, Decorations, Diagnostic, Diagnostics, Folds, GutterMark, GutterMarks, Indent,
     Severity, code_editor,
 };
+pub use crate::{DiffEditor, PartHeading, PastEnd, diff_editor};
+pub use crate::{MergeEditor, merge_editor};
 pub use crate::{Verified, VerifyRequest};

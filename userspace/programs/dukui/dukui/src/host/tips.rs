@@ -172,8 +172,7 @@ impl WindowHost {
     /// tooltip of the command it is placed with. `sought` is whether the
     /// person went there, with the pointer or the keys.
     fn tip_of(&self, path: &[usize], sought: bool) -> Option<Tip> {
-        self.tip_given(path)
-            .or_else(|| self.command_tip(&self.tipped_command(path)?, &self.shown_at(path), sought))
+        self.tip_given(path).or_else(|| self.command_tip(&self.tipped_command(path)?, path, sought))
     }
 
     /// The tip the element at `path` was given: its hover card, or its
@@ -253,9 +252,11 @@ impl WindowHost {
 
     /// What a control that `placed` a command says: the command's tooltip,
     /// or its label, with its first shortcut, and why it can't run while it
-    /// can't. The tip leaves out what says no more than the control `shows`,
-    /// and one that shows its label has none until it is `sought`.
-    fn command_tip(&self, placed: &Placed<'_>, shows: &Shows, sought: bool) -> Option<Tip> {
+    /// can't. The tip leaves out what says no more than the control at `path`
+    /// shows, and a reason that stands beside it. One that shows its label has
+    /// none until it is `sought`.
+    fn command_tip(&self, placed: &Placed<'_>, path: &[usize], sought: bool) -> Option<Tip> {
+        let shows = self.shown_at(path);
         let command = &*placed.act.command;
         let env = self.tree.env();
         let named = !command.attributes().internal && command.message().is_some();
@@ -283,8 +284,21 @@ impl WindowHost {
         }
         let state = env.command_state(command);
         let refusal = state.reason().filter(|_| !state.is_available());
-        lines.extend(refusal.map(|reason| env.text(reason)));
+        let reason = refusal.map(|reason| env.text(reason));
+        lines.extend(reason.filter(|reason| !self.stands_beside(path, reason)));
         (!lines.is_empty()).then_some(Tip::Words(lines))
+    }
+
+    /// Whether a text in the row or column that holds the control at `path`,
+    /// or in the one around that, says `words`. A tip with the same would lie
+    /// over them.
+    fn stands_beside(&self, path: &[usize], words: &str) -> bool {
+        // Never the window's root, which holds the tip that shows as well.
+        let around = path.get(..path.len().saturating_sub(2).max(1)).unwrap_or_default();
+        let node = self.view.as_ref().and_then(|view| node_at(view, around));
+        let mut texts = Vec::new();
+        node.into_iter().for_each(|node| content_words(node, &mut texts));
+        texts.iter().any(|text| self.tree.env().text(text) == words)
     }
 
     /// The element a tip is wanted for now, and its tip: under the

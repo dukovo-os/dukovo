@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The call that shows the person a file where it is (section 20.6 of the
-//! design). The window's host carries it out (`host/showing.rs`).
+//! design), which the window's host carries out (`host/showing.rs`), and the
+//! one that gives a file back.
 
 use super::{Cx, UiCall};
 use crate::component::Component;
@@ -34,5 +35,22 @@ impl<T: Component> Cx<T> {
                 "cx.show_in_folder shows nothing in a chain that the person did not begin"
             ));
         }
+    }
+
+    /// Gives back a file or folder that the person handed to the app, which
+    /// needs it no more: one that the app takes off its own list. On Dukovo it
+    /// leaves the list of what the app holds, in Settings, and the token of it
+    /// opens nothing from then on. A folder that the app works in
+    /// ([`FolderRequest::in_place`](crate::FolderRequest::in_place)) is out of
+    /// the app's reach, and off that list, once the app has closed.
+    ///
+    /// A file that the app has in another way, as one of its own, stays as it
+    /// is.
+    pub fn give_back(&mut self, file: &FileRef) {
+        #[cfg(feature = "testing")]
+        if self.core.inbox.back.stands_in() {
+            return self.core.inbox.back.takes(file.path());
+        }
+        file.let_go();
     }
 }

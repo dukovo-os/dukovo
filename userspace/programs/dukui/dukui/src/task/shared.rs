@@ -126,6 +126,12 @@ pub(crate) struct Inbox {
     folders: OnceLock<Folders>,
     /// What the inspector shows of the app's sends.
     pub(crate) sends: Sends,
+    /// Git's settings as a test has them.
+    #[cfg(feature = "testing")]
+    pub(crate) git: crate::testing::GitDouble,
+    /// The folders that an app works in no more, as a test has them.
+    #[cfg(feature = "testing")]
+    pub(crate) back: crate::testing::BackDouble,
 }
 
 impl Inbox {

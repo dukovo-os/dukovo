@@ -43,7 +43,8 @@ use crate::keep::{ScrollPlace, TextPlace};
 use crate::widget::clicks::Clicks;
 use crate::widget::{Content, LayoutCx, TextInputState};
 
-pub(super) use draw::{Dress, Plain, cover};
+pub(in crate::controls) use draw::cover;
+pub(super) use draw::{Dress, Plain};
 
 /// The most times the text above the view is laid out to find how tall it is.
 /// Each pass lays out some of the paragraphs of one view's height, and a few
@@ -323,6 +324,34 @@ impl Input {
     /// next layout on.
     pub(super) fn hide(&mut self, lines: Vec<Range<usize>>) {
         self.layouts.hide(lines);
+    }
+
+    /// Leaves room `high` above each of `lines`, counted from 0 and in order,
+    /// from the next layout on.
+    pub(super) fn leave_room(&mut self, lines: Vec<usize>, high: f64) {
+        self.layouts.leave_room(lines, high);
+    }
+
+    /// Where line `line` begins in the text's heights, under the room above it.
+    pub(super) fn top_of(&mut self, source: &dyn Source, line: usize) -> f64 {
+        self.tops_of(source, [line])[0]
+    }
+
+    /// The same for several lines. Each look at the layouts first tidies them,
+    /// which is felt where there are hundreds.
+    pub(super) fn tops_of(
+        &mut self,
+        source: &dyn Source,
+        lines: impl IntoIterator<Item = usize>,
+    ) -> Vec<f64> {
+        let splice = self.editing.splice();
+        let mut over = self.layouts.over(source, &splice);
+        lines.into_iter().map(|line| over.top_of(line)).collect()
+    }
+
+    /// The height of a line that nothing was laid out of.
+    pub(super) fn line_height(&self) -> f64 {
+        self.layouts.line_height()
     }
 
     /// The size of the text, and how far it is scrolled.

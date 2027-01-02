@@ -35,6 +35,9 @@ value = "value"
 [commands.take]
 description = "Takes the new name."
 
+[commands.sign-in]
+description = "Shows the code of a sign-in."
+
 [commands.delete]
 description = "Counts one deletion."
 

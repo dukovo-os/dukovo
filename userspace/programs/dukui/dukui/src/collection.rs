@@ -24,7 +24,7 @@ mod entries;
 mod find;
 mod frame;
 mod grid;
-mod heights;
+pub(crate) mod heights;
 mod index;
 mod input;
 mod kept;
@@ -49,6 +49,7 @@ mod space;
 mod state;
 mod steady;
 mod table;
+mod ticks;
 mod tree;
 mod visible;
 mod wide;
@@ -87,6 +88,8 @@ mod steady_tests;
 #[cfg(all(test, feature = "testing"))]
 mod tests;
 #[cfg(all(test, feature = "testing"))]
+mod tick_tests;
+#[cfg(all(test, feature = "testing"))]
 mod views_tests;
 #[cfg(all(test, feature = "testing"))]
 mod wide_tests;
@@ -117,6 +120,8 @@ pub use table::{
     ColumnLayout, MOST_SORTS, Sort, Sorts, Table, TableColumn, TreeTable, table, table_column,
     table_copy,
 };
+pub use ticks::TickState;
+pub(crate) use ticks::Ticked;
 pub use tree::{ChildrenMethod, IntoTreeChildren, Tree, TreeAnswer, TreeChildren, tree};
 pub use visible::Visible;
 pub(crate) use widget::{EntryKey, ListWidget};

@@ -43,6 +43,7 @@ testing = [
     "dukui-text/testing",
     "dukui-pdf/testing",
     "dep:screen-colors",
+    "dep:window-frame",
 ]
 # An app shown on a developer's computer (ADR 1246): one of its previews, or
 # the app itself, alive in the window of `dukovo preview`, and in every theme,
@@ -133,6 +134,9 @@ manifest = { path = "../../manifest", features = ["bundle"] }
 # The battery's charge, which `system::power` tells in steps.
 supplies = { path = "../../supplies" }
 sysapi = { path = "../../sysapi", features = ["tokio"] }
+# The lines and words that changed between two versions of a text, which
+# `dukui::versions` shows.
+text-compare = { path = "../../text/compare" }
 # The names DukUI keeps (interface/reserved.toml) and the folder's other
 # files, read as tables of values, and the form of the app's stored files.
 toml = { version = "0.9", default-features = false, features = ["display", "parse", "serde"] }
@@ -161,6 +165,9 @@ dukui-host = { path = "../dukui-host", optional = true }
 window-protocols = { path = "../../window-protocols" }
 # The window server's color filter matrices, which the golden images take.
 screen-colors = { path = "../../screen-colors", optional = true }
+# The window server's frames, which stand in a test's pictures and in the
+# preview where the system's Terminal would be.
+window-frame = { path = "../../window-frame", optional = true }
 
 [target.'cfg(not(target_os = "radix"))'.dependencies]
 # The time zone of the developer's computer, for an app that runs there.

@@ -148,7 +148,7 @@ impl PageTree {
             Action::SetValue(value) => (Does::SetValue, value.to_string()),
             Action::SetText(text) => (Does::SetValue, text.clone()),
             Action::SetSelection(range) => (Does::SetSelection, spots(&told.lines, range)),
-            Action::Play | Action::Pause | Action::ShowTable => return None,
+            Action::Play | Action::Pause | Action::ShowTable | Action::Tick => return None,
         };
         Some(Ask::Act { node: told.id, action: does as u32, argument })
     }

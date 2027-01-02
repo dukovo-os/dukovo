@@ -193,6 +193,10 @@ pub enum Standard {
     NextProblem,
     /// `code.previous-problem`.
     PreviousProblem,
+    /// `code.next-change`.
+    NextChange,
+    /// `code.previous-change`.
+    PreviousChange,
     /// `code.show-details`.
     ShowDetails,
     /// `media.play`.
@@ -282,7 +286,7 @@ struct Entry {
 
 /// Every standard command, in the order of the enum, so that a command's
 /// discriminant is its index.
-const ENTRIES: [Entry; 113] = [
+const ENTRIES: [Entry; 115] = [
     Entry { standard: Standard::Quit, group: StandardGroup::App, id: "app.quit", icon: None },
     Entry {
         standard: Standard::NewWindow,
@@ -756,6 +760,18 @@ const ENTRIES: [Entry; 113] = [
         icon: None,
     },
     Entry {
+        standard: Standard::NextChange,
+        group: StandardGroup::Code,
+        id: "code.next-change",
+        icon: None,
+    },
+    Entry {
+        standard: Standard::PreviousChange,
+        group: StandardGroup::Code,
+        id: "code.previous-change",
+        icon: None,
+    },
+    Entry {
         standard: Standard::ShowDetails,
         group: StandardGroup::Code,
         id: "code.show-details",
@@ -889,7 +905,7 @@ const ENTRIES: [Entry; 113] = [
 ];
 
 /// Every standard command, in the order of the enum.
-const ALL: [Standard; 113] = [
+const ALL: [Standard; 115] = [
     Standard::Quit,
     Standard::NewWindow,
     Standard::Close,
@@ -977,6 +993,8 @@ const ALL: [Standard; 113] = [
     Standard::DeleteLine,
     Standard::NextProblem,
     Standard::PreviousProblem,
+    Standard::NextChange,
+    Standard::PreviousChange,
     Standard::ShowDetails,
     Standard::Play,
     Standard::Pause,

@@ -7,7 +7,7 @@
 use std::ops::Range;
 
 use crate::fields::{Fields, Malformed, put_offset, put_range};
-use crate::{FOLDS_MAX, Language, SHOWN_MAX, SPANS_MAX, Span, TEXT_MAX, Token};
+use crate::{Answer, FOLDS_MAX, Language, Question, SHOWN_MAX, SPANS_MAX, Span, TEXT_MAX, Token};
 
 /// The bytes of a [`Replace`] without its text, of a [`Span`] and of a fold.
 const REPLACE_BYTES: usize = 12;
@@ -69,6 +69,14 @@ pub enum ToParser<'a> {
         /// The part, by the last state that was told.
         range: Range<usize>,
     },
+    /// Something is asked of the whole text, once. The answer is about the
+    /// state that was told last.
+    Ask {
+        /// The number of the text.
+        document: u32,
+        /// What is asked.
+        question: Question,
+    },
     /// The text is needed no more.
     Close {
         /// The number of the text.
@@ -117,6 +125,7 @@ impl<'a> ToParser<'a> {
             4 => ToParser::Folds { document },
             5 => ToParser::Around { document, range: fields.range()? },
             6 => ToParser::Close { document },
+            7 => ToParser::Ask { document, question: Question::read(&mut fields)? },
             _ => return Err(Malformed),
         };
         fields.end()?;
@@ -154,6 +163,10 @@ impl<'a> ToParser<'a> {
                 put_range(out, range);
             }
             ToParser::Close { document } => start(out, 6, *document),
+            ToParser::Ask { document, question } => {
+                start(out, 7, *document);
+                out.push(*question as u8);
+            }
         }
     }
 
@@ -228,6 +241,15 @@ pub enum FromParser {
         range: Range<usize>,
         /// What is around it.
         around: Around,
+    },
+    /// What was asked of the whole text.
+    Answered {
+        /// The number of the text.
+        document: u32,
+        /// The state it was read in.
+        revision: u64,
+        /// The answer.
+        answer: Answer,
     },
     /// The text gets no colors any more.
     Refused {
@@ -306,6 +328,10 @@ impl FromParser {
                 FromParser::Refused { document, why: *why }
             }
             5 => FromParser::Working,
+            6 => {
+                let revision = fields.long()?;
+                FromParser::Answered { document, revision, answer: Answer::read(&mut fields)? }
+            }
             _ => return Err(Malformed),
         };
         fields.end()?;
@@ -352,6 +378,11 @@ impl FromParser {
                 out.push(*why as u8);
             }
             FromParser::Working => start(out, 5, 0),
+            FromParser::Answered { document, revision, answer } => {
+                start(out, 6, *document);
+                out.extend(revision.to_le_bytes());
+                answer.write(out);
+            }
         }
     }
 }
@@ -364,6 +395,7 @@ fn start(out: &mut Vec<u8>, kind: u8, document: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Defined, Item, List, Names, Structure};
 
     fn bytes(write: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
         let mut out = Vec::new();
@@ -389,6 +421,9 @@ mod tests {
             ToParser::Folds { document: 7 },
             ToParser::Around { document: 7, range: 3..3 },
             ToParser::Close { document: 7 },
+            ToParser::Ask { document: 7, question: Question::Structure },
+            ToParser::Ask { document: 7, question: Question::Names },
+            ToParser::Ask { document: 7, question: Question::Errors },
         ]
     }
 
@@ -400,6 +435,15 @@ mod tests {
             range: 5..5,
             around: Around { node, brackets },
         };
+        let answered = |answer| FromParser::Answered { document: 1, revision: 3, answer };
+        let item = |start| Item { range: start..start + 9, key: start + 2..start + 4 };
+        let lists = vec![
+            List { items: vec![item(0), item(9)], ordered: false, separator: None },
+            List { items: vec![item(3)], ordered: true, separator: Some(',') },
+        ];
+        let defined =
+            vec![Defined { at: 1..3, within: Some(0..0) }, Defined { at: 3..4, within: None }];
+        let names = Names { defined, used: vec![3..4, 7..9] };
         vec![
             FromParser::Colored {
                 document: 1,
@@ -414,6 +458,10 @@ mod tests {
             around(Some(1..9), Some((1..2, 8..9))),
             FromParser::Refused { document: 1, why: NoColors::OutOfStep },
             FromParser::Working,
+            answered(Answer::none(Question::Structure)),
+            answered(Answer::Structure(Some(Structure { lists, errors: 2 }))),
+            answered(Answer::Names(Some(names))),
+            answered(Answer::Errors(Some(3))),
         ]
     }
 

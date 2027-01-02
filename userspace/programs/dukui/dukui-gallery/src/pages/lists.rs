@@ -6,10 +6,14 @@
 use std::cmp::Reverse;
 use std::time::Duration;
 
+use dukui::graph::{Lanes, LanesBuilder, graph_cell};
 use dukui::icon;
 use dukui::prelude::*;
 use dukui::serde::{Deserialize, Serialize};
-use dukui::{Need, Paged, Ranges, Sorts, TableColumn, paged_list, paged_table, table_copy};
+use dukui::time::{Date, Time};
+use dukui::{
+    Need, Paged, Ranges, Sorts, TableColumn, TickState, paged_list, paged_table, table_copy,
+};
 
 use crate::code::LookCommand;
 
@@ -32,6 +36,13 @@ pub struct Lists {
     marked: Ranges,
     /// The names that the person can change.
     names: Vec<String>,
+    /// The lanes of a made-up history.
+    lanes: Lanes,
+    /// The files that have their tick box on.
+    ticked: Vec<u32>,
+    /// The steps of the made-up history that are undone.
+    undone: Vec<u32>,
+    chosen_step: Selection<u32>,
 }
 
 /// How many lines the record has.
@@ -57,8 +68,28 @@ impl Default for Lists {
             record,
             marked: Ranges::new(),
             names: FILES.map(|file| file.name.to_owned()).to_vec(),
+            lanes: history(),
+            ticked: vec![1],
+            undone: vec![2],
+            chosen_step: Selection::default(),
         }
     }
+}
+
+/// A made-up history: two branches beside the main line, which the rows 1,
+/// 2, 5 and 6 are on.
+fn history() -> Lanes {
+    let parents: [&[usize]; 7] = [&[3], &[2, 4], &[5], &[5], &[5], &[6], &[]];
+    let mut builder = LanesBuilder::new().kept_lanes(1);
+    for (row, parents) in parents.into_iter().enumerate() {
+        let parents = parents.iter().map(|&parent| Some(parent));
+        if [1, 2, 5, 6].contains(&row) {
+            builder.push_in(0, parents);
+        } else {
+            builder.push(parents);
+        }
+    }
+    builder.finish()
 }
 
 #[derive(Commands)]
@@ -103,6 +134,16 @@ pub enum ListsCommand {
     },
     /// Copies the files as a table.
     Copy,
+    /// Ticks files, or takes their ticks away.
+    #[command(internal)]
+    Ticked(Keys<u32>, bool),
+    /// Undoes a step.
+    UndoStep(u32),
+    /// Does an undone step again.
+    RedoStep(u32),
+    /// Selects a step.
+    #[command(internal)]
+    Step(SelectionChange<u32>),
 }
 
 /// A file of the small app: its icon, name, caption, size and date.
@@ -269,6 +310,68 @@ impl Lists {
     fn copy(&self, cx: &mut Cx<Lists>) {
         let rows = self.names.iter().zip(FILES);
         cx.copy(table_copy(rows.map(|(name, file)| [name.clone(), file.kilobytes.to_string()])));
+    }
+
+    fn changes(&self) -> Keys<u32> {
+        (0..7).collect()
+    }
+
+    // ANCHOR: graph
+    fn change_of(&self, &number: &u32) -> Element<ListsCommand> {
+        let row = number as usize;
+        let cell = graph_cell(&self.lanes, row);
+        let cell = match row {
+            0 => cell.pending(),
+            1 => cell.current(),
+            _ => cell,
+        };
+        row![cell, text(t!("lists-change", number = number)).single_line()].into_element()
+    }
+    // ANCHOR_END: graph
+
+    // ANCHOR: steps
+    /// The app keeps the steps, newest first.
+    #[allow(clippy::unused_self, reason = "a list's items come from a method")]
+    fn steps(&self) -> Keys<u32> {
+        (0..3).collect()
+    }
+
+    fn step(&self, &step: &u32) -> Element<ListsCommand> {
+        let (Some(today), Some(before)) = (Date::new(2027, 1, 1), Date::new(2026, 12, 31)) else {
+            return Element::empty();
+        };
+        let now = today.at(Time::new(21, 41));
+        let (icon, title, at) = match step {
+            0 => ("user-trash", t!("lists-step-deleted"), today.at(Time::new(21, 38))),
+            1 => ("document-save", t!("lists-step-sent"), today.at(Time::new(9, 24))),
+            _ => ("folder", t!("lists-step-moved"), before.at(Time::new(8, 40))),
+        };
+        let row = step_row(icon, title).detail(t!("lists-step-files")).at(at, now);
+        match step {
+            // What others have cannot be taken back, and the row says so.
+            1 => row.kept(t!("lists-step-kept")),
+            _ if self.undone.contains(&step) => row.undone(ListsCommand::RedoStep(step)),
+            _ => row.undo(ListsCommand::UndoStep(step)),
+        }
+        .into_element()
+    }
+
+    /// The list, what it shows while there is nothing, and below it what
+    /// undoing the chosen step would do.
+    fn steps_list(&self) -> Element<ListsCommand> {
+        let steps = list(Lists::steps, Lists::step)
+            .selection(&self.chosen_step, ListsCommand::Step)
+            .single()
+            .empty(status_page("edit-undo", t!("lists-no-steps")))
+            .accessible_name(t!("lists-steps"))
+            .height(Length::Fixed(168.0));
+        let foot = self.chosen_step.first().map(|_| text(t!("lists-step-foot")));
+        col![steps, foot].spacing(Space::Related)
+    }
+    // ANCHOR_END: steps
+
+    fn tick_of(&self, n: &u32) -> TickState {
+        if self.ticked.contains(n) { TickState::On } else { TickState::Off }
     }
 
     fn nothing(&self) -> Keys<u32> {
@@ -446,6 +549,23 @@ impl Component for Lists {
                 .height(Length::Fixed(112.0)),
             ),
             shown(
+                t!("caption-graph"),
+                list(Lists::changes, Lists::change_of)
+                    .accessible_name(t!("lists-graph"))
+                    .height(Length::Fixed(136.0)),
+            ),
+            shown(
+                t!("caption-ticks"),
+                // ANCHOR: ticks
+                list(Lists::items, |_: &Lists, n: &u32| text(file_name(*n)))
+                    .ticks(Lists::tick_of, ListsCommand::Ticked)
+                    .row_name(|_: &Lists, n: &u32| file_name(*n))
+                    .accessible_name(t!("lists-ticks"))
+                    .height(Length::Fixed(112.0)),
+                // ANCHOR_END: ticks
+            ),
+            shown(t!("caption-undo-steps"), self.steps_list()),
+            shown(
                 t!("caption-empty"),
                 list(Lists::nothing, |_: &Lists, n: &u32| row_of(*n))
                     .row_name(|_: &Lists, n: &u32| file_name(*n))
@@ -475,6 +595,15 @@ impl Component for Lists {
             ListsCommand::Marked(marked) => self.marked = marked,
             ListsCommand::Rename { file, name } => self.names[file as usize] = name,
             ListsCommand::Copy => self.copy(cx),
+            ListsCommand::UndoStep(step) => self.undone.push(step),
+            ListsCommand::RedoStep(step) => self.undone.retain(|undone| *undone != step),
+            ListsCommand::Step(change) => self.chosen_step.apply(change),
+            ListsCommand::Ticked(files, on) => {
+                self.ticked.retain(|file| !files.contains(file));
+                if on {
+                    self.ticked.extend(files.iter().copied());
+                }
+            }
             ListsCommand::Sort(sorts) => {
                 self.sorts = sorts;
                 let mut files: Vec<u32> = self.files.iter().copied().collect();

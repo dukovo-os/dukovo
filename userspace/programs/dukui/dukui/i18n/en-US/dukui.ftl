@@ -21,6 +21,7 @@ dukui-refused-open-manual = The manual opens only for what the person does in th
 dukui-refused-open-tool = A tool of the system opens only for what the person does in the app.
 dukui-refused-show-in-folder = A file is shown in its folder only for what the person does in the app.
 dukui-refused-capture = Only the person can have the screen captured. Ask them to start it in the app themselves.
+dukui-refused-terminal = Only the person can open Terminal or put a line in it. Ask them to do it in the app themselves.
 
 # The standard commands' labels (section 9.6), which an app's standard command takes.
 
@@ -111,6 +112,8 @@ dukui-standard-code-move-line-down = Move Line Down
 dukui-standard-code-delete-line = Delete Line
 dukui-standard-code-next-problem = Next Problem
 dukui-standard-code-previous-problem = Previous Problem
+dukui-standard-code-next-change = Next Change
+dukui-standard-code-previous-change = Previous Change
 dukui-standard-code-show-details = Show Details
 dukui-standard-media-play = Play
 dukui-standard-media-pause = Pause
@@ -850,13 +853,15 @@ dukui-hidden-turns-order = Sign that turns the order of the letters around
 dukui-hidden-filler = Letter that shows nothing
 dukui-hidden-invisible = Invisible character
 
-# The find bar of a code editor (section 14.9). The names of its parts are
-# on its buttons where they have room, and are what the screen reader says.
+# The find bar of a code editor (section 14.9), and of a view of two versions
+# of a text. The names of its parts are on its buttons where they have room,
+# and are what the screen reader says.
 dukui-find-words = Find
 dukui-find-case = Match case
 dukui-find-whole = Whole words
 dukui-find-pattern = Pattern
 dukui-find-within = In the selection
+dukui-find-changes = In changes only
 dukui-find-previous = Previous match
 dukui-find-next = Next match
 dukui-find-close = Close
@@ -962,6 +967,42 @@ dukui-list-section-items =
 # stays, faint, and the screen reader says this after its name.
 
 dukui-list-row-ended = No longer there
+
+# What the screen reader says after the name of a row whose tick box is
+# empty; a ticked one it says is checked.
+
+dukui-tick-off = Not checked
+
+# What the screen reader offers to do with the tick box of a row that opens
+# when it is pressed.
+
+dukui-tick-row = Check
+dukui-untick-row = Uncheck
+
+# What the screen reader says a press does on a chip with a cross: one
+# thing a search is narrowed to, which a press takes away.
+
+dukui-chip-remove = Remove
+
+# In the row of a step of a history that the person took back, before the
+# button that does it again.
+
+dukui-step-undone = Undone
+
+# Two pictures compared, as a file before and after a change.
+
+dukui-compare-before = Before
+dukui-compare-after = After
+dukui-compare-line = Line between before and after
+dukui-compare-differs = { $percent } differs
+# $percent is 1 percent, as the person writes it.
+dukui-compare-little = Less than { $percent } differs
+dukui-compare-same = Nothing differs
+dukui-compare-working = Comparing…
+# $most is how many millions of pixels are compared at most: 64.
+dukui-compare-too-large = Too large to compare: over { $most } megapixels
+dukui-compare-sizes =
+    Before { $before-width } × { $before-height } pixels, after { $after-width } × { $after-height } pixels
 
 # In the row of a list that is read a part at a time, where the part could
 # not be read, before a button that tries it again.
@@ -1212,6 +1253,30 @@ dukui-file-damaged = The disk could not read the file.
 dukui-file-newer = A newer version of the app wrote the file, so this one leaves it as it is.
 dukui-file-failed = The file could not be used.
 dukui-file-busy = Another one was asked for just before. Wait a moment, and try again.
+
+# Why an app does not work in a folder that the person chose for it, as it asks
+# for the folder again. What is needed is something that the person can do.
+
+dukui-in-place-home = Your whole home folder holds your keys and settings. Choose a folder inside it.
+dukui-in-place-keys = This folder holds keys, or files that programs start from. Choose another, or one in it that has none.
+dukui-in-place-system = This folder belongs to the system or to another app. Choose a folder of your own.
+dukui-in-place-link = A link is in its place. Choose the folder it leads to.
+dukui-in-place-drive = This folder is on a drive that can be unplugged, or on another computer. Copy it to this computer first.
+dukui-in-place-hidden = This folder, or one that it is in, has characters in its name that cannot be seen. Rename that one first.
+dukui-in-place-other-name = A file in this folder is also one of your keys or settings, under a second name. Choose another folder.
+dukui-in-place-too-large = This folder holds too many files to look through. Choose a folder inside it.
+dukui-in-place-to-read = The app may only read this folder. Let it change the folder in Settings first.
+dukui-in-place-around = The app has a folder inside this one already. Choose a folder beside it, or that one.
+dukui-in-place-moved = The folder is not there anymore, or you took it back. Choose it again.
+dukui-in-place-too-many = The app works in as many folders as it can have. Take one back in Settings first.
+dukui-in-place-at-terminal = The app was started at a terminal. Start it from the desktop to work in a folder.
+dukui-in-place-failed = The app could not be given this folder. Try it again.
+
+# Git's settings, which an app reads with the person's permission: why it got
+# none.
+dukui-git-settings-denied = You do not let this app read your name and email from Git’s settings.
+dukui-git-settings-unreadable = Git’s settings cannot be read.
+dukui-git-settings-unavailable = This system cannot read Git’s settings for an app.
 
 # Files that an administrator saves (section 20.6): why one was not, and why
 # the program that reads a file did not check a text.
@@ -1611,6 +1676,7 @@ dukui-inspector-because-clipboard = Rebuilt because the clipboard changed
 dukui-inspector-because-power = Rebuilt because the power changed
 dukui-inspector-because-network = Rebuilt because the network changed
 dukui-inspector-because-permission = Rebuilt because a permission changed
+dukui-inspector-because-terminal = Rebuilt because what there is of a Terminal changed
 dukui-inspector-because-memory = Rebuilt because memory was given back
 dukui-inspector-because-windows = Rebuilt because a window opened or closed
 dukui-inspector-because-stored = Rebuilt because what the app stores changed
@@ -2320,6 +2386,23 @@ dukui-capture-not-allowed = The app may not capture the screen. You can allow it
 dukui-capture-gone = What was captured before is no longer there. Pick again.
 dukui-capture-failed = The system could not make a picture of it.
 
+# Terminal in a place of an app's window (`terminal_pane`): its name, how the screen reader's user gets there, and why none shows.
+
+dukui-terminal = Terminal
+dukui-terminal-reach = Press Control+` to go to it
+# What the system quotes as the app's own words where it asks whether the app may show Terminal.
+dukui-terminal-ask = Terminal opens in the folder { $folder }.
+dukui-terminal-own-window = Terminal is in its own window
+dukui-terminal-too-small = There is too little room here for Terminal
+dukui-terminal-not-allowed = The app may not show Terminal. You can allow it in Settings.
+dukui-terminal-no-folder = Terminal does not open in this folder
+dukui-terminal-too-many = The app has too many Terminals open. Close one first.
+dukui-terminal-not-here = This system shows no Terminal in an app's window
+dukui-terminal-not-now = Terminal did not open. Press the button again.
+dukui-terminal-failed = Terminal did not start
+# What stands in its place in the preview of an app, where no Terminal is.
+dukui-terminal-stands-here = Terminal shows here on Dukovo
+
 # A web page in an app's window (`web_view`).
 
 # Why a standard command can't run on a page.
@@ -2394,3 +2477,201 @@ dukui-web-open-link = Open link
 dukui-web-copy-link = Copy link
 dukui-web-copy-picture = Copy picture
 dukui-web-save-picture = Save picture as
+
+# A row's piece of a graph of lines, as the screen reader says it: its lane, and where lines part and join.
+
+dukui-graph-lane = Lane { $lane }.
+dukui-graph-newest = Nothing above leads here.
+dukui-graph-start = The history begins here.
+dukui-graph-merge =
+    { $count ->
+        [one] Merge of { $count } line.
+       *[other] Merge of { $count } lines.
+    }
+dukui-graph-parting =
+    { $count ->
+        [one] { $count } line parts here.
+       *[other] { $count } lines part here.
+    }
+dukui-graph-joins = Joins another line.
+dukui-graph-cut = Goes on outside what is shown.
+dukui-graph-pending = Not done yet.
+dukui-graph-current = You are here.
+dukui-graph-sentences = { $first } { $second }
+# The number of lines that run together at the graph's edge. The invisible
+# left-to-right mark keeps the plus before the number in every direction.
+dukui-graph-more = ‎+{ $count }
+
+# Two versions of a text, and what came and went between them.
+# What the screen reader says of all of it after its name.
+dukui-diff-count = { $added ->
+    [one] { $added } line added
+   *[other] { $added } lines added
+}, { $removed ->
+    [one] { $removed } removed
+   *[other] { $removed } removed
+}
+# Unchanged lines that are folded.
+dukui-diff-same-lines = { $lines ->
+    [one] { $lines } line is the same
+   *[other] { $lines } lines are the same
+}
+# In the heading of a part: how many lines before it are left out. A press on
+# it shows them, which the screen reader says.
+dukui-diff-left-out = { $lines ->
+    [one] { $lines } line left out
+   *[other] { $lines } lines left out
+}
+dukui-diff-show-left-out = { $lines ->
+    [one] Show { $lines } line left out
+   *[other] Show { $lines } lines left out
+}
+# What opens some lines of a fold: those that then stand above the fold, those
+# below it, or all.
+dukui-diff-show-above = Show { $lines } Above
+dukui-diff-show-below = Show { $lines } Below
+dukui-diff-show-all = Show All
+# What the screen reader says of a line before its words, and then whether it
+# is ticked: "Line 42, removed, let tide = low(4);, in the commit".
+dukui-diff-line = Line { $line }
+dukui-diff-line-added = Line { $line }, added
+dukui-diff-line-removed = Line { $line }, removed
+dukui-diff-line-moved-away = Line { $line }, removed, moved to line { $other }
+dukui-diff-line-moved-here = Line { $line }, added, moved from line { $other }
+dukui-diff-blank = blank
+# After a line's words: letters in it that do not show, such as a space of no
+# width or a sign that turns the order of the letters around.
+dukui-diff-hidden = { $count ->
+    [one] { $count } character that does not show
+   *[other] { $count } characters that do not show
+}
+# Beside the last line of a text that does not end it as the others.
+dukui-diff-no-line-end = no line end
+# A change that the person goes to, with its lines.
+dukui-diff-change-added = { $count ->
+    [one] Added, line { $first }
+   *[other] Added, lines { $first } to { $last }
+}
+dukui-diff-change-removed = { $count ->
+    [one] Removed, line { $first }
+   *[other] Removed, lines { $first } to { $last }
+}
+dukui-diff-change-changed = { $count ->
+    [one] Changed, line { $first }
+   *[other] Changed, lines { $first } to { $last }
+}
+# Why there is no other change to go to, and no box to tick.
+dukui-diff-no-changes = Nothing changed.
+dukui-diff-last-change = This is the last change.
+dukui-diff-first-change = This is the first change.
+dukui-diff-nothing-to-tick = These lines did not change.
+
+# A merge: what two sides made of a text, and the result. A side is called by
+# the name that the app gives it, as that of its branch. These are for one
+# without a name, alone on a button and in the middle of a sentence; Ctrl+1 and
+# Ctrl+2 take them.
+dukui-merge-the-one = Side 1
+dukui-merge-the-other = Side 2
+dukui-merge-before = Before
+# The list of the lines of both sides, for the screen reader.
+dukui-merge-sides = { $one } and { $other }
+# Where a place stands that both sides changed.
+dukui-merge-place-open = Place { $number } of { $count } needs you
+dukui-merge-place-look-over = Look over place { $number } of { $count }
+dukui-merge-place-settled = Place { $number } of { $count }
+dukui-merge-place-how = { $place }: { $how }
+dukui-merge-count = { $open ->
+    [0] No place needs you
+    [one] { $open } place needs you
+   *[other] { $open } places need you
+}, { $look-over ->
+    [one] { $look-over } to look over
+   *[other] { $look-over } to look over
+}
+# The rules that fill a place in, each in one sentence.
+dukui-merge-rule-same-change = Both sides made the same change
+dukui-merge-rule-only-spaces = One side changed only spaces, and the other one's words are in
+dukui-merge-rule-neighbors = The sides changed lines beside each other
+dukui-merge-rule-words = The sides changed different words of the same line
+dukui-merge-rule-list = Both sides added to a list whose order makes no difference
+dukui-merge-rule-moved = One side moved these lines and the other changed them
+# How the lines of a place came into the result.
+dukui-merge-only = only { $side } changed it
+# The same at the start of a sentence.
+dukui-merge-only-alone = Only { $side } changed it
+dukui-merge-settled-by = { $who }: { $how }
+dukui-merge-took = { $side }
+dukui-merge-took-both = both
+dukui-merge-took-both-from = both, { $side } first
+dukui-merge-took-neither = neither
+dukui-merge-took-lines = { $count ->
+    [one] { $count } line you ticked
+   *[other] { $count } lines you ticked
+}
+dukui-merge-you-typed = you typed it
+dukui-merge-and-typed = { $how }, and you typed
+dukui-merge-change-it = Change it
+dukui-merge-bar-change = { $words }. Change it
+# The row of answers.
+dukui-merge-answers = Answers
+dukui-merge-take = Take
+dukui-merge-both = Both
+dukui-merge-neither = Neither
+dukui-merge-taken = { $answer }, taken
+dukui-merge-accept = Accept
+dukui-merge-accept-all = Accept All Like This
+dukui-merge-solve-it = Solve It Myself
+dukui-merge-show-before = Show What It Was Before
+dukui-merge-hide-before = Hide What It Was Before
+dukui-merge-warning = Look twice
+# Two operators as they stand in the code, such as “||” and “&&”.
+dukui-merge-mixed-operators = “{ $looser }” and “{ $tighter }” come together here. Parentheses may be needed to mean what each side meant.
+# Over the result.
+dukui-merge-result = Result
+dukui-merge-previous = Previous
+dukui-merge-next = Next
+dukui-merge-was-before = Was before
+dukui-merge-nothing-before = Nothing was here before
+dukui-merge-has-nothing = { $side } has nothing here
+dukui-merge-more-lines = { $count ->
+    [one] and { $count } more line
+   *[other] and { $count } more lines
+}
+# What the screen reader says of a line before its words, and then whether it is
+# in the result: "moon-phases, line 23, changed, let tide = low(4);, taken".
+dukui-merge-line-same = Line { $line }
+dukui-merge-line = { $side }, line { $line }
+dukui-merge-line-changed = { $side }, line { $line }, changed
+dukui-merge-line-taken = taken
+dukui-merge-line-taken-as = taken, number { $number }
+dukui-merge-nothing-to-tick = Nothing needs you in these lines.
+# What the screen reader says once a place is answered.
+dukui-merge-answered = Place { $number }: { $how }
+dukui-merge-news = { $open ->
+    [0] { $words }. No place needs you.
+    [one] { $words }. { $open } place needs you.
+   *[other] { $words }. { $open } places need you.
+}
+# Why there is no other place to go to, and nothing to answer.
+dukui-merge-no-places = Nothing here needs you.
+dukui-merge-no-place-here = Go to a place first.
+dukui-merge-last-place = No other place below needs you.
+dukui-merge-first-place = No other place above needs you.
+
+# The sheet of a sign-in with a code (code_sheet): a server gave a short code,
+# which the person enters on that server's page in their own browser.
+
+dukui-code-title = Sign in with a code
+# { $page } is the address of the page, such as "https://example.org/device".
+dukui-code-asks = Open { $page } in your browser and enter this code:
+# The code as the screen reader says it, each sign by itself: "Code: W D J B
+# hyphen M J H T".
+dukui-code-spelled = Code: { $code }
+dukui-code-signs = { $before } hyphen { $after }
+dukui-code-open-page = Open the Page
+dukui-code-copy = Copy the Code
+dukui-code-copied = Copied
+dukui-code-waits = Waiting for you in the browser
+# { $time } is how long the code is good for: "14:32", or in words.
+dukui-code-left = { $time } left
+dukui-code-ran-out = This code ran out. Cancel, and start the sign-in again for another one.

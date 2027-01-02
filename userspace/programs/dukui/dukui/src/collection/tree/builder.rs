@@ -24,6 +24,7 @@ use super::super::moves::Move;
 use super::super::selecting::Selecting;
 use super::super::selection::{Selection, SelectionChange};
 use super::super::source::{Activate, IntoItems, Items, ItemsMethod, Source};
+use super::super::ticks::{TickState, Ticks};
 use super::super::visible::Visible;
 use super::children::{ChildrenMethod, IntoTreeChildren, TreeAnswer};
 use super::flatten::{Node, Shape};
@@ -114,6 +115,7 @@ where
         row_name: None,
         selection: None,
         selecting: Selecting::new(),
+        ticks: None,
         single: false,
         letters_act: false,
         on_activate: None,
@@ -198,6 +200,23 @@ where
         make: impl Fn(SelectionChange<K>) -> T::Command + 'static,
     ) -> Self {
         self.source.inner.selection = Some((selection.clone(), Rc::new(make)));
+        self
+    }
+
+    /// Puts a tick box at the start of each row, as a list's `.ticks`. A
+    /// folder shows what the items without children under it say together,
+    /// partly where they differ, and ticking it ticks them: the command has
+    /// their keys, not the folder's. A folder that is empty or not loaded, or
+    /// has more than 100,000 items under it, is ticked by its own key, which
+    /// then stands for what is in it. A drag or a range over an open folder
+    /// takes the rows it goes over and not the rest of the folder.
+    #[must_use]
+    pub fn ticks(
+        mut self,
+        state_of: impl Fn(&T, &K) -> TickState + 'static,
+        make: impl Fn(Keys<K>, bool) -> T::Command + 'static,
+    ) -> Self {
+        self.source.inner.ticks = Some(Ticks::new(state_of, make));
         self
     }
 
@@ -431,6 +450,7 @@ where
         });
         inner.selection = given.selection;
         inner.selecting = given.selecting;
+        inner.ticks = given.ticks;
         inner.single = given.single;
         inner.letters_act = given.letters_act;
         inner.on_activate = given.on_activate;

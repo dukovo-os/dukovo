@@ -93,6 +93,18 @@ impl Runtime {
         &self.tasks.inbox().sends
     }
 
+    /// Git's settings as a test has them.
+    #[cfg(feature = "testing")]
+    pub(crate) fn git_double(&self) -> &crate::testing::GitDouble {
+        &self.tasks.inbox().git
+    }
+
+    /// What an app has no more, as a test has it.
+    #[cfg(feature = "testing")]
+    pub(crate) fn back_double(&self) -> &crate::testing::BackDouble {
+        &self.tasks.inbox().back
+    }
+
     pub(crate) fn recorder(&self) -> Option<&Recorder> {
         self.recorder.as_deref()
     }

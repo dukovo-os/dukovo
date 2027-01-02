@@ -586,7 +586,8 @@ impl Window {
         let mut damage = sampled.rects();
         let mut rects: Vec<Rect> = damage.iter().copied().map(platform_rect).collect();
         let configure = frame.as_ref().and_then(|frame| frame.configure);
-        let committed = !damage.is_empty() || configure.is_some();
+        let panes = frame.as_ref().map_or(&[][..], |frame| &frame.panes);
+        let committed = !damage.is_empty() || configure.is_some() || !panes.is_empty();
         // A frame the UI thread built is recorded though it commits
         // nothing, as one that never shows: the UI thread plans its next
         // frame after this one has shown or never will (`Planner::heard`).
@@ -617,7 +618,8 @@ impl Window {
                 rects = told(&damage, size).into_iter().map(platform_rect).collect();
             }
             let covers = composer.covers();
-            let commit = Commit { number: self.number, damage: &rects, configure, scale, covers };
+            let commit =
+                Commit { number: self.number, damage: &rects, configure, scale, covers, panes };
             if let Err(error) = drawn.and_then(|()| presenter.commit(self.id, &commit)) {
                 // The composer has what changed; the next frame draws all
                 // of it, and answers the configure.

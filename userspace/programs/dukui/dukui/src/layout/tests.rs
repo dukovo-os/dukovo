@@ -130,6 +130,52 @@ fn the_ends_of_a_line_go_beneath_each_other_where_it_has_no_room_for_both() {
 }
 
 #[test]
+fn a_line_shown_again_as_it_was_is_not_laid_out_again() {
+    let parts = || [probe(50.0, 10.0), probe(30.0, 20.0)];
+    let ends = || -> E {
+        let [start, end] = parts();
+        row_ends(start, end)
+    };
+    let wrapped = || -> E { wrap![probe(50.0, 10.0), probe(30.0, 20.0)] };
+    let fitting = || -> E { first_fit(parts()) };
+    let views: [(&str, &dyn Fn() -> E); 3] =
+        [("row_ends", &ends), ("wrap", &wrapped), ("first_fit", &fitting)];
+    for (name, view) in views {
+        let mut window = shown(&view(), 100.0, 100.0);
+        window.show(&view().node);
+        assert!(!window.needs_layout(), "{name}");
+    }
+}
+
+#[test]
+fn what_only_changes_its_order_is_laid_out_however_deep_it_lies() {
+    type View<'a> = &'a dyn Fn([usize; 3]) -> E;
+    let tiles = |order: [usize; 3]| crate::row(order.map(|key| probe(10.0, 10.0).key(key)));
+    let bare = |order| -> E { tiles(order) };
+    let deep = |order| -> E { col![col![tiles(order)]] };
+    let ends = |order| -> E { col![row_ends(tiles(order), probe(5.0, 5.0))] };
+    let fitting = |order| -> E { col![first_fit([tiles(order), probe(5.0, 5.0)])] };
+    let views: [(&str, &[usize], View<'_>); 4] = [
+        ("bare", &[], &bare),
+        ("in columns", &[0, 0], &deep),
+        ("row_ends", &[0, 0], &ends),
+        ("first_fit", &[0, 0], &fitting),
+    ];
+    for (name, path, view) in views {
+        let lefts = |window: &WindowTree| {
+            let row = window.node(path).expect("the path names the row");
+            row.children.iter().map(|tile| tile.place.left()).collect::<Vec<_>>()
+        };
+        let mut window = shown(&view([0, 1, 2]), 100.0, 100.0);
+        let before = lefts(&window);
+        window.show(&view([2, 0, 1]).node);
+        assert!(window.needs_layout(), "{name}");
+        window.layout(Size::new(100.0, 100.0));
+        assert_eq!(lefts(&window), before, "{name}: each tile is where its new place is");
+    }
+}
+
+#[test]
 fn the_first_version_that_has_room_shows_across_the_whole_width() {
     let tools = |width: f64| {
         let ends = |start, end| row![probe(start, 10.0), spacer(), probe(end, 10.0)].spacing(0.0);

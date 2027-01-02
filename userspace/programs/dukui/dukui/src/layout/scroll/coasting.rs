@@ -21,6 +21,11 @@
 //! ([`Coasting::shifted`]), and where an end of the content comes nearer,
 //! the motion rests at it ([`Coasting::held_to`]). A list and a plain scroll both scroll this way,
 //! each with its own offset and limit.
+//!
+//! What the window server draws in a place of the content, as a Terminal, is
+//! laid by what a frame says. Content with such a place goes by frames
+//! ([`Coasting::go_by_frames`]): each says where it is, and the render thread
+//! moves it by no motion of its own, which would leave the place behind.
 
 use std::cell::Cell;
 use std::time::Duration;
@@ -91,6 +96,9 @@ pub(crate) struct Coasting {
     sent: Cell<Option<f64>>,
     /// The device pixels to a logical pixel at the last paint.
     scale: Cell<f64>,
+    /// Whether each frame says where the content is, and the render thread
+    /// moves it by nothing else.
+    by_frames: bool,
 }
 
 impl Default for Coasting {
@@ -104,6 +112,7 @@ impl Default for Coasting {
             followed: 0,
             sent: Cell::new(None),
             scale: Cell::new(1.0),
+            by_frames: false,
         }
     }
 }
@@ -196,6 +205,19 @@ impl Coasting {
         }
     }
 
+    /// Whether each frame says where the content is from now on, which is at
+    /// `offset`, or the render thread has its motions. One that runs goes on
+    /// from there either way.
+    pub(crate) fn go_by_frames(&mut self, by_frames: bool, offset: f64) {
+        if std::mem::replace(&mut self.by_frames, by_frames) == by_frames || by_frames {
+            return;
+        }
+        if let Some((motion, target)) = self.kinetic.motion().zip(self.kinetic.target()) {
+            let velocity = self.speed;
+            self.released.set(Some(Released { motion, from: offset, target, velocity }));
+        }
+    }
+
     /// How the scroll moved since the last paint, as the render thread is
     /// told it, from the offset the UI thread knows in logical pixels at
     /// `scale` device pixels each: a lift's motion, from where the fingers
@@ -206,6 +228,13 @@ impl Coasting {
     pub(crate) fn change(&self, offset: f64, scale: f64) -> Scrolled {
         self.scale.set(scale);
         let device = offset * scale;
+        if self.by_frames {
+            self.released.set(None);
+            self.stop.set(None);
+            self.shift.take();
+            let is_there = self.sent.replace(Some(device)) == Some(device);
+            return if is_there { Scrolled::Kept } else { Scrolled::Jumped(device) };
+        }
         if let Some(released) = self.released.take() {
             let stopped = self.stop.take().is_some();
             let last = self.sent.replace(Some(device));
@@ -257,6 +286,9 @@ impl Coasting {
     /// a logical one, for a layer that the render thread has just been
     /// given and that nothing moves yet.
     pub(crate) fn going(&self, scale: f64) -> Option<Going> {
+        if self.by_frames {
+            return None;
+        }
         let (motion, target) = (self.kinetic.motion()?, self.kinetic.target()?);
         Some(Going { motion, target: target * scale, velocity: self.speed * scale })
     }
@@ -269,6 +301,10 @@ impl Coasting {
     /// that arrives while a lift's or a stop waits for the next paint is an
     /// earlier one, which they end.
     pub(crate) fn settled(&mut self, offset: f64, value: f64) -> Option<f64> {
+        if self.by_frames {
+            // That was a motion of before, which a frame has ended.
+            return None;
+        }
         let at = value / self.scale.get();
         match self.stop.get() {
             Some(Stop::Told(here)) => {
@@ -343,6 +379,8 @@ mod tests {
     use super::*;
     use crate::layout::{Point, Vector};
 
+    /// A millisecond, in the nanoseconds of a frame's clock.
+    const MS: u64 = 1_000_000;
     const LIMIT: f64 = 10_000.0;
 
     /// A move of the fingers or the wheel at `milliseconds`.
@@ -428,6 +466,49 @@ mod tests {
         assert!(target > 2.0 * at, "it runs on past where the fingers left it: {target}");
         assert!(velocity > 0.0);
         assert_eq!(coasting.change(at, 2.0), Scrolled::Kept, "it is told once");
+    }
+
+    #[test]
+    fn content_that_goes_by_frames_is_where_each_says_and_has_no_motion_of_its_own() {
+        let mut coasting = Coasting::default();
+        coasting.go_by_frames(true, 0.0);
+        let at = drag(&mut coasting, 0.0, 20.0, 5);
+        lift(&mut coasting, at, 50);
+        assert_eq!(
+            (coasting.change(at, 2.0), coasting.going(2.0)),
+            (Scrolled::Jumped(2.0 * at), None)
+        );
+        let on = coasting.follow(100 * MS).expect("it coasts on");
+        assert!(on > at);
+        assert_eq!(coasting.change(on, 2.0), Scrolled::Jumped(2.0 * on));
+        assert_eq!(coasting.change(on, 2.0), Scrolled::Kept, "it is told once");
+        // What the render thread tells of a motion is of one before.
+        assert_eq!(coasting.settled(on, 0.0), None);
+        // A touch leaves it where the last frame had it, and the fingers go on.
+        let here = coasting.stop(110 * MS).expect("it was moving");
+        assert_eq!(coasting.change(here, 2.0), Scrolled::Jumped(2.0 * here));
+        assert_eq!(coasting.change(here + 5.0, 2.0), Scrolled::Jumped(2.0 * (here + 5.0)));
+    }
+
+    #[test]
+    fn a_coast_goes_from_the_render_thread_to_the_frames_and_back_from_where_it_is() {
+        let mut coasting = Coasting::default();
+        let at = drag(&mut coasting, 0.0, 20.0, 5);
+        lift(&mut coasting, at, 50);
+        let Scrolled::Released { target: rest, .. } = coasting.change(at, 1.0) else {
+            panic!("the render thread has it");
+        };
+        let on = coasting.follow(100 * MS).expect("it coasts on");
+        coasting.go_by_frames(true, on);
+        assert_eq!(coasting.change(on, 1.0), Scrolled::Jumped(on), "which ends the motion there");
+        let on = coasting.follow(120 * MS).expect("it coasts on");
+        assert_eq!(coasting.change(on, 1.0), Scrolled::Jumped(on));
+        coasting.go_by_frames(false, on);
+        let Scrolled::Released { from, target, velocity, .. } = coasting.change(on, 1.0) else {
+            panic!("the render thread has it again");
+        };
+        assert_eq!((from, target), (None, rest));
+        assert!(velocity > 0.0);
     }
 
     #[test]

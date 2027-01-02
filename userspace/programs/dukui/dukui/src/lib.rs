@@ -57,6 +57,7 @@ mod carried;
 mod chain;
 mod changed;
 pub mod chart;
+pub mod child;
 mod chooser;
 pub mod clipboard;
 pub mod collate;
@@ -87,8 +88,10 @@ mod game;
 mod game_keys;
 pub mod gates;
 mod gesture;
+pub mod git_settings;
 mod global_shortcuts;
 pub mod gpu;
+pub mod graph;
 mod holders;
 mod host;
 pub mod i18n;
@@ -108,6 +111,7 @@ pub mod marks;
 #[cfg(feature = "measure")]
 pub mod measure;
 mod memory;
+pub mod merging;
 mod model;
 mod modifiers;
 pub mod motion;
@@ -141,6 +145,7 @@ mod runtime;
 mod sample_rows;
 #[cfg(feature = "testing")]
 mod sdk_files;
+mod search_query;
 mod secret;
 #[cfg(any(test, feature = "shell"))]
 pub mod shell;
@@ -155,6 +160,7 @@ pub mod system;
 mod system_event;
 mod system_fonts;
 pub mod task;
+mod terminal_pane;
 #[cfg(test)]
 mod test_gate;
 #[cfg(feature = "testing")]
@@ -163,6 +169,7 @@ pub mod text;
 pub mod time;
 mod url;
 mod verify;
+pub mod versions;
 pub mod web;
 pub mod widget;
 mod window;
@@ -223,7 +230,7 @@ pub use collection::{
     GridList, IntoItems, IntoSections, IntoTreeChildren, Items, ItemsMethod, List, MOST_SORTS,
     MarkKind, Move, Need, Paged, PagedList, PagedTable, Place, Ranges, RowEdit, RowState,
     ScrollMark, SectionsMethod, Selecting, Selection, SelectionChange, Sort, Sorts, Table,
-    TableColumn, Tree, TreeAnswer, TreeChildren, TreeTable, Visible, browser_column,
+    TableColumn, TickState, Tree, TreeAnswer, TreeChildren, TreeTable, Visible, browser_column,
     column_browser, grid_list, list, paged_list, paged_table, row_edit, table, table_column,
     table_copy, tree,
 };
@@ -272,9 +279,15 @@ pub use controls::{
     DateField, DateRangeField, NotAShortcut, RangeShortcut, Shortcut, ShortcutField, Taken,
     TimeField, date_field, date_range_field, shortcut_field, time_field,
 };
+pub use controls::{DiffEditor, PartHeading, PastEnd, diff_editor};
+pub use controls::{FilterChip, filter_chip};
 pub use controls::{GameCanvas, game_canvas};
 pub use controls::{Groups, InputPattern, Template};
 pub use controls::{Measure, Pictures, RemotePictures, RichTextView, rich_text};
+pub use controls::{MergeEditor, merge_editor};
+pub use controls::{PictureCompare, PictureDifference, picture_compare};
+pub use controls::{SignInCode, SignInCodeCommand, code_sheet};
+pub use controls::{StepRow, step_row};
 pub use cx::{Cx, ModelCx, Noting, Recipient, Sending};
 pub use deferred::{Idiom, SizeClass};
 pub use dialog::{Dialog, dialog, sheet, task_dialog};
@@ -330,6 +343,7 @@ pub use quoted::Quoted;
 pub use random::Random;
 pub use recording::{Played, Recording};
 pub use restore::Restore;
+pub use search_query::{SearchPart, SearchQuery};
 pub use secret::Secret;
 /// The version of serde that DukUI stores values with: an app's own field
 /// type derives its traits, with `#[serde(crate = "dukui::serde")]`.
@@ -342,11 +356,15 @@ pub use standard::{Standard, StandardGroup};
 pub use stored::{Stored, StoredFile, StoredStatus};
 pub use subscription::{
     Backoff, Connection, Subscription, Subscriptions, after, at, changed_keys, changes, every,
-    frames, service, watch,
+    frames, service, watch, watch_tree,
 };
+pub use sysapi::tree_change::TreeChange;
 pub use system_event::SystemEvent;
 pub use system_fonts::{SystemFont, SystemFonts};
 pub use task::{Priority, Progress, Report, Sender, Spawning, TaskEnd};
+pub use terminal_pane::{
+    CannotOpen, LaidLine, TerminalPane, TerminalPaneView, TerminalState, terminal_pane,
+};
 pub use text::{Arg, Reason, Text};
 pub use time::{DateTime, DateTimeError, Frame, FrameTime};
 pub use url::{Url, UrlError};

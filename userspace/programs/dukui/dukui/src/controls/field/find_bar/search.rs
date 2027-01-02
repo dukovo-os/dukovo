@@ -1,11 +1,12 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! A search through a document, a window of it at a time.
+//! A search through a text, a window of it at a time.
 //!
-//! The document is a rope, whose pieces a match may lie across, so the
+//! A document is a rope, whose pieces a match may lie across, so the
 //! search copies [`WINDOW`] bytes of it and what comes after them into one
-//! buffer it uses again, and takes the matches that start in the window.
+//! buffer it uses again, and takes the matches that start in the window. It
+//! goes through a text in one piece in the same way ([`Searched`]).
 //! What comes after is as long as the longest match can be. Where a pattern
 //! has no longest one, it is [`AFTER`] bytes, and grows while a match that
 //! began in the window is not over at the buffer's end, up to
@@ -21,6 +22,7 @@
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use regex_automata::meta::{Cache, Regex};
 use regex_automata::util::interpolate;
@@ -30,6 +32,15 @@ use ropey::Rope;
 use super::query::{Longest, Pattern};
 use crate::Priority;
 use crate::pool::{self, JobId};
+
+/// How long the UI thread searches before the pool goes on.
+const SOON: Duration = Duration::from_millis(4);
+
+/// The size of a text, in bytes, that is searched to its first [`FEW`]
+/// matches whatever the clock says: that much is quick with any pattern, so
+/// a small text gives the same answer on a busy computer, and in a test.
+const SMALL: usize = 64 << 10;
+const FEW: usize = 100;
 
 /// How much of the document is searched at once, in bytes: enough that the
 /// copy and the start of a search count for little, and little enough to
@@ -45,7 +56,7 @@ const MOST_AFTER: usize = 16 << 20;
 
 /// How many matches are kept: more than anyone goes through, and few enough
 /// to hold and to mark.
-pub(super) const MOST: usize = 1_000_000;
+const MOST: usize = 1_000_000;
 
 /// How many matches are handed over at once at most.
 const HANDED: usize = 1000;
@@ -53,21 +64,29 @@ const HANDED: usize = 1000;
 /// The bytes beside a match that a pattern may ask about: one letter.
 const BESIDE: usize = 4;
 
-/// The last character boundary of `rope` at or before `at`.
-fn floor(rope: &Rope, at: usize) -> usize {
-    let at = at.min(rope.len_bytes());
-    rope.char_to_byte(rope.byte_to_char(at))
+/// A text that a search goes through.
+pub(in crate::controls) trait Searched: Send + 'static {
+    /// The last character boundary at or before the byte `at`.
+    fn floor(&self, at: usize) -> usize;
+
+    /// Puts the bytes `range` in `into`, in place of what is there.
+    fn copy(&self, range: Range<usize>, into: &mut Vec<u8>);
 }
 
-/// Puts the bytes `range` of `rope` in `into`.
-fn copy(rope: &Rope, range: Range<usize>, into: &mut Vec<u8>) {
-    into.clear();
-    rope.byte_slice(range).chunks().for_each(|chunk| into.extend_from_slice(chunk.as_bytes()));
+impl Searched for Rope {
+    fn floor(&self, at: usize) -> usize {
+        self.char_to_byte(self.byte_to_char(at.min(self.len_bytes())))
+    }
+
+    fn copy(&self, range: Range<usize>, into: &mut Vec<u8>) {
+        into.clear();
+        self.byte_slice(range).chunks().for_each(|chunk| into.extend_from_slice(chunk.as_bytes()));
+    }
 }
 
-/// A search on its way through a document.
-pub(super) struct Search {
-    rope: Rope,
+/// A search on its way through a text.
+pub(in crate::controls) struct Search<T> {
+    text: T,
     pattern: Pattern,
     cache: Cache,
     /// The cache of the pattern for a part of a text, when there is one.
@@ -85,16 +104,16 @@ pub(super) struct Search {
 
 /// What a search that is through leaves out.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct LeftOut {
+pub(in crate::controls) struct LeftOut {
     /// The matches past the most it keeps.
-    pub(super) many: bool,
+    pub(in crate::controls) many: bool,
     /// Matches longer than it looks for.
-    pub(super) long: bool,
+    pub(in crate::controls) long: bool,
 }
 
-impl Search {
-    pub(super) fn new(rope: Rope, pattern: Pattern, within: Range<usize>) -> Search {
-        let left = floor(&rope, within.start)..floor(&rope, within.end);
+impl<T: Searched> Search<T> {
+    pub(in crate::controls) fn new(text: T, pattern: Pattern, within: Range<usize>) -> Search<T> {
+        let left = text.floor(within.start)..text.floor(within.end);
         let cache = pattern.regex.create_cache();
         let cut_cache = match &pattern.longest {
             Longest::Bytes(_) => None,
@@ -102,7 +121,7 @@ impl Search {
         };
         let buffer = Vec::new();
         Search {
-            rope,
+            text,
             pattern,
             cache,
             cut_cache,
@@ -116,7 +135,7 @@ impl Search {
 
     /// Looks on while `goes_on`, and puts what it finds in `found`. Returns
     /// whether it is through.
-    pub(super) fn run(
+    pub(in crate::controls) fn run(
         &mut self,
         found: &mut Vec<Range<usize>>,
         goes_on: &mut dyn FnMut(&mut Vec<Range<usize>>) -> bool,
@@ -134,7 +153,7 @@ impl Search {
         self.left.start > self.left.end || self.count >= MOST
     }
 
-    pub(super) fn left_out(&self) -> LeftOut {
+    pub(in crate::controls) fn left_out(&self) -> LeftOut {
         LeftOut { many: self.count >= MOST, long: self.missed }
     }
 
@@ -164,16 +183,16 @@ impl Search {
         goes_on: &mut dyn FnMut(&mut Vec<Range<usize>>) -> bool,
     ) {
         let limit = self.left.end;
-        let mut end = floor(&self.rope, self.left.start.saturating_add(WINDOW).min(limit));
+        let mut end = self.text.floor(self.left.start.saturating_add(WINDOW).min(limit));
         let mut after = match self.pattern.longest {
             Longest::Bytes(bytes) => bytes,
             Longest::Any(_) => AFTER,
         };
         let mut gave_up = false;
         'grown: loop {
-            let from = floor(&self.rope, self.left.start.saturating_sub(BESIDE));
-            let until = floor(&self.rope, end.saturating_add(after).min(limit));
-            copy(&self.rope, from..floor(&self.rope, until + BESIDE), &mut self.buffer);
+            let from = self.text.floor(self.left.start.saturating_sub(BESIDE));
+            let until = self.text.floor(end.saturating_add(after).min(limit));
+            self.text.copy(from..self.text.floor(until + BESIDE), &mut self.buffer);
             let is_cut = until < limit && !gave_up;
             loop {
                 let next = self.next(self.left.start - from..until - from, is_cut);
@@ -192,7 +211,7 @@ impl Search {
                         // is copied little more than once.
                         self.missed = true;
                         gave_up = true;
-                        end = floor(&self.rope, until - AFTER);
+                        end = self.text.floor(until - AFTER);
                         after = AFTER;
                     }
                     continue 'grown;
@@ -229,10 +248,10 @@ impl Search {
 }
 
 /// Whether `find` is a match in `rope`.
-pub(super) fn matches(rope: &Rope, regex: &Regex, find: &Range<usize>) -> bool {
-    let from = floor(rope, find.start.saturating_sub(BESIDE));
+pub(in crate::controls::field) fn matches(rope: &Rope, regex: &Regex, find: &Range<usize>) -> bool {
+    let from = rope.floor(find.start.saturating_sub(BESIDE));
     let mut buffer = Vec::new();
-    copy(rope, from..floor(rope, find.end + BESIDE), &mut buffer);
+    rope.copy(from..rope.floor(find.end + BESIDE), &mut buffer);
     let span = find.start - from..find.end - from;
     let input = Input::new(&buffer).span(span.clone()).anchored(Anchored::Yes);
     regex.search(&input).is_some_and(|found| found.range() == span)
@@ -240,10 +259,15 @@ pub(super) fn matches(rope: &Rope, regex: &Regex, find: &Range<usize>) -> bool {
 
 /// What `with` says to put in place of `find`: `$1` and `$name` are what
 /// the groups of the pattern found there.
-pub(super) fn replacement(rope: &Rope, regex: &Regex, find: &Range<usize>, with: &str) -> String {
-    let from = floor(rope, find.start.saturating_sub(BESIDE));
+pub(in crate::controls::field) fn replacement(
+    rope: &Rope,
+    regex: &Regex,
+    find: &Range<usize>,
+    with: &str,
+) -> String {
+    let from = rope.floor(find.start.saturating_sub(BESIDE));
     let mut buffer = Vec::new();
-    copy(rope, from..floor(rope, find.end + BESIDE), &mut buffer);
+    rope.copy(from..rope.floor(find.end + BESIDE), &mut buffer);
     let input =
         Input::new(&buffer).span(find.start - from..find.end - from).anchored(Anchored::Yes);
     let mut groups = regex.create_captures();
@@ -261,60 +285,98 @@ pub(super) fn replacement(rope: &Rope, regex: &Regex, find: &Range<usize>, with:
     text
 }
 
+/// Says whether the UI thread searches a text of `len` bytes on, for the
+/// little while that it does.
+pub(in crate::controls) fn for_a_moment(len: usize) -> impl FnMut(&mut Vec<Range<usize>>) -> bool {
+    let (is_small, until) = (len <= SMALL, Instant::now() + SOON);
+    move |found| (is_small && found.len() < FEW) || Instant::now() < until
+}
+
 /// What a search on the pool found and has not handed over.
-#[derive(Default)]
-pub(super) struct News {
-    pub(super) found: Vec<Range<usize>>,
+pub(in crate::controls) struct News<F> {
+    pub(in crate::controls) found: Vec<F>,
     /// What it left out, once it is through.
-    pub(super) through: Option<LeftOut>,
+    pub(in crate::controls) through: Option<LeftOut>,
+}
+
+impl<F> Default for News<F> {
+    fn default() -> News<F> {
+        News { found: Vec::new(), through: None }
+    }
+}
+
+/// Where a search on the pool tells of what it found, and hears whether anyone
+/// still wants it.
+pub(in crate::controls) struct Told<F> {
+    stop: Arc<AtomicBool>,
+    news: Arc<Mutex<News<F>>>,
+}
+
+impl<F> Told<F> {
+    /// Hands over what was `found`, and with `through` that it was the last.
+    pub(in crate::controls) fn hand_over(&self, found: &mut Vec<F>, through: Option<LeftOut>) {
+        let mut news = self.news.lock().unwrap_or_else(PoisonError::into_inner);
+        news.found.append(found);
+        news.through = through;
+    }
+
+    pub(in crate::controls) fn is_wanted(&self) -> bool {
+        !self.stop.load(Ordering::Relaxed)
+    }
 }
 
 /// A search on the pool, which ends when this is dropped.
-pub(super) struct Looking {
+pub(in crate::controls) struct Looking<F> {
     stop: Arc<AtomicBool>,
-    news: Arc<Mutex<News>>,
+    news: Arc<Mutex<News<F>>>,
     job: JobId,
 }
 
-impl Looking {
+impl Looking<Range<usize>> {
     /// Has the pool go on with `search`.
-    pub(super) fn start(mut search: Search) -> Looking {
-        let (stop, news) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::default()));
-        let (stopped, told) = (Arc::clone(&stop), Arc::clone(&news));
-        let work = move || {
-            let hand_over = |found: &mut Vec<Range<usize>>, through| {
-                let mut news: std::sync::MutexGuard<'_, News> =
-                    told.lock().unwrap_or_else(PoisonError::into_inner);
-                news.found.append(found);
-                news.through = through;
-            };
+    pub(in crate::controls::field) fn start(mut search: Search<Rope>) -> Looking<Range<usize>> {
+        Looking::on_pool(move |told| {
             let mut found = Vec::new();
             let mut count = 0_usize;
             let through = search.run(&mut found, &mut |found| {
                 // A window's start finds nothing new, and is when to hand
                 // over.
                 if found.len() >= HANDED || found.len() == count {
-                    hand_over(found, None);
+                    told.hand_over(found, None);
                 }
                 count = found.len();
-                !stopped.load(Ordering::Relaxed)
+                told.is_wanted()
             });
             if through {
-                hand_over(&mut found, Some(search.left_out()));
+                told.hand_over(&mut found, Some(search.left_out()));
             }
-        };
-        let priority = Priority::UserInitiated;
-        let job = pool::pools().cpu.push(priority, (), false, Box::new(work));
+        })
+    }
+}
+
+impl<F: Send + 'static> Looking<F> {
+    /// Has the pool do `search`.
+    pub(in crate::controls) fn on_pool(
+        search: impl FnOnce(&Told<F>) + Send + 'static,
+    ) -> Looking<F> {
+        let (stop, news) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::default()));
+        let told = Told { stop: Arc::clone(&stop), news: Arc::clone(&news) };
+        let job = pool::pools().cpu.push(
+            Priority::UserInitiated,
+            (),
+            false,
+            Box::new(move || search(&told)),
+        );
         Looking { stop, news, job }
     }
 
     /// What it found since it was last asked.
-    pub(super) fn news(&self) -> News {
+    pub(in crate::controls) fn news(&self) -> News<F> {
         std::mem::take(&mut *self.news.lock().unwrap_or_else(PoisonError::into_inner))
     }
 }
 
-impl Drop for Looking {
+impl<F> Drop for Looking<F> {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         pool::pools().cpu.withdraw(&[self.job]);

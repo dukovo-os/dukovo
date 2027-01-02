@@ -35,6 +35,7 @@ use super::source::{
     SectionsSource, Snapshot, Source,
 };
 use super::steady::Pictures;
+use super::ticks::{TickState, Ticked, Ticks};
 use super::visible::Visible;
 use super::widget::{EntryKey, ListWidget};
 
@@ -73,6 +74,7 @@ where
         row_name: None,
         selection: None,
         selecting: Selecting::new(),
+        ticks: None,
         single: false,
         letters_act: false,
         on_activate: None,
@@ -159,6 +161,7 @@ impl<T: Component, I, K, S> List<T, I, K, S> {
             || self.source.edit_row.is_some()
             || self.source.springs.is_some()
             || self.source.drag.drags()
+            || self.source.ticks.is_some()
         {
             crate::log::bug(format_args!(
                 "a list in the view of {} has `.key_by` after an option that names its keys, \
@@ -174,6 +177,7 @@ impl<T: Component, I, K, S> List<T, I, K, S> {
             row_name,
             selection: None,
             selecting,
+            ticks: None,
             single: self.source.single,
             letters_act: self.source.letters_act,
             on_activate: None,
@@ -227,6 +231,37 @@ where
             look: self.look,
             made: self.made,
         }
+    }
+
+    /// Puts a tick box at the start of each row and each section's header,
+    /// which marks what an act is to take, such as the files of a commit or
+    /// the messages to send again. `state_of`, a method of the component,
+    /// says for a key whether it is off, partly or on; a header shows what
+    /// its items say together. The app keeps the ticks: `make` gives the
+    /// command with the keys and the state they are to have, on where they
+    /// were partly on.
+    ///
+    /// A press on a box ticks, and a drag over boxes goes on with it; Shift
+    /// and a press tick the rows from the last box pressed. Both take the
+    /// rows they go over, and no header's whole section unless the section is
+    /// folded. Space ticks the keyboard's row, or every chosen row where it
+    /// is one of them. A box leaves the selection as it is; `.selecting`'s
+    /// check boxes do not show beside these, and a busy row's box stays as it
+    /// is. While `command_state` refuses the command for no keys at all, the
+    /// boxes are dim, and who presses one hears why.
+    ///
+    /// `state_of` is asked at each view for the rows near the view, and for
+    /// those of a section whose header is there until two of them differ, so
+    /// it looks a key up and does no work of its own. It comes after
+    /// `.key_by`.
+    #[must_use]
+    pub fn ticks(
+        mut self,
+        state_of: impl Fn(&T, &K) -> TickState + 'static,
+        make: impl Fn(Keys<K>, bool) -> T::Command + 'static,
+    ) -> Self {
+        self.source.ticks = Some(Ticks::new(state_of, make));
+        self
     }
 
     /// Lets the person drag the rows: `method`, a method of the component,
@@ -426,6 +461,7 @@ where
             row_name: self.source.row_name,
             selection: self.source.selection,
             selecting: self.source.selecting,
+            ticks: self.source.ticks,
             single: self.source.single,
             letters_act: self.source.letters_act,
             on_activate: self.source.on_activate,
@@ -724,6 +760,8 @@ pub(crate) struct Filled {
     /// list that renames its rows (`.edit_row`): a click there after a
     /// pause renames the row.
     pub(crate) texts: Vec<Vec<Option<Vec<usize>>>>,
+    /// What the app says of the rows' tick boxes.
+    pub(crate) ticked: Rc<Ticked>,
 }
 
 impl ListKind {

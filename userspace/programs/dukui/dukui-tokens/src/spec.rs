@@ -237,7 +237,7 @@ const fn time(name: &'static str) -> Spec {
 }
 
 /// Every token, in the fixed order of the compact form.
-pub const SPECS: [Spec; 128] = [
+pub const SPECS: [Spec; 144] = [
     color("text"),
     color("muted"),
     color("instruction"),
@@ -341,6 +341,22 @@ pub const SPECS: [Spec; 128] = [
     color("series.6"),
     color("series.7"),
     color("series.8"),
+    color("version.added"),
+    color("version.added-words"),
+    color("version.removed"),
+    color("version.removed-words"),
+    color("version.moved"),
+    color("version.gap"),
+    color("chip.fill"),
+    color("chip.border"),
+    color("chip.lit"),
+    color("picture.differs"),
+    color("merge.one"),
+    color("merge.one-words"),
+    color("merge.one-edge"),
+    color("merge.other"),
+    color("merge.other-words"),
+    color("merge.other-edge"),
     Spec { name: "elevation.dialog", kind: Kind::Shadow },
     size("high-contrast.line"),
     size("space.tight"),

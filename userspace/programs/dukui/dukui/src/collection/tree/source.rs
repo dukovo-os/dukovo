@@ -16,7 +16,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Debug;
 use std::hash::Hash;
-use std::ops::Range;
+use std::ops::{ControlFlow, Range};
 use std::rc::Rc;
 
 use crate::access::Role;
@@ -37,10 +37,15 @@ use super::super::selecting::Selecting;
 use super::super::source::{Folds, Gesture, Items, ListSource, Selects, Snapshot, Source};
 use super::super::state::RowLook;
 use super::super::steady::Pictures;
+use super::super::ticks::{TickRun, TickState, answering};
 use super::branches::Branches;
 use super::children::TreeAnswer;
 use super::flatten::{self, Branch, Contents, Node, Shape, branches_at_and_below, end_of_subtree};
 use super::steady::Shown;
+
+/// The most items under a folder that its box is read from: a deeper one,
+/// as a whole disk is, stands for itself.
+const MAX_UNDER: usize = 100_000;
 
 /// A function that makes the app's command from what the person did.
 type Make<A, C> = Rc<dyn Fn(A) -> C>;
@@ -165,6 +170,40 @@ where
     /// for a collapsed one what its row asked.
     pub(super) fn branch(held: &Held<K>, node: &Node<K>) -> Option<Branch> {
         node.branch(&held.asked.borrow())
+    }
+
+    /// Gives `each` what the box of `top` stands for, which is the items
+    /// without children under it, or itself where it has none, until `each`
+    /// says to stop. What `known` has is given no walk. A folder with more
+    /// than [`MAX_UNDER`] under it is told by what is returned: true.
+    fn leaves(
+        &self,
+        component: &T,
+        top: &K,
+        known: impl Fn(&K) -> bool,
+        mut each: impl FnMut(&K) -> ControlFlow<()>,
+    ) -> bool {
+        let (mut under, mut walked) = (vec![top.clone()], 0);
+        while let Some(key) = under.pop() {
+            walked += 1;
+            if walked > MAX_UNDER {
+                return true;
+            }
+            let children =
+                if known(&key) { TreeAnswer::Leaf } else { (self.children)(component, &key) };
+            match children {
+                TreeAnswer::Keys(children) if flatten::count(&children) > 0 => {
+                    let places = (0..flatten::count(&children)).rev();
+                    under.extend(places.filter_map(|at| flatten::nth(&children, at).cloned()));
+                }
+                _ => {
+                    if each(&key).is_break() {
+                        return false;
+                    }
+                }
+            }
+        }
+        false
     }
 
     pub(super) fn act(command: C) -> Act {
@@ -391,6 +430,84 @@ where
 
     fn selecting(&self) -> Selecting {
         self.inner.selecting()
+    }
+
+    fn ticks(&self) -> bool {
+        self.inner.ticks()
+    }
+
+    fn tick_states(
+        &self,
+        owner: &dyn Any,
+        snapshot: &Snapshot,
+        groups: &[Range<usize>],
+    ) -> Vec<TickState> {
+        let (Some(ticks), Some(held), Some(component)) =
+            (&self.inner.ticks, Self::held(snapshot), owner.downcast_ref::<T>())
+        else {
+            return Vec::new();
+        };
+        // From the last row up, so that a folder finds the states of those in
+        // it, and no item is looked at for each of the folders around it.
+        let mut known: HashMap<&K, TickState> = HashMap::new();
+        for row in groups.iter().rev().flat_map(|group| group.clone().rev()) {
+            let Some(Node { key, .. }) = held.rows.get(row) else { continue };
+            let mut state: Option<TickState> = None;
+            let deep = self.leaves(
+                component,
+                key,
+                |key| known.contains_key(key),
+                |leaf| {
+                    let one = known.get(leaf).copied().or_else(|| ticks.state(owner, leaf));
+                    let all = TickState::of(state.into_iter().chain(one));
+                    state = Some(all);
+                    if all == TickState::Partly {
+                        ControlFlow::Break(())
+                    } else {
+                        ControlFlow::Continue(())
+                    }
+                },
+            );
+            let own = if deep { ticks.state(owner, key) } else { state };
+            known.insert(key, own.unwrap_or_default());
+        }
+        let state = |row: usize| known.get(&held.rows.get(row)?.key).copied();
+        groups.iter().map(|group| TickState::of(group.clone().filter_map(state))).collect()
+    }
+
+    fn tick(
+        &self,
+        owner: &dyn Any,
+        snapshot: &Snapshot,
+        runs: &[TickRun],
+        on: Option<bool>,
+    ) -> Option<Act> {
+        let (ticks, held) = (self.inner.ticks.as_ref()?, Self::held(snapshot)?);
+        let component = owner.downcast_ref::<T>()?;
+        // A folder and an item in it may both be among the rows.
+        let (mut seen, mut keys) = (HashSet::new(), Vec::new());
+        for row in answering(self, owner, snapshot, runs) {
+            let Some(Node { key, .. }) = held.rows.get(row) else { continue };
+            let mut under = Vec::new();
+            let deep = self.leaves(
+                component,
+                key,
+                |_| false,
+                |leaf| {
+                    under.push(leaf.clone());
+                    ControlFlow::Continue(())
+                },
+            );
+            if deep {
+                under = vec![key.clone()];
+            }
+            keys.extend(under.into_iter().filter(|key| seen.insert(key.clone())));
+        }
+        ticks.command(owner, keys, on).map(Self::act)
+    }
+
+    fn no_ticks(&self) -> Option<Act> {
+        self.inner.no_ticks()
     }
 
     fn selection(&self) -> Option<Rc<dyn Any>> {

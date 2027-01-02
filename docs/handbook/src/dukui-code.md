@@ -71,6 +71,14 @@ Tab indents, so it does not leave an editor that can be changed: F6 does. The
 arrows with Ctrl and Shift move whole lines. Every command is in the command
 palette and can have another shortcut.
 
+## The colors of code
+
+What finds the colors of code is in `dukui-code`, a crate that the SDK brings
+beside `dukui`. An app names it in its `Cargo.toml` by the version that its
+`dukui` has, in a line written by hand: `cargo add` would look for it on
+crates.io. The crate has no grammar in it: a program of the system's reads the
+code, in a process that holds nothing but a socket to the app.
+
 ## Code in a text to read
 
 `CodeColors` gives the code in a [`rich_text`](dukui-text.md) the same colors,
@@ -83,3 +91,25 @@ rich_text(&self.text).code_colors(move |block, range| colors.of(block, range))
 
 `draw` is called when the parser has said more: it sends the app a command,
 after which the app shows the text again.
+
+## The colors of a text once
+
+`colors(name, &document)` is a task that ends with the colors of a whole text
+that nobody edits, in the language of the file `name`, as `Decorations` for an
+editor or for a side of a [`diff_editor`](dukui-versions.md):
+
+```rust
+cx.spawn(colors("src/main.rs", &self.text), Command::Colored);
+```
+
+Two of them at a time, one for each side, are read by one parser, which forgets
+a text when its task ends or is canceled with the page that began it. A text
+over 20 MB, one in no language that has a parser and one that takes too long
+come back plain. The parser stays for 20 seconds after the last text, so many
+files one after the other need only one.
+
+`structure(name, &document)` and `names(name, &document)` are tasks of the same
+kind, for a program that has to know more of code than its colors: the lists of
+a text, with whether their order has a meaning, and the names that it defines
+and uses. [Bringing two versions together](dukui-versions.md#a-merge-of-two-versions)
+takes both. They are empty where there is nothing to tell.

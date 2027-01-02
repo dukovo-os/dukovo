@@ -31,6 +31,7 @@ use crate::window_tree::env::Direction;
 use super::busy::EDGE;
 use super::checks::CHECK_ROOM;
 use super::state::Apart;
+use super::ticks::TickState;
 use super::tree::{narrowed, paint_arrow};
 
 /// How wide the place of a header's arrow is, at the header's start.
@@ -63,10 +64,11 @@ pub(crate) enum RowKind {
         activates: bool,
         checks: bool,
         apart: Apart,
+        tick: Option<TickState>,
     },
     /// A section's header: how many items the section holds, and whether it
     /// is folded where it folds.
-    Header { items: usize, folded: Option<bool> },
+    Header { items: usize, folded: Option<bool>, tick: Option<TickState> },
 }
 
 impl RowKind {
@@ -97,8 +99,10 @@ impl RowKind {
     fn lead(self) -> f64 {
         match self {
             RowKind::Item { checks: true, .. } => CHECK_ROOM,
-            RowKind::Header { folded: Some(_), .. } => HEADER_ARROW,
-            _ => 0.0,
+            RowKind::Header { folded, tick, .. } => {
+                folded.map_or(0.0, |_| HEADER_ARROW) + tick.map_or(0.0, |_| CHECK_ROOM)
+            }
+            RowKind::Item { .. } => 0.0,
         }
     }
 }
@@ -131,6 +135,23 @@ fn paint_heading(cx: &PaintCx<'_>, painter: &mut Painter<'_>, folded: bool) {
         let size = Size::new(line.end - line.start, 1.0);
         let line = Rect::new(Point::new(line.start, middle.round()), size);
         painter.fill(&line, cx.color(Token::Border));
+    }
+}
+
+/// Tells the reader whether a row with a tick box is checked, ahead of what
+/// else describes the row, and lets it tick: by a press, or by a name of its
+/// own where a press `opens` the row.
+fn say_tick(node: &mut access::Node, tick: TickState, opens: bool) {
+    match tick {
+        TickState::On => node.set_state(State::Checked),
+        TickState::Partly => node.set_state(State::Mixed),
+        TickState::Off => node.add_to_description([Text::message("dukui-tick-off")]),
+    }
+    if opens {
+        let does = if tick == TickState::On { "dukui-untick-row" } else { "dukui-tick-row" };
+        node.add_command(access::TICK_ID, Text::message(does));
+    } else {
+        node.add_action(access::Action::Default);
     }
 }
 
@@ -207,6 +228,7 @@ impl AnyWidget for RowWidget {
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
+        cx.inherited.row_extent = Some((cx.bounds().top(), cx.bounds().bottom()));
         if let RowKind::Header { folded: Some(folded), .. } = self.kind {
             paint_heading(cx, painter, folded);
         }
@@ -236,6 +258,7 @@ impl AnyWidget for RowWidget {
                 expanded,
                 activates,
                 apart,
+                tick,
                 ..
             } => {
                 node.set_role(role);
@@ -258,6 +281,10 @@ impl AnyWidget for RowWidget {
                     }
                     Apart::No | Apart::Faint => {}
                 }
+                // A row that has ended says that instead.
+                if let Some(tick) = tick.filter(|_| apart != Apart::Ended) {
+                    say_tick(node, tick, activates);
+                }
                 if let Some(level) = level {
                     node.set_level(level);
                 }
@@ -273,9 +300,13 @@ impl AnyWidget for RowWidget {
                     None => {}
                 }
             }
-            RowKind::Header { items, folded, .. } => {
+            RowKind::Header { items, folded, tick } => {
                 node.set_heading_level(HEADER_LEVEL);
-                node.set_description(Text::message("dukui-list-section-items").arg("count", items));
+                if let Some(tick) = tick {
+                    say_tick(node, tick, false);
+                }
+                let held = Text::message("dukui-list-section-items").arg("count", items);
+                node.add_to_description([held]);
                 match folded {
                     Some(true) => {
                         node.set_state(State::Collapsed);

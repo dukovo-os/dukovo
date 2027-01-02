@@ -93,7 +93,8 @@ impl Still {
         let points = |pixels: u32| (f64::from(pixels) / scale).ceil() as u32;
         let size = Size { width: points(window.width), height: points(window.height) };
         let options = WindowOptions { title: title.to_owned(), size, ..WindowOptions::default() };
-        let commit = Commit { number: 0, damage: &[], configure: None, scale, covers: false };
+        let commit =
+            Commit { number: 0, damage: &[], configure: None, scale, covers: false, panes: &[] };
         let opened = desk.shared.with(|server| {
             let id = server.open(&options)?;
             server.commit(id, (window.width, window.height), &rows, &commit)?;

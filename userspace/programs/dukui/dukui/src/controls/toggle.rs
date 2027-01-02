@@ -31,6 +31,7 @@ use super::look::{
     Emphasis, Face, LookState, Shown, Touch, at_start, button_face, control_height, face_ink,
     from_start, option_face, option_height, paint_icon, paint_on_face, same_act, two_stops,
 };
+use crate::TickState;
 use crate::access::{self, Action, Role, State};
 use crate::command::{Commands, SetsValue, Uses};
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt, Node};
@@ -56,6 +57,9 @@ enum Look {
 
 /// The side of a check box, in logical pixels.
 pub(crate) const BOX: f64 = 13.0;
+
+/// How much of a check box shows that cannot be changed, from 0 to 1.
+pub(crate) const DIM: f32 = 0.6;
 
 /// The switch's track, and the room between the track's end and the thumb.
 const TRACK: Size = Size::new(31.0, 17.0);
@@ -83,6 +87,8 @@ pub struct Toggle<C, G> {
     look: Look,
     /// Whether what stands beside it says what it is for, in place of a label.
     bare: bool,
+    /// Whether a check box shows that only some of what it stands for is on.
+    partly: bool,
     content: Option<Rc<Node>>,
     /// Where the app's code made it.
     made: MadeAt,
@@ -113,6 +119,7 @@ where
         other,
         look: Look::Check,
         bare: false,
+        partly: false,
         content: None,
         made: MadeAt::here(),
         _commands: PhantomData,
@@ -136,6 +143,23 @@ impl<C, G: Commands> Toggle<C, G> {
     #[must_use]
     pub fn bare(mut self) -> Toggle<C, G> {
         self.bare = true;
+        self
+    }
+
+    /// While `partly`, a check box shows a dash, for a box that stands for
+    /// several things of which some are on, and a change turns it on:
+    /// `make` is called with true, whatever the value is.
+    #[must_use]
+    pub fn partly(mut self, partly: bool) -> Toggle<C, G>
+    where
+        G: SetsValue<bool>,
+    {
+        if partly {
+            self.other = self.command.clone().with_value(true);
+            self.command = self.command.with_value(false);
+            self.value = false;
+        }
+        self.partly = partly;
         self
     }
 
@@ -181,6 +205,7 @@ impl<C: Uses<G>, G: Commands> IntoElement<C> for Toggle<C, G> {
             change: Act::new(Rc::new(self.other), route),
             look: self.look,
             bare: self.bare,
+            partly: self.partly && self.look == Look::Check,
         };
         let is_option = kind.look == Look::Option;
         let children = self.content.into_iter().map(Element::from_rc).collect();
@@ -199,6 +224,7 @@ pub(crate) struct ToggleKind {
     look: Look,
     /// Whether what stands beside it says what it is for, in place of a label.
     bare: bool,
+    partly: bool,
 }
 
 impl ElementKind for ToggleKind {
@@ -342,7 +368,7 @@ impl AnyWidget for ToggleWidget {
         let changed = !same_act(&kind.change, &self.kind.change)
             || kind.look != look
             || kind.bare != self.kind.bare;
-        let value_changed = kind.value != value;
+        let value_changed = kind.value != value || kind.partly != self.kind.partly;
         self.kind = kind.clone();
         self.read(cx.env);
         if changed || label != self.label {
@@ -367,7 +393,7 @@ impl AnyWidget for ToggleWidget {
         let dim = match (self.shown.available, self.kind.look, cx.high_contrast()) {
             (true, _, _) | (false, Look::Switch, true) => 1.0,
             (false, Look::Switch, false) => 0.55,
-            (false, _, _) => 0.6,
+            (false, _, _) => DIM,
         };
         painter.opacity(dim, |painter| match self.kind.look {
             Look::Button | Look::Opener => self.paint_button(cx, painter, bounds),
@@ -423,6 +449,7 @@ impl AnyWidget for ToggleWidget {
                 node.add_action(Action::Expand);
             }
             (_, true) => node.set_state(State::Checked),
+            (_, false) if self.kind.partly => node.set_state(State::Mixed),
             (_, false) => {}
         }
         if self.has_content {
@@ -523,7 +550,8 @@ impl ToggleWidget {
 
 /// The check box of a toggle.
 fn paint_check(toggle: &ToggleWidget, cx: &PaintCx<'_>, painter: &mut Painter<'_>, place: Rect) {
-    paint_box(cx, painter, place, toggle.kind.value, toggle.touch, toggle.shown.available);
+    let state = if toggle.kind.partly { TickState::Partly } else { toggle.kind.value.into() };
+    paint_box(cx, painter, place, state, toggle.touch, toggle.shown.available);
 }
 
 /// Draws a check box in `place` for an item of a collection, checked when it
@@ -534,17 +562,48 @@ pub(crate) fn paint_check_box(
     place: Rect,
     (chosen, hovered): (bool, bool),
 ) {
-    let touch = Touch { hovered, ..Touch::default() };
-    paint_box(cx, painter, place, chosen, touch, true);
+    paint_tick_box(cx, painter, place, chosen.into(), (hovered, true));
 }
 
-/// The check box: a sunken square, filled with the slider's blue and
-/// marked with a tick when `on`, and lit as `touch` says while `available`.
+/// Draws a check box in `place` for a row's tick, lit while the pointer is
+/// over it and it is available. One that is not is drawn in [`DIM`].
+pub(crate) fn paint_tick_box(
+    cx: &PaintCx<'_>,
+    painter: &mut Painter<'_>,
+    place: Rect,
+    state: TickState,
+    (hovered, available): (bool, bool),
+) {
+    let touch = Touch { hovered, ..Touch::default() };
+    paint_box(cx, painter, place, state, touch, available);
+}
+
+/// What a check box of `state` has in it: a tick, or a dash where only some of
+/// what it stands for is on.
+fn mark(state: TickState, place: Rect) -> Path {
+    let mut path = Path::new();
+    match state {
+        TickState::Off => {}
+        TickState::On => {
+            path.move_to(Point::new(place.left() + 3.0, place.top() + 6.5));
+            path.line_to(Point::new(place.left() + 5.5, place.top() + 9.0));
+            path.line_to(Point::new(place.left() + 10.0, place.top() + 3.5));
+        }
+        TickState::Partly => {
+            path.move_to(Point::new(place.left() + 3.5, place.top() + 6.5));
+            path.line_to(Point::new(place.left() + 9.5, place.top() + 6.5));
+        }
+    }
+    path
+}
+
+/// The check box: a sunken square, filled with the slider's blue when its
+/// `state` is not off, and lit as `touch` says while `available`.
 pub(super) fn paint_box(
     cx: &PaintCx<'_>,
     painter: &mut Painter<'_>,
     place: Rect,
-    on: bool,
+    state: TickState,
     touch: Touch,
     available: bool,
 ) {
@@ -552,17 +611,14 @@ pub(super) fn paint_box(
     let outline = RoundedRect::new(place, radius);
     let held = touch.pressed && touch.hovered && available;
     let hot = touch.hovered && available;
+    let on = state != TickState::Off;
     if on {
         let (top, bottom) = (cx.color_named("slider.fill.1"), cx.color_named("slider.fill.2"));
         let paint: Paint =
             if cx.high_contrast() { top.into() } else { two_stops(&place, top, bottom).into() };
         painter.fill(&outline, paint);
-        let mut tick = Path::new();
-        tick.move_to(Point::new(place.left() + 3.0, place.top() + 6.5));
-        tick.line_to(Point::new(place.left() + 5.5, place.top() + 9.0));
-        tick.line_to(Point::new(place.left() + 10.0, place.top() + 3.5));
         let style = StrokeStyle::new(2.0).cap(Cap::Round).join(Join::Round);
-        painter.stroke(&tick, cx.color(Token::OnAccent), &style);
+        painter.stroke(&mark(state, place), cx.color(Token::OnAccent), &style);
     } else {
         let (top, bottom) = (cx.color(Token::Sunken), cx.color(Token::Background));
         painter.fill(&outline, two_stops(&place, top, bottom));

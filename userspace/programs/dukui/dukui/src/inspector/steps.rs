@@ -418,6 +418,7 @@ fn why(because: &Because) -> Text {
             SystemValue::Power => "power",
             SystemValue::Network => "network",
             SystemValue::Permission => "permission",
+            SystemValue::Terminal => "terminal",
             SystemValue::Memory => "memory",
             SystemValue::Windows => "windows",
             SystemValue::Stored => "stored",

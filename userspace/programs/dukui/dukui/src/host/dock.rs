@@ -29,6 +29,7 @@ use dukui_platform::Platform;
 use super::drag::HeldDrop;
 use super::guard;
 use super::notices::Told;
+use super::palette::layer::DOCK;
 use super::{Common, WindowHost};
 use crate::Origin;
 use crate::access::Politeness;
@@ -38,6 +39,7 @@ use crate::controls::look::Emphasis;
 use crate::dialog::{self, Open, Press};
 use crate::element::{Element, Node};
 use crate::ids::{Address, StepId};
+use crate::layout::Rect;
 use crate::text::Text;
 use crate::window_tree::NodeRef;
 
@@ -117,6 +119,12 @@ impl WindowHost {
             dialog::hosting::<()>(None, self.dock.confirm.front().map(|asked| asked.open.clone()));
         let dialog = |node: Option<Rc<Node>>| node.map_or_else(Element::empty, Element::from_rc);
         Some(bar::dock(bar, question, dialog(chooser), dialog(print)).node)
+    }
+
+    /// Where the bar at the window's foot is, while one shows.
+    pub(super) fn bar_at_foot(&self) -> Option<Rect> {
+        self.dock.bar.as_ref()?;
+        self.tree.window_place(&[DOCK, 0])
     }
 
     /// Takes the chooser's dialog and the sheet of Print as the runtime has
@@ -247,7 +255,14 @@ impl WindowHost {
         });
         let count = regions.len() + 1;
         let here = at.unwrap_or(0);
-        let next = if back { (here + count - 1) % count } else { (here + 1) % count };
+        let after = |at: usize| if back { (at + count - 1) % count } else { (at + 1) % count };
+        let mut next = after(here);
+        // Without a place to go back to, the first stop is that of a region,
+        // where the focus may be already.
+        let known = matches!(self.dock.back, Some(Some(_)));
+        if next == 0 && !known && self.tree.begins_in(&regions) {
+            next = after(next);
+        }
         if here == 0 {
             self.dock.back = Some(self.tree.focused_ref());
         }

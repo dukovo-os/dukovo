@@ -521,6 +521,7 @@ impl<P: Platform> AppHost<P> {
         self.hear_service();
         self.hear_notifications();
         self.app.runtime.answer_captured();
+        self.open_panes();
         if self.charge.turn(woke) {
             self.tell_charge();
         }
@@ -754,6 +755,7 @@ impl<P: Platform> AppHost<P> {
                 let waker = self.app.shared.pictures.waker();
                 self.app.runtime.capture_told(id, told, waker);
             }
+            Event::Pane { pane, told } => self.pane_told(pane, told),
             Event::ColorPicked { id, color } => {
                 for window in &mut self.windows {
                     window.color_told(&mut self.app, id, color);
@@ -1448,6 +1450,7 @@ fn window_of(event: &Event) -> Option<WindowId> {
         | Event::Updated { .. }
         | Event::Verified { .. }
         | Event::Capture { .. }
+        | Event::Pane { .. }
         | Event::ColorPicked { .. }
         | Event::Power { .. }
         | Event::Sleep

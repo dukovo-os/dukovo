@@ -26,13 +26,13 @@ use dukui_render::layer::{LayerId, Property};
 
 use crate::collection::{
     Apart, Entry, EntryKey, Filled, Found, ListKind, ListSource, ListWidget, Picture, Pictures,
-    RowKind, RowLook, Snapshot, first_texts, with_field,
+    RowKind, RowLook, Snapshot, Ticked, first_texts, with_field,
 };
 use crate::context;
 use crate::controls::{Draft, draft_field};
 use crate::element::{Kind, Node};
 use crate::holders::component_in;
-use crate::ids::InstanceId;
+use crate::ids::{Address, InstanceId};
 use crate::key::ElementKey;
 use crate::layout::Point;
 use crate::log;
@@ -194,6 +194,7 @@ impl WindowHost {
                     busy: HashSet::new(),
                     pictures: Rc::default(),
                     texts: Vec::new(),
+                    ticked: Rc::default(),
                 }),
                 ..list.clone()
             })),
@@ -201,6 +202,17 @@ impl WindowHost {
         // A row whose field opens, changes or closes is described anew.
         let anew = widget.take_redescribe();
         widget.prepare(list, &snapshot);
+        let asked = widget.take_tick_asks();
+        if !asked.is_empty() {
+            let source = Rc::clone(&list.source);
+            let made = app.runtime.with_component(owner, |component| {
+                asked
+                    .iter()
+                    .filter_map(|(runs, on)| source.tick(component, &snapshot, runs, *on))
+                    .collect::<Vec<_>>()
+            });
+            self.found.extend(made.unwrap_or_default().into_iter().map(|act| (path.clone(), act)));
+        }
         if let Some(aids) = &aids {
             widget.take_aids(aids);
         }
@@ -218,6 +230,9 @@ impl WindowHost {
             _ => HashMap::new(),
         };
         let source = Rc::clone(&list.source);
+        if widget.has_ticks() {
+            widget.set_ticked(Rc::new(ticks_of(app, owner, &snapshot, widget, &wanted, fresh)));
+        }
         let renamed = widget.renamed_key().cloned();
         let renamed_at = widget.renamed_at();
         let items = items_of(source.as_ref(), &snapshot, &wanted);
@@ -335,6 +350,7 @@ impl WindowHost {
             let inside = |path: Vec<usize>| [&[0], path.as_slice()].concat();
             texts.push(names.into_iter().map(|path| path.map(inside)).collect());
         }
+        let ticked = Rc::clone(widget.ticked());
         rows.extend(parts);
         if snapshot.len == 0
             && let Some(empty) = list.source.empty()
@@ -351,6 +367,7 @@ impl WindowHost {
                 busy,
                 pictures: Rc::new(taken),
                 texts,
+                ticked,
             }),
             ..list.clone()
         };
@@ -863,6 +880,53 @@ impl WindowHost {
             self.tree.relayout_at(&path);
         }
     }
+}
+
+/// How many states of boxes are kept with those of the rows described.
+const KEPT: usize = 4096;
+
+/// What the app says of the tick boxes of `entries`, rows of `widget`: read
+/// from `owner`, whose view the list is in. Where the view is not `fresh`,
+/// the app has nothing else to say of a row whose box showed before.
+fn ticks_of<P: Platform>(
+    app: &mut Common<P>,
+    owner: InstanceId,
+    snapshot: &Snapshot,
+    widget: &ListWidget,
+    entries: &[Entry],
+    fresh: bool,
+) -> Ticked {
+    let source = Rc::clone(widget.source());
+    let mut ticked = Ticked::default();
+    if fresh {
+        let asked = source
+            .no_ticks()
+            .and_then(|act| app.runtime.state_at(Address::Instance(owner), &*act.command));
+        let refused = asked.filter(|state| !state.is_available());
+        ticked.refusal = refused.and_then(|state| state.reason().cloned());
+    } else {
+        // A section's header may scroll away and come back, and is not to
+        // have all of its items asked about again.
+        let last = widget.ticked();
+        ticked.refusal.clone_from(&last.refusal);
+        if last.states.len() <= KEPT {
+            ticked.states.clone_from(&last.states);
+        } else {
+            let states = last
+                .states
+                .iter()
+                .filter(|(entry, _)| matches!(entry, Entry::Header(_)) || entries.contains(entry));
+            ticked.states.extend(states.map(|(entry, state)| (*entry, *state)));
+        }
+    }
+    let lacking: Vec<Entry> =
+        entries.iter().filter(|entry| !ticked.states.contains_key(*entry)).copied().collect();
+    let groups: Vec<_> = lacking.iter().map(|entry| widget.items_of_entry(*entry)).collect();
+    let read = app
+        .runtime
+        .with_component(owner, |component| source.tick_states(component, snapshot, &groups));
+    ticked.states.extend(lacking.into_iter().zip(read.unwrap_or_default()));
+    ticked
 }
 
 /// The items that `entries` show, one for each cell of a grid's rows.

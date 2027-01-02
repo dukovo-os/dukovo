@@ -238,6 +238,10 @@ impl Runtime {
     }
 
     /// Puts each of `asks` on a thread of its own, or keeps it for a test.
+    #[cfg_attr(
+        not(feature = "testing"),
+        expect(clippy::unused_self, reason = "only a test keeps what is asked")
+    )]
     fn puts(&mut self, asks: Vec<Asks>) {
         #[cfg(feature = "testing")]
         if let Some(waiting) = &mut self.asks_for_test {

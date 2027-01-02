@@ -26,6 +26,8 @@
 //! [`TestApp::explore`] uses the app at random and checks it after each
 //! step (`explore.rs`), and [`TestApp::mcp_call`] calls it as an AI client
 //! does, with the person's cards for the test to answer (`service.rs`).
+//! [`TestChildren`] plays the programs that the app starts with less than it
+//! has (`children.rs`).
 //! A test that wants a real Dukovo drives the app there with [`MachineApp`]
 //! instead (`machine.rs`).
 //! The desktop's app has its screens and hears its window server from the
@@ -57,6 +59,9 @@ mod chains;
 #[cfg(test)]
 mod chains_tests;
 mod check;
+mod children;
+#[cfg(test)]
+mod children_tests;
 mod chooser;
 #[cfg(test)]
 mod chooser_tests;
@@ -82,6 +87,7 @@ mod floating_tests;
 #[cfg(test)]
 mod following_tests;
 mod found;
+mod git_settings;
 mod global_shortcuts;
 #[cfg(test)]
 mod glue_tests;
@@ -160,6 +166,9 @@ mod recording;
 mod recording_tests;
 #[cfg(test)]
 mod region_tests;
+mod repository;
+#[cfg(test)]
+mod repository_tests;
 mod restarted;
 #[cfg(test)]
 mod restore_tests;
@@ -198,6 +207,8 @@ mod surface_input_tests;
 mod surface_tests;
 #[cfg(test)]
 mod tabs_tests;
+mod taken_back;
+mod terminal_pane;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -227,6 +238,8 @@ pub(crate) use administrator::Before;
 pub use app::{TestApp, TestWindow, advanced};
 pub use capture::CaptureChoice;
 pub use chains::{ChainMark, ChainRecord, OpenedLink};
+pub use children::{AskedChild, PlayedChild, TestChildren};
+pub(crate) use children::{Playing, played};
 pub use contrast::{assert_shape_shows, assert_words_read};
 pub use dukui_text::Direction;
 pub use effects::{Effects, SpawnedTask};
@@ -235,6 +248,7 @@ pub use files::{TestFile, TestFolder, file_ref};
 pub use found::{Found, Moving, MovingKind};
 pub(crate) use game::key_at;
 pub use game::{FrameCost, FrameCosts, FrameReport, TestFrame};
+pub(crate) use git_settings::GitDouble;
 pub use image::snapshot_image;
 pub use input::Modifiers;
 pub use keyboard::KeyboardLayout;
@@ -249,6 +263,7 @@ pub use preview::Preview;
 #[doc(hidden)]
 pub use preview::{Previewed, run_preview};
 pub use print::PrintDialog;
+pub use repository::{Repository, TestCommit};
 pub use restarted::Ending;
 pub use serde_json::json;
 pub use service::{Answer, CallResult, ShownCard, TestCall};
@@ -257,6 +272,7 @@ pub use session::SignOut;
 pub use shell::screen;
 pub use sign_in::PendingAuthentication;
 pub use streams::TestStream;
+pub(crate) use taken_back::BackDouble;
 pub use times::{FrameTimes, budget};
 pub use voice::{Announcement, ScanStop};
 pub use web::{BridgeCall, TestWebPage};

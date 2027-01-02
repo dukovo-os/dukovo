@@ -88,6 +88,10 @@ pub(crate) struct Retained {
     pub(crate) turn: Option<geometry::Transform>,
     /// What must be done again for it or below it.
     pub(crate) dirty: Dirty,
+    /// Whether the view that is coming moved a child of it or brought it
+    /// back. It is in `dirty` too, with what was due before, but the nodes
+    /// above know of this only once the widgets were updated.
+    pub(crate) rearranged: bool,
     pub(crate) laid: Laid,
     /// What it last showed and the motions that run on it, while it has
     /// `.animate(..)` or `.transition(..)`.
@@ -125,6 +129,7 @@ impl Retained {
             transform: None,
             turn: None,
             dirty: Dirty::ALL,
+            rearranged: false,
             laid: Laid::default(),
             motion: None,
             drawing: Drawing::default(),
@@ -517,7 +522,7 @@ fn take_movers(
             taken = true;
         }
         if take_movers(child, element, made_from, matching) {
-            child.dirty.merge(Dirty::ALL);
+            rearrange(child);
         }
     }
     taken
@@ -556,8 +561,14 @@ fn holds(node: &Retained, serial: u64) -> bool {
 /// a node back from a stash or a pool is: what it last laid out was in
 /// another place, and another environment may have come meanwhile.
 fn mark_all(node: &mut Retained) {
-    node.dirty = Dirty::ALL;
+    rearrange(node);
     node.children.iter_mut().for_each(mark_all);
+}
+
+/// Has `node` laid out, painted and described again for what this view moved.
+fn rearrange(node: &mut Retained) {
+    node.dirty = Dirty::ALL;
+    node.rearranged = true;
 }
 
 /// `node` matched to `last`, in the parent numbered `parent`.
@@ -599,7 +610,7 @@ fn one(last: Option<Retained>, node: &Node, parent: u64, matching: &mut Matching
     // place the last layout gave it there, so the node lays its children
     // out again even when their number and sizes are the same.
     if moved {
-        retained.dirty.merge(Dirty::ALL);
+        rearrange(&mut retained);
     }
     retained
 }
@@ -634,7 +645,7 @@ fn adopt(
             adopted = true;
         }
         if adopt(child, element, made_from, matching) {
-            child.dirty.merge(Dirty::ALL);
+            rearrange(child);
         }
     }
     adopted

@@ -1,0 +1,16 @@
+format = 1
+prefix = "versions"
+uses = ["look"]
+
+[commands.leave]
+description = "Leaves all lines of the part that begins with this line."
+args = [{ name = "value", type = "u32" }]
+value = "value"
+
+[commands.note]
+description = "Opens the note, or closes it."
+
+[internal.take]
+args = [{ name = "0", type = "native" }, { name = "1", type = "bool" }]
+
+[internal.about]

@@ -14,10 +14,11 @@ use super::TestApp;
 use crate::access::Role;
 use crate::element::{Element, IntoElement};
 use crate::host::LONG_PRESS;
-use crate::layout::Length;
+use crate::layout::{Length, scroll};
 use crate::widget::PointerPhase;
 use crate::{
-    Attributes, Commands, Component, Cx, Text, button, canvas, col, dialog, double_tap_at, text,
+    Attributes, Commands, Component, Cx, Text, button, canvas, col, dialog, double_tap_at, row,
+    text,
 };
 
 thread_local! {
@@ -52,7 +53,7 @@ impl Commands for Tap {
     }
 
     fn message(&self) -> Option<Text> {
-        Some(Text::verbatim("Go"))
+        Some(Text::verbatim(if *self == Tap::Ask { "Ask" } else { "Go" }))
     }
 }
 
@@ -201,4 +202,37 @@ fn two_presses_with_time_between_them_on_the_tests_clock_are_two_single_ones() {
     app.advance(Duration::from_millis(401));
     app.tap(Role::Image, "Board");
     assert!(RAN.with_borrow_mut(std::mem::take).is_empty());
+}
+
+/// A tall button whose lower part is cut off, over a line of text and a
+/// small button.
+struct CutOff;
+
+impl Component for CutOff {
+    type Command = Tap;
+
+    fn view(&self) -> Element<Tap> {
+        col![
+            scroll(button(Tap::Go).width(Length::Fixed(300.0)).height(Length::Fixed(180.0)))
+                .height(Length::Fixed(100.0)),
+            row![text(Text::verbatim("Changes show at once")), button(Tap::Ask)],
+        ]
+        .into_element()
+    }
+
+    fn run(&mut self, command: Tap, _cx: &mut Cx<CutOff>) {
+        RAN.with_borrow_mut(|ran| ran.push(command.id()));
+    }
+}
+
+#[test]
+fn what_is_cut_off_of_a_control_takes_no_touch_and_no_room() {
+    let mut app = TestApp::showing(CutOff);
+    let label = app.find(Role::Label, "Changes show at once").id();
+    let [x, y, width, height] = app.tree().node(label).and_then(|node| node.at).unwrap();
+    app.tap_at((f64::from(x + width / 2), f64::from(y + height / 2)));
+    assert_eq!(RAN.with_borrow_mut(std::mem::take), Vec::<&str>::new());
+    app.tap(Role::Button, "Go");
+    assert_eq!(RAN.with_borrow_mut(std::mem::take), ["tap.go"]);
+    app.check_accessibility();
 }

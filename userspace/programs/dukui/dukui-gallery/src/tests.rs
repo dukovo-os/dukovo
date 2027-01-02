@@ -11,6 +11,7 @@ use dukui::Idiom;
 use dukui::Standard;
 use dukui::access::{Action, Role};
 use dukui::format;
+use dukui::layout::Vector;
 use dukui::style::Scheme;
 use dukui::testing::{Explore, Modifiers, TestApp, Variants};
 use dukui::widget::Direction;
@@ -242,12 +243,34 @@ fn another_gallery_opens_as_a_tab_and_moves_out() {
 // ANCHOR_END: tabs
 
 #[test]
+fn the_code_of_a_sign_in_shows_in_its_sheet_and_goes_with_it() {
+    let mut app = TestApp::new(app(PageName::Bars));
+    app.click(Role::Button, "Sign In…");
+    app.expect(Role::Label, "Code: W D J B hyphen M J H T");
+    app.press("Escape");
+    app.expect_none(Role::Label, "Code: W D J B hyphen M J H T");
+}
+
+#[test]
 fn a_page_keeps_its_state() {
     let mut app = TestApp::new(app(PageName::Buttons));
     app.click(Role::Button, "Home");
     app.click(Role::ListItem, "Text");
     app.click(Role::ListItem, "Buttons");
     app.expect(Role::Label, "Pressed 1 times");
+}
+
+/// The heading of a page is what one sees first, also where one scrolled on the
+/// page before.
+#[test]
+fn a_page_opens_at_its_top() {
+    let mut app = TestApp::new(app(PageName::Buttons));
+    let top = |app: &mut TestApp, name: &str| app.find(Role::Heading, name).place().unwrap()[1];
+    let first = top(&mut app, "Buttons");
+    app.scroll(Role::Heading, "Buttons", Vector::new(0.0, 200.0));
+    assert!(top(&mut app, "Buttons") < first);
+    app.click(Role::ListItem, "Text");
+    assert_eq!(top(&mut app, "Text"), first);
 }
 
 #[test]
@@ -267,6 +290,37 @@ fn the_mistake_in_the_code_is_found_and_corrected() {
     app.press("Escape");
     app.type_text("whippet");
     assert_eq!(code(&mut app).lines().next(), Some("// Counts the laps of a whippet."));
+}
+
+#[test]
+fn a_part_of_two_versions_is_left_and_taken_by_its_box() {
+    let mut app = TestApp::new(app(PageName::Code));
+    app.resize(1400, 1600);
+    assert!(app.find(Role::CheckBox, "fn rest").is_checked());
+    app.click(Role::CheckBox, "fn rest");
+    assert!(!app.find(Role::CheckBox, "fn rest").is_checked());
+    assert!(app.find(Role::CheckBox, "fn race").is_checked());
+    app.click(Role::Button, "Close");
+    app.expect_none(Role::Label, "Is an hour not too long for a nap?");
+    // The window is wide enough for both sides.
+    let mut both = app.within(Role::List, "Both versions");
+    let mut place = |name: &str| both.find_containing(Role::ListItem, name).place().unwrap();
+    let (old, new) = (place("Line 4, removed"), place("Line 4, added"));
+    assert!(old[1] == new[1] && old[0] + old[2] <= new[0], "{old:?} {new:?}");
+}
+
+#[test]
+fn a_place_of_a_merge_takes_both_sides_and_the_result_has_them() {
+    let mut app = TestApp::new(app(PageName::Code));
+    app.resize(1400, 2600);
+    app.settle();
+    let mut merge = app.within(Role::Group, "The merge");
+    merge.expect(Role::Label, "Place 1 of 2 needs you");
+    merge.find(Role::Button, "Both").perform(Action::Default);
+    let mut merge = app.within(Role::Group, "The merge");
+    merge.expect(Role::Button, "Both, taken");
+    let result = merge.find(Role::TextField, "Result").value();
+    assert!(result.contains("Moon::tonight()") && result.contains("harbor.is_open()"), "{result}");
 }
 
 #[test]

@@ -1508,6 +1508,43 @@ fn an_empty_list_has_the_room_its_rows_had() {
     assert!(page[1] > empty[1] && page[3] > 0, "{page:?} within {empty:?}");
 }
 
+/// A list whose items go, with two buttons on each side.
+struct Between(Emptied);
+
+impl Component for Between {
+    type Command = Many;
+
+    fn view(&self) -> Element<Many> {
+        let named = |name| {
+            let words = Text::verbatim(name);
+            button(Many::Touch).content(text(words.clone())).accessible_name(words)
+        };
+        let items = list(
+            |between: &Between| Keys::from(between.0.items.clone()),
+            |_: &Between, item: &u32| text(format!("Item {item}")),
+        );
+        let items = items.accessible_name(Text::verbatim("Items"));
+        col![named("First"), named("Above"), items, named("Below"), named("Last")]
+    }
+
+    fn run(&mut self, _: Many, _: &mut Cx<Between>) {
+        self.0.items.clear();
+    }
+}
+
+#[test]
+fn the_keys_go_on_from_a_list_whose_rows_went() {
+    for (key, next) in [("Tab", "Below"), ("Shift+Tab", "Above")] {
+        let mut app = TestApp::showing(Between(Emptied { items: vec![1, 2] }));
+        app.resize(400, 300);
+        app.click(Role::ListItem, "Item 2");
+        app.run(Many::Touch);
+        app.expect_none(Role::ListItem, "Item 2");
+        app.press(key);
+        assert!(app.find(Role::Button, next).has_focus(), "{key}");
+    }
+}
+
 /// Two notes that both read "Untitled".
 struct Untitled;
 

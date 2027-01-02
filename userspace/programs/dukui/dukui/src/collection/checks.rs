@@ -19,7 +19,11 @@
 
 use std::ops::Range;
 
-use crate::controls::{CHECK_BOX, paint_check_box};
+use dukui_render::geometry::RoundedRect;
+use dukui_render::stroke::StrokeStyle;
+use dukui_tokens::Token;
+
+use crate::controls::{CHECK_BOX, CHECK_DIM, paint_check_box, paint_tick_box};
 use crate::element::Act;
 use crate::layout::{Point, Rect, Size};
 use crate::render::Painter;
@@ -28,8 +32,9 @@ use crate::window_tree::env::Direction;
 
 use super::choice::{Choice, Join};
 use super::entries::Entry;
+use super::row::HEADER_ARROW;
 use super::selecting::CheckBoxes;
-use super::source::{Gesture, Selects, Snapshot};
+use super::source::{Folds, Gesture, Selects, Snapshot};
 use super::widget::ListWidget;
 
 /// The room that a row leaves at its start for its check box.
@@ -52,7 +57,7 @@ impl ListWidget {
             CheckBoxes::ForFingers => self.fingers,
             CheckBoxes::Shown | CheckBoxes::Alone => true,
         };
-        has && self.source.selects() == Selects::Many
+        has && self.source.selects() == Selects::Many && !self.has_ticks()
     }
 
     /// Whether the check boxes alone change the selection.
@@ -103,7 +108,8 @@ impl ListWidget {
 
     /// The room that each row leaves at its start for its check box.
     pub(crate) fn check_room(&self) -> f64 {
-        if self.has_checks() && self.source.grid().is_none() { CHECK_ROOM } else { 0.0 }
+        let boxes = self.has_ticks() || (self.has_checks() && self.source.grid().is_none());
+        if boxes { CHECK_ROOM } else { 0.0 }
     }
 
     /// Has the cells of a grid leave the room for their check boxes, as the
@@ -147,6 +153,57 @@ impl ListWidget {
                 .is_some_and(|item| self.check_place(row, item).contains(point))
     }
 
+    /// Where a press is on the tick box of `entry`, which the child at
+    /// `place` shows: after the arrow of a header that folds.
+    fn tick_place(&self, entry: Entry, place: Rect) -> Rect {
+        let before = match entry {
+            Entry::Header(_) if !matches!(self.source.folds(), Folds::Never) => HEADER_ARROW,
+            _ => 0.0,
+        };
+        let size = Size::new(CHECK_ROOM, place.height());
+        let left = match self.direction {
+            Direction::LeftToRight => place.left() + before,
+            Direction::RightToLeft => place.right() - before - size.width,
+        };
+        Rect::new(Point::new(left, place.top()), size)
+    }
+
+    /// Whether `point` is on the tick box of `entry`.
+    pub(super) fn on_tick(&self, point: Point, entry: Entry) -> bool {
+        // Which row the point is in is the caller's to know, as a header
+        // that stays at the top is not where its place in the items is.
+        let Some(at) = self.entries.index_of(entry).filter(|_| self.has_ticks()) else {
+            return false;
+        };
+        let room = self.tick_place(entry, self.placed(self.entry_area(at)));
+        (room.left()..room.right()).contains(&point.x)
+    }
+
+    /// Draws the tick box of the row or the header at `place`.
+    fn paint_tick(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>, entry: Entry, place: Rect) {
+        let room = self.tick_place(entry, place);
+        let left = match self.direction {
+            Direction::LeftToRight => room.left() + BEFORE,
+            Direction::RightToLeft => room.right() - BEFORE - CHECK_BOX,
+        };
+        let top = room.top() + ((room.height() - CHECK_BOX) / 2.0).round();
+        let square = Rect::new(Point::new(left, top), Size::new(CHECK_BOX, CHECK_BOX));
+        let hovered = self.pointer.is_some_and(|at| room.contains(at));
+        let available = self.tick_refusal().is_none();
+        let dim = if available { 1.0 } else { CHECK_DIM };
+        painter.opacity(dim, |painter| {
+            paint_tick_box(cx, painter, square, self.tick_state(entry), (hovered, available));
+        });
+        // A ticked box is the color of a selected row where contrast is
+        // high, so it gets an edge there.
+        let selected = matches!((entry, &self.snapshot), (Entry::Item(row), Some(held))
+            if self.source.selected(held, row));
+        if selected && cx.high_contrast() {
+            let edge = RoundedRect::new(square.inset(0.5), cx.token_size("corner.field"));
+            painter.stroke(&edge, cx.color(Token::OnAccent), &StrokeStyle::new(1.0));
+        }
+    }
+
     /// Draws the check boxes of the row or the cells that the child `child`
     /// shows at `place`.
     pub(super) fn paint_checks(
@@ -156,6 +213,12 @@ impl ListWidget {
         child: usize,
         place: Rect,
     ) {
+        if self.has_ticks() {
+            if let Some(entry) = self.shown.get(child) {
+                self.paint_tick(cx, painter, *entry, place);
+            }
+            return;
+        }
         let (Some(Entry::Item(row)), Some(snapshot)) = (self.shown.get(child), &self.snapshot)
         else {
             return;

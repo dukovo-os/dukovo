@@ -32,6 +32,9 @@ pub(crate) mod canvas;
 mod card;
 mod catch;
 mod choice;
+mod code_sheet;
+#[cfg(all(test, feature = "testing"))]
+mod code_sheet_tests;
 pub(crate) mod color;
 pub(crate) use choice::combo::{paint_arrow, paint_drop_box};
 pub(crate) use choice::list::paint_tick;
@@ -43,6 +46,7 @@ mod facts;
 mod field;
 mod figure;
 pub(crate) mod file;
+mod filter_chip;
 pub(crate) mod font;
 mod form;
 mod game_canvas;
@@ -53,6 +57,7 @@ mod lines;
 mod link;
 pub(crate) mod look;
 pub mod menu;
+pub(in crate::controls) mod merging;
 mod meter;
 mod nav;
 mod next_keys;
@@ -61,6 +66,9 @@ pub(crate) mod own;
 mod pager;
 pub(crate) mod pages;
 mod picture;
+mod picture_compare;
+#[cfg(all(test, feature = "testing"))]
+mod picture_compare_tests;
 pub(crate) mod placeholder;
 mod plate;
 pub mod progress;
@@ -69,6 +77,9 @@ mod rich;
 mod shelf;
 pub(crate) mod shortcut_field;
 mod slider;
+mod step_row;
+#[cfg(all(test, feature = "testing"))]
+mod step_row_tests;
 mod swatch;
 mod tabs;
 mod text;
@@ -77,6 +88,7 @@ mod time_ruler;
 mod tip;
 mod toggle;
 pub(crate) mod turn;
+mod versions;
 mod zoomable;
 
 #[cfg(test)]
@@ -87,6 +99,8 @@ mod display_golden;
 pub(crate) mod display_tests;
 #[cfg(all(test, feature = "testing"))]
 mod figures_tests;
+#[cfg(all(test, feature = "testing"))]
+mod filter_chip_tests;
 #[cfg(test)]
 pub(crate) mod golden;
 #[cfg(test)]
@@ -114,6 +128,7 @@ pub use canvas::{
 pub use card::{Card, StatusPage, card, status_page};
 pub(crate) use choice::list::RowKind as ChoiceRow;
 pub use choice::{Choice, Several, choice, choices};
+pub use code_sheet::{SignInCode, SignInCodeCommand, code_sheet};
 pub use color::{ColorWell, color_well};
 pub use crop::{CropFrame, crop_frame};
 pub use dates::{
@@ -135,6 +150,7 @@ pub use field::{
 };
 pub use figure::{Figure, figure};
 pub use file::{FileField, FolderField, file_field, folder_field};
+pub use filter_chip::{FilterChip, filter_chip};
 pub use font::{FontFamily, FontField, font_field};
 pub use form::{form, form_row, labeled, section};
 pub use game_canvas::{GameCanvas, game_canvas};
@@ -143,6 +159,7 @@ pub use key_field::{KeyField, key_field};
 pub use keys_label::{KeysLabel, keys_label};
 pub use lines::{BoxLine, LineBox, box_line, line_box};
 pub use link::{Link, link};
+pub use merging::{MergeEditor, merge_editor};
 pub use meter::{Meter, meter};
 pub use nav::{NavItem, NavPane, nav_group, nav_item, nav_pane, nav_pane_within, nav_section};
 pub use next_keys::{NextKeys, next_keys};
@@ -151,6 +168,7 @@ pub use pager::{FullView, Pager, full_view, pager};
 pub use pages::{Page, Pages, pages};
 pub use picture::{Fit, Picture, image};
 pub(crate) use picture::{note_row, retry_button};
+pub use picture_compare::{PictureCompare, PictureDifference, picture_compare};
 pub use plate::{Cover, Plate, cover, plate};
 pub use progress::{Bar, progress};
 pub use rating::{Rating, RatingShown, rating, rating_shown};
@@ -159,6 +177,7 @@ pub use rich::{Measure, Pictures, RemotePictures, RichTextView, rich_text};
 pub use shelf::{Shelf, shelf};
 pub use shortcut_field::{NotAShortcut, Shortcut, ShortcutField, Taken, shortcut_field};
 pub use slider::{RangeSlider, Slider, SliderValue, range_slider, slider};
+pub use step_row::{StepRow, step_row};
 pub use swatch::{Swatch, swatch};
 pub(crate) use tabs::tabs_among;
 pub use tabs::{Tab, tab, tabs};
@@ -166,6 +185,7 @@ pub use text::{Mark, Words, text};
 pub(crate) use text::{WordsKind, extent};
 pub use text_table::{TextTable, text_table};
 pub use time_ruler::{TimeRuler, time_ruler};
-pub(crate) use toggle::{BOX as CHECK_BOX, paint_check_box};
+pub(crate) use toggle::{BOX as CHECK_BOX, DIM as CHECK_DIM, paint_check_box, paint_tick_box};
 pub use toggle::{Toggle, toggle};
+pub use versions::{DiffEditor, PartHeading, PastEnd, diff_editor};
 pub use zoomable::{Zoomable, zoomable};

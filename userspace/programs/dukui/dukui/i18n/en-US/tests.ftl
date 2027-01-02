@@ -41,6 +41,10 @@ settings-page-general = General
 settings-page-network = Network
 settings-page-updates = Updates
 
+# The pages of the terminal pane tests' `WorkPage`.
+work-page-terminal = Terminal
+work-page-notes = Notes
+
 # The topics of the page stack tests' `Topic`.
 topic-home = Home
 topic-network = Network

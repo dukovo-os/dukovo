@@ -20,7 +20,6 @@ use std::time::Duration;
 
 use dukui_tokens::Resolved;
 
-use crate::CommandState;
 use crate::access;
 use crate::element::{Act, ElementKind};
 use crate::keep::{Kept, RowPlace};
@@ -37,6 +36,7 @@ use crate::widget::{
     AccessCx, AnyWidget, Constraints, Event, EventCx, Focus, Handled, LayoutCx, PaintCx, UpdateCx,
 };
 use crate::window_tree::env::Direction;
+use crate::{CommandState, Text};
 
 use super::arranging::Look;
 use super::by_position::Needs;
@@ -56,6 +56,7 @@ use super::row::RowKind;
 use super::source::{Folds, Gesture, ListSource, Snapshot};
 use super::state::Apart;
 use super::steady::Still;
+use super::ticks::{TickAsk, TickDrag, Ticked};
 use super::visible::Reports;
 use super::wide::Wide;
 
@@ -174,6 +175,14 @@ pub(crate) struct ListWidget {
     pub(super) last_press: Option<(u64, ElementKey)>,
     /// The commands it sends once the host next asks.
     pub(super) outbox: Vec<Act>,
+    /// What the app says of the tick boxes (`ticks.rs`).
+    pub(super) ticked: Rc<Ticked>,
+    /// Why it takes no ticks, for the window to say after a press.
+    pub(super) tick_said: Option<Text>,
+    pub(super) tick_asks: Vec<TickAsk>,
+    /// The row whose box was pressed last, which Shift extends from.
+    pub(super) tick_anchor: Option<EntryKey>,
+    pub(super) tick_drag: Option<TickDrag>,
     /// Where `.empty_menu` reads whether a press was on no item.
     pub(super) on_nothing: Option<Rc<Cell<bool>>>,
     /// What a drag opened as it rested here, until it leaves.
@@ -263,6 +272,11 @@ impl ListWidget {
             position_told: Told::default(),
             last_press: None,
             outbox: Vec::new(),
+            ticked: Rc::default(),
+            tick_said: None,
+            tick_asks: Vec::new(),
+            tick_anchor: None,
+            tick_drag: None,
             on_nothing: None,
             sprung: super::drag::Sprung::default(),
             reread: false,
@@ -331,10 +345,12 @@ impl ListWidget {
                 expanded: None,
                 activates: false,
                 checks: false,
+                tick: None,
                 apart: Apart::No,
             };
         };
         let checks = self.check_room() > 0.0;
+        let tick = self.has_ticks().then(|| self.tick_state(entry));
         match entry {
             Entry::Item(index) => {
                 let role = self.source.item_role();
@@ -352,6 +368,7 @@ impl ListWidget {
                         expanded: place.expanded,
                         activates,
                         checks,
+                        tick,
                         apart: Apart::No,
                     },
                     None => RowKind::Item {
@@ -363,11 +380,13 @@ impl ListWidget {
                         expanded: None,
                         activates,
                         checks,
+                        tick,
                         apart: Apart::No,
                     },
                 }
             }
             Entry::Header(section) => RowKind::Header {
+                tick,
                 items: self.entries.section_items(section).len(),
                 folded: (!matches!(self.source.folds(), Folds::Never))
                     .then(|| self.entries.folded(section)),
@@ -421,6 +440,7 @@ impl ListWidget {
         self.busy.clone_from(&filled.busy);
         self.still.pictures = Rc::clone(&filled.pictures);
         self.texts.clone_from(&filled.texts);
+        self.ticked = Rc::clone(&filled.ticked);
     }
 
     /// Makes the row where the selection starts the keyboard's while none
@@ -737,6 +757,13 @@ impl ListWidget {
         let Some(offset) = self.coasting.follow(now) else { return false };
         self.offset = offset;
         true
+    }
+
+    /// Whether each frame says where it is from now on
+    /// ([`Coasting::go_by_frames`]). Returns whether it moves on its own.
+    pub(crate) fn go_by_frames(&mut self, by_frames: bool) -> bool {
+        self.coasting.go_by_frames(by_frames, self.offset);
+        self.coasting.moving()
     }
 
     /// The render thread that moved the list is gone: the list stays where
@@ -1331,6 +1358,10 @@ impl AnyWidget for ListWidget {
         self.pressed_name(event)
     }
 
+    fn seeks_fold(&self, event: &Event, below: &[usize]) -> Option<Vec<usize>> {
+        self.row_to_fold(event, below)
+    }
+
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
         self.handle(cx, event)
     }
@@ -1344,7 +1375,7 @@ impl AnyWidget for ListWidget {
     }
 
     fn take_said(&mut self) -> Vec<crate::Text> {
-        self.take_news().into_iter().collect()
+        self.take_news().into_iter().chain(self.tick_said.take()).collect()
     }
 
     fn due(&self) -> Option<Duration> {

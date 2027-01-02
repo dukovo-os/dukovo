@@ -61,6 +61,7 @@ impl<T: Component> Cx<T> {
     ) {
         let ask = Ask::new(Mode::Folder, request.title, Vec::new(), String::new());
         let ask = if request.reads { ask.only_reads() } else { ask };
+        let ask = if request.in_place { ask.in_place() } else { ask };
         self.choose(ask, move |files| make(files.into_iter().next()));
     }
 

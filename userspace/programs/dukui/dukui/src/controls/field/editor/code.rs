@@ -14,12 +14,13 @@ use super::diagnostics::Problems;
 use super::folds::Folds;
 use super::gutter::{GutterMarks, Signs};
 use super::typing::{Comments, Indent, Typing};
-use super::{Decorations, Diagnostics, Editor, text_editor};
+use super::{Decorations, Diagnostics, Editor, Look, Merged, text_editor};
 use crate::Text;
 use crate::command::{Commands, Route, SetsValue, Uses};
 use crate::component::Component;
 use crate::document::{Edit, TextDocument};
-use crate::element::{Act, Element, IntoElement};
+use crate::element::{Act, Element, IntoElement, MadeAt};
+use crate::merging::MergeEdit;
 
 /// An editor of source code, as [`code_editor`] makes it.
 pub struct CodeEditor<C, G> {
@@ -41,6 +42,8 @@ pub(super) struct Code {
     pub(super) follow: Option<Follow>,
     pub(super) typing: Typing,
     pub(super) show_spaces: bool,
+    /// The merge that the document is the result of.
+    pub(super) merged: Option<Merged>,
 }
 
 /// Whether the text follows its end, and what tells the app that the person
@@ -302,6 +305,35 @@ impl<C: 'static, G: Commands> CodeEditor<C, G> {
         let make = move |follow| Act::new(Rc::new(command.clone().with_value(follow)), C::route());
         self.code.follow = Some(Follow { on: follow, make: Rc::new(make) });
         self
+    }
+}
+
+impl<C, G: Commands> CodeEditor<C, G> {
+    /// An editor of the result of a merge, whose command is `command` for each
+    /// edit of the draft.
+    pub(in crate::controls) fn of_merge(merged: Merged, command: G, made: MadeAt) -> Self {
+        let editor = Editor {
+            document: merged.draft.text_so_far().clone(),
+            command,
+            name: None,
+            read_only: false,
+            chosen: None,
+            look: Look { mono: true, ..Look::default() },
+            made,
+            _commands: std::marker::PhantomData,
+        };
+        CodeEditor { editor, code: Code { merged: Some(merged), ..Code::default() } }
+    }
+
+    /// The element of that editor: what the person types is an edit of the
+    /// draft.
+    pub(in crate::controls) fn into_merge_element(self) -> Element<C>
+    where
+        C: Uses<G>,
+    {
+        let sends = self.code.merged.as_ref().map(|merged| Rc::clone(&merged.sends));
+        let Some(sends) = sends else { return Element::empty() };
+        self.editor.sending(Some(self.code), Rc::new(move |edit| sends(MergeEdit::typed(edit))))
     }
 }
 

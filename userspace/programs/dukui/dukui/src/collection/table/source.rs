@@ -28,6 +28,7 @@ use super::super::selecting::Selecting;
 use super::super::source::{Folds, Gesture, ListSource, Selects, Snapshot};
 use super::super::state::RowLook;
 use super::super::steady::Pictures;
+use super::super::ticks::{TickRun, TickState};
 use super::super::tree::{Branches, Expansion, Place};
 use super::rows::place_again;
 use super::shared::Shared;
@@ -139,6 +140,33 @@ impl ListSource for Rows {
 
     fn selecting(&self) -> Selecting {
         self.list.selecting()
+    }
+
+    fn ticks(&self) -> bool {
+        self.list.ticks()
+    }
+
+    fn tick_states(
+        &self,
+        owner: &dyn Any,
+        snapshot: &Snapshot,
+        groups: &[Range<usize>],
+    ) -> Vec<TickState> {
+        self.list.tick_states(owner, snapshot, groups)
+    }
+
+    fn tick(
+        &self,
+        owner: &dyn Any,
+        snapshot: &Snapshot,
+        runs: &[TickRun],
+        on: Option<bool>,
+    ) -> Option<Act> {
+        self.list.tick(owner, snapshot, runs, on)
+    }
+
+    fn no_ticks(&self) -> Option<Act> {
+        self.list.no_ticks()
     }
 
     fn selection(&self) -> Option<Rc<dyn Any>> {

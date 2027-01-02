@@ -84,6 +84,8 @@ format = 1
 "code.delete-line" = "Ctrl+Shift+K"
 "code.next-problem" = "F8"
 "code.previous-problem" = "Shift+F8"
+"code.next-change" = "F7"
+"code.previous-change" = "Shift+F7"
 "code.show-details" = "Ctrl+F1"
 
 

@@ -124,7 +124,7 @@ impl Edit {
 
     /// The ranges, in order of their start, which an edit applies and a
     /// history keeps them in.
-    pub(super) fn sorted(mut self) -> Edit {
+    pub(crate) fn sorted(mut self) -> Edit {
         self.ranges.sort_by_key(|(range, _)| (range.start, range.end));
         self
     }

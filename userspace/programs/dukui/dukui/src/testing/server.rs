@@ -25,6 +25,7 @@ impl TestApp {
     pub fn end_window_server(&mut self) {
         self.settle();
         self.engine_mut().forget_captures();
+        self.engine_mut().forget_terminals();
         let host = &mut self.engine_mut().host;
         host.platform_mut().end_server();
         host.wait(Instant::now()).expect("the app goes on without a window server");

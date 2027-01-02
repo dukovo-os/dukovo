@@ -280,3 +280,17 @@ fn frames_handed_over_while_the_render_thread_takes_lose_no_change() {
     assert_eq!(taken.len() + seen.len(), layers as usize);
     assert!(taken.is_disjoint(&seen));
 }
+
+#[test]
+fn of_two_frames_the_newer_place_of_a_terminal_counts_and_the_others_stay() {
+    let frame = |panes: &[(u32, i32)]| {
+        let at = |(pane, x): &(u32, i32)| Placed { pane: *pane, place: [*x, 0, 400, 200] };
+        Frame { panes: panes.iter().map(at).collect(), ..Frame::new((800, 600), 1.0, (0, 0)) }
+    };
+    let mut waits = frame(&[(1, 10), (2, 20)]);
+    waits.join(frame(&[(1, 30)]));
+    waits.join(frame(&[]));
+    let mut panes: Vec<(u32, i32)> = waits.panes.iter().map(|it| (it.pane, it.place[0])).collect();
+    panes.sort_unstable();
+    assert_eq!(panes, [(1, 30), (2, 20)]);
+}

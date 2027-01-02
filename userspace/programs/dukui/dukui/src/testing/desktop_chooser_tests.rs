@@ -30,6 +30,7 @@ enum Cmd {
     Save,
     Folder,
     Upload,
+    Work,
     Answered(Option<FileRef>),
 }
 
@@ -40,6 +41,7 @@ impl Commands for Cmd {
             Cmd::Save => "editor.save",
             Cmd::Folder => "editor.folder",
             Cmd::Upload => "editor.upload",
+            Cmd::Work => "editor.work",
             Cmd::Answered(_) => "editor.answered",
         }
     }
@@ -63,7 +65,13 @@ impl Component for Editor {
     type Command = Cmd;
 
     fn view(&self) -> Element<Cmd> {
-        col![button(Cmd::Open), button(Cmd::Save), button(Cmd::Folder), button(Cmd::Upload)]
+        col![
+            button(Cmd::Open),
+            button(Cmd::Save),
+            button(Cmd::Folder),
+            button(Cmd::Upload),
+            button(Cmd::Work)
+        ]
     }
 
     fn run(&mut self, command: Cmd, cx: &mut Cx<Editor>) {
@@ -83,6 +91,7 @@ impl Component for Editor {
             }
             Cmd::Folder => cx.choose_folder(FolderRequest::new(), Cmd::Answered),
             Cmd::Upload => cx.choose_folder(FolderRequest::new().read_only(), Cmd::Answered),
+            Cmd::Work => cx.choose_folder(FolderRequest::new().in_place(), Cmd::Answered),
             Cmd::Answered(file) => {
                 let place = file.as_ref().map(FileRef::place);
                 self.file = file;
@@ -166,6 +175,30 @@ fn the_desktops_chooser_opens_over_the_window_and_its_answer_is_the_apps() {
     docd.choose(Ok(Vec::new()));
     assert_eq!(answer(&mut app), None);
     assert_eq!(asked(&mut app, &docd, "editor.upload").how, How::FolderToRead);
+}
+
+#[test]
+fn an_app_in_a_sandbox_asks_for_a_folder_to_work_in_and_gets_none_without_the_desktop() {
+    let docd = StandIn::new(true);
+    let mut app = editor(&docd);
+    assert_eq!(asked(&mut app, &docd, "editor.work").how, How::FolderInPlace);
+    let folder = docd.file("note.md", b"").parent().unwrap().to_owned();
+    docd.choose(Ok(vec![folder.clone()]));
+    assert_eq!(answer(&mut app), Some(folder));
+    // Its bundle.toml does not name the permission. DukUI's own chooser would
+    // show what is in the sandbox.
+    asked(&mut app, &docd, "editor.work");
+    docd.choose(Err(Refused::NotAllowed));
+    assert_eq!(answer(&mut app), None);
+    assert!(!own_shows(&mut app));
+}
+
+/// Each folder is at its own path there anyway.
+#[test]
+fn an_app_outside_a_sandbox_asks_for_a_folder_to_work_in_as_for_any() {
+    let docd = StandIn::new(false);
+    let mut app = editor(&docd);
+    assert_eq!(asked(&mut app, &docd, "editor.work").how, How::Folder);
 }
 
 /// A window with a dialog in which the person is asked for a file, as Save

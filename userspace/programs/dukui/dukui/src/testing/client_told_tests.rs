@@ -10,7 +10,7 @@ use super::{Answer, TestApp};
 use crate::file::FileRef;
 use crate::{
     Commands, Component, Cx, Element, IntoElement, PermissionKind, PermissionRequest,
-    PermissionState, SettingsPage, Text, text,
+    PermissionState, SettingsPage, TerminalPane, TerminalState, Text, text,
 };
 
 /// A window that shows the screen to others, and what goes with that.
@@ -36,6 +36,10 @@ enum StageCommand {
     Manual,
     /// Shows the last recording in its folder.
     Recording,
+    /// Opens Terminal.
+    Terminal,
+    #[command(internal)]
+    TerminalIs(TerminalState),
     /// Opens Settings and says that it is done.
     #[command(returns = u32)]
     SettingsAndCount,
@@ -74,6 +78,11 @@ impl Component for Stage {
             StageCommand::Settings => cx.open_settings(SettingsPage::Permissions),
             StageCommand::Manual => cx.open_manual("service.toml(5)"),
             StageCommand::Recording => cx.show_in_folder(&FileRef::at("/homes/ana/call.webm")),
+            StageCommand::Terminal => {
+                let folder = FileRef::at("/homes/ana");
+                cx.open_terminal(&TerminalPane::new(), &folder, StageCommand::TerminalIs);
+            }
+            StageCommand::TerminalIs(_) => {}
             StageCommand::SettingsAndCount => {
                 cx.open_settings(SettingsPage::Permissions);
                 cx.reply(1_u32);
@@ -114,6 +123,7 @@ fn a_client_is_told_why_no_question_no_page_and_no_folder_opened() {
             "stage.recording",
             "A file is shown in its folder only for what the person does in the app.",
         ),
+        ("stage.terminal", "Only the person can open Terminal or put a line in it."),
     ];
     for (command, why) in whys {
         let (text, is_error) = told(&mut app, command);

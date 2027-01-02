@@ -15,6 +15,7 @@ pub mod fields;
 pub mod files;
 pub mod games;
 pub mod lists;
+pub mod merging;
 pub mod numbers;
 #[path = "../../../dukui/tests/custom_widget/rating.rs"]
 mod rating;
@@ -23,6 +24,7 @@ mod scenery;
 pub mod sliders;
 pub mod source;
 pub mod text;
+pub mod versions;
 pub mod welcome;
 pub mod work;
 

@@ -372,6 +372,8 @@ fn pairs(high_contrast: bool) -> Vec<Pair> {
     }
     for ground in GROUNDS {
         pairs.push(Pair { text: "focus", ground, least: LARGE });
+        pairs.push(Pair { text: "merge.one-edge", ground, least: LARGE });
+        pairs.push(Pair { text: "merge.other-edge", ground, least: LARGE });
         pairs.push(Pair { text: "accent", ground, least: LARGE });
     }
     for (text, ground) in
@@ -380,13 +382,29 @@ fn pairs(high_contrast: bool) -> Vec<Pair> {
         pairs.push(Pair { text, ground, least: BODY });
     }
     pairs.push(Pair { text: "badge.text", ground: "badge.fill", least: BODY });
+    pairs.push(Pair { text: "text", ground: "chip.fill", least: BODY });
     let selected = if high_contrast { "on-accent" } else { "text" };
     pairs.push(Pair { text: selected, ground: "selection", least: BODY });
     for ground in GROUNDS {
         pairs.push(Pair { text: "slider.fill.2", ground, least: LARGE });
+        pairs.push(Pair { text: "chip.border", ground, least: LARGE });
         for text in LABEL_NAMES.into_iter().chain(SERIES_NAMES) {
             pairs.push(Pair { text, ground, least: LARGE });
         }
+    }
+    // Code in all of its colors is read on the lines of two versions, and
+    // plain text on the words that changed in them.
+    for ground in ["version.added", "version.removed", "version.moved", "merge.one", "merge.other"]
+    {
+        for text in ["text", "muted", "category", "link", "ok", "warn", "bad"] {
+            pairs.push(Pair { text, ground, least: BODY });
+        }
+    }
+    let on_words = if high_contrast { "on-accent" } else { "text" };
+    for ground in
+        ["version.added-words", "version.removed-words", "merge.one-words", "merge.other-words"]
+    {
+        pairs.push(Pair { text: on_words, ground, least: BODY });
     }
     let plain = [
         "button.fill.1",
@@ -439,6 +457,29 @@ fn every_text_and_ground_pair_meets_wcag_in_every_scheme() {
         }
     }
     assert!(failed.is_empty(), "pairs below WCAG 2.2:\n{}", failed.join("\n"));
+}
+
+/// What differs between two pictures is painted over the new one, which shows
+/// at three tenths of its strength over the page, whatever its color is.
+#[test]
+fn what_differs_shows_over_a_quiet_picture_of_any_color() {
+    for (name, table) in SCHEMES {
+        let resolved = scheme(table);
+        let (differs, page) = (color(&resolved, "picture.differs"), color(&resolved, "background"));
+        for picture in [[0, 0, 0], [255, 255, 255], [255, 0, 255], [255, 32, 200], [0, 255, 0]] {
+            let [red, green, blue] = picture;
+            let quiet =
+                |of: u8, under: u8| (f64::from(of) * 0.3 + f64::from(under) * 0.7).round() as u8;
+            let quiet = Color {
+                red: quiet(red, page.red),
+                green: quiet(green, page.green),
+                blue: quiet(blue, page.blue),
+                alpha: 255,
+            };
+            let ratio = ratio(differs, quiet);
+            assert!(ratio >= LARGE, "{name}: over {picture:?} it is {ratio:.2}:1");
+        }
+    }
 }
 
 /// In the light scheme a dark line around the chosen part tells it, as it does

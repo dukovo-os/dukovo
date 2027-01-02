@@ -51,6 +51,7 @@ impl ListWidget {
             .bar_pointer(cx, pointer)
             .or_else(|| self.across_pointer(cx, pointer))
             .or_else(|| self.index_pointer(cx, pointer))
+            .or_else(|| self.drag_ticks(cx, pointer))
             .or_else(|| self.frame_pointer(cx, pointer))
         {
             return handled;
@@ -89,6 +90,18 @@ impl ListWidget {
             return Handled::Yes;
         }
         let under = self.under(pointer.position());
+        if let Some((entry, cell)) = under
+            && self.on_tick(pointer.position(), entry)
+        {
+            // Ticking is not choosing: the selection stays as it is.
+            self.cursor = Some(entry);
+            self.cell = cell;
+            self.frame = None;
+            self.last_press = None;
+            self.press_tick(cx, entry, pointer.modifiers().shift);
+            cx.repaint();
+            return Handled::Yes;
+        }
         self.note_frame(cx, pointer, under);
         let Some((entry, cell)) = under else { return self.pressed_empty(cx, pointer) };
         cx.repaint();

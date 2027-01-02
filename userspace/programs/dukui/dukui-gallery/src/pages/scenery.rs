@@ -20,9 +20,20 @@ const TIMES: [[[u8; 3]; 4]; 3] = [
 
 /// Hills under a sky: `time` 0 by day, 1 in the evening and 2 at night.
 pub fn hills(time: u32) -> Image {
+    painted(time, 0.2 + 0.12 * f64::from(time % 3))
+}
+
+/// The evening of [`hills`] with its sun nearer to the hills, and nothing
+/// else changed.
+pub fn later_evening() -> Image {
+    painted(1, 0.47)
+}
+
+/// The hills at `time`, with the sun at that part of the height.
+fn painted(time: u32, sun: f64) -> Image {
     let [top, foot, far, near] = TIMES[time as usize % TIMES.len()];
     let (width, height) = (f64::from(WIDTH), f64::from(HEIGHT));
-    let sun = (width * 0.7, height * (0.2 + 0.12 * f64::from(time % 3)));
+    let sun = (width * 0.7, height * sun);
     let mut pixels = Vec::with_capacity(usize::from(WIDTH) * usize::from(HEIGHT) * 4);
     for y in 0..HEIGHT {
         for x in 0..WIDTH {

@@ -42,6 +42,7 @@ use crate::{Commands, Text, Uses};
 
 pub use pictures::Pictures;
 pub use remote::RemotePictures;
+pub(crate) use tips::told;
 pub(crate) use widget::RichWidget;
 
 /// Says how wide the lines of a [`rich_text`] are.

@@ -156,6 +156,14 @@ pub(crate) trait ElementKind: Any {
         None
     }
 
+    /// What else it sends, for a widget that sends several commands: the
+    /// app says of each whether it can run now, and the widget shows that and
+    /// guards it. No key runs them, since each is about what the person does
+    /// in the widget.
+    fn sends(&self) -> Vec<Act> {
+        Vec::new()
+    }
+
     /// The values a person can give its command through it, each as the
     /// command that sets it and the words that say the value, in their
     /// order: what the command palette lists (section 9.9).
@@ -215,6 +223,10 @@ pub(crate) struct Act {
     /// The control that sends it says that it destroys something, as a
     /// command marked `destructive` does.
     pub(crate) destructive: bool,
+    /// The control did not ask ahead whether this very command can run, so
+    /// it could not show it dimmed: the window asks before it sends it, and
+    /// tells the person why it cannot run.
+    pub(crate) unasked: bool,
 }
 
 /// Two are equal when they hold one command, and not one like it: a command
@@ -275,7 +287,15 @@ impl Act {
     /// `command`, going where `route` says, sent other than by editing a
     /// value.
     pub(crate) fn new(command: Rc<dyn AnyCommand>, route: Route) -> Act {
-        Act { command, route, edit: false, run: None, ask: false, destructive: false }
+        Act {
+            command,
+            route,
+            edit: false,
+            run: None,
+            ask: false,
+            destructive: false,
+            unasked: false,
+        }
     }
 
     /// How a button that sends it stands out among plain ones.

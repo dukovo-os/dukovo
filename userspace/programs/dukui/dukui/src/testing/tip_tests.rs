@@ -321,6 +321,43 @@ fn a_button_that_can_not_run_says_why_under_the_pointer() {
     app.expect(Role::Label, "Nothing has changed");
 }
 
+/// A button that can't run, with `says` above the row it is in.
+struct Said {
+    says: &'static str,
+}
+
+impl Component for Said {
+    type Command = Act;
+
+    fn view(&self) -> Element<Act> {
+        let buttons = row![button(Act::Menu(true)), button(Act::Export)];
+        col![text(Text::verbatim(self.says)), buttons].into_element()
+    }
+
+    fn command_state(&self, _command: &Act) -> CommandState {
+        Bar.command_state(&Act::Export)
+    }
+
+    fn run(&mut self, _command: Act, _cx: &mut Cx<Said>) {}
+}
+
+/// Else the tip would lie over the line that says the same.
+#[test]
+fn a_tip_leaves_out_the_reason_that_stands_beside_its_button() {
+    for (says, tips) in [("Nothing has changed", false), ("All is well", true)] {
+        let mut app = TestApp::showing(Said { says });
+        app.hover(Role::Button, "Share");
+        app.advance(MS(800));
+        assert_eq!(app.surfaces().len(), usize::from(tips), "{says}");
+        assert_eq!(app.find(Role::Button, "Share").reason(), "Nothing has changed");
+    }
+    let mut app = TestApp::showing(Said { says: "Nothing has changed" });
+    app.hover(Role::Button, "Export");
+    app.advance(MS(800));
+    assert_eq!(app.surfaces().len(), 1, "the tip still says what the button does");
+    app.expect(Role::Label, "Export the notes as a file");
+}
+
 #[test]
 fn an_element_is_described_by_the_tooltip_that_shows_for_it() {
     let mut app = app();

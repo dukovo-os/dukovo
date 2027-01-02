@@ -20,7 +20,8 @@
 //! window's, whose commands may go back or show what the row is. Left and
 //! Right fold and unfold a section from its
 //! header, and letters typed together find the item whose name starts
-//! with them. A tree's list also expands and collapses with Left, Right
+//! with them. They also open and close a row by the part of it that does,
+//! as a graph's square. A tree's list also expands and collapses with Left, Right
 //! and `*` (`tree/input.rs`). F2 and a click on the text of a selected
 //! row after a pause rename the row in a list that renames its rows
 //! (`rename.rs`).
@@ -35,6 +36,7 @@ use crate::element::Act;
 use crate::layout::{Snap, next_page};
 use crate::standard::Standard;
 use crate::widget::{Event, EventCx, Handled, KeyEvent, KeyPhase, ScrollDelta};
+use crate::window_tree::env::Direction;
 
 use super::entries::{Entries, Entry};
 use super::find::Found;
@@ -153,6 +155,7 @@ impl ListWidget {
             Key::Named(Named::Space) if self.source.selecting().leaves_space && !held.control => {
                 Handled::No
             }
+            Key::Named(Named::Space) if self.has_ticks() && !held.control => self.tick_by_key(cx),
             Key::Named(Named::Space) => match self.keyboard_entry() {
                 Some(Entry::Item(_)) if self.source.selects() == Selects::Nothing => Handled::No,
                 Some(Entry::Item(row)) => {
@@ -168,10 +171,13 @@ impl ListWidget {
                 _ => Handled::No,
             },
             Key::Named(Named::Left | Named::Right) => {
-                let handled = match self.source.tree() {
-                    Some(_) => self.branch_key(cx, key),
-                    None => self.fold_key(cx, key),
-                };
+                let mut handled = row_fold_key(cx, key);
+                if handled == Handled::No {
+                    handled = match self.source.tree() {
+                        Some(_) => self.branch_key(cx, key),
+                        None => self.fold_key(cx, key),
+                    };
+                }
                 if handled == Handled::Yes { handled } else { self.across_key(cx, key) }
             }
             // The number pad's `*` types it, as does Shift+8.
@@ -375,6 +381,26 @@ impl ListWidget {
         Handled::Yes
     }
 
+    /// The path, from the list's children down, of the row that `event` may
+    /// open or close by a part the row holds, as a graph's square: the
+    /// keyboard's row by Left and Right, and the one the reader acts on. A
+    /// branch of a tree opens and closes by itself.
+    pub(super) fn row_to_fold(&self, event: &Event, below: &[usize]) -> Option<Vec<usize>> {
+        let keyboards = || Some(vec![self.child_of(self.keyboard_entry()?)?]);
+        let arrow = |key: &KeyEvent| matches!(key.key(), Key::Named(Named::Left | Named::Right));
+        let path = match event {
+            Event::Action(Action::Expand | Action::Collapse) if below.is_empty() => keyboards()?,
+            Event::Action(Action::Expand | Action::Collapse) => below.to_vec(),
+            // A grid's Left and Right go from cell to cell.
+            Event::Key(key) if arrow(key) && self.source.grid().is_none() => keyboards()?,
+            _ => return None,
+        };
+        let Entry::Item(index) = *self.shown.get(path[0])? else { return None };
+        let place = self.snapshot.as_ref().zip(self.source.tree());
+        let place = place.and_then(|(snapshot, tree)| tree.place(snapshot, index));
+        place.and_then(|place| place.expanded).is_none().then_some(path)
+    }
+
     /// Folds a section with Left on its header, or on a row of it, and
     /// unfolds it with Right on its header.
     fn fold_key(&mut self, cx: &mut EventCx<'_>, key: &KeyEvent) -> Handled {
@@ -492,7 +518,22 @@ impl ListWidget {
                 self.select(cx, Gesture::Toggle(self.item_at(row)));
                 Handled::Yes
             }
-            (Action::Default, Some(Entry::Item(row))) => self.activate(cx, self.item_at(row)),
+            (Action::Default, Some(Entry::Item(row))) => {
+                match self.activate(cx, self.item_at(row)) {
+                    // A row that opens nothing is ticked.
+                    Handled::No if self.has_ticks() => self.tick_read(cx, Entry::Item(row)),
+                    handled => handled,
+                }
+            }
+            (Action::Default, Some(entry @ Entry::Header(_))) | (Action::Tick, Some(entry))
+                if self.has_ticks() =>
+            {
+                self.tick_read(cx, entry)
+            }
+            (Action::Expand | Action::Collapse, _) if cx.row_fold().is_some() => {
+                cx.fold_row(matches!(action, Action::Expand));
+                Handled::Yes
+            }
             (Action::Expand | Action::Collapse, Some(Entry::Item(row))) => {
                 self.expand_item(cx, self.item_at(row), matches!(action, Action::Expand))
             }
@@ -577,4 +618,18 @@ fn snapped(snap: Option<Snap>, entries: &Entries, from: f64, page: f64, stop: f6
 /// `time` as nanoseconds.
 fn nanos(time: Duration) -> u64 {
     u64::try_from(time.as_nanos()).unwrap_or(u64::MAX)
+}
+
+/// Has the part of the keyboard's row that opens and closes it do so: open
+/// with the arrow toward the end of a line, and close with the other. An
+/// arrow that would change nothing is left to the list.
+fn row_fold_key(cx: &mut EventCx<'_>, key: &KeyEvent) -> Handled {
+    let held = key.modifiers();
+    let right = matches!(key.key(), Key::Named(Named::Right));
+    let onward = right == (cx.direction() == Direction::LeftToRight);
+    if held.control || held.shift || cx.row_fold() != Some(!onward) {
+        return Handled::No;
+    }
+    cx.fold_row(onward);
+    Handled::Yes
 }

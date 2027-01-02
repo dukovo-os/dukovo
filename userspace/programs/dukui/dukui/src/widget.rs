@@ -437,6 +437,23 @@ pub(crate) trait AnyWidget: Any {
         None
     }
 
+    /// The path, from its children down, of what holds the part that
+    /// `event` may have open or close, which [`EventCx::row_fold`] then
+    /// says of: a list's row. `below` is the path of the widget inside it
+    /// that the event comes up from.
+    fn seeks_fold(&self, _event: &Event, _below: &[usize]) -> Option<Vec<usize>> {
+        None
+    }
+
+    /// For a part that opens and closes what the list's row it is in stands
+    /// for: whether that is open. The focus is on the row, so what the keys
+    /// and the reader ask of the row reaches the part, as the actions
+    /// [`Expand`](access::Action::Expand) and
+    /// [`Collapse`](access::Action::Collapse).
+    fn folds_row(&self) -> Option<bool> {
+        None
+    }
+
     /// For a widget whose children the reader reads in groups, as a list's
     /// rows are by section: the children of each group, by index, which
     /// are next to each other. The first child of a group is its header,

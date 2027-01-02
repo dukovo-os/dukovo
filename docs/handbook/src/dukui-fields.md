@@ -121,6 +121,24 @@ named moment.
 {{#include ../../../userspace/programs/sdk/examples/src/reference/widgets/work.rs:time_ruler}}
 ```
 
+## Search words and chips
+
+Where a search field takes more than words, such as `harbor by:kofi in:src`,
+`SearchQuery::read(text, &names)` tells words, words between quotes and named
+parts (`name:value`, `-name:value`) apart, each with its place in the text,
+and `without(index)` gives the text a part's cross leaves. Let the chip's
+command hold that text and not the index, which names another part once the
+text has changed. A name you did not give is a word, so paths, times and
+addresses stay as typed.
+
+`filter_chip(words, on, command)` shows what was understood: `.removable()`
+has a cross and answers Delete and Backspace, and `.menu(open)` has the sign
+of a menu. Put the chips in a `wrap`.
+
+```rust,ignore
+{{#include ../../../userspace/programs/dukui/dukui-gallery/src/pages/choices.rs:chips}}
+```
+
 ## What the kit does by itself
 
 - Keys. In a date or time field, Left and Right go between the parts, Up and Down step the current

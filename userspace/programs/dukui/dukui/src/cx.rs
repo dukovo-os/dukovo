@@ -56,6 +56,7 @@ use crate::runtime::{Ask, By, PrintAsk};
 use crate::sign_in::SignInCall;
 use crate::stored::{self, StoredFile, Turn};
 use crate::task::{Handing, Inbox, MadeIn, Progress, Sender, Spawning, TaskRecord};
+use crate::terminal_pane::PaneAsk;
 use crate::time::{Date, settings::time_settings};
 use crate::verify::{Verified, VerifyAsk, VerifyRequest};
 use crate::window::{IntoWindow, MakeRoot, UniqueKey, WindowCall, WindowId};
@@ -322,6 +323,7 @@ pub(crate) enum UiCall {
     PickEmoji(Pick),
     Verify(Box<VerifyAsk>),
     Capture(Box<CaptureAsk>),
+    Pane(Box<PaneAsk>),
     Choose(Box<Ask>, By),
     Chosen(Vec<FileRef>, Option<PathBuf>),
     Print(Box<PrintAsk>),
@@ -352,6 +354,7 @@ impl UiCall {
             | UiCall::PickEmoji(_)
             | UiCall::Verify(_)
             | UiCall::Capture(_)
+            | UiCall::Pane(_)
             | UiCall::Bar(_)
             | UiCall::Window(_) => None,
         }

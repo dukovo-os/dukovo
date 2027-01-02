@@ -705,6 +705,12 @@ impl WindowHost {
             if self.is_held_back(app, (view, path), act) {
                 continue;
             }
+            if act.unasked {
+                let state = app.runtime.act_state(self.root, view, path, act);
+                if self.refused(&state) {
+                    continue;
+                }
+            }
             if act.route == Route::Shower {
                 self.tell_shower(app, path, act);
                 continue;

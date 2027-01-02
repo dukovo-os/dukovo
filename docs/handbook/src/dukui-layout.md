@@ -204,6 +204,20 @@ draws a picture anew for the size it shows at, so that a photo gets sharper as o
 
 In a pager the picture moves first, and the page turns where the picture is at its edge.
 
+`picture_compare(&old, &new, &view, make)` shows what a change did to a picture. As it is, the two
+stand beside each other, the old one where reading starts: on the left, or on the right in a window
+that reads from right to left. `.slider(at, make)` lays one over the other with a line that the person drags
+or moves with the arrow keys, and `.difference(found)` paints what differs over the quiet new picture
+and says how much that is. Both pictures have one scale and one corner, so that a picture that grew
+looks larger, and both zoom together as a `zoomable` does, by the view that the app keeps. What differs
+takes time to find, so the app asks for it in a task,
+`cx.spawn_compute(move || PictureDifference::of(&old, &new), Compared)`, and gives `None` until it is
+there. Pictures that cover more than 64 megapixels together are not compared, and the control says so.
+
+```rust
+{{#include ../../../userspace/programs/dukui/dukui-gallery/src/pages/containers.rs:compare}}
+```
+
 `full_view(content, close)` shows something as large as the window until the person presses Escape or
 the button of `close`. It goes on top of the page in a `stack!`, and nothing under it is in reach
 meanwhile. With `.opens(command)` a pager sends that command when its page is pressed, which is how a

@@ -30,19 +30,19 @@ const DEEPEST: u32 = 100;
 
 /// What is looked for.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(in super::super) struct Query {
-    pub(super) words: String,
+pub(in crate::controls) struct Query {
+    pub(in crate::controls) words: String,
     /// Whether capital letters count.
-    pub(super) case: bool,
+    pub(in crate::controls) case: bool,
     /// Whether only whole words are found.
-    pub(super) whole: bool,
+    pub(in crate::controls) whole: bool,
     /// Whether `words` is a pattern.
-    pub(super) pattern: bool,
+    pub(in crate::controls) pattern: bool,
 }
 
 /// What is not right with a pattern.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Wrong {
+pub(in crate::controls) struct Wrong {
     /// The message that says so.
     pub(super) message: &'static str,
     /// Which letter it is at, counted from 1.
@@ -61,8 +61,8 @@ impl Wrong {
 
 /// A pattern to search with.
 #[derive(Clone, Debug)]
-pub(super) struct Pattern {
-    pub(super) regex: Regex,
+pub(in crate::controls) struct Pattern {
+    pub(in crate::controls) regex: Regex,
     pub(super) longest: Longest,
 }
 
@@ -79,7 +79,7 @@ pub(super) enum Longest {
 
 impl Query {
     /// The pattern to search with.
-    pub(super) fn compile(&self) -> Result<Pattern, Wrong> {
+    pub(in crate::controls) fn compile(&self) -> Result<Pattern, Wrong> {
         let written =
             if self.pattern { self.words.clone() } else { regex_syntax::escape(&self.words) };
         let mut hir = ParserBuilder::new()

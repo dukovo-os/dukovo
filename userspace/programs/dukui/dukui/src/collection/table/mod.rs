@@ -42,12 +42,13 @@ use crate::key::{ElementKey, ModelKey};
 use crate::layout::Align;
 use crate::style::Outline;
 use crate::widget::Length;
-use crate::{Component, Text};
+use crate::{Component, Keys, Text};
 
 use super::list::{List, Parts, list};
 use super::moves::Move;
 use super::options::list_options;
 use super::source::{ItemsMethod, ListSource};
+use super::ticks::TickState;
 use super::tree::Around;
 
 pub use branches::TreeTable;
@@ -405,6 +406,16 @@ where
     #[must_use]
     pub fn reorder(self, make: impl Fn(Move<K, S>) -> T::Command + 'static) -> Table<T, I, K, S> {
         Table { list: self.list.reorder(make), ..self }
+    }
+
+    /// Puts tick boxes at the start of the rows, as a list's `.ticks`.
+    #[must_use]
+    pub fn ticks(
+        self,
+        state_of: impl Fn(&T, &K) -> TickState + 'static,
+        make: impl Fn(Keys<K>, bool) -> T::Command + 'static,
+    ) -> Table<T, I, K, S> {
+        Table { list: self.list.ticks(state_of, make), ..self }
     }
 
     /// Lets `.reorder`'s moves cross sections.

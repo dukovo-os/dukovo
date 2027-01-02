@@ -180,6 +180,8 @@ pub(crate) struct Runtime {
     verifying: verify::Verifying,
     /// The captures of the screen the app asked for.
     capturing: capture::Capturing,
+    /// The Terminals that the app asked for in its windows.
+    terminals: terminal_pane::Terminals,
     /// What the models and the windows' components asked of the app's
     /// windows, each with the root of the window it came from, which the app
     /// host takes after the batch. A model's came from none.
@@ -806,6 +808,7 @@ impl Runtime {
             emoji_asks: Vec::new(),
             verifying: verify::Verifying::default(),
             capturing: capture::Capturing::default(),
+            terminals: terminal_pane::Terminals::default(),
             window_calls: Vec::new(),
             emoji: Remembered::default(),
             choosers: chooser::Choosers::default(),
@@ -3993,6 +3996,11 @@ impl Runtime {
                 self.take_capture(window, *ask);
                 continue;
             }
+            if let UiCall::Pane(ask) = call {
+                let window = found.window;
+                self.take_pane_ask(window, *ask);
+                continue;
+            }
             if let UiCall::Choose(ask, by) = call {
                 let window = found.window;
                 self.open_chooser(window, *ask, by);
@@ -4051,6 +4059,7 @@ impl Runtime {
                     | UiCall::PickEmoji(_)
                     | UiCall::Verify(_)
                     | UiCall::Capture(_)
+                    | UiCall::Pane(_)
                     | UiCall::Bar(_)
                     | UiCall::Window(_) => {}
                 }
@@ -4078,6 +4087,7 @@ impl Runtime {
                 | UiCall::PickEmoji(_)
                 | UiCall::Verify(_)
                 | UiCall::Capture(_)
+                | UiCall::Pane(_)
                 | UiCall::Bar(_)
                 | UiCall::Window(_) => {
                     continue;
@@ -4410,6 +4420,7 @@ mod recording;
 use recording::keep_reason;
 mod sign_in;
 mod stored;
+mod terminal_pane;
 mod under_bar;
 mod verify;
 

@@ -33,7 +33,7 @@ use dukui_render::geometry::{self, Point, Rect};
 
 use super::focus::covered_to;
 use crate::Text;
-use crate::access::{Action, Node, PartNode, Role};
+use crate::access::{Action, Node, PartNode, Role, RowFold};
 use crate::command::label_message;
 use crate::element::Act;
 use crate::keymap::Keymap;
@@ -179,7 +179,8 @@ pub(crate) fn describe(
     let parts = written.take_part_nodes();
     if !parts.is_empty() || !node.part_ids.is_empty() {
         let mut ids = PartIds::after(std::mem::take(&mut node.part_ids), by.numbers);
-        children.extend(parts.iter().map(|part| describe_part(part, inner, path, &mut ids)));
+        let parts = parts.iter().map(|part| describe_part(part, inner, path, &mut ids));
+        children = among(children, parts, &written.take_children_among(), path.len());
         node.part_ids = ids.into_sorted();
     }
     let modifiers = &node.modifiers;
@@ -199,6 +200,8 @@ pub(crate) fn describe(
     if modifiers.labels_next {
         written.set_labels_next();
     }
+    let gathers = written.is_row() || modifiers.read_as_one;
+    let fold = if gathers { fold_of(&children) } else { None };
     if modifiers.read_as_one {
         if written.role().is_none() {
             written.set_role(Role::Group);
@@ -215,13 +218,21 @@ pub(crate) fn describe(
                 written.set_description(words.clone());
             }
         }
-        offer_parts(&children, &mut written);
+        offer_parts(&children, path.len(), &mut written);
         if menu_within(node, keymap).is_some() {
             written.add_action(Action::ShowMenu);
         }
         // The keyboard on a control in it is on that control, not on the
         // whole, which was read before.
         children = by.focus.and_then(|at| take(children, at)).into_iter().collect();
+    }
+    if let Some(fold) = fold {
+        if written.is_row() {
+            written.take_fold(&fold);
+        } else {
+            // A table's cell, whose parts its row does not see.
+            written.set_fold(fold);
+        }
     }
     if node.modifiers.tooltip.is_some() || node.modifiers.hover_card.is_some() {
         let mut words: Vec<Text> = node.modifiers.tooltip.iter().cloned().collect();
@@ -286,6 +297,12 @@ fn said_by_itself(node: &Retained, keymap: &Keymap, menu: bool) -> Node {
         widget.accessibility(&cx, &mut said);
     }
     said
+}
+
+/// Whether the reader may press `node`, which is no control that cannot be
+/// used.
+pub(super) fn takes_press(node: &Retained, keymap: &Keymap) -> bool {
+    said_by_itself(node, keymap, false).actions().contains(&Action::Default)
 }
 
 /// The path, from `node` on, of the context menu that is around all that
@@ -395,6 +412,39 @@ fn describe_part(
     }
 }
 
+/// `children`, the nodes of the children of a node that is `depth` deep, and
+/// its `parts` after them, but for the children that `places` names, each
+/// with how many parts are before it.
+fn among(
+    children: Vec<AccessNode>,
+    parts: impl ExactSizeIterator<Item = AccessNode>,
+    places: &[(usize, usize)],
+    depth: usize,
+) -> Vec<AccessNode> {
+    let mut all = Vec::with_capacity(children.len() + parts.len());
+    let mut later: Vec<(usize, AccessNode)> = Vec::new();
+    for child in children {
+        let place = child
+            .path
+            .get(depth)
+            .and_then(|index| places.iter().position(|(child, _)| child == index));
+        match place {
+            Some(place) => later.push((place, child)),
+            None => all.push(child),
+        }
+    }
+    later.sort_by_key(|(place, _)| *place);
+    let mut later = later.into_iter().peekable();
+    for (before, part) in parts.enumerate() {
+        while let Some((_, child)) = later.next_if(|(place, _)| places[*place].1 <= before) {
+            all.push(child);
+        }
+        all.push(part);
+    }
+    all.extend(later.map(|(_, child)| child));
+    all
+}
+
 /// The node of the widget at `path` in `nodes` or under them.
 fn take(nodes: Vec<AccessNode>, path: &[usize]) -> Option<AccessNode> {
     let mut on_the_way = nodes.into_iter().filter(|node| path.starts_with(&node.path));
@@ -469,10 +519,27 @@ fn group_node(members: Vec<AccessNode>, path: &[usize]) -> Vec<AccessNode> {
     }]
 }
 
-/// Offers on `group` what `parts` and the nodes below them offer: their
-/// elements' commands and their own named ones, and each control that
-/// takes a press, named as the part is.
-fn offer_parts(parts: &[AccessNode], group: &mut Node) {
+/// What ends a command's ID in the name of an action, before the path of the
+/// control to press, where a group has several that send the same command.
+pub(super) const WITHIN: char = '@';
+
+/// The name of the action that presses the control at `path`, from the group
+/// it is in on, which sends the command `id` as another one before it does.
+fn press_within(id: &str, path: &[usize]) -> String {
+    let steps: Vec<String> = path.iter().map(usize::to_string).collect();
+    format!("{id}{WITHIN}{}", steps.join("."))
+}
+
+/// The path that [`press_within`] put in `id`, if it did.
+pub(super) fn pressed_within(id: &str) -> Option<Vec<usize>> {
+    let (_, steps) = id.split_once(WITHIN)?;
+    steps.split('.').map(|step| step.parse().ok()).collect()
+}
+
+/// Offers on `group`, whose path has `at` steps, what `parts` and the nodes
+/// below them offer: their elements' commands and their own named ones, and
+/// each control that takes a press, named as the part is.
+fn offer_parts(parts: &[AccessNode], at: usize, group: &mut Node) {
     for part in parts {
         for offer in &part.offers {
             group.add_command(offer.command.id(), label_message(&*offer.command));
@@ -483,13 +550,17 @@ fn offer_parts(parts: &[AccessNode], group: &mut Node) {
         if let Some(act) =
             part.sends.as_ref().filter(|_| part.node.actions().contains(&Action::Default))
         {
-            let name = part.node.name().cloned();
-            group.add_command(
-                act.command.id(),
-                name.unwrap_or_else(|| label_message(&*act.command)),
-            );
+            let (id, name) = (act.command.id(), part.node.name().cloned());
+            let name = name.unwrap_or_else(|| label_message(&*act.command));
+            // Buttons such as "Move up" and "Move down" send one command with
+            // another argument.
+            match group.commands().iter().find(|(known, _)| known == id) {
+                None => group.add_command(id, name),
+                Some((_, other)) if *other == name => {}
+                Some(_) => group.add_command(press_within(id, &part.path[at..]), name),
+            }
         }
-        offer_parts(&part.children, group);
+        offer_parts(&part.children, at, group);
     }
 }
 
@@ -511,7 +582,8 @@ fn badge_words(nodes: &[AccessNode]) -> Option<&Text> {
 /// it gave one, or else the row's first text. Its description is the rest
 /// of what it shows, in reading order: its other texts, its icons'
 /// descriptions and its busy rings' names, leaving out a text the same as its
-/// name; or `given`, the row's own `.description`, where it has one. The
+/// name; or `given`, the row's own `.description`, where it has one. What the
+/// row says of itself, as that it is not checked, comes first, and the
 /// badge's words end it. The controls in the row are in neither.
 fn name_row(row: &mut Node, parts: &[AccessNode], given: Option<&Text>) {
     let mut shown = Vec::new();
@@ -526,14 +598,16 @@ fn name_row(row: &mut Node, parts: &[AccessNode], given: Option<&Text>) {
             first
         }
     };
-    let mut words: Vec<Text> = match given {
-        Some(given) => vec![given.clone()],
-        None => shown
-            .into_iter()
-            .filter(|(words, text)| !*text || Some(words) != name.as_ref())
-            .map(|(words, _)| words)
-            .collect(),
-    };
+    let mut words = row.description_parts().to_vec();
+    match given {
+        Some(given) => words.push(given.clone()),
+        None => words.extend(
+            shown
+                .into_iter()
+                .filter(|(words, text)| !*text || Some(words) != name.as_ref())
+                .map(|(words, _)| words),
+        ),
+    }
     words.extend(badge_words(parts).cloned());
     row.set_description_parts(words);
 }
@@ -541,11 +615,13 @@ fn name_row(row: &mut Node, parts: &[AccessNode], given: Option<&Text>) {
 /// The words `nodes` and the nodes below them show, in reading order,
 /// each with whether it is a text's, or else an icon's description. A
 /// control's words are its own and not the row's: the reader reaches the
-/// control by itself. A context menu around a text makes no control of it.
+/// control by itself. A context menu around a text makes no control of it,
+/// nor does folding what the row stands for, which the row does.
 fn shown_words(nodes: &[AccessNode], out: &mut Vec<(Text, bool)>) {
     for node in nodes {
         let does = node.node.actions().iter().any(|action| *action != Action::ShowMenu);
-        if does || node.sends.is_some() || !node.offers.is_empty() {
+        let controls = does || node.sends.is_some() || !node.offers.is_empty();
+        if controls && node.node.fold().is_none() {
             continue;
         }
         match node.node.role() {
@@ -558,6 +634,15 @@ fn shown_words(nodes: &[AccessNode], out: &mut Vec<(Text, bool)>) {
         }
         shown_words(&node.children, out);
     }
+}
+
+/// What the first of `nodes` and the nodes below them that folds the row it
+/// is in says of it. A row within them keeps its own.
+fn fold_of(nodes: &[AccessNode]) -> Option<RowFold> {
+    nodes.iter().filter(|node| !node.node.is_row()).find_map(|node| match node.node.fold() {
+        Some(fold) => Some(fold.clone()),
+        None => fold_of(&node.children),
+    })
 }
 
 /// The names of `nodes` and the nodes below them, in reading order.

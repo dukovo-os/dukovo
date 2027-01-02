@@ -16,7 +16,8 @@
 //! follow one another down where the text wraps, and lie side by side on
 //! one line where it does not. A part breaks its last line where it is cut.
 //! And it hides the paragraphs of its folds ([`Stacked::hide`]), which then
-//! have no height.
+//! have no height, and leaves room between two for what it draws there itself
+//! ([`Stacked::leave_room`]).
 //!
 //! The control tells the layouts of each change made to its text, its own
 //! and the app's, with [`Stacked::changed`], which drops the layouts the
@@ -34,7 +35,8 @@ use std::sync::Arc;
 use dukui_render::geometry::{Point, Size};
 
 use self::known::{
-    Hidden, Known, LONG, Lengths, PART, Part, cut, first_touched, moved_by, part_at, parts_in,
+    Hidden, Known, LONG, Lengths, PART, Part, Rooms, cut, first_touched, moved_by, part_at,
+    parts_in,
 };
 use super::{Block, Changes, Layouts, Source, Splice, signed};
 use crate::{Direction, Laid, Options, Shaper, TextStyle, first_strong};
@@ -66,6 +68,8 @@ pub struct Stacked {
     shown_as: Option<ShownAs>,
     /// The paragraphs that show at no height.
     hidden: Hidden,
+    /// The paragraphs with room above them, and how high each room is.
+    rooms: Rooms,
     /// An empty paragraph laid out: the height every paragraph not laid
     /// out yet is taken to have.
     blank: Arc<Laid>,
@@ -117,6 +121,7 @@ impl Stacked {
             in_parts: false,
             shown_as: None,
             hidden: Hidden::default(),
+            rooms: Rooms::default(),
             blank,
             digit,
             known: Vec::new(),
@@ -170,6 +175,14 @@ impl Stacked {
             self.hidden = Hidden::new(paragraphs);
             self.summed = 0;
         }
+    }
+
+    /// Leaves room `high` above each of `paragraphs`, counted from 0 and in
+    /// order, for what the control draws between the lines. One named twice has
+    /// room for two, and one past the last has it under the text. After a change
+    /// that moves them in number the control names them anew.
+    pub fn leave_room(&mut self, paragraphs: Vec<usize>, high: f64) {
+        self.rooms = Rooms { above: paragraphs, high };
     }
 
     /// Forgets every layout and height, for a text made afresh that has no
@@ -313,17 +326,48 @@ impl Stacked {
         self.summed = self.known.len();
     }
 
-    /// The top of paragraph `index`, from the paragraphs measured before
-    /// it and one line for each of the others.
+    /// The top of paragraph `index`, under the room above it.
     fn top(&mut self, index: usize) -> f64 {
+        self.top_of_lines(index) + self.rooms.above(index)
+    }
+
+    /// The paragraph that shows at height `y`, as [`Stacked::index_among_lines`]
+    /// counts it: in the room above one it is that one.
+    fn index_at(&mut self, y: f64, count: usize) -> usize {
+        // The rooms that begin at or above `y`, which are as much in order as
+        // their paragraphs.
+        let (mut low, mut high) = (0, self.rooms.above.len());
+        while low < high {
+            let middle = low + (high - low) / 2;
+            let paragraph = self.rooms.above[middle];
+            if self.top_of_lines(paragraph) + middle as f64 * self.rooms.high <= y {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        let lower = y - low as f64 * self.rooms.high;
+        match low.checked_sub(1) {
+            Some(last) => {
+                let under = self.top_of_lines(self.rooms.above[last]);
+                self.index_among_lines(lower.max(under), count)
+            }
+            None => self.index_among_lines(lower, count),
+        }
+    }
+
+    /// The top of paragraph `index` without the rooms, from the paragraphs
+    /// measured before it and one line for each of the others.
+    fn top_of_lines(&mut self, index: usize) -> f64 {
         self.sum();
         let at = self.known.partition_point(|known| known.index < index);
         self.hidden.shown_before(index) as f64 * self.line() + self.beyond[at]
     }
 
-    /// The paragraph that shows at height `y`, counted from 0, of the `count`
-    /// the text has: the first above the text, the last below it.
-    fn index_at(&mut self, y: f64, count: usize) -> usize {
+    /// The paragraph that shows at height `y` were there no rooms, counted from
+    /// 0, of the `count` the text has: the first above the text, the last below
+    /// it.
+    fn index_among_lines(&mut self, y: f64, count: usize) -> usize {
         self.sum();
         let line = self.line();
         let hidden = &self.hidden;
@@ -580,6 +624,13 @@ impl Over<'_> {
         let count = self.count();
         let index = self.stacked.index_at(y, count);
         self.source.paragraph_start(index).unwrap_or(self.source.len())
+    }
+
+    /// Where paragraph `index`, counted from 0, begins, under the room above it,
+    /// as far as the layouts made say; for one past the last, where the text and
+    /// all rooms end.
+    pub fn top_of(&mut self, index: usize) -> f64 {
+        self.stacked.top(index)
     }
 
     /// How many paragraphs the text has.

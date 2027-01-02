@@ -57,5 +57,13 @@ description = "Shows an unavailable choice of several."
 args = [{ name = "value", type = "list", of = "day" }]
 value = "value"
 
+[internal.search]
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[internal.mine]
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
 [types.day]
 variants = ["saturday", "sunday"]

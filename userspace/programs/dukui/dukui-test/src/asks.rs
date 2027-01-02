@@ -3,12 +3,13 @@
 
 //! The `asks` mode: an app that asks for what a person allows while it runs,
 //! `org.example.asks`, for the boot test `dukui-permissions`. The test puts
-//! this program in a bundle whose manifest names the first two, as `fonts` is
+//! this program in a bundle whose manifest names all but `fonts`, which is
 //! reserved.
 //!
-//! Ctrl+1 asks for the screen, Ctrl+2 for control of the mouse and keys and
-//! Ctrl+3 for the fonts. Ctrl+4 has a timer ask for the screen [`LATER`]
-//! after the press, which is no longer the person's doing. It says on the
+//! Ctrl+1 asks for the screen, Ctrl+2 for control of the mouse and keys,
+//! Ctrl+3 for the fonts and Ctrl+5 for Terminal in its window. Ctrl+4 has a
+//! timer ask for the screen [`LATER`] after the press, which is no longer the
+//! person's doing. It says on the
 //! standard output, with PERMISSION as a manifest names it and STATE as
 //! [`PermissionState`] does:
 //!
@@ -55,6 +56,8 @@ pub enum AsksCommand {
     Control,
     /// Asks for the fonts, for which a Dukovo asks nobody yet.
     Fonts,
+    /// Asks for Terminal in its window.
+    Terminal,
     /// Has a timer ask for the screen.
     Later,
     /// The timer is up.
@@ -71,6 +74,7 @@ impl Commands for AsksCommand {
             AsksCommand::Screen => "asks.screen",
             AsksCommand::Control => "asks.control",
             AsksCommand::Fonts => "asks.fonts",
+            AsksCommand::Terminal => "asks.terminal",
             AsksCommand::Later => "asks.later",
             AsksCommand::TimeUp => "asks.time-up",
             AsksCommand::Answered(..) => "asks.answered",
@@ -83,6 +87,7 @@ impl Commands for AsksCommand {
             AsksCommand::Screen => Attributes::new().shortcuts(&["Ctrl+1"]),
             AsksCommand::Control => Attributes::new().shortcuts(&["Ctrl+2"]),
             AsksCommand::Fonts => Attributes::new().shortcuts(&["Ctrl+3"]),
+            AsksCommand::Terminal => Attributes::new().shortcuts(&["Ctrl+5"]),
             AsksCommand::Later => Attributes::new().shortcuts(&["Ctrl+4"]),
             _ => Attributes::new().internal(),
         }
@@ -93,6 +98,7 @@ impl Commands for AsksCommand {
             AsksCommand::Screen => "Screen",
             AsksCommand::Control => "Control",
             AsksCommand::Fonts => "Fonts",
+            AsksCommand::Terminal => "Terminal",
             AsksCommand::Later => "Later",
             _ => return None,
         }))
@@ -105,6 +111,7 @@ fn named(kind: PermissionKind) -> &'static str {
         PermissionKind::ScreenCapture => "screen.capture",
         PermissionKind::InputControl => "input.control",
         PermissionKind::Fonts => "fonts",
+        PermissionKind::Terminal => "terminal",
         _ => "another",
     }
 }
@@ -127,6 +134,7 @@ impl Asks {
         let request = match kind {
             PermissionKind::InputControl => PermissionRequest::input_control(),
             PermissionKind::Fonts => PermissionRequest::fonts(),
+            PermissionKind::Terminal => PermissionRequest::terminal(),
             _ => PermissionRequest::screen_capture(),
         };
         let request = request.reason(Text::verbatim("The test looks at what comes of it."));
@@ -142,6 +150,7 @@ impl Component for Asks {
             button(AsksCommand::Screen),
             button(AsksCommand::Control),
             button(AsksCommand::Fonts),
+            button(AsksCommand::Terminal),
             button(AsksCommand::Later),
         ]
         .width(Length::Fill)
@@ -161,6 +170,7 @@ impl Component for Asks {
             AsksCommand::Screen => self.ask(PermissionKind::ScreenCapture, cx),
             AsksCommand::Control => self.ask(PermissionKind::InputControl, cx),
             AsksCommand::Fonts => self.ask(PermissionKind::Fonts, cx),
+            AsksCommand::Terminal => self.ask(PermissionKind::Terminal, cx),
             AsksCommand::Later => self.later = true,
             AsksCommand::TimeUp => {
                 self.later = false;

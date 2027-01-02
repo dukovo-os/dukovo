@@ -67,7 +67,8 @@ impl Rig {
         };
         let size = around.of(shown.size).pixels(scale);
         let pixels = vec![0xff; stride_of(size.width) * size.height as usize];
-        let commit = Commit { number: 1, damage: &[], covers: false, configure: None, scale };
+        let commit =
+            Commit { number: 1, damage: &[], covers: false, configure: None, scale, panes: &[] };
         self.0.commit(window, (size.width, size.height), &pixels, &commit).unwrap();
     }
 

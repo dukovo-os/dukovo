@@ -1104,7 +1104,7 @@ impl WindowHost {
 
     /// Whether `state` keeps a command from running: the window then says
     /// why, as the control showing it would.
-    fn refused(&mut self, state: &CommandState) -> bool {
+    pub(super) fn refused(&mut self, state: &CommandState) -> bool {
         if state.is_available() {
             return false;
         }

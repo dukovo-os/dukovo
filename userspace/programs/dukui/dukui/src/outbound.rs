@@ -102,6 +102,15 @@ pub async fn outbound(url: &Url) -> Result<(), OutboundError> {
     Err(OutboundError { identifier, refusal })
 }
 
+/// Whether this runs in a task of a running app, or in the stream of one of
+/// its subscriptions, so that [`outbound`] has a chain to charge. A library's
+/// double for a server asks, as it sends nothing and is used in a test
+/// without an app too.
+#[must_use]
+pub fn in_task() -> bool {
+    task::current_work().is_some()
+}
+
 /// Charges a use of `identifier` to the chain whose task asks for it, and
 /// says whether the chain may go on to it.
 ///
@@ -341,5 +350,6 @@ mod tests {
         let Poll::Ready(Err(refused)) = send.poll(context) else { panic!("it was not refused") };
         assert_eq!(refused.refusal, Refusal::Unknown(uses::NETWORK_LOCAL));
         assert_eq!(refused.identifier(), uses::NETWORK_LOCAL);
+        assert!(!super::in_task());
     }
 }

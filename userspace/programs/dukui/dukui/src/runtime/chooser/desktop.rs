@@ -72,11 +72,13 @@ impl Choosers {
 }
 
 /// What docd is told of `ask`, over the window that is named `window`, with
-/// its texts as `words` gives them.
-fn told(ask: &Ask, window: String, words: &dyn Fn(&Text) -> String) -> Choose {
+/// its texts as `words` gives them. An app that is not `confined` has every
+/// folder at its own path as it is.
+fn told(ask: &Ask, confined: bool, window: String, words: &dyn Fn(&Text) -> String) -> Choose {
     let how = match ask.mode {
         Mode::Open { many: false } => How::One,
         Mode::Open { many: true } => How::Many,
+        Mode::Folder if ask.in_place && confined => How::FolderInPlace,
         Mode::Folder if ask.reads => How::FolderToRead,
         Mode::Folder => How::Folder,
         Mode::Save => How::Save(ask.name.clone()),
@@ -144,7 +146,7 @@ impl Runtime {
         if !matches!(away.stage, Stage::Nameless { .. }) {
             return;
         }
-        let choose = told(&away.ask, name, words);
+        let choose = told(&away.ask, service.is_confined(), name, words);
         let (number, open) = (away.number, Open::default());
         let (link, inbox) = (open.link(), Arc::clone(self.tasks.inbox()));
         away.stage = Stage::Asked { _open: open };
@@ -186,6 +188,14 @@ impl Runtime {
             // person's files.
             Err(why @ NotDone::Refused(Refused::Busy | Refused::Failed(_))) => {
                 log::info(format_args!("nothing was chosen: {why}"));
+                self.answer_away(window, Vec::new());
+            }
+            Err(why) if self.choosers.away.get(&window).is_some_and(|away| away.ask.in_place) => {
+                // DukUI's own shows no folder that the app could work in.
+                log::info(format_args!(
+                    "no folder to work in was asked for: {why}. The app's bundle.toml has to name \
+                     files.in-place, and the app to run from the desktop"
+                ));
                 self.answer_away(window, Vec::new());
             }
             Err(why) => self.choose_here(window, &why),

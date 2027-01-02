@@ -10,7 +10,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::marks::Marks;
+use super::marks::{Marks, flat};
 use crate::document::TextDocument;
 use crate::style::Token;
 
@@ -105,13 +105,31 @@ impl Decorations {
         Decorations(Arc::new(Made { revision: document.revision(), marks: Marks::new(marks) }))
     }
 
-    pub(super) fn revision(&self) -> u64 {
+    pub(in crate::controls) fn revision(&self) -> u64 {
         self.0.revision
+    }
+
+    /// The parts of `range` that have a color of their own, in order and
+    /// apart.
+    pub(in crate::controls) fn colors_in(
+        &self,
+        range: &Range<usize>,
+    ) -> Vec<(Range<usize>, Token)> {
+        colors_in(self.marks(), range)
     }
 
     pub(super) fn marks(&self) -> &Marks<Look> {
         &self.0.marks
     }
+}
+
+/// The parts of `range` that `marks` give a color of their own, in order and
+/// apart.
+pub(super) fn colors_in(marks: &Marks<Look>, range: &Range<usize>) -> Vec<(Range<usize>, Token)> {
+    flat(marks.touching(range).into_iter().filter_map(|mark| {
+        let part = mark.range.start.max(range.start)..mark.range.end.min(range.end);
+        mark.what.color.filter(|_| !part.is_empty()).map(|color| (part, color))
+    }))
 }
 
 /// The same decorations of the same revision; clones of one another are told

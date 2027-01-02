@@ -157,6 +157,7 @@ stage-settings = Open settings
 stage-manual = Open the manual
 stage-recording = Show the recording
 stage-settings-and-count = Open settings and count
+stage-terminal = Terminal
 
 # The vault of src/testing/secret_tests.rs, whose passphrase no client gives.
 

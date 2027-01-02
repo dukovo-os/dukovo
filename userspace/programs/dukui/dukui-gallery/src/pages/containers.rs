@@ -7,7 +7,7 @@ use dukui::prelude::*;
 
 use crate::code::LookCommand;
 
-use super::scenery::hills;
+use super::scenery::{hills, later_evening};
 use super::{beside, shown};
 
 pub struct Containers {
@@ -23,10 +23,20 @@ pub struct Containers {
     large: bool,
     zoom: Transform,
     pictures: [Image; 3],
+    /// The evening with one thing changed in it, and what that is.
+    later: Image,
+    difference: PictureDifference,
+    /// How the compared pictures are zoomed, and where their line is.
+    compare_view: Transform,
+    compare_line: f64,
 }
 
 impl Default for Containers {
     fn default() -> Containers {
+        let pictures = [0, 1, 2].map(hills);
+        // The gallery's pictures are small; an app does this in a task.
+        let later = later_evening();
+        let difference = PictureDifference::of(&pictures[1], &later);
         Containers {
             tab: Side::First,
             path: vec![1],
@@ -36,7 +46,11 @@ impl Default for Containers {
             picture: 1,
             large: false,
             zoom: Transform::default(),
-            pictures: [0, 1, 2].map(hills),
+            pictures,
+            later,
+            difference,
+            compare_view: Transform::default(),
+            compare_line: 0.5,
         }
     }
 }
@@ -66,6 +80,12 @@ pub enum ContainersCommand {
     /// Zooms the large picture.
     #[command(view)]
     Zoom(Transform),
+    /// Zooms the compared pictures.
+    #[command(view)]
+    CompareZoom(Transform),
+    /// Moves the line between the compared pictures.
+    #[command(view)]
+    CompareLine(f64),
     /// Shares the folder.
     Share(bool),
     /// Shows an unavailable disclosure.
@@ -112,6 +132,26 @@ impl Containers {
         });
         stack![row, large].height(Length::Fixed(200.0))
     }
+
+    // ANCHOR: compare
+    /// Two pictures under one line that the person drags, and what differs
+    /// between two that are nearly the same.
+    fn compared(&self) -> Element<ContainersCommand> {
+        let [day, evening, _] = &self.pictures;
+        let view = &self.compare_view;
+        col![
+            picture_compare(day, evening, view, ContainersCommand::CompareZoom)
+                .slider(self.compare_line, ContainersCommand::CompareLine)
+                .into_element()
+                .height(Length::Fixed(160.0)),
+            picture_compare(evening, &self.later, view, ContainersCommand::CompareZoom)
+                .difference(Some(&self.difference))
+                .into_element()
+                .height(Length::Fixed(190.0)),
+        ]
+        .width(Length::Fill)
+    }
+    // ANCHOR_END: compare
 
     fn stacked(&self) -> Element<ContainersCommand> {
         col![text(t!("side-first")), text(t!("side-second"))]
@@ -172,6 +212,7 @@ impl Component for Containers {
                 ),
             ),
             shown(t!("caption-pager"), self.pictures(),),
+            shown(t!("caption-compare"), self.compared()).width(Length::Fill),
             shown(
                 t!("caption-pages"),
                 pages(&self.path, ContainersCommand::Path, |_: &Containers, depth: &u32| {
@@ -334,6 +375,8 @@ impl Component for Containers {
                 self.zoom = Transform::default();
             }
             ContainersCommand::Zoom(zoom) => self.zoom = zoom,
+            ContainersCommand::CompareZoom(zoom) => self.compare_view = zoom,
+            ContainersCommand::CompareLine(line) => self.compare_line = line,
             ContainersCommand::Crumbs(_)
             | ContainersCommand::LockedOpen(_)
             | ContainersCommand::LockedTab(_)

@@ -167,16 +167,9 @@ impl EditorWidget {
             PointerPhase::Down if pointer.button() == Some(PointerButton::Primary) => {
                 let on = [true, false].into_iter().find_map(|down| {
                     let (bar, bounds) = self.bar(down)?;
-                    let track = bar.track(bounds, Direction::LeftToRight);
-                    track
-                        .contains(at)
-                        .then(|| (down, bar.thumb_rect(track, Direction::LeftToRight)))
+                    Some((down, bar.hold(bounds, at, Direction::LeftToRight)?))
                 });
-                let Some((down, thumb)) = on else { return false };
-                let along = if down { at.y - thumb.top() } else { at.x - thumb.left() };
-                let long = if down { thumb.height() } else { thumb.width() };
-                // A press beside the thumb brings its middle there.
-                let along = if (0.0..=long).contains(&along) { along } else { long / 2.0 };
+                let Some((down, along)) = on else { return false };
                 self.bars.held = Some((down, along));
                 self.drag_to(cx, at);
                 true
@@ -194,13 +187,14 @@ impl EditorWidget {
     fn drag_to(&mut self, cx: &mut EventCx<'_>, at: Point) {
         let Some((down, along)) = self.bars.held else { return };
         let Some((bar, bounds)) = self.bar(down) else { return };
-        let (thumb, _) = bar.thumb();
-        let free = (bar.length - thumb).max(1.0);
-        let from = if down { at.y - bounds.top() } else { at.x - bounds.left() };
-        let to = ((from - along) / free).clamp(0.0, 1.0) * bar.limit;
+        let to = bar.held_to(bounds, at, along, Direction::LeftToRight);
         let scroll = self.input.scroll();
         let to = if down { Vector::new(scroll.x, to) } else { Vector::new(to, scroll.y) };
         if self.input.scroll_to(&self.work, to) {
+            if self.has_origins() {
+                // The bars that come into view are laid out.
+                cx.relayout();
+            }
             cx.repaint();
             cx.accessibility_changed();
             self.scrolled();
@@ -210,6 +204,7 @@ impl EditorWidget {
     /// The person moved the text: it follows its end from here on, or no
     /// longer does.
     pub(super) fn scrolled(&mut self) {
+        self.lead_sides();
         let Some(follow) = self.kind.code.as_ref().and_then(|code| code.follow.as_ref()) else {
             return;
         };

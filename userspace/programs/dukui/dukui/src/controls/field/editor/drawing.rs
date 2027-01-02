@@ -13,12 +13,13 @@ use dukui_render::geometry::{Path, Point, Rect, RoundedRect, Size};
 use dukui_render::stroke::{Cap, Join, StrokeStyle};
 use dukui_text::edit::Block;
 
+use super::super::find_bar::{ink_of_find, mark_find};
 use super::super::input::{Dress, cover};
-use super::decorations::{Look, Severity};
-use super::marks::flat;
+use super::decorations::{Look, Severity, colors_in};
 use super::widget::EditorWidget;
+use crate::merging::Origin;
 use crate::render::Painter;
-use crate::style::{Scheme, Token};
+use crate::style::Token;
 use crate::widget::PaintCx;
 
 /// How far apart the crests of a wavy line are, and how far it goes up and
@@ -28,9 +29,6 @@ const RISE: f64 = 1.25;
 
 /// The corner of a box around letters.
 const BOX_RADIUS: f64 = 2.0;
-
-/// How much of its color the ground of a match has.
-const FOUND: f32 = 0.3;
 
 /// How wide the sign that lines are folded is, and how far from the text.
 const FOLD_SIGN: f64 = 20.0;
@@ -98,15 +96,20 @@ impl Dressed<'_, '_> {
 
 impl Dress for Dressed<'_, '_> {
     fn colors(&self, block: &Block) -> Vec<(Range<usize>, Color)> {
-        let looks = self.looks(block, |look| look.color.map(|token| self.cx.color(token)));
-        let mut colors = flat(looks);
+        let colors = colors_in(&self.widget.marks.decorations, &block.range).into_iter();
+        let mut colors: Vec<(Range<usize>, Color)> =
+            colors.map(|(range, token)| (range, self.cx.color(token))).collect();
+        let ink = if self.cx.high_contrast() { Token::OnAccent } else { Token::Text };
+        for (word, origin) in self.origins(block) {
+            // What a side wrote is read on a ground of its own.
+            if matches!(origin, Origin::One | Origin::Other) {
+                cover(&mut colors, word, self.cx.color(ink));
+            }
+        }
         if let Some(find) = self.current(block) {
             // The match the person is at has a ground of its own, which its
             // letters are read on.
-            // The highlight is light where the text on accents is dark.
-            let light = self.cx.scheme() == Scheme::Light;
-            let ink = if light { Token::Text } else { Token::OnAccent };
-            cover(&mut colors, find, self.cx.color(ink));
+            cover(&mut colors, find, ink_of_find(self.cx));
         }
         for (range, _) in self.hidden(block) {
             cover(&mut colors, range, Color::rgb8(0, 0, 0).with_alpha(0.0));
@@ -120,6 +123,7 @@ impl Dress for Dressed<'_, '_> {
     }
 
     fn behind(&self, painter: &mut Painter<'_>, block: &Block, corner: Point) {
+        self.paint_origins(painter, block, corner);
         for (range, color) in
             self.looks(block, |look| look.ground.map(|token| self.cx.color(token)))
         {
@@ -127,16 +131,10 @@ impl Dress for Dressed<'_, '_> {
                 painter.fill(&place, color);
             }
         }
-        let highlight = self.cx.color(Token::Highlight);
         for find in self.widget.finds_in(&block.range) {
             let part = find.start.max(block.range.start)..find.end.min(block.range.end);
             for place in Self::places(block, corner, part) {
-                let shape = RoundedRect::new(place, BOX_RADIUS);
-                if !self.cx.high_contrast() {
-                    painter.fill(&shape, highlight.with_alpha(FOUND));
-                }
-                let edge = RoundedRect::new(place.inset(0.5), BOX_RADIUS);
-                painter.stroke(&edge, highlight, &StrokeStyle::new(1.0));
+                mark_find(self.cx, painter, place);
             }
         }
     }

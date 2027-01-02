@@ -36,6 +36,8 @@ send. A `destructive` command is never the default button.
 that you draw or read, such as that of the app the question is about. `.filled_in_strong()` has
 what the content is filled in with in bold: the name that the person checks before they answer.
 
+`code_sheet` is the dialog of a [sign-in with a code](dukui-network.md#signing-in-with-a-code).
+
 For a plain "are you sure", mark the command `confirm`: DukUI asks before it runs, and you
 write no dialog. Where the change can be undone, offer
 [undo](dukui-commands.md#undo) in place of a question.

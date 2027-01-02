@@ -52,7 +52,7 @@ const SEEN_AT: f64 = 1.25;
 /// The sheets of large looks, which take hundreds of kilobytes each. Their
 /// picture, `NAME-schemes@1x`, has the first row alone, and the whole sheet is
 /// kept as a checksum at every scale.
-const LARGE: [&str; 24] = [
+const LARGE: [&str; 34] = [
     "chart-moves",
     "chart_area",
     "chart_line",
@@ -69,14 +69,24 @@ const LARGE: [&str; 24] = [
     "emoji",
     "emoji-picker",
     "file-fields",
+    "filter-chip",
     "font-list",
+    "graph_cell",
     "line_box",
+    "merge",
+    "merge-before",
+    "merge-narrow",
     "rich-text",
     "rich-text-blocks",
     "rich-text-from-the-right",
     "rich-text-remote",
     "shelf",
+    "step-row",
+    "step-row-narrow",
     "text_more",
+    "versions",
+    "versions-beside",
+    "versions-find",
 ];
 
 /// The theme file that the tokens are read from.

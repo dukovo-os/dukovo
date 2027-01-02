@@ -79,6 +79,7 @@ pub struct Dialog<C> {
     cancel: Option<Act>,
     cancel_words: Option<Text>,
     cancel_by_default: bool,
+    led_by_content: bool,
     width: f64,
     step: u64,
 }
@@ -119,6 +120,7 @@ impl<C> Dialog<C> {
             cancel: None,
             cancel_words: None,
             cancel_by_default: false,
+            led_by_content: false,
             width: WIDTH,
             step: 0,
         }
@@ -212,6 +214,15 @@ impl<C> Dialog<C> {
     #[must_use]
     pub fn cancel_by_default(mut self) -> Dialog<C> {
         self.cancel_by_default = true;
+        self
+    }
+
+    /// Leaves what Enter does to the content, whose first control has the
+    /// focus at the start: for a sheet of DukUI's whose own buttons do what it is
+    /// for, so that Cancel is there and is not what Enter presses.
+    #[must_use]
+    pub(crate) fn led_by_its_content(mut self) -> Dialog<C> {
+        self.led_by_content = true;
         self
     }
 
@@ -340,6 +351,9 @@ impl<C> Dialog<C> {
                 listed: (0..self.buttons.len()).collect(),
                 default: cancel_at.map_or(Default::Cancel, Default::Button),
             };
+        }
+        if self.led_by_content && order.default == Default::Cancel {
+            order.default = Default::None;
         }
         let mut buttons: Vec<Element<C>> = Vec::new();
         for index in &order.listed {

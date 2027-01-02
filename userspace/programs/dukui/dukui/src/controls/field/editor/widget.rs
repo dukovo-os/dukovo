@@ -15,16 +15,18 @@ use dukui_render::geometry::{Point, Rect, Size};
 use dukui_text::TextAlign;
 use dukui_text::edit::{Change, Source};
 
+use super::super::find_bar::{self, FindBar};
 use super::super::frame::{NATURAL_WIDTH, PAD_X, PAD_Y, ink, paint_box, text_box};
 use super::super::input::{Input, Outcome, Rules};
 use super::about::AboutAsk;
 use super::bars::{Bars, Told};
 use super::drawing::Dressed;
-use super::find::FindBar;
+use super::find::Found;
 use super::folds::Folded;
 use super::follow::Made;
 use super::gutter::{Beside, Gutter};
 use super::hidden::stand_ins;
+use super::merged::Between;
 use super::tips::Rest;
 use super::tracked::Tracked;
 use super::{Code, EditorKind};
@@ -87,6 +89,9 @@ pub(super) struct EditorWidget {
     /// The bracket the cursor is at and its pair, each one byte.
     pub(super) brackets: Option<[usize; 2]>,
     pub(super) find: Box<FindBar>,
+    pub(super) found: Found,
+    /// What stands between the lines of the result of a merge.
+    pub(super) between: Between,
 }
 
 /// How many columns there are from one tab stop to the next in `code`.
@@ -129,12 +134,15 @@ impl EditorWidget {
             sends: Vec::new(),
             brackets: None,
             find: Box::new(FindBar::new(env)),
+            found: Found::default(),
+            between: Between::default(),
             kind,
         };
         widget.take_decorations();
         widget.take_problems();
         widget.take_signs();
         widget.take_folds();
+        widget.take_merged(None);
         widget.told.follows = widget.follows();
         widget
     }
@@ -168,7 +176,7 @@ impl EditorWidget {
 
     /// Where the text's part of the control starts, from its top.
     pub(super) fn text_top(&self) -> f64 {
-        self.find_height()
+        self.find.height()
     }
 
     /// The line the cursor is on, counted from 0.
@@ -190,6 +198,7 @@ impl EditorWidget {
         if moved && !edited {
             self.say_fold(cx, head);
             self.say_hidden(cx);
+            self.went_to(cx);
         }
         self.scrolled();
         if self.is_behind() {
@@ -244,7 +253,7 @@ impl EditorWidget {
                 true
             }
             Event::Pointer(pointer) => {
-                if self.drag_bar(cx, pointer) {
+                if self.drag_bar(cx, pointer) || self.point_between(cx, pointer) {
                     return true;
                 }
                 let at = pointer.position();
@@ -361,6 +370,11 @@ impl AnyWidget for EditorWidget {
         {
             cx.repaint();
         }
+        let merged = before.code.as_ref().and_then(|code| code.merged.as_ref());
+        if self.take_merged(merged) {
+            cx.relayout();
+            cx.accessibility_changed();
+        }
         let follows = |kind: &EditorKind| {
             let follow = kind.code.as_ref().and_then(|code| code.follow.as_ref());
             follow.map(|follow| follow.on)
@@ -408,7 +422,8 @@ impl AnyWidget for EditorWidget {
         let mut view = text_box(size, PAD_X, PAD_X, line);
         if self.kind.code.is_some() {
             self.refresh_finds();
-            self.lay_out_find(cx);
+            self.find.lines = self.work.lines().len();
+            find_bar::lay_out(self, cx);
             self.lay_out_gutter(cx);
             self.find_brackets();
             let left = if self.gutter.width > 0.0 { self.gutter.width + CODE_PAD } else { PAD_X };
@@ -422,6 +437,7 @@ impl AnyWidget for EditorWidget {
                 ),
             );
         }
+        self.leave_room(cx);
         let across = self.bar_across();
         self.input.lay_out(cx, &self.work, view, self.wraps(), TextAlign::Start);
         if self.bar_across() > across {
@@ -431,6 +447,7 @@ impl AnyWidget for EditorWidget {
             self.input.lay_out(cx, &self.work, view, self.wraps(), TextAlign::Start);
         }
         if self.kind.code.is_some() {
+            self.find_bars(cx);
             self.follow_the_end();
             self.find_ticks();
         }
@@ -452,13 +469,23 @@ impl AnyWidget for EditorWidget {
             if self.kind.code.is_some() {
                 let thick = cx.high_contrast() || in_text;
                 let edge = if self.kind.look.flat { 0.0 } else { 1.0 + f64::from(thick) };
-                self.paint_find(cx, painter, outer, edge);
+                find_bar::paint(self, cx, painter, outer, edge);
                 self.paint_gutter(cx, painter, outer, edge);
-                self.paint_line_of_cursor(cx, painter, outer, edge);
+                // Who a line is from says more than that the cursor is in it, so
+                // a side's ground lies over the cursor's. In high contrast that
+                // one is a line, which lies over both.
+                if !cx.high_contrast() {
+                    self.paint_line_of_cursor(cx, painter, outer, edge);
+                }
+                self.paint_line_grounds(cx, painter, outer);
+                if cx.high_contrast() {
+                    self.paint_line_of_cursor(cx, painter, outer, edge);
+                }
             }
             let ink = ink(cx, self.shown.available);
             let dressed = Dressed { cx, widget: self };
             self.input.paint(cx, painter, outer, ink, &dressed, in_text);
+            self.paint_merge_bars(cx, painter, outer);
             self.paint_bars(cx, painter, outer);
         });
     }
@@ -482,7 +509,12 @@ impl AnyWidget for EditorWidget {
             _ => {}
         }
         if self.kind.code.is_some() {
-            if let Some(handled) = self.find_event(cx, event) {
+            if let Event::Standard(standard) = event
+                && self.find_command(cx, *standard)
+            {
+                return Handled::Yes;
+            }
+            if let Some(handled) = find_bar::event(self, cx, event) {
                 return handled;
             }
             if self.beside_event(cx, event) {
@@ -558,8 +590,9 @@ impl AnyWidget for EditorWidget {
             node.set_disabled(reason.clone());
         }
         self.input.describe(cx, node, &self.work);
-        self.describe_find(cx, node);
+        find_bar::describe(self, cx, node);
         self.describe_gutter(cx, node);
+        self.describe_bars(cx, node);
     }
 
     /// None while the editor is read-only: no on-screen keyboard or input
@@ -590,12 +623,14 @@ impl AnyWidget for EditorWidget {
     }
 
     fn due(&self) -> Option<Duration> {
-        [self.next_telling(), self.find.due()].into_iter().flatten().min()
+        [self.next_telling(), self.find_due(), self.follows_sides()].into_iter().flatten().min()
     }
 
     fn tick(&mut self, now: Duration) -> bool {
         // What there is to tell goes out with the layout that follows.
-        self.find_tick(now) || self.next_telling().is_some_and(|due| due <= now)
+        self.follow_sides()
+            || self.find_tick(now)
+            || self.next_telling().is_some_and(|due| due <= now)
     }
 
     fn take_said(&mut self) -> Vec<Text> {
@@ -618,6 +653,6 @@ impl AnyWidget for EditorWidget {
     }
 
     fn part_card(&self, on_card: bool) -> Option<(Rc<Node>, Rect)> {
-        self.resting_card(on_card)
+        self.find.resting_card(on_card).or_else(|| self.resting_card(on_card))
     }
 }

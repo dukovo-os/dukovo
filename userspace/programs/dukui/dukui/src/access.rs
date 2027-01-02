@@ -191,6 +191,9 @@ pub enum Action {
     Pause,
     /// Show its data as a table, as a chart does.
     ShowTable,
+    /// Tick it, or take its tick away, where its default action does
+    /// something else, as that of a list's row which opens does.
+    Tick,
 }
 
 /// The named action that offers [`Action::Play`], which AccessKit has no
@@ -202,6 +205,9 @@ pub(crate) const PAUSE_ID: &str = "dukui.image.pause";
 
 /// The named action that offers [`Action::ShowTable`].
 pub(crate) const TABLE_ID: &str = "dukui.chart.table";
+
+/// The named action that offers [`Action::Tick`].
+pub(crate) const TICK_ID: &str = "dukui.list.tick";
 
 /// The named action of what zooms that offers [`Action::Increment`], which
 /// a reader offers without saying what it does.
@@ -294,20 +300,20 @@ impl TextRun {
                 Some(TextRun {
                     text: words.to_owned(),
                     rect: Rect::new(rect.origin + moved, rect.size),
-                    character_ends: ends
-                        .iter()
-                        .filter(|end| **end > range.start && **end <= range.end)
-                        .map(|end| end - range.start)
-                        .collect(),
-                    word_starts: starts
-                        .iter()
-                        .filter(|start| range.contains(start))
-                        .map(|start| start - range.start)
-                        .collect(),
+                    // Found by halving: a text of 10,000 lines asks for each.
+                    character_ends: within(&ends, range.start + 1..range.end + 1, range.start),
+                    word_starts: within(starts, range.clone(), range.start),
                 })
             })
             .collect()
     }
+}
+
+/// The places of `sorted` in `range`, counted from `start`.
+fn within(sorted: &[usize], range: Range<usize>, start: usize) -> Vec<usize> {
+    let first = sorted.partition_point(|place| *place < range.start);
+    let places = sorted[first..].iter().take_while(|place| **place < range.end);
+    places.map(|place| place - start).collect()
 }
 
 /// One node of the accessibility tree, which a widget fills.
@@ -357,6 +363,8 @@ pub struct Node {
     /// Whether it is a list's row, which, read as one, is named by its
     /// first text and described by the rest of what it shows.
     row: bool,
+    /// Whether it opens and closes what the list's row it is in stands for.
+    fold: Option<RowFold>,
     /// Whether it stands in a line of text, and is as tall as the line.
     in_line: bool,
     /// For a node with no description of its own: the words it is
@@ -368,6 +376,19 @@ pub struct Node {
     /// The nodes of the parts of what the widget draws, each read as a
     /// node of its own under this one.
     part_nodes: Vec<PartNode>,
+    /// The children that are read among the parts, as
+    /// [`Node::take_children_among`] gives them.
+    children_among: Vec<(usize, usize)>,
+}
+
+/// What a part of a list's row that opens and closes what the row stands
+/// for tells the row.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RowFold {
+    pub(crate) open: bool,
+    /// Whether its command can run, and the reason where it cannot.
+    pub(crate) usable: bool,
+    pub(crate) reason: Option<Text>,
 }
 
 /// A node a widget writes for a part of what it draws, which has no widget
@@ -399,6 +420,18 @@ impl Node {
     /// nothing is made of it again for the reader.
     pub(crate) fn add_kept_part(&mut self, key: u64, rect: Rect, node: Rc<Node>) {
         self.part_nodes.push(PartNode { key, rect, node });
+    }
+
+    /// Has the child `index` read after the parts added so far, and before
+    /// those added later. Without it every child is read before the parts.
+    pub(crate) fn add_child_here(&mut self, index: usize) {
+        self.children_among.push((index, self.part_nodes.len()));
+    }
+
+    /// The children that are read among the parts, each with how many parts
+    /// are before it.
+    pub(crate) fn take_children_among(&mut self) -> Vec<(usize, usize)> {
+        std::mem::take(&mut self.children_among)
     }
 
     /// The nodes of the widget's parts, which the window numbers and
@@ -570,6 +603,9 @@ impl Node {
     pub(crate) fn offer_nothing(&mut self) {
         self.actions.clear();
         self.commands.clear();
+        if let Some(fold) = &mut self.fold {
+            fold.usable = false;
+        }
     }
 
     /// Offers the command `id`, labeled `label`, as a named action, once:
@@ -690,6 +726,31 @@ impl Node {
     /// it shows (section 13.1).
     pub(crate) fn set_row(&mut self) {
         self.row = true;
+    }
+
+    /// Says that it opens and closes what the list's row it is in stands
+    /// for: a row that does neither itself takes it on, as the reader and
+    /// the keyboard stop at the row.
+    pub(crate) fn set_fold(&mut self, fold: RowFold) {
+        self.fold = Some(fold);
+    }
+
+    pub(crate) fn fold(&self) -> Option<&RowFold> {
+        self.fold.as_ref()
+    }
+
+    /// Takes `fold`, that of a part of this row, as the row's own, unless
+    /// the row opens and closes by itself, as a tree's does.
+    pub(crate) fn take_fold(&mut self, fold: &RowFold) {
+        if self.has_state(State::Expanded) || self.has_state(State::Collapsed) {
+            return;
+        }
+        self.set_state(if fold.open { State::Expanded } else { State::Collapsed });
+        if fold.usable {
+            self.add_action(if fold.open { Action::Collapse } else { Action::Expand });
+        }
+        // The row can be used for all else, so it is not disabled.
+        self.add_to_description(fold.reason.clone());
     }
 
     /// Says that it stands in a line of text, as a sign beside a line of

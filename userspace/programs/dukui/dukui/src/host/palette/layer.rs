@@ -203,7 +203,7 @@ struct RootWidget {
 }
 
 /// The root's child that is the dock.
-const DOCK: usize = 1;
+pub(in crate::host) const DOCK: usize = 1;
 
 /// The root's child that is the notice.
 const NOTICE: usize = 2;

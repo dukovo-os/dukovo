@@ -80,26 +80,6 @@ impl Looks {
     /// `stops`, a mark.
     fn of(document: &TextDocument, stops: bool) -> Looks {
         let text = document.to_string();
-        let mut colors = Vec::new();
-        let mut at = 0;
-        for line in text.split_inclusive('\n') {
-            let code = line.find("//").unwrap_or(line.len());
-            for word in ["fn", "let", "for", "in", "if"] {
-                let found = line[..code].match_indices(word).filter(|(start, _)| {
-                    let letter = |at: Option<char>| at.is_some_and(char::is_alphanumeric);
-                    let after = line[start + word.len()..].chars().next();
-                    !letter(line[..*start].chars().next_back()) && !letter(after)
-                });
-                colors.extend(found.map(|(start, _)| {
-                    let range = at + start..at + start + word.len();
-                    Decoration::new(range).color(Token::Link)
-                }));
-            }
-            let comment = at + code..at + line.trim_end().len().max(code);
-            colors.push(Decoration::new(comment).color(Token::Muted));
-            at += line.len();
-        }
-        let colors = Decorations::new(document, colors);
         let problems = Diagnostics::new(
             document,
             text.match_indices("lps").map(|(at, name)| {
@@ -111,10 +91,38 @@ impl Looks {
             GutterMark::new(at, "media-playback-pause", t!("source-stops"))
                 .command(SourceCommand::Stop)
         });
-        Looks { colors, problems, marks: GutterMarks::new(document, stop) }
+        let (colors, marks) = (colors(document), GutterMarks::new(document, stop));
+        Looks { colors, problems, marks }
     }
     // ANCHOR_END: look
 }
+
+// ANCHOR: colors
+/// The words of the language in `document`, and its comments.
+pub(super) fn colors(document: &TextDocument) -> Decorations {
+    let text = document.to_string();
+    let mut colors = Vec::new();
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        let code = line.find("//").unwrap_or(line.len());
+        for word in ["fn", "let", "for", "in", "if"] {
+            let found = line[..code].match_indices(word).filter(|(start, _)| {
+                let letter = |at: Option<char>| at.is_some_and(char::is_alphanumeric);
+                let after = line[start + word.len()..].chars().next();
+                !letter(line[..*start].chars().next_back()) && !letter(after)
+            });
+            colors.extend(found.map(|(start, _)| {
+                let range = at + start..at + start + word.len();
+                Decoration::new(range).color(Token::Link)
+            }));
+        }
+        let comment = at + code..at + line.trim_end().len().max(code);
+        colors.push(Decoration::new(comment).color(Token::Muted));
+        at += line.len();
+    }
+    Decorations::new(document, colors)
+}
+// ANCHOR_END: colors
 
 impl Component for Source {
     type Command = SourceCommand;

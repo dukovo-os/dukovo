@@ -149,9 +149,10 @@ files, which are removed with it. Its permissions are asked for with the real
 card, and you pick the answer. A notification shows over the app with
 "Preview" on it. An app that [captures the screen](dukui-capture.md) gets a
 pattern that moves in place of the first thing it asks for, with no picker and
-at ten frames a second at the most. What needs more of a Dukovo, such as the keyring, search or
-another app, answers as on a Dukovo that has none: try that with
-`dukovo run`.
+at ten frames a second at the most. [Terminal in a window](dukui-terminal-pane.md)
+is the system's bar over an empty place, and no shell runs. What needs more of a
+Dukovo, such as the keyring, search or another app, answers as on a Dukovo that
+has none: try that with `dukovo run`.
 
 Code that goes past DukUI is not held back: a path you write to by yourself
 is written to.

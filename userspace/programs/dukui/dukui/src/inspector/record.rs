@@ -145,6 +145,8 @@ pub(crate) enum SystemValue {
     Power,
     Network,
     Permission,
+    /// What there is of the Terminals in the app's windows.
+    Terminal,
     /// Memory was given back.
     Memory,
     /// The windows that are open.

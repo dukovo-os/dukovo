@@ -229,6 +229,22 @@ impl Hidden {
     }
 }
 
+/// The room that the control leaves above paragraphs for what it draws.
+#[derive(Debug, Default)]
+pub(super) struct Rooms {
+    /// The paragraphs, counted from 0, in order; one with two rooms is there
+    /// twice.
+    pub(super) above: Vec<usize>,
+    pub(super) high: f64,
+}
+
+impl Rooms {
+    /// How high the rooms down to paragraph `index` are together, with its own.
+    pub(super) fn above(&self, index: usize) -> f64 {
+        self.above.partition_point(|paragraph| *paragraph <= index) as f64 * self.high
+    }
+}
+
 /// How far what follows `change` moves.
 pub(super) fn moved_by(change: &crate::edit::Change) -> isize {
     signed(change.text.len()) - signed(change.range.len())

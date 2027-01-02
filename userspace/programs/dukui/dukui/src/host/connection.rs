@@ -155,6 +155,7 @@ impl<P: Platform> AppHost<P> {
         self.app.runtime.permission_put_off();
         self.app.runtime.verifications_ended();
         self.app.runtime.captures_ended();
+        self.app.runtime.terminals_ended();
         for window in self.windows.iter_mut().filter(|window| window.open) {
             window.enter();
             window.let_go(&mut self.app);

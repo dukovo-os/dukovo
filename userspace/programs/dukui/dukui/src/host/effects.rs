@@ -147,12 +147,11 @@ impl WindowHost {
                     self.pages_due.push(PageShown { stack: serial, back, content, title });
                 }
                 Effect::ActivateChild(index) => {
-                    if let Some(mut path) = self.tree.path_of_serial(serial) {
-                        path.push(index);
-                        let done = self.tree.deliver(&[path], &Event::Action(Action::Default));
-                        self.send(app, &done.sent);
-                        self.carry_out_effects(app);
-                    }
+                    self.act_within(app, serial, &[index], Action::Default);
+                }
+                Effect::FoldRow(within, open) => {
+                    let action = if open { Action::Expand } else { Action::Collapse };
+                    self.act_within(app, serial, &within, action);
                 }
                 Effect::StepBar(by) => {
                     if let Some(path) = self.tree.path_of_serial(serial) {
@@ -177,6 +176,22 @@ impl WindowHost {
                 Effect::PageCalls(call) => self.page_calls(app, serial, call),
             }
         }
+    }
+
+    /// Has the widget at `within`, under the one whose serial is `serial`,
+    /// take `action`, as if the reader asked it there.
+    fn act_within<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        serial: u64,
+        within: &[usize],
+        action: Action,
+    ) {
+        let Some(mut path) = self.tree.path_of_serial(serial) else { return };
+        path.extend(within);
+        let done = self.tree.deliver(&[path], &Event::Action(action));
+        self.send(app, &done.sent);
+        self.carry_out_effects(app);
     }
 
     /// Moves the focus into the pages the stacks that showed another page

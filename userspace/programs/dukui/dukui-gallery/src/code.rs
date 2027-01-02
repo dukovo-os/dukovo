@@ -24,12 +24,14 @@ use dukui::rich::RichText;
 use crate::window::PageName;
 
 /// The files of the pages.
-const FILES: [(PageName, &str, &str); 18] = [
+const FILES: [(PageName, &str, &str); 20] = [
     (PageName::Welcome, "welcome.rs", include_str!("pages/welcome.rs")),
     (PageName::Buttons, "buttons.rs", include_str!("pages/buttons.rs")),
     (PageName::Text, "text.rs", include_str!("pages/text.rs")),
     (PageName::Fields, "fields.rs", include_str!("pages/fields.rs")),
     (PageName::Code, "source.rs", include_str!("pages/source.rs")),
+    (PageName::Code, "versions.rs", include_str!("pages/versions.rs")),
+    (PageName::Code, "merging.rs", include_str!("pages/merging.rs")),
     (PageName::Reading, "reading.rs", include_str!("pages/reading.rs")),
     (PageName::Choices, "choices.rs", include_str!("pages/choices.rs")),
     (PageName::Sliders, "sliders.rs", include_str!("pages/sliders.rs")),

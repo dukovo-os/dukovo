@@ -10,7 +10,7 @@ use dukui::prelude::*;
 use crate::code::{self, LookCommand, Looked};
 use crate::pages::{
     bars, buttons, charts, choices, containers, display, drawing, fields, files, games, lists,
-    numbers, reading, sliders, source, text, welcome, work,
+    merging, numbers, reading, sliders, source, text, versions, welcome, work,
 };
 
 /// The pages, in the sidebar's order.
@@ -161,6 +161,8 @@ pub struct Gallery {
     text: Part<text::Text>,
     fields: Part<fields::Fields>,
     source: Part<source::Source>,
+    versions: Part<versions::TwoVersions>,
+    merging: Part<merging::Merging>,
     reading: Part<reading::Reading>,
     choices: Part<choices::Choices>,
     sliders: Part<sliders::Sliders>,
@@ -197,6 +199,8 @@ impl Gallery {
             text: Part::new(text::Text::default()),
             fields: Part::new(fields::Fields::default()),
             source: Part::new(source::Source::default()),
+            versions: Part::new(versions::TwoVersions::default()),
+            merging: Part::new(merging::Merging::default()),
             reading: Part::new(reading::Reading::default()),
             choices: Part::new(choices::Choices::default()),
             sliders: Part::new(sliders::Sliders::default()),
@@ -219,7 +223,7 @@ impl Gallery {
             PageName::Buttons => part!(self.buttons).into(),
             PageName::Text => part!(self.text).into(),
             PageName::Fields => part!(self.fields).into(),
-            PageName::Code => part!(self.source).into(),
+            PageName::Code => col![part!(self.source), part!(self.versions), part!(self.merging)],
             PageName::Reading => part!(self.reading).into(),
             PageName::Choices => part!(self.choices).into(),
             PageName::Sliders => part!(self.sliders).into(),
@@ -288,7 +292,7 @@ impl Component for Gallery {
         split![
             col![search, names].width(Length::Fixed(272.0)).min_width(160.0),
             // As narrow as the tabs on a page may be, each with its room.
-            scroll(body.padding(Space::Margin)).id(page.slug()).min_width(240.0)
+            scroll(body.padding(Space::Margin)).id(page.slug()).key(page.slug()).min_width(240.0)
         ]
         .window_title(t!("app-name"))
     }

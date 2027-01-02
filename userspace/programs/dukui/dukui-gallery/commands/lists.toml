@@ -10,6 +10,16 @@ value = "value"
 [commands.copy]
 description = "Copies the files as a table."
 
+[commands.undo-step]
+description = "Undoes a step."
+args = [{ name = "value", type = "u32" }]
+value = "value"
+
+[commands.redo-step]
+description = "Does an undone step again."
+args = [{ name = "value", type = "u32" }]
+value = "value"
+
 [internal.listed]
 args = [{ name = "value", type = "native" }]
 value = "value"
@@ -46,3 +56,10 @@ value = "value"
 
 [internal.rename]
 args = [{ name = "file", type = "u32" }, { name = "name", type = "string" }]
+
+[internal.ticked]
+args = [{ name = "0", type = "keys", of = "u32" }, { name = "1", type = "bool" }]
+
+[internal.step]
+args = [{ name = "value", type = "native" }]
+value = "value"

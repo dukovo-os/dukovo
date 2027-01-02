@@ -16,7 +16,7 @@
 //! `testing::layout_of` runs a layout alone over children of given sizes,
 //! through the same [`Children`].
 
-use std::any::Any;
+use std::any::{Any, TypeId};
 use std::rc::Rc;
 
 use crate::IntoElement;
@@ -127,20 +127,27 @@ where
     E: IntoElement<C>,
 {
     let children = children.into_iter().map(IntoElement::into_element).collect();
-    let kind = CustomKind { layout: Rc::new(layout) };
-    Element::new(Kind::Widget(Rc::new(kind)), children, true)
+    Element::new(Kind::Widget(Rc::new(CustomKind::of(layout))), children, true)
 }
 
 /// The two elements `parts`, which stay what they are from view to view and
 /// so need no keys, arranged by `layout`.
 #[track_caller]
 pub(super) fn two<C>(layout: impl Layout + 'static, parts: [Element<C>; 2]) -> Element<C> {
-    let kind = CustomKind { layout: Rc::new(layout) };
-    Element::new(Kind::Widget(Rc::new(kind)), parts.into(), false)
+    Element::new(Kind::Widget(Rc::new(CustomKind::of(layout))), parts.into(), false)
 }
 
 struct CustomKind {
     layout: Rc<dyn Layout>,
+    /// Which type it is, for one that holds no value: two of it are alike.
+    bare: Option<TypeId>,
+}
+
+impl CustomKind {
+    fn of<L: Layout + 'static>(layout: L) -> CustomKind {
+        let bare = (size_of::<L>() == 0).then(TypeId::of::<L>);
+        CustomKind { layout: Rc::new(layout), bare }
+    }
 }
 
 impl ElementKind for CustomKind {
@@ -149,12 +156,13 @@ impl ElementKind for CustomKind {
     }
 
     fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
-        Box::new(CustomWidget { layout: Rc::clone(&self.layout) })
+        Box::new(CustomWidget { layout: Rc::clone(&self.layout), bare: self.bare })
     }
 }
 
 struct CustomWidget {
     layout: Rc<dyn Layout>,
+    bare: Option<TypeId>,
 }
 
 impl ChildSource for LayoutCx<'_> {
@@ -184,10 +192,13 @@ impl AnyWidget for CustomWidget {
         let element: &dyn Any = element;
         if let Some(kind) = element.downcast_ref::<CustomKind>() {
             // A layout is a plain value with no way to compare it, so a new
-            // view's layout is laid out again; its children that did not
-            // change keep their sizes.
+            // view's layout is laid out again, unless it holds no value at all;
+            // its children that did not change keep their sizes.
+            if self.bare.is_none() || self.bare != kind.bare {
+                cx.relayout();
+            }
             self.layout = Rc::clone(&kind.layout);
-            cx.relayout();
+            self.bare = kind.bare;
         }
     }
 

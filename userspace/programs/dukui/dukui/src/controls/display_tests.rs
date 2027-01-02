@@ -48,6 +48,11 @@ use crate::{Attributes, CommandState, Component, CursorShape, Cx, SetsValue, Tex
 
 /// The platform's key `named`, pressed, as the widgets get it.
 pub(crate) fn named_key(named: Named) -> Event {
+    held_key(named, Modifiers::default())
+}
+
+/// A key that goes down while `modifiers` are held.
+pub(crate) fn held_key(named: Named, modifiers: Modifiers) -> Event {
     let platform = PlatformKey {
         window: WindowId(1),
         key: Key::Named(named),
@@ -56,7 +61,7 @@ pub(crate) fn named_key(named: Named) -> Event {
         latin: None,
         pressed: true,
         repeat: false,
-        modifiers: Modifiers::default(),
+        modifiers,
         time: Duration::from_millis(5),
     };
     Event::Key(KeyEvent::new(&platform, KeySet::default()))

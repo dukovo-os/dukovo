@@ -194,3 +194,35 @@ fn hidden_paragraphs_have_no_height_and_down_passes_them() {
     editing.act(up, &text, &mut over, Duration::ZERO);
     assert_eq!(editing.selections()[0].head, 0);
 }
+
+#[test]
+fn room_left_between_lines_moves_those_below_and_down_passes_it() {
+    let text = "a\nb\nc\nd";
+    let mut layouts = super::Ed::new(text).layouts;
+    // Two over b, one over d and one under the text, each half a line high.
+    let room = LINE / 2.0;
+    layouts.leave_room(vec![1, 1, 3, 4], room);
+    let splice = Editing::default().splice();
+    let mut over = layouts.over(&text, &splice);
+    assert_eq!(over.size().height, 4.0 * LINE + 4.0 * room);
+    let tops: Vec<f64> = over.band(0.0..1000.0, ACROSS).iter().map(|block| block.at.y).collect();
+    let b = LINE + 2.0 * room;
+    assert_eq!(tops, [0.0, b, b + LINE, b + 2.0 * LINE + room]);
+    assert_eq!(over.top_of(1), b);
+    assert_eq!(over.top_of(4), 4.0 * LINE + 4.0 * room);
+    let at = |over: &mut super::super::Over<'_>, y: f64| over.block_at(Point::new(0.0, y)).range;
+    assert_eq!(at(&mut over, LINE - 1.0), 0..1);
+    assert_eq!(at(&mut over, LINE + room), 2..3, "the line under the room");
+    assert_eq!(at(&mut over, b + LINE + 1.0), 4..5);
+    assert_eq!(at(&mut over, 1000.0), 6..7);
+    // What is in view begins with the line that the room in view is over.
+    let low = b + 2.0 * LINE + 1.0;
+    let shown = over.band(low..low + 1.0, ACROSS);
+    assert_eq!(shown.first().map(|block| block.paragraph), Some(3));
+    let mut editing = Editing::default();
+    for expected in [2, 4, 6] {
+        let down = Intent::Move { motion: Motion::Down, extend: false };
+        editing.act(down, &text, &mut over, Duration::ZERO);
+        assert_eq!(editing.selections()[0].head, expected);
+    }
+}

@@ -138,11 +138,6 @@ impl WindowTree {
         surface.unwrap_or_else(|| self.area())
     }
 
-    /// Whether the element at `path` is behind a modal dialog.
-    pub(crate) fn behind_modal(&self, path: &[usize]) -> bool {
-        self.modal.is_some_and(|modal| path.first().is_none_or(|layer| *layer < modal))
-    }
-
     /// What a person sees of `drawn`, a rectangle of the window that the
     /// element at `path` draws in, when a part of less than `hair` is not
     /// missed. `end` is where the surface it is on ends.

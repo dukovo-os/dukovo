@@ -931,6 +931,9 @@ pub(crate) enum Effect {
     FocusSibling(usize),
     /// A menu runs its child with this index.
     ActivateChild(usize),
+    /// A list has the part of its row at this path, from its children down,
+    /// open what the row stands for, or close it.
+    FoldRow(Vec<usize>, bool),
     /// A menu asks the bar it hangs from for the menu this many places
     /// along.
     StepBar(isize),
@@ -1008,6 +1011,10 @@ pub struct EventCx<'a, C = ()> {
     /// Where the widget that this one asked for (`AnyWidget::seeks`) is,
     /// from this widget's top-left corner.
     pub(crate) sought: Option<Rect>,
+    /// The path of the part that opens and closes the row this widget asked
+    /// about (`AnyWidget::seeks_fold`), from its children down, and whether
+    /// that is open.
+    pub(crate) fold: Option<(&'a [usize], bool)>,
     /// The key of the widget's part the event is for, as the reader's
     /// action on a part's node is.
     pub(crate) part: Option<u64>,
@@ -1034,6 +1041,7 @@ impl EventCx<'_> {
             below: self.below,
             target: self.target,
             sought: self.sought,
+            fold: self.fold,
             part: self.part,
             route,
             _commands: PhantomData,
@@ -1043,6 +1051,13 @@ impl EventCx<'_> {
     /// Sends `act`'s command where its route says, after the event.
     pub(crate) fn send(&mut self, act: Act) {
         self.sent.push(act);
+    }
+
+    /// Sends `act`'s command as `send` does, if what receives it says that it
+    /// can run, and tells the person why it cannot otherwise: for a command
+    /// of which the widget could not ask ahead.
+    pub(crate) fn send_unasked(&mut self, act: Act) {
+        self.sent.push(Act { unasked: true, ..act });
     }
 
     /// Sends `act`'s command as `send` does, as the person's
@@ -1175,6 +1190,20 @@ impl<C> EventCx<'_, C> {
     /// from this widget's top-left corner.
     pub(crate) fn sought(&self) -> Option<Rect> {
         self.sought
+    }
+
+    /// Whether the part of the row that this widget asked about
+    /// (`AnyWidget::seeks_fold`) is open; none where the row has no such
+    /// part.
+    pub(crate) fn row_fold(&self) -> Option<bool> {
+        self.fold.map(|(_, open)| open)
+    }
+
+    /// Has that part open, or close.
+    pub(crate) fn fold_row(&mut self, open: bool) {
+        if let Some((path, _)) = self.fold {
+            self.effects.push(Effect::FoldRow(path.to_vec(), open));
+        }
     }
 
     /// The app's clock when the event came, from the time the app

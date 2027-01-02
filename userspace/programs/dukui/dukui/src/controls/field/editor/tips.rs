@@ -142,24 +142,6 @@ impl EditorWidget {
         self.rest = Some(rest);
     }
 
-    /// Rests the pointer on a part of the control at `place`, of which
-    /// `says` is all there is to say.
-    pub(super) fn rest_on_words(&mut self, place: Rect, says: Text) {
-        self.rest = Some(Rest {
-            at: 0,
-            range: 0..0,
-            place,
-            problems: Vec::new(),
-            signs: Vec::new(),
-            hidden: None,
-            asking: false,
-            asked_for: false,
-            by_pointer: true,
-            left: false,
-            card: Some(IntoElement::<()>::into_element(text(says)).node),
-        });
-    }
-
     /// The pointer left the control: what it rested on is only its card's
     /// now. The cursor's rest is not the pointer's to end.
     pub(super) fn pointer_left(&mut self) {

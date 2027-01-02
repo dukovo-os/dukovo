@@ -434,6 +434,7 @@ pub(crate) fn underline(
 
 /// What the control a command sends is told by the window: whether it can
 /// run now and why not.
+#[derive(Clone, PartialEq)]
 pub(crate) struct Shown {
     pub(crate) available: bool,
     pub(crate) reason: Option<crate::Text>,

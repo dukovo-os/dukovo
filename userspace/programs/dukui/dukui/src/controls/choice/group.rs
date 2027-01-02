@@ -500,7 +500,7 @@ impl ItemWidget {
         );
         let (on, touch, available) = (self.kind.on, self.touch, self.shown.available);
         match self.kind.mark {
-            Mark::Check => paint_box(cx, painter, place, on, touch, available),
+            Mark::Check => paint_box(cx, painter, place, on.into(), touch, available),
             _ => paint_radio(cx, painter, place, on, touch, available),
         }
     }

@@ -34,7 +34,7 @@ mod tests;
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
@@ -74,6 +74,7 @@ use dukui_platform::VerifyResult;
 use super::capture::Captures;
 use super::documents::TestVersions;
 use super::service::Stand;
+use super::terminal_pane::Terminals;
 use super::{Direction, KeyboardLayout, SEED, TestFolder, fixed_clock};
 
 /// The size a test's window asks for, in points, until the test sets one.
@@ -194,6 +195,8 @@ pub struct TestApp {
     /// Whether the test said the size before the window opened.
     sized: bool,
     workers: Option<usize>,
+    /// What was taken back before the app started.
+    pub(super) taken_back: Vec<PathBuf>,
     /// How long `settle` waits for the app's tasks.
     pub(super) settle_most: Duration,
     /// For a preview, how many of its tasks only wait: what it shows
@@ -240,6 +243,8 @@ pub(super) struct Engine {
     pub(super) host: AppHost<Headless>,
     /// What the app captures of the screen.
     pub(super) captures: Captures,
+    /// The system's Terminals in its windows.
+    pub(super) terminals: Terminals,
     /// How far the frames' clock is ahead of the monotonic clock.
     ahead: u64,
     /// The frames' clock as the app started, which the times of the person's
@@ -289,6 +294,7 @@ impl TestApp {
             size: DEFAULT_SIZE,
             sized: false,
             workers: None,
+            taken_back: Vec::new(),
             settle_most: SETTLE_MOST,
             idle: None,
             real_frames: false,
@@ -463,7 +469,10 @@ impl TestApp {
             // One that was canceled and waited for the page to be locked lets
             // go of that on another thread.
             if tasks == 0 && (waits <= left || Instant::now() >= deadline) {
-                if self.pass_to_call() || self.restore_captures() {
+                if self.pass_to_call()
+                    || self.restore_captures()
+                    || self.engine_mut().play_terminals()
+                {
                     continue;
                 }
                 self.check_chains();
@@ -1145,6 +1154,9 @@ impl TestApp {
         runtime.use_test_permissions();
         runtime.asks_for_test = Some(Vec::new());
         runtime.work_for_test = std::mem::take(&mut self.work);
+        for path in self.taken_back.drain(..) {
+            runtime.back_double().takes(path);
+        }
         runtime.look_by_hand();
         for key in self.streams.drain(..) {
             runtime.stand_in(key);
@@ -1212,6 +1224,7 @@ impl TestApp {
         self.engine = Some(Engine {
             host,
             captures: Captures::default(),
+            terminals: Terminals::default(),
             ahead: 0,
             began: frames_clock(),
             advanced: 0,

@@ -54,6 +54,8 @@ pub(crate) struct Ask {
     beside: Option<FileRef>,
     /// Whether the app only reads what it gets, a folder.
     reads: bool,
+    /// Whether it works in the folder at the folder's own path.
+    in_place: bool,
 }
 
 /// Who asked, and what becomes of the answer.
@@ -67,7 +69,7 @@ pub(crate) enum By {
 
 impl Ask {
     pub(crate) fn new(mode: Mode, title: Option<Text>, kinds: Vec<FileKind>, name: String) -> Ask {
-        Ask { mode, title, kinds, name, beside: None, reads: false }
+        Ask { mode, title, kinds, name, beside: None, reads: false, in_place: false }
     }
 
     /// The ask for a chooser that begins in the folder of `file`, if there is
@@ -80,6 +82,11 @@ impl Ask {
     /// The ask of an app that changes nothing in the folder.
     pub(crate) fn only_reads(self) -> Ask {
         Ask { reads: true, ..self }
+    }
+
+    /// The ask of an app that works in the folder at the folder's own path.
+    pub(crate) fn in_place(self) -> Ask {
+        Ask { in_place: true, ..self }
     }
 
     pub(crate) fn dialog_kind(&self) -> DialogKind {

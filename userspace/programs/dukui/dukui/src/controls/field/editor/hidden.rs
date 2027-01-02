@@ -27,13 +27,14 @@ use super::widget::EditorWidget;
 use crate::Text;
 use crate::render::Painter;
 use crate::style::Token;
-use crate::widget::EventCx;
+use crate::widget::{EventCx, PaintCx};
 
 /// The message that names `character`, which comes after `before`, when it
-/// does not show.
+/// does not show. One that ends a line of a document is in no line of it, but
+/// may be in a line of a text whose lines end at `\n` alone.
 fn name(character: char, before: Option<char>) -> Option<&'static str> {
     Some(match character {
-        '\t' | '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{85}' => return None,
+        '\t' | '\n' => return None,
         '\u{0}'..='\u{1f}' | '\u{7f}'..='\u{9f}' => "dukui-hidden-control",
         '\u{a0}' => "dukui-hidden-no-break-space",
         '\u{202f}' => "dukui-hidden-narrow-no-break-space",
@@ -55,6 +56,8 @@ fn name(character: char, before: Option<char>) -> Option<&'static str> {
         '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => "dukui-hidden-turns-order",
         '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}' => "dukui-hidden-filler",
         '\u{180e}'
+        | '\u{2028}'
+        | '\u{2029}'
         | '\u{2061}'..='\u{2064}'
         | '\u{fff9}'..='\u{fffb}'
         | '\u{e0000}'..='\u{e007f}' => "dukui-hidden-invisible",
@@ -69,7 +72,9 @@ fn is_space(character: char) -> bool {
 
 /// The characters of `text` that do not show, each with where it starts and
 /// its name. Text with none costs one look at its bytes.
-fn hidden_in(text: &str) -> impl Iterator<Item = (usize, char, &'static str)> + '_ {
+pub(in crate::controls) fn hidden_in(
+    text: &str,
+) -> impl Iterator<Item = (usize, char, &'static str)> + '_ {
     let plain = text.bytes().all(|byte| (b' '..0x7f).contains(&byte) || byte == b'\t');
     let mut before = None;
     let looked = if plain { "" } else { text };
@@ -82,7 +87,7 @@ fn hidden_in(text: &str) -> impl Iterator<Item = (usize, char, &'static str)> + 
 
 /// `text` with a letter that has a width, and no direction of its own, in
 /// place of each character that does not show.
-pub(super) fn stand_ins(text: &str) -> Cow<'_, str> {
+pub(in crate::controls) fn stand_ins(text: &str) -> Cow<'_, str> {
     let mut shown = Cow::Borrowed(text);
     for (at, character, _) in hidden_in(text) {
         let stand_in = match character.len_utf8() {
@@ -94,6 +99,37 @@ pub(super) fn stand_ins(text: &str) -> Cow<'_, str> {
         shown.to_mut().replace_range(at..at + character.len_utf8(), stand_in);
     }
     shown
+}
+
+/// Draws the mark of `character`, which does not show, in `place`.
+pub(in crate::controls) fn paint_mark(
+    cx: &PaintCx<'_>,
+    painter: &mut Painter<'_>,
+    character: char,
+    place: Rect,
+) {
+    if is_space(character) {
+        low_bracket(cx, painter, place);
+        return;
+    }
+    let shape = RoundedRect::new(place.inset(1.0), 2.0);
+    painter.fill(&shape, cx.color(Token::WarnSoft));
+    painter.stroke(&shape, cx.color(Token::Warn), &StrokeStyle::new(1.0));
+    let middle = place.center();
+    let at = Point::new(middle.x - 1.0, middle.y - 1.0);
+    painter.fill(&Rect::new(at, Size::new(2.0, 2.0)), cx.color(Token::Warn));
+}
+
+/// Draws a bracket that lies open at the foot of `place`: a space that is not
+/// the usual one.
+fn low_bracket(cx: &PaintCx<'_>, painter: &mut Painter<'_>, place: Rect) {
+    let (left, right, foot) = (place.left() + 1.5, place.right() - 1.5, place.bottom() - 4.0);
+    let mut path = Path::new();
+    path.move_to(Point::new(left, foot - 3.0));
+    path.line_to(Point::new(left, foot));
+    path.line_to(Point::new(right, foot));
+    path.line_to(Point::new(right, foot - 3.0));
+    painter.stroke(&path, cx.color(Token::Muted), &StrokeStyle::new(1.0));
 }
 
 impl Dressed<'_, '_> {
@@ -111,34 +147,12 @@ impl Dressed<'_, '_> {
     pub(super) fn paint_hidden(&self, painter: &mut Painter<'_>, block: &Block, corner: Point) {
         for (range, character) in self.hidden(block) {
             for place in Self::places(block, corner, range) {
-                if is_space(character) {
-                    self.low_bracket(painter, place);
-                } else {
-                    let shape = RoundedRect::new(place.inset(1.0), 2.0);
-                    painter.fill(&shape, self.cx.color(Token::WarnSoft));
-                    painter.stroke(&shape, self.cx.color(Token::Warn), &StrokeStyle::new(1.0));
-                    let dot = Size::new(2.0, 2.0);
-                    let middle = place.center();
-                    let at = Point::new(middle.x - 1.0, middle.y - 1.0);
-                    painter.fill(&Rect::new(at, dot), self.cx.color(Token::Warn));
-                }
+                paint_mark(self.cx, painter, character, place);
             }
         }
         if self.widget.kind.code.as_ref().is_some_and(|code| code.show_spaces) {
             self.paint_spaces(painter, block, corner);
         }
-    }
-
-    /// Draws a bracket that lies open at the foot of `place`: a space that
-    /// is not the usual one.
-    fn low_bracket(&self, painter: &mut Painter<'_>, place: Rect) {
-        let (left, right, foot) = (place.left() + 1.5, place.right() - 1.5, place.bottom() - 4.0);
-        let mut path = Path::new();
-        path.move_to(Point::new(left, foot - 3.0));
-        path.line_to(Point::new(left, foot));
-        path.line_to(Point::new(right, foot));
-        path.line_to(Point::new(right, foot - 3.0));
-        painter.stroke(&path, self.cx.color(Token::Muted), &StrokeStyle::new(1.0));
     }
 
     /// Draws a dot in each space and an arrow through each tab.
@@ -176,6 +190,9 @@ impl EditorWidget {
         let rope = self.work.rope();
         let place = rope.byte_to_char(at);
         let character = rope.get_char(place)?;
+        if matches!(character, '\r' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}') {
+            return None;
+        }
         let before = place.checked_sub(1).and_then(|before| rope.get_char(before));
         let name = name(character, before)?;
         let code = Text::data(&format!("U+{:04X}", u32::from(character)));

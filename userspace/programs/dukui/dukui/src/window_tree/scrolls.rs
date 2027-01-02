@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! What the window host asks of the window's plain scrolls: following a
-//! coast the render thread runs, finding a scroll by its node, moving a
-//! scroll or a list to one of its edges, and scrolling as a key says
-//! (sections 11.6 and 35.4). A list's counterparts are in `lists`.
+//! coast the render thread runs, having one go by the frames alone, finding a
+//! scroll by its node, moving a scroll or a list to one of its edges, and
+//! scrolling as a key says (sections 11.6 and 35.4). A list's counterparts are in `lists`.
 
 use std::any::Any;
 
@@ -50,6 +50,18 @@ impl WindowTree {
                 visit(path, scroll);
             }
         }
+    }
+
+    /// Has each scroll and list around one of the elements at `paths` say with
+    /// every frame where its content is, so that what lies there by the
+    /// frame's word goes with it, and has the render thread move the others.
+    /// Returns whether one of the first kind moves on its own.
+    pub(crate) fn go_by_frames(&mut self, paths: &[&[usize]]) -> bool {
+        let holds = |of: &[usize]| paths.iter().any(|path| path.starts_with(of));
+        let mut moves = false;
+        self.each_scroll(|of, scroll| moves |= scroll.go_by_frames(holds(of)) && holds(of));
+        self.each_list(|of, list| moves |= list.go_by_frames(holds(of)) && holds(of));
+        moves
     }
 
     /// Where the scroll at `path` is, if the node there is one.

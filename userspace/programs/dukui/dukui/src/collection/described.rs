@@ -260,7 +260,12 @@ impl ListWidget {
     /// reader of them anew.
     pub(crate) fn asks(&self) -> bool {
         let described = &self.described;
-        described.lacks || described.steps || self.restate || self.reread || self.redescribe
+        described.lacks
+            || described.steps
+            || self.restate
+            || self.reread
+            || self.redescribe
+            || self.ticks_asked()
     }
 
     /// Whether rows beside the view are to be described in the next frames.

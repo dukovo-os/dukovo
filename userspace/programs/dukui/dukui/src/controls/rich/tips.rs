@@ -30,7 +30,7 @@ const LONGEST_NAME: usize = 60;
 /// like that of its computer, and with every sign that is no letter written
 /// as numbers, as the network gets it, since one can look like the stroke
 /// that ends the name, turn the direction of the rest or not show at all.
-fn told(url: &Url) -> String {
+pub(crate) fn told(url: &Url) -> String {
     let is_mail = url.scheme().eq_ignore_ascii_case("mailto");
     let sign = if is_mail { ":" } else { "://" };
     let (scheme, rest) = url.as_str().split_once(sign).unwrap_or(("", url.as_str()));

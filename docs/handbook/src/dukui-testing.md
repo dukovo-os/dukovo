@@ -38,6 +38,17 @@ that holds each of them to a rule.
 model of its group. Where a window has a model of its own, or there are several
 documents, `app.run_in(&model, command)` runs it in that one.
 
+## A repository to test with
+
+An app that reads Git repositories makes the ones its tests need with
+`Repository`. Its commits have made-up authors and fixed times, and `git` runs
+without the person's settings, so the hashes in a golden image are the same on
+every computer. The tests need `git` on the path and fail without it.
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/guides/files.rs:repository}}
+```
+
 ## Time and waiting
 
 Acting does not wait for tasks or streams: `settle()` does. The clock is the

@@ -117,14 +117,14 @@ struct Level<'a, K> {
     next: usize,
 }
 
-fn count<K>(items: &Items<'_, K>) -> usize {
+pub(super) fn count<K>(items: &Items<'_, K>) -> usize {
     match items {
         Items::Borrowed(keys) => keys.len(),
         Items::Shared(keys) => keys.len(),
     }
 }
 
-fn nth<'a, 'b, K>(items: &'b Items<'a, K>, at: usize) -> Option<&'b K> {
+pub(super) fn nth<'a, 'b, K>(items: &'b Items<'a, K>, at: usize) -> Option<&'b K> {
     match items {
         Items::Borrowed(keys) => keys.get(at),
         Items::Shared(keys) => keys.get(at),

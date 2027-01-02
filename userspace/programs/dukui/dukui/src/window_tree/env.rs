@@ -211,6 +211,9 @@ pub(crate) struct Env {
     /// changes.
     #[cfg(any(test, feature = "shell"))]
     pub(crate) picture_widgets: Rc<std::cell::Cell<usize>>,
+    /// How many places for a Terminal the window's tree holds
+    /// (`terminal_pane`), which stays with the tree as that count does.
+    pub(crate) pane_widgets: Rc<std::cell::Cell<usize>>,
     states: Option<CommandStates>,
     /// The access key of each button's command, by its ID.
     access_keys: Rc<HashMap<&'static str, AccessKey>>,
@@ -246,6 +249,7 @@ impl Env {
             keymap: Keymap::default(),
             #[cfg(any(test, feature = "shell"))]
             picture_widgets: Rc::default(),
+            pane_widgets: Rc::default(),
             states: None,
             access_keys: Rc::new(HashMap::new()),
             access_keys_shown: false,
@@ -255,11 +259,14 @@ impl Env {
         }
     }
 
-    /// This environment with the count of picture widgets that `held`
-    /// has, for the tree that holds those widgets.
-    #[cfg(any(test, feature = "shell"))]
+    /// This environment with the counts of picture widgets and of places for
+    /// a Terminal that `held` has, for the tree that holds those widgets.
     pub(crate) fn counting_with(mut self, held: &Env) -> Env {
-        self.picture_widgets = Rc::clone(&held.picture_widgets);
+        #[cfg(any(test, feature = "shell"))]
+        {
+            self.picture_widgets = Rc::clone(&held.picture_widgets);
+        }
+        self.pane_widgets = Rc::clone(&held.pane_widgets);
         self
     }
 
@@ -409,6 +416,9 @@ pub(crate) struct Inherited<'a> {
     /// The color of the data that icons are drawn in, as the nearest
     /// `.tint(..)` asks.
     pub(crate) tint: Option<DataColor>,
+    /// The top and the bottom of the list's row around, for what is drawn
+    /// from one row into the next.
+    pub(crate) row_extent: Option<(f64, f64)>,
 }
 
 impl<'a> Inherited<'a> {
@@ -423,6 +433,7 @@ impl<'a> Inherited<'a> {
             menu_open: false,
             menu_press: None,
             tint: None,
+            row_extent: None,
         }
     }
 

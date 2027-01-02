@@ -759,6 +759,13 @@ impl ScrollWidget {
         true
     }
 
+    /// Whether each frame says where it is from now on
+    /// ([`Coasting::go_by_frames`]). Returns whether it moves on its own.
+    pub(crate) fn go_by_frames(&mut self, by_frames: bool) -> bool {
+        self.coasting.go_by_frames(by_frames, self.offset.y);
+        self.coasting.moving()
+    }
+
     pub(crate) fn offset(&self) -> Vector {
         self.offset
     }

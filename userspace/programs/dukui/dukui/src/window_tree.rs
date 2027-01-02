@@ -51,6 +51,7 @@ mod paths;
 mod pressed;
 mod preview;
 mod scrolls;
+mod shows;
 mod surfaces;
 mod touch;
 mod waits;
@@ -348,7 +349,6 @@ impl WindowTree {
     /// `Rc<Translations>`: the widgets are given the view they show once
     /// more, so each formats its words in the person's languages.
     pub(crate) fn set_env(&mut self, env: Env) {
-        #[cfg(any(test, feature = "shell"))]
         let env = env.counting_with(&self.env);
         let retranslated = !Rc::ptr_eq(&self.env.translations, &env.translations);
         self.motion.reduce = env.reduce_motion;
@@ -994,6 +994,7 @@ impl WindowTree {
             crate::access::PLAY_ID => Some(Action::Play),
             crate::access::PAUSE_ID => Some(Action::Pause),
             crate::access::TABLE_ID => Some(Action::ShowTable),
+            crate::access::TICK_ID => Some(Action::Tick),
             crate::access::CLOSER_ID => Some(Action::Increment),
             crate::access::FARTHER_ID => Some(Action::Decrement),
             _ => None,
@@ -1001,9 +1002,13 @@ impl WindowTree {
         if let Some(action) = asked {
             return self.deliver(&above(&path), &Event::Action(action));
         }
+        if let Some(within) = access::pressed_within(&id) {
+            let at = [path, within].concat();
+            return self.deliver(&above(&at), &Event::Action(Action::Default));
+        }
         if let Some(group) = self.node(&path).filter(|group| group.modifiers.read_as_one) {
             let mut at = path.clone();
-            match inside(group, &id, &mut at) {
+            match inside(group, &id, &self.env.keymap, &mut at) {
                 Some(Inside::Offer(offer)) => {
                     return Dispatched {
                         handled: true,
@@ -1731,6 +1736,7 @@ impl WindowTree {
         let Some(root) = self.root.as_mut() else { return Handled::No };
         let target = target_place(root, path, below);
         let sought = sought_place(root, path, event);
+        let fold = row_fold(root, path, below, event);
         let mut dirty = Dirty::default();
         let mut effects = Vec::new();
         let (handled, serial) = {
@@ -1753,6 +1759,7 @@ impl WindowTree {
                 below,
                 target,
                 sought,
+                fold: fold.as_ref().map(|(at, open)| (at.as_slice(), *open)),
                 part,
                 route: Route::Own,
                 _commands: PhantomData,
@@ -1773,6 +1780,17 @@ impl WindowTree {
         let Some(path) = self.path_of_serial(serial) else { return };
         let Some(root) = &mut self.root else { return };
         mark_path(root, &path, Dirty::ALL);
+    }
+
+    /// Has the node at `path` drawn again, and read again by the screen
+    /// reader.
+    pub(crate) fn renew_path(&mut self, path: &[usize]) {
+        self.damage_path(path);
+        if let Some(root) = &mut self.root
+            && focus::node_at(root, path).is_some()
+        {
+            mark_path(root, path, Dirty { layout: false, paint: false, access: true });
+        }
     }
 
     /// Marks the widget at `path` to be painted again where it is, as when
@@ -1871,9 +1889,14 @@ enum Inside {
 }
 
 /// The first part of `node`'s subtree, below it, that offers the command
-/// `id` or is a control that sends it; `path` is `node`'s, and becomes the
-/// part's.
-fn inside(node: &Retained, id: &str, path: &mut Vec<usize>) -> Option<Inside> {
+/// `id` or is a control that a press has send it; `path` is `node`'s, and
+/// becomes the part's.
+fn inside(
+    node: &Retained,
+    id: &str,
+    keymap: &crate::keymap::Keymap,
+    path: &mut Vec<usize>,
+) -> Option<Inside> {
     for (index, child) in node.children.iter().enumerate() {
         if !child.laid.placed {
             continue;
@@ -1882,10 +1905,12 @@ fn inside(node: &Retained, id: &str, path: &mut Vec<usize>) -> Option<Inside> {
         if let Some(offer) = child.offers.iter().find(|offer| offer.command.id() == id) {
             return Some(Inside::Offer(offer.clone()));
         }
-        if child.sends.as_ref().is_some_and(|act| act.command.id() == id) {
+        if child.sends.as_ref().is_some_and(|act| act.command.id() == id)
+            && access::takes_press(child, keymap)
+        {
             return Some(Inside::Control);
         }
-        if let Some(found) = inside(child, id, path) {
+        if let Some(found) = inside(child, id, keymap, path) {
             return Some(found);
         }
         path.pop();
@@ -1971,8 +1996,14 @@ fn update(
         dirty.merge(update(child, child_element, env, path, repainted, effects));
         path.pop();
     }
+    if std::mem::take(&mut node.rearranged) {
+        dirty = Dirty::ALL;
+    }
     node.dirty.merge(dirty);
-    node.dirty
+    // Not all of `node.dirty`: what was due in it before this view is known
+    // above it, unless its parent was done without it, as a version of a part
+    // that is not the one shown.
+    dirty
 }
 
 /// Whether `event` is the first button of a mouse going down, or a finger
@@ -2067,6 +2098,38 @@ fn sought_place(root: &Retained, path: &[usize], event: &Event) -> Option<Rect> 
         place = Rect::new(corner, words.size);
     }
     Some(Rect::new(Point::new(place.left() - own.left(), place.top() - own.top()), place.size))
+}
+
+/// The first part of what the widget at `path` asks about as it is given
+/// `event`, which comes up from `below` it ([`AnyWidget::seeks_fold`]), that
+/// opens and closes a list's row: its path from that widget down, and whether
+/// it is open.
+fn row_fold(
+    root: &Retained,
+    path: &[usize],
+    below: &[usize],
+    event: &Event,
+) -> Option<(Vec<usize>, bool)> {
+    fn first(node: &Retained, at: &mut Vec<usize>) -> Option<bool> {
+        if !node.laid.placed || node.modifiers.still {
+            return None;
+        }
+        if let Some(open) = node.state.as_ref().and_then(|widget| widget.folds_row()) {
+            return Some(open);
+        }
+        for (index, child) in node.children.iter().enumerate() {
+            at.push(index);
+            if let Some(open) = first(child, at) {
+                return Some(open);
+            }
+            at.pop();
+        }
+        None
+    }
+    let widget = focus::node_at(root, path)?;
+    let mut at = widget.state.as_ref()?.seeks_fold(event, below)?;
+    let open = first(focus::node_at(widget, &at)?, &mut at)?;
+    Some((at, open))
 }
 
 /// The node at `path` under `root`.

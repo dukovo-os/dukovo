@@ -41,6 +41,7 @@ use super::selecting::Selecting;
 use super::selection::{Selection, SelectionChange};
 use super::state::{Apart, RowLook};
 use super::steady::{self, Pictures};
+use super::ticks::{TickRun, TickState, Ticks, answering};
 use super::tree::Branches;
 use super::visible::Visible;
 
@@ -252,6 +253,40 @@ pub(crate) trait ListSource {
     /// The command that changes the selection as `gesture` asks, if any
     /// would change it.
     fn select(&self, snapshot: &Snapshot, gesture: Gesture) -> Option<Act>;
+
+    /// Whether the rows have tick boxes (`.ticks`).
+    fn ticks(&self) -> bool {
+        false
+    }
+
+    /// The state of each of `groups` of items, in order from the first row,
+    /// where the rows have tick boxes.
+    fn tick_states(
+        &self,
+        _owner: &dyn Any,
+        _snapshot: &Snapshot,
+        _groups: &[Range<usize>],
+    ) -> Vec<TickState> {
+        Vec::new()
+    }
+
+    /// The command that gives the items of `runs` the state `on`, or with
+    /// none turns them on unless all are.
+    fn tick(
+        &self,
+        _owner: &dyn Any,
+        _snapshot: &Snapshot,
+        _runs: &[TickRun],
+        _on: Option<bool>,
+    ) -> Option<Act> {
+        None
+    }
+
+    /// The command of `.ticks` with no keys, by which the app says whether
+    /// it takes ticks at all.
+    fn no_ticks(&self) -> Option<Act> {
+        None
+    }
 
     /// How the pointer chooses items (`.selecting`).
     fn selecting(&self) -> Selecting {
@@ -775,6 +810,7 @@ pub(crate) struct Source<T, C, I, K, S> {
     pub(crate) row_name: Option<Describe<T, I, Text>>,
     pub(crate) selection: Option<Selected<K, C>>,
     pub(crate) selecting: Selecting,
+    pub(super) ticks: Option<Ticks<T, C, K>>,
     pub(crate) single: bool,
     /// Letters are the window's shortcuts, and find no row.
     pub(crate) letters_act: bool,
@@ -1254,6 +1290,43 @@ where
 
     fn selecting(&self) -> Selecting {
         self.selecting
+    }
+
+    fn ticks(&self) -> bool {
+        self.ticks.is_some()
+    }
+
+    fn tick_states(
+        &self,
+        owner: &dyn Any,
+        snapshot: &Snapshot,
+        groups: &[Range<usize>],
+    ) -> Vec<TickState> {
+        let (Some(ticks), Some(held)) = (&self.ticks, Self::held(snapshot)) else {
+            return Vec::new();
+        };
+        let state = |index| ticks.state(owner, &(self.key_of)(held.items.get(index)?));
+        groups.iter().map(|items| TickState::of(items.clone().filter_map(state))).collect()
+    }
+
+    fn tick(
+        &self,
+        owner: &dyn Any,
+        snapshot: &Snapshot,
+        runs: &[TickRun],
+        on: Option<bool>,
+    ) -> Option<Act> {
+        let (ticks, held) = (self.ticks.as_ref()?, Self::held(snapshot)?);
+        let keys = answering(self, owner, snapshot, runs)
+            .into_iter()
+            .filter_map(|index| held.items.get(index))
+            .map(|item| (self.key_of)(item))
+            .collect();
+        ticks.command(owner, keys, on).map(Self::act)
+    }
+
+    fn no_ticks(&self) -> Option<Act> {
+        self.ticks.as_ref().map(|ticks| Self::act((ticks.make)(Keys::default(), true)))
     }
 
     fn selection(&self) -> Option<Rc<dyn Any>> {

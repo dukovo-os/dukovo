@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::fs::File;
 use std::io::PipeReader;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -14,6 +15,7 @@ use dukui_platform::capture::pretend::{Asked, Captures, End, Source};
 use dukui_platform::capture::{Link, Reason, Told, Wants};
 use dukui_platform::clipboard::Memory;
 use dukui_platform::present::{LARGEST, stride_of};
+use dukui_platform::terminal_pane::{self, State};
 use dukui_platform::{
     Canvas, Claim, Clipboard, Commit, CursorShape, DragOut, DropEffect, Event, Frame, Held, Hints,
     Interest, Limits, Look, Offer, Placement, Platform, PlatformError, Presenter, Size, Stale,
@@ -33,6 +35,14 @@ const POINTED_AT: [u8; 3] = [46, 139, 87];
 /// How many captures an app has at once, each of which has two frames of
 /// memory.
 const CAPTURES_MOST: usize = 8;
+
+/// What a pane of a preview is let go by: there is nothing behind it.
+#[derive(Debug)]
+struct Unheld;
+
+impl terminal_pane::Link for Unheld {
+    fn let_go(&self) {}
+}
 
 /// A window server inside the app's process, which the app's UI thread has
 /// as its platform. Its [`Stage::desk`] is for whoever shows it.
@@ -208,6 +218,31 @@ impl Platform for Stage {
     }
 
     /// Every point of the screen that is not here has the same color.
+    fn shows_terminals(&self) -> bool {
+        true
+    }
+
+    /// The app draws in the place of a pane what stands there on Dukovo: no
+    /// shell runs in a preview.
+    fn open_pane(
+        &mut self,
+        pane: u32,
+        _window: WindowId,
+        _folder: &str,
+        _open: &File,
+    ) -> Result<Arc<dyn terminal_pane::Link>, PlatformError> {
+        let told = |state| Event::Pane { pane, told: terminal_pane::Told::State(state) };
+        self.told.extend([State::Opening, State::Shown].map(told));
+        Ok(Arc::new(Unheld))
+    }
+
+    /// Every line is at the prompt, where nothing runs it.
+    fn line_in_pane(&mut self, pane: u32, number: u32, _line: &str) -> Result<(), PlatformError> {
+        let told = terminal_pane::Told::Answer(number, terminal_pane::Answer::There);
+        self.told.push(Event::Pane { pane, told });
+        Ok(())
+    }
+
     fn picks_colors(&self) -> bool {
         true
     }

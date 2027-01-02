@@ -16,11 +16,21 @@ pub struct Choices {
     on: bool,
     size: Size,
     days: Vec<Day>,
+    /// What the search field of the chips holds.
+    search: String,
+    mine: bool,
 }
 
 impl Default for Choices {
     fn default() -> Choices {
-        Choices { checked: true, on: true, size: Size::Small, days: vec![Day::Saturday] }
+        Choices {
+            checked: true,
+            on: true,
+            size: Size::Small,
+            days: vec![Day::Saturday],
+            search: "harbor by:kofi in:src".into(),
+            mine: false,
+        }
     }
 }
 
@@ -43,6 +53,12 @@ pub enum ChoicesCommand {
     List(Size),
     /// Picks any of the days.
     Days(Vec<Day>),
+    /// Searches for the text that taking a part out leaves.
+    #[command(internal)]
+    Search(String),
+    /// Narrows the search to the person's own.
+    #[command(internal)]
+    Mine(bool),
     /// Shows an unavailable toggle.
     Locked(bool),
     /// Shows an unavailable choice of one.
@@ -130,6 +146,7 @@ impl Component for Choices {
                 choices(self.days.clone(), ChoicesCommand::Days),
                 choices(self.days.clone(), ChoicesCommand::LockedDays),
             ),
+            shown(t!("caption-chips"), self.chips()),
         ]
     }
 
@@ -143,6 +160,8 @@ impl Component for Choices {
             | ChoicesCommand::Draw(size)
             | ChoicesCommand::List(size) => self.size = size,
             ChoicesCommand::Days(days) => self.days = days,
+            ChoicesCommand::Mine(mine) => self.mine = mine,
+            ChoicesCommand::Search(search) => self.search = search,
             ChoicesCommand::Locked(_)
             | ChoicesCommand::LockedSize(_)
             | ChoicesCommand::LockedDays(_) => {}
@@ -156,6 +175,27 @@ impl Component for Choices {
             | ChoicesCommand::LockedDays(_) => CommandState::unavailable(t!("unavailable-reason")),
             _ => CommandState::available(),
         }
+    }
+}
+
+/// The names the chips' search text is read with.
+const SEARCHED: [&str; 2] = ["by", "in"];
+
+impl Choices {
+    /// The chips of what a search text says, and one that adds to it.
+    fn chips(&self) -> Element<ChoicesCommand> {
+        // ANCHOR: chips
+        let query = SearchQuery::read(&self.search, &SEARCHED);
+        let understood = query.parts().iter().enumerate().map(|(index, part)| {
+            let typed = Text::data(&self.search[part.range()]);
+            filter_chip(typed, true, ChoicesCommand::Search(query.without(index)))
+                .removable()
+                .key(index)
+        });
+        let mine =
+            filter_chip(t!("choices-only-mine"), self.mine, ChoicesCommand::Mine(!self.mine));
+        col![wrap(understood).spacing(6.0).line_spacing(6.0), row![mine]].spacing(8.0)
+        // ANCHOR_END: chips
     }
 }
 

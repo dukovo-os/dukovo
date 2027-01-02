@@ -39,6 +39,49 @@ that is `None` is left out.
 {{#include ../../../userspace/programs/sdk/examples/src/guides/lists.rs:menu}}
 ```
 
+## Tick boxes
+
+Where an act takes some of the rows, such as the files of a commit or the
+messages to send again, give the list, the table or the tree
+`.ticks(state_of, make)`. Selecting stays what it is; the boxes are a choice
+of their own.
+
+```rust,ignore
+{{#include ../../../userspace/programs/dukui/dukui-gallery/src/pages/lists.rs:ticks}}
+```
+
+`state_of` says for a key whether it is `TickState::Off`, `Partly` or `On`,
+and the app keeps the ticks: `make` gives the command with the keys and
+whether they are to be on. One command holds every key, whether the person
+pressed one box, dragged over several, used Shift for a range or Space on
+the chosen rows. A section's header and a tree's folder show partly when
+what is in them differs, and ticking one ticks what is in it; a folder's
+command holds the keys of the items without children under it. A drag or a
+range over several rows takes what stands for itself: from an open header or
+folder only the rows it went over, from a folded one all that is in it.
+
+Where `command_state` refuses the command, as for something that can only be
+read, the boxes are dim and a press says the reason.
+
+## Steps that can be undone one by one
+
+`cx.undo` takes a window's steps back in a row, newest first. Where the app
+keeps steps of its own and any of them can be taken back by itself, such as
+what was done to an account or to a folder, show them in a list whose rows
+are `step_row(icon, title)`. A row has a line below (`.detail`), the time as
+the person writes it (`.at(at, now)`, with "Yesterday" and dates, for which
+the list is shown again on `SystemEvent::DayChanged`), and one of
+`.undo(command)`, `.undone(redo)` or `.kept(reason)`, which says in place of
+the button why the step stays. The screen reader hears the row's words and
+has its button among the row's actions.
+
+The rest is the list's: `.empty` says what shows while there is no step, and
+what stands under the list says what undoing the chosen step would do.
+
+```rust,ignore
+{{#include ../../../userspace/programs/dukui/dukui-gallery/src/pages/lists.rs:steps}}
+```
+
 ## Keeping a long list in order
 
 `Sorted` keeps keys in order. `rebuild` sorts all of them, and `update` places only the ones
@@ -200,6 +243,37 @@ A table holds its columns as the person left them once the app keeps a
 order, their widths and which show. `.column_menu()` opens the menu that
 chooses them. `.leaves(turn)` lets a column leave a table that has no room
 for it, the lowest turn first, and `.required()` keeps one always.
+
+## Lines between rows
+
+`dukui::graph` draws the lines between the rows of a list or a table: the history of anything,
+what depends on what, or a process's children. Use it where a row has parents further down.
+
+`LanesBuilder` takes the rows from the top, each with the rows that are its parents, and gives
+every line a lane and a color that it keeps to its end. Rows that ask for a kept lane, as those of
+a main line do for lane 0, stay in it. It can work on a pool thread: `lanes()` answers the rows
+there are so far, and a row that is not known yet draws nothing. `graph_cell(&lanes, row)` is one
+row's piece, in a column of its own:
+
+```rust
+{{#include ../../../userspace/programs/dukui/dukui-gallery/src/pages/lists.rs:graph}}
+```
+
+An app that works the lanes out itself, as where many rows fold into one, gives each row its piece:
+`graph_cell_of(piece, widest)`.
+
+The screen reader says of a row what its piece shows: its lane, and where lines part and join. A
+row that you give a `.description(..)` says that instead; `lanes.words(row)` has the facts for it.
+
+`.fold(open, command)` makes the point a square that opens and closes with a press. Right and Left
+do the same on the keyboard's row of any list or table, and the reader hears whether the row is
+open and can turn it. In a tree the branches do all this already, so give the square the command
+that the tree sends.
+
+A point can be `.pending()` or `.current()`. Lanes past `.most(..)`, 12 unless the view says so,
+run together at the edge with their number; name the lanes that stay in view with `.always(..)`,
+and give every row the same. The words beside a piece give way before its lanes do, so keep them
+on a single line. `.lit(Some(line))` brightens one line and quiets the others.
 
 ## Views of files
 
