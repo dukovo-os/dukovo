@@ -13,8 +13,11 @@
 service_version = 1
 description = "Security and health check"
 program = "/system/commands/dukovo-check"
-# It runs once for each time of its timer, and ends. Its status says what
-# it found (1 a failure, 2 a warning), which is no reason to run it again.
+# With --exit-zero a run that found something ends as one that found
+# nothing: a warning is for the person who reads the result, and no
+# failure of this service.
+arguments = ["--exit-zero"]
+# It runs once for each time of its timer, and ends.
 restart = "never"
 
 [limits]

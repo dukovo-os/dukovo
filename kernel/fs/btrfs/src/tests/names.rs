@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The names a directory keeps from its lookups (ADR 0659): found again
-//! without the transaction, and never once a change moved them.
+//! without the transaction, and never once a change moved them. What
+//! lookups find while another thread changes the directory is in the tests
+//! beside the crate, which wait for readers as the kernel does.
 
 use std::format;
 use std::sync::mpsc;
@@ -193,34 +195,4 @@ fn more_names_than_a_directory_keeps_are_all_found() {
             assert_eq!(id(&dir, &format!("file-{n}")), Ok(file.stat().id));
         }
     }
-}
-
-#[test]
-fn lookups_while_another_cpu_changes_the_directory_find_what_is_there() {
-    let fs = mounted();
-    let root = fs.root();
-    let dir = root.create("d", Kind::Directory, DIR).unwrap();
-    let stays = dir.create("stays", Kind::File, FILE).unwrap().stat().id;
-    let comes = dir.create("comes", Kind::File, FILE).unwrap().stat().id;
-    std::thread::scope(|scope| {
-        let changer = scope.spawn(|| {
-            for n in 0..300 {
-                dir.create(&format!("new-{n}"), Kind::File, FILE).unwrap();
-                dir.rename("comes", &*dir, "goes").unwrap();
-                dir.rename("goes", &*dir, "comes").unwrap();
-                dir.remove(&format!("new-{n}")).unwrap();
-            }
-        });
-        while !changer.is_finished() {
-            assert_eq!(id(&dir, "stays"), Ok(stays));
-            // Either name, never anything else.
-            match id(&dir, "comes") {
-                Ok(found) => assert_eq!(found, comes),
-                Err(why) => assert_eq!(why, Error::NotFound),
-            }
-        }
-        changer.join().unwrap();
-    });
-    assert_eq!(id(&dir, "comes"), Ok(comes));
-    assert_eq!(id(&dir, "goes"), Err(Error::NotFound));
 }
