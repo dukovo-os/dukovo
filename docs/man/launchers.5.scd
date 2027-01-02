@@ -151,8 +151,9 @@ The image has *atlas*(1) as _atlas_, *terminal*(1) as _terminal_,
 *monitor*(1) as _monitor_, and,
 unlisted, the preview of *atlas*(1) as _preview_, which opens pictures, texts and
 archives, *nano*(1) as _nano_, which opens text, the
-system's log as _logs_, the network cards as _network_, the disks as _disks_
-and what waits to be updated as _updates_. _atlas_ has the tasks _window_,
+system's log as _logs_, the network cards as _network_, the disks as _disks_,
+what waits to be updated as _updates_, and as _terminal-pane_ the terminal that
+*windowd*(1) lays into an app's window. _atlas_ has the tasks _window_,
 _home_, _computer_, _trash_, _work_ and _empty-trash_, and three about the
 folder they are started in: _here_ opens it, _by-size_ with the largest
 first, and _bring-in_ copies the photos from the phone it is on. _help_ has the task

@@ -66,6 +66,7 @@ const FILES: &[(&str, &str)] = gallery![
     "src/pages/files.rs",
     "src/pages/games.rs",
     "src/pages/lists.rs",
+    "src/pages/merging.rs",
     "src/pages/mod.rs",
     "src/pages/numbers.rs",
     "src/pages/reading.rs",
@@ -73,6 +74,7 @@ const FILES: &[(&str, &str)] = gallery![
     "src/pages/sliders.rs",
     "src/pages/source.rs",
     "src/pages/text.rs",
+    "src/pages/versions.rs",
     "src/pages/welcome.rs",
     "src/pages/work.rs",
     "src/previews.rs",
@@ -263,7 +265,9 @@ mod tests {
 
     fn is_page(path: &str) -> bool {
         let name = path.strip_prefix("src/pages/");
-        name.is_some_and(|name| !["mod.rs", "scenery.rs"].contains(&name))
+        // Two of them are parts of the page of code.
+        let others = ["mod.rs", "scenery.rs", "merging.rs", "versions.rs"];
+        name.is_some_and(|name| !others.contains(&name))
     }
 
     #[test]

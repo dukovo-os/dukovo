@@ -41,6 +41,7 @@ tree = [
 	"userspace/programs/reading",
 	"userspace/programs/supplies",
 	"userspace/programs/sysapi",
+	"userspace/programs/text/compare",
 	"userspace/programs/window-protocols",
 	"kernel/abi",
 	"kernel/lib/hw",

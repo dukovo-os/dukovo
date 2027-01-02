@@ -1,0 +1,5 @@
+format = 1
+prefix = "hike"
+
+[internal.pack]
+args = [{ name = "0", type = "keys", of = "u32" }, { name = "1", type = "bool" }]

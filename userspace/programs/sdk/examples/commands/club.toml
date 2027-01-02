@@ -1,0 +1,25 @@
+format = 1
+prefix = "club"
+
+[commands.sign-in]
+description = "Signs in to the server."
+uses = ["network.outbound"]
+
+[commands.fetch]
+description = "Gets the person's recipes."
+uses = ["network.outbound"]
+
+[internal.code-came]
+args = [{ name = "value", type = "native" }]
+value = "value"
+uses = ["network.outbound"]
+
+[internal.signed-in]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.stop-sign-in]
+
+[internal.came]
+args = [{ name = "value", type = "native" }]
+value = "value"

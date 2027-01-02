@@ -1,0 +1,15 @@
+format = 1
+prefix = "works-in"
+
+[commands.open]
+description = "Asks for the folder of a project."
+
+[commands.close]
+description = "Needs the folder no more."
+
+[internal.chosen]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.again]
+args = [{ name = "0", type = "native" }, { name = "1", type = "native" }]

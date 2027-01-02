@@ -2590,9 +2590,11 @@ dependencies = [
  "sha2 0.10.9",
  "supplies",
  "sysapi",
+ "text-compare",
  "tokio",
  "toml 0.9.12+spec-1.1.0",
  "unic-langid",
+ "window-frame",
  "window-protocols",
  "writeable",
 ]
@@ -2640,9 +2642,9 @@ name = "dukui-examples"
 version = "1.0.0-alpha.2"
 dependencies = [
  "dukui",
- "reqwest",
- "rustls",
  "serde",
+ "tokio",
+ "web-client",
 ]
 
 [[package]]
@@ -3083,6 +3085,10 @@ dependencies = [
  "event-listener",
  "pin-project-lite",
 ]
+
+[[package]]
+name = "explain"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "fallible-iterator"
@@ -4716,6 +4722,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65b27460c2c92b037f3f94c538ed9a3342f3fdf923606781629ccb35f82d042a"
 
 [[package]]
+name = "imara-diff"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2f01d462f766df78ab820dd06f5eb700233c51f0f4c2e846520eaf4ba6aa5c5c"
+dependencies = [
+ "hashbrown 0.15.5",
+ "memchr",
+]
+
+[[package]]
 name = "indexmap"
 version = "1.9.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5241,6 +5257,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "laid-line"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "manifest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "launchers"
 version = "1.0.0-alpha.2"
 dependencies = [
@@ -5257,6 +5282,14 @@ name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
+
+[[package]]
+name = "less-test"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "libc",
+ "sysapi",
+]
 
 [[package]]
 name = "libbz2-rs-sys"
@@ -5842,8 +5875,11 @@ dependencies = [
 name = "nukesh"
 version = "1.0.0-alpha.2"
 dependencies = [
+ "alacritty_terminal",
  "crossterm",
+ "explain",
  "indexmap 2.14.2",
+ "laid-line",
  "libc",
  "nu-ansi-term",
  "radix-elf",
@@ -7720,6 +7756,7 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "futures-core",
+ "h2",
  "http",
  "http-body",
  "http-body-util",
@@ -7733,8 +7770,6 @@ dependencies = [
  "rustls",
  "rustls-pki-types",
  "rustls-platform-verifier",
- "serde",
- "serde_json",
  "sync_wrapper",
  "tokio",
  "tokio-rustls",
@@ -9648,6 +9683,7 @@ dependencies = [
  "cosmic-text",
  "font-index",
  "keymap",
+ "laid-line",
  "libc",
  "reading",
  "sysapi",
@@ -9681,6 +9717,15 @@ dependencies = [
  "toml 0.9.12+spec-1.1.0",
  "toml_datetime 0.7.5+spec-1.1.0",
  "toml_parser",
+]
+
+[[package]]
+name = "text-compare"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "imara-diff",
+ "sha2 0.10.9",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -10828,6 +10873,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "web-client"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "dukui",
+ "flate2",
+ "futures-core",
+ "getrandom 0.4.3",
+ "http-body",
+ "http-body-util",
+ "httpdate",
+ "hyper",
+ "hyper-util",
+ "log",
+ "rcgen",
+ "reqwest",
+ "rustls",
+ "rustls-platform-verifier",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tokio-rustls",
+ "toml 0.9.12+spec-1.1.0",
+ "url",
+ "web-client",
+]
+
+[[package]]
 name = "web-picture"
 version = "1.0.0-alpha.2"
 dependencies = [
@@ -10949,6 +11024,7 @@ dependencies = [
  "consent",
  "display",
  "display-pattern",
+ "laid-line",
  "libc",
  "reading",
  "screen-colors",

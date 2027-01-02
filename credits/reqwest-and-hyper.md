@@ -1,0 +1,7 @@
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+
+Section: Rust crates
+| [reqwest](https://github.com/seanmonstar/reqwest) 0.13.5, [hyper](https://github.com/hyperium/hyper) 1.12.0, [hyper-util](https://github.com/hyperium/hyper-util), [http](https://github.com/hyperium/http), [http-body](https://github.com/hyperium/http-body) and [h2](https://github.com/hyperium/h2) by Sean McArthur, Carl Lerche and the hyperium contributors, with [tower](https://github.com/tower-rs/tower) and [tower-http](https://github.com/tower-rs/tower-http) by the Tower maintainers, [hyper-rustls](https://github.com/rustls/hyper-rustls) and [rustls-platform-verifier](https://github.com/rustls/rustls-platform-verifier) by the rustls project, [httpdate](https://github.com/pyfisch/httpdate) by Pyfisch, [base64](https://github.com/marshallpierce/rust-base64) by Marshall Pierce and [flate2](https://github.com/rust-lang/flate2-rs) by Alex Crichton and Josh Triplett | `web-client`, which an app's bundle links to talk to servers ([ADR 1478](docs/adr/1478-an-app-talks-to-servers-through-the-web-client.md)); no program of the image does. Its tests' servers are hyper's too | MIT OR Apache-2.0 (reqwest, httpdate, base64, flate2, rustls-platform-verifier); MIT (hyper, hyper-util, h2, http-body, tower, tower-http); MIT OR Apache-2.0 (http); Apache-2.0 OR ISC OR MIT (hyper-rustls) |

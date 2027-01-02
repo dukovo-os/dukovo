@@ -30,3 +30,15 @@ minute-words = Line { $line }: { $degrees } degrees
 
 bird-birds = Birds
 bird-listen = Listen
+
+drafts-title = Drafts
+drafts-draft = Draft { $number }
+hike-title = To pack
+hedge-title = What was done
+hedge-trimmed = Trimmed the hedge
+hedge-moved = Moved the bench
+hedge-sold = Sold the old gate
+hedge-where = Behind the house
+hedge-is-sold = It is sold
+hedge-put-back = Put Back
+hedge-again = Do Again

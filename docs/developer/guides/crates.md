@@ -58,7 +58,7 @@ then used and the SDK's is not.
 
 DukUI runs `cx.spawn`'s tasks on `tokio`, with its timers and sockets on. So an async
 crate made for `tokio`, such as `reqwest` or `tokio-tungstenite`, works in a task, and
-you start no runtime. [The network](network.md) has an example.
+you start no runtime. For requests to a server, the SDK has [a client](network.md).
 
 A crate that blocks, such as `ureq` or `rusqlite`, goes in `cx.spawn_blocking`, and one
 that computes in `cx.spawn_compute`, which has a thread for each processor.

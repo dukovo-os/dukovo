@@ -158,17 +158,28 @@ pub(super) fn disk_with(
     let mut cmd = userspace::std_cargo(ctx, "build", &toolchain).map_err(|err| err.to_string())?;
     cmd.env("CARGO_TARGET_DIR", &target).args(["--release", "-p", "dukui-test"]);
     process::run(ctx, &mut cmd).map_err(|err| err.to_string())?;
-    let program = target.join(userspace::STD_TARGET_NAME).join("release").join("dukui-test");
-    let script = target.join("entry");
-    std::fs::write(&script, entry).map_err(|err| format!("writing {}: {err}", script.display()))?;
-    let bundle = crate::app::bundle_of_the_tree(ctx, of, &script, &program)
-        .map_err(|err| err.to_string())?;
 
     let mut mkfs = std::process::Command::new(fat_tool("mkfs.fat"));
     mkfs.args(["-F", "32", "-n", disk.label, "-i", "4f525449", "-C"])
         .arg(path)
         .arg(disk.kib.to_string());
     host_tool(&mut mkfs)?;
+    one_more(ctx, path, of, entry)
+}
+
+/// Puts one more bundle on the disk at `path` that [`disk_with`] made.
+pub(super) fn one_more(
+    ctx: &Ctx,
+    path: &Path,
+    of: OfTheTree<'_>,
+    entry: &str,
+) -> Result<(), String> {
+    let target = ctx.target.join(TARGET);
+    let program = target.join(userspace::STD_TARGET_NAME).join("release").join("dukui-test");
+    let script = target.join("entry");
+    std::fs::write(&script, entry).map_err(|err| format!("writing {}: {err}", script.display()))?;
+    let bundle = crate::app::bundle_of_the_tree(ctx, of, &script, &program)
+        .map_err(|err| err.to_string())?;
     let mut copy = std::process::Command::new("mcopy");
     copy.arg("-i").arg(path).arg(bundle).arg("::/");
     host_tool(&mut copy).map(drop)

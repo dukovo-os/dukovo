@@ -50,13 +50,16 @@ collapsed.
 | `choices` | `Group` | Tab goes to each check box in it, Enter and Space turn one on and off |
 | `slider` | `Slider` | Arrows move by a step, Page Up and Page Down by a larger one, Home and End to the ends |
 | `range_slider` | `Slider` | Tab goes to each of the two thumbs, and the keys of a slider move it |
+| `filter_chip` | `ToggleButton` | Enter and Space press it; Delete and Backspace take one with a cross away |
+| `picture_compare` | `Slider` | With `.slider()`, arrows move the line by a hundredth, Page Up and Page Down by a tenth, Home and End to the sides |
 | `rating` | `Slider` | Arrows move by a star, 1 to 5 set that many, Home and End go to the ends |
 | `calendar` | `Grid` | Arrows move by a day and a week, Page Up and Page Down by a month, Home and End within the week; Enter and Space pick |
 
 The look changes some of it. A toggle with `.switch()` is a `Switch`, and one with
 `.as_button()` or `.as_option()` a `ToggleButton`. In a choice with `.segmented()` the arrows
 only move, and Space picks. A choice with `.combo()` is a `ComboBox`: Up or Down opens its
-list, letters find a line, Enter picks it, and Escape leaves the choice as it was.
+list, letters find a line, Enter picks it, and Escape leaves the choice as it was. A chip with
+`.removable()` is a `Button`, and one with `.menu()` a `PopupButton`.
 
 ## Typing
 
@@ -93,11 +96,12 @@ Ctrl+C, Ctrl+X, Ctrl+V and Ctrl+Z do what they do everywhere.
 | `grid_list` | `Grid` | As in a list, and Left and Right too |
 | `table` | `Table` | As in a list; on a header Enter sorts, Shift with Left or Right sets its width, and Alt with Left or Right moves it |
 | `tree` | `Tree` | As in a list; Right opens a branch, Left closes it, and `*` opens it with every branch in it |
+| `diff_editor` | `List` | F7 and Shift+F7 go from change to change; arrows, Page Up, Page Down, Home and End move as in an editor, and with Shift select; Space ticks the lines, and Enter chooses them; on a heading or a fold Left and Right go through what it offers, and Enter and Space press it; Ctrl+F opens a find bar, and F3 and Shift+F3 go from match to match |
 
 Where a person can select several, Shift with an arrow selects up to there, Ctrl with an
 arrow moves and selects nothing, Space selects or lets go, Ctrl+A selects all and
 Ctrl+Shift+I all the others. In a list whose rows can be moved, Alt+Up and Alt+Down move
-them.
+them. In a list with `.ticks()`, Space ticks the rows that are selected, or lets them go.
 
 ## Ways through an app
 
@@ -127,6 +131,9 @@ These take no keys. A screen reader comes to them as it reads the window.
 | `rating_shown` | `Meter` | How many stars of five |
 | `info_bar` | `Status` | Its message, as soon as it shows. One for an error is an `Alert`, which is read before anything else. |
 | `status_bar!` | `StatusBar` | What is in it |
+
+A `graph_cell` is read with the row that it is in: its lane, and what begins, joins and parts
+there.
 
 ## Your own elements
 

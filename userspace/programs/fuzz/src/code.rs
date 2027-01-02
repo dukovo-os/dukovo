@@ -5,10 +5,14 @@
 //! is, and a text in each language with some edits, in the forms that
 //! `code-protocol` and `code-grammars` take.
 
+use std::ops::Range;
 use std::path::Path;
 
 use dukui_code_protocol::frame::put;
-use dukui_code_protocol::{Around, FromParser, Language, NoColors, Replace, Span, ToParser, Token};
+use dukui_code_protocol::{
+    Answer, Around, Defined, FromParser, Item, Language, List, Names, NoColors, Question, Replace,
+    Span, Structure, ToParser, Token,
+};
 
 /// The texts that code-parser's tests read, by language.
 const SAMPLES: [(&str, Language); 14] = [
@@ -46,6 +50,9 @@ pub fn messages() -> Vec<(&'static str, Vec<u8>)> {
         ToParser::Edit { document: 1, revision: 2, parts },
         ToParser::Folds { document: 1 },
         ToParser::Around { document: 1, range: 3..5 },
+        ToParser::Ask { document: 1, question: Question::Structure },
+        ToParser::Ask { document: 1, question: Question::Names },
+        ToParser::Ask { document: 1, question: Question::Errors },
         ToParser::Close { document: 1 },
     ];
     let mut app = vec![0];
@@ -56,7 +63,17 @@ pub fn messages() -> Vec<(&'static str, Vec<u8>)> {
     let spans =
         vec![Span { range: 0..2, token: Token::Key }, Span { range: 2..9, token: Token::Number }];
     let around = Around { node: Some(1..9), brackets: Some((1..2, 8..9)) };
+    let item = |range: Range<usize>| Item { key: range.start..range.start + 1, range };
+    let list = List { items: vec![item(1..3), item(5..7)], ordered: false, separator: Some(',') };
+    let structure = Structure { lists: vec![list], errors: 1 };
+    let defined =
+        vec![Defined { at: 0..2, within: Some(3..4) }, Defined { at: 5..6, within: None }];
+    let names = Names { defined, used: vec![7..9] };
+    let answered = |answer| FromParser::Answered { document, revision, answer };
     let answers = [
+        ("structure", answered(Answer::Structure(Some(structure)))),
+        ("names", answered(Answer::Names(Some(names)))),
+        ("errors", answered(Answer::Errors(None))),
         ("colored", FromParser::Colored { document, revision, range: range.clone(), spans }),
         ("folds", FromParser::Folds { document, revision, folds: vec![0..9, 3..5] }),
         ("around", FromParser::Around { document, revision, range, around }),

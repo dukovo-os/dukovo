@@ -1,0 +1,18 @@
+format = 1
+prefix = "proof"
+
+[commands.refuse]
+description = "Refuses all that changed in the verse that begins with this line."
+args = [{ name = "value", type = "u32" }]
+value = "value"
+
+[internal.accept]
+args = [{ name = "0", type = "native" }, { name = "1", type = "bool" }]
+
+[internal.ask]
+args = [{ name = "value", type = "u32" }]
+value = "value"
+
+[internal.turn]
+args = [{ name = "value", type = "native" }]
+value = "value"

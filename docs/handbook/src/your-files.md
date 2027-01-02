@@ -327,6 +327,8 @@ asks for an administrator. See [Users and administration](users.md).
   two;
 - one view for every folder, or a view of its own for each;
 - whether the endings of names, such as `.txt`, and hidden files show;
+- whether a folder that Git keeps the history of has its branch beside its
+  name;
 - what the sidebar has, in the order that you drag it into;
 - which lines the menus have. The tick beside a line takes it out or puts
   it back.

@@ -1,0 +1,24 @@
+format = 1
+prefix = "builder"
+
+[commands.open-terminal]
+description = "Opens Terminal in the folder of the project."
+
+[commands.build]
+description = "Puts the line that builds the project at the prompt."
+
+[commands.copy]
+description = "Copies that line."
+
+[commands.bring-back]
+description = "Brings Terminal back from a window of its own."
+
+[internal.terminal]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.line]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.look-again]

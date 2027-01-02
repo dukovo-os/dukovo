@@ -1,0 +1,14 @@
+format = 1
+prefix = "plans"
+
+[commands.zoom]
+flags = ["view"]
+description = "Zooms both plans."
+args = [{ name = "value", type = "transform" }]
+value = "value"
+
+[commands.line]
+flags = ["view"]
+description = "Moves the line between the two plans."
+args = [{ name = "value", type = "f64" }]
+value = "value"

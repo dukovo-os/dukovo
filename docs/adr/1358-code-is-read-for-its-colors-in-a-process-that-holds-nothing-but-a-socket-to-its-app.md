@@ -53,7 +53,8 @@ the tree is what makes a key cheap.
   domain with 1.5 GiB, which holds memory that C asks for as well as Rust's, and is
   stopped as an app when the computer's runs out. One reading of a text has 30
   seconds, in slices of a millisecond between which the app is heard. A program
-  gets 4 parsers a minute, a person's together 60 a minute and 32 at a time. A
+  gets 4 parsers a minute, a person's together 60 a minute and 32 at a time. So an
+  app keeps its parser for 20 seconds after the last text, for the next one. A
   program has at most 4 connections to coded, so that one that takes all it can
   leaves places to the person's others.
 
@@ -94,8 +95,8 @@ the tree is what makes a key cheap.
   the app.
 - An app that shows ten lines of code has another process, of a few megabytes.
 - A tree has 40 to 180 bytes for each byte of the text, and 250 in YAML.
-- A language is added in one program, with a grammar, a file of queries and the
-  parts that fold.
+- A language is added in one program, with a grammar, a file of queries, the
+  parts that fold, and a table of its lists and names (ADR 1473).
 - Without coded, as in a test or on another system, code is plain, and
   `dukui-code` says so.
 - Trees after an edit are, about once in ten thousand edits, other than those of a

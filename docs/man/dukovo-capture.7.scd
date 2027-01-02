@@ -103,8 +103,9 @@ an app is given. One picture has no sign: it is there and gone.
 Windows of administrators' programs, windows that hide what they show or that
 the person keeps out of recordings and sharing, the questions the system asks,
 notifications, the center that lists them, the list of what was copied before,
-and the keys of a keyboard on the screen while a password is typed. In place of
-each stands a plate that says "Not shown". See *windowd*(1).
+and the keys of a keyboard on the screen while a password is typed. Nor is a
+Terminal in the app's own window, which the app shows and cannot read. In place
+of each stands a plate that says "Not shown". See *windowd*(1).
 
 # WHAT A FRAME SHOWS
 

@@ -1,0 +1,12 @@
+format = 1
+prefix = "hedge"
+
+[commands.put-back]
+description = "Takes a step back."
+args = [{ name = "value", type = "u32" }]
+value = "value"
+
+[commands.again]
+description = "Takes a step again that was taken back."
+args = [{ name = "value", type = "u32" }]
+value = "value"

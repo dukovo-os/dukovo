@@ -105,6 +105,11 @@ atlas-sharing userspace/programs/systools/src/authd/everyone.rs
 atlas-sharing userspace/programs/systools/src/share.rs userspace/programs/systools/src/share/
 atlas-find userspace/programs/findd/ userspace/programs/finding/ userspace/programs/docd/src/finder.rs
 atlas-find userspace/programs/systools/src/search.rs userspace/programs/settings-file/src/files.rs
+atlas-in-place userspace/programs/atlas/ userspace/programs/docd/ userspace/programs/file-kit/
+atlas-in-place userspace/programs/file-work/ userspace/programs/dukui/dukui-test/
+atlas-in-place userspace/programs/dukui/dukui/src/file/ userspace/programs/dukui/dukui/src/file.rs
+atlas-in-place userspace/programs/systools/src/bundled/ userspace/programs/systools/src/bundles/
+atlas-in-place userspace/programs/window-test/ kernel/fs/vfs/src/view.rs
 atlas-inside userspace/programs/file-worker/ userspace/programs/file-inside/
 atlas-inside userspace/programs/file-versions/ userspace/programs/docd/src/looks.rs
 atlas-inside userspace/programs/docd/src/looks/ userspace/programs/sysapi/src/walls.rs
@@ -429,6 +434,11 @@ bundle-leaves-nothing ports/ripgrep/ tools/xtask/src/bundles.rs userspace/progra
 bundle-leaves-nothing userspace/programs/dkv/ userspace/programs/manifest/
 bundle-leaves-nothing userspace/programs/systools/src/authd.rs userspace/programs/systools/src/bundled.rs
 bundle-leaves-nothing userspace/programs/systools/src/bundles.rs userspace/programs/systools/src/bundles/
+bundle-less tools/xtask/src/bundles.rs userspace/programs/dkv/ userspace/programs/less-test/
+bundle-less userspace/programs/manifest/ userspace/programs/sysapi/src/less.rs
+bundle-less userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles.rs
+bundle-less userspace/programs/systools/src/bundles/
+bundle-less kernel/radix/src/domains.rs kernel/radix/src/user/domain.rs
 bundle-lines tools/xtask/src/bundles.rs userspace/programs/dkv/ userspace/programs/manifest/
 bundle-lines userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles.rs
 bundle-lines userspace/programs/systools/src/bundles/
@@ -679,6 +689,11 @@ desktop-looks tools/xtask/src/test/screens.rs tools/xtask/src/screen.rs userspac
 desktop-looks userspace/programs/systools/src/signals.rs
 desktop-quick userspace/programs/sessiond/ userspace/programs/systools/src/sound.rs userspace/programs/audio/ userspace/programs/windowd/src/keys.rs
 desktop-quick userspace/programs/systools/src/authd/desktop.rs userspace/programs/systools/src/tune.rs userspace/programs/supplies/ userspace/defaults/spark/services/audiod.toml tools/xtask/src/test/cases/desktop-quick.rs
+desktop-pane userspace/programs/terminal/ userspace/programs/windowd/ userspace/programs/window-protocols/ userspace/programs/window-frame/
+desktop-pane userspace/programs/dukui/dukui/ userspace/programs/dukui/dukui-platform/ userspace/programs/dukui/dukui-test/
+desktop-pane userspace/programs/nukesh/ userspace/programs/laid-line/ userspace/programs/window-test/ userspace/programs/manifest/
+desktop-pane userspace/programs/systools/src/bundled/ userspace/programs/systools/src/bundles/ userspace/programs/sessiond/
+desktop-pane userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/
 desktop-reader userspace/programs/desktop-reader/ userspace/programs/reading/ userspace/programs/terminal/ ports/jetbrains-mono/ tools/xtask/src/userspace.rs
 desktop-reader userspace/programs/windowd/ userspace/programs/window-test/ userspace/programs/consoled/ userspace/programs/window-protocols/
 desktop-reader userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
@@ -735,7 +750,7 @@ desktop-terminal userspace/programs/inputd/ userspace/programs/display/ userspac
 desktop-terminal kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/
 desktop-terminal kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/
 desktop-terminal tools/xtask/src/screen.rs userspace/programs/window-frame/ userspace/programs/window-protocols/ userspace/programs/sysapi/
-desktop-terminal kernel/lib/tty/ kernel/radix/src/fs/tty.rs userspace/programs/nukesh/ userspace/programs/systools/src/logger.rs
+desktop-terminal kernel/lib/tty/ kernel/radix/src/fs/tty.rs userspace/programs/nukesh/ userspace/programs/laid-line/ userspace/programs/window-test/ userspace/programs/systools/src/logger.rs
 desktop-terminal tools/xtask/src/licenses.rs
 desktop-terminal userspace/programs/systools/src/signals.rs
 desktop-usb kernel/fs/vfs/src/view.rs kernel/fs/vfs/src/mount.rs kernel/fs/fat/ ports/uutils-coreutils/patches/0014-sync-of-named-files.patch

@@ -35,6 +35,10 @@ An app keeps the connection for as long as it wants the parser. When it closes,
 because the app ended or needs none any more, coded ends the parser. An app
 whose parser ended can ask again on the same connection.
 
+An app that needs its parser no more keeps it for 20 seconds. So a person who
+brings many files together one after the other has one parser for all of them,
+and does not come to the 4 a minute.
+
 Apps built with DukUI do all of this through the crate *dukui-code*, and show the
 text without colors where there is no parser.
 

@@ -3,8 +3,11 @@
 
 //! Collections: lists, grids, tables and trees.
 
+mod drafts;
 mod feed;
 mod grid;
+mod hedge;
+mod hike;
 mod icons;
 mod list;
 mod paged;

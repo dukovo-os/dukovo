@@ -6,6 +6,7 @@
 mod administrator;
 mod alarm;
 mod capture;
+mod children;
 mod machine;
 mod notifications;
 mod permissions;

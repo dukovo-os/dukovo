@@ -77,6 +77,7 @@ atlas-desktop 390
 atlas-drives 319
 atlas-files 694
 atlas-find 188
+atlas-in-place 420
 atlas-inside 360
 atlas-network 700
 atlas-phone 300

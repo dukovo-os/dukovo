@@ -1,0 +1,13 @@
+format = 1
+prefix = "signature"
+
+[commands.sign-with-git]
+description = "Signs with the name and email of Git's settings."
+
+[internal.answered]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.read]
+args = [{ name = "value", type = "native" }]
+value = "value"

@@ -6,12 +6,14 @@
 //! `dukovo` builds an app with no source tree on the disk, so what a build
 //! takes of the tree goes into a package: Rust's standard library, the C
 //! library and its start files as the ports built them, the crates that are
-//! changed for Dukovo, and DukUI with the crates of the tree it is made of.
+//! changed for Dukovo, and the crates of the tree that an app names
+//! ([`NAMED`]: DukUI, the colors of code for it, and the client for servers),
+//! with the crates of the tree they are made of.
 //! [`app_build::kit`] says how the package lies on the disk, and reads it
 //! again on the developer's side.
 //!
-//! DukUI's crates keep the places they have in the tree, below `dukui/`,
-//! since they name each other, their workspace and the interface files of
+//! Those crates keep the places they have in the tree, below `dukui/`, since
+//! they name each other, their workspace and the interface files of
 //! `abi/` by relative paths. [`BESIDE`] lists what they read outside their
 //! own folders: a build of an app that cannot find a file there wants a
 //! line more in it.
@@ -60,11 +62,11 @@ const LIBRARIES: [&str; 14] = [
 /// compiler-rt's helpers, by the name the target's description gives them.
 const BUILTINS: &str = "libclang_rt.builtins-x86_64.a";
 
-/// The crate of the tree that an app names.
-const DUKUI: &str = "dukui";
+/// The crates of the tree that an app names in its `Cargo.toml`.
+const NAMED: [&str; 3] = ["dukui", "dukui-code", "web-client"];
 
-/// The files and folders of the tree that DukUI's crates read outside
-/// their own folders.
+/// The files and folders of the tree that the crates of [`NAMED`], and those
+/// they are made of, read outside their own folders.
 const BESIDE: [&str; 7] = [
     "Cargo.toml",
     "kernel/Cargo.toml",
@@ -203,7 +205,7 @@ fn rust_package(ctx: &Ctx, ports: &ports::Ports, folder: &Path) -> Result<()> {
     libraries(ctx, &ports.toolchain, folder)?;
     write_target(ctx, folder)?;
     let changed = changed_crates(&ports.toolchain, folder)?;
-    let given = dukui(ctx, folder)?;
+    let given = named(ctx, folder)?;
     process::copy(&ctx.root.join(userspace::HOST_LOCK), &folder.join(kit::LOCK))?;
     let about = About { sdk: number, rust: ports::rust_channel(ctx)?, given, changed };
     dev::rust_licenses(ctx, ports, &about, folder)?;
@@ -281,10 +283,11 @@ fn changed_crates(toolchain: &ports::Toolchain, folder: &Path) -> Result<Vec<Cra
     Ok(crates)
 }
 
-/// Puts DukUI in the package, with the crates of the tree it is made of and
-/// what they read beside them, and gives those an app's build names: DukUI
-/// itself, and the crates of others that the tree changes for it.
-fn dukui(ctx: &Ctx, folder: &Path) -> Result<Vec<Crate>> {
+/// Puts the crates of [`NAMED`] in the package, with the crates of the tree
+/// they are made of and what they read beside them, and gives those an app's
+/// build names: the crates themselves, and those of others that the tree
+/// changes for them.
+fn named(ctx: &Ctx, folder: &Path) -> Result<Vec<Crate>> {
     let mut cmd = process::cargo(ctx);
     cmd.args(["metadata", "--format-version", "1", "--manifest-path", userspace::STD_MANIFEST])
         // The crates that DukUI is made of only when the SDK builds an app
@@ -296,7 +299,7 @@ fn dukui(ctx: &Ctx, folder: &Path) -> Result<Vec<Crate>> {
     let metadata: Value =
         serde_json::from_slice(&metadata.stdout).map_err(|why| Error::new(why.to_string()))?;
     let below = Path::new("dukui");
-    let crates = of_the_tree(&metadata, DUKUI)
+    let crates = of_the_tree(&metadata, &NAMED)
         .ok_or_else(|| Error::new("`cargo metadata` of the programs is not what it was"))?;
     let changed: BTreeSet<String> =
         patched::crates(ctx, &patched::PROGRAMS)?.into_iter().map(|krate| krate.name).collect();
@@ -307,7 +310,7 @@ fn dukui(ctx: &Ctx, folder: &Path) -> Result<Vec<Crate>> {
             .and_then(|dir| dir.strip_prefix(&ctx.root).ok())
             .ok_or_else(|| Error::new(format!("{} is outside the tree", manifest.display())))?;
         copy_crate(&ctx.root.join(inside), &folder.join(below).join(inside))?;
-        if name == DUKUI || changed.contains(&name) {
+        if NAMED.contains(&&*name) || changed.contains(&name) {
             let folder = below.join(inside).display().to_string();
             given.push(Crate { name, version, folder });
         }
@@ -323,10 +326,10 @@ fn dukui(ctx: &Ctx, folder: &Path) -> Result<Vec<Crate>> {
     Ok(given)
 }
 
-/// The crates in folders, and not from a registry, that `root` is built
+/// The crates in folders, and not from a registry, that `roots` are built
 /// with in what `cargo metadata` wrote, by name: each one's version and
 /// `Cargo.toml`. None if the text is not of the shape it had.
-fn of_the_tree(metadata: &Value, root: &str) -> Option<BTreeMap<String, (String, PathBuf)>> {
+fn of_the_tree(metadata: &Value, roots: &[&str]) -> Option<BTreeMap<String, (String, PathBuf)>> {
     let mut packages = BTreeMap::new();
     for package in metadata.get("packages")?.as_array()? {
         packages.insert(package.get("id")?.as_str()?, package);
@@ -343,7 +346,8 @@ fn of_the_tree(metadata: &Value, root: &str) -> Option<BTreeMap<String, (String,
         needs.insert(node.get("id")?.as_str()?, built_with);
     }
     let name = |id: &str| packages.get(id)?.get("name")?.as_str();
-    let mut pending = vec![*packages.keys().find(|id| name(id) == Some(root))?];
+    let root = |root: &&str| packages.keys().copied().find(|id| name(id) == Some(*root));
+    let mut pending = roots.iter().map(root).collect::<Option<Vec<&str>>>()?;
     let (mut seen, mut crates) = (BTreeSet::new(), BTreeMap::new());
     while let Some(id) = pending.pop() {
         if !seen.insert(id) {
@@ -435,12 +439,15 @@ mod tests {
                 { "id": "serde", "deps": [needs("words", None)] },
                 { "id": "words", "deps": [needs("codes", Some("build"))] },
                 { "id": "codes", "deps": [] },
+                { "id": "other", "deps": [needs("words", None)] },
             ] },
         });
-        let found = of_the_tree(&metadata, "dukui").unwrap();
-        assert_eq!(found.keys().collect::<Vec<_>>(), ["codes", "dukui", "words"]);
-        assert_eq!(found["words"].1, Path::new("/t/words/Cargo.toml"));
-        assert!(of_the_tree(&metadata, "none").is_none());
+        let found = |roots: &[&str]| of_the_tree(&metadata, roots);
+        let names = |roots: &[&str]| found(roots).unwrap().into_keys().collect::<Vec<_>>();
+        assert_eq!(names(&["dukui"]), ["codes", "dukui", "words"]);
+        assert_eq!(names(&["dukui", "other"]), ["codes", "dukui", "other", "words"]);
+        assert_eq!(found(&["dukui"]).unwrap()["words"].1, Path::new("/t/words/Cargo.toml"));
+        assert!(found(&["dukui", "none"]).is_none(), "one that is not there is no empty one");
     }
 
     /// The folders of `krate` and of the crates of the tree it is built
@@ -484,10 +491,12 @@ mod tests {
     }
 
     #[test]
-    fn what_dukuis_crates_read_outside_their_folders_is_in_the_package() {
+    fn what_the_crates_read_outside_their_folders_is_in_the_package() {
         let tree = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
         let mut folders = BTreeSet::new();
         folders_of(&tree.join("userspace/programs/dukui/dukui"), &mut folders);
+        folders_of(&tree.join("userspace/programs/dukui/dukui-code"), &mut folders);
+        folders_of(&tree.join("userspace/programs/web-client"), &mut folders);
         assert!(folders.contains(&tree.join("userspace/programs/dukui/dukui-host")));
         let mut read = 0;
         for krate in &folders {

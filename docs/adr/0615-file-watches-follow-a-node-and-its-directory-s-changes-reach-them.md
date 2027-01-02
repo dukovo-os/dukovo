@@ -45,8 +45,11 @@ a change but to look.
   node, as Linux's pins the inode, so the node keeps its address, which is
   the key of a table of all watches (`fs/notify.rs`). A file watched
   already by the same watch file keeps its number and takes the new
-  events (`IN_MASK_ADD` adds them; `IN_MASK_CREATE` fails with exists). A
-  watch file holds at most `WATCHES_MAX` (8,192) watches.
+  events (`IN_MASK_ADD` adds them; `IN_MASK_CREATE` fails with exists).
+  The watch files of one process hold at most `WATCHES_MAX` (65,536)
+  watches together, enough to watch a large tree of folders. Each watch is
+  charged to the process's account as it is made, and no room is set aside
+  ahead, so a process that takes many pays from its domain's memory.
 - **A change reaches the node's watches and its directory's.** The hooks
   of the directory methods (`user/notices.rs`) tell what was made,
   removed, moved and changed once the change is made, and the file

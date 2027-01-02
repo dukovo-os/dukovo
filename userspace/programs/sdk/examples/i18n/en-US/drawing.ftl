@@ -20,3 +20,6 @@ markup-marks = { $count ->
    *[other] { $count } marks
 }
 markup-no-frame = Choose the part to keep first.
+
+plans-line = Move line
+plans-zoom = Zoom

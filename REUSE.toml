@@ -121,7 +121,7 @@ SPDX-License-Identifier = "Apache-2.0 OR MIT"
 # What code-parser's tests read: a text of each language, some of which have
 # no comments, or say something else with a first line.
 [[annotations]]
-path = "userspace/programs/code-parser/tests/samples/*"
+path = "userspace/programs/code-parser/tests/samples/**"
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 

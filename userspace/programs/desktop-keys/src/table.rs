@@ -117,6 +117,8 @@ pub const TABLE: &[Row] = &[
     windows("screen_before", &["Super+Shift+Left"]),
     windows("screen_after", &["Super+Shift+Right"]),
     windows("clear", &["Super+D"]),
+    windows("pane", &["Ctrl+`"]),
+    windows("pane_switch", &["Ctrl+F6"]),
     Row { group: Group::Desktops, ..sent("overview", &["Super+Tab"], shell::Key::Overview) },
     desktops("desktop_new", &["Super+Ctrl+D"]),
     desktops("desktop_close", &["Super+Ctrl+F4"]),

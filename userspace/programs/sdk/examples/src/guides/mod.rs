@@ -13,6 +13,7 @@
 mod accessibility;
 mod capture;
 mod charts;
+mod children;
 mod coming_from;
 mod commands;
 mod data;
@@ -22,6 +23,7 @@ mod files;
 mod first_app;
 mod flows;
 mod forms;
+mod git_settings;
 mod keys;
 mod layout;
 mod lists;
@@ -31,13 +33,16 @@ mod notifications;
 mod permissions;
 mod printing;
 mod progress;
+mod servers;
 mod settings;
 mod tasks;
 mod terminal;
+mod terminal_pane;
 mod testing;
 mod web_pages;
 mod windows;
 mod words;
+mod works_in;
 
 /// Checks that each block of code of the manual page `page` is in `source`,
 /// line for line. `...` in a block stands for what it leaves out.

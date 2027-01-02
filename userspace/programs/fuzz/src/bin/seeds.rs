@@ -446,7 +446,7 @@ fn file_manager() {
             r#"{"open_at": "/home/dana/work", "new_in": "window", "tab_row": true,
                 "view": {"default": "tiles", "same": true}, "folders_first": false, "hidden": true,
                 "endings": false, "check_boxes": "always", "folder_sizes": "never",
-                "pictures": "always", "units": 1024, "ask_trash": true,
+                "pictures": "always", "branches": "never", "units": 1024, "ask_trash": true,
                 "sidebar": {"join": false, "order": ["/home/dana/music"],
                     "favorites": ["/volumes/a", {"path": "/shared/b", "name": "Ours"}],
                     "hidden": ["/home/dana/videos"]},
@@ -832,6 +832,8 @@ fn luks1_header() -> Vec<u8> {
 
 /// The seeds of the Text editor's checks: a byte that picks the kind of
 /// file and then its text; for a schema, the schema and a zero byte between.
+/// For `text-compare`, a byte that picks what counts as a change, one that
+/// picks the answer, and three versions of a file with a zero byte between.
 fn text_seeds() {
     put("text-checks", "json", b"\x01{\"a\": [1.0, \"b\\u00e9\"], \"c\": {}, \"a\": null,}\n");
     put("text-checks", "jsonc", b"\x02// c\n{\"a\": /* b */ True \"d\": [1,,]}");
@@ -844,13 +846,47 @@ fn text_seeds() {
     put("text-checks", "yaml", b"\x05a: &a [no, 012]\nb: *a\nc: |\n  text\n");
     put("text-checks", "ini", b"\x06[s]\nk=1\nk: \"2\"\n[t\n");
     put("text-checks", "text", b"\x00a\xe2\x80\xaeb\xe2\x80\x8d\xc2\xa0c\r\nd\n");
+    put(
+        "text-compare",
+        "words",
+        b"\x00\x00let speed = base + 1;\n\x00let speed = base + 2;\n\x00let pace = base + 1;\n",
+    );
+    put(
+        "text-compare",
+        "entries",
+        b"\x00\x02a\n\x00a\n\n[[x]]\nn = 1\nv = 1\n\x00a\n\n[[x]]\nn = 2\nv = 1\n",
+    );
+    put("text-compare", "mark", b"\x00\x03a\nb\n\x00\xef\xbb\xbfa\nb\n\x00moon\na\nb\n");
+    put(
+        "text-compare",
+        "spaces",
+        b"\x0b\x01if a {\n  b();\n}\n\n\x00if a {\n    b();\n}\n\x00if a {\r\n  c();\r\n}\r\n",
+    );
+    put(
+        "text-compare",
+        "lines",
+        b"\x00\x02use a;\nuse d;\n\x00use a;\nuse b;\nuse d;\n\x00use a;\nuse c;\nuse d;\n",
+    );
+    put("text-compare", "moved", b"\x00\x03fn near(a) {\n    sort(a);\n    first(a)\n}\n\nfn main() {\n    run();\n}\n\x00fn main() {\n    run();\n}\n\nfn near(a) {\n    sort(a);\n    first(a)\n}\n\x00fn near(a) {\n    sort(a, 1);\n    first(a)\n}\n\nfn main() {\n    run();\n}\n");
+    put("text-compare", "operators", b"\x00\x04ok = a\n\x00ok = a && b\n\x00ok = a || c\n");
+    put("text-compare", "no-last-line-end", b"\x00\x05one\ntwo\x00one\ntwo\n\x00one\nthree");
+    put("text-compare", "scripts", b"\x05\x00\xe5\x90\x8d\xe5\x89\x8d\xe3\x81\xaf\xe6\xbc\xa2\xe5\xad\x97\xe3\x80\x82\n\xc3\xa9 = e\xcc\x81\n\x00\xe5\x90\x8d\xe5\x89\x8d\xe3\x81\xaf\xe6\x96\x87\xe5\xad\x97\xe3\x80\x82\n\xc3\xa9 = \xc3\xa9\n\x00\xe6\xb0\x8f\xe5\x90\x8d\xe3\x81\xaf\xe6\xbc\xa2\xe5\xad\x97\xe3\x80\x82\n");
     put("text-schema", "json", b"\x00{\"type\":\"object\",\"required\":[\"a\"],\"additionalProperties\":false,\"properties\":{\"a\":{\"$ref\":\"#/$defs/n\"},\"name\":{\"enum\":[\"web\",\"db\"]}},\"$defs\":{\"n\":{\"anyOf\":[{\"type\":\"integer\",\"minimum\":1},{\"type\":\"string\",\"pattern\":\"^x\"}]}}}\x00{\"a\": 0, \"nmae\": \"wbe\"}");
     put("text-schema", "toml", b"\x01{\"type\":\"object\",\"required\":[\"a\"],\"additionalProperties\":false,\"properties\":{\"a\":{\"$ref\":\"#/$defs/n\"},\"name\":{\"enum\":[\"web\",\"db\"]}},\"$defs\":{\"n\":{\"anyOf\":[{\"type\":\"integer\",\"minimum\":1},{\"type\":\"string\",\"pattern\":\"^x\"}]}}}\x00a = \"x\"\nname = 2026-01-01\n");
     put("text-schema", "yaml", b"\x02{\"type\":\"object\",\"required\":[\"a\"],\"additionalProperties\":false,\"properties\":{\"a\":{\"$ref\":\"#/$defs/n\"},\"name\":{\"enum\":[\"web\",\"db\"]}},\"$defs\":{\"n\":{\"anyOf\":[{\"type\":\"integer\",\"minimum\":1},{\"type\":\"string\",\"pattern\":\"^x\"}]}}}\x00a: 1\nname: web\nb: &b [*b]\n");
 }
 
+/// For `git-settings`, the files of a person's Git settings, each ended by a
+/// zero byte.
+fn git_seeds() {
+    put("git-settings", "person", b"[user]\n\tname = Ada Example\n\temail = ada@example.org\n\tsigningkey = ~/.ssh/id_ed25519.pub\n[commit]\n\tgpgsign = true\n[gpg]\n\tformat = ssh\n[init]\n\tdefaultBranch = main\n");
+    put("git-settings", "by-folder", b"[user]\n\temail = ada@example.org\n[includeIf \"gitdir:~/work/\"]\n\tpath = work\n[includeIf \"hasconfig:remote.*.url:https://example.org/**\"]\n\tpath = other\n\x00[user]\n\temail = ada@work.example\n\x00");
+    put("git-settings", "written-oddly", b"# c\n[User]name=\"A \\\"B\\\" \\\n C\" ; d\n[include]\n\tpath = ~/more\n[user \"x\"]\nemail\n[a.b]\nc = \\t\n\x00[user]\r\n\tEMAIL = a b \r\n\x00[user\n");
+}
+
 fn main() {
     text_seeds();
+    git_seeds();
     for (name, seed) in code::messages() {
         put("code-protocol", name, &seed);
     }

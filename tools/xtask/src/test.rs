@@ -733,6 +733,10 @@ const TEXT_SYSTEM_FILES: u8 = 87;
 /// test ([`cases::dukui_permissions::make_disk`]).
 const DUKUI_PERMISSIONS_FILES: u8 = 92;
 
+/// [`Disk::fat`] for the bundle of the app `pane` of the `desktop-pane` test
+/// ([`cases::desktop_pane::make_disk`]).
+const DESKTOP_PANE_FILES: u8 = 97;
+
 /// [`Disk::fat`] for the programs of [`DUKUI_FILES`] with the script of the
 /// `desktop-restart` test ([`cases::desktop_restart::make_disk`]).
 const DESKTOP_RESTART_FILES: u8 = 75;
@@ -772,6 +776,10 @@ const BOX_FILES: u8 = 90;
 /// [`Disk::fat`] for a FAT32 disk that holds the scripts of the AI clients of
 /// the `ai-desktop` and `ai-settings` tests ([`cases::ai_desktop::make_disk`]).
 const AI_CLIENT_FILES: u8 = 91;
+
+/// [`Disk::fat`] for the bundles of the two apps of the `atlas-in-place` test
+/// ([`cases::atlas_in_place::make_disk`]).
+const ATLAS_IN_PLACE_FILES: u8 = 98;
 
 /// [`Disk::fat`] for a [`BUNDLE_FILES`] disk that holds the bundles of the
 /// catalog's developer tools built with Go, for the `developer-tools` test
@@ -6755,6 +6763,11 @@ fn make_disks(
             made.push(image);
             continue;
         }
+        if disk.fat == ATLAS_IN_PLACE_FILES {
+            cases::atlas_in_place::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
         if disk.fat == TEXT_SYSTEM_FILES {
             cases::text_system_file::make_disk(ctx, disk, &image.path)?;
             made.push(image);
@@ -6762,6 +6775,11 @@ fn make_disks(
         }
         if disk.fat == DUKUI_PERMISSIONS_FILES {
             cases::dukui_permissions::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == DESKTOP_PANE_FILES {
+            cases::desktop_pane::make_disk(ctx, disk, &image.path)?;
             made.push(image);
             continue;
         }

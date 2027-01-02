@@ -15,8 +15,10 @@
 //! read of each other (ADR 1224) and the readers of the insides of files
 //! (ADR 1229), docd's lists of a document's versions (ADR 1250), the fonts
 //! that go into a PDF, Rubble Rebound's walls, what reads code for its
-//! colors (ADR 1358) and DukUI's reading of Markdown, which are in
-//! `userspace/programs/fuzz`.
+//! colors (ADR 1358), docd's reading of the person's Git settings (ADR
+//! 1471), two versions of a text compared and three merged (ADR 1473),
+//! DukUI's reading of Markdown and what apps read of servers (ADR 1478),
+//! which are in `userspace/programs/fuzz`.
 //!
 //! Each target runs for `--seconds` (60 without it) on the corpus kept in
 //! `.cache/fuzz/<target>/`, which starts from the seeds in git under
@@ -38,7 +40,7 @@ use crate::{Args, Context, Ctx, Error, Result};
 
 /// The fuzz targets, each named for the file in the fuzz crate's
 /// `fuzz_targets` folder.
-pub const TARGETS: [&str; 55] = [
+pub const TARGETS: [&str; 58] = [
     "release-list",
     "tuf-root",
     "tuf-targets",
@@ -83,6 +85,7 @@ pub const TARGETS: [&str; 55] = [
     "document-versions",
     "file-worker",
     "files-json",
+    "git-settings",
     "launchers",
     "notification-lines",
     "own-launcher",
@@ -93,7 +96,9 @@ pub const TARGETS: [&str; 55] = [
     "smart-card",
     "ws-discovery",
     "text-checks",
+    "text-compare",
     "text-schema",
+    "web-client",
 ];
 
 /// The fuzz crate, relative to the root of the tree.

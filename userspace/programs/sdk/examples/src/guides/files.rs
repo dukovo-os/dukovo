@@ -5,7 +5,7 @@
 
 use dukui::access::Role;
 use dukui::prelude::*;
-use dukui::testing::{TestApp, file_ref};
+use dukui::testing::{Repository, TestApp, file_ref};
 use dukui::{InfoBar, RelativePath};
 
 // ANCHOR: add_line
@@ -34,6 +34,43 @@ async fn pictures(folder: FileRef) -> Vec<RelativePath> {
     found
 }
 // ANCHOR_END: pictures
+
+// ANCHOR: watch_tree
+struct Sources {
+    folder: std::path::PathBuf,
+    stale: Vec<std::path::PathBuf>,
+}
+
+#[derive(Commands)]
+enum SourcesCommand {
+    #[command(internal)]
+    Changed(Vec<TreeChange>),
+}
+
+impl Component for Sources {
+    type Command = SourcesCommand;
+
+    fn view(&self) -> Element<SourcesCommand> {
+        col(self.stale.iter().map(|path| text(Text::data(&path.display().to_string()))))
+    }
+
+    fn run(&mut self, command: SourcesCommand, _: &mut Cx<Self>) {
+        let SourcesCommand::Changed(changes) = command;
+        for change in changes {
+            if let TreeChange::Path(path) | TreeChange::Again(path) | TreeChange::Unwatched(path) =
+                change
+            {
+                self.stale.push(path);
+            }
+        }
+    }
+
+    fn subscriptions(&self) -> Subscriptions<SourcesCommand> {
+        let leave_out = |path: &std::path::Path| path.ends_with("target");
+        subscriptions![watch_tree(&self.folder, leave_out, SourcesCommand::Changed)]
+    }
+}
+// ANCHOR_END: watch_tree
 
 // ANCHOR: reopen
 async fn reopen(recent: Vec<FileToken>) -> Vec<FileRef> {
@@ -211,3 +248,27 @@ fn a_link_followed_to_the_app_is_listed() {
     app.open_link("diary://oslo", Origin::Person);
     app.expect(Role::Label, "diary://oslo");
 }
+
+#[test]
+fn a_changed_tree_is_read_again() {
+    let folder = std::path::PathBuf::from("/trips");
+    let mut app = TestApp::showing(Sources { folder: folder.clone(), stale: Vec::new() });
+    let changed = vec![TreeChange::Path("oslo.md".into())];
+    app.stream(("watch_tree", folder)).send(changed);
+    app.expect(Role::Label, "oslo.md");
+}
+
+// ANCHOR: repository
+#[test]
+fn a_repository_has_a_history_to_show() {
+    let repository = Repository::new();
+    repository.commit("Add the route").file("route.txt", "Oslo\n").make();
+    repository.branch("north");
+    repository.switch("north");
+    repository.commit("Go on to Bergen").file("route.txt", "Oslo, Bergen\n").make();
+    repository.switch("main");
+    assert!(repository.merge("north"));
+    repository.write("notes.txt", "Not committed yet\n");
+    assert_eq!(repository.git(["status", "--porcelain"]), "?? notes.txt\n");
+}
+// ANCHOR_END: repository

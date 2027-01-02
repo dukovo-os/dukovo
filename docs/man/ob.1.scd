@@ -825,10 +825,13 @@ _target/userspace/_).
 	settings file, read and changed one key at a time), *launchers* (the
 	apps in the desktop's menus, as bundles name them and as
 	*bundled*(8) lists them), *own-launcher* (a person's own launcher,
-	as its file and as the command it starts), *rubble-wall* (a wall
+	as its file and as the command it starts), *git-settings* (the files of
+	a person's Git settings, as *docd*(8) reads them), *rubble-wall* (a wall
 	of the game Rubble Rebound, as people send each other),
-	*text-checks* (the Text editor's checks and tidying of a file) and
-	*text-schema* (a JSON Schema held against a file).
+	*text-checks* (the Text editor's checks and tidying of a file),
+	*text-compare* (two versions of a file compared and three merged),
+	*text-schema* (a JSON Schema held against a file) and *web-client* (an
+	answer of a server to an app, and a kept one read back).
 	The TUF targets feed mutated metadata through the trusted-metadata
 	update with a fixed root, so that its signature checks run; a target
 	with an encoder checks that what it reads, it writes back and reads

@@ -1,0 +1,6 @@
+format = 1
+prefix = "sources"
+
+[internal.changed]
+args = [{ name = "value", type = "native" }]
+value = "value"

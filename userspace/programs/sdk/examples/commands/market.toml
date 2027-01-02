@@ -1,0 +1,12 @@
+format = 1
+prefix = "market"
+
+[commands.ripe]
+flags = ["view"]
+description = "Shows only what is ripe, or everything."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[commands.any-kind]
+flags = ["view"]
+description = "Shows every kind again."

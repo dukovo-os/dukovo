@@ -9,10 +9,6 @@ recipes-metered = This network may cost money, so the book waits for you to ask.
 recipes-loading = Getting the book
 recipes-have-book = The book is on this computer.
 
-# ANCHOR: reasons
+# ANCHOR: reason
 fetch-gone = The recipes are no longer at this address.
-fetch-refused = The server could not answer. Try again later.
-fetch-slow = The server took too long to answer. Try again.
-fetch-unreadable = The server gave something else than recipes.
-fetch-no-answer = The server cannot be reached.
-# ANCHOR_END: reasons
+# ANCHOR_END: reason

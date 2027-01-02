@@ -1384,6 +1384,15 @@ letter.
 	choose a line, *Enter* takes it, and *Esc* puts the menu away. *Right*
 	opens the menu of a line that has one, and *Left* closes that.
 
+*Ctrl+`*
+	Gives the keyboard to the terminal that shows in a window of an app,
+	from that app. From the terminal it gives the app the keyboard back,
+	and the terminal shows there no more: what runs in it goes on. In a
+	window with no terminal in it the key is the app's own.
+
+*Ctrl+F6*
+	Gives the keyboard to that terminal, and back, and closes nothing.
+
 *Print*, *Super+Shift+S*
 	Has the screens stand still for you to mark what a picture is taken
 	of: a part, a window or a whole screen (*windowd*(1), *PICTURES OF THE

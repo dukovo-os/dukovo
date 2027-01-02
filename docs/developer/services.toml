@@ -49,6 +49,23 @@ note = "`std::fs` reads them at their usual places, once `bundle.toml` names the
 page = "../man/bundle.toml.5.scd"
 
 [[service]]
+what = "A folder that the person chooses, worked in at its own path"
+permission = ["files.in-place"]
+code = ["FolderRequest::in_place", "Cx::give_back"]
+since = "1.0"
+note = "Links, locks, watches and other programs work there as anywhere. What the app changes there can run later, and the person reads that as they choose. They can take a folder back, which closes the app."
+page = "../handbook/src/dukui-files.md"
+used-by = "userspace/programs/sdk/examples/src/guides/works_in.rs"
+
+[[service]]
+what = "A program that has less than the app"
+code = ["Less"]
+since = "1.0"
+note = "It gets the folders that the app names, and no secret, no other file and no network unless the app says so. Nobody is asked, as it never has more than the app."
+page = "../handbook/src/dukui-children.md"
+used-by = "userspace/programs/sdk/examples/src/guides/children.rs"
+
+[[service]]
 what = "Drives that are plugged in"
 permission = ["files.volumes"]
 since = "1.0"
@@ -252,6 +269,24 @@ since = "1.0"
 note = "The person picks the window or the screen. The app can go on with the same one later without the picker, until they sign out, press Stop or take the permission back."
 page = "../handbook/src/dukui-capture.md"
 used-by = "userspace/programs/sdk/examples/src/guides/capture.rs"
+
+[[service]]
+what = "A terminal in a window of the app's"
+permission = ["terminal"]
+code = ["Cx::open_terminal", "terminal_pane"]
+since = "1.0"
+note = "It is the system's own, with the person's shell. The app can put a line at its prompt, and can neither read there nor type."
+page = "../handbook/src/dukui-terminal-pane.md"
+used-by = "userspace/programs/sdk/examples/src/guides/terminal_pane.rs"
+
+[[service]]
+what = "Reading the name, email and signing key of Git's settings"
+permission = ["git.settings"]
+code = ["git_settings::read", "PermissionRequest::git_settings"]
+since = "1.0"
+note = "Read only. The app never sees the files, and may keep what it has read."
+page = "../handbook/src/dukui-permissions.md"
+used-by = "userspace/programs/sdk/examples/src/guides/git_settings.rs"
 
 [[service]]
 what = "Contacts, calendars, reminders and mail"

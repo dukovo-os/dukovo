@@ -103,6 +103,9 @@ const TRIES: u32 = 180;
 /// there.
 const COMES_UP: Duration = Duration::from_secs(30);
 const WINDOW: usize = 20;
+/// The same of a chooser over the plain window of a test's app, which has the
+/// same ground: its lines, symbols and letters are all that changes.
+const CHOOSER: usize = 5;
 const AT_REST: Duration = Duration::from_millis(700);
 
 fn set_up(vm: &mut Vm, case: &Case) -> Result<(), String> {
@@ -158,6 +161,24 @@ pub(super) fn comes_up(
     vm: &mut Vm,
     opens: impl FnOnce(&mut Vm) -> Result<(), String>,
 ) -> Result<(), String> {
+    comes_up_over(vm, WINDOW, opens)
+}
+
+/// Has the test's app in front open a chooser with Ctrl+O, and waits until it
+/// has the keyboard.
+pub(super) fn opens_a_chooser(vm: &mut Vm) -> Result<(), String> {
+    comes_up_over(vm, CHOOSER, |vm| vm.press(&["ctrl-o"]))?;
+    std::thread::sleep(SHOWS);
+    Ok(())
+}
+
+/// As [`comes_up`], where the window changes `covers` percent of the screen's
+/// middle at the least.
+fn comes_up_over(
+    vm: &mut Vm,
+    covers: usize,
+    opens: impl FnOnce(&mut Vm) -> Result<(), String>,
+) -> Result<(), String> {
     let before = vm.screenshot()?;
     opens(vm)?;
     let until = Instant::now() + COMES_UP;
@@ -166,7 +187,7 @@ pub(super) fn comes_up(
         std::thread::sleep(AT_REST);
         let now = vm.screenshot()?;
         // A caret may blink meanwhile.
-        if changed(&before, &now) > WINDOW && changed(&last, &now) < 1 {
+        if changed(&before, &now) > covers && changed(&last, &now) < 1 {
             return Ok(());
         }
         if Instant::now() >= until {

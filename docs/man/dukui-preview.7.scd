@@ -107,6 +107,8 @@ DukUI keeps it from your own files and accounts:
 - A notification shows over the preview, with *Preview* on it.
 - An app that captures the screen gets a pattern that moves in place of the
   first thing it asks for, with no picker, at ten frames a second at the most.
+- Terminal in a window of the app's is the system's title bar over an empty
+  place. No shell runs.
 - The keyring, the search and other apps answer as on a Dukovo that has none.
 
 Code that goes past DukUI, such as _std::fs::write_ with a path of its own,

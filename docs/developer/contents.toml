@@ -348,10 +348,22 @@ from = "docs/handbook/src/dukui-permissions.md"
 words = "Asking for the screen, for control or for the fonts, and what each answer means."
 
 [[tree.group.page]]
+title = "A program with less than your app"
+at = "guides/children"
+from = "docs/handbook/src/dukui-children.md"
+words = "Starting a program that gets the folders you name, and no secret, file or network of your app."
+
+[[tree.group.page]]
 title = "Capturing the screen"
 at = "guides/capture"
 from = "docs/handbook/src/dukui-capture.md"
 words = "Frames or a picture of the window that a person picks, and when they end."
+
+[[tree.group.page]]
+title = "Terminal in your window"
+at = "guides/terminal-pane"
+from = "docs/handbook/src/dukui-terminal-pane.md"
+words = "The system's own Terminal beside what your app shows, and a line put at its prompt."
 
 [[tree.group.page]]
 title = "Notifications"

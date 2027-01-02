@@ -39,6 +39,7 @@ Each is one JSON object, which has no comments:
   "check_boxes": "auto",
   "folder_sizes": "here",
   "pictures": "here",
+  "branches": "here",
   "units": 1000,
   "ask_trash": false,
   "sidebar": {
@@ -124,6 +125,13 @@ no settings. Atlas keeps them in _~/.local/state/files/_.
 	on the drives of this computer and on none that is reached over a
 	network. With *"here"* a photo on a phone or a camera shows the small
 	picture that is there with it. *"here"* as built.
+
+*branches*
+	Whether a folder that Git keeps the history of shows its branch beside
+	its name: *"always"*, *"never"*, or *"here"*, on the drives of this
+	computer and on none that is reached over a network. Only the first
+	line of its _.git/HEAD_ is read, and no program is started. *"here"* as
+	built.
 
 *units*
 	How many bytes a kilobyte is where a size is shown: *1000*, as the

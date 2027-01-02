@@ -22,6 +22,10 @@ The app sends a text once, in a memory file, and after that only what changes.
 code-parser keeps a tree of each text and brings it up to date with each change.
 It answers for the part that shows.
 
+An app that brings versions of a text together (ADR 1473) asks about all of it:
+which lists it has and whether their order has a meaning, which names it defines
+and uses, and how many errors the grammar finds in it.
+
 A text may come from anybody, and the library that reads it, tree-sitter, is
 written in C. So the process is made without a root for a path to begin at,
 without a network and without a log, and lets go of all it has by itself before
@@ -47,7 +51,12 @@ and Rust. In a log it finds the time, the level and the addresses of a line.
 
 *Time*
 	30 seconds for one reading of a text. One that takes longer has no
-	colors. While it is read, what is typed is still heard.
+	colors. While it is read, what is typed is still heard. 2 seconds for a
+	look through all of it. One that takes longer has no lists and no names.
+
+*Lists and names*
+	65536 items in the lists of a text, and 131072 names. A text with more,
+	or whose parts lie more than 1024 deep in each other, has none.
 
 A parser that comes to any other end is gone with its trees. The app asks for
 another and sends its texts again. After a text ended two of them the app leaves

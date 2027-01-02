@@ -14,10 +14,12 @@
 # send (ADR 1232), of what card readers and smart cards answer, of docd(8)'s
 # lists of earlier versions (ADR 1250), of the fonts that go into a PDF, of the
 # walls that players of Rubble Rebound send each other, of code that is read
-# for its colors (ADR 1358) and of the texts that DukUI shows, run by
-# `./ob test fuzz` with cargo-fuzz on the pinned
-# nightly. They build on the host, in a workspace and with a Cargo.lock of
-# their own, apart from the programs' for Radix and from their host builds.
+# for its colors (ADR 1358), of versions of a file that are compared and merged
+# (ADR 1473), of the person's Git settings (ADR 1471), of what servers send to
+# apps (ADR 1478) and of the texts that DukUI shows, run by `./ob test fuzz`
+# with cargo-fuzz on the pinned nightly. They build on the host, in a workspace
+# and with a Cargo.lock of their own, apart from the programs' for Radix and
+# from their host builds.
 
 [package]
 name = "update-fuzz"
@@ -88,7 +90,10 @@ startup-image = { path = "../../../boot/startup-image", features = ["test-stub"]
 sysapi = { path = "../sysapi" }
 system-release = { path = "../system-release" }
 text-checks = { path = "../text/checks" }
+text-compare = { path = "../text/compare" }
 tuf = { path = "../tuf" }
+url = "2.5"
+web-client = { path = "../web-client", features = ["testing"] }
 
 [features]
 # The seccomp-profile target includes systools' hull/seccomp.rs as a module
@@ -364,6 +369,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "git-settings"
+path = "fuzz_targets/git-settings.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "key-server-advertisement"
 path = "fuzz_targets/key-server-advertisement.rs"
 test = false
@@ -477,8 +489,22 @@ doc = false
 bench = false
 
 [[bin]]
+name = "text-compare"
+path = "fuzz_targets/text-compare.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "text-schema"
 path = "fuzz_targets/text-schema.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "web-client"
+path = "fuzz_targets/web-client.rs"
 test = false
 doc = false
 bench = false

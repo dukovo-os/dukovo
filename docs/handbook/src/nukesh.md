@@ -54,6 +54,26 @@ Jobs work as in bash: `command &` runs one in the background, Ctrl+Z
 stops the one in the foreground, and `jobs`, `fg`, `bg` and `kill %1`
 manage them. Ctrl+C drops the line being typed.
 
+## Lines that an app puts at your prompt
+
+An app that shows a terminal can put a line at your prompt, so that you need
+not copy it. Below it stands who put it there:
+
+```text
+$ tar -xf photos.tar
+  Put here by “Archivist”. Enter runs it, Ctrl+C takes it away.
+```
+
+A line that an app puts at your prompt has not run. Read it as you would read
+one from a web page. Programs in your terminal can write over what you see;
+Ctrl+L draws the line again. If you are not sure what it does, ask with
+Explain: Alt+E says it part by part, and runs nothing.
+
+You can change the line before you run it. Enter does nothing for the first
+half second, so a line that appears while you press Enter for something else
+does not run. If you type anything else just then, the line goes away and
+your keys stay. After that, Ctrl+Z brings back a line that you took away.
+
 ## Colours
 
 The line is coloured as you type it: commands green, options cyan,

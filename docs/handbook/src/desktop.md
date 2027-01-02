@@ -261,6 +261,8 @@ These keys belong to the desktop, and no program in it reads them:
 | Super+S, Super+X, Super+1 to 9 | With the taskbar, open the Super menu and the Super button's menu, and press the taskbar's buttons (desktop(1), KEYS). |
 | Alt+F4 | Asks the window you work in to close. |
 | Alt+Space | Shows that window's menu. |
+| Ctrl+`` ` `` | Goes into the terminal in an app's window, and back, which closes it there. What runs in it goes on. |
+| Ctrl+F6 | Goes between that terminal and the app, and closes nothing. |
 | Super with an arrow | Snaps the window to a half or a quarter of its screen ([Side by side](#side-by-side)). A window that is not snapped is maximized by Super+Up and minimized by Super+Down; a maximized or a full-screen one is as it was at Super+Down. |
 | Super+Shift+Left, Super+Shift+Right | Carry the window to the screen before or after its own. |
 | Super+Ctrl with D, Left, Right or F4 | Make, show and close desktops ([Several desktops](#several-desktops)). |

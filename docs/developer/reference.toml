@@ -47,6 +47,8 @@ unwritten = [
     # lists
     "Activate", "ChildrenMethod", "IntoItems", "IntoSections", "IntoTreeChildren",
     "Items", "ItemsMethod", "Rebuilding", "SectionsMethod", "TreeAnswer",
+    # lists: what `Lanes` tells of a row, and how much it keeps
+    "BLOCK", "GraphWords", "MOST_LANES", "MOST_PARENTS", "RowLanes", "Strand",
     # motion
     "Feedback", "SpringMotion",
     # input: the events of a custom widget, whose API is unstable, and an iterator
@@ -96,12 +98,15 @@ crop_frame = ["crop tool", "crop rectangle"]
 date_field = ["date picker"]
 date_range_field = ["date range picker"]
 dialog = ["modal", "alert", "message box", "popup"]
+diff_editor = ["diff view", "compare view", "side by side diff", "merge view", "patch"]
 disclosure = ["accordion", "expander", "collapsible"]
 file_field = ["file picker", "browse button", "path box"]
+filter_chip = ["filter pill", "tag button"]
 first_fit = ["view that fits", "overflow"]
 folder_field = ["folder picker", "directory picker"]
 font_field = ["font picker", "typeface"]
 full_view = ["lightbox", "photo viewer"]
+graph_cell = ["commit graph", "history graph", "branch lines"]
 grid_auto = ["responsive grid"]
 grid_list = ["collection view", "icon view", "tiles"]
 info_bar = ["banner", "snackbar", "toast", "inline message"]
@@ -114,6 +119,7 @@ Notification = ["toast"]
 number_field = ["spin box", "numeric input"]
 pages = ["navigation stack", "router"]
 pager = ["carousel", "page view", "slideshow"]
+picture_compare = ["before and after slider", "image diff"]
 popover_button = ["popover", "flyout"]
 job_view = ["transfer", "download"]
 progress = ["progress bar"]
@@ -130,10 +136,12 @@ split_button = ["drop-down button"]
 "stack!" = ["zstack", "overlay"]
 shelf = ["carousel", "row of cards"]
 status_page = ["empty state", "placeholder page"]
+step_row = ["undo history", "activity list"]
 stepper = ["spin button", "counter"]
 table = ["data grid"]
 tabs = ["tab view", "notebook"]
 teaching_tip = ["coach mark", "callout", "hint"]
+TickState = ["check boxes in a list", "tri-state check box"]
 text = ["label"]
 text_area = ["multiline text", "text box"]
 text_field = ["text input", "text box", "entry", "line edit"]
@@ -252,7 +260,13 @@ names = [
 title = "Widgets"
 at = "widgets"
 words = "What a person presses, types in, chooses from and reads."
-from = ["dukui/dukui/src/controls/", "dukui/dukui/src/popover", "dukui/dukui/src/rich"]
+from = [
+    "dukui/dukui/src/controls/",
+    "dukui/dukui/src/popover",
+    "dukui/dukui/src/rich",
+    "dukui/dukui/src/versions/",
+]
+also = ["Spaces"]
 
 [[group.topic]]
 title = "Buttons and links"
@@ -285,9 +299,16 @@ names = [
 ]
 
 [[group.topic]]
+title = "Two versions of a text"
+names = [
+    "diff_editor", "PartHeading", "PastEnd", "Versions", "VersionOptions", "Spaces", "Side",
+    "VersionLines", "VersionPart", "VersionChange",
+]
+
+[[group.topic]]
 title = "Values to set"
 names = [
-    "toggle", "choice", "choices", "slider", "range_slider", "stepper", "number_field", "calendar",
+    "toggle", "choice", "choices", "filter_chip", "slider", "range_slider", "stepper", "number_field", "calendar",
     "date_field", "date_range_field", "time_field", "rating", "rating_shown", "shortcut_field",
     "NotAShortcut", "color_well", "font_field", "FontFamily", "file_field", "folder_field",
 ]
@@ -308,7 +329,10 @@ names = [
 
 [[group.topic]]
 title = "Groups of controls"
-names = ["form!", "section!", "card", "shelf", "pager", "full_view", "zoomable", "crop_frame"]
+names = [
+    "form!", "section!", "card", "shelf", "pager", "full_view", "zoomable", "crop_frame",
+    "picture_compare", "PictureDifference",
+]
 
 [[group]]
 title = "Charts"
@@ -366,7 +390,7 @@ names = ["command_bar!", "info_bar", "InfoKind", "status_bar!"]
 title = "Lists, tables and trees"
 at = "lists"
 words = "Many things of one kind, with what is chosen among them, sorted, moved and shown only as far as they are seen."
-from = ["dukui/dukui/src/collection/", "dukui/dukui/src/sorted/", "dukui/dukui/src/feed/"]
+from = ["dukui/dukui/src/collection/", "dukui/dukui/src/sorted/", "dukui/dukui/src/feed/", "dukui/dukui/src/graph/"]
 
 [[group.topic]]
 title = "Views of many items"
@@ -377,7 +401,7 @@ names = [
 
 [[group.topic]]
 title = "What the person selected"
-names = ["Selection", "SelectionChange", "Selecting"]
+names = ["Selection", "SelectionChange", "Selecting", "TickState"]
 
 [[group.topic]]
 title = "Order and columns"
@@ -385,7 +409,11 @@ names = ["Sorted", "Sort", "Sorts", "ColumnLayout", "MOST_SORTS", "table_copy"]
 
 [[group.topic]]
 title = "Rows"
-names = ["row_edit", "RowState", "Move", "Place", "TreeChildren"]
+names = ["row_edit", "RowState", "Move", "Place", "TreeChildren", "step_row"]
+
+[[group.topic]]
+title = "Lines between the rows"
+names = ["graph_cell", "LanesBuilder", "Lanes", "GraphWords"]
 
 [[group.topic]]
 title = "Rows read from elsewhere"
@@ -802,6 +830,9 @@ from = [
     "dukui/dukui/src/system",
     "dukui/dukui/src/permission.rs",
     "dukui/dukui/src/capture",
+    "dukui/dukui/src/terminal_pane",
+    "dukui/dukui/src/terminal_pane.rs",
+    "dukui/dukui/src/child",
     "dukui/dukui/src/power.rs",
     "dukui/dukui/src/network.rs",
     "dukui/dukui/src/notification.rs",
@@ -838,6 +869,14 @@ names = [
     "CaptureRequest", "CaptureSources", "CaptureCursor", "CaptureStream", "CaptureFrames",
     "CaptureFrame", "CaptureArea", "capture_view", "CaptureToken", "CaptureEnded", "CaptureError",
 ]
+
+[[group.topic]]
+title = "Terminal in the app's window"
+names = ["terminal_pane", "TerminalPane", "TerminalState", "CannotOpen", "LaidLine"]
+
+[[group.topic]]
+title = "Programs with less than the app"
+names = ["Less", "Net", "NotStarted", "Child", "Said", "Signal", "Ended"]
 
 [[group.topic]]
 title = "The computer"
@@ -929,7 +968,7 @@ names = [
 title = "The world around it"
 names = [
     "TestFolder", "TestFile", "TestNetwork", "TestPower", "TestStream", "file_ref",
-    "with_workers",
+    "TestChildren", "AskedChild", "PlayedChild", "with_workers",
 ]
 
 [[group.topic]]

@@ -139,3 +139,12 @@ exhibit-close = Close
 exhibit-zoom = Zoom
 exhibit-name = Poster { $number }
 exhibit-heading = Posters
+
+proof-name = What the editor changed
+proof-accepted = accepted
+proof-verse = From line { $line }
+proof-refuse = Refuse
+proof-asks = Why this?
+market-ripe = Ripe
+market-any-kind = Any kind
+market-kind = Apples
