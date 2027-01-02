@@ -424,8 +424,8 @@ impl<R: CanvasContent> AnyWidget for GameWidget<R> {
         self.wanted_lock().is_some() && self.link.is_focused()
     }
 
-    fn captures(&self, code: KeyCode) -> bool {
-        self.parts.hears && self.parts.keys.takes(code)
+    fn captures(&self, key: &dukui_platform::KeyEvent) -> bool {
+        self.parts.hears && self.parts.keys.takes(KeyCode::from_evdev(key.code))
     }
 
     fn game(&self) -> Option<&Arc<Link>> {

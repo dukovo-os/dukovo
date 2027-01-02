@@ -420,9 +420,12 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <description summary="say how what the person opens in the desktop opens">
         The desktop is about to start the launcher `launcher` itself, with a
         file or with words that the person chose in the desktop, which `launch`
-        takes none of. `serial` is that of the input event that led to it, and
-        counts as for `launch`. The answer is `opens_for` with the same token,
-        with no `activation` where the serial does not count.
+        takes none of. With an empty `launcher` nothing is started: a program
+        that runs already is to hear of a press in the desktop, as on its
+        notification, and no window is known as an app's by the token. `serial`
+        is that of the input event that led to it, and counts as for `launch`.
+        The answer is `opens_for` with the same token, with no `activation`
+        where the serial does not count.
       </description>
       <arg name="token" type="uint"/>
       <arg name="launcher" type="string"/>

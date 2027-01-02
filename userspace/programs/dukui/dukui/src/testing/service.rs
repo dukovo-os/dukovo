@@ -841,6 +841,26 @@ impl TestApp {
                 };
                 (card, Digest::of_link(&address))
             }
+            Held::PageCommand { site, action, shown, .. } => {
+                let card = ShownCard {
+                    text: words(&shown),
+                    client: Some(self.page_line(&site)),
+                    command: action,
+                    relaxable: false,
+                    acts: Vec::new(),
+                };
+                (card, shown.digest())
+            }
+            Held::PageLink { site, address } => {
+                let card = ShownCard {
+                    text: address.clone(),
+                    client: Some(self.page_line(&site)),
+                    command: String::new(),
+                    relaxable: false,
+                    acts: Vec::new(),
+                };
+                (card, Digest::of_link(&address))
+            }
             Held::Marked { wants, address, marks } => {
                 let known = marks.iter().filter_map(|number| self.stand.marks.get(number));
                 let known: Vec<Mark> = known.cloned().collect();
@@ -851,6 +871,13 @@ impl TestApp {
             }
         };
         self.stand.show(card, About::Held { ask, digest, changes, own });
+    }
+
+    /// The line of a card that names the page at the origin `site`.
+    fn page_line(&mut self, site: &str) -> String {
+        let app = self.engine_mut().host.app_name();
+        let site = site.split_once("://").map_or(site, |(_, name)| name);
+        format!("A page in {app}: {site}")
     }
 
     /// The card of the app's own work that wants what `marks` are on, or to

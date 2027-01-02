@@ -26,7 +26,7 @@ enum AccountCommand {
     SignIn,
     /// Takes what the page answered.
     #[command(internal)]
-    Answered(Result<String, Text>),
+    Answered(Result<Secret, Text>),
 }
 
 impl Component for Account {
@@ -50,7 +50,7 @@ impl Component for Account {
             AccountCommand::SignIn => {
                 let Ok(page) = Url::parse("https://recipes.example.org/sign-in") else { return };
                 let session: Authentication<'_> =
-                    cx.authenticate(page, "org.example.recipes", AccountCommand::Answered);
+                    cx.authenticate(page, "org.example.recipes:/done", AccountCommand::Answered);
                 // No cookies of earlier sessions.
                 session.private();
             }

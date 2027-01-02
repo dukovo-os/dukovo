@@ -308,7 +308,7 @@ pub fn make_full_repository(ctx: &Ctx, built: &Built, dir: &Path, cases: &[&Case
         }
     }
     let tree = staging.join("slot");
-    image::stage_system(ctx, &built.kernel, &built.programs, &tree)?;
+    image::stage_system(ctx, &built.kernel, &built.programs, None, &tree)?;
     // As a release has them: an old release's sysupdate must be able to stage
     // a system that lacks what is in the tests' folders (ADR 1361).
     let tests = userspace::TESTS_DIR.strip_prefix("system/").expect("it is in the system");

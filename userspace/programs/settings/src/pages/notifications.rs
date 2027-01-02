@@ -399,7 +399,9 @@ fn face(sender: &Sender, apps: &[App]) -> (Text, &'static str) {
     match sender {
         Sender::System => (t!("sender-system"), "computer"),
         Sender::App(bundle) => {
-            let its = |app: &&App| app.said.split_once('/').is_some_and(|(its, _)| its == bundle);
+            let its = |app: &&App| {
+                !app.added && app.said.split_once('/').is_some_and(|(its, _)| its == bundle)
+            };
             let none = || (Text::data(id_said(bundle)), "application-x-executable");
             apps.iter().find(its).map_or_else(none, of)
         }

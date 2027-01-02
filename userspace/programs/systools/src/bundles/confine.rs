@@ -21,6 +21,10 @@ use std::path::Path;
 use super::minisign::PublicKey;
 use super::signed::{self, Checked};
 
+/// The program that `bundle` starts again, for work of its own in a process
+/// of its own.
+pub const PROGRAM: &str = "/system/commands/bundle";
+
 /// What the unpacker reports on success.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Report {
@@ -161,15 +165,12 @@ mod radix {
     use radix_abi::directory::{self, OpenFlags};
     use radix_abi::{Status, file, process, startup};
 
-    use super::Report;
+    use super::{PROGRAM, Report};
     use crate::bundles::signed::{Fill, Target};
     use crate::signin;
     use sysapi::kernel;
 
     use crate::sys::{self, SYS};
-
-    /// The program the unpacker runs.
-    const PROGRAM: &str = "/system/commands/bundle";
 
     fn status(what: &str) -> impl Fn(Status) -> String + '_ {
         move |status| format!("{what}: {}", sys::status_name(status.0))

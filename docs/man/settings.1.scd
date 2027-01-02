@@ -473,6 +473,11 @@ with no row.
 	row is open and the keyboard is in its first field, unless a program's
 	file is named so, whose row is open instead.
 
+	While there are any, *Added by your apps* under them lists the
+	launchers that an app added, such as the web apps of a browser
+	(*dukovo-launchers*(7)), with the app that each is of and *Remove...*,
+	which asks first.
+
 *screen-capture*
 	Pictures of the screen, which *Print* or *Super+Shift+S* takes
 	(*windowd*(1)): the folder they are saved in, whether the bar begins
@@ -600,5 +605,5 @@ wrong.
 
 *actionsd*(8), *brightness*(1), *desktop*(1), *elevate*(8), *hardware*(8), *notifyd*(8), *power*(8),
 *reader*(1),
-*session*(1), *desktop.json*(5), *files.json*(5),
+*session*(1), *desktop.json*(5), *dukovo-launchers*(7), *files.json*(5),
 *windowd.json*(5)

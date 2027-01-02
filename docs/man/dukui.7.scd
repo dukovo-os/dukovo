@@ -475,6 +475,33 @@ when the person does something that records an undo step. _F6_ moves the
 focus into the bar and back to where it was. The screen reader reads the
 bar's text as a polite status.
 
+# WEB PAGES
+
+An app can show a web page as a part of its window. The page is loaded by the
+system's web engine in a sandbox beside the app's (*bundle*(1), WEB PAGES), and
+what it asks for the app's window asks, so every app's pages work alike:
+
+- A link to a site that the page is not meant for opens in the person's web
+  browser.
+- *Ctrl+F* finds text on the page, in a bar above it. The standard shortcuts for
+  back, forward, reload and zoom work, and so do those for the clipboard.
+- A question of a script's is headed by the site that asks, such as "example.org
+  says", and holds the page alone, not the app. From the second in a row on it
+  can be answered with "Don't let this page ask again".
+- Files are chosen in the system's chooser, and the page gets those alone. A
+  download asks where it goes and shows in a bar under the page.
+- A site that cannot prove its name is not shown, and no button goes past that.
+- In a message, pictures from the web are not loaded until the person asks for
+  them, since loading them can tell the sender that it was read.
+- A page puts something on the clipboard, or reads it, only when the person
+  copies or pastes.
+- The screen reader reads a page as a part of the window.
+
+An AI client can neither read a page nor steer it.
+
+To sign in with an account at another company an app has the system open a window
+of its own (*sign-in-window*(1)). The app sees neither the page nor the password.
+
 # WHILE AN APP RUNS
 
 ## SUBSCRIPTIONS AND THE DATE
@@ -512,7 +539,8 @@ opens a window that shows what the app is made of and what it does; see
 
 # SEE ALSO
 
-*dukui*(1), *dukui-gallery*(1), *dukui-commands*(5),
+*bundle*(1), *dukui*(1), *dukui-gallery*(1), *sign-in-window*(1),
+*dukui-commands*(5),
 *dukui-documents*(7), *dukui-inspector*(7), *dukui-print*(7),
 *dukui-reserved*(7),
 *dukovo-global-shortcuts*(7), *dukovo-accessibility*(7), *windowd*(1)

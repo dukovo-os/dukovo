@@ -32,7 +32,7 @@ pub(super) enum HouseworkCommand {
     /// Saves the list.
     Save,
     #[command(internal)]
-    SignedIn(Result<String, Text>),
+    SignedIn(Result<Secret, Text>),
     #[command(internal)]
     Shared(Result<FileRef, FileError>),
     #[command(internal)]

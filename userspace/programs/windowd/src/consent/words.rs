@@ -147,6 +147,7 @@ fn called(client: &Client, begins: bool) -> Words {
         }
         Client::Program { owner, .. } => words.name(short(&owner.name)).say("'s client"),
         Client::Plugin { app, name } => words.name(short(name)).say(" in ").name(short(&app.name)),
+        Client::Page { .. } => words.say(if begins { "The page" } else { "the page" }),
         Client::Boxed { program, name, .. } => {
             words.name(short(program)).say(" in the box ").name(short(name))
         }
@@ -206,6 +207,13 @@ fn who(client: &Client) -> Option<Part> {
         }
         Client::Plugin { app, name } => {
             let words = words.name(short(name)).say(", a plug-in of ").name(short(&app.name));
+            (Icon::Client, words, None)
+        }
+        Client::Page { app, site } => {
+            let words = words.say("A page in ").name(short(&app.name));
+            // The secure way is the usual one, and any other has to show.
+            let site = site.strip_prefix("https://").unwrap_or(site);
+            let words = if site.is_empty() { words } else { words.say(": ").code(short(site)) };
             (Icon::Client, words, None)
         }
         Client::Boxed { name, path, .. } => {
@@ -325,9 +333,11 @@ impl Writes {
 fn says(writes: &mut Writes, client: &Client, asks: &Asks, said: &[Said]) -> Says {
     // On its first card and where an app's own data is asked for, a client
     // is told of before anything it chose. On the others its short name
-    // does, but for one the person may not know of.
+    // does, but for one the person may not know of and for a page, whose
+    // site is what matters.
     let first = matches!(asks, Asks::Use { .. } | Asks::Data(_) | Asks::Remotes);
-    let who = who(client).filter(|_| first || matches!(client, Client::Remote { .. }));
+    let who = who(client)
+        .filter(|_| first || matches!(client, Client::Remote { .. } | Client::Page { .. }));
     let (asker, wants) = match (&who, client) {
         (Some(_), Client::Remote { over: Over::Ssh | Over::Web | Over::Console, .. }) if first => {
             (Words::new().say("They"), " want to ")
@@ -340,7 +350,7 @@ fn says(writes: &mut Writes, client: &Client, asks: &Asks, said: &[Said]) -> Say
         Asks::Grant { query, apps } => grant(writes, called(client, false), query, apps),
         Asks::NoMatch { query, kept } => no_match(writes, asker, query, kept),
         Asks::Change(asks) if !said.is_empty() => desktop(writes, &asker, asks, said),
-        Asks::Change(asks) => change(writes, &asker, asks),
+        Asks::Change(asks) => change(writes, client, &asker, asks),
         Asks::Read(asks) => read(writes, &asker, asks),
         Asks::Link { address } => link(asker, address),
         Asks::Marked(asks) => marked(writes, asks),
@@ -497,7 +507,7 @@ fn desktop(writes: &mut Writes, asker: &Words, asks: &Change, said: &[Said]) -> 
 }
 
 /// The client `asker` would have an app do something.
-fn change(writes: &mut Writes, asker: &Words, asks: &Change) -> Says {
+fn change(writes: &mut Writes, client: &Client, asker: &Words, asks: &Change) -> Says {
     let app = short(&asks.app.name);
     let mut parts = vec![
         Part::Sentence(asker.clone().say(" wants ").name(inside(&asks.app)).say(" to:")),
@@ -505,7 +515,8 @@ fn change(writes: &mut Writes, asker: &Words, asks: &Change) -> Says {
     ];
     writes.below(&mut parts, asker, &asks.lines, &asks.notes);
     if !asks.through.is_empty() {
-        let through = Words::new().say("The client called ").name(short(&asks.through));
+        let who = if matches!(client, Client::Page { .. }) { "page" } else { "client" };
+        let through = Words::new().say(format!("The {who} called ")).name(short(&asks.through));
         parts.push(Part::Text(through.say(", which asks for this.")));
     }
     if !asks.question.is_empty() {

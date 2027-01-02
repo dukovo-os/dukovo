@@ -133,6 +133,9 @@ windowd offers these Wayland globals:
 :  Keys that run an app's command while another program is in front,
    which the person allowed (*GLOBAL SHORTCUTS*,
    *dukovo-global-shortcuts*(7)).
+|  *dukovo_launchers_v1*
+:  Launchers that an app adds to the menus, each of which the person
+   agrees to on a card (*CARDS*, *dukovo-launchers*(7)).
 |  *dukovo_permissions_v1*
 :  What an app asks the person for while it runs, such as their screen
    (*PERMISSIONS*, *dukovo-permissions*(7)).
@@ -1108,8 +1111,9 @@ than three pictures wait to be saved at once.
 # CARDS
 
 windowd asks the person on a card (ADR 1048): before an AI client uses an
-app (*AI CLIENTS*), and before an app has a shortcut that works anywhere
-(*GLOBAL SHORTCUTS*). It draws the card itself, near the top of the
+app (*AI CLIENTS*), before an app has a shortcut that works anywhere
+(*GLOBAL SHORTCUTS*), and before an app adds a launcher to the menus
+(*dukovo-launchers*(7)). It draws the card itself, near the top of the
 screen the pointer is on, in front of every window and banner. The words
 are windowd's; what a program chose, as a name or a value, stands apart
 from them, is cut after 160 letters, and is whole under *Details*. An
@@ -1490,9 +1494,13 @@ as the first of its process. A terminal gets no token, nor does what runs in
 one or as the administrator, and neither does a start that no press led to or
 that is for an AI client: a window that came up behind so is not one that the
 person used. What desktopd starts itself, as a file that the person opened in
-the Super menu, has a token for the press as well. The list of what AI clients
-do now opens, as with Super+A, for such an event alone. No app is started
-while the session is locked or not in front.
+the Super menu, has a token for the press as well. So has an app whose
+notification the person pressed while it runs: *notifyd*(8) hands it on. If
+they pressed it in a menu of the desktop's, as the notification center, and
+nothing since, the window takes the keyboard from that menu, which is told that
+the person is done with it; any other menu keeps the keyboard until it closes.
+The list of what AI clients do now opens, as with Super+A, for such an event
+alone. No app is started while the session is locked or not in front.
 
 # THE PERSON'S TYPING
 
@@ -2427,7 +2435,7 @@ _~/pictures/screenshots/_
 *bundle*(1), *elevate*(8), *desktopd*(8), *desktop.json*(5),
 *launchers*(5), *desktop-reader*(8), *dukovo-accessibility*(7),
 *dukovo-look*(7), *dukovo-frame-clock*(7), *dukovo-global-shortcuts*(7),
-*dukovo-permissions*(7), *bundled*(8),
+*dukovo-launchers*(7), *dukovo-permissions*(7), *bundled*(8),
 *consoled*(8), *authd*(8), *inputd*(8),
 *notifyd*(8), *keymap*(1), *reader*(1),
 *radix-display*(2), *radix-input*(2)

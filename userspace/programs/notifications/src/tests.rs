@@ -62,7 +62,7 @@ fn requests_read_as_people_write_them() {
     assert_eq!(whole.repeat, Some(Repeat::Weekly(vec![1, 5])));
     whole.check().unwrap();
     round(&Request::Send(Box::new(whole)));
-    let press = Request::Press { id: 4, action: Some("later".into()) };
+    let press = Request::Press { id: 4, action: Some("later".into()), activation: None };
     assert_eq!(round(&press), r#"{"ask":"press","id":4,"action":"later"}"#);
     let set = Request::Set { change: Change::DoNotDisturb(Switch::Hour) };
     assert_eq!(round(&set), r#"{"ask":"set","change":{"do-not-disturb":"hour"}}"#);

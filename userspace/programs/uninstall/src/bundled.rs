@@ -201,6 +201,40 @@ pub fn facts(socket: &Path, bundle: &str) -> Result<Facts, Text> {
     })
 }
 
+/// The request to remove the launcher `id`, which an app added.
+fn remove_added_line(id: &str) -> String {
+    format!("launcher-remove\t{id}\n")
+}
+
+/// What is removed, and how.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Removal {
+    /// An app that is everyone's, which takes an administrator. Each
+    /// person's settings and data of it stay.
+    Everyones,
+    /// The person's own app, and what becomes of their settings and data.
+    Own(Data),
+    /// A launcher that an app added (ADR 1408), which goes alone.
+    Added,
+}
+
+impl Removal {
+    /// Removes what has the ID `id`, a launcher's for one that was added and
+    /// else a bundle's: asks bundled at `socket`, which is [`SOCKET`] but in
+    /// tests, or runs [`ELEVATE`]. The app is to be closed first.
+    ///
+    /// # Errors
+    ///
+    /// Why it was not removed, in words for the person.
+    pub fn remove(self, socket: &Path, id: &str) -> Result<(), Text> {
+        match self {
+            Removal::Everyones => remove_for_everyone(ELEVATE.as_ref(), id),
+            Removal::Own(data) => remove(socket, id, data),
+            Removal::Added => ask(socket, &remove_added_line(id)).map(|_| ()),
+        }
+    }
+}
+
 /// Asks bundled at `socket` to remove the person's own `bundle`. The app is
 /// to be closed first.
 ///
@@ -313,6 +347,10 @@ mod tests {
         served("ok removed a.b 1\n", |socket| {
             assert_eq!(remove(socket, "a.b", Data::Keep), Ok(()));
         });
+        let request = served("ok removed the launcher a.b/maps\n", |socket| {
+            assert_eq!(Removal::Added.remove(socket, "a.b/maps"), Ok(()));
+        });
+        assert_eq!(request, launchers::remove_request("a.b/maps"));
         served("error a.b is not installed\n", |socket| {
             let why = remove(socket, "a.b", Data::Keep).unwrap_err();
             assert_eq!(english(&why), "a.b is not installed.");

@@ -7,7 +7,7 @@
 //! ([`crate::shell_protocol`]).
 
 use std::io::{self, Write};
-use std::os::fd::OwnedFd;
+use std::os::fd::{BorrowedFd, OwnedFd};
 use std::path::Path;
 
 use launchers::run::Command;
@@ -307,8 +307,20 @@ where
     /// The bundles' launchers are `bundles`, as bundled(8) lists them for
     /// the person.
     pub fn set_bundles(&mut self, bundles: Vec<launchers::Launcher>) {
+        self.shell.added_launchers.set_list(&bundles);
         self.shell.desktopd.owners.launchers.set_bundles(bundles);
         self.shell.desktopd.owners_changed();
+        self.settle();
+    }
+
+    /// What to wait on for what came of the launchers that apps add.
+    pub fn added_waited_on(&self) -> Option<BorrowedFd<'_>> {
+        self.shell.added_launchers.waited_on()
+    }
+
+    /// Hears at `now_ns` what came of the launchers that apps add.
+    pub fn hear_added(&mut self, now_ns: u64) {
+        self.shell.added_launchers.hear(now_ns);
         self.settle();
     }
 

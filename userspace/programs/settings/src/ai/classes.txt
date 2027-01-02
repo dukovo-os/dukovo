@@ -151,6 +151,7 @@ documents: paper: Change
 startup-apps: startup-apps/startup-apps: Never
 startup-apps: session.open_again: Never
 added-by-you: added-by-you/own-programs: Never
+added-by-you: added-by-you/added-by-apps: Never
 screen-capture: screen-capture/picture-folder: Read
 screen-capture: picture_as_last: Change
 screen-capture: picture_stays: Change

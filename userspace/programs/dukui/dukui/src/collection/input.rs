@@ -72,6 +72,7 @@ impl ListWidget {
             | Event::Pad(_)
             | Event::PointerLock(_)
             | Event::Own(_)
+            | Event::News
             | Event::Focus(_) => Handled::No,
         }
     }

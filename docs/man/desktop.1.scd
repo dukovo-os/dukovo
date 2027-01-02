@@ -538,8 +538,9 @@ keyboard, shows a menu. A line that cannot be done is left out.
 - An app in the Super menu: *Open*; *Run as administrator*; its tasks;
   *Pin to* or *Unpin from* the Super menu and the taskbar, *Add to* or
   *Remove from the desktop*, and whether to *Start it when I sign in*;
-  *App details*, *Uninstall...*, or for a launcher of the person's own
-  *Change...*, *Remove*.
+  *App details*, *Uninstall...*, or *Remove it...* for what another app added
+  (*dukovo-launchers*(7)), or for a launcher of the person's own *Change...*,
+  *Remove*.
 - An app that runs from its developer's folder (*APPS*), in either place:
   *Open*, and on the taskbar *New window* while it is open; its tasks;
   the pins, and *Add to* or *Remove from the desktop*; *Remove it...*;
@@ -577,7 +578,8 @@ first, *Escape* or a press beside the list ends it. Where the system's
 *desktop.json*(5) fixes *menus.hidden*, there is no such line.
 
 *App details* shows the app's publisher and version, whom it is installed
-for, what it takes on disk and what it may do.
+for, what it takes on disk and what it may do. For what another app added it
+shows that app and whom it is for.
 
 # DIALOGS AND NOTICES
 
@@ -595,7 +597,9 @@ QUESTIONS*), and leaves each person's settings and data. An app that is
 open is asked to close first, and is removed once it has. A guest
 removes no apps. *Remove it...* takes an app that runs from its
 developer's folder out of the menus, with its own data and the answers to
-its questions, and leaves the folder as it is.
+its questions, and leaves the folder as it is. For what another app added, such
+as a web app of a browser, it closes that one's windows and takes it alone out
+of the menus, and the app that added it lets go of it too. A guest may do this.
 
 The desktop's own notice shows over the Super button, on the main screen.
 The first time it says how to begin, or, to a person who used the
@@ -840,9 +844,9 @@ nothing opens, and the notification is there afterwards.
 
 The center stands beside the screen's edge over the taskbar, as high as the
 screen. *Super+N*, a tap of four fingers, the clock, the bell and the marks
-of the network, the volume and the battery open it; the same, *Esc* or a
-press elsewhere closes it. From the top it has the quick settings, the
-notifications and the month.
+of the network, the volume and the battery open it; the same, *Esc*, a
+press elsewhere or the Super menu closes it. From the top it has the quick
+settings, the notifications and the month.
 
 The notifications are listed by sender, the one with the newest first.
 More than three of a sender are folded into one line with their number,

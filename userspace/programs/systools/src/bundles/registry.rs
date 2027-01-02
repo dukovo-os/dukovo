@@ -1098,6 +1098,10 @@ pub enum Trust {
     Bound { since: u64 },
     /// Its ID is bound to this key for everyone, since then.
     BoundForEveryone { since: u64 },
+    /// It came with the system, which lists its ID and this key (ADR 1407):
+    /// installing it binds the ID to `catalog`, which need not have been read
+    /// yet. No one is shown a sheet of it.
+    System { catalog: String },
     /// It is the asker's own developer key.
     Developer,
     /// No ID is bound here yet, and the key is not one this computer
@@ -1126,7 +1130,9 @@ impl Trust {
     /// then on if it is not bound to one.
     pub fn catalog(&self) -> Option<&str> {
         match self {
-            Trust::Catalog { name, .. } | Trust::Takes { catalog: name, .. } => Some(name),
+            Trust::Catalog { name, .. }
+            | Trust::System { catalog: name }
+            | Trust::Takes { catalog: name, .. } => Some(name),
             Trust::NewKey { catalog, .. } => catalog.as_deref(),
             Trust::Bound { .. } | Trust::BoundForEveryone { .. } => None,
             Trust::Developer | Trust::Unknown | Trust::Added { .. } => None,
@@ -1151,6 +1157,9 @@ pub struct Claim<'a> {
     pub links: &'a [Link],
     /// When it was signed, if its signature says.
     pub signed_at: Option<i64>,
+    /// The catalog its updates come from, for a file that came with the
+    /// system, which lists its ID and key (ADR 1407).
+    pub system: Option<&'a str>,
 }
 
 impl Registry {
@@ -1165,7 +1174,8 @@ impl Registry {
     ///   installs in, if the first catalog that lists the file vouches for
     ///   the ID's publisher (ADR 0592).
     /// - A file a catalog lists is trusted as that catalog's, the first of
-    ///   `listed`; then the asker's developer key; then, if no catalog
+    ///   `listed`; then one that came with the system, by the system's own
+    ///   list; then the asker's developer key; then, if no catalog
     ///   vouches for the ID's publisher, nothing.
     pub fn trust(&self, place: Place, asker: u32, claim: &Claim<'_>) -> Result<Trust, String> {
         let Claim { id, key, listed, owners, .. } = *claim;
@@ -1245,6 +1255,9 @@ impl Registry {
                 Trust::BoundForEveryone { since: b.since }
             });
         }
+        if let Some(catalog) = claim.system {
+            return Ok(Trust::System { catalog: catalog.into() });
+        }
         if self.developer_key(asker) == Some(*key) {
             return Ok(Trust::Developer);
         }
@@ -1276,7 +1289,7 @@ mod tests {
     /// A file of `id` signed by `key`, which `listed` list, of an ID no
     /// catalog vouches for, with no rollover file.
     fn claim<'a>(id: &'a str, key: &'a PublicKey, listed: &'a [String]) -> Claim<'a> {
-        Claim { id, key, listed, owners: &[], links: &[], signed_at: None }
+        Claim { id, key, listed, owners: &[], links: &[], signed_at: None, system: None }
     }
 
     fn installed(place: Place, id: &str, n: u8) -> Installed {

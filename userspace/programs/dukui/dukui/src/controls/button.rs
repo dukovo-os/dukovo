@@ -108,6 +108,7 @@ pub struct Button<C, G> {
     work: Option<Work>,
     stop: Option<Act>,
     content: Option<Rc<Node>>,
+    also: Option<Act>,
     /// Where the app's code made it.
     made: MadeAt,
     _commands: PhantomData<fn() -> C>,
@@ -132,6 +133,7 @@ pub fn button<C, G: Commands>(command: G) -> Button<C, G> {
         work: None,
         stop: None,
         content: None,
+        also: None,
         made: MadeAt::here(),
         _commands: PhantomData,
     }
@@ -290,6 +292,12 @@ impl<C, G: Commands> Button<C, G> {
         self
     }
 
+    /// Sends `act` after its command.
+    pub(crate) fn also(mut self, act: Act) -> Button<C, G> {
+        self.also = Some(act);
+        self
+    }
+
     /// Shows `element` in place of the label; the button's name is still
     /// the command's label.
     #[must_use]
@@ -333,6 +341,7 @@ impl<C: Uses<G>, G: Commands> IntoElement<C> for Button<C, G> {
             hold: self.hold,
             work: self.work,
             stop: self.stop,
+            also: self.also,
         };
         let is_ball = self.ball;
         let children = self.content.into_iter().map(Element::from_rc).collect();
@@ -367,6 +376,8 @@ pub(crate) struct ButtonKind {
     /// The work under way, while there is some.
     work: Option<Work>,
     stop: Option<Act>,
+    /// What it sends besides, after its own command.
+    also: Option<Act>,
 }
 
 impl ButtonKind {
@@ -860,6 +871,9 @@ impl AnyWidget for ButtonWidget {
             self.stop(cx);
         } else if touched.activated && self.shown.available {
             cx.send(self.kind.act.clone());
+            if let Some(also) = &self.kind.also {
+                cx.send(also.clone());
+            }
         }
         Handled::Yes
     }

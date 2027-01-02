@@ -174,6 +174,17 @@ terminal = true
 	The kinds of files the app brings that the system does not know, as
 	*manifest.json*(5) writes *entries.types*.
 
+*added_launchers* = _table_
+	*arguments*, a list: what starts the app for a launcher that it added
+	to the Super menu itself, as a browser does for each web app. One of
+	them has _{id}_ where the launcher's ID goes. Each launcher is a
+	person's to agree to (*dukovo-launchers*(7)):
+
+	```
+	[added_launchers]
+	arguments = ["--open={id}"]
+	```
+
 *settings* = _list_
 	The app's own pages in Settings. See PAGES IN SETTINGS.
 
@@ -211,27 +222,14 @@ terminal = true
 	*description* for the card that grants it, its *kinds* and the
 	programs of it that are AI clients, *client*.
 
-*opens* = _list_
-	The files and links the app opens, as *manifest.json*(5) writes
-	*entries.opens*, so that people find it under *Open with*:
-
-	```
-	[[opens]]
-	types = ["text/markdown", "text/plain"]
-	role = "edit"
-	```
-
-*types* = _list_
-	The kinds of files that the app brings, as *manifest.json*(5) writes
-	*entries.types*.
-
 *provides* = _list_
 	The interfaces the app offers other bundles, as *manifest.json*(5)
 	writes them.
 
 *uses* = _list_
 	The interfaces of other bundles that the app uses, as
-	*manifest.json*(5) writes them.
+	*manifest.json*(5) writes them. *dukovo.web/1* is for an app that shows
+	web pages (*bundle*(1), WEB PAGES).
 
 *update* = _table_
 	Where the app's own update feed is, as *manifest.json*(5) writes it,
@@ -452,4 +450,5 @@ notifications = "Reminds you of a note on its day."
 
 # SEE ALSO
 
-*manifest.json*(5), *bundle*(1), *ob*(1), *dukui-commands*(5)
+*manifest.json*(5), *bundle*(1), *ob*(1), *dukui-commands*(5),
+*dukovo-launchers*(7)

@@ -63,6 +63,7 @@ use std::time::Duration;
 
 pub(super) use file_work::links::ACTIVATION_TOKEN;
 use file_work::links::{SENT_BY, is_sent};
+use manifest::bundle::launchers::check_added_id;
 use manifest::bundle::permissions::{self, Tier};
 use manifest::bundle::{
     AddOns, Arch, BUNDLE_LINES, Manifest, Need, Request as Asked, RunsWith, Runtime, Wish,
@@ -86,6 +87,7 @@ use super::started::Hearing;
 use super::started::{self, Said as Says};
 use super::sums::{self, Entry, LIST, SIGNATURE};
 use super::tracing;
+use super::web;
 use super::{MANIFEST, answer, ask};
 use crate::args::Args;
 use crate::bundled;
@@ -660,7 +662,7 @@ fn ask_person(found: &Found, permission: &str) -> Result<String, String> {
 /// # Errors
 ///
 /// If bundled stopped the version since it was found (ADR 0593).
-fn watch(found: &Found) -> Result<Option<BufReader<UnixStream>>, String> {
+pub(super) fn watch(found: &Found) -> Result<Option<BufReader<UnixStream>>, String> {
     let Ok((_stream, mut input)) = ask(&Request::Watch { id: found.id.clone() }, None) else {
         return Ok(None);
     };
@@ -798,18 +800,9 @@ pub fn choose(manifest: &Manifest, choice: &Choice) -> Result<Chosen, String> {
             (c.name.to_string(), c.program.to_string(), c.runs_with)
         }
         Choice::Launcher { id: launcher, task } => {
-            let launchers = manifest.launchers();
-            let found = launchers.into_iter().find(|l| l.id.0 == *launcher);
-            let mut found = found.ok_or_else(|| format!("{id} has no launcher {launcher}"))?;
-            let its = match task {
-                Some(task) => {
-                    let none = || format!("the launcher {launcher} of {id} has no task {task}");
-                    manifest.arguments_of(&found, task).ok_or_else(none)?
-                }
-                None => std::mem::take(&mut found.arguments),
-            };
-            arguments.extend(its.into_iter().map(|argument| OsString::from(argument.0)));
-            (found.program.clone(), found.program, RunsWith::Sandbox)
+            let (program, its) = of_launcher(manifest, launcher, task.as_deref())?;
+            arguments.extend(its.into_iter().map(OsString::from));
+            (program.clone(), program, RunsWith::Sandbox)
         }
         Choice::First => match manifest.commands.first() {
             Some(c) => (c.name.to_string(), c.program.to_string(), c.runs_with),
@@ -828,6 +821,34 @@ pub fn choose(manifest: &Manifest, choice: &Choice) -> Result<Chosen, String> {
         .ok_or_else(|| format!("{id} has no {program} for {} computers", ARCH.word()))?;
     let path = path.0.clone();
     Ok(Chosen { program, path, runs_with, arg0, arguments, environment: Vec::new() })
+}
+
+/// The program of `manifest` that the launcher `launcher` starts, or its task
+/// `task`, and the arguments it gives.
+fn of_launcher(
+    manifest: &Manifest,
+    launcher: &str,
+    task: Option<&str>,
+) -> Result<(String, Vec<String>), String> {
+    let id = &manifest.id;
+    let found = manifest.launchers().into_iter().find(|l| l.id.0 == *launcher);
+    let no_task = |task| format!("the launcher {launcher} of {id} has no task {task}");
+    let Some(mut found) = found else {
+        // One that the app added itself (ADR 1408). The app is given the ID
+        // and knows its own, so that a start needs no answer of bundled's.
+        let none = || format!("{id} has no launcher {launcher}");
+        let added = manifest.added_launchers().ok_or_else(none)?;
+        check_added_id(launcher)?;
+        return match task {
+            Some(task) => Err(no_task(task)),
+            None => Ok((added.program.clone(), added.arguments_of(launcher))),
+        };
+    };
+    let arguments = match task {
+        Some(task) => manifest.arguments_of(&found, task).ok_or_else(|| no_task(task))?,
+        None => std::mem::take(&mut found.arguments),
+    };
+    Ok((found.program, arguments.into_iter().map(|argument| argument.0).collect()))
 }
 
 /// The program that `choice` of `sealed` runs: in one that runs from its
@@ -1583,6 +1604,14 @@ fn start_chosen(
     env.extend(
         by.developed.filter(|developed| developed.trace.is_next()).map(|_| tracing::setting()),
     );
+    // Without an engine the app runs, and shows that there is none.
+    let web = web::wants(&sealed.manifest).then(|| {
+        let app =
+            web::App { id: &found.id, sealed, given: &given, data: &folders.own, tmp: &tmp, uid };
+        web::offer(&app)
+            .inspect_err(|why| eprintln!("bundle: {}: no web pages: {why}", found.id))
+            .ok()
+    });
     let mut argv: Vec<Vec<u8>> = vec![chosen.arg0.clone().into_bytes()];
     argv.extend(args.iter().map(|a| a.as_bytes().to_vec()));
     // Opened before the sandbox takes its slots, as reading anything is.
@@ -1606,6 +1635,8 @@ fn start_chosen(
         serial: &serial,
         keyring: served.as_ref(),
         shown: shown.as_ref(),
+        web: web.as_ref().and_then(Option::as_ref),
+        engine: None,
         run: by.run,
         developed: by.developed,
     };
@@ -1757,6 +1788,12 @@ pub struct Plan<'a> {
     /// Its way to the desktop, whose folder its view holds at
     /// [`desktop::AT`].
     pub shown: Option<&'a desktop::Shown>,
+    /// Its way to the web engine, whose folder its view holds at
+    /// [`web::AT`].
+    pub web: Option<&'a web::Offered>,
+    /// That the program is itself the web engine of an app, and what it has
+    /// of that app's.
+    pub engine: Option<&'a web::Engine>,
     /// The run authd started, for its runner.
     pub run: Option<&'a started::Run>,
     /// That the app runs from its developer's folder; none for an installed
@@ -1765,7 +1802,7 @@ pub struct Plan<'a> {
 }
 
 #[cfg(not(target_os = "radix"))]
-mod sandbox {
+pub(crate) mod sandbox {
     use std::io::BufReader;
     use std::os::unix::net::UnixStream;
 
@@ -1775,6 +1812,9 @@ mod sandbox {
     pub fn run(_plan: &Plan<'_>, _watching: Option<BufReader<UnixStream>>) -> Result<i32, String> {
         Err("bundles run on Dukovo".into())
     }
+
+    /// There is no program of a sandbox to stop.
+    pub fn end(_number: u64) {}
 }
 
 #[cfg(target_os = "radix")]
@@ -1800,7 +1840,7 @@ pub(crate) mod sandbox {
     use crate::bundles::own_domain::{self, OwnDomain};
     use crate::bundles::protocol::Answer;
     use crate::bundles::tracing::{self, Tracing};
-    use crate::bundles::{desktop, keyring, started};
+    use crate::bundles::{desktop, keyring, started, web};
     use crate::notifyd;
     use crate::proc::PROC;
     use crate::signin::{self, Spares};
@@ -1866,6 +1906,12 @@ pub(crate) mod sandbox {
         let (traced, lists) = (tracing.as_ref(), (&links[..], &fonts[..]));
         let number = build_and_start(plan, &slots, own, lists, &mut documents, traced)?;
         let trace = spares.into_last();
+        let runs = |now| {
+            if let Some(engine) = plan.engine {
+                *engine.runs.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = now;
+            }
+        };
+        runs(Some(number));
         // Before the app is followed: what it was refused is said after it.
         if let Some(run) = plan.run {
             run.runs(&plan.sealed.manifest);
@@ -1894,6 +1940,7 @@ pub(crate) mod sandbox {
         let id = plan.sealed.manifest.full_id();
         let followed = Followed::start(watching, number, plan.given.names.clone(), id, domain);
         let code = wait(number, plan.run.is_some());
+        runs(None);
         if let Some(run) = plan.run {
             run.ended();
         }
@@ -2077,6 +2124,12 @@ pub(crate) mod sandbox {
                 }
             }
         };
+        stop(number, signal);
+    }
+
+    /// Has program `number` and what it started end: SIGTERM, then SIGKILL
+    /// to each that has not ended `STOP_TIME` later, each by `signal`.
+    fn stop(number: u64, signal: impl Fn(&[u64], i32)) {
         // Each one found before any is signalled: one whose parent ends is
         // no longer found as its child.
         let mut left = tree(number);
@@ -2091,6 +2144,16 @@ pub(crate) mod sandbox {
             }
         }
         signal(&left, libc::SIGKILL);
+    }
+
+    /// Has the program `number`, which this one started and has not waited
+    /// for yet, end with what it started.
+    pub fn end(number: u64) {
+        stop(number, |processes, signal| {
+            for pid in processes.iter().filter_map(|&number| i32::try_from(number).ok()) {
+                let _ = sysapi::process::kill(pid, signal);
+            }
+        });
     }
 
     /// The links of the root and of `/system`, by their paths without the
@@ -2258,16 +2321,17 @@ pub(crate) mod sandbox {
         let _ = capability::delete(&SYS, s.scratch);
         attached.map_err(failed("attaching /tmp".into()))?;
         // Its keyring, which the runner serves, where authd is; its way
-        // to the desktop, which the window server listens at; and its way
-        // to notifyd, which takes its notifications and gives it none,
+        // to the desktop, which the window server listens at; its way to the
+        // web engine; and its way to notifyd, which takes its notifications and gives it none,
         // for an app under development only if it asks for them: each a
         // folder with a socket, to reach, not to change.
         let keyring = plan.keyring.map(|served| (served.folder(), keyring::AT));
         let desktop = plan.shown.map(|shown| (shown.folder(), desktop::AT));
+        let web = plan.web.map(|web| (web.folder(), web::AT));
         let notices = std::fs::symlink_metadata(notifyd::APPS_FOLDER)
             .is_ok()
             .then_some((notifyd::APPS_FOLDER, notifyd::APPS_AT))
-            .filter(|_| advice::may_notify(plan.developed, plan.given));
+            .filter(|_| plan.engine.is_none() && advice::may_notify(plan.developed, plan.given));
         let attach_folder = |folder: &str, at: &str| -> Result<(), String> {
             let from = folder.trim_start_matches('/');
             directory::open(&SYS, s.base, from.as_bytes(), flags, READ_ONLY, s.scratch, 0)
@@ -2276,8 +2340,11 @@ pub(crate) mod sandbox {
             let _ = capability::delete(&SYS, s.scratch);
             attached.map_err(failed(format!("attaching {folder}")))
         };
-        for (folder, at) in keyring.into_iter().chain(desktop).chain(notices) {
+        for (folder, at) in keyring.into_iter().chain(desktop).chain(web).chain(notices) {
             attach_folder(folder, at)?;
+        }
+        if let Some(pages) = plan.engine.and_then(|engine| engine.pages.as_ref()) {
+            attach_handed(s, web::PAGES, pages, false)?;
         }
         // The app's first process, by whose number bundled knows it from here
         // on, and docd what files it has.
@@ -2310,8 +2377,15 @@ pub(crate) mod sandbox {
             (startup::SLOT_RANDOM, startup::SLOT_RANDOM),
             (startup::SLOT_LOG, startup::SLOT_LOG),
         ];
+        if let Some(engine) = plan.engine {
+            let listener = sysapi::kernel::slot_of(&engine.listener);
+            shares.push((listener, startup::SLOT_FD_BASE + web::LISTENS));
+        }
         for fd in 0..3 {
-            let slot = sys::slot_of(fd);
+            let slot = match plan.engine {
+                Some(engine) if fd == 0 => sysapi::kernel::slot_of(&engine.null),
+                _ => sys::slot_of(fd),
+            };
             if capability::info(&SYS, slot).is_ok() {
                 shares.push((slot, startup::SLOT_FD_BASE + fd as u32));
             }
@@ -2727,6 +2801,19 @@ mod tests {
         assert_eq!(none, "org.example.notes has no launcher main");
         let none = launcher("list", Some("print")).unwrap_err();
         assert_eq!(none, "the launcher list of org.example.notes has no task print");
+        // One that the app added is told its ID, and has no tasks.
+        let browser = r#""entries": {"added_launchers": {
+            "program": "notes", "arguments": ["--site={id}", "-q"]}},"#;
+        let browser = manifest(browser, "{}");
+        let its = |id: &str, task: Option<&str>| {
+            choose(&browser, &Choice::Launcher { id: id.into(), task: task.map(str::to_owned) })
+        };
+        let maps = its("maps", None).unwrap();
+        assert_eq!((maps.program.as_str(), maps.runs_with), ("notes", RunsWith::Sandbox));
+        assert_eq!(maps.arguments, ["--site=maps", "-q"]);
+        assert!(its("--maps", None).is_err());
+        let none = its("maps", Some("new")).unwrap_err();
+        assert_eq!(none, "the launcher maps of org.example.notes has no task new");
         // A bundle that shows windows and names no launcher has one made.
         let made = manifest("", r#"{"display": {"need": "required"}}"#);
         let main = choose(&made, &Choice::Launcher { id: "main".into(), task: None }).unwrap();

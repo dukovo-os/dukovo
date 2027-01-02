@@ -26,7 +26,7 @@ use crate::who::App;
 /// The connections of two apps, and of the program that is the desktop.
 pub(super) const DRAW: Conn = Conn(11);
 pub(super) const PLAY: Conn = Conn(12);
-const DESKTOP: Conn = Conn(13);
+pub(super) const DESKTOP: Conn = Conn(13);
 
 const HOME: &str = "/users/dana";
 
@@ -103,7 +103,7 @@ impl World {
 
     /// A desktop comes, which is told at once that there is a list of recent
     /// files to ask for.
-    fn has_desktop(&mut self) {
+    pub(super) fn has_desktop(&mut self) {
         self.manages(DESKTOP, 1, Manage::Desktop);
         assert_eq!(self.told_app(DESKTOP, 1), [apps::Answer::Recents]);
     }
@@ -176,6 +176,19 @@ fn an_app_names_only_what_is_in_its_hands() {
     }
     assert_eq!(world.does, []);
     assert_eq!(world.service.apps.common.hands.held(|_| true).len(), 3);
+}
+
+#[test]
+fn an_apps_chooser_begins_in_a_folder_that_every_home_has() {
+    let mut world = world();
+    world.has_desktop();
+    let folder = Some(home("downloads"));
+    world.asks_app(DRAW, 1, apps::Ask::Choose(Choose { folder, ..choose("w") }));
+    assert_eq!(world.told_app(DESKTOP, 1), [apps::Answer::Chooser(1)]);
+    world.manages(ONE, 1, Manage::Choosing { chooser: 1 });
+    let told = world.told_app(ONE, 1);
+    let [apps::Answer::Choosing(choosing)] = &told[..] else { panic!("{told:?}") };
+    assert_eq!(choosing.folder, Some(home("downloads")));
 }
 
 #[test]

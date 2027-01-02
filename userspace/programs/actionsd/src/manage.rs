@@ -381,6 +381,9 @@ fn identity(which: &Which) -> Option<Identity> {
         Which::No { against: Against::Shell { shell }, .. } => {
             Some(Identity::Typed { shell: *shell })
         }
+        Which::No { against: Against::Page { app, site }, .. } => {
+            Some(Identity::Page { app: app.clone(), site: site.clone() })
+        }
         Which::No { against: Against::Boxed { boxed }, .. } => Some(Identity::Boxed(boxed.clone())),
         Which::No { against: Against::Plugin { .. } | Against::Owner { .. }, .. } => None,
     }
@@ -411,7 +414,7 @@ fn named(grants: &Grants) -> Vec<Shown> {
             let mut name = plain(&listed.client);
             if shared(low) {
                 let mark = match identity {
-                    Some(Identity::App(app)) => plain(&app.id),
+                    Some(Identity::App(app) | Identity::Page { app, .. }) => plain(&app.id),
                     Some(Identity::Typed { shell }) => format!("shell {shell}"),
                     Some(Identity::Process { process } | Identity::Plugin { process, .. }) => {
                         format!("process {process}")

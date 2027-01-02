@@ -36,6 +36,7 @@ pub mod plan;
 pub mod said;
 pub mod served;
 pub mod shared;
+pub mod sign_in;
 pub mod snapshots;
 #[cfg(all(any(target_os = "linux", target_os = "radix"), feature = "testing"))]
 pub mod testing;

@@ -48,6 +48,8 @@ pub(super) enum NoteCommand {
     Share,
 }
 
+crate::command::shows_standard!(NoteCommand);
+
 impl Commands for NoteCommand {
     fn id(&self) -> &'static str {
         match self {
@@ -1198,6 +1200,8 @@ struct Named;
 #[derive(Clone, Debug, PartialEq)]
 struct Open(&'static str);
 
+crate::command::shows_standard!(Open);
+
 impl Commands for Open {
     fn id(&self) -> &'static str {
         "list.open-menu"
@@ -1273,6 +1277,8 @@ fn a_context_menu_with_no_entries_leaves_the_press_to_what_is_around_it() {
 /// An item with a shortcut of the Super key.
 #[derive(Clone, Debug, PartialEq)]
 struct Files;
+
+crate::command::shows_standard!(Files);
 
 impl Commands for Files {
     fn id(&self) -> &'static str {

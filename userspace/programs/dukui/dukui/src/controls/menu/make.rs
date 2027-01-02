@@ -6,6 +6,7 @@
 //! `heading`, `submenu` and `submenu!`, the `Menu` and `MenuBar` that hold them, the menu
 //! macros that take `Option`s of entries, and the standard menus.
 
+use std::any::Any;
 use std::marker::PhantomData;
 use std::ops::RangeInclusive;
 use std::rc::Rc;
@@ -273,53 +274,25 @@ impl<C> MenuBar<C> {
     }
 }
 
-/// What `item` takes as a command: one of the component's commands, or
-/// a standard one, which goes to the nearest offer (section 9.8). `M`
-/// tells the two apart and is never named.
-#[diagnostic::on_unimplemented(
-    message = "`{Self}` cannot be a menu item of `{C}`",
-    note = "the group of the command must be one the component's commands `uses`"
-)]
-pub trait MenuCommand<C, M> {
-    /// The entry.
-    #[doc(hidden)]
-    fn into_spec(self) -> Specs;
-}
-
-/// Marks a command of the component's own groups.
-#[doc(hidden)]
-pub struct OwnCommand;
-
-/// Marks a standard command.
-#[doc(hidden)]
-pub struct StandardCommand;
-
-impl<C: Uses<G>, G: Commands> MenuCommand<C, OwnCommand> for G {
-    fn into_spec(self) -> Specs {
-        Specs(vec![Spec::Command {
-            act: Act::new(Rc::new(self), C::route()),
+/// An item that sends `command`, with the label, icon and shortcut the
+/// command has. A standard command goes to the nearest offer (section 9.8).
+pub fn item<C, G>(command: G) -> Entry<C>
+where
+    C: Uses<G>,
+    G: Commands,
+{
+    let spec = match (&command as &dyn Any).downcast_ref::<Standard>() {
+        Some(standard) => Spec::Standard { standard: *standard, state: None, label: None },
+        None => Spec::Command {
+            act: Act::new(Rc::new(command), C::route()),
             label: None,
             check: Check::None,
             beside: None,
             state: None,
             own: Rc::default(),
-        }])
-    }
-}
-
-impl<C> MenuCommand<C, StandardCommand> for Standard {
-    fn into_spec(self) -> Specs {
-        Specs(vec![Spec::Standard { standard: self, state: None, label: None }])
-    }
-}
-
-/// An item that sends `command`, with the label, icon and shortcut the
-/// command has. A standard command goes to the nearest offer.
-pub fn item<C, G, M>(command: G) -> Entry<C>
-where
-    G: MenuCommand<C, M>,
-{
-    Entry::of(command.into_spec().0)
+        },
+    };
+    Entry::of(vec![spec])
 }
 
 /// An item with a check mark for a `bool`: `make` gives the command that

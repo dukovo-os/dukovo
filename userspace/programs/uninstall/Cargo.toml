@@ -17,6 +17,8 @@ sysapi = { path = "../sysapi" }
 
 [dev-dependencies]
 dukui = { path = "../dukui/dukui", features = ["testing"] }
+# The line that removes an added launcher, as bundled reads it.
+launchers = { path = "../launchers" }
 
 [lints]
 workspace = true

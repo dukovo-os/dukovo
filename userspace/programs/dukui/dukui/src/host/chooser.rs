@@ -2,13 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! What the app host passes between the window shown and the runtime's
-//! choosers (`runtime/chooser.rs`).
+//! choosers (`runtime/chooser.rs`) and sign-ins (`runtime/sign_in.rs`).
 
 use dukui_platform::Platform;
 
-#[cfg(feature = "testing")]
-use super::AppHost;
-use super::{Common, WindowHost};
+use super::{AppHost, Common, WindowHost};
 #[cfg(feature = "testing")]
 use crate::chain::DialogKind;
 #[cfg(feature = "testing")]
@@ -29,9 +27,25 @@ impl WindowHost {
     /// The window server named the window: `handle`.
     pub(super) fn exported<P: Platform>(&mut self, app: &mut Common<P>, handle: String) {
         let env = self.tree.env();
-        app.runtime.choose_over(self.root, handle, &|text| env.text(text));
+        app.runtime.choose_over(self.root, handle.clone(), &|text| env.text(text));
+        app.runtime.sign_in_over(self.root, handle);
         // DukUI's own chooser shows if the desktop's could not be asked for.
         self.show_view(app);
+    }
+}
+
+impl<P: Platform> AppHost<P> {
+    /// Asks for the name for other programs of the window that a sign-in is
+    /// to open over.
+    pub(super) fn ask_for_sign_in(&mut self) {
+        let Some(root) = self.app.runtime.sign_in_wanted(self.app.outbox.is_some()) else { return };
+        let window = self.windows.iter().find(|window| window.root == root && window.open);
+        let Some(window) = window else {
+            return self.app.runtime.sign_in_failed(&"its window is not open");
+        };
+        if let Err(error) = self.app.platform.export(window.asking().unwrap_or(window.id)) {
+            self.app.runtime.sign_in_failed(&error);
+        }
     }
 }
 

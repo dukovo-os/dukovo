@@ -224,7 +224,8 @@ impl StandIn {
     }
 
     /// The person chooses `files` in the chooser that is open or the next
-    /// one, or docd refuses it.
+    /// one, or docd refuses it. For a sign-in the first of them is what is
+    /// added to the callback, and none is that the person canceled it.
     pub(crate) fn choose(&self, files: Choice) {
         self.shared.known().chosen = Some(files);
         self.shared.chosen.notify_all();
@@ -360,6 +361,13 @@ impl Shared {
                 let none = Answer::Refused(Refused::Failed(Why::Missing));
                 (if is_there { Answer::Ok } else { none }, vec![])
             }
+            apps::Ask::SignIn(sign_in) => match self.chosen(link)? {
+                Ok(files) => {
+                    let added = files.first().map(|added| added.to_string_lossy().into_owned());
+                    (Answer::SignedIn(added.map(|added| sign_in.callback + &added)), vec![])
+                }
+                Err(why) => (Answer::Refused(why), vec![]),
+            },
             // docd knows an app's files by what is in its hands.
             apps::Ask::Show { file, .. } if Path::new(&file).starts_with(&self.documents) => {
                 (Answer::Ok, vec![])

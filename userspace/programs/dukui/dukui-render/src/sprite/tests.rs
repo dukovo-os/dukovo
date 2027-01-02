@@ -43,6 +43,47 @@ fn its_pixels_are_made_once_and_a_copy_shares_them() {
     assert_eq!(copy.texels(2, level).map(|texels| texels.width), Some(4));
 }
 
+#[test]
+fn a_sprite_of_pixels_shows_them_as_they_are() {
+    let (blue, half_red) = ([255, 0, 0, 255], [0, 0, 128, 128]);
+    let rows = [[blue, half_red].concat(), [half_red, blue].concat(), [blue, blue].concat()];
+    let made = |size| Sprite::from_rows(size, 2.0, rows.iter().map(Vec::as_slice));
+    let sprite = made((2, 3)).unwrap();
+    assert_eq!((sprite.pixels(), sprite.size()), ((2, 3), Size::new(1.0, 1.5)));
+    let level = Renderer::new().level();
+    let texels = sprite.texels(0, level).unwrap();
+    assert!(!texels.opaque);
+    assert_eq!(texels.row(1), [[0; 4], [0, 0, 255, 255], [128, 0, 0, 128], [0; 4]]);
+
+    // Drawn where its pixels lie on the target's, it is copied.
+    let mut scene = Scene::new(2.0);
+    let all = Rect::new(Point::new(0.0, 0.0), Size::new(4.0, 4.0));
+    Painter::new(&mut scene, all).sprite(&sprite, Pose::from_corner(Point::new(1.0, 1.0)));
+    let mut pixels = vec![0; 8 * 8 * 4];
+    let mut target = Pixels::new(&mut pixels, 8, 8, 32).unwrap();
+    Renderer::new().draw(&scene, &mut target, None, &CallingThread);
+    let pixel = |x: usize, y: usize| &pixels[(y * 8 + x) * 4..][..4];
+    assert_eq!((pixel(2, 2), pixel(3, 2)), (&[0, 0, 255, 255][..], &[128, 0, 0, 128][..]));
+    assert_eq!((pixel(1, 2), pixel(4, 2), pixel(2, 5)), (&[0; 4][..], &[0; 4][..], &[0; 4][..]));
+
+    // Halved, it is the average of its own.
+    sprite.make(1, &Renderer::new(), &CallingThread);
+    assert_eq!(sprite.texels(1, level).unwrap().row(1)[1], [64, 0, 128, 192]);
+}
+
+#[test]
+fn rows_that_are_no_picture_make_none() {
+    let row = [0_u8; 8];
+    let of = |size, rows: usize| Sprite::from_rows(size, 1.0, std::iter::repeat_n(&row[..], rows));
+    assert!(of((2, 3), 3).is_some());
+    for (size, rows) in [((2, 3), 2), ((2, 3), 4), ((3, 3), 3), ((1, 3), 3), ((0, 0), 0)] {
+        assert!(of(size, rows).is_none(), "{size:?} of {rows} rows");
+    }
+    // A color brighter than its alpha allows is held to it.
+    let sprite = Sprite::from_rows((1, 1), 1.0, [&[255, 9, 100, 64][..]]).unwrap();
+    assert_eq!(sprite.texels(0, Level::fallback()).unwrap().row(1)[1], [64, 9, 64, 64]);
+}
+
 /// A golden image looks the same whatever drew its sprites before it.
 #[test]
 fn a_renderer_with_no_instructions_of_the_machine_has_pixels_of_its_own() {

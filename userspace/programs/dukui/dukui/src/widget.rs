@@ -28,6 +28,7 @@
 //! ([`Constraints`]), the lengths an element asks for ([`Length`]) and the
 //! text input's types, which layouts of an app's own and fields name.
 
+pub(crate) mod clicks;
 mod constraints;
 mod custom;
 mod cx;
@@ -371,12 +372,16 @@ pub(crate) trait AnyWidget: Any {
         false
     }
 
-    /// Whether it takes the key at `code` while it has the focus before any
-    /// shortcut, menu or surface of the window's does, as a game's view
-    /// does. What the window server has for itself stays its own.
-    fn captures(&self, _code: KeyCode) -> bool {
+    /// Whether it takes `key` while it has the focus before any shortcut,
+    /// menu or surface of the window's does, as a game's view does. What the
+    /// window server has for itself stays its own.
+    fn captures(&self, _key: &dukui_platform::KeyEvent) -> bool {
         false
     }
+
+    /// Tab brings it the focus, or with `backward` Shift and Tab: for a
+    /// widget with stops of its own that no element is, as a web page has.
+    fn tab_comes(&mut self, _backward: bool) {}
 
     /// What a game's view and its loop share.
     fn game(&self) -> Option<&Arc<Link>> {

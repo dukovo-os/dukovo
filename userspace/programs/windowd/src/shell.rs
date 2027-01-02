@@ -106,6 +106,7 @@ use window_frame::{Bar, Edge, Rect};
 
 use crate::access;
 use crate::activation::Forward;
+use crate::added_launchers::{self, AddedLaunchers};
 use crate::answers::Answers;
 use crate::appearance::{self, Appearance};
 use crate::capture::{self, Captures};
@@ -219,6 +220,8 @@ pub struct Shell {
     /// must arrive.
     _frame_clocks: GlobalId,
     _global_shortcuts: GlobalId,
+    /// Kept for as long as apps may add launchers to the menus.
+    _added_launchers: GlobalId,
     _permissions: GlobalId,
     /// Kept for as long as apps may capture a screen or a window.
     _capture: GlobalId,
@@ -318,6 +321,8 @@ pub struct Shell {
     pub went_elsewhere: bool,
     /// The shortcuts that work from anywhere.
     pub shortcuts: Shortcuts,
+    /// The launchers that apps add to the menus.
+    pub added_launchers: AddedLaunchers,
     /// What apps may while they run, and the questions for it.
     pub permissions: Permissions,
     /// What apps capture.
@@ -387,6 +392,7 @@ impl Shell {
             _screen_numbers: numbers::offer(display),
             _frame_clocks: frame_clock::offer(display),
             _global_shortcuts: global_shortcuts::offer(display),
+            _added_launchers: added_launchers::offer(display),
             _permissions: permissions::offer(display),
             _capture: capture::offer(display),
             _consent: consent::offer(display),
@@ -417,6 +423,7 @@ impl Shell {
             cards: Cards::new(0),
             went_elsewhere: false,
             shortcuts: Shortcuts::new(display, keys::typing(keymap::DEFAULT)),
+            added_launchers: AddedLaunchers::new(display),
             permissions: Permissions::new(display),
             captures: Captures::new(display),
             typed: Typed::new(display),
@@ -1113,13 +1120,7 @@ impl Shell {
             && self.windows.frame_shows(&window)
             && self.windows.takes_keys_as_it_shows(&window, self.active.as_ref())
         {
-            // A menu of the desktop's that the person types in, or just
-            // opened, keeps the keyboard, and the window has it after.
-            if self.menu_has_keys() || self.menu_is_to_have_keys() {
-                self.work_in(Some(&window));
-            } else {
-                self.focus(Some(&window));
-            }
+            self.works_in_or_after_a_menu(&window, asked == Some(Forward::Chosen));
         }
         self.changed.windows = true;
     }

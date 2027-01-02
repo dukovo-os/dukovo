@@ -26,7 +26,6 @@ pub use editor::{
     CodeEditor, Decoration, Decorations, Diagnostic, Diagnostics, Editor, Folds, GutterMark,
     GutterMarks, Indent, Severity, code_editor, text_editor,
 };
-pub(crate) use input::Clicks;
 pub use line::{Field, combo_field, password_field, search_field, text_area, text_field};
 pub(crate) use number::Glyphs;
 pub use number::{NumberField, number_field, stepper};

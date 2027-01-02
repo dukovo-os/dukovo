@@ -21,6 +21,7 @@ mod build_cache;
 mod bundles;
 mod catalog;
 mod catalog_pr;
+mod comes_with;
 mod config;
 mod corpus;
 mod deploy;

@@ -48,21 +48,21 @@ fn uses(wants: Uses, marks: &[u64]) -> Held {
     Held::Marked { wants, address: None, marks: marks.to_vec() }
 }
 
-fn yes(says: &Shown) -> ToldApp {
+pub(super) fn yes(says: &Shown) -> ToldApp {
     ToldApp::Yes { to: says.digest() }
 }
 
-fn no(told: &Told) -> ToldApp {
+pub(super) fn no(told: &Told) -> ToldApp {
     ToldApp::No { why: told.to_string() }
 }
 
 impl World {
-    fn app_asks(&mut self, link: Link, ask: u64, held: Held) {
+    pub(super) fn app_asks(&mut self, link: Link, ask: u64, held: Held) {
         self.app_says(link, FromApp::Ask(Ask { ask, follows: None, held }));
     }
 
     /// What the app heard of the cards it asked for.
-    fn app_is_answered(&mut self, link: Link) -> Vec<(u64, ToldApp)> {
+    pub(super) fn app_is_answered(&mut self, link: Link) -> Vec<(u64, ToldApp)> {
         self.take(|does| match does {
             Does::Tell { link: to, message: ToApp::Answered { ask, answer } } if *to == link => {
                 Some((*ask, answer.clone()))
@@ -71,7 +71,7 @@ impl World {
         })
     }
 
-    fn cards_logged(&self) -> Vec<(By, String, Answered)> {
+    pub(super) fn cards_logged(&self) -> Vec<(By, String, Answered)> {
         let cards = self.log().into_iter().filter_map(|record| match record.what {
             What::Card { asked, answer } => Some((record.by, asked, answer)),
             _ => None,

@@ -17,7 +17,10 @@
 //! profile added, running. The profile also wrote the server preset: jobs
 //! that run signed out, the performance profile of a virtual machine,
 //! updates that stage by themselves and restart at 03:30, and
-//! dukovo-check's daily run, which the installed system has.
+//! dukovo-check's daily run, which the installed system has. The bundle
+//! that came with the system on the stick is installed too, with the
+//! permission its list gives and nobody asked, the one for the desktop is
+//! not, and what alice then removes stays away (ADR 1407).
 
 use std::process::Command;
 
@@ -27,7 +30,7 @@ use super::super::*;
 
 pub const CASE: Case = Case {
     name: "install-uefi",
-    about: "The live system installs Dukovo onto a blank disk under UEFI from an answers file: guided layout, signed release copied and checked, the boot manager and GRUB, settings and accounts; the host's fsck.fat and btrfs check find the disk sound, and it then boots alone, where alice signs in and finds the install's settings and the Server profile's preset: jobs that run signed out, the vm-guest tune profile, unattended updates at 03:30 and the daily check",
+    about: "The live system installs Dukovo onto a blank disk under UEFI from an answers file: guided layout, signed release copied and checked, the boot manager and GRUB, settings and accounts; the host's fsck.fat and btrfs check find the disk sound, and it then boots alone, where alice signs in and finds the install's settings and the Server profile's preset: jobs that run signed out, the vm-guest tune profile, unattended updates at 03:30 and the daily check; a bundle that comes with the system is installed too, and stays away once removed",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // The live menu entry has its own flags, `live` and
@@ -176,7 +179,28 @@ pub fn installed(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     )?;
     vm.expect_screen(&["console: 1"])?;
     preset(vm)?;
+    came_with(vm)?;
     power_off(vm)
+}
+
+/// What came with the system on the stick (ADR 1407): bundled installed the
+/// bundle for every computer as it first started, with the permission that
+/// the system's list gives, so its program runs and nobody is asked; a server
+/// did not get the one for the desktop. Removed, the bundle stays away when
+/// bundled starts again.
+fn came_with(vm: &mut Vm) -> Result<(), String> {
+    vm.expect_anywhere("bundled: comes with the system: installed org.example.arrives 1.0.0, for everyone")?;
+    answer_prompt(vm, "$", "clear; arrives")?;
+    vm.expect_screen(&["/users/alice/downloads", "arrived"])?;
+    answer_prompt(vm, "$", "clear; echo \"desk\"\": $(bundle list | grep -c org.example.desk)\"")?;
+    vm.expect_screen(&["desk: 0"])?;
+    let elevated = |line: &str| format!("clear; echo '{PASSWORD}' | elevate -S {line}");
+    answer_prompt(vm, "$", &elevated("bundle remove --for-everyone org.example.arrives"))?;
+    vm.expect_screen(&["removed org.example.arrives"])?;
+    answer_prompt(vm, "$", &elevated("service bundled restart"))?;
+    vm.expect("bundled: 0 bundles installed; answering at ")?;
+    answer_prompt(vm, "$", "clear; echo \"back\"\": $(bundle list | grep -c org.example.arrives)\"")?;
+    vm.expect_screen(&["back: 0"])
 }
 
 /// The Server profile's preset, as the install wrote it (the handbook's

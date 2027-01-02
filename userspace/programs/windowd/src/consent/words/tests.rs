@@ -58,9 +58,11 @@ fn part(part: &Part) -> Vec<String> {
         Part::Who { words, tag, .. } => {
             tag.map_or_else(|| words.plain(), |tag| format!("({tag}) {}", words.plain()))
         }
-        Part::Sentence(words) | Part::Action(words) | Part::Text(words) | Part::Quiet(words) => {
-            words.plain()
-        }
+        Part::Pictured { words, .. }
+        | Part::Sentence(words)
+        | Part::Action(words)
+        | Part::Text(words)
+        | Part::Quiet(words) => words.plain(),
         Part::Quote { whose, words } => format!("{whose} “{words}”"),
         Part::Line { label, value } => format!("{label}: {value}"),
         Part::Flag { warns, words } => {
@@ -115,6 +117,15 @@ fn a_first_card_says_who_asks_before_what_it_asks() {
         written(plugin, Asks::Use { rule })[..2],
         ["Web search, a plug-in of Mail", "It wants to use your apps with an AI client."]
     );
+    let page = |site: &str| Client::Page { app: app("Scanner"), site: site.to_owned() };
+    let link = || Asks::Link { address: "https://example.org/".to_owned() };
+    for (site, who) in [
+        ("https://partner.example", "A page in Scanner: partner.example"),
+        ("http://partner.example", "A page in Scanner: http://partner.example"),
+        ("", "A page in Scanner"),
+    ] {
+        assert_eq!(written(page(site), link())[..2], [who, "The page wants to open this address:"]);
+    }
     let boxed = Client::Boxed {
         program: "agent".to_owned(),
         name: "Code".to_owned(),
@@ -699,6 +710,7 @@ fn every_card() -> Vec<Card> {
             command: mine("agent"),
         },
         Client::Plugin { app: app("Mail"), name: mine("Search") },
+        Client::Page { app: app("Mail"), site: mine("https://site") },
         Client::Boxed { program: mine("agent"), name: mine("Code"), path: mine("/path") },
         Client::Remote {
             user: mine("ops"),
@@ -796,6 +808,7 @@ fn no_text_of_a_program_s_reads_as_the_card_s_own_words() {
         for part in worded(&card, &[], true).sheet.parts {
             let own = match &part {
                 Part::Who { words, .. }
+                | Part::Pictured { words, .. }
                 | Part::Sentence(words)
                 | Part::Text(words)
                 | Part::Quiet(words)

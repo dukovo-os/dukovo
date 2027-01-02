@@ -55,6 +55,7 @@ use std::any::Any;
 use std::mem;
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::Duration;
 
 use dukui_platform::{
     Button, CursorShape, DragEvent, DragOut, Incoming, Modifiers, Platform, PointerEvent,
@@ -66,7 +67,8 @@ use crate::clipboard::ClipboardData;
 use crate::command::Route;
 use crate::controls::badge;
 use crate::drag::{
-    DataKind, DragData, Dragging, DropOperation, DropSpec, Landed, Secondary, Wanted,
+    AcceptSource, Begun, DataKind, DragData, Dragging, DropOperation, DropSpec, Landed, Secondary,
+    Wanted,
 };
 use crate::element::{Act, Element, Node};
 use crate::ids::{Address, InstanceId};
@@ -97,6 +99,9 @@ pub(super) struct Drag {
     /// A press of the secondary button that may still begin a drag, which
     /// the widgets are given when the button comes up instead.
     held_back: Option<Event>,
+    /// The target whose `.accepts` was asked last, and that, which hears when
+    /// the drag leaves it.
+    asked: Option<(u64, Rc<dyn AcceptSource>)>,
 }
 
 #[derive(Default)]
@@ -269,12 +274,29 @@ struct Waiting {
     landed: Landed,
     name: Option<String>,
     made: Receiver<std::io::Result<ClipboardData>>,
+    /// What hears that the data never came, where the target has one.
+    asked: Option<Rc<dyn AcceptSource>>,
 }
 
 impl Drag {
     /// Whether a drag is under way.
     pub(super) fn dragging(&self) -> bool {
         matches!(self.state, State::Dragging(_))
+    }
+
+    /// The target numbered `target` is asked through `accepts` now.
+    fn asks(&mut self, target: u64, accepts: &Rc<dyn AcceptSource>) {
+        if self.asked.as_ref().is_some_and(|(asked, _)| *asked != target) {
+            self.leave_target();
+        }
+        self.asked = Some((target, Rc::clone(accepts)));
+    }
+
+    /// The drag is not over the target that was asked last any more.
+    fn leave_target(&mut self) {
+        if let Some((_, accepts)) = self.asked.take() {
+            accepts.left();
+        }
     }
 
     /// How many drops wait for their data.
@@ -547,11 +569,11 @@ impl WindowHost {
         }
     }
 
-    /// Drops `paths` from outside the app on the element at `at`, in the
+    /// Holds `paths` from outside the app over the element at `at`, in the
     /// window's logical pixels, as a file manager's drag does: the files
-    /// are copies, and no element of the window is told how it ended.
+    /// are copies, and no element of the window is told how it ends.
     #[cfg(feature = "testing")]
-    pub(crate) fn drop_files<P: Platform>(
+    pub(crate) fn hold_files<P: Platform>(
         &mut self,
         app: &mut Common<P>,
         at: Point,
@@ -564,6 +586,11 @@ impl WindowHost {
         session.carrier = Carrier::PointerAlone;
         self.drag.state = State::Dragging(Box::new(session));
         self.drag_moved(app, at, Modifiers::default());
+    }
+
+    /// Lets go of what [`WindowHost::hold_files`] holds.
+    #[cfg(feature = "testing")]
+    pub(crate) fn drop_held<P: Platform>(&mut self, app: &mut Common<P>) {
         self.drop_here(app);
     }
 
@@ -663,19 +690,76 @@ impl WindowHost {
         self.drag.held_back = None;
         let count = data.how_many();
         let rows = (&source[..], part.as_deref(), keys.as_deref());
-        let (preview, grab) = self.show_preview(app, &view, rows, count, (at, press.grab));
+        let shown = self.show_preview(app, &view, rows, count, (at, press.grab));
         let mut session = Session::new(self.root, view, data, at);
         session.home = dragging.reorder.and_then(|_| self.tree.node_ref(&source));
-        (session.source, session.keys) = (source, keys);
-        (session.preview, session.grab, session.button) = (preview, grab, press.button);
+        (session.source, session.keys, session.button) = (source, keys, press.button);
+        self.begin_session(app, session, shown, event.modifiers);
+        true
+    }
+
+    /// Begins `drag`, which the widget numbered `serial` has the person drag
+    /// out of it, if their press is still on it and drags nothing yet.
+    pub(super) fn begin_drag<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        serial: u64,
+        drag: Begun,
+    ) {
+        let Some(mut data) = drag.data.borrow_mut().take() else { return };
+        let place = self.pointer.pressed_place(self.tree.env().text_size);
+        let is_free = matches!(self.drag.state, State::Idle | State::Pressed(_));
+        let (Some((at, modifiers)), Some(view), Some(source), true) =
+            (place, self.view.clone(), self.tree.path_of_serial(serial), is_free)
+        else {
+            data.take_done(None);
+            return;
+        };
+        self.drag.state = State::Idle;
+        let moved = self.pointer.held_moved((at, Duration::ZERO), modifiers, Default::default());
+        if let Some((chain, cancel)) = self.pointer.give_up_press(&moved) {
+            let sent = self.tree.deliver(&self.tree.find_all(&chain), &cancel).sent;
+            self.send(app, &sent);
+        }
+        let shown = match drag.picture {
+            Some(node) => {
+                let preview = Preview { node, size: None };
+                let grab = self.show_in_hand(&preview, 1, (at, drag.grab));
+                (Some(preview), grab)
+            }
+            None => (None, Point::default()),
+        };
+        let mut session = Session::new(self.root, view, data, at);
+        session.source = source;
+        self.begin_session(app, session, shown, modifiers);
+    }
+
+    /// `session` is under way, with what it shows at the pointer, and where
+    /// in that the pointer is.
+    fn begin_session<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        mut session: Session,
+        (preview, grab): (Option<Preview>, Point),
+        modifiers: Modifiers,
+    ) {
+        let (at, count) = (session.pointer, session.data.how_many());
+        (session.preview, session.grab) = (preview, grab);
         self.drag.state = State::Dragging(Box::new(session));
         let started = Text::message("dukui-drag-started").arg("count", count);
         let words = self.tree.env().text(&started);
         self.tree.say(words, Politeness::Assertive);
-        if !self.hand_to_desktop(app, event.modifiers) {
-            self.drag_moved(app, at, event.modifiers);
+        if !self.hand_to_desktop(app, modifiers) {
+            self.drag_moved(app, at, modifiers);
         }
-        true
+    }
+
+    /// The place under the pointer is asked again, as what a target there
+    /// answers is another now.
+    pub(super) fn drag_asks_again<P: Platform>(&mut self, app: &mut Common<P>) {
+        let State::Dragging(session) = &self.drag.state else { return };
+        let (at, modifiers) = (session.pointer, session.modifiers);
+        self.ask_place(app, at, modifiers, false);
     }
 
     /// Shows what is dragged at the pointer, at `at` with the press `grab`
@@ -750,9 +834,11 @@ impl WindowHost {
         let Some((over, operation)) =
             over.and_then(|over| over.operation.map(|operation| (over, operation)))
         else {
+            self.drag.leave_target();
             self.end_drag(app, *session);
             return;
         };
+        let asked = self.drag.asked.take().map(|(_, asked)| asked);
         // What a rest opened of the target stays open with what was
         // dropped there.
         self.close_sprung(app, &mem::take(&mut session.sprung), true);
@@ -776,7 +862,7 @@ impl WindowHost {
         };
         let name = self.tree.name_at(&over.named);
         if session.data.needs_later(&wanted) {
-            self.make_later(app, *session, (&over.path, spec), (wanted, landed), name);
+            self.make_later(app, *session, (&over.path, spec, asked), (wanted, landed), name);
             return;
         }
         self.serve(
@@ -904,7 +990,7 @@ impl WindowHost {
         &mut self,
         app: &mut Common<P>,
         mut session: Session,
-        (target, spec): (&[usize], DropSpec),
+        (target, spec, answers): (&[usize], DropSpec, Option<Rc<dyn AcceptSource>>),
         (wanted, landed): (Vec<DataKind>, Landed),
         name: Option<String>,
     ) {
@@ -938,6 +1024,7 @@ impl WindowHost {
             landed,
             name,
             made,
+            asked: answers,
         });
     }
 
@@ -956,7 +1043,7 @@ impl WindowHost {
                     let failed = Text::message("dukui-drag-not-made");
                     self.drag_failed(
                         app,
-                        waiting.data,
+                        (waiting.data, waiting.asked),
                         (waiting.root, &waiting.view, &waiting.source),
                         &failed,
                     );
@@ -983,7 +1070,7 @@ impl WindowHost {
                     let failed = Text::message("dukui-drag-gone");
                     self.drag_failed(
                         app,
-                        waiting.data,
+                        (waiting.data, waiting.asked),
                         (waiting.root, &waiting.view, &waiting.source),
                         &failed,
                     );
@@ -993,7 +1080,7 @@ impl WindowHost {
                     let failed = Text::message("dukui-drag-failed").arg("reason", reason(&error));
                     self.drag_failed(
                         app,
-                        waiting.data,
+                        (waiting.data, waiting.asked),
                         (waiting.root, &waiting.view, &waiting.source),
                         &failed,
                     );
@@ -1003,14 +1090,18 @@ impl WindowHost {
     }
 
     /// A drop whose data could not be made: the reader hears `why`, and
-    /// the source is told nothing was dropped.
+    /// the source is told nothing was dropped, as is the target, which `asked`
+    /// answered for.
     fn drag_failed<P: Platform>(
         &mut self,
         app: &mut Common<P>,
-        mut data: DragData,
+        (mut data, asked): (DragData, Option<Rc<dyn AcceptSource>>),
         source: (InstanceId, &Rc<Node>, &[usize]),
         why: &Text,
     ) {
+        if let Some(asked) = asked {
+            asked.left();
+        }
         let words = self.tree.env().text(why);
         self.tree.say(words, Politeness::Assertive);
         self.tell_source(app, &mut data, source, None);
@@ -1029,6 +1120,7 @@ impl WindowHost {
         self.tree.set_drop_highlight(None);
         self.tree.clear_drag_preview();
         self.set_cursor(app, CursorShape::Default);
+        self.drag.leave_target();
         Some(session)
     }
 
@@ -1168,6 +1260,7 @@ impl WindowHost {
         self.tree.set_drop_highlight(None);
         self.tree.clear_drag_preview();
         (session.over, session.rest, session.edge) = (None, None, None);
+        self.drag.leave_target();
         self.close_sprung(app, &mem::take(&mut session.sprung), false);
         Some(session)
     }

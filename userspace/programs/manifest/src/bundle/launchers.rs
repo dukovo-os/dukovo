@@ -37,6 +37,14 @@ pub const ARGUMENT_MAX: usize = 256;
 /// The most characters of a launcher's ID, which is one word.
 pub const ID_MAX: usize = 32;
 
+/// The most characters of the ID of a launcher that an app adds itself: an
+/// app names them after what they open, and has longer names for that.
+pub const ADDED_ID_MAX: usize = 64;
+
+/// What stands for the ID of the launcher in an argument of
+/// [`AddedLaunchers`].
+pub const ID_SLOT: &str = "{id}";
+
 /// The most characters of a launcher's or a task's name, which a menu
 /// shows on one line.
 pub const NAME_MAX: usize = 40;
@@ -91,10 +99,7 @@ text!(
 ///
 /// When `id` is not one word, saying what one is.
 pub fn check_launcher_id(id: &str) -> Result<(), String> {
-    let fits = (1..=ID_MAX).contains(&id.len())
-        && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        && !id.starts_with('-');
-    if fits {
+    if is_word(id, ID_MAX) {
         Ok(())
     } else {
         Err(format!(
@@ -105,8 +110,39 @@ pub fn check_launcher_id(id: &str) -> Result<(), String> {
     }
 }
 
-/// A name with characters that nobody sees could pass for another app's.
-pub(super) fn check_name(text: &str) -> Result<(), String> {
+/// Checks the ID of a launcher that an app adds itself (ADR 1408), which has
+/// the letters of any launcher's.
+///
+/// # Errors
+///
+/// When `id` is not one word, saying what one is.
+pub fn check_added_id(id: &str) -> Result<(), String> {
+    if is_word(id, ADDED_ID_MAX) {
+        Ok(())
+    } else {
+        Err(format!(
+            "`{}` is not the id of a launcher that an app adds: one word of lowercase letters, \
+             digits and `-`, at most {ADDED_ID_MAX}, starting with a letter or a digit",
+            id.escape_debug()
+        ))
+    }
+}
+
+/// Whether `id` is one word of at most `most` lowercase letters, digits and
+/// '-'.
+fn is_word(id: &str, most: usize) -> bool {
+    (1..=most).contains(&id.len())
+        && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !id.starts_with('-')
+}
+
+/// Checks the name of a launcher. One with characters that nobody sees could
+/// pass for another app's.
+///
+/// # Errors
+///
+/// When `text` is no such name, saying what is wrong.
+pub fn check_name(text: &str) -> Result<(), String> {
     check_line(text, NAME_MAX)?;
     if hides_characters(text) {
         return Err(format!("`{}` holds a character that does not show", text.escape_debug()));
@@ -155,6 +191,54 @@ pub struct Entries {
     /// The keys it asks to have everywhere, at most
     /// [`SHORTCUTS_MAX`](super::adds::SHORTCUTS_MAX).
     pub shortcuts: Vec<Shortcut>,
+    /// How the launchers start that the app adds while it runs; an app
+    /// without it adds none.
+    pub added_launchers: Option<AddedLaunchers>,
+}
+
+/// How the launchers start that an app adds itself, each of which the
+/// person agrees to (ADR 1408): a browser has one for each web app.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[cfg_attr(feature = "schema", derive(JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct AddedLaunchers {
+    /// The program they start, one of the bundle's by name.
+    pub program: String,
+    /// The arguments after the program's name. One of them holds `{id}`,
+    /// where the launcher's ID goes.
+    pub arguments: Vec<Argument>,
+}
+
+impl AddedLaunchers {
+    /// The arguments that start the launcher `id`.
+    #[must_use]
+    pub fn arguments_of(&self, id: &str) -> Vec<String> {
+        self.arguments.iter().map(|argument| argument.0.replacen(ID_SLOT, id, 1)).collect()
+    }
+
+    /// Each thing that is wrong, with the field it is in. `program` is one of
+    /// the manifest's when `is_program` says so.
+    fn problems(&self, is_program: bool) -> Vec<(&'static str, String)> {
+        let mut errors = Vec::new();
+        if !is_program {
+            let program = &self.program;
+            errors.push((
+                "program",
+                format!("added launchers run {program}, which programs does not name"),
+            ));
+        }
+        if self.arguments.len() > ARGUMENTS_MAX {
+            let most = format!("added launchers give at most {ARGUMENTS_MAX} arguments");
+            errors.push(("arguments", most));
+        }
+        let slots: usize =
+            self.arguments.iter().map(|argument| argument.0.matches(ID_SLOT).count()).sum();
+        if slots != 1 {
+            let once = format!("one argument of added launchers holds {ID_SLOT}, and once");
+            errors.push(("arguments", once));
+        }
+        errors
+    }
 }
 
 /// An app as the desktop's menus show it.
@@ -300,6 +384,19 @@ impl Manifest {
                 fail(&here(&below), why);
             }
         }
+        if let Some(added) = &entries.added_launchers {
+            let is_program = self.programs.iter().any(|(name, _)| *name == added.program);
+            for (field, why) in added.problems(is_program) {
+                fail(&[Key("entries"), Key("added_launchers"), Key(field)], why);
+            }
+        }
+    }
+
+    /// How the launchers start that the bundle's app adds itself, if it may
+    /// add any (ADR 1408).
+    #[must_use]
+    pub fn added_launchers(&self) -> Option<&AddedLaunchers> {
+        self.entries.as_ref()?.added_launchers.as_ref()
     }
 
     /// The bundle's launchers (ADR 1203), each with its name, summary and

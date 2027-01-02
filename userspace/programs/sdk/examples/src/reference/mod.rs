@@ -38,6 +38,7 @@ mod system;
 mod tasks;
 mod testing;
 mod time;
+mod web;
 mod widgets;
 mod windows;
 mod words;

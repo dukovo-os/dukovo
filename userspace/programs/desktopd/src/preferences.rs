@@ -216,7 +216,7 @@ impl Write {
     }
 
     fn put(self) -> Result<Option<Change>, String> {
-        let mut under = Desktop::default();
+        let mut under = Desktop::built();
         if let Some(text) =
             read(&self.system).map_err(|e| format!("{}: {e}", self.system.display()))?
         {

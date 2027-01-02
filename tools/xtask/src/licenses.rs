@@ -207,9 +207,10 @@ const KEPT_NOTICES: &[(&str, &str, &str)] = &[
 
 /// Names of the files in a source tree that hold license terms or notices.
 /// PATENTS is the patent grant that Go's tree and the golang.org/x modules
-/// keep beside their LICENSE, which is a grant to whoever gets the code.
+/// keep beside their LICENSE, which is a grant to whoever gets the code. OFL
+/// is the SIL Open Font License, which font projects keep under that name.
 const NOTICE_PREFIXES: &[&str] =
-    &["LICENSE", "LICENCE", "COPYING", "COPYRIGHT", "NOTICE", "PATENTS"];
+    &["LICENSE", "LICENCE", "COPYING", "COPYRIGHT", "NOTICE", "PATENTS", "OFL"];
 
 /// Where in rust-src each crate of `-Zbuild-std` lives.
 const SYSROOT_CRATES: &[(&str, &str)] = &[

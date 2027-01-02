@@ -42,15 +42,6 @@ impl<P: Platform> AppHost<P> {
         self.post_notifications();
     }
 
-    /// Answers a sign-in in a running app, which has no web browser to
-    /// show the provider's page in; a test answers its own.
-    pub(super) fn refuse_sign_in(&mut self) {
-        if self.app.outbox.is_some() {
-            let reason = Text::message("dukui-sign-in-no-browser");
-            self.app.runtime.answer_sign_in(Err(reason));
-        }
-    }
-
     /// Tells notifyd what was posted and withdrawn.
     pub(super) fn post_notifications(&mut self) {
         // What is posted before there is a window to take words from waits.
@@ -109,30 +100,31 @@ impl<P: Platform> AppHost<P> {
     /// `App::on_notification`. Returns whether either took it.
     pub(crate) fn hear_notification(&mut self, heard: Heard) -> bool {
         let id = |key: &Option<String>| key.as_deref().and_then(NotificationKey::from_wire);
-        let (event, pressed) = match heard {
+        let (event, comes) = match heard {
             Heard::Answer { key, reply: Some(text), .. } => {
                 let held = |key: &String| self.app.runtime.reply_to_notification(key, &text);
                 if key.as_ref().is_some_and(held) {
                     return true;
                 }
-                (NotificationEvent::Replied { id: id(&key), text }, false)
+                (NotificationEvent::Replied { id: id(&key), text }, None)
             }
-            Heard::Answer { key, action, reply: None } => {
+            Heard::Answer { key, action, activation, reply: None } => {
+                let claim = activation.map_or(Claim::Nobody, Claim::Token);
                 let action = action.filter(|action| action != OPEN);
                 let held =
                     |key: &String| self.app.runtime.press_notification(key, action.as_deref());
                 if key.as_ref().is_some_and(held) {
-                    self.bring_to_the_person();
+                    self.bring_to_the_person(claim);
                     return true;
                 }
-                (NotificationEvent::Pressed { id: id(&key), action }, true)
+                (NotificationEvent::Pressed { id: id(&key), action }, Some(claim))
             }
             Heard::Closed(key) => match id(&key) {
-                Some(id) => (NotificationEvent::Closed { id }, false),
+                Some(id) => (NotificationEvent::Closed { id }, None),
                 None => return false,
             },
             Heard::Refused(key, error) => {
-                (NotificationEvent::Refused { id: id(&key), error }, false)
+                (NotificationEvent::Refused { id: id(&key), error }, None)
             }
         };
         let make = self.own.as_ref().and_then(|own| own.opens.notified.as_ref());
@@ -141,17 +133,17 @@ impl<P: Platform> AppHost<P> {
         if let Some((group, command)) = made {
             self.send_made(group, command, Origin::Person, "`App::on_notification`");
         }
-        if pressed {
-            self.bring_to_the_person();
+        if let Some(claim) = comes {
+            self.bring_to_the_person(claim);
         }
         taken
     }
 
     /// Brings the window the person used last forward, as a press on a
-    /// notification asks. notifyd gives no activation with an answer.
-    fn bring_to_the_person(&mut self) {
+    /// notification asks, on behalf of whom `claim` says.
+    fn bring_to_the_person(&mut self, claim: Claim) {
         if let Some(index) = self.used_last() {
-            self.bring_forward(self.windows[index].public, Claim::Nobody);
+            self.bring_forward(self.windows[index].public, claim);
         }
     }
 }

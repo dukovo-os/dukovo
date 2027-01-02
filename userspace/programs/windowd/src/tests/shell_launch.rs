@@ -539,25 +539,48 @@ fn a_program_that_runs_comes_back_from_the_minimized_ones_and_the_person_goes_to
     assert_eq!(world.desktop.titles_shown().len(), 0);
 }
 
+/// What the window server says of how `launcher` opens, which the desktop
+/// starts itself for its input `serial`: whether that was a press, and the
+/// token.
+fn opens_here(
+    world: &mut World,
+    desktopd: &Desktopd,
+    launcher: &str,
+    serial: u32,
+) -> (bool, String) {
+    desktopd.shell.open_here(9, launcher, serial).unwrap();
+    let answer = desktopd.told(world).into_iter().find_map(|told| match told {
+        Told::OpensFor { token: 9, pressed, activation } => Some((pressed, activation)),
+        _ => None,
+    });
+    answer.unwrap()
+}
+
 #[test]
 fn what_the_desktop_starts_itself_for_the_person_comes_in_front_by_a_token_too() {
     let (mut world, desktopd) = with_launchers();
     let [settings, letter] = with_settings_running(&mut world);
-    let opens = |world: &mut World, serial| {
-        desktopd.shell.open_here(9, "settings", serial).unwrap();
-        let answer = desktopd.told(world).into_iter().find_map(|told| match told {
-            Told::OpensFor { token: 9, pressed, activation } => Some((pressed, activation)),
-            _ => None,
-        });
-        answer.unwrap()
-    };
     // Nothing that the person did in the desktop led to it.
-    assert_eq!(opens(&mut world, 0), (false, String::new()));
+    assert_eq!(opens_here(&mut world, &desktopd, "settings", 0), (false, String::new()));
     let serial = desktopd.serial(&mut world);
-    let (pressed, token) = opens(&mut world, serial);
+    let (pressed, token) = opens_here(&mut world, &desktopd, "settings", serial);
     assert!(pressed);
     world.opens_with(&settings, token, 3);
     assert!(world.works_in(&settings) && !world.works_in(&letter));
+    assert_eq!(desktopd.window(&mut world, 1).launcher.as_deref(), Some("settings"));
+}
+
+#[test]
+fn a_program_that_hears_of_a_press_in_the_desktop_comes_in_front_and_is_taken_for_no_app() {
+    let (mut world, desktopd) = with_launchers();
+    let [_, letter] = with_settings_running(&mut world);
+    let program = program(&mut world, 45, Kind::Own);
+    let serial = desktopd.serial(&mut world);
+    let (pressed, token) = opens_here(&mut world, &desktopd, "", serial);
+    assert!(pressed);
+    world.opens_with(&program, token, 3);
+    assert!(world.works_in(&program) && !world.works_in(&letter));
+    assert_eq!(desktopd.window(&mut world, 1).launcher, None);
 }
 
 #[test]

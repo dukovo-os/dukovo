@@ -37,7 +37,11 @@ const WHOLE: u16 = 256;
 pub(super) fn covers(posed: &Posed, area: Bounds, level: Level) -> bool {
     let [a, b, c, d, right, down] = posed.to_scene.as_coeffs();
     let moved = (a, b, c, d) == (1.0, 0.0, 0.0, 1.0);
-    let whole = moved && right.fract() == 0.0 && down.fract() == 0.0;
+    // As near as sampling takes for the pixel itself: places in logical pixels
+    // come back from a scale of 1.1 with the last bits off.
+    let on_pixel = |place: f64| (place - place.round()).abs() * (ONE as f64) < HALF_STEP as f64;
+    let whole = moved && on_pixel(right) && on_pixel(down);
+    let (right, down) = (right.round(), down.round());
     let opaque = || posed.sprite.texels(0, level).is_some_and(|texels| texels.opaque);
     if !whole || posed.light || posed.factors != [WHOLE; 4] || !opaque() {
         return false;

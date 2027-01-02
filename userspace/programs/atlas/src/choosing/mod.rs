@@ -183,7 +183,7 @@ impl Chooser {
         let Choosing { choose, app, .. } = asked;
         let each = (0..choose.kinds.len()).map(Shown::Kind);
         let list: Vec<_> = match &choose.how {
-            How::Folder => Vec::new(),
+            How::Folder | How::FolderToRead => Vec::new(),
             How::Save(_) => each.collect(),
             How::One | How::Many => {
                 let together = (each.len() > 1).then_some(Shown::Together);
@@ -247,7 +247,7 @@ impl Chooser {
             Only::Endings(kinds.iter().flat_map(|kind| kind.endings.iter().cloned()).collect())
         };
         match (&self.how, self.list.get(self.shows)) {
-            (How::Folder, _) => Only::Folders,
+            (How::Folder | How::FolderToRead, _) => Only::Folders,
             // What is there already is seen, whatever is saved.
             (How::Save(_), _) | (_, None | Some(Shown::All)) => Only::All,
             (_, Some(Shown::Together)) => endings(&self.kinds),

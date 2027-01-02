@@ -1,0 +1,181 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+<protocol name="dukovo_launchers_v1">
+  <copyright>
+    Copyright 2026 The Dukovo contributors.
+
+    Licensed under the Apache License, Version 2.0, or the MIT license,
+    at your option.
+  </copyright>
+
+  <description summary="launchers that an app adds to the menus">
+    An app may hold things that a person starts as apps of their own: a
+    browser's web apps, the computers of a remote desktop program, the
+    games of a game library. With this protocol the app adds a launcher
+    for one of them, beside those its bundle's manifest declares. The
+    launcher then shows in the Super menu and its search, and can be
+    pinned, put on the desktop and started at sign-in as any other.
+
+    The window server puts each launcher to the person, on a card that
+    names the app and shows the launcher's name and picture. What they
+    allow is kept for them by the system, and outlives the program.
+
+    An added launcher names no command. Starting it starts the program
+    that entries.added_launchers of the app's manifest names, in the
+    app's own sandbox, with the launcher's ID in the arguments. A window
+    whose application ID ends in a dot and the ID of an added launcher
+    is that launcher's, with a button of its own on the taskbar. The
+    app's other windows stay with the app.
+
+    The person can remove an added launcher without the app. The app is
+    told so, with the removed event: at once while it runs, and each time
+    it binds the object until it says with let_go that it knows. A
+    launcher that is not listed and was never told to be removed is one
+    that this computer does not know, as after the person's files moved
+    to a new one. The app may add it again.
+
+    Only a bundle's program, which the window server knows by the socket
+    it came through, may add a launcher, and it hears of its own bundle's
+    alone.
+  </description>
+
+  <interface name="dukovo_launchers_v1" version="1">
+    <description summary="the launchers that the program's app added">
+      The global a program binds to add launchers and to learn which
+      its app has. Once the window server knows them, it sends a listed
+      event for each, a removed event for each that is gone and that the
+      app did not let go of, and then ready. What comes after that
+      changed since. An app whose manifest has no
+      entries.added_launchers is sent none of these.
+
+      An app has at most 16 of these objects at a time. One more is sent
+      none of these either, and what it asks is refused as full.
+    </description>
+
+    <enum name="error">
+      <entry name="bad_text" value="0"
+             summary="an ID is no such word, or a name or a summary is too long or not UTF-8"/>
+      <entry name="bad_picture" value="1"
+             summary="the picture is not in a sealed file that is long enough for it, or of no size that is taken"/>
+    </enum>
+
+    <enum name="reason">
+      <description summary="why a launcher is not added, changed or removed"/>
+      <entry name="declined" value="0"
+             summary="the person did not allow it, or the app has to wait before it asks again"/>
+      <entry name="not_declared" value="1"
+             summary="the program is not a bundle's, or its manifest has no entries.added_launchers"/>
+      <entry name="full" value="2"
+             summary="the app has as many as it may, or as many wait for the person"/>
+      <entry name="failed" value="3"
+             summary="the system could not do it"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the object">
+        The launchers stay. What the person was asked and has not
+        answered is taken back.
+      </description>
+    </request>
+
+    <request name="add">
+      <description summary="add a launcher, or change one">
+        Adds the launcher id, or changes the app's launcher of that ID.
+        The window server answers with added or refused. It answers
+        added, and asks nobody, for one that is there and would stay as
+        it is. A program adds none before the ready event: that is
+        refused as failed.
+
+        id is one word of lowercase letters, digits and hyphens that
+        starts with a letter or a digit, and has at most 64 characters.
+        Another is the bad_text error, and one of the manifest's own
+        launchers is refused as failed.
+
+        name is what people call it, and summary what the app says it is,
+        such as the address of a web app, which may be empty. Each is
+        UTF-8 of at most 1024 bytes, or it is the bad_text error. The
+        menus show a name of 40 characters and a summary of 200: the
+        window server leaves out what does not show and cuts what is
+        longer. A name that has nothing that shows is refused as failed.
+
+        picture is a memory file, sealed against every change, that
+        holds side times side pixels from its start, each of four bytes:
+        blue, green, red and how much it covers, with the colors times
+        that. A picture has from 32 to 256 pixels on a side; the
+        largest that the app has is best. Anything else is the
+        bad_picture error.
+
+        A launcher that waits for the person's answer is replaced by
+        another add of its ID from the same object, and one event
+        answers both.
+
+        After a card that the person refused or left unanswered, the app
+        has to wait before it asks for that launcher again. After the
+        third in a row it has to wait before it asks for any. What it
+        adds meanwhile is refused as declined, and nobody is asked.
+      </description>
+      <arg name="id" type="string"/>
+      <arg name="name" type="string"/>
+      <arg name="summary" type="string"/>
+      <arg name="picture" type="fd"/>
+      <arg name="side" type="uint"/>
+    </request>
+
+    <request name="remove">
+      <description summary="remove a launcher">
+        Removes the app's launcher id, for which nobody is asked. The
+        window server answers with removed once it is gone, also for one
+        that was not there, or with refused, as failed. One event may
+        answer several of these. An add of that ID that waits for the
+        person is refused first, as failed.
+      </description>
+      <arg name="id" type="string"/>
+    </request>
+
+    <request name="let_go">
+      <description summary="the program knows that a launcher is gone">
+        Says that the program let go of what it kept for the launcher
+        id, which a removed event said is gone. The app is then told of
+        it no more. Until this request the removed event is sent to each
+        object that the app binds, so that nothing is lost where a
+        program ends before it is done. It has no answer, and changes
+        nothing for a launcher that is not gone.
+      </description>
+      <arg name="id" type="string"/>
+    </request>
+
+    <event name="listed">
+      <description summary="the app has this launcher">
+        Sent for each of the app's added launchers before ready.
+      </description>
+      <arg name="id" type="string"/>
+    </event>
+
+    <event name="ready">
+      <description summary="every launcher was listed"/>
+    </event>
+
+    <event name="added">
+      <description summary="the launcher is in the menus"/>
+      <arg name="id" type="string"/>
+    </event>
+
+    <event name="refused">
+      <description summary="the launcher is not added, changed or removed"/>
+      <arg name="id" type="string"/>
+      <arg name="reason" type="uint" enum="reason"/>
+    </event>
+
+    <event name="removed">
+      <description summary="the launcher is gone">
+        The person removed it, or the program did. A program that keeps
+        something for the launcher alone lets go of it, and then sends
+        let_go. It sends let_go too where it kept nothing.
+      </description>
+      <arg name="id" type="string"/>
+    </event>
+  </interface>
+</protocol>

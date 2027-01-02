@@ -59,6 +59,7 @@ use crate::rng::Rng;
 use crate::style::Scheme;
 use crate::system::Feature;
 use crate::time::{HourCycle, Measurement, Temperature, TimeZone, settings};
+use crate::web::{self, stand_in::TestWeb};
 use crate::window_tree::env::Shared;
 use crate::{App, Commands, Component, DateTime};
 #[cfg(any(test, feature = "unstable-dynamic"))]
@@ -209,6 +210,8 @@ pub struct TestApp {
     pub(super) seed: u64,
     /// The stand-in for the service AI clients use the app through.
     pub(super) stand: Stand,
+    /// The pages that its web views show.
+    pub(super) web: Option<TestWeb>,
     /// The screens the desktop's app starts with.
     pub(super) screens: Vec<Screen>,
     /// Whether a button of the pointer is down.
@@ -291,6 +294,7 @@ impl TestApp {
             layout: KeyboardLayout::default(),
             seed: SEED,
             stand: Stand::default(),
+            web: None,
             screens: vec![super::shell::screen(1)],
             button_down: false,
             scale: 1.0,
@@ -414,7 +418,7 @@ impl TestApp {
 
     /// Runs the app's work as [`TestApp::settle`] does, and leaves its
     /// motions where the animation clock has them, as input does.
-    pub(super) fn settle_work(&mut self) {
+    pub(crate) fn settle_work(&mut self) {
         if let Err(why) = self.try_settle_work() {
             panic!("the app did not settle: {why}");
         }
@@ -1146,6 +1150,7 @@ impl TestApp {
         }
         AHEAD.set(0);
         ADVANCED.set(0);
+        web::engine::set_of_test(self.web.as_ref().map(TestWeb::engine));
         let platform = if panels.is_empty() {
             Headless::with_scale(self.scale)
         } else {
@@ -1336,7 +1341,21 @@ impl TestApp {
             if std::mem::take(&mut self.stand.said) {
                 continue;
             }
+            if self.web.as_ref().is_some_and(|web| web.world().turn()) {
+                continue;
+            }
+            // What a page tells comes by a stream, and what the person does
+            // next is to find the page as it is then.
+            let has_web = self.web.is_some();
             let engine = self.engine_mut();
+            let runtime = engine.host.runtime();
+            if has_web && (runtime.has_waking_streams() || runtime.has_arrivals()) {
+                let soon = Instant::now() + Duration::from_millis(50);
+                if let Err(error) = engine.host.wait(soon) {
+                    panic!("the test's loop could not wait for a page: {error}");
+                }
+                continue;
+            }
             let Some(due) = engine.host.due() else {
                 // What a game's loop was told, it answers at once.
                 if engine.run_loops() {
@@ -1360,8 +1379,10 @@ impl TestApp {
     /// One turn of the window's host, on the test's CPU pool.
     pub(super) fn turn(&mut self) {
         let workers = self.workers;
+        let web = self.web.as_ref().map(TestWeb::engine);
         let engine = self.engine_mut();
         AHEAD.set(engine.ahead);
+        web::engine::set_of_test(web);
         // The screen reader listens to each of the app's windows and their
         // dialogs, as the desktop's reader listens to every window: from
         // the turn after one opened, which tells the host so.

@@ -53,7 +53,8 @@ fn opener(launcher: &str, change: bool, step: Option<Step>) -> Opener {
 
 /// What the played bundled knows: a player that takes subtitles along, a
 /// cutter that takes the folder, a viewer, and an editor of text for the one
-/// who asks for it.
+/// who asks for it. Links by `recipe` are the viewer's alone, and those by
+/// `film` the player's and the cutter's.
 fn known(kind: &str) -> Openers {
     let first = Some(Step::First);
     let apps = match kind {
@@ -64,6 +65,8 @@ fn known(kind: &str) -> Openers {
             vec![player, Opener { related, ..opener("org.cut/main", true, None) }]
         }
         "image/png" => vec![opener("org.view/main", true, first)],
+        "recipe" => vec![opener("org.view/main", false, first)],
+        "film" => vec![opener("org.play/main", false, first), opener("org.cut/main", false, None)],
         "text/plain" | "text/x-shellscript" => vec![opener("nano", true, None)],
         _ => Vec::new(),
     };
@@ -278,6 +281,10 @@ fn a_place_to_save_to_need_not_be_there_and_a_folder_is_one() {
     assert_eq!(answers, failed(Why::Missing), "it is a file");
     let task = Task::Chosen { how: How::One, files: vec![world.path("film")] };
     assert_eq!(world.does(&view, task, Vec::new()).1, failed(Why::Missing), "{file} is not it");
+
+    let reads = Task::Chosen { how: How::FolderToRead, files: vec![world.path("film")] };
+    let (rows, _) = world.rows(&app("org.reader"), reads);
+    assert!(rows[0].folder && !rows[0].change);
 }
 
 #[test]
@@ -1052,4 +1059,36 @@ fn a_program_hears_whose_the_file_is_that_it_may_not_change() {
     assert_eq!(of(mine), (None, is_root));
     let theirs = of("/etc/passwd".into());
     assert_eq!(theirs, if is_root { (None, true) } else { (Some("root".into()), false) });
+}
+
+#[test]
+fn an_app_signs_in_with_links_that_are_its_own_alone() {
+    let world = World::new("sign-in");
+    let page = SignIn {
+        address: "https://id.example.org/authorize".into(),
+        callback: "org.view:/signed-in".into(),
+        private: false,
+        window: "w".into(),
+    };
+    let signs = |who: &Who, scheme: &str| {
+        let task = Task::SignIn { sign_in: page.clone(), scheme: scheme.into() };
+        let (came, answers, _) = world.does(who, task, Vec::new());
+        assert_eq!(answers, []);
+        let Some(Came::SignIn(may)) = came else { panic!("the service goes on with it") };
+        may.map(|sign_in| assert_eq!(sign_in, page))
+    };
+    // By its ID, and as its manifest says.
+    assert_eq!(signs(&app("org.view"), "org.view"), Ok(()));
+    assert_eq!(signs(&app("org.view"), "recipe"), Ok(()));
+    // By what is another app's, what two of them open, and what none does.
+    for scheme in ["org.play", "film", "nothing"] {
+        assert_eq!(signs(&app("org.view"), scheme), Err(Refused::NotYours), "{scheme}");
+    }
+    assert_eq!(signs(&app("org.play"), "film"), Err(Refused::NotYours));
+    // Another publisher's app of the same ID is another app.
+    let key = AppKey { id: "org.view".into(), key: "0b".into() };
+    let other = Who::App(Arc::new(App { key, run: 72, network: true }));
+    assert_eq!(signs(&other, "recipe"), Err(Refused::NotYours));
+    // A program of the person's own can wait for any.
+    assert_eq!(signs(&PERSON, "nothing"), Ok(()));
 }

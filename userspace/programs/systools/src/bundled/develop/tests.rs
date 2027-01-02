@@ -194,8 +194,15 @@ fn an_added_key_runs_a_folder_until_it_is_removed_and_installs_nothing() {
     {
         let mut registry = shared.lock();
         let added = laptop.public();
-        let claim =
-            |id| Claim { id, key: &added, listed: &[], owners: &[], links: &[], signed_at: None };
+        let claim = |id| Claim {
+            id,
+            key: &added,
+            listed: &[],
+            owners: &[],
+            links: &[],
+            signed_at: None,
+            system: None,
+        };
         let new = registry.trust(Place::User(uid), uid, &claim("org.example.new"));
         assert_eq!(new, Ok(Trust::Unknown));
         registry.rebind(Place::User(uid), RELEASED, &key(9).public(), 1);

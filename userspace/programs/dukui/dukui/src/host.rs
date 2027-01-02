@@ -116,6 +116,7 @@ mod verify;
 #[cfg(all(test, feature = "testing"))]
 mod verify_tests;
 mod waits;
+mod web;
 mod windows;
 
 use std::mem;
@@ -770,6 +771,7 @@ impl WindowHost {
     /// frame if it is due; then what the reader, the input method and a
     /// magnifier are told.
     pub(crate) fn end_turn<P: Platform>(&mut self, app: &mut Common<P>, now: u64) {
+        self.deliver_web_news(app);
         self.rename_slow_clicks(now);
         let tipped = self.tip_now(app);
         // An editor's word has its card once the app has said what it is.
@@ -1249,7 +1251,15 @@ impl WindowHost {
         let steps: Vec<_> = steps.collect();
         held.into_iter()
             .map(|(path, act)| {
-                let state = app.runtime.act_state(self.root, view, &path, &act);
+                let state = if act.route == Route::Standard {
+                    // Where nothing around it is, the key says why not.
+                    menus::offered_around(view, &path, &act)
+                        .map_or_else(CommandState::available, |(path, act)| {
+                            app.runtime.act_state(self.root, view, path, act)
+                        })
+                } else {
+                    app.runtime.act_state(self.root, view, &path, &act)
+                };
                 (act, state)
             })
             .chain(steps)
@@ -1790,10 +1800,16 @@ impl<P: Platform> AppHost<P> {
             .or_else(|| self.shown().emoji.is_open().then_some(DialogKind::EmojiPicker))
     }
 
-    /// Drops `paths` from outside the app at `at` in the driven window.
-    pub(crate) fn drop_files(&mut self, at: crate::layout::Point, paths: &[std::path::PathBuf]) {
+    /// Drops what [`Self::hold_files`] holds over the driven window.
+    pub(crate) fn drop_held(&mut self) {
         let (window, app) = self.split();
-        window.drop_files(app, at, paths);
+        window.drop_held(app);
+    }
+
+    /// Holds `paths` from outside the app at `at` over the driven window.
+    pub(crate) fn hold_files(&mut self, at: crate::layout::Point, paths: &[std::path::PathBuf]) {
+        let (window, app) = self.split();
+        window.hold_files(app, at, paths);
     }
 
     /// The serial of each element of the driven window that drags with no

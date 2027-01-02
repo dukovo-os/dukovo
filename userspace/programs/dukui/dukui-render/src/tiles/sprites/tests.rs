@@ -261,6 +261,9 @@ fn a_backdrop_hides_all_beneath_it_and_a_sprite_squeezed_flat_draws_nothing() {
     assert!(covers(&posed(corner), tile));
     assert!(!covers(&posed(corner), tile.shifted(100, 0)), "past its right side");
     assert!(!covers(&posed(Pose::from_corner(Point::new(0.5, 0.0))), tile));
+    let beside = |by: f64| covers(&posed(Pose::from_corner(Point::new(by, -by))), tile);
+    assert!(beside(1e-9) && beside(-1e-9), "a corner whose last bits are off is on the pixel");
+    assert!(!beside(0.01) && !beside(-0.01), "sampling tells this from the pixel");
     assert!(!covers(&posed(corner.faded(0.9)), tile) && !covers(&posed(corner.as_light()), tile));
     let flat = scene(|painter| {
         painter.transform(Transform::new(1.0, 1.0, 1.0, 1.0, 0.0, 0.0), |painter| {

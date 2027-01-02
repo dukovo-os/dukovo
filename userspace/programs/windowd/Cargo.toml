@@ -62,6 +62,9 @@ smithay = { version = "0.7.0", default-features = false, features = ["desktop", 
 # What the desktop's screen reader is told windowd shows of its own,
 # as a tree of nodes, and the reader key (ADRs 0883 and 0884).
 reading = { path = "../reading" }
+# The names of the pictures of the launchers that apps add, which are their
+# hashes (ADR 1408).
+sha2 = { version = "0.10.9", default-features = false }
 # The color filters and the screen tint the screens are shown through
 # (ADRs 0887, 1171).
 screen-colors = { path = "../screen-colors" }

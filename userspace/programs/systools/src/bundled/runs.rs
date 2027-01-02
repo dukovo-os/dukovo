@@ -456,7 +456,7 @@ fn follow(
     let stream = stream.try_clone().map_err(|e| format!("{e}"))?;
     stream.set_nonblocking(true).map_err(|e| format!("{e}"))?;
     let mut watchers = shared.watchers();
-    let said = shared.grants().of(uid, id, &installed.key);
+    let said = shared.said(uid, &installed);
     for grant in &said {
         answers.extend(Answer::Granted(grant.clone()).bytes());
     }
@@ -601,7 +601,7 @@ fn check_others(
     if current.list != installed.list {
         return Err(format!("{id} was updated or removed as it started: start it again"));
     }
-    may_read(id, &manifest, &shared.grants().of(uid, id, &installed.key), others)
+    may_read(id, &manifest, &shared.said(uid, installed), others)
 }
 
 /// Whether the app `id` may read the data of the apps `others`: its

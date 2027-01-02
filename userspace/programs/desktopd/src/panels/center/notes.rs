@@ -425,8 +425,14 @@ pub(in crate::panels) fn press<T: Component>(
         }
         return;
     }
-    if let Some(request) = plan.request {
-        cx.send(notes, NotesCommand::Ask(request));
+    match (plan.request, plan.comes) {
+        (Some(Request::Press { id, action: Some(action), .. }), true) => {
+            cx.send(notes, NotesCommand::Press(id, action));
+        }
+        (Some(request), _) => {
+            cx.send(notes, NotesCommand::Ask(request));
+        }
+        (None, _) => {}
     }
     if let Some(launcher) = plan.start {
         start(launcher, None, desk, cx);

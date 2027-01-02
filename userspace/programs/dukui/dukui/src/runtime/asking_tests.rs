@@ -432,8 +432,8 @@ impl Test {
     /// The person says yes to what the service shows for `ask`.
     fn yes(&mut self, ask: &Ask) -> Vec<String> {
         let to = match &ask.held {
-            Held::Command { shown, .. } => shown.digest(),
-            Held::Link { address, .. } => Digest::of_link(address),
+            Held::Command { shown, .. } | Held::PageCommand { shown, .. } => shown.digest(),
+            Held::Link { address, .. } | Held::PageLink { address, .. } => Digest::of_link(address),
             Held::Marked { address, marks, .. } => {
                 assert!(marks.is_sorted() && !marks.is_empty(), "{marks:?}");
                 let marks = marks.iter().map(|mark| (*mark, &*self.marks[mark].item));
@@ -909,12 +909,28 @@ fn an_address_after_more_marks_than_one_card_names_is_asked_about_until_all_are_
 }
 
 #[test]
-fn a_page_s_chain_opens_no_address_and_asks_for_no_card() {
+fn a_page_s_chain_opens_an_address_once_the_person_allows_it() {
     let mut test = Test::new();
     let page = Origin::page(&Url::parse("https://learn.example.org/").unwrap());
     let ran = test.begin(page, open(ADDRESS, OPENS).heard().with(OPENS));
-    assert_eq!(ran, [heard(Refusal::Marked(uses::LINK_OPEN))]);
-    assert!(!test.runtime.needs_service());
+    assert!(ran.is_empty());
+    let ask = test.card();
+    let Held::PageLink { site, address } = &ask.held else { panic!("{ask:?}") };
+    assert_eq!((site.as_str(), address.as_str()), ("https://learn.example.org", ADDRESS));
+    assert!(test.runtime.take_links(test.root).is_empty());
+    test.yes(&ask);
+    assert_eq!(test.runtime.take_links(test.root).len(), 1);
+}
+
+#[test]
+fn what_a_page_set_going_does_not_go_on_where_an_older_service_has_no_word_for_pages() {
+    let mut test = Test::new();
+    test.runtime.service_speaks(1);
+    let page = Origin::page(&Url::parse("https://learn.example.org/").unwrap());
+    test.begin(page, open(ADDRESS, OPENS).heard().with(OPENS));
+    assert!(test.asked().is_empty(), "the service could not read what it is asked");
+    assert_eq!(test.settled(), [heard(Refusal::Marked(uses::LINK_OPEN))]);
+    assert!(test.runtime.take_links(test.root).is_empty());
 }
 
 // The order of a chain.

@@ -134,6 +134,19 @@ As no one may write a sealed file, the processes that run a bundle's
 programs share one copy of their pages, and opening one of its files to
 write fails with ETXTBSY while a program maps it (ADR 0658).
 
+# WHAT COMES WITH THE SYSTEM
+
+A release may come with bundles, such as the desktop's browser, that
+*comes-with.toml*(5) lists. As it starts, bundled installs those that the
+installer left in _/system/state/bundled/arriving_, for everyone, each only as
+the listed key signs it. One that is listed and did not arrive so, as after
+an update of the system, it fetches from its catalog, two minutes after it
+starts and then each hour until it has it. Each is installed once: one that
+was removed does not come back. It is updated and removed as any other
+bundle, but that one the list says stays is not removed. The permissions the
+list gives count as each person's grants, from when the bundle was installed,
+until the person says otherwise.
+
 # COMMANDS
 
 Each place has a _commands_ folder of bundled's, root's, mode 0755:
@@ -431,6 +444,9 @@ launcher\tID\tme|everyone\tlisted|unlisted\tterminal|window\tupdate|current\tVER
 keyword\tWORD
 task\tID\tNAME
 folder\tFOLDER\tBUILD
+adds
+removed\tWORD
+added
 end
 ```
 
@@ -439,6 +455,12 @@ A launcher of an app that runs from its developer's folder has a line
 its files, which another build changes. The path is empty when it is longer
 than 1024 bytes. The name is the app's own: who shows it puts *(developing)*
 behind it.
+
+A launcher of an app that may add others (*dukovo-launchers*(7)) has the line
+*adds*, and the app's first one a line *removed* for each that it added and that
+is gone, until *launcher-told* says that the app knows. One that an app added has
+the line *added*. It is the person's, has no version, and its icon is a name that
+*launcher-icon* takes.
 
 The fields are tab-separated. A list holds at most 512 launchers. A
 stopped version shows none. An account asks for its own, and root for
@@ -456,6 +478,14 @@ read-only descriptor to _FILE_ in the sealed bundle of the asker's or
 everyone's launcher _ID_, which only recvmsg(2) receives. _FILE_ is the
 icon the list gives that launcher, and no other file, and it is reached
 without following a link.
+
+*launcher-add* _ID_ _NAME_ _SUMMARY_, with a descriptor that the PNG of its
+picture is read from, keeps a launcher that an app of the asker's added, or
+changes it, and *launcher-remove* _ID_ removes one. *launcher-told* _ID_ has
+bundled forget that it was removed. Only what runs outside every sandbox
+reaches bundled: the window server asks for the app once the person agreed, and
+the Super menu and *settings*(1) for the person. At most 64 launchers are of one
+app and 128 of one account, with those that a removed app left with its data.
 
 # WHAT APPS ADD, AND THEIR SETTINGS
 
@@ -1124,6 +1154,12 @@ _/system/state/bundled/installed_
 	Each bundle installed: its place, ID, version, key, the SHA-256 of
 	its signed list, and when.
 
+_/system/state/bundled/added/UID/_
+	The launchers that the apps of an account added: _list_, which also has
+	those that are gone and that their app was not told of, and a picture
+	for each, named by its SHA-256. A removal with *--purge* forgets the
+	app's.
+
 _/system/state/bundled/bound_
 	Each ID's key, for everyone and for each person, since its first
 	install there.
@@ -1179,6 +1215,14 @@ _/system/state/bundled/tonight.json_
 	The apps asked to update tonight: for each, the version asked
 	for, whether *--yes* was said, who asked and when, and when a
 	window first passed without it; mode 0600.
+
+_/system/state/bundled/arriving_
+	The files of bundles that came with the system, as the installer left
+	them, until they are installed.
+
+_/system/state/bundled/came-with_
+	The IDs of the bundles that were installed because the system comes with
+	them, a line each; mode 0600.
 
 _/system/state/went-out/apps_
 	The servers that bundled asked by itself for the apps: a line for each
@@ -1318,4 +1362,4 @@ _/system/resources/bundled/app-data_, _/system/resources/bundled/folder-names_
 
 # SEE ALSO
 
-*bundle*(1), *open*(1), *launchers*(5), *manifest.json*(5), *types*(5), *authd*(8), *consoled*(8), *docd*(8), *service*(8), *elevate*(8), *log*(1)
+*bundle*(1), *open*(1), *launchers*(5), *dukovo-launchers*(7), *manifest.json*(5), *comes-with.toml*(5), *types*(5), *authd*(8), *consoled*(8), *docd*(8), *service*(8), *elevate*(8), *log*(1)

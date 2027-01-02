@@ -37,6 +37,7 @@ mod doubt;
 mod held;
 mod logged;
 mod older;
+mod pages;
 mod presses;
 mod prompt;
 mod running;

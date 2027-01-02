@@ -14,7 +14,6 @@
 mod shown;
 
 use std::collections::{BTreeSet, HashMap};
-use std::sync::Arc;
 use std::time::Duration;
 
 use dukui::Attributes;
@@ -31,7 +30,7 @@ use super::{Group, Page};
 use crate::ai::Ai;
 use crate::key::Key::{self, Documents};
 use crate::rows::{Row, choice, heading, own, slider, ticks};
-use crate::store::{Store, icon};
+use crate::store::{Icons, Store};
 
 const HOW: Key = Documents("saving.how");
 const WHEN_LEAVING: Key = Documents("saving.when_leaving");
@@ -119,16 +118,6 @@ enum Question {
     Delete(Drafted),
 }
 
-/// The icons that were fetched, by what docd calls their apps.
-#[derive(Clone, Debug)]
-struct Icons(Arc<[(String, Image)]>);
-
-impl PartialEq for Icons {
-    fn eq(&self, other: &Icons) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
-}
-
 /// What is done with the parts that docd keeps.
 #[derive(Clone, Debug, PartialEq)]
 enum KeptCommand {
@@ -140,6 +129,7 @@ enum KeptCommand {
     Room(Result<VersionsUse, Failure>),
     /// What was never saved.
     Drafts(Result<Vec<Drafted>, Failure>),
+    /// The icons that were fetched, by what docd calls their apps.
     Icons(Icons),
     /// This is to be done: asks.
     Ask(Question),
@@ -263,13 +253,8 @@ impl Kept {
         }
         self.icons.extend(new.iter().map(|(app, _)| (app.clone(), None)));
         let bundled = store.bundled().to_owned();
-        let fetch = move || {
-            let fetched = new
-                .into_iter()
-                .filter_map(|(app, its)| Some((app, icon(&bundled, &its.id, &its.icon)?)));
-            Icons(fetched.collect())
-        };
-        cx.spawn_blocking(fetch, KeptCommand::Icons);
+        let wanted = new.into_iter().map(|(app, its)| [app, its.id, its.icon]).collect();
+        cx.spawn_blocking(move || Icons::fetch(&bundled, wanted), KeptCommand::Icons);
     }
 
     fn refused(&self, why: &Failure) -> Text {
@@ -323,8 +308,7 @@ impl Component for Kept {
             KeptCommand::Tick => self.ask(cx),
             KeptCommand::Look => self.fetch_icons(cx),
             KeptCommand::Icons(fetched) => {
-                let fetched = fetched.0.iter().cloned();
-                self.icons.extend(fetched.map(|(app, icon)| (app, Some(icon))));
+                self.icons.extend(fetched.each().map(|(app, icon)| (app, Some(icon))));
             }
             KeptCommand::Room(said) => {
                 if let Some(room) = self.heard(said) {

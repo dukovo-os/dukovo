@@ -625,6 +625,26 @@ impl Grants {
         Some(told)
     }
 
+    /// Whether the person chose that the pages `who` never have `app` run
+    /// `action` again.
+    pub fn keeps_from(&self, who: &Named, app: &AppKey, action: &str) -> bool {
+        let covers = Covers::Action { app: app.clone(), action: action.to_owned() };
+        self.noes.cover(&Against::of(who), &covers)
+    }
+
+    /// The person chose just that.
+    pub fn keep_from(&mut self, who: &Named, app: &App, action: &str, now: Now) {
+        self.noes.keep(No {
+            against: Against::of(who),
+            covers: Covers::Action { app: app.key.clone(), action: action.to_owned() },
+            why: Why::Person,
+            client: who.name.clone(),
+            app: app.name.clone(),
+            at: now.wall,
+        });
+        self.unsaved = true;
+    }
+
     /// What `who` is told in place of a card while it or its owner is
     /// paused.
     pub fn paused(&self, who: &Named, now: Now) -> Option<Told> {
@@ -939,7 +959,9 @@ impl Grants {
     pub fn apps(&self) -> BTreeSet<AppKey> {
         let clients = self.clients.iter().flat_map(|(client, access)| {
             let own = match client {
-                Identity::App(app) | Identity::Plugin { app, .. } => Some(app),
+                Identity::App(app) | Identity::Plugin { app, .. } | Identity::Page { app, .. } => {
+                    Some(app)
+                }
                 Identity::Typed { .. } | Identity::Process { .. } | Identity::Boxed(_) => None,
             };
             own.into_iter().chain(access.apps.iter().map(|granted| &granted.app))
@@ -1096,7 +1118,9 @@ fn terms(app: &App, action: &Action) -> Digest {
 /// Whether `client` is the app `app`, or code that it runs.
 pub(crate) fn is_of(client: &Identity, app: &AppKey) -> bool {
     match client {
-        Identity::App(of) | Identity::Plugin { app: of, .. } => of == app,
+        Identity::App(of) | Identity::Plugin { app: of, .. } | Identity::Page { app: of, .. } => {
+            of == app
+        }
         Identity::Typed { .. } | Identity::Process { .. } | Identity::Boxed(_) => false,
     }
 }

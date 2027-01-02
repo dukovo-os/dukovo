@@ -10,7 +10,8 @@
 //! are hearing the person's look (`dukovo_look_v1`, ADR 1024) and when
 //! a window's frames must arrive (`dukovo_frame_clock_v1`, ADR 1078),
 //! proposing shortcuts that work from anywhere
-//! (`dukovo_global_shortcuts_v1`, ADR 1087), the permissions an app asks
+//! (`dukovo_global_shortcuts_v1`, ADR 1087), adding launchers to the menus
+//! (`dukovo_launchers_v1`, ADR 1408), the permissions an app asks
 //! for while it runs (`dukovo_permissions_v1`, ADR 1270), a terminal's
 //! word of the shell each Enter went to (`dukovo_typed_v1`), hearing of the
 //! machine's power (`dukovo_power_v1`, ADR 1183), saying what a
@@ -57,6 +58,7 @@ mod drag;
 mod find_window;
 mod global_shortcuts;
 mod held_key;
+mod launchers;
 mod permissions;
 mod power;
 mod screens;
@@ -66,6 +68,7 @@ mod tabs;
 mod taskbar;
 mod test_input;
 mod typed;
+pub mod web;
 
 pub use capture::{Capture, Captures, Frame as CaptureFrame, PickedColor, Told as CaptureTold};
 pub use consent::{AppActions, Card as ConsentCard, CardTold, Consent, Told as ConsentTold};
@@ -73,6 +76,7 @@ pub use drag::{Drag, Told as DragTold};
 pub use find_window::{FindWindow, Found};
 pub use global_shortcuts::{GlobalShortcuts, Told as ShortcutTold};
 pub use held_key::HeldKey;
+pub use launchers::{Launchers, Picture as LauncherPicture, Told as LauncherTold};
 pub use permissions::{Permissions, Told as PermissionTold};
 pub use power::{Power, Told as PowerTold};
 pub use screens::ScreenNumbers;

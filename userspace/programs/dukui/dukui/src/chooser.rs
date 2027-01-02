@@ -144,6 +144,7 @@ impl FileRequest<SaveAs> {
 #[derive(Clone, Debug, Default)]
 pub struct FolderRequest {
     pub(crate) title: Option<Text>,
+    pub(crate) reads: bool,
 }
 
 impl FolderRequest {
@@ -157,6 +158,14 @@ impl FolderRequest {
     #[must_use]
     pub fn title(mut self, title: impl Into<Text>) -> FolderRequest {
         self.title = Some(title.into());
+        self
+    }
+
+    /// The app only reads what is in the folder: on Dukovo's desktop the
+    /// chooser says so, and an app in a sandbox gets no right to change it.
+    #[must_use]
+    pub fn read_only(mut self) -> FolderRequest {
+        self.reads = true;
         self
     }
 }

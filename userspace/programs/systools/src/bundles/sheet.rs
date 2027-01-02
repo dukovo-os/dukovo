@@ -149,6 +149,13 @@ pub fn write(facts: &Facts<'_>) -> String {
                 day(*since)
             );
         }
+        Trust::System { catalog } => {
+            let _ = writeln!(
+                o,
+                "  It comes with Dukovo, which lists this key. Its updates come from\n  catalog \
+                 {catalog}."
+            );
+        }
         Trust::Developer => {
             let _ = writeln!(o, "  Your developer key, which this computer trusts for you alone.");
         }
@@ -610,6 +617,7 @@ fn at(seconds: u64) -> String {
 fn trust_details(trust: &Trust) -> TrustDetails {
     let (kind, catalog, since) = match trust {
         Trust::Catalog { name, since } => ("catalog", Some(name.clone()), *since),
+        Trust::System { catalog } => ("system", Some(catalog.clone()), None),
         Trust::Developer => ("developer", None, None),
         Trust::Added { since, .. } => ("added", None, Some(*since)),
         Trust::Bound { since } => ("bound", None, Some(*since)),

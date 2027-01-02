@@ -35,6 +35,7 @@ use crate::log;
 use crate::pool::{self, BlockingKind};
 use crate::text::Text;
 use crate::widget::{Effect, Event};
+use crate::window_tree::focus::Step;
 
 /// A paste being read, for the widget it goes back to.
 #[derive(Debug)]
@@ -161,6 +162,19 @@ impl WindowHost {
                 Effect::Retry(source) => app.shared.pictures.retry(&source),
                 Effect::Title(act) => self.act_on_frame(app, serial, act),
                 Effect::ViewDue => app.runtime.rebuild_every_view(SystemValue::Room),
+                Effect::KeyBack(key) => self.key_back(app, serial, &key),
+                Effect::LeaveFocus { backward } => {
+                    if self.tree.focused_serial() == Some(serial) {
+                        let step = if backward { Step::Previous } else { Step::Next };
+                        self.tree.move_focus(step);
+                        self.tree.show_ring(true);
+                    }
+                }
+                Effect::SendAs(origin, act) => self.send_as(app, serial, origin, &act),
+                Effect::OpenMenu(at) => self.open_menu_at(app, serial, at),
+                Effect::BeginDrag(drag) => self.begin_drag(app, serial, drag),
+                Effect::DragAsksAgain => self.drag_asks_again(app),
+                Effect::PageCalls(call) => self.page_calls(app, serial, call),
             }
         }
     }

@@ -10,7 +10,8 @@ use crate::{Client, End, FromApp, Go, Held, Shown, ToApp};
 mod tests;
 
 /// The first version whose messages say more of a call than the manifest does:
-/// `stricter`, `acts`, `by_prompt`, `may_act`, `key`, `hold` and `declined`.
+/// `stricter`, `acts`, `by_prompt`, `may_act`, `key`, `hold` and `declined`, and
+/// what an app holds for a page.
 const SAYS_MORE: u32 = 2;
 
 impl ToApp {
@@ -107,6 +108,15 @@ impl End {
 }
 
 impl Held {
+    /// Whether a service that speaks `version` asks the person about what a
+    /// web page of the app set going ([`Held::PageCommand`] and
+    /// [`Held::PageLink`]). An older one has no word for a page, so the app
+    /// refuses the work.
+    #[must_use]
+    pub fn asks_for_pages(version: u32) -> bool {
+        version >= SAYS_MORE
+    }
+
     fn in_version(self, version: u32) -> Held {
         match self {
             Held::Command { client, call, action, shown } => Held::Command {
@@ -118,7 +128,7 @@ impl Held {
             Held::Link { client, call, address } => {
                 Held::Link { client: client.in_version(version), call, address }
             }
-            Held::Marked { .. } => self,
+            Held::Marked { .. } | Held::PageCommand { .. } | Held::PageLink { .. } => self,
         }
     }
 }

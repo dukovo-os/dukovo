@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! What the dialog that uninstalls an app, or removes one that runs from its
-//! developer's folder, holds and says.
+//! developer's folder or that another app added, holds and says.
 //!
 //! An app that is open closes first, and nothing is removed before it has:
 //! its question about unsaved work is the person's to answer, for as long as
@@ -12,7 +12,7 @@
 use dukui::prelude::*;
 use dukui::{Button, Commands, format, icon};
 
-use crate::bundled::{Data, Facts};
+use crate::bundled::{Data, Facts, Removal};
 
 /// How far it is.
 #[derive(Clone, Debug, PartialEq)]
@@ -33,7 +33,7 @@ pub enum Stage {
 pub struct Question {
     /// What people call the app.
     pub name: String,
-    /// Its bundle's ID.
+    /// Its bundle's ID, or its launcher's if another app added it.
     pub bundle: String,
     /// The names of the bundle's other apps, which go with it.
     pub others: Vec<String>,
@@ -42,6 +42,9 @@ pub struct Question {
     /// The folder it runs from, if it was not installed: empty where that is
     /// not known.
     pub developed: Option<String>,
+    /// What people call the app that added it, if one did. It goes alone,
+    /// and that app stays.
+    pub added_by: Option<String>,
     /// What becomes of the person's settings and data.
     pub data: Data,
     /// What bundled knows of it, once it said so.
@@ -61,8 +64,24 @@ impl Question {
     /// they say otherwise.
     #[must_use]
     pub fn new(name: String, bundle: String, others: Vec<String>, everyones: bool) -> Question {
-        let (data, stage) = (Data::Keep, Stage::Asks);
-        Question { name, bundle, others, everyones, developed: None, data, facts: None, stage }
+        Question {
+            name,
+            bundle,
+            others,
+            everyones,
+            developed: None,
+            added_by: None,
+            data: Data::Keep,
+            facts: None,
+            stage: Stage::Asks,
+        }
+    }
+
+    /// The question for the launcher `id`, called `name`, which the app that
+    /// people call `by` added (ADR 1408).
+    #[must_use]
+    pub fn of_added(name: String, id: String, by: String) -> Question {
+        Question { added_by: Some(by), ..Question::new(name, id, Vec::new(), false) }
     }
 
     /// The question for an app that runs from its developer's `folder`, as
@@ -73,24 +92,42 @@ impl Question {
         Question { developed: Some(folder), data: Data::Delete, ..self }
     }
 
+    /// What is removed once the person says so, and how.
+    #[must_use]
+    pub fn removal(&self) -> Removal {
+        if self.added_by.is_some() {
+            Removal::Added
+        } else if self.everyones {
+            Removal::Everyones
+        } else {
+            Removal::Own(self.data)
+        }
+    }
+
+    /// Whether it is removed, as people say of what was never installed.
+    #[must_use]
+    pub fn removes(&self) -> bool {
+        self.developed.is_some() || self.added_by.is_some()
+    }
+
     /// The dialog's title.
     #[must_use]
     pub fn title(&self) -> Text {
-        if self.developed.is_some() { t!("uninstall-developed") } else { t!("uninstall") }
+        if self.removes() { t!("uninstall-developed") } else { t!("uninstall") }
     }
 
-    /// What the button is called that uninstalls an app, or removes one that
-    /// is `developed`.
+    /// What the button is called that uninstalls an app, or that `removes`
+    /// one that was never installed ([`removes`](Question::removes)).
     #[must_use]
-    pub fn button_label(developed: bool) -> Text {
-        if developed { t!("uninstall-developed-go") } else { t!("uninstall") }
+    pub fn button_label(removes: bool) -> Text {
+        if removes { t!("uninstall-developed-go") } else { t!("uninstall") }
     }
 
     /// What it asks.
     #[must_use]
     pub fn heading(&self) -> Text {
         let app = Text::data(&self.name);
-        if self.developed.is_some() {
+        if self.removes() {
             t!("uninstall-developed-asks", app = app)
         } else {
             t!("uninstall-asks", app = app)
@@ -133,6 +170,9 @@ impl Question {
     {
         if let Some(said) = self.said() {
             return vec![text(said).into_element()];
+        }
+        if let Some(by) = &self.added_by {
+            return said_of_added(by).map(|said| text(said).into_element()).into();
         }
         let others = (!self.others.is_empty()).then(|| {
             let apps = Text::data(&self.others.join(", "));
@@ -203,6 +243,12 @@ impl Question {
     }
 }
 
+/// What goes with what the app called `by` added, and what stays.
+fn said_of_added(by: &str) -> [Text; 2] {
+    let by = || Text::data(by);
+    [t!("uninstall-added-goes", by = by()), t!("uninstall-added-stays", by = by())]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,8 +287,23 @@ mod tests {
     }
 
     #[test]
+    fn what_an_app_added_is_removed_alone() {
+        let id = "org.example.browser/maps";
+        let question = Question::of_added("Maps".into(), id.into(), "Browser".into());
+        assert_eq!((question.removal(), question.bundle.as_str()), (Removal::Added, id));
+        assert_eq!(english(Some(&question.heading())), "Remove Maps?");
+        let [goes, stays] = said_of_added("Browser").map(|said| english(Some(&said)));
+        assert_eq!(
+            goes,
+            "Browser added it. It goes out of the Super menu, and Browser lets go of it too."
+        );
+        assert_eq!(stays, "What it saved in Browser stays until you clear it there.");
+    }
+
+    #[test]
     fn an_administrator_is_asked_for_what_everyone_has() {
         let mut question = question(true);
+        assert_eq!(question.removal(), Removal::Everyones);
         let said = question.go_to(Stage::Removes);
         assert_eq!(english(said.as_ref()), "An administrator's password is asked for first.");
     }

@@ -29,7 +29,7 @@ use settings_file::windows::{self, Windows};
 use sysapi::memory::MemoryFile;
 use sysapi::poll::{PollFd, poll};
 use sysapi::time::monotonic_ns;
-use uninstall::{Data, ELEVATE, bundle_of};
+use uninstall::{Removal, bundle_of};
 
 use window_protocols::shell::Progress;
 
@@ -288,12 +288,10 @@ pub enum DeskCommand {
     Startup(StartupCommand),
     /// Remove an app, whose windows have closed.
     Remove {
-        /// Its bundle's ID.
-        bundle: String,
-        /// Whether it is installed for everyone.
-        everyones: bool,
-        /// What becomes of the person's settings and data of it.
-        data: Data,
+        /// Its bundle's ID, or its launcher's if another app added it.
+        id: String,
+        /// What goes, and how.
+        how: Removal,
     },
     /// The app with this bundle's ID was removed, or was not, and why.
     Removed(String, Result<(), Text>),
@@ -509,7 +507,7 @@ pub struct Desk {
     /// Whether a system update waits for a restart that the person may ask
     /// for.
     update_waits: bool,
-    /// What came of removing a bundle, for the dialog that asked for it. The
+    /// What came of removing a bundle or an added launcher, for the dialog that asked for it. The
     /// desk removes it, as the dialog goes when its screen does.
     removals: HashMap<String, Result<(), Text>>,
     /// The Super menu, or when it closed last.
@@ -862,10 +860,11 @@ impl Desk {
         self.work.which()
     }
 
-    /// What came of removing `bundle`, once it is known.
+    /// What came of removing the bundle or the added launcher `id`, once it
+    /// is known.
     #[must_use]
-    pub fn removal(&self, bundle: &str) -> Option<&Result<(), Text>> {
-        self.removals.get(bundle)
+    pub fn removal(&self, id: &str) -> Option<&Result<(), Text>> {
+        self.removals.get(id)
     }
 
     /// The Super menu, while it is open.
@@ -1516,32 +1515,29 @@ impl Desk {
         self.changed(Ok(()), cx);
     }
 
-    /// Removes `bundle`, which bundled does.
-    fn remove(&mut self, bundle: String, everyones: bool, data: Data, cx: &mut ModelCx<Desk>) {
-        self.removals.remove(&bundle);
-        let (socket, id) = (self.places.bundled.clone(), bundle.clone());
+    /// Removes what has the ID `id` as `how` says, which bundled does.
+    fn remove(&mut self, id: String, how: Removal, cx: &mut ModelCx<Desk>) {
+        self.removals.remove(&id);
+        let (socket, goes) = (self.places.bundled.clone(), id.clone());
         cx.spawn_blocking(
-            move || {
-                if everyones {
-                    uninstall::remove_for_everyone(ELEVATE.as_ref(), &id)
-                } else {
-                    uninstall::remove(&socket, &id, data)
-                }
-            },
-            move |done| DeskCommand::Removed(bundle, done),
+            move || how.remove(&socket, &goes),
+            move |done| DeskCommand::Removed(id, done),
         );
     }
 
-    /// `bundle` was removed, or was not, and why.
-    fn removed(&mut self, bundle: String, done: Result<(), Text>, cx: &mut ModelCx<Desk>) {
+    /// The bundle or the added launcher `id` was removed, or was not, and
+    /// why.
+    fn removed(&mut self, id: String, done: Result<(), Text>, cx: &mut ModelCx<Desk>) {
         match &done {
+            // The next list has an added launcher no more, which unpins it.
+            Ok(()) if bundle_of(&id).is_some() => {}
             Ok(()) => {
-                self.removed.push(bundle.clone());
+                self.removed.push(id.clone());
                 self.unpin_gone(Vec::new(), cx);
             }
-            Err(why) => log::say(&format!("{bundle} was not removed: {}", english(why))),
+            Err(why) => log::say(&format!("{id} was not removed: {}", english(why))),
         }
-        self.removals.insert(bundle, done);
+        self.removals.insert(id, done);
     }
 
     fn ask(&mut self, ask: Ask, cx: &mut ModelCx<Desk>) -> Result<(), Text> {
@@ -1719,14 +1715,22 @@ impl Desk {
 
     /// The list of the apps is `bundles`, whole.
     fn listed(&mut self, bundles: Vec<Launcher>, cx: &mut ModelCx<Desk>) {
+        let added = self.apps.all().filter(|app| app.launcher.added);
+        let added: Vec<String> = added.map(|app| app.launcher.id.clone()).collect();
         let changes = self.join(&bundles);
         self.bundles = Some(bundles);
         let now = seconds(cx.now());
-        let gone = self.usage.list(self.apps.all().map(|app| app.launcher.id.as_str()), now);
-        self.unpin_gone(gone, cx);
-        let there =
-            |id: &String| self.apps.all().any(|app| bundle_of(&app.launcher.id) == Some(id));
+        let mut gone = self.usage.list(self.apps.all().map(|app| app.launcher.id.as_str()), now);
+        let there = |id: &str| self.apps.all().any(|app| bundle_of(&app.launcher.id) == Some(id));
+        // What an app added and is gone while the app is there does not come
+        // back by itself. An app that is not there may, with all it added.
+        gone.extend(
+            added
+                .into_iter()
+                .filter(|id| self.apps.get(id).is_none() && bundle_of(id).is_some_and(there)),
+        );
         self.removed.retain(|id| !there(id));
+        self.unpin_gone(gone, cx);
         self.draw_icons(&changes.updated, cx);
     }
 
@@ -1979,9 +1983,7 @@ impl Model for Desk {
             DeskCommand::AsksToRemove(bundle) => {
                 self.removals.remove(&bundle);
             }
-            DeskCommand::Remove { bundle, everyones, data } => {
-                self.remove(bundle, everyones, data, cx);
-            }
+            DeskCommand::Remove { id, how } => self.remove(id, how, cx),
             DeskCommand::Removed(bundle, done) => self.removed(bundle, done, cx),
             DeskCommand::Own(command) => self.own_command(command, cx),
             DeskCommand::Copies(command) => self.copies_command(command, cx),
