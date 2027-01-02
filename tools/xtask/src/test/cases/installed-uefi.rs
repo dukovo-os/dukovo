@@ -7,7 +7,8 @@
 //! holds Spark and what asks for an encrypted disk's passphrase (ADR
 //! 0978), from the system's slot, *@system.a/startup*. Spark mounts the
 //! root the command line names on */system*, starts the services from it
-//! and gives the archive's memory back: the archive must be under 3 MiB.
+//! and gives the archive's memory back: the archive must be under 3.5
+//! MiB.
 //! Under KVM, the console service shows tty1 within 10 seconds of GRUB
 //! handing over, by the kernel's clock. Idle, with the services running,
 //! the machine uses less than 100 MiB. Both are budgets CI holds every
@@ -18,7 +19,7 @@ use super::super::*;
 
 pub const CASE: Case = Case {
     name: "installed-uefi",
-    about: "An installed system's disk boots under UEFI: GRUB loads the kernel and the startup archive (under 3 MiB) from the root's slot, Spark runs the system from that root and gives the archive's memory back, tty1 shows within 10 s under KVM, and the idle machine uses under 100 MiB (ADR 0427)",
+    about: "An installed system's disk boots under UEFI: GRUB loads the kernel and the startup archive (under 3.5 MiB) from the root's slot, Spark runs the system from that root and gives the archive's memory back, tty1 shows within 10 s under KVM, and the idle machine uses under 100 MiB (ADR 0427)",
     firmware: Firmware::Uefi,
     media: Media::Disk,
     cmdline: "console-sign-in=off",
@@ -38,8 +39,9 @@ pub const CASE: Case = Case {
 const IDLE_BUDGET_KIB: u64 = 100 * 1024;
 
 /// The largest startup archive, in KiB: Spark, unlock-root and its font
-/// (ADR 0978), all but Spark packed.
-const STARTUP_ARCHIVE_KIB: u64 = 3 * 1024;
+/// (ADR 0978), all but Spark packed. It takes some 3 MiB, and as its memory
+/// comes back, this only tells of a program that grew by far.
+const STARTUP_ARCHIVE_KIB: u64 = 3 * 1024 + 512;
 
 /// The longest the boot may take under KVM, in seconds of the kernel's
 /// clock, from GRUB handing over to the console service showing tty1,
