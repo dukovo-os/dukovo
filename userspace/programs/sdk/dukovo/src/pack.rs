@@ -129,8 +129,8 @@ pub struct Staged {
 pub struct Built {
     /// The program; none for a bundle of files.
     program: Option<PathBuf>,
-    /// The copy of a release build that is shipped, without its lines and
-    /// its symbol table.
+    /// The copy of a build for others that is shipped, without its lines
+    /// and its symbol table.
     shipped: Option<PathBuf>,
     /// The folder of the system's icons.
     icons: PathBuf,
@@ -167,15 +167,14 @@ pub fn build(env: &Env, project: &Project, profile: Profile) -> Result<Built> {
     let program = ready.cargo().build(profile, &|news| env.say.done("moved", news))?;
     let took = began.elapsed().as_secs_f32();
     let (icons, builds) = (icons_of(&ready.kit.folder), ready.cargo().folder());
-    let shipped = match profile {
-        Profile::Release => {
-            let manifest = ready.package.workspace.join("Cargo.toml");
-            let manifest = std::fs::read_to_string(&manifest)
-                .context(|| format!("reading {}", manifest.display()))?;
-            let names = symbols::ships_names(&manifest);
-            Some(symbols::strip(&ready.toolchain, &program, names)?)
-        }
-        _ => None,
+    let shipped = if profile.is_for_others() {
+        let manifest = ready.package.workspace.join("Cargo.toml");
+        let manifest = std::fs::read_to_string(&manifest)
+            .context(|| format!("reading {}", manifest.display()))?;
+        let names = symbols::ships_names(&manifest);
+        Some(symbols::strip(&ready.toolchain, &program, names)?)
+    } else {
+        None
     };
     Ok(Built { program: Some(program), shipped, icons, builds, took, ready: Some(ready) })
 }

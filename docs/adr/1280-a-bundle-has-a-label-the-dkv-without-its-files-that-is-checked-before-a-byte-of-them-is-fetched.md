@@ -36,7 +36,15 @@ in the program that is shipped.
   the code, with the build ID by which a report names the program. The
   release build has its lines and its symbol table whatever the project says
   of them, and the program that is shipped is a copy without either
-  (`rust-objcopy --strip-all`). The symbols are never in the `.dkv`.
+  (`rust-objcopy --strip-all`), with `--reproducible` too. The symbols are
+  never in the `.dkv`.
+- **Nothing of the lines is left in what is shipped**, as rustc writes some
+  of their paths with `\` on Windows, and the same program has to be the
+  same bytes there (ADR 1241). The linker makes the build ID of the lines
+  too, so the copy is given one made of its own bytes. LLVM names a function
+  that several parts of a crate came to share by a sum of the part it is
+  from, lines included, and orders functions by their names: it is asked for
+  the part's name instead, and the packed names leave it out.
 - **The shipped program has the names of its functions packed**, in the
   section that the system's own programs have (ADR 1359), so that a crash is
   named, and known again, on any computer: a twentieth of the symbol table

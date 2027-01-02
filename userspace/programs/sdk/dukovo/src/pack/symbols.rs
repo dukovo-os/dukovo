@@ -6,7 +6,8 @@
 //!
 //! The release build has the lines of its code and its symbol table, whatever
 //! the project's own profile says of them. The program that is shipped is a
-//! copy without either ([`strip`]), with the same code at the same addresses.
+//! copy without either ([`strip`]), with the same code at the same addresses
+//! and a build ID of its own ([`identify`]).
 //! It has the names of its functions as the system's own programs have them,
 //! packed in a section, so that reportd(8) names a crash on any computer and
 //! knows it again: a twentieth of the table. A project whose
@@ -84,7 +85,25 @@ pub fn strip(toolchain: &Path, program: &Path, names: bool) -> Result<PathBuf> {
         let why = String::from_utf8_lossy(&said.stderr);
         return Err(Error::new(format!("taking the symbols out of the program: {why}")));
     }
+    identify(&shipped)?;
     Ok(shipped)
+}
+
+/// Gives the program `shipped` a build ID made of its own bytes, if it has
+/// one. The linker made the ID of all that was built, and some paths in the
+/// lines are written in another way on Windows, so that the same code would
+/// be shipped as other bytes there.
+fn identify(shipped: &Path) -> Result<()> {
+    let mut bytes = read(shipped)?;
+    let Some(id) = parsed(&bytes, shipped)?.build_id().ok().flatten() else { return Ok(()) };
+    let at = id.as_ptr().addr() - bytes.as_ptr().addr();
+    let place = at..at + id.len();
+    bytes[place.clone()].fill(0);
+    let sum = dkv::sums::sha256(&bytes);
+    for (byte, new) in bytes[place].iter_mut().zip(sum) {
+        *byte = new;
+    }
+    std::fs::write(shipped, bytes).context(|| format!("writing {}", shipped.display()))
 }
 
 fn read(file: &Path) -> Result<Vec<u8>> {
@@ -121,12 +140,10 @@ fn objcopy(toolchain: &Path) -> Option<PathBuf> {
 pub fn of(program: &Path, installed: &Path, path: &str) -> Result<Vec<u8>> {
     let bytes = read(program)?;
     let elf = parsed(&bytes, program)?;
-    let shipped = dkv::sums::hex(&dkv::sums::sha256(&read(installed)?));
-    let mut about = format!("{shipped}  {path}\n");
-    if let Some(id) = elf.build_id().ok().flatten() {
-        about.push_str("build ");
-        id.iter().for_each(|byte| about.push_str(&format!("{byte:02x}")));
-        about.push('\n');
+    let shipped = read(installed)?;
+    let mut about = format!("{}  {path}\n", dkv::sums::hex(&dkv::sums::sha256(&shipped)));
+    if let Some(id) = parsed(&shipped, installed)?.build_id().ok().flatten() {
+        about.push_str(&format!("build {}\n", dkv::sums::hex(id)));
     }
     let names = names_of(&elf, program)?;
     let lines = lines(&elf).map_err(|_| wrong(program))?;
@@ -140,12 +157,15 @@ pub fn of(program: &Path, installed: &Path, path: &str) -> Result<Vec<u8>> {
     writer.finish().context(|| "writing the symbols".to_string())
 }
 
-/// The functions that the program's symbol table names.
+/// The functions that the program's symbol table names, without what LLVM
+/// puts after the name of one that several parts of a crate came to share.
 fn functions(elf: &object::File<'_>) -> Vec<Function> {
     let here =
         elf.symbols().filter(|symbol| symbol.kind() == SymbolKind::Text && symbol.address() != 0);
     here.filter_map(|symbol| {
-        Some((symbol.address(), symbol.size(), symbol.name().ok()?.to_owned()))
+        let name = symbol.name().ok()?;
+        let name = name.split_once(".llvm.").map_or(name, |(name, _)| name);
+        Some((symbol.address(), symbol.size(), name.to_owned()))
     })
     .collect()
 }

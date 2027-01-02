@@ -76,7 +76,7 @@ const NOT_THE_CALLERS: [&str; 14] = [
 /// are the project's to make.
 fn is_of_the_host(name: &str, profile: Profile) -> bool {
     ["CFLAGS", "CXXFLAGS"].contains(&name)
-        || (matches!(profile, Profile::Release | Profile::Reproducible | Profile::Trace)
+        || ((profile.is_for_others() || profile == Profile::Trace)
             && (name == "CARGO_INCREMENTAL" || name.starts_with("CARGO_PROFILE_")))
 }
 
@@ -176,12 +176,33 @@ impl Profile {
         }
     }
 
+    /// Whether it is a version for others, which is shipped without the lines
+    /// of its code.
+    #[must_use]
+    pub const fn is_for_others(self) -> bool {
+        matches!(self, Profile::Release | Profile::Reproducible)
+    }
+
     /// Whether DukUI marks what an app built with it does, for `dukovo
     /// trace`. In what is for others there is none of it.
     const fn has_marks(self) -> bool {
         matches!(self, Profile::Run | Profile::Trace)
     }
 }
+
+/// The flags by which the code of a version for others is the same whichever
+/// computer builds it.
+pub const SAME_EVERYWHERE: [&str; 2] = [
+    // LLVM gives a function that several parts of a crate came to share a
+    // name with a sum of the part that it is from, lines and all, and orders
+    // functions by their names. rustc writes a path in the lines with `\` on
+    // Windows. With this the name has the part's own name instead.
+    "-Cllvm-args=-use-source-filename-for-promoted-locals",
+    // LLVM works out the sine of a number that it knows, and the like, with
+    // the C library of the computer that it runs on, and the last bit of
+    // those is another on Windows. With this the app does it where it runs.
+    "-Cllvm-args=-disable-fp-call-folding",
+];
 
 /// The crates an app's builds for Dukovo take, as [`Cargo::settle`] found
 /// them.
@@ -479,6 +500,9 @@ impl Cargo<'_> {
         if profile == Profile::Reproducible {
             flags.push("-Cno-vectorize-slp".to_string());
         }
+        if profile.is_for_others() {
+            flags.extend(SAME_EVERYWHERE.map(str::to_string));
+        }
         flags
     }
 
@@ -652,6 +676,14 @@ mod tests {
             let (kit, package) = (&self.kit, &self.package);
             Cargo { kit, toolchain: &self.folder, wrapper: Path::new("dukovo"), package }
         }
+
+        /// Whether the build for Dukovo is asked for with `words`.
+        fn build_has(&self, profile: Profile, words: &str) -> bool {
+            let settled = Settled { used: Vec::new(), unchanged: Vec::new() };
+            let crates = Crates { settled, lock: self.folder.join(kit::LOCK) };
+            let cmd = self.cargo().build_command(profile, &crates);
+            cmd.get_args().any(|arg| arg.to_string_lossy().contains(words))
+        }
     }
 
     impl Drop for Scratch {
@@ -708,18 +740,26 @@ mod tests {
     #[test]
     fn a_reproducible_build_is_a_release_without_the_step_that_is_another_on_macos() {
         let scratch = Scratch::new("reproducible");
-        let settled = Settled { used: Vec::new(), unchanged: Vec::new() };
-        let crates = Crates { settled, lock: scratch.folder.join(kit::LOCK) };
-        let arguments = |profile| {
-            let cmd = scratch.cargo().build_command(profile, &crates);
-            cmd.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect::<Vec<_>>()
-        };
-        let has = |profile, words: &str| arguments(profile).iter().any(|arg| arg.contains(words));
+        let has = |profile, words: &str| scratch.build_has(profile, words);
         assert!(!has(Profile::Release, "no-vectorize-slp"));
         assert!(has(Profile::Reproducible, "\"-Cno-vectorize-slp\""));
         assert!(has(Profile::Reproducible, "profile.dukovo-reproducible.inherits=\"release\""));
         assert!(is_of_the_host("CFLAGS", Profile::Reproducible));
         assert!(is_of_the_host("CARGO_PROFILE_RELEASE_DEBUG", Profile::Reproducible));
+    }
+
+    #[test]
+    fn what_is_for_others_has_its_lines_and_is_the_same_code_everywhere() {
+        let scratch = Scratch::new("for-others");
+        for profile in [Profile::Release, Profile::Reproducible] {
+            assert!(profile.is_for_others(), "{profile:?}");
+            assert!(SAME_EVERYWHERE.iter().all(|flag| scratch.build_has(profile, flag)));
+            assert!(profile.settings().contains(&"debug=\"line-tables-only\""), "{profile:?}");
+        }
+        for profile in [Profile::Run, Profile::Watch, Profile::Trace] {
+            assert!(!profile.is_for_others(), "{profile:?}");
+            assert!(!SAME_EVERYWHERE.iter().any(|flag| scratch.build_has(profile, flag)));
+        }
     }
 
     #[test]
