@@ -33,6 +33,26 @@ fn going_on_from_the_last_place_comes_to_the_first() {
 }
 
 #[test]
+fn in_a_text_that_changed_the_place_is_the_same_or_the_next_one() {
+    let mut before = Find::new(&RichText::from_markdown("a\n\na\n\na"), "a");
+    before.go_on();
+    for (markdown, chosen) in [
+        ("b a\n\n**a**\n\na", Some(1)),
+        ("a\n\nb\n\na", Some(1)),
+        ("a\n\na a\n\na\n\na", Some(1)),
+        ("a\n\nb", Some(0)),
+        ("b", None),
+    ] {
+        let mut find = Find::new(&RichText::from_markdown(markdown), "a");
+        find.stay_at(&before);
+        assert_eq!(find.chosen(), chosen, "{markdown:?}");
+    }
+    let mut find = Find::new(&RichText::from_markdown("a a"), "a");
+    find.stay_at(&Find::default());
+    assert_eq!(find.chosen(), Some(0));
+}
+
+#[test]
 fn the_places_in_a_stretch_or_a_row_are_those_that_touch_it() {
     let text = RichText::from_markdown("aa aa aa\n\n| aa | b |\n|---|---|\n| b | aa |\n\naa");
     let find = Find::new(&text, "aa");

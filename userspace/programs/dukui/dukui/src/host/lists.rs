@@ -477,8 +477,8 @@ impl WindowHost {
     }
 
     /// Has each list that `cx.reveal` or `cx.scroll_to_row` named scroll to
-    /// the row it named, and each text to read to the block, at its next
-    /// layout.
+    /// the row it named, each text to read to the block and each editor to
+    /// the line, at its next layout.
     pub(super) fn reveal_rows<P: Platform>(&mut self, app: &mut Common<P>) {
         let asks = app.runtime.take_reveal_asks(self.root);
         let Some(view) = self.view.clone() else { return };
@@ -487,7 +487,7 @@ impl WindowHost {
                 log::debug(format_args!("cx.reveal({list:?}, {key:?}) names nothing shown"));
                 continue;
             };
-            if self.tree.reveal_block(&path, &key) {
+            if self.tree.reveal_block(&path, &key) || self.tree.reveal_line(&path, &key) {
                 self.tree.relayout_at(&path);
                 continue;
             }
@@ -497,6 +497,19 @@ impl WindowHost {
             };
             widget.reveal_key(key, to_top);
             self.tree.relayout_at(&path);
+        }
+    }
+
+    /// Scrolls each page that scrolls with an editor to where the editor is,
+    /// or the editor to where the page is, before either shows.
+    pub(super) fn scroll_together(&mut self) {
+        let pages = self.tree.pages_with_editors();
+        let Some(view) = self.view.clone() else { return };
+        for (page, editor) in pages {
+            let owner = owner_at(&view, self.root, &page);
+            if let Some(editor) = named_within(&view, self.root, owner, &editor) {
+                self.tree.scroll_together(&page, &editor);
+            }
         }
     }
 

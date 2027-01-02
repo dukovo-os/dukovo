@@ -92,7 +92,7 @@ impl RichWidget {
             let top = self.page.top(piece);
             let rect = Rect::new(
                 Point::new(corner.x, corner.y + top + set.gap),
-                Size::new(self.view.width(), (set.height - set.gap).max(0.0)),
+                Size::new(self.view.width(), (set.height - set.gap - set.under).max(0.0)),
             );
             let at = Vector::new(corner.x - self.page.slid(of.block as usize), corner.y + top);
             if last != Some(of.block) {
@@ -153,7 +153,8 @@ impl RichWidget {
                 let (position, count) = self.page.position(block);
                 node.set_position(position, count);
                 node.set_level(self.page.list_level(block));
-                if let ListMark::Task(true) = mark {
+                // A box that can be ticked has a node of its own.
+                if *mark == ListMark::Task(true) && !self.page.has_boxes {
                     node.set_state(State::Checked);
                 }
             }
@@ -245,6 +246,15 @@ impl RichWidget {
                 Does::Copy(_) => {
                     link.set_role(Role::Button);
                     link.set_name(Text::message("dukui-rich-copy-code"));
+                }
+                Does::Tick(block, ticked) => {
+                    link.set_role(Role::CheckBox);
+                    if let Some(words) = self.kind.text.blocks()[*block].words() {
+                        name(&mut link, words);
+                    }
+                    if !ticked {
+                        link.set_state(State::Checked);
+                    }
                 }
                 Does::Load => {
                     link.set_role(Role::Button);

@@ -46,6 +46,31 @@ fn seen(layouts: &mut Stacked, text: &str, down: f64) -> Vec<(String, Point, usi
 }
 
 #[test]
+fn a_place_in_the_text_and_its_height_say_the_same() {
+    let text = format!("one\n{}\nthree\nfour\nfive\n{}", code(900), code(40));
+    let splice = Editing::default().splice();
+    let mut layouts = stacked(Some(200.0));
+    #[expect(clippy::single_range_in_vec_init, reason = "it is one range")]
+    layouts.hide(vec![3..4]);
+    let mut over = layouts.over(&text, &splice);
+    // Once measured, the second paragraph takes more than a line.
+    let _ = over.band(0.0..f64::INFINITY, 0.0..200.0);
+    assert!(over.height_at(2.0) > 5.0 * over.height_at(1.0));
+    for step in 0..=50 {
+        let place = f64::from(step) / 10.0;
+        let (height, is_hidden) = (over.height_at(place), (3.0..4.0).contains(&place));
+        let back = over.place_at(height);
+        if is_hidden {
+            assert_eq!(height, over.height_at(4.0), "{place}");
+        } else {
+            assert!((back - place).abs() < 1e-6, "{place} at {height} is {back}");
+        }
+    }
+    assert_eq!((over.place_at(-5.0), over.place_at(1e9)), (0.0, 6.0));
+    assert_eq!(over.height_at(99.0), over.height_at(6.0));
+}
+
+#[test]
 fn layouts_kept_through_edits_and_folds_are_those_made_afresh() {
     for width in [None, Some(500.0)] {
         let mut text = format!("one\n{}\ntwo\nthree\nfour\n{}\nend", code(30_000), code(12_000));

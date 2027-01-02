@@ -155,6 +155,9 @@ pub(super) struct Input {
     /// Where the first row in view starts, and how far below its top the
     /// view does.
     first: Option<(usize, f64)>,
+    /// Where the line starts that the next layout brings to the top, and
+    /// whether one did.
+    goal: Option<(usize, bool)>,
     /// The primary cursor in the text's coordinates.
     caret: Rect,
     /// The selection's rectangles in the text's coordinates, of the part in
@@ -197,6 +200,7 @@ impl Input {
             band: Vec::new(),
             words: RefCell::default(),
             first: None,
+            goal: None,
             caret: Rect::default(),
             highlights: Vec::new(),
             clicks: Clicks::default(),
@@ -292,10 +296,31 @@ impl Input {
         let still = moved && self.code.is_some() && self.view.width() > 0.0 && !self.caret_shows();
         self.view = view;
         self.free_before = free_before;
-        if still && let Some(first) = self.first {
+        let goal = self.goal.as_mut().map(|(start, is_reached)| {
+            *is_reached = true;
+            (*start, 0.0)
+        });
+        if let Some(first) = goal.or(self.first.filter(|_| still)) {
             self.scroll_back_to(source, first);
         }
-        self.settle(source, moved && !still);
+        self.settle(source, moved && !still && goal.is_none());
+    }
+
+    /// Has the next layout bring line `line`, counted from 0, to the top. The
+    /// cursor stays where it is.
+    pub(super) fn go_to_line(&mut self, source: &dyn Source, line: usize) {
+        self.goal = Some((source.paragraph_start(line).unwrap_or(source.len()), false));
+    }
+
+    /// The layouts are done, of which one frame may take several in rooms of
+    /// different widths. The text goes where the person scrolls it from here.
+    pub(super) fn laid(&mut self) {
+        self.goal = self.goal.filter(|(_, is_reached)| !is_reached);
+    }
+
+    /// Whether the next layout brings another line to the top.
+    pub(super) fn is_going(&self) -> bool {
+        self.goal.is_some()
     }
 
     /// Scrolls so that the view starts `from` below the top of the row that
@@ -352,6 +377,38 @@ impl Input {
         self.fill(source, &splice);
         self.find_highlights(source, &splice);
         true
+    }
+
+    /// The line at the height of the view that goes from its top to its foot
+    /// as the text is scrolled from its start to its end, counted from 0 and
+    /// with how far in it in the fraction, and how many lines there are.
+    pub(super) fn line_shown(&mut self, source: &dyn Source) -> (f64, f64) {
+        let limit = self.size.height - self.view.height();
+        let share = (self.scroll.y / limit.max(1.0)).clamp(0.0, 1.0);
+        let y = self.scroll.y + share * self.view.height();
+        let splice = self.editing.splice();
+        let mut layouts = self.layouts.over(source, &splice);
+        (layouts.place_at(y), layouts.count() as f64)
+    }
+
+    /// Whether the text is taller than the view.
+    pub(super) fn is_taller(&self) -> bool {
+        self.size.height > self.view.height()
+    }
+
+    /// Scrolls so that [`Input::line_shown`] is `line`. Returns whether the
+    /// text moves.
+    pub(super) fn show_line(&mut self, source: &dyn Source, line: f64) -> bool {
+        let before = self.scroll;
+        // What comes into view is measured, and says better where the line is.
+        for _ in 0..2 {
+            let splice = self.editing.splice();
+            let y = self.layouts.over(source, &splice).height_at(line);
+            let limit = (self.size.height - self.view.height()).max(0.0);
+            let y = y / self.size.height.max(1.0) * limit;
+            self.scroll_to(source, Vector::new(self.scroll.x, y));
+        }
+        self.scroll != before
     }
 
     /// Where the lines that show at `heights` of the text start.

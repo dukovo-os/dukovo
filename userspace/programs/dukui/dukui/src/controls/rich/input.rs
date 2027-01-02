@@ -21,7 +21,7 @@ use super::remote::{LOADING, Offer};
 use super::widget::RichWidget;
 use crate::access::Action;
 use crate::clipboard::ClipboardData;
-use crate::rich::{BlockKind, Link, RichText, decoded};
+use crate::rich::{BlockKind, Link, ListMark, RichText, decoded};
 use crate::standard::Standard;
 use crate::widget::{
     Event, EventCx, Handled, InSight, KeyEvent, KeyPhase, PointerButton, PointerEvent, PointerKind,
@@ -63,17 +63,27 @@ pub(super) enum Does {
     /// Loads the text's pictures that are on the web: the stop is the button
     /// under the description of one.
     Load,
+    /// Ticks the box of a task, or takes the tick away: the stop is the box,
+    /// before the item's words.
+    Tick(usize, bool),
 }
 
 impl Stop {
     fn is_button(&self) -> bool {
-        matches!(self.does, Does::Copy(_) | Does::Load)
+        matches!(self.does, Does::Copy(_) | Does::Load | Does::Tick(..))
+    }
+
+    /// Its place among the stops of its stretch: a box is before a link that
+    /// begins the item's words.
+    pub(super) fn along(&self) -> usize {
+        let is_box = matches!(self.does, Does::Tick(..));
+        self.range.start + usize::from(!is_box)
     }
 
     /// The key of its node for the screen reader, which no other has.
     pub(super) fn key(&self) -> u64 {
         // A stretch is a few KiB long, so its places fit the lowest bits.
-        1 << 63 | (self.leaf as u64) << 20 | self.range.start as u64
+        1 << 63 | (self.leaf as u64) << 20 | self.along() as u64
     }
 }
 
@@ -109,6 +119,13 @@ impl Page {
                 stops.push(Stop { leaf: of.leaf as usize, range: 1..1, does: Does::Load });
             }
             return stops;
+        }
+        if let (BlockKind::Item(ListMark::Task(done), _), true) =
+            (self.text.blocks()[of.block as usize].kind(), self.has_boxes)
+            && self.first_of(of.block as usize) == Some(piece)
+        {
+            let does = Does::Tick(of.block as usize, !done);
+            stops.push(Stop { leaf: of.leaf as usize, range: 0..0, does });
         }
         stops.extend(self.leaves(piece).flat_map(|leaf| self.links_in(piece, leaf)));
         stops
@@ -149,11 +166,11 @@ impl Page {
     }
 
     /// The stop after the place `after`, or before it when `back`, a stretch
-    /// and a byte in it.
+    /// and [`Stop::along`] it.
     fn next_after(&self, after: (usize, usize), back: bool) -> Option<Stop> {
         let from = self.piece_of(after.0);
         let is_past = |stop: &Stop| {
-            let at = (stop.leaf, stop.range.start);
+            let at = (stop.leaf, stop.along());
             if back { at < after } else { at > after }
         };
         if back {
@@ -198,6 +215,11 @@ impl Page {
             return vec![self.frame(block).rect];
         }
         let Some(set) = self.laid(piece) else { return Vec::new() };
+        if matches!(stop.does, Does::Tick(..)) {
+            let down = Vector::new(0.0, self.top(piece));
+            let place = set.check.map(|(_, rect)| Rect::new(rect.origin + down, rect.size));
+            return place.into_iter().collect();
+        }
         let words = &set.words[stop.leaf - self.leaves(piece).start];
         let (left, top) = (words.at.x - self.slid(block), self.top(piece) + words.at.y);
         let placed =
@@ -552,7 +574,7 @@ impl RichWidget {
             return Handled::No;
         }
         let next = match &self.stop {
-            Some(stop) => self.page.next_after((stop.leaf, stop.range.start), back),
+            Some(stop) => self.page.next_after((stop.leaf, stop.along()), back),
             // The keyboard comes in at what is in view.
             None if back => {
                 let end = self.page.leaves(self.shown.end.max(1) - 1).end;
@@ -636,6 +658,11 @@ impl RichWidget {
                 cx.announce(Text::message(LOADING));
                 cx.relayout();
                 cx.accessibility_changed();
+            }
+            Does::Tick(block, ticked) => {
+                if let (Some(make), Some(id)) = (&self.kind.on_tick, self.kind.text.id(*block)) {
+                    cx.send(make(id, *ticked));
+                }
             }
         }
     }
@@ -746,9 +773,9 @@ impl RichWidget {
                     None => CursorShape::Text,
                 });
                 let on_button = stop.as_ref().is_some_and(Stop::is_button);
-                let of_picture = stop.filter(|stop| stop.does == Does::Load);
-                let of_picture = of_picture.map(|stop| self.page.block_of(stop.leaf));
-                let under = of_picture.or_else(|| self.page.code_at(at));
+                let of_block = stop.filter(|stop| matches!(stop.does, Does::Load | Does::Tick(..)));
+                let of_block = of_block.map(|stop| self.page.block_of(stop.leaf));
+                let under = of_block.or_else(|| self.page.code_at(at));
                 let pointed = under.map(|block| (block, on_button));
                 if self.pointed != pointed {
                     self.pointed = pointed;

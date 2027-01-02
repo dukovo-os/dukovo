@@ -221,6 +221,9 @@ pub(super) struct Words {
 pub(super) struct Set {
     /// What is free above it, outside of a box that begins with it.
     pub(super) gap: f64,
+    /// What is free under it, outside of a box that ends with it.
+    pub(super) under: f64,
+    /// How tall it is with both.
     pub(super) height: f64,
     /// Its stretches.
     pub(super) words: Vec<Words>,
@@ -238,6 +241,10 @@ pub(super) struct Set {
 pub(super) struct Format {
     pub(super) shaper: Shaper,
     pub(super) width: f64,
+    /// The room above the first piece and under the last, which scrolls with
+    /// them.
+    pub(super) above: f64,
+    pub(super) under: f64,
     pub(super) scale: f64,
     /// The way the page reads and its language.
     pub(super) options: Options,
@@ -253,6 +260,7 @@ pub(super) struct Format {
 impl Format {
     fn is_same(&self, other: &Format) -> bool {
         self.width == other.width
+            && (self.above, self.under) == (other.above, other.under)
             && self.scale == other.scale
             && self.options == other.options
             && self.names == other.names
@@ -303,6 +311,8 @@ pub(super) struct Page {
     pub(super) text: RichText,
     /// What the app does with a link.
     pub(super) on_link: Option<OnLink>,
+    /// Whether the boxes of tasks can be ticked.
+    pub(super) has_boxes: bool,
     pub(super) joined: Rc<Joined>,
     /// Where each stretch begins in the words of its block.
     from: Vec<u32>,
@@ -489,6 +499,7 @@ impl Page {
         Page {
             text: text.clone(),
             on_link,
+            has_boxes: false,
             joined: Rc::new(joined),
             from,
             heights: Heights::new(pieces.len(), LINE),
@@ -501,6 +512,11 @@ impl Page {
             pictures: HashMap::new(),
             slid: HashMap::new(),
         }
+    }
+
+    /// The page with boxes of tasks that can be ticked, or that only show.
+    pub(super) fn with_boxes(self, has_boxes: bool) -> Page {
+        Page { has_boxes, ..self }
     }
 
     /// Takes the page to be laid out for `format`. Returns whether that is
@@ -557,6 +573,9 @@ impl Page {
 
     /// What is free above `piece`, outside of a box that begins with it.
     fn gap(&self, piece: usize) -> f64 {
+        if piece == 0 {
+            return self.format.as_ref().map_or(0.0, |format| format.above);
+        }
         let block = self.pieces[piece].block as usize;
         let place = &self.places[block];
         if place.first as usize != piece || block == 0 {
@@ -576,6 +595,13 @@ impl Page {
             (BlockKind::Item(..), BlockKind::Item(..)) => 5.0,
             _ => 10.0,
         }
+    }
+
+    /// What is free under `piece`, outside of a box that ends with it: the
+    /// room under the page.
+    fn under(&self, piece: usize) -> f64 {
+        let is_end = piece + 1 == self.pieces.len();
+        self.format.as_ref().filter(|_| is_end).map_or(0.0, |format| format.under)
     }
 
     /// The room that the boxes which end with `piece` keep under it: that of
@@ -612,7 +638,8 @@ impl Page {
     /// How tall `piece` is likely to be.
     fn guess(&self, piece: usize) -> f64 {
         let of = self.pieces[piece];
-        let around = self.gap(piece) + self.pad(piece) + self.below(piece, None);
+        let free = self.gap(piece) + self.under(piece);
+        let around = free + self.pad(piece) + self.below(piece, None);
         let bytes = self.joined.leaf(of.leaf as usize).len() as f64;
         let lines = |letter: f64| {
             let (_, width) = self.inside(of.block);
@@ -856,8 +883,9 @@ impl Page {
                 }
             }
         };
-        let height = gap + pad + content + self.below(piece, None);
-        Set { gap, height, words, mark, check, offer }
+        let under = self.under(piece);
+        let height = gap + pad + content + self.below(piece, None) + under;
+        Set { gap, under, height, words, mark, check, offer }
     }
 
     /// Where the columns of the table `block` stand in `width`: each as wide
@@ -939,8 +967,8 @@ impl Page {
         let (first, last) = (place.first as usize, place.end as usize - 1);
         let (left, wide) = self.inside(place.parent);
         let top = self.heights.top(first) + self.gap(first);
-        let bottom =
-            self.heights.top(last) + self.heights.height(last) - self.below(last, Some(block));
+        let free = self.below(last, Some(block)) + self.under(last);
+        let bottom = self.heights.top(last) + self.heights.height(last) - free;
         let rect = Rect::new(Point::new(left, top), Size::new(wide, (bottom - top).max(0.0)));
         Frame { block, rect }
     }

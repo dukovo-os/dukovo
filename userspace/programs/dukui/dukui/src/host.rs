@@ -1287,6 +1287,7 @@ impl WindowHost {
         self.reveal_rows(app);
         self.scroll_named(app);
         self.tree.reveal_parts();
+        self.scroll_together();
         self.tree.lift_focus();
         // Lists scrolled to rows they lack are filled and laid out again,
         // and the commands they send run, before the frame shows.

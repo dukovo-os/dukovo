@@ -1326,7 +1326,9 @@ impl<T: Component> Cx<T> {
     /// A text to read ([`rich_text`](crate::rich_text)) that has this name
     /// scrolls so that the block of the [`BlockId`](crate::rich::BlockId)
     /// `key` is at the top, as when the person picks a heading in a list of
-    /// them.
+    /// them. An editor ([`code_editor`](crate::code_editor)) scrolls to the
+    /// line with the number `key`, a `usize` counted from 0 as its
+    /// `.on_scroll(..)` tells it, and leaves the cursor where it is.
     pub fn reveal<N, K>(&mut self, list: N, key: K)
     where
         N: Hash + Eq + fmt::Debug + 'static,

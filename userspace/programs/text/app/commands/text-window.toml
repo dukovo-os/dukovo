@@ -55,9 +55,36 @@ args = [{ name = "value", type = "code" }]
 value = "value"
 
 [commands.find]
-icon = "edit-find"
+standard = "Find"
 flags = ["view", "not-scriptable"]
 description = "Opens the find bar."
+
+[commands.next-in-page]
+standard = "FindNext"
+flags = ["view", "not-scriptable"]
+description = "Goes to the next place in the page that has the words."
+
+[commands.back-in-page]
+standard = "FindPrevious"
+flags = ["view", "not-scriptable"]
+description = "Goes to the place before in the page that has the words."
+
+[commands.end-looking]
+flags = ["view", "not-scriptable"]
+description = "Closes the field that looks for words in the page."
+
+[commands.show-sides]
+flags = ["view", "not-scriptable"]
+description = "Shows a Markdown text, the page it makes, or both."
+args = [{ name = "value", type = "sides" }]
+value = "value"
+
+[commands.show-page]
+flags = ["view", "not-scriptable"]
+description = "Shows the page of a Markdown text beside it, or hides it."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+shortcut = ["Alt+Shift+P"]
 
 [commands.numbers]
 flags = ["view", "not-scriptable"]
@@ -157,6 +184,7 @@ args = [{ name = "value", type = "ends" }]
 value = "value"
 
 [commands.go-to-line]
+standard = "GoToLine"
 flags = ["view", "not-scriptable"]
 description = "Opens the box that goes to a line by its number."
 
@@ -230,6 +258,36 @@ value = "value"
 
 [internal.scrolled]
 args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.count-words]
+
+[internal.words-counted]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.read-page]
+
+[internal.page-read]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.page-scrolled]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.tick]
+args = [{ name = "0", type = "native" }, { name = "1", type = "bool" }]
+
+[internal.open-beside]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.beside]
+args = [{ name = "0", type = "native" }, { name = "1", type = "bool" }]
+
+[internal.look-for]
+args = [{ name = "value", type = "string" }]
 value = "value"
 
 [internal.opened]

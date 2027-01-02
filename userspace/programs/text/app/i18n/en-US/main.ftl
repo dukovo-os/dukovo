@@ -52,6 +52,11 @@ text-window-why-secret = Why
 text-window-let-clients = Let AI clients use this file
 text-window-read-again = Read again in this encoding
 text-window-find = Find and replace
+text-window-next-in-page = Find the next
+text-window-back-in-page = Find the one before
+text-window-end-looking = Close
+text-window-show-sides = What shows
+text-window-show-page = Page
 text-window-numbers = Line numbers
 text-window-wrap = Wrap lines
 text-window-spaces = Show spaces and tabs
@@ -144,6 +149,11 @@ text-not-saved = Not saved
 text-saves-itself = Saves by itself
 text-new-file = New file
 text-only-reading = Only for reading
+text-words =
+    { $count ->
+        [one] { $count } word
+       *[other] { $count } words
+    }
 text-position = Ln { $line }, Col { $column }
 text-selected =
     { $count ->
@@ -166,9 +176,22 @@ ends-feed = LF (Dukovo, Linux, Mac)
 ends-both = CRLF (Windows)
 text-indent-tabs = Tabs
 text-indent-spaces = { $count } spaces
+# What shows of a Markdown text: itself, the page that it makes, or both.
+sides-text = Text
+sides-both = Both
+sides-page = Page
 level-tabs = Tabs
 level-two = 2 spaces
 level-four = 4 spaces
+
+## The page of a Markdown text
+
+text-page-name = Page of { $name }
+text-page-find = Find in the page
+text-page-found = { $at } of { $count }
+text-page-not-found = Not found
+text-page-not-looked = Nothing is being looked for.
+text-page-no-file = There is no file “{ $name }” there.
 
 ## The list of what is wrong
 
@@ -228,6 +251,8 @@ text-program-says = “{ $words }”
 ## Why something cannot be done
 
 text-no-text = There is no text open.
+text-no-page = Only a Markdown text has a page.
+text-page-too-long = This text is too long to show as a page.
 text-no-file = This text has no file yet. Save it first.
 text-cannot-write = This text is only for reading.
 text-save-first = Save your changes first, so that they are not lost.

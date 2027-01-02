@@ -11,11 +11,12 @@
 //! submenu shows as a flat button that opens it, and the entries of
 //! `.end(..)` are at the bar's other end.
 //!
-//! When the row does not fit, entries leave from its end one at a time,
-//! those marked `.keep_visible()` after all the others, into the More
-//! button, which always shows then; they come back in order as the bar
-//! grows. The More menu is built from the entries that left when it opens,
-//! so it holds each one's label, state and shortcut as any menu does.
+//! When the row does not fit, entries leave from its end one at a time, or
+//! the choices of one together, and those marked `.keep_visible()` after all
+//! the others, into the More button, which always shows then; they come back
+//! in order as the bar grows. The More menu is built from the entries that
+//! left when it opens, so it holds each one's label, state and shortcut as
+//! any menu does.
 //!
 //! `.customizable(name)` lets the person arrange the bar from its context
 //! menu (`customize`): the entries the app gave and the `.optional(..)`
@@ -31,6 +32,7 @@
 use std::any::Any;
 use std::cell::RefCell;
 use std::marker::PhantomData;
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -156,8 +158,9 @@ pub trait KeepVisible<C> {
     #[must_use]
     fn keep_visible(self) -> Kept<C>;
 
-    /// Shows the entry's icon in place of its label, which is its tooltip
-    /// then. In More it has both. An entry without an icon keeps its label.
+    /// Shows the entry's icon, or that of the standard command it handles, in
+    /// place of its label, which is its tooltip then. In More it has both. An
+    /// entry without an icon keeps its label.
     #[must_use]
     fn icon_only(self) -> Kept<C>;
 }
@@ -621,12 +624,29 @@ impl BarWidget {
             let is_kept = |at: &usize| self.kind.known[*at].shows.keep;
             while !stay.is_empty() && row_width(widths, &stay) + GAP + more > inner {
                 let last = stay.iter().rposition(|at| !is_kept(at));
-                stay.remove(last.unwrap_or(stay.len() - 1));
+                let leaving = self.choices_to(&stay, last.unwrap_or(stay.len() - 1));
+                stay.drain(leaving);
             }
         }
         let left = present.iter().copied().filter(|at| !stay.contains(at)).collect();
         self.warn_if_kept_overflow(widths, more, present);
         (stay, left)
+    }
+
+    /// The places in `row` of the choices of one that end with the entry at
+    /// `place`, or of that entry alone where it is none: they leave together,
+    /// since a choice without the others beside it says nothing. Those that
+    /// are kept stay without the ones that are not.
+    fn choices_to(&self, row: &[usize], place: usize) -> Range<usize> {
+        let choice = |at: usize| match &self.kind.known[at] {
+            Known { spec: Spec::Command { act, check: Check::Radio(_), .. }, shows, .. } => {
+                Some((act.command.id(), shows.keep))
+            }
+            _ => None,
+        };
+        let of = choice(row[place]);
+        let others = row[..place].iter().rev().take_while(|at| of.is_some() && choice(**at) == of);
+        place - others.count()..place + 1
     }
 
     /// Places the child `at`, `across` from the bar's start in a row `height`
@@ -950,7 +970,11 @@ impl ItemWidget {
         };
         self.tooltip = env.command_attribute(command, "tooltip");
         self.shown = Shown::of(env, &self.kind.act);
-        self.icon = command.attributes().icon.filter(|name| env.icons.get(name).is_some());
+        // Beside its label only an icon of its own shows. One that stands for
+        // the label may be that of the standard command it handles.
+        let attributes = command.attributes();
+        let icon = if self.kind.bare { attributes.menu_icon() } else { attributes.icon };
+        self.icon = icon.filter(|name| env.icons.get(name).is_some());
     }
 
     fn checked(&self) -> bool {

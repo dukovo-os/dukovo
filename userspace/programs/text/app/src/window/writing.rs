@@ -79,6 +79,7 @@ impl Editor {
     /// Selects `range` and puts the keyboard there.
     pub(super) fn reveal(&mut self, range: Range<usize>, cx: &mut Cx<Editor>) {
         let end = range.end.min(self.doc.get().text.len());
+        self.needs_text_elsewhere();
         self.chosen = Some(range.start.min(end)..end);
         cx.focus(TEXT);
     }

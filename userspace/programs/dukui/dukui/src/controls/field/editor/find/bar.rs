@@ -26,9 +26,8 @@ use super::super::widget::EditorWidget;
 use super::{Field, FindBar, Shows};
 use crate::Text;
 use crate::access::{self, Action, Role, State};
-use crate::controls::look::{
-    DIMMED, Emphasis, Face, button_face, control_height, face_ink, paint_cross, paint_triangle,
-};
+use crate::controls::button::Sign;
+use crate::controls::look::{DIMMED, Emphasis, Face, button_face, control_height, face_ink};
 use crate::render::Painter;
 use crate::style::Token;
 use crate::widget::{AccessCx, LayoutCx, PaintCx};
@@ -431,10 +430,9 @@ impl EditorWidget {
             let ink = face_ink(cx, face, true);
             let middle = place.center();
             match (part, words) {
-                (Part::Close, _) => paint_cross(painter, middle, (4.0, 1.5), ink),
-                (Part::Previous | Part::Next, _) => {
-                    paint_triangle(painter, middle, part == Part::Previous, ink);
-                }
+                (Part::Close, _) => Sign::Cross.paint(painter, middle, ink),
+                (Part::Previous, _) => Sign::Up.paint(painter, middle, ink),
+                (Part::Next, _) => Sign::Down.paint(painter, middle, ink),
                 (_, Some(words)) => {
                     let size = words.size();
                     let corner = Point::new(

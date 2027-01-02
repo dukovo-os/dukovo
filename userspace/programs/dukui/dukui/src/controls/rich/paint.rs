@@ -168,7 +168,7 @@ impl RichWidget {
     fn draw_copy_button(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>, page: Vector) {
         let stop = self.stop.as_ref().filter(|_| self.focused).and_then(|stop| match stop.does {
             Does::Copy(block) => Some((block, false)),
-            Does::Follow(_) | Does::Load => None,
+            Does::Follow(_) | Does::Load | Does::Tick(..) => None,
         });
         let is_code =
             |block: usize| matches!(self.kind.text.blocks()[block].kind(), BlockKind::Code(_));
@@ -254,7 +254,8 @@ impl RichWidget {
             words.laid.paint(painter, words.at + corner, ink, Antialias::Gray);
         }
         if let Some((done, place)) = set.check {
-            paint_check_box(cx, painter, shifted(place, corner), (done, false));
+            let hovered = self.pointed == Some((block, true));
+            paint_check_box(cx, painter, shifted(place, corner), (done, hovered));
         }
         let from = self.page.from(of.leaf as usize);
         let to = from + self.page.joined.leaf(of.leaf as usize).len();

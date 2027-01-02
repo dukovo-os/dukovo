@@ -72,6 +72,21 @@ fn a_picture_on_the_web_is_told_of_and_never_offered_unless_the_app_says_so() {
 }
 
 #[test]
+fn a_text_can_say_that_its_pictures_on_the_web_are_not_loaded() {
+    let mut app = mail(RemotePictures::Explain);
+    let why = "This picture is on the web, so it isn't loaded here.";
+    for (name, is_on_web) in [("Our house", true), ("Map", false), ("Our cat", true)] {
+        let said = app.find(Role::Image, name).description();
+        assert_eq!(said, if is_on_web { why } else { "" }, "{name}");
+    }
+    app.check_accessibility();
+    assert!(!app.has(Role::Button, BUTTON));
+    assert_eq!(app.take_asked_web_pictures(), Vec::<String>::new());
+    app.run(Show::Next);
+    assert_eq!(app.find(Role::Image, "Stamp").description(), why);
+}
+
+#[test]
 fn the_button_of_pictures_on_the_web_answers_for_the_text_it_is_in() {
     let mut app = mail(RemotePictures::Ask);
     // The house and the dog have one: the map is not on the web, and the cat

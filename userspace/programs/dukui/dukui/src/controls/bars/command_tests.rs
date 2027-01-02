@@ -11,7 +11,9 @@ use std::cell::RefCell;
 use super::KeepVisible;
 use crate::access::Role;
 use crate::controls::menu::item;
-use crate::controls::menu::{Menu, check_item, radio_items, separator, submenu, submenu_of};
+use crate::controls::menu::{
+    Menu, check_item, radio_items, radio_items_of, separator, submenu, submenu_of,
+};
 use crate::element::{Element, IntoElement};
 use crate::testing::{Ending, TestApp};
 use crate::window_tree::env::Direction;
@@ -865,6 +867,52 @@ fn a_radio_item_stays_in_an_arranged_bar_when_its_target_changes() {
 }
 
 #[test]
+fn the_choices_of_one_leave_the_bar_together() {
+    let mut app = shelf("leaving-shelf");
+    let mut counts = Vec::new();
+    for width in (60..=400).rev().step_by(10) {
+        app.resize(width, 400);
+        app.settle();
+        counts.push(app.names(Role::ToggleButton).len());
+    }
+    counts.dedup();
+    assert_eq!(counts, [2, 0], "both choices, or none");
+}
+
+/// A choice of which one stays in the bar longer than the other.
+struct Choices;
+
+impl Component for Choices {
+    type Command = Shelve;
+
+    fn view(&self) -> Element<Shelve> {
+        let sort = |order| Shelve::Sort(order, 0);
+        let choice = |order, label| [(order, Text::verbatim(label))];
+        command_bar![
+            item(Shelve::Add),
+            radio_items_of(Order::Title, choice(Order::Title, "Title"), sort).keep_visible(),
+            radio_items_of(Order::Title, choice(Order::Date, "Date"), sort),
+        ]
+        .into_element()
+    }
+
+    fn run(&mut self, _: Shelve, _cx: &mut Cx<Choices>) {}
+}
+
+#[test]
+fn a_choice_that_is_kept_stays_when_the_others_leave() {
+    let mut app = TestApp::showing(Choices);
+    let mut shown = Vec::new();
+    for width in (60..=400).rev().step_by(10) {
+        app.resize(width, 400);
+        app.settle();
+        shown.push(app.names(Role::ToggleButton).join(" "));
+    }
+    shown.dedup();
+    assert_eq!(shown, ["Title Date", "Title", ""]);
+}
+
+#[test]
 fn the_open_dialog_lists_an_entry_the_view_gains() {
     let mut app = shelf("shelf-open-dialog");
     customize(&mut app);
@@ -899,6 +947,52 @@ fn an_icon_that_stands_for_its_label_says_it_in_its_tip() {
         app.advance(std::time::Duration::from_secs(2));
         assert_eq!(app.surfaces().len(), 1, "the tip of {name}");
     }
+}
+
+/// A command of the app's that handles a standard one, in a bar with its
+/// label and as an icon.
+#[derive(Clone, Debug, PartialEq)]
+struct Look;
+
+impl Commands for Look {
+    fn id(&self) -> &'static str {
+        "page.look"
+    }
+
+    fn attributes(&self) -> Attributes {
+        Attributes::new().standard("edit.find")
+    }
+
+    fn message(&self) -> Option<Text> {
+        Some(Text::verbatim("Find in the page"))
+    }
+}
+
+struct Looking {
+    bare: bool,
+}
+
+impl Component for Looking {
+    type Command = Look;
+
+    fn view(&self) -> Element<Look> {
+        let entry = item(Look);
+        let entry = if self.bare { entry.icon_only() } else { entry.keep_visible() };
+        command_bar![entry].into_element()
+    }
+
+    fn run(&mut self, _command: Look, _cx: &mut Cx<Looking>) {}
+}
+
+#[test]
+fn the_icon_of_the_standard_command_stands_for_the_label_of_one_that_handles_it() {
+    let wide = |bare| {
+        let mut app = TestApp::showing(Looking { bare });
+        app.settle();
+        let [_, _, wide, _] = app.find(Role::Button, "Find in the page").place().expect("it shows");
+        wide
+    };
+    assert!(wide(true) < 40 && wide(false) > 80, "{} and {}", wide(true), wide(false));
 }
 
 #[test]

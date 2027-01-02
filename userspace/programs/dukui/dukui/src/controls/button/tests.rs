@@ -19,7 +19,7 @@ use crate::style::Scheme;
 use crate::testing::TestApp;
 use crate::window_tree::WindowTree;
 use crate::window_tree::env::Env;
-use crate::{Attributes, CommandState, Commands, Component, Cx, Text, button, col};
+use crate::{Attributes, CommandState, Commands, Component, Cx, Sign, Text, button, col, row};
 
 #[derive(Clone, Debug, PartialEq)]
 enum Disk {
@@ -273,6 +273,38 @@ fn a_button_that_warns_beside_a_plain_and_a_red_one() {
             .padding(8.0)
             .spacing(7.0);
     sheets_with("button_warns", Size::new(130.0, 120.0), &view, false);
+}
+
+#[test]
+fn a_sign_stands_for_the_label_of_a_button_and_keeps_its_name() {
+    let view: Element<Disk> = col![
+        row![
+            button(Disk::Erase).sign(Sign::Up),
+            button(Disk::Erase).sign(Sign::Down),
+            button(Disk::Erase).sign(Sign::Cross).flat(),
+        ],
+        row![button(Disk::Locked).sign(Sign::Up), button(Disk::Locked).sign(Sign::Cross).flat()],
+    ]
+    .padding(8.0)
+    .spacing(7.0);
+    sheets_with("button_sign", Size::new(100.0, 74.0), &view, false);
+    let mut app = TestApp::showing(Signs);
+    app.click(Role::Button, "Delete all");
+    app.hover(Role::Button, "Delete all");
+    app.advance(Duration::from_secs(2));
+    assert_eq!(app.surfaces().len(), 1, "its label is its tip");
+}
+
+struct Signs;
+
+impl Component for Signs {
+    type Command = Disk;
+
+    fn view(&self) -> Element<Disk> {
+        button(Disk::Delete).sign(Sign::Cross).flat().into_element()
+    }
+
+    fn run(&mut self, _command: Disk, _cx: &mut Cx<Signs>) {}
 }
 
 /// A command with the standard one it handles, and the same with the icon

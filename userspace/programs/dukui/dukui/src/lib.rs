@@ -241,12 +241,12 @@ pub use controls::{
     Avatar, AvatarStack, Badge, BadgeTone, Bar, Button, Calendar, Canvas, CanvasCx, CanvasGesture,
     CanvasNode, Card, Choice, CursorShape, Editor, Field, Fit, Job, JobState, KeyField, KeysLabel,
     Link, Mark, Meter, NextKeys, NumberField, Pace, Picture, Presence, RangeSlider, Rating,
-    RatingShown, Several, Slider, SliderValue, StatusPage, Suggestion, Swatch, TimeRuler, Toggle,
-    TokenField, TokenLook, Words, avatar, avatar_stack, badge, button, calendar, canvas, card,
-    choice, choices, combo_field, double_tap_at, facts, form_row, image, key_field, keys_label,
-    labeled, link, meter, next_keys, number_field, password_field, pen_gesture, progress,
-    range_slider, rating, rating_shown, search_field, slider, status_page, stepper, swatch, text,
-    text_area, text_editor, text_field, toggle, token_field,
+    RatingShown, Several, Sign, Slider, SliderValue, StatusPage, Suggestion, Swatch, TimeRuler,
+    Toggle, TokenField, TokenLook, Words, avatar, avatar_stack, badge, button, calendar, canvas,
+    card, choice, choices, combo_field, double_tap_at, facts, form_row, image, key_field,
+    keys_label, labeled, link, meter, next_keys, number_field, password_field, pen_gesture,
+    progress, range_slider, rating, rating_shown, search_field, slider, status_page, stepper,
+    swatch, text, text_area, text_editor, text_field, toggle, token_field,
 };
 pub use controls::{BoxLine, LineBox, box_line, line_box};
 pub use controls::{

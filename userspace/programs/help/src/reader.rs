@@ -16,7 +16,7 @@ use dukui::Measure;
 use dukui::prelude::*;
 use dukui::rich::{BlockId, Heading, Link, RichText};
 use dukui::style::Token;
-use dukui::{NavItem, NoCommands, TextStyle, icon};
+use dukui::{NavItem, NoCommands, RichTextView, TextStyle, icon};
 use help_pack::{Kind, Pack, Page, Topic};
 
 use crate::book;
@@ -293,15 +293,14 @@ impl Help {
         path
     }
 
-    fn reader(&self, text: &RichText, id: &'static str) -> Element<HelpCommand> {
+    fn reader(&self, text: &RichText) -> RichTextView<HelpCommand> {
         let pack = self.pack.clone();
-        let view = rich_text(text)
+        rich_text(text)
             .measure(Measure::Start)
             .small_headings()
             .on_link(move |link| Help::link(&pack, link))
             .on_place(|heading: &Heading| HelpCommand::Read(heading.anchor().to_owned()))
-            .scroll_to(self.anchor.as_deref());
-        view.id(id)
+            .scroll_to(self.anchor.as_deref())
     }
 
     /// The back and the forward button, the way to the page, and the search.
@@ -332,7 +331,7 @@ impl Help {
         let around = Inset::page().end(0.0).bottom(0.0);
         let list = |heading: Text| {
             let nothing = self.text.is_empty().then(|| text(t!("help-nothing")));
-            let shown = self.reader(&self.text, "text").height(Length::Fill);
+            let shown = self.reader(&self.text).id("text").height(Length::Fill);
             col![title(heading), nothing, shown].spacing(Space::Margin).padding(around)
         };
         let body = match (self.place(), &self.rest) {
@@ -342,10 +341,14 @@ impl Help {
             (Place::Page(_), _) if self.damaged => {
                 text(t!("help-page-damaged")).padding(Inset::page()).into_element()
             }
-            (Place::Page(_), None) => self.reader(&self.text, "text").padding(around),
+            (Place::Page(_), None) => self.reader(&self.text).around(Inset::page()).id("text"),
             (Place::Page(_), Some(rest)) => scroll(
-                col![self.reader(&self.text, "text"), self.offer(), self.reader(rest, "rest")]
-                    .spacing(Space::Margin),
+                col![
+                    self.reader(&self.text).id("text"),
+                    self.offer(),
+                    self.reader(rest).id("rest")
+                ]
+                .spacing(Space::Margin),
             )
             .around(Inset::page())
             .into_element(),

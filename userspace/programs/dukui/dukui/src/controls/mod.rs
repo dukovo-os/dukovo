@@ -106,7 +106,7 @@ pub use bars::{
     status_bar_of,
 };
 pub use breadcrumb::{Crumb, address_bar, breadcrumb};
-pub use button::{Button, button};
+pub use button::{Button, Sign, button};
 pub use calendar::{Calendar, Week, calendar, week};
 pub use canvas::{
     Canvas, CanvasCx, CanvasGesture, CanvasNode, CursorShape, canvas, double_tap_at, pen_gesture,
@@ -122,6 +122,7 @@ pub use dates::{
 pub use disclosure::disclosure;
 pub use divider::{Divider, divider};
 pub use facts::{Facts, facts};
+pub(crate) use field::EditorWidget;
 pub(crate) use field::{AboutAsk, Offered, SuggestionsAsk};
 pub use field::{
     CodeEditor, Decoration, Decorations, Diagnostic, Diagnostics, Folds, GutterMark, GutterMarks,

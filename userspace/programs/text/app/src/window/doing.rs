@@ -12,6 +12,7 @@ use super::{Editor, EditorCommand, TEXT};
 use crate::content::Holds;
 use crate::file::{self, Form};
 use crate::kept::KeptCommand;
+use crate::page::Sides;
 use crate::schemas::Held;
 use crate::sizes::Part;
 
@@ -67,9 +68,25 @@ impl Editor {
                 }
             }
 
-            EditorCommand::Find => {
-                cx.focus(TEXT);
-                cx.run_standard(Standard::Find);
+            EditorCommand::Find => self.look(cx),
+            EditorCommand::NextInPage => self.go_on(false),
+            EditorCommand::BackInPage => self.go_on(true),
+            EditorCommand::EndLooking => self.end_looking(cx),
+            EditorCommand::LookFor(words) => self.look_for(words),
+            EditorCommand::ShowSides(sides) => self.show(sides, cx),
+            EditorCommand::ShowPage(shown) => {
+                self.show(if shown { Sides::Both } else { Sides::Text }, cx);
+            }
+            EditorCommand::CountWords => self.count_words(cx),
+            EditorCommand::WordsCounted(counted) => self.counted = Some(counted.into_inner()),
+            EditorCommand::ReadPage => self.read_page(cx),
+            EditorCommand::PageRead(read) => self.page_read(read.into_inner(), cx),
+            EditorCommand::PageScrolled(part) => self.page_scrolled(part),
+            EditorCommand::Tick(task, ticked) => self.tick(task, ticked, cx),
+            EditorCommand::OpenBeside(file) => Editor::open_beside(file, cx),
+            EditorCommand::Beside(file, true) => cx.open_document(file),
+            EditorCommand::Beside(file, false) => {
+                cx.show_note(t!("text-page-no-file", name = file.name()));
             }
             EditorCommand::Numbers(shown) => {
                 cx.send(&self.kept, KeptCommand::Numbers(self.kind, shown));
@@ -125,6 +142,7 @@ impl Editor {
             EditorCommand::OneLine => self.one_line(cx),
             EditorCommand::EndLines(ends) => self.end_lines(ends.into(), cx),
             EditorCommand::GoToLine => {
+                self.needs_text(cx);
                 cx.focus(TEXT);
                 cx.run_standard(Standard::GoToLine);
             }
@@ -134,6 +152,7 @@ impl Editor {
             EditorCommand::Edit(edit) => self.edit(edit, cx),
             EditorCommand::Selected(range) => self.selected(range),
             EditorCommand::Scrolled(line) => {
+                self.line = line;
                 if let Some(colors) = &mut self.colors {
                     colors.show(line, &self.doc.get().text);
                 }

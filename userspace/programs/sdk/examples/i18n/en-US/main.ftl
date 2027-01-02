@@ -6,3 +6,6 @@ app-name = Examples
 note-new = New note
 note-delete = Delete
 notes-none = There are no notes.
+place-before = Place before
+place-after = Next place
+places-at = Place { $at }

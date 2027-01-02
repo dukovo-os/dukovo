@@ -356,6 +356,15 @@ impl Stacked {
         hidden.index_of(shown.min(before_next).min(last))
     }
 
+    /// How tall paragraph `index` is: a line where it is not measured.
+    fn height_of(&self, index: usize) -> f64 {
+        if self.hidden.around(index).is_some() {
+            return 0.0;
+        }
+        let known = self.known.binary_search_by_key(&index, |known| known.index);
+        known.map_or(self.line(), |at| self.known[at].size.height)
+    }
+
     /// How many parts `paragraph` is laid out in.
     fn parts_of(&self, paragraph: &Range<usize>) -> usize {
         if self.in_parts && paragraph.len() > LONG { parts_in(paragraph.len()) } else { 1 }
@@ -582,8 +591,25 @@ impl Over<'_> {
         self.source.paragraph_start(index).unwrap_or(self.source.len())
     }
 
+    /// Which paragraph shows at height `y`, counted from 0, and in the
+    /// fraction how far down in it, as far as the layouts made say.
+    pub fn place_at(&mut self, y: f64) -> f64 {
+        let count = self.count();
+        let index = self.stacked.index_at(y, count);
+        let (top, height) = (self.stacked.top(index), self.stacked.height_of(index));
+        let down = if height > 0.0 { ((y - top) / height).clamp(0.0, 1.0) } else { 0.0 };
+        index as f64 + down
+    }
+
+    /// The height at which `place` shows, as [`Over::place_at`] counts it.
+    pub fn height_at(&mut self, place: f64) -> f64 {
+        let index = (place.max(0.0) as usize).min(self.count() - 1);
+        let down = (place - index as f64).clamp(0.0, 1.0);
+        self.stacked.top(index) + down * self.stacked.height_of(index)
+    }
+
     /// How many paragraphs the text has.
-    fn count(&self) -> usize {
+    pub fn count(&self) -> usize {
         self.source.paragraph_index(self.source.len()) + 1
     }
 

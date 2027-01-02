@@ -341,6 +341,31 @@ impl Link {
         self.address.strip_prefix('#')
     }
 
+    /// The path of the file that it leads to from the folder the text is in:
+    /// `notes/a b.md` of `notes/a%20b.md#top`. `None` for an address of the
+    /// web, a heading of the text and a path that begins at the root.
+    ///
+    /// The path may lead out of the folder (`../other.md`). Whoever wrote the
+    /// text chose the file, so an app opens it to be read, and starts nothing.
+    ///
+    /// ```
+    /// use dukui::rich::{BlockKind, RichText};
+    ///
+    /// let text = RichText::from_markdown("[Map](maps/the%20lake.md#east)");
+    /// let BlockKind::Paragraph(words) = text.blocks()[0].kind() else { unreachable!() };
+    /// let link = words.spans()[0].style().link.as_ref().expect("the words are a link");
+    /// assert_eq!(link.file().as_deref(), Some("maps/the lake.md"));
+    /// ```
+    #[must_use]
+    pub fn file(&self) -> Option<String> {
+        let path = self.address.split(['#', '?']).next().unwrap_or_default();
+        let path = decoded(path);
+        // A colon parts a scheme, and on some disks a stream, from the rest.
+        let is_beside =
+            !path.is_empty() && !path.starts_with('/') && !path.contains(['\\', ':', '\0']);
+        is_beside.then(|| path.into_owned())
+    }
+
     /// What was written about where it goes, if anything was.
     #[must_use]
     pub fn title(&self) -> Option<&str> {

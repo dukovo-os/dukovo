@@ -353,6 +353,11 @@ impl Block {
         self.kind.words()
     }
 
+    /// Whether it is an item that has a box to tick.
+    pub(crate) fn is_task(&self) -> bool {
+        matches!(self.kind, BlockKind::Item(ListMark::Task(_), _))
+    }
+
     /// Whether others can stand in it.
     pub(crate) fn holds_more(&self) -> bool {
         matches!(self.kind, BlockKind::Item(..) | BlockKind::Quote(_) | BlockKind::Note(..))

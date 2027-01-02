@@ -16,6 +16,7 @@ use super::{Editor, EditorCommand};
 use crate::checks::State;
 use crate::file::encoding_name;
 use crate::kinds::Kind;
+use crate::page::Sides;
 use crate::schemas::Held;
 
 impl Editor {
@@ -29,12 +30,17 @@ impl Editor {
             self.stand().map(|stand| stand.shrink_priority(1)),
             self.saved_words()
                 .map(|words| { text(words).color(Token::Muted).single_line().shrink_priority(1) }),
+            self.words().map(|words| {
+                let words = t!("text-words", count = words);
+                text(words).color(Token::Muted).single_line().shrink_priority(1)
+            }),
             self.client_words().map(|words| words.shrink_priority(1)),
             spacer(),
-            button(EditorCommand::GoToLine)
-                .flat()
-                .content(text(self.position()).single_line())
-                .shrink_priority(1),
+            // The page alone has no cursor.
+            (self.sides() != Sides::Page).then(|| {
+                let position = text(self.position()).single_line();
+                button(EditorCommand::GoToLine).flat().content(position).shrink_priority(1)
+            }),
             command_bar![
                 submenu(self.kind_words(), Editor::kind_menu),
                 submenu(encoding_name(self.form().encoding), Editor::encoding_menu),
@@ -78,6 +84,11 @@ impl Editor {
                 .content(words)
                 .into_element(),
         )
+    }
+
+    /// How many words a text of prose has, where there are any.
+    fn words(&self) -> Option<usize> {
+        self.counted.map(|counted| counted.words).filter(|words| *words > 0)
     }
 
     fn saved_words(&self) -> Option<Text> {
