@@ -10,5 +10,10 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# The hooks of the host tests, for the tests of other crates that read what
+# RCU guards while another thread frees it.
+testing = []
+
 [lints]
 workspace = true

@@ -456,3 +456,22 @@ fn a_modal_dialog_whose_parent_goes_with_none_to_take_it_is_a_window_with_a_fram
     assert!(layout.surface.y > 0);
     assert_eq!(keys(&mut world, &program), Some(Surface::Dialog(dialog)));
 }
+
+#[test]
+fn a_menu_takes_the_keyboard_from_its_own_program_alone() {
+    let mut world = World::one_screen();
+    let (program, other) = (world.program(), world.program());
+    world.show(&program, SIZE, 7);
+    let (left, top) = middle(SIZE);
+    world.click(left as i32 + 5, top as i32 + 5);
+    world.told(&program);
+    world.show(&other, SIZE, 8);
+    world.settle();
+    assert_eq!(keys(&mut world, &other), Some(Surface::Window));
+    // The press it was told of is long over, and the person types elsewhere.
+    world.ask(&program, |client| client.popup((100, 80), (0, 0), 21, true)).unwrap_err();
+    let done = world.heard(&program, |heard| *heard == Heard::PopupDone);
+    assert!(!done.contains(&Heard::Keyboard(true)), "{done:?}");
+    assert_eq!(keys(&mut world, &program), None);
+    assert_eq!(keys(&mut world, &other), Some(Surface::Window));
+}

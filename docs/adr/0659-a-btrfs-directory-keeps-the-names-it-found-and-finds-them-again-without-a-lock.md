@@ -46,6 +46,16 @@ Linux's profile had none of it.
   it, as tmpfs's do. Edits to the items are the one place every change
   passes through: creating, removing, linking, renaming, receiving and
   replaying a log all edit `DIR_ITEM`s there.
+- **The count moves before a name is taken away too, and a lookup looks
+  at it again once it has the node.** A file that no one has open loses
+  its items with its last name. Whether someone has it is the number of
+  its node's holders, which a lookup that takes no lock changes at any
+  moment. So a removal, or a rename onto the name, moves the count and
+  then asks for the holders (`Volume::names_going`), and a lookup takes
+  the node and then asks for the count (`Volume::names_same`), each with
+  a full barrier between: a lookup in time is counted as a holder, and
+  the file's items stay until it lets go; a lookup too late sees that the
+  count moved, lets go of the node and walks the tree.
 - **64 counts serve the whole volume** (`Volume::names_seen`): a
   directory uses the word its tree and inode number pick by Fibonacci
   hashing, so a subvolume's directories, numbered in a row, spread over
@@ -93,7 +103,8 @@ Linux's profile had none of it.
   is found while another thread holds the transaction, that no rename,
   removal, link or replacement leaves a name where it was, and that
   lookups racing creates, renames and removals in the same directory
-  find only what is there.
+  find only what is there, and that changes to a file found as it is
+  removed leave the filesystem whole.
 - Each directory node in use holds a map of up to 64 names, a few
   hundred bytes to a few KiB, and the volume 512 bytes of counts.
 - The first lookup of each name after a change to its directory, or to

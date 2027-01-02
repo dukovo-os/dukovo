@@ -330,7 +330,7 @@ The report says:
 | `health` | The health check's last result: whether it passed, when it ran and what it said | It failed |
 | `fell_back` | When the last update was tried and never proved itself: the release it `tried` and the one it went `back_to` | It is there |
 | `check` | What `dukovo-check` finds when run now: how many `failures` and `warnings`, and up to 32 `failed` checks, each as `area: check: detail` | A check failed, or the checks could not run, so that `check` is missing |
-| `services_failed` | Up to 32 services that Spark gave up on or finds not running as asked, as `service list --failed` says them | There is one |
+| `services_failed` | Up to 32 services that Spark gave up on or finds not running as asked, as `service list --failed` says them | There is one other than `dukovo-check`, which `check` covers |
 | `time` | When the report was made | The last report is more than 2 hours old |
 
 Each text in a report is on one line of at most 512 characters, and a
