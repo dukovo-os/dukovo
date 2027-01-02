@@ -119,6 +119,13 @@ impl Shadow {
     }
 }
 
+/// How many glyphs a run has before only those in view are drawn of it.
+const LONG_RUN: usize = 256;
+
+/// How far from where it begins a glyph draws, in sizes of its text: none of
+/// a font for text goes as far.
+const GLYPH_REACH: f64 = 4.0;
+
 /// What [`Painter::keep`] saw drawn, in device pixels.
 #[derive(Clone, Debug)]
 pub struct Drawn {
@@ -205,6 +212,17 @@ impl<'a> Painter<'a> {
     #[must_use]
     pub fn scale(&self) -> f64 {
         self.scene.scale()
+    }
+
+    /// How many times larger than its own size what is drawn here shows, by
+    /// the transforms around it: 2 where one doubles it, whichever way it is
+    /// turned.
+    #[must_use]
+    pub fn magnified(&self) -> f64 {
+        let origin = self.transform.apply(Point::default());
+        let across = self.transform.apply(Point::new(1.0, 0.0)) - origin;
+        let down = self.transform.apply(Point::new(0.0, 1.0)) - origin;
+        across.x.hypot(across.y).max(down.x.hypot(down.y))
     }
 
     /// Fills `shape` with `paint`.
@@ -332,6 +350,13 @@ impl<'a> Painter<'a> {
             // How large they are however they are turned, for the pixels they touch.
             #[expect(clippy::cast_possible_truncation, reason = "a text size is a small number")]
             let size = if cached { size } else { run.size * self.length_scale() as f32 };
+            // Of a line far longer than any window what is in view is drawn: a
+            // log's line has thousands of glyphs, and all of them would be
+            // looked at for each tile it touches.
+            let long = cached && !paper && run.glyphs.len() > LONG_RUN;
+            let scale = self.scene.scale();
+            let around = f64::from(size) * GLYPH_REACH;
+            let seen = self.visible.left() * scale - around..self.visible.right() * scale + around;
             #[expect(clippy::cast_possible_truncation, reason = "device pixels fit an f32")]
             let glyphs: Vec<Glyph> = run
                 .glyphs
@@ -343,6 +368,7 @@ impl<'a> Painter<'a> {
                     y: (b * x + d * y + f) as f32,
                 })
                 .filter(|glyph| glyph.x.is_finite() && glyph.y.is_finite())
+                .filter(|glyph| !long || seen.contains(&f64::from(glyph.x)))
                 .collect();
             self.scene.glyphs(Run {
                 font: run.font.clone(),

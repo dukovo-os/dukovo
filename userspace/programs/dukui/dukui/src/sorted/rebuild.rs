@@ -136,13 +136,57 @@ where
         I: IntoIterator + Send + 'static,
         I::Item: Borrow<K>,
     {
+        self.forget_pending();
+        self.start(cx, keys, key_of)
+    }
+
+    /// As [`rebuild_later`](Sorted::rebuild_later), for rows that came in an
+    /// order that is asked for already: a rebuild that runs lands before
+    /// this one, and only one that waits for that is dropped. Rows that come
+    /// faster than all of them are sorted show so with each that lands,
+    /// where every one would take the place of the last before it landed.
+    /// All those of one `Sorted` have one key for `.latest`.
+    pub(crate) fn rebuild_again<'a, T, I>(
+        &mut self,
+        cx: &'a mut Cx<T>,
+        keys: I,
+        key_of: impl Fn(&K) -> Option<S> + Send + 'static,
+    ) -> Rebuilding<'a, T, K>
+    where
+        T: Component,
+        I: IntoIterator + Send + 'static,
+        I::Item: Borrow<K>,
+    {
+        self.adopt();
+        if let Some(waiting) = self.next.take() {
+            waiting.supersede();
+        }
+        self.start(cx, keys, key_of)
+    }
+
+    /// Starts a rebuild that lands after the one that is waited for, if one
+    /// is.
+    fn start<'a, T, I>(
+        &mut self,
+        cx: &'a mut Cx<T>,
+        keys: I,
+        key_of: impl Fn(&K) -> Option<S> + Send + 'static,
+    ) -> Rebuilding<'a, T, K>
+    where
+        T: Component,
+        I: IntoIterator + Send + 'static,
+        I::Item: Borrow<K>,
+    {
         let shared = Arc::new(Shared {
             landed: OnceLock::new(),
             answers: Mutex::default(),
             superseded: AtomicBool::new(false),
         });
-        if let Some(older) = self.rebuilding.replace(Pending { shared: Arc::clone(&shared) }) {
-            older.supersede();
+        let pending = Pending { shared: Arc::clone(&shared) };
+        if self.rebuilding.is_some() {
+            self.next = Some(pending);
+        } else {
+            self.rebuilding = Some(pending);
         }
         let section_of = Arc::clone(&self.section_of);
         let make_order = {

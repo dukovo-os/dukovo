@@ -9,6 +9,8 @@
 //! started from a terminal is "Terminal's client": where they do, each is
 //! printed with what tells it apart, and is taken back by that.
 
+use std::collections::BTreeMap;
+
 use actions::manage::{Grant, REPLY_MAX, Record, Refusal, Reply};
 use consent::{Reach, plain};
 use dukui_actions_protocol::What as Chain;
@@ -20,13 +22,22 @@ use crate::log::{self, Answered, By, Canceler, End, Said, What};
 use crate::who::{AppKey, Identity};
 
 /// The line of `reply`, without its newline. A record too long for a line
-/// keeps its columns and is cut from what `--json` prints.
+/// keeps its columns and is cut from what `--json` prints, and a client too
+/// long for one keeps its apps without the titles of what they have.
 pub fn line(reply: &Reply) -> String {
     let written = written(reply);
     match reply {
         Reply::Record(record) if written.len() >= REPLY_MAX => {
             let cut = json!({ "at": record.at, "cut": "too long to print" });
             self::written(&Reply::Record(Record { record: cut, ..record.clone() }))
+        }
+        // What each class has is said by its count then.
+        Reply::Client(client) if written.len() >= REPLY_MAX => {
+            let mut client = client.clone();
+            for app in &mut client.apps {
+                app.classes.iter_mut().for_each(|class| class.titles.clear());
+            }
+            self::written(&Reply::Client(client))
         }
         _ => written,
     }
@@ -232,6 +243,22 @@ pub fn record(record: &log::Record) -> Reply {
             (plain(action.as_ref().unwrap_or(first)), chained(what))
         }
         What::TakenBack { what } => (String::new(), format!("took back: {}", plain(what))),
+        What::Loosened { what } => (String::new(), format!("said: {}", plain(what))),
+        What::Stopped { on: true } => (String::new(), "stopped every client".into()),
+        What::Stopped { on: false } => (String::new(), "let clients go on".into()),
+        What::More { calls, ran } => (String::new(), more(*calls, *ran, &record.by)),
+        What::Full { changes: false } => (
+            String::new(),
+            "the log of this day (UTC) is full: calls that change nothing are only counted from \
+             here on"
+                .into(),
+        ),
+        What::Full { changes: true } => (
+            String::new(),
+            "the log of this day (UTC) is full: no client can change anything until the next \
+             day begins"
+                .into(),
+        ),
         What::Lost { what } => (String::new(), format!("lost {}", plain(what))),
     };
     Reply::Record(Record {
@@ -244,6 +271,15 @@ pub fn record(record: &log::Record) -> Reply {
     })
 }
 
+/// What a count stands for.
+fn more(calls: u32, ran: u32, by: &By) -> String {
+    let when = if *by == By::Service { "that day" } else { "within the same minute" };
+    format!(
+        "{calls} more calls and reads {when}, which changed nothing and nobody was asked about: \
+         {ran} answered"
+    )
+}
+
 fn ended(end: &End, said: Said) -> String {
     let ended = match end {
         End::Done { .. } => "done".into(),
@@ -254,6 +290,7 @@ fn ended(end: &End, said: Said) -> String {
                 Canceler::Client => "the client",
                 Canceler::App => "the app",
                 Canceler::Person => "you",
+                Canceler::Stop => "you, who stopped every client",
                 Canceler::Program => "a program, which took the app back",
             };
             let why = why.as_ref().map_or_default(|why| format!(": {}", plain(why)));
@@ -288,6 +325,7 @@ fn answered(answer: Answered) -> &'static str {
         Answered::Closed => "closed",
         Answered::Unanswered | Answered::Waited => "not answered",
         Answered::Away => "you were away",
+        Answered::NotAllowed => "the system does not allow it",
     }
 }
 
@@ -343,8 +381,16 @@ fn identity(which: &Which) -> Option<Identity> {
         Which::No { against: Against::Shell { shell }, .. } => {
             Some(Identity::Typed { shell: *shell })
         }
+        Which::No { against: Against::Boxed { boxed }, .. } => Some(Identity::Boxed(boxed.clone())),
         Which::No { against: Against::Plugin { .. } | Against::Owner { .. }, .. } => None,
     }
+}
+
+/// What each client that may do something is called, two of one name with what
+/// tells them apart.
+pub fn names(grants: &Grants) -> BTreeMap<Identity, String> {
+    let names = named(grants).into_iter();
+    names.filter_map(|one| Some((identity(&one.listed.which)?, one.name))).collect()
 }
 
 /// Everything there is to take back, each with its client's name, told
@@ -369,6 +415,12 @@ fn named(grants: &Grants) -> Vec<Shown> {
                     Some(Identity::Typed { shell }) => format!("shell {shell}"),
                     Some(Identity::Process { process } | Identity::Plugin { process, .. }) => {
                         format!("process {process}")
+                    }
+                    Some(Identity::Boxed(boxed)) => {
+                        let first = boxed.folders.first().map(|folder| folder.path.as_str());
+                        let program = boxed.program.join(" ");
+                        let what = [first.unwrap_or_default(), &program].join(" ");
+                        plain(what.trim_end())
                     }
                     None => "refused".into(),
                 };

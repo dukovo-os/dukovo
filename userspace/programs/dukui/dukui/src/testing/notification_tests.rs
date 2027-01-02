@@ -93,6 +93,7 @@ impl Model for Tasks {
                     .body(Text::data("3 disks"))
                     .id("backup")
                     .thread(("disk", 4_u32))
+                    .kind("done")
                     .urgency(Urgency::TimeSensitive)
                     .progress(2.0)
                     .action(TaskCommand::Show)
@@ -259,6 +260,7 @@ fn a_posted_notification_says_what_it_was_given() {
     let [posted] = &app.notifications()[..] else { panic!("one is posted") };
     assert_eq!(posted.id(), Some("backup".into()));
     assert_eq!(posted.thread(), Some(("disk", 4_u32).into()));
+    assert_eq!(posted.kind().as_deref(), Some("done"));
     assert_eq!(posted.title(), "Backup done");
     assert_eq!(posted.body().as_deref(), Some("3 disks"));
     assert_eq!(posted.at(), NotifyAt::Now);

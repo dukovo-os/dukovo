@@ -282,8 +282,10 @@ mod tests {
         let mut link = Link::new(40, OwnedFd::from(ours), OwnedFd::from(holder)).unwrap();
         let mut windowd =
             LineLink::new("desktop", "sessiond".into(), OwnedFd::from(theirs)).unwrap();
-        let says =
-            |serial| Says::Run { serial, terminal: false, administrator: false, launcher: None };
+        let says = |serial| {
+            let (terminal, administrator) = (false, false);
+            Says::Run { serial, terminal, administrator, launcher: None, activation: None }
+        };
         let words = vec!["./back up.sh".to_owned(), "a b".to_owned()];
         let command = Command { folder: "/users/ana".into(), words };
         let sealed = command.seal().unwrap();

@@ -1,5 +1,6 @@
 format = 1
 prefix = "games"
+uses = ["look"]
 
 [commands.set-playing]
 flags = ["view"]
@@ -20,6 +21,12 @@ value = "value"
 [commands.play-all]
 description = "Plays all cards, or takes them all back."
 
+[commands.add-note]
+description = "Leaves a note."
+
+[commands.clear-notes]
+description = "Takes the notes away."
+
 [internal.hit]
 
 [internal.missed]
@@ -30,4 +37,12 @@ value = "value"
 
 [internal.put-down]
 args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.jump-by]
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[internal.note-at]
+args = [{ name = "value", type = "point" }]
 value = "value"

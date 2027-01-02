@@ -979,3 +979,10 @@ fn the_arrows_select_nothing_in_a_tree_that_is_walked_and_enter_space_and_a_pres
     assert_eq!(app.focused().unwrap().text(), "Music");
     assert_eq!(selected(), [1, 7]);
 }
+
+#[test]
+#[should_panic(expected = "no Role::TreeItem")]
+fn a_search_for_a_row_that_no_item_has_still_fails() {
+    let mut app = kept_by_the_widget();
+    app.expect(Role::TreeItem, "Letters");
+}

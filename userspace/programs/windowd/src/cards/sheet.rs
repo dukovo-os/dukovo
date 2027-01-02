@@ -9,8 +9,11 @@
 //! [`window_frame::consent`] draws them.
 
 use std::fmt;
+use std::sync::Arc;
 
 use window_frame::consent::{self, Icon, Kind, Row, Span, Spot, State};
+
+use crate::screen_picture::taking::Pixels;
 
 /// A line of a card in pieces, each written in its way. A piece that a
 /// program chose is one of its own.
@@ -84,6 +87,18 @@ pub struct Choice {
     pub says: String,
 }
 
+/// A window or a screen that the person picks by its picture.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tile {
+    /// Its name.
+    pub name: String,
+    /// What more there is to say of it.
+    pub says: String,
+    /// Why it cannot be picked any more, if it cannot: said in the place of
+    /// the rest.
+    pub off: Option<&'static str>,
+}
+
 /// A part of what a card says, each below the one before: as
 /// [`consent::Part`] has them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -109,6 +124,16 @@ pub enum Part {
     Address { before: String, host: String, after: String },
     /// Apps to pick one of; the card adds a last row for none of them.
     Pick(Vec<Choice>),
+    /// Windows and screens to pick one of. None is picked at first: the card
+    /// chooses nothing for the person. They are the last of the parts, and
+    /// the yes waits for those above them to be read, and for the pick.
+    Tiles(Vec<Tile>),
+    /// Windows laid out on a screen: each place, the name of what goes
+    /// there and what there is to say of it.
+    Laid(Vec<(consent::Place, String, Words)>),
+    /// A picture that the card is about, and its own width and height: what
+    /// the card shows may be smaller.
+    Picture { shows: Arc<Pixels>, of: (u32, u32) },
     /// A box to tick.
     Tick(&'static str),
     /// Each value whole, behind Details.
@@ -172,15 +197,15 @@ pub struct Sheet {
 /// What the person has made of a card.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Made {
-    /// The place of the app that is picked, or the one after them for
-    /// none of them.
+    /// The place of the app or the tile that is picked, or the one after
+    /// them for none of them.
     pub picked: usize,
     /// Whether the box is ticked.
     pub ticked: bool,
     /// Whether the details are open.
     pub open: bool,
-    /// Whether every part has been on a screen, from the first to the last
-    /// ([`super::Cards::drawn`]).
+    /// Whether every part that there is to read has been on a screen, from
+    /// the first to the last ([`super::Cards::drawn`]).
     pub seen: bool,
 }
 
@@ -202,7 +227,10 @@ pub struct Shows<'a> {
 struct Lent<'a> {
     spans: Vec<Span<'a>>,
     rows: Vec<Row<'a>>,
+    tiles: Vec<consent::Tile<'a>>,
     lines: Vec<(&'a str, &'a str)>,
+    places: Vec<(consent::Place, &'a str)>,
+    says: Vec<Vec<Span<'a>>>,
 }
 
 impl Sheet {
@@ -211,11 +239,25 @@ impl Sheet {
         self.parts.iter().any(|part| matches!(part, Part::Pick(_)))
     }
 
+    /// The windows and screens on it, if the person picks one of those.
+    pub fn tiles(&self) -> Option<&[Tile]> {
+        self.parts.iter().find_map(|part| match part {
+            Part::Tiles(tiles) => Some(&tiles[..]),
+            _ => None,
+        })
+    }
+
+    /// What the card is before the person made anything of it.
+    pub fn untouched(&self) -> Made {
+        Made { picked: self.tiles().map_or(0, <[Tile]>::len), ..Made::default() }
+    }
+
     /// Whether the button at place `at` is off by itself, with what the
     /// person `made` of the card.
     pub fn is_off(&self, at: usize, made: Made) -> bool {
         let none_picked = self.parts.iter().any(|part| match part {
             Part::Pick(apps) => made.picked >= apps.len(),
+            Part::Tiles(tiles) => tiles.get(made.picked).is_none_or(|tile| tile.off.is_some()),
             _ => false,
         });
         self.buttons.get(at).is_some_and(|button| button.gives && (!made.seen || none_picked))
@@ -227,6 +269,7 @@ impl Sheet {
             (Spot::Row(at), Part::Pick(apps)) => {
                 Some(apps.get(at).map_or(NONE, |app| &app.name).to_owned())
             }
+            (Spot::Row(at), Part::Tiles(tiles)) => tiles.get(at).map(|tile| tile.name.clone()),
             (Spot::Tick, Part::Tick(words)) => Some((*words).to_owned()),
             (Spot::Details, Part::Details(_)) => Some(consent::DETAILS.to_owned()),
             _ => None,
@@ -286,11 +329,26 @@ fn lend(part: &Part) -> Lent<'_> {
             let none = Row { icon: None, name: NONE, says: "" };
             Lent { rows: rows.chain([none]).collect(), ..Lent::default() }
         }
+        Part::Tiles(tiles) => {
+            let tiles = tiles.iter().map(|tile| consent::Tile {
+                name: &tile.name,
+                says: tile.off.unwrap_or(&tile.says),
+                off: tile.off.is_some(),
+            });
+            Lent { tiles: tiles.collect(), ..Lent::default() }
+        }
+        Part::Laid(places) => Lent {
+            places: places.iter().map(|(place, name, _)| (*place, name.as_str())).collect(),
+            says: places.iter().map(|(_, _, words)| words.spans()).collect(),
+            ..Lent::default()
+        },
         Part::Details(lines) => {
             let lines = lines.iter().map(|(label, value)| (label.as_str(), value.as_str()));
             Lent { lines: lines.collect(), ..Lent::default() }
         }
-        Part::Line { .. } | Part::Address { .. } | Part::Tick(_) => Lent::default(),
+        Part::Picture { .. } | Part::Line { .. } | Part::Address { .. } | Part::Tick(_) => {
+            Lent::default()
+        }
     }
 }
 
@@ -307,7 +365,38 @@ fn as_part<'a>(part: &'a Part, lent: &'a Lent<'a>, made: Made) -> consent::Part<
         Part::Flag { warns, .. } => consent::Part::Flag { warns: *warns, words },
         Part::Address { before, host, after } => consent::Part::Address { before, host, after },
         Part::Pick(_) => consent::Part::Pick { rows: &lent.rows, picked: made.picked },
+        Part::Tiles(_) => consent::Part::Tiles { tiles: &lent.tiles, picked: made.picked },
+        Part::Laid(_) => consent::Part::Laid { places: &lent.places, lines: &lent.says },
+        Part::Picture { shows, .. } => {
+            // No picture on a card has a side that is longer than a screen's.
+            let size = (shows.size.0 as i32, shows.size.1 as i32);
+            consent::Part::Picture { size, pixels: &shows.bytes }
+        }
         Part::Tick(words) => consent::Part::Tick { words, on: made.ticked },
         Part::Details(_) => consent::Part::Details { open: made.open, lines: &lent.lines },
     }
+}
+
+/// The card of `sheet` in the desktop's look `dress`, over the opaque
+/// `ground`, once every part of it was seen, for the tests that hold a card
+/// to its picture: its width, its height and its pixels.
+#[cfg(test)]
+pub fn pictured(
+    dress: &crate::look::Dress,
+    sheet: &Sheet,
+    ground: [u8; 4],
+) -> ((i32, i32), Vec<u8>) {
+    /// A screen with room for the whole card.
+    const ROOM: (i32, i32) = (1280, 1200);
+    let made = Made { seen: true, ..sheet.untouched() };
+    let shows = Shows { made, foot: None, behind: 0, state: State::Ready };
+    sheet.as_card(shows, |card| {
+        let (theme, letters) = (&dress.theme, &*dress.letters);
+        let laid = consent::lay(theme, letters, card, ROOM);
+        let bounds = laid.placed.bounds(theme);
+        let mut pixels = ground.repeat((bounds.w * bounds.h) as usize);
+        let canvas = &mut window_frame::Canvas::over(bounds, &mut pixels);
+        consent::draw(theme, letters, &laid, card, consent::Lit::default(), 0, canvas);
+        ((bounds.w, bounds.h), pixels)
+    })
 }

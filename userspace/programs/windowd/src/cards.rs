@@ -13,11 +13,11 @@
 //! system's or presses a button.
 //!
 //! **One at a time.** The cards wait in a [`queue`], whose owners take
-//! turns. A card shows for [`ASK_WITHIN_NS`] at the most, and never while
-//! the session is locked or another is in front: a card that shows then is
-//! put back, shows first once the person is there again, and has its whole
-//! minute anew. One that whoever asked takes back says so in its place for
-//! [`WITHDRAWN_NS`].
+//! turns. A card shows for [`ASK_WITHIN_NS`] at the most, or for longer if
+//! the person asked for more time to read, and never while the session is
+//! locked or another is in front: a card that shows then is put back, shows
+//! first once the person is there again, and has its whole time anew. One
+//! that whoever asked takes back says so in its place for [`WITHDRAWN_NS`].
 //!
 //! **What answers it.** A press that counts ([`press`]) on a button, let
 //! go on that button of the card as it was; or a key, once the person sent
@@ -27,8 +27,9 @@
 //! that brings the pointer onto a card ([`Cards::point`]): what else moves
 //! the pointer does not ([`Cards::put_pointer`]). A button that says yes is
 //! off until every part of the card has been on a screen, from the first to
-//! the last. Every other press on the card is the card's and does nothing,
-//! and no window hears of it.
+//! the last: of a card with windows and screens to pick one of, every part
+//! above those, and until one is picked. Every other press on the card is
+//! the card's and does nothing, and no window hears of it.
 
 use input::abi::{
     BTN_LEFT, KEY_DOWN, KEY_END, KEY_ENTER, KEY_ESC, KEY_HOME, KEY_KPENTER, KEY_LEFT, KEY_PAGEDOWN,
@@ -36,11 +37,14 @@ use input::abi::{
 };
 use smithay::utils::{Logical, Point, Rectangle};
 use window_frame::consent::{Spot, State};
+use window_frame::{Rect, Zoom};
 
 use crate::look::Dress;
 use crate::picture::On;
 use crate::scene::Over;
 
+#[cfg(test)]
+pub mod golden;
 mod press;
 mod queue;
 mod reads;
@@ -53,10 +57,13 @@ use press::{Guard, HOLD_NS, LONG_HOLD_NS};
 pub use queue::Owner;
 use queue::{Queue, Waiting};
 pub use reads::{Reads, What};
-pub use sheet::{Button, Choice, Part, Sheet, Words};
+#[cfg(test)]
+use sheet::pictured;
+pub use sheet::{Button, Choice, Part, Sheet, Tile, Words};
 use showing::{Foot, Look, Showing};
 
-/// How long a card shows with nobody answering it, in nanoseconds.
+/// How long a card shows with nobody answering it, in nanoseconds, for a
+/// person who did not ask for more time.
 pub const ASK_WITHIN_NS: u64 = 60_000_000_000;
 
 /// How long a card that was taken back says so, in nanoseconds.
@@ -65,6 +72,10 @@ pub const WITHDRAWN_NS: u64 = 2_000_000_000;
 /// For how long a card or a banner that went keeps a press from the card
 /// that shows in its place, in nanoseconds.
 const JUST_NS: u64 = LONG_HOLD_NS;
+
+/// How many cards are kept that the person alone answers: one shows and the
+/// next of the few kinds waits, so the oldest of so many is long gone.
+const PERSONS_MOST: usize = 16;
 
 /// How far a key scrolls the parts, in rows of the desktop.
 const LINE_ROWS: f64 = 40.0;
@@ -101,11 +112,11 @@ pub struct Answer {
 /// button that was chosen is one it stays for ([`Button::stays`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Told {
-    /// It shows now, and its minute begins.
+    /// It shows now, and its time begins.
     Shown,
     /// The person answered it.
     Answered(Answer),
-    /// It showed for its minute, and nobody answered.
+    /// It showed for its time, and nobody answered.
     Unanswered,
     /// It waited too long for the cards before it.
     Waited,
@@ -123,6 +134,19 @@ struct Held {
     /// What the reader is told the card says, where that is not the sheet:
     /// a card that counts is not said again at each number.
     spoken: Option<Sheet>,
+}
+
+/// Where the live pictures lie on a card with windows and screens to pick
+/// one of.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pictures {
+    /// Where the card's corner is on the desktop.
+    pub at: Point<i32, Logical>,
+    /// The zoom that the card is drawn at.
+    pub zoom: Zoom,
+    /// The place of each picture, and what shows of it, in the card's pixels
+    /// from its corner.
+    pub places: Vec<(Rect, Rect)>,
 }
 
 /// The card that shows.
@@ -162,8 +186,12 @@ fn elsewhere(dress: &Dress, every: &[On], first: On, sheet: &Sheet, look: Look) 
 #[derive(Debug)]
 pub struct Cards {
     queue: Queue<Held>,
+    /// The cards that no program answers which drives the desktop.
+    persons: Vec<Id>,
     shown: Option<Shown>,
     guard: Guard,
+    /// How long a card shows with nobody answering it, in nanoseconds.
+    shows_for: u64,
     /// The buttons of the pointer that went down on a card and are not up:
     /// a window hears of neither.
     down: Vec<u16>,
@@ -185,6 +213,8 @@ pub struct Cards {
     last: u64,
     /// Every screen the desktop shows on, for a card that shows on all.
     every: Vec<On>,
+    /// Whether a card that had the keyboard went without the person's answer.
+    fell: bool,
 }
 
 impl Cards {
@@ -195,10 +225,12 @@ impl Cards {
             queue: Queue::new(),
             shown: None,
             guard: Guard::new(double_click_ns),
+            shows_for: ASK_WITHIN_NS,
             down: Vec::new(),
             pressed: None,
             pointer: Point::default(),
             went: None,
+            persons: Vec::new(),
             banners: Vec::new(),
             were: Vec::new(),
             away: false,
@@ -206,12 +238,19 @@ impl Cards {
             read: false,
             last: 0,
             every: Vec::new(),
+            fell: false,
         }
     }
 
     /// Two presses closer than `double_click_ns` are a double click.
     pub fn set_double_click(&mut self, double_click_ns: u64) {
         self.guard.set_double_click(double_click_ns);
+    }
+
+    /// Each card that comes up from now on shows for `shows_for` nanoseconds
+    /// with nobody answering it.
+    pub fn show_for(&mut self, shows_for: u64) {
+        self.shows_for = shows_for;
     }
 
     /// Has `sheet` shown when its turn comes, for `owner`, in the `place`
@@ -228,6 +267,25 @@ impl Cards {
             self.queue.push(waiting);
         }
         id
+    }
+
+    /// The person alone answers the card `id`: input of a program that drives
+    /// the desktop, as a test's or an aid's, does nothing on it.
+    pub fn is_the_persons(&mut self, id: Id) {
+        if self.persons.len() >= PERSONS_MOST {
+            self.persons.remove(0);
+        }
+        self.persons.push(id);
+    }
+
+    /// Whether the card that shows is one of those.
+    pub fn shows_the_persons(&self) -> bool {
+        self.shown.as_ref().is_some_and(|shown| self.persons.contains(&shown.held.id))
+    }
+
+    /// What was pressed on the card chooses nothing once it is let go.
+    pub fn forget_press(&mut self) {
+        self.pressed = None;
     }
 
     /// Has `sheet` shown at once on every screen, before whatever card
@@ -305,6 +363,7 @@ impl Cards {
         if let Some(shown) = self.shown.as_mut().filter(|shown| shown.held.id == id) {
             shown.withdrawn = true;
             shown.until = now_ns.saturating_add(WITHDRAWN_NS);
+            self.fell |= shown.showing.keyed().is_some();
             shown.showing.set_keyed(None);
             self.pressed = None;
             self.look(now_ns);
@@ -384,6 +443,7 @@ impl Cards {
 
     /// Takes the card that shows off the screen.
     fn gone(&mut self, now_ns: u64) -> Option<Shown> {
+        self.fell |= self.takes_keys();
         (self.pressed, self.read) = (None, false);
         self.went = Some(now_ns);
         self.shown.take()
@@ -402,7 +462,7 @@ impl Cards {
         let long = just || on_banner;
         self.guard.appears(if long { LONG_HOLD_NS } else { HOLD_NS });
         self.told.push((held.id, Told::Shown));
-        let until = now_ns.saturating_add(ASK_WITHIN_NS);
+        let until = now_ns.saturating_add(self.shows_for);
         let patient = since.is_none();
         let others = if held.everywhere {
             elsewhere(dress, &self.every, on, &held.sheet, look)
@@ -527,12 +587,28 @@ impl Cards {
         others.map(Showing::over)
     }
 
+    /// The places of the live pictures on the card `id`, if that shows and
+    /// was not withdrawn: a place for each of its windows and screens.
+    pub fn pictures(&self, id: Id) -> Option<Pictures> {
+        let shown = self.shown.as_ref().filter(|it| it.held.id == id && !it.withdrawn)?;
+        let showing = &shown.showing;
+        let at = showing.area().loc;
+        Some(Pictures { at, zoom: showing.on().1, places: showing.pictures().collect() })
+    }
+
     /// The middle of what shows of `spot` on the card that shows.
     #[cfg(test)]
     pub fn middle_of(&self, spot: Spot) -> Point<f64, Logical> {
         let area = self.shown.as_ref().and_then(|shown| shown.showing.area_of(spot));
         let area = area.expect("a card that shows it");
         area.loc + area.size.downscale(2.0).to_point()
+    }
+
+    /// What the card says that shows and can be answered.
+    #[cfg(test)]
+    pub fn sheet(&self) -> Option<&Sheet> {
+        let shown = self.shown.as_ref().filter(|shown| !shown.withdrawn);
+        shown.map(|shown| &shown.held.sheet)
     }
 
     /// Whether a card shows or waits that the person can answer.
@@ -652,6 +728,7 @@ impl Cards {
                     let answer = Answer { button, picked: made.picked, ticked: made.ticked };
                     self.told.push((shown.held.id, Told::Answered(answer)));
                     if !shown.held.sheet.buttons[button].stays {
+                        shown.showing.set_keyed(None);
                         self.gone(now_ns);
                     }
                 }
@@ -707,6 +784,13 @@ impl Cards {
         shown.showing.set_keyed(None);
         self.redraw(dress);
         true
+    }
+
+    /// Whether a card that had the keyboard went without the person's answer
+    /// since this was last asked: whoever asked took it back, or its time was
+    /// over. The key that was to answer it is still on its way.
+    pub fn take_fell(&mut self) -> bool {
+        std::mem::take(&mut self.fell)
     }
 
     /// Whether the card has the keyboard.

@@ -20,7 +20,7 @@ static NOTHING: Carries = Carries { data: false, notes: Vec::new() };
 /// needs none.
 fn answers(grants: &mut Grants, who: &Named, asks: Asks<'_>, answer: Answer) {
     grants.ruled(Rule::Allowed, NOW);
-    let request = Request { who, own: None, asks };
+    let request = Request { who, own: None, asks, number: 0 };
     while let Before::Card(needs) = grants.before(&request, NOW) {
         grants.asked(who, &needs, NOW);
         if grants.answered(&request, &needs, answer, 0, NOW).is_err() || answer != Answer::Allowed {
@@ -166,7 +166,7 @@ fn the_log_says_when_an_app_told_what_a_command_changed() {
 fn logged(what: What) -> Logged {
     Logged {
         at: NOW.wall,
-        by: By::Client { name: "a\u{1b}b".into(), owner: program(1).owner },
+        by: By::Client { name: "a\u{1b}b".into(), owner: program(1).owner, key: String::new() },
         app: Some(InApp { key: key("notes"), name: "Notes".into() }),
         what,
     }

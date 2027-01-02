@@ -36,9 +36,11 @@ use super::super::row_edit::Renames;
 use super::super::selecting::Selecting;
 use super::super::source::{Folds, Gesture, Items, ListSource, Selects, Snapshot, Source};
 use super::super::state::RowLook;
+use super::super::steady::Pictures;
 use super::branches::Branches;
 use super::children::TreeAnswer;
 use super::flatten::{self, Branch, Contents, Node, Shape, branches_at_and_below, end_of_subtree};
+use super::steady::Shown;
 
 /// A function that makes the app's command from what the person did.
 type Make<A, C> = Rc<dyn Fn(A) -> C>;
@@ -122,6 +124,11 @@ pub(super) struct Held<K> {
     pub(super) pending: RefCell<Vec<Pending<K>>>,
     /// The commands this read owes the app.
     pub(super) sends: Vec<Act>,
+    /// The items the app no longer has, whose rows stay while the rows hold
+    /// still.
+    ended: HashSet<K>,
+    /// How the person asked for the items to be sorted, in a table.
+    order: Rc<[(ElementKey, bool)]>,
 }
 
 /// The app's functions of a tree and its options, as one view gave them.
@@ -223,9 +230,15 @@ where
         std::any::type_name::<T>()
     }
 
-    fn read(&self, owner: &dyn Any, last: Option<&Snapshot>) -> Option<Snapshot> {
+    fn read(
+        &self,
+        owner: &dyn Any,
+        shown: Option<&Snapshot>,
+        hold: Option<&Pictures>,
+    ) -> Option<Snapshot> {
         let component = owner.downcast_ref::<T>()?;
-        let last = last.and_then(Self::held);
+        let last = shown.and_then(Self::held);
+        let waited = shown.is_some_and(|shown| shown.waits);
         let (opened, told) = self.opened_after(component, last);
         let app_opened = self.app_opened();
         let mut sends: Vec<Act> = told.into_iter().collect();
@@ -234,19 +247,42 @@ where
         let kept = last.filter(|last| {
             self.version.is_some()
                 && self.version == last.version
+                && (hold.is_some() || !waited)
                 && opened == last.opened
                 && app_opened == last.app_opened
         });
+        let (mut ended, mut waits) = (HashSet::new(), false);
         let (rows, loading, asked) = match kept {
-            Some(last) => (last.rows.clone(), last.loading.clone(), Rc::clone(&last.asked)),
+            Some(last) => {
+                (ended, waits) = (last.ended.clone(), waited);
+                (last.rows.clone(), last.loading.clone(), Rc::clone(&last.asked))
+            }
             None => {
-                let is_open = |key: &K| app_opened.as_ref().unwrap_or(&opened).contains(key);
+                let still = hold
+                    .zip(last.filter(|last| last.order == self.inner.order))
+                    .map(|(pictures, last)| Shown::of(&last.rows, pictures));
+                let still = still.as_ref();
+                let is_open = |key: &K| {
+                    still
+                        .and_then(|still| still.was_open(key))
+                        .unwrap_or_else(|| app_opened.as_ref().unwrap_or(&opened).contains(key))
+                };
+                let roots = (self.roots)(component);
                 let flat = flatten::flatten(
-                    (self.roots)(component),
-                    &|key| (self.children)(component, key),
+                    match still {
+                        Some(still) => still.roots(roots),
+                        None => roots,
+                    },
+                    &|key| match still {
+                        Some(still) => still.answer(key, || (self.children)(component, key)),
+                        None => (self.children)(component, key),
+                    },
                     &is_open,
                     self.owner_type(),
                 );
+                if let Some(still) = still {
+                    (ended, waits) = still.told();
+                }
                 if let Some(make) = &self.on_expand {
                     // An item that was not waiting at the last read has just
                     // been expanded, or has just come into view expanded.
@@ -264,7 +300,7 @@ where
             }
         };
         self.handoff.replace(Some(rows.clone()));
-        let inner = self.inner.read(owner, last.map(|last| &last.inner));
+        let inner = self.inner.read_with(owner, last.map(|last| &last.inner), None, ended.clone());
         self.handoff.replace(None);
         let inner = inner?;
         let (len, changed) = (inner.len, inner.changed);
@@ -278,9 +314,19 @@ where
             asked,
             pending: RefCell::new(Vec::new()),
             sends,
+            ended,
+            order: Rc::clone(&self.inner.order),
         };
         // Rows walked anew may have changed anywhere.
-        Some(Snapshot { held: Rc::new(held), len, sections: None, changed, changes: None })
+        Some(Snapshot { held: Rc::new(held), len, sections: None, changed, changes: None, waits })
+    }
+
+    fn steady(&self) -> bool {
+        self.inner.steady()
+    }
+
+    fn ended(&self, snapshot: &Snapshot, index: usize) -> bool {
+        Self::held(snapshot).is_some_and(|held| self.inner.ended(&held.inner, index))
     }
 
     fn describe(

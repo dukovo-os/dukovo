@@ -1,0 +1,33 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# Noto Color Emoji (ADR 1314): the typeface that emoji are drawn from in
+# every program with a window, in /system/resources/fonts/noto-color-emoji.
+#
+# The project releases it in several forms. This is the one whose pictures
+# are outlines with colors and gradients (OpenType's COLR table, version 1),
+# sharp at every size and the smallest: 4.8 MB, where the bitmaps take 10
+# and stay soft on a screen of high density.
+#
+# Only the font file reaches the image, as the project publishes it; nothing
+# is built. The font is under the SIL Open Font License 1.1 (fonts/LICENSE).
+# The license lets it be bundled and redistributed with software, and asks
+# that a changed font not keep the name; this one is not changed. The flags
+# of regions in it are in the public domain or need no license
+# (third_party/region-flags/LICENSE of the repository).
+name = "noto-color-emoji"
+version = "2.047"
+summary = "Noto Color Emoji, the typeface emoji are drawn from"
+license = "OFL-1.1"
+homepage = "https://github.com/googlefonts/noto-emoji"
+image = ["system/resources/fonts/noto-color-emoji/"]
+notices = ["fonts/LICENSE"]
+data_only = "only the published font file is taken; none of the project's build scripts run"
+
+# Only the directory of the built fonts is fetched, some 60 MB: the rest of
+# the repository is the pictures they are made from.
+[source]
+git = "https://github.com/googlefonts/noto-emoji.git"
+commit = "22e564626297b4df0a40570ad81d6c05cc7c38bd"
+tag = "v2.047"
+paths = ["fonts"]

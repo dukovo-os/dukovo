@@ -71,6 +71,7 @@ use crate::magnify::{self, View};
 use crate::near::Near;
 use crate::numbers::Numbers;
 use crate::pointer::{self, Pointers, SIDE, Shown};
+use crate::scene::leave_out::Thing;
 use crate::scene::{Onto, Piece, Scene};
 use crate::screen_picture::taking::On;
 use crate::settings::screens::{Places, ScreensSet, Turn, Zoom};
@@ -691,8 +692,10 @@ where
             panels: &shell.desktopd.surfaces,
             wallpapers: &shell.desktopd.wallpapers,
             over: &[],
+            over_is: Thing::Box,
             over_on: None,
             offered: &[],
+            live: None,
             help: None,
             preview: None,
             banners: &banners,
@@ -700,10 +703,11 @@ where
             level: None,
             numbers: &numbers,
             acting: &[],
+            signs: &[],
             mark: None,
             locator: None,
             drag_edge: None,
-            plates: None,
+            leaves: None,
             picturing: None,
         };
         self.first_frames(renderer, &scene)?;

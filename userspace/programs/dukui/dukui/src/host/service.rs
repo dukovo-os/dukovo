@@ -28,6 +28,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use dukui_actions_protocol::{Answer, Ask, End, FromApp, VERSION, Window};
+use dukui_platform::shell::OpenFile;
 use dukui_platform::{Claim, Platform};
 
 use super::windows::{nanos, or_logged};
@@ -42,6 +43,7 @@ use crate::context;
 use crate::launch::Request;
 use crate::launch::single::Serving;
 use crate::log;
+use crate::window::WindowId as PublicId;
 
 /// How long the service may take to come once it was asked for. The window
 /// server passes on no more than one request of a connection in that time.
@@ -135,7 +137,7 @@ impl<P: Platform> AppHost<P> {
     /// Has a test play the service, over the connection it gets back.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn play_service(&mut self) -> Far {
-        let (link, far) = Far::pair(self.app.event_loop.waker());
+        let (link, far) = Far::pair(self.app.event_loop.waker(), VERSION);
         self.greet(link);
         far
     }
@@ -150,7 +152,11 @@ impl<P: Platform> AppHost<P> {
         let Some(link) = &self.service.link else { return };
         // Read first: nothing comes after the end.
         let over = link.over();
-        for message in link.take() {
+        let heard = link.take();
+        if let Some(version) = link.version() {
+            self.app.runtime.service_speaks(version);
+        }
+        for message in heard {
             self.service.calls.hear(&mut self.app.runtime, message);
         }
         if let Some(over) = over {
@@ -182,6 +188,15 @@ impl<P: Platform> AppHost<P> {
         }
     }
 
+    /// The window server handed the desktop the connection that the service
+    /// calls it over (ADR 1271): again when either of the two starts anew.
+    pub(super) fn meet_handed(&mut self, connection: OpenFile) {
+        #[cfg(any(target_os = "linux", target_os = "radix"))]
+        self.meet(UnixStream::from(connection));
+        #[cfg(not(any(target_os = "linux", target_os = "radix")))]
+        drop(connection);
+    }
+
     /// Speaks with the service over `link` from now on, in place of one
     /// that was there.
     pub(super) fn greet(&mut self, link: Link) {
@@ -206,9 +221,10 @@ impl<P: Platform> AppHost<P> {
         }
     }
 
-    /// Tells the service `message`, or what fits of it.
+    /// Tells the service `message` in the version it speaks, or what fits of
+    /// it.
     pub(super) fn say(&mut self, message: FromApp) {
-        let mut message = Some(message);
+        let mut message = Some(message.in_version(self.app.runtime.version_spoken()));
         while let (Some(link), Some(said)) = (&self.service.link, message.take()) {
             if let Err(fault) = link.send(&said) {
                 log::system(format_args!("a message to the service for AI clients: {fault}"));
@@ -364,9 +380,14 @@ impl<P: Platform> AppHost<P> {
     }
 
     /// Opens what `request` asks for, the first of an app that was started
-    /// for a client: the windows of any start.
-    pub(super) fn wake_quiet(&mut self, request: Request) {
-        self.end_quiet(|host, own| or_logged(host.open_first(own, request)));
+    /// for a client: the windows of any start. Gives those of its files and
+    /// links.
+    pub(super) fn wake_quiet(&mut self, request: Request) -> Vec<PublicId> {
+        let mut opened = Vec::new();
+        self.end_quiet(|host, own| {
+            or_logged(host.open_first(own, request).map(|windows| opened = windows));
+        });
+        opened
     }
 
     /// Has the windows that the app's last run left open again, as a model of

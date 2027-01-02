@@ -7,9 +7,9 @@
 //! scrolled.
 
 use super::flow::{self, Piece};
-use super::{Icon, Kind, Part, Row, Span, Spot};
-use crate::canvas::{Colour, Rect};
-use crate::letters::{Face, Letters};
+use super::{Icon, Kind, Part, Place, Row, Span, Spot, Tile, WHOLE};
+use crate::canvas::{Canvas, Colour, PIXEL, Rect};
+use crate::letters::{Face, Letters, fitted};
 use crate::theme::Theme;
 
 /// The weight of a name and of an address's host.
@@ -70,6 +70,8 @@ pub(super) enum Item {
     Icon { rect: Rect, icon: Icon<'static> },
     /// An app's own icon.
     Picture { rect: Rect, size: i32, pixels: Vec<u8> },
+    /// A picture that the card is about, at the size it shows in.
+    Shown { rect: Rect, pixels: Vec<u8> },
     /// A round button of a list, filled if it is the one picked.
     Radio { rect: Rect, on: bool, line: Colour },
     /// A tick in its box.
@@ -110,6 +112,9 @@ pub(super) struct Column<'s> {
     y: i32,
     pub items: Vec<Item>,
     pub spots: Vec<(Spot, Rect)>,
+    /// The place of each tile's picture, and where the tiles begin.
+    pub pictures: Vec<Rect>,
+    pub tiles_from: Option<i32>,
     /// The rectangle of each part.
     pub parts: Vec<Rect>,
 }
@@ -137,11 +142,66 @@ pub(super) fn plain(text: &str, face: Face, color: Colour) -> Piece<'_> {
     Piece { text, face, color, underline: false }
 }
 
+/// The size that a picture of `size` shows in where there is `room`: its own,
+/// or as much less as both its sides need.
+fn within(size: (i32, i32), room: (i32, i32)) -> (i32, i32) {
+    let (wide, high) = (i64::from(size.0.max(1)), i64::from(size.1.max(1)));
+    let (most_wide, most_high) = (i64::from(room.0.max(1)), i64::from(room.1.max(1)));
+    // Both are no more than the room, which is an i32.
+    let side = |side: i64| side.max(1) as i32;
+    if wide <= most_wide && high <= most_high {
+        (side(wide), side(high))
+    } else if wide * most_high > high * most_wide {
+        (side(most_wide), side(high * most_wide / wide))
+    } else {
+        (side(wide * most_high / high), side(most_high))
+    }
+}
+
+/// The picture `pixels`, `from` large, made `to`, which is no larger: each
+/// pixel is the average of those it stands for, so that thin letters stay to
+/// be seen. None if it has not as many pixels as its size.
+fn made(pixels: &[u8], from: (i32, i32), to: (i32, i32)) -> Option<Vec<u8>> {
+    let whole = Rect::new(0, 0, from.0, from.1);
+    if whole.is_empty() || pixels.len() != Canvas::bytes_of(&whole) {
+        return None;
+    }
+    let pixels = pixels.as_chunks::<PIXEL>().0;
+    let share =
+        |at: i32, from: i32, to: i32| (i64::from(at) * i64::from(from) / i64::from(to)) as i32;
+    let mut made = Vec::with_capacity(Canvas::bytes_of(&Rect::new(0, 0, to.0, to.1)));
+    for y in 0..to.1 {
+        let (top, bottom) = (share(y, from.1, to.1), share(y + 1, from.1, to.1));
+        for x in 0..to.0 {
+            let (left, right) = (share(x, from.0, to.0), share(x + 1, from.0, to.0));
+            let (mut sums, mut count) = ([0u64; PIXEL], 0);
+            for row in top..bottom.max(top + 1) {
+                let start = (row * from.0) as usize;
+                let span = start + left as usize..start + right.max(left + 1) as usize;
+                for pixel in &pixels[span] {
+                    sums.iter_mut().zip(pixel).for_each(|(sum, part)| *sum += u64::from(*part));
+                    count += 1;
+                }
+            }
+            made.extend(sums.map(|sum| (sum / count) as u8));
+        }
+    }
+    Some(made)
+}
+
 impl<'s> Column<'s> {
     /// The parts `parts` in a column `width` wide.
     pub fn of(set: Set<'s>, width: i32, parts: &[Part<'_>]) -> Column<'s> {
-        let mut column =
-            Column { set, width, y: 0, items: Vec::new(), spots: Vec::new(), parts: Vec::new() };
+        let mut column = Column {
+            set,
+            width,
+            y: 0,
+            items: Vec::new(),
+            spots: Vec::new(),
+            pictures: Vec::new(),
+            tiles_from: None,
+            parts: Vec::new(),
+        };
         for part in parts {
             if column.y > 0 {
                 column.y += set.em(60);
@@ -241,6 +301,9 @@ impl<'s> Column<'s> {
             Part::Flag { warns, words } => self.flag(warns, words),
             Part::Address { before, host, after } => self.address(before, host, after),
             Part::Pick { rows, picked } => self.pick(rows, picked),
+            Part::Tiles { tiles, picked } => self.tiles(tiles, picked),
+            Part::Laid { places, lines } => self.laid(places, lines),
+            Part::Picture { size, pixels } => self.picture(size, pixels),
             Part::Tick { words, on } => self.tick(words, on),
             Part::Details { open, lines } => self.details(open, lines),
         }
@@ -429,6 +492,150 @@ impl<'s> Column<'s> {
         };
         self.items.insert(under, ground);
         self.spots.push((Spot::Row(place), rect));
+    }
+
+    /// What there is to pick by its picture, as many side by side as have
+    /// the room, and three at the most.
+    fn tiles(&mut self, tiles: &[Tile<'_>], picked: usize) {
+        let (gap, least) = (self.set.em(50), self.set.em(900));
+        let across = ((self.width + gap) / (least + gap)).clamp(1, 3);
+        let wide = (self.width - (across - 1) * gap) / across;
+        self.tiles_from.get_or_insert(self.y);
+        let top = self.y;
+        for (place, tile) in tiles.iter().enumerate() {
+            let (row, column) = (place as i32 / across, place as i32 % across);
+            let high = self.tile_rows(wide);
+            let at = (column * (wide + gap), top + row * (high + gap));
+            self.tile(Rect::new(at.0, at.1, wide, high), place, tile, place == picked);
+            self.y = at.1 + high;
+        }
+    }
+
+    /// The width and the height of a picture in a tile `wide` wide: as a
+    /// screen is.
+    fn tile_picture(&self, wide: i32) -> (i32, i32) {
+        let width = wide - 2 * self.set.em(45);
+        (width, width * 10 / 16)
+    }
+
+    fn tile_rows(&self, wide: i32) -> i32 {
+        let set = self.set;
+        let words = set.letters.rows(set.body()) + set.letters.rows(set.small());
+        2 * set.em(45) + self.tile_picture(wide).1 + set.em(35) + words
+    }
+
+    /// A tile in `rect`: the place of its picture, and below it a round
+    /// button, its name and what more there is to say, each on a line.
+    fn tile(&mut self, rect: Rect, place: usize, tile: &Tile<'_>, on: bool) {
+        let set = self.set;
+        let colors = set.theme.consent;
+        let (words, quiet) = match (on, colors.contrast) {
+            (true, true) => (colors.on_accent, colors.on_accent),
+            _ if tile.off => (colors.muted, colors.muted),
+            _ => (colors.text, colors.muted),
+        };
+        let boxed = |line, fill| {
+            let (radius, width) = (3 * set.theme.hairline, set.theme.hairline);
+            Item::Box { rect, radius, width, line, fill }
+        };
+        self.items.push(if on {
+            boxed(colors.picked_border, colors.picked)
+        } else {
+            let hover = boxed(colors.row_hover_border, colors.row_hover);
+            let still = boxed(colors.border, [colors.background; 2]);
+            Item::Lit { spot: Spot::Row(place), on: Box::new(hover), off: Some(Box::new(still)) }
+        });
+        let pad = set.em(45);
+        let (wide, high) = self.tile_picture(rect.w);
+        let picture = Rect::new(rect.x + pad, rect.y + pad, wide, high);
+        let fill = [colors.sunken; 2];
+        self.items.push(Item::Box { rect: picture, radius: 0, width: 0, line: fill[0], fill });
+        self.pictures.push(picture);
+        let (dot, y) = (set.em(95), picture.bottom() + set.em(35));
+        let rows = set.letters.rows(set.body());
+        let radio = Rect::new(picture.x, y + (rows - dot) / 2, dot, dot);
+        let radio_line = if on && colors.contrast { words } else { colors.control };
+        self.items.push(Item::Radio { rect: radio, on, line: radio_line });
+        let x = radio.right() + set.em(40);
+        for (y, said, face, color) in
+            [(y, tile.name, set.body(), words), (y + rows, tile.says, set.small(), quiet)]
+        {
+            if let Some(said) = fitted(set.letters, face, picture.right() - x, said) {
+                let text = said.into_owned();
+                self.items.push(Item::Text { at: (x, y), text, face, color });
+            }
+        }
+        self.spots.push((Spot::Row(place), rect));
+    }
+
+    /// A screen as wide as a third of a card, the places on it with the
+    /// names of what goes there, and a line for each.
+    fn laid(&mut self, places: &[(Place, &str)], lines: &[Vec<Span<'_>>]) {
+        let set = self.set;
+        let colors = set.theme.consent;
+        let (wide, gap) = (set.em(1300).min(self.width), set.em(100));
+        let screen = Rect::new(0, self.y, wide, wide * 10 / 16);
+        let (radius, width) = (3 * set.theme.hairline, set.frame(1));
+        let fill = [colors.sunken; 2];
+        self.items.push(Item::Box { rect: screen, radius, width, line: colors.control, fill });
+        let apart = set.em(20);
+        let inside = screen.grown(-(width + apart / 2));
+        // A window is the color of what is picked, as on a screen of its own.
+        let words = if colors.contrast { colors.on_accent } else { colors.text };
+        for (place, name) in places {
+            let across = |share: i32| inside.x + inside.w * share / WHOLE;
+            let down = |share: i32| inside.y + inside.h * share / WHOLE;
+            let (x, y) = (across(place.left), down(place.top));
+            let rect = Rect::new(x, y, across(place.right) - x, down(place.bottom) - y);
+            let rect = rect.grown(-(apart / 2));
+            let (radius, width) = (2 * set.theme.hairline, set.frame(1));
+            let (line, fill) = (colors.picked_border, colors.picked);
+            self.items.push(Item::Box { rect, radius, width, line, fill });
+            let face = set.small();
+            let room = rect.w - 2 * (width + set.em(20));
+            if let Some(name) = fitted(set.letters, face, room, name) {
+                let text = name.into_owned();
+                let x = rect.x + (rect.w - set.letters.width(face, &text)) / 2;
+                let y = rect.y + (rect.h - set.letters.rows(face)) / 2;
+                self.items.push(Item::Text { at: (x, y), text, face, color: words });
+            }
+        }
+        let beside = wide + gap;
+        let (x, room) = if self.width - beside >= set.em(1200) {
+            (beside, self.width - beside)
+        } else {
+            self.y = screen.bottom() + set.em(50);
+            (0, self.width)
+        };
+        for (at, line) in lines.iter().enumerate() {
+            self.y += if at > 0 { set.em(30) } else { 0 };
+            self.text(x, room, &pieces(set, line, set.body(), colors.text));
+        }
+        self.y = self.y.max(screen.bottom());
+    }
+
+    /// The picture `pixels`, `size` large, whole in a frame: no wider than the
+    /// column and no higher than three quarters of that, so that the words
+    /// around it show with it.
+    fn picture(&mut self, size: (i32, i32), pixels: &[u8]) {
+        let set = self.set;
+        let colors = set.theme.consent;
+        let line = set.frame(1);
+        let room = (self.width - 2 * line, (self.width - 2 * line) * 3 / 4);
+        let (wide, high) = within(size, room);
+        let around = Rect::new(0, self.y, wide + 2 * line, high + 2 * line);
+        let fill = [colors.sunken; 2];
+        self.items.push(Item::Box {
+            rect: around,
+            radius: 0,
+            width: line,
+            line: colors.control,
+            fill,
+        });
+        if let Some(pixels) = made(pixels, size, (wide, high)) {
+            self.items.push(Item::Shown { rect: around.grown(-line), pixels });
+        }
+        self.y = around.bottom();
     }
 
     /// The box to tick and what it says.

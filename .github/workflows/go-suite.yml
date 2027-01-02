@@ -42,7 +42,7 @@ jobs:
   go-suite:
     name: Go's tests on Dukovo
     runs-on: ubuntu-24.04
-    timeout-minutes: 210
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@v4
 
@@ -107,7 +107,7 @@ jobs:
       # long as the Ports job's (ADR 0920), which leaves out the Python
       # applications' ports, as this job does (ADR 0936).
       - name: ./ob ports --no-python-apps
-        timeout-minutes: 75
+        timeout-minutes: 180
         run: ./ob ports --no-python-apps
 
       - name: ./ob test go-suite

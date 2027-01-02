@@ -17,6 +17,7 @@ use std::time::Duration;
 use dukui_platform::shell::{PanelManner, PanelPlace};
 
 use crate::Text;
+use crate::access::Politeness;
 use crate::element::{Act, Node};
 use crate::gesture::{LongPressed, Panning};
 use crate::key::{ElementKey, ModelKey};
@@ -141,6 +142,8 @@ pub(crate) struct Modifiers {
     pub(crate) focused_last: bool,
     pub(crate) layout_data: Option<LayoutData>,
     pub(crate) accessible_name: Option<Text>,
+    /// How soon the reader says the words as they change.
+    pub(crate) live: Option<Politeness>,
     pub(crate) description: Option<Text>,
     pub(crate) read_as_one: bool,
     pub(crate) heading_level: Option<u8>,
@@ -159,6 +162,8 @@ pub(crate) struct Modifiers {
     pub(crate) labels_next: bool,
     /// What `.tooltip(..)` says.
     pub(crate) tooltip: Option<Text>,
+    /// The page of Help that says what the element does (`.help(..)`).
+    pub(crate) help: Option<Rc<str>>,
     /// The panel `.popover(..)` shows while it is open.
     pub(crate) popover: Option<Box<crate::popover::Popover>>,
     /// The card `.hover_card(..)` shows when the pointer rests.
@@ -175,6 +180,10 @@ pub(crate) struct Modifiers {
     /// How changes to its place, size, opacity, offset, scale and rotation
     /// move (`.animate(..)`).
     pub(crate) motion: Option<Motion>,
+    /// Whether that motion is for a leap of its scale alone, as a double
+    /// press zooms: what the hand moves and sizes little by little is
+    /// followed at once.
+    pub(crate) leaps: bool,
     /// How it arrives and leaves (`.transition(..)`).
     pub(crate) transition: Option<Transition>,
     /// What names it in the whole window, so that it glides from one
@@ -218,6 +227,9 @@ pub(crate) struct Modifiers {
     pub(crate) holds_notes: bool,
     /// Whether `.own_focus_ring()` keeps the focus ring from it.
     pub(crate) own_ring: bool,
+    /// The outline that the focus ring follows where the element is not cut to
+    /// one: a button's, unless a control of another shape says its own.
+    pub(crate) ring: Option<Outline>,
 }
 
 // With the two counts of its `Rc` it fits a kilobyte: the C library's blocks
@@ -275,6 +287,7 @@ impl Modifiers {
             pan: other.pan.clone(),
             long_press: other.long_press.clone(),
             landing: other.landing.clone(),
+            live: other.live,
             ..self.clone()
         };
         of_the_window == *other

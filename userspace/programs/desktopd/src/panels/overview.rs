@@ -462,7 +462,8 @@ impl Component for OverviewPanel {
             .height(Length::Fill)
             .scheme(frame);
         let content = pointed(OverviewCommand::Do, Arc::clone(&self.mirrored), content);
-        let element = surface(takes, content).panel_place(spread::place());
+        let element =
+            surface(takes, content).panel_place(spread::place()).window_title(t!("desktops-list"));
         if self.shown.naming().is_none() { element.initial_focus() } else { element }
     }
 

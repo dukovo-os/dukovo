@@ -12,10 +12,12 @@ use dukui_actions_protocol::{
 use serde_json::Value;
 
 use super::app::Breach;
-use super::decide::changes;
+use super::decide::{Judges, changes};
+use super::desktop::is_desktop;
 use super::note::{end_of, touched};
 use super::{About, Calls, Kind, Nature, Number, Stage, TELLS_WITHIN, Yes, card, fit};
 use crate::catalog::From;
+use crate::grants::Before;
 use crate::log;
 use crate::now::Now;
 use crate::places::{Place, Places};
@@ -30,6 +32,10 @@ const WORDS_MOST: usize = 4000;
 /// How many parts of windows a client chooses among. An app has fewer
 /// windows than a person can use.
 const TARGETS_MOST: usize = 100;
+
+/// What a client is told whose picture the person sent and that did not come
+/// here, as when it could not be read.
+const NO_PICTURE: &str = "The picture that the person sent was lost. Ask them again.";
 
 /// How long after one word of a call's progress the client gets the next. A
 /// bar moves smoothly with that, and an app that never stops to say how far
@@ -90,7 +96,7 @@ impl Calls {
             _ => {}
         }
         // The disk may have filled up while the card showed.
-        let logs = |(app, action)| !changes(app, action) || state.log.takes();
+        let logs = |(app, action)| !changes(app, action) || state.log.takes(now);
         if !open.action(&state.catalog).is_some_and(logs) {
             return self.tell(state, number, Told::NotNow, now);
         }
@@ -109,7 +115,8 @@ impl Calls {
             return self.start(state, number, &app, now);
         };
         let limit = open.limit();
-        self.say(state, &app, ToApp::Run { call, said_yes_to: digest });
+        let may_act = open.may_act;
+        self.say(state, &app, ToApp::Run { call, said_yes_to: digest, may_act });
         self.begin(number, call, now);
         let stage = Stage::Runs { call, yes: Some(yes), progress: None };
         self.enter(number, stage, limit.map(|limit| now.tick + limit));
@@ -138,7 +145,12 @@ impl Calls {
         let message = match &open.kind {
             Kind::Call(order) | Kind::Watch { order, .. } => ToApp::Call(Call {
                 call,
-                client: Client { number: open.client, name: open.who.name.clone(), app: of },
+                client: Client {
+                    number: open.client,
+                    name: open.who.name.clone(),
+                    app: of,
+                    key: state.clients.key(&open.who.identity),
+                },
                 action: order.action.0.clone(),
                 arguments: order.arguments.clone(),
                 window: order.window,
@@ -182,6 +194,9 @@ impl Calls {
                 }
             }
             FromApp::Ready { call, shown } => {
+                if !shown.acts.is_empty() && !is_desktop(app) {
+                    return Err(Breach("named acts, which only the desktop has"));
+                }
                 if let Some(number) = of(call) {
                     self.ready(state, number, call, &shown, now);
                 }
@@ -235,17 +250,45 @@ impl Calls {
         now: Now,
     ) {
         let Some(open) = self.open.get_mut(&number) else { return };
-        match &mut open.stage {
-            Stage::Words { .. } => self.words_came(state, number, call, shown, now),
-            Stage::Runs { yes, .. } => {
-                // One that was to run at once has no card to change.
-                if let Some(yes) = yes.take() {
-                    self.words_changed(state, number, call, shown, yes, now);
-                }
-            }
-            // What a card says never changes while it shows.
-            _ => {}
+        // What a card says never changes while it shows.
+        if !matches!(open.stage, Stage::Words { .. } | Stage::Runs { .. } | Stage::Prompt { .. }) {
+            return;
         }
+        open.stricter = open.stricter.max(shown.stricter);
+        if let Stage::Prompt { round, .. } = open.stage {
+            return self.prompt_changed(state, number, call, shown, round + 1, now);
+        }
+        let Stage::Runs { yes, .. } = &mut open.stage else {
+            return self.words_came(state, number, call, shown, now);
+        };
+        match yes.take() {
+            Some(yes) => self.words_changed(state, number, call, shown, yes, now),
+            None if !shown.acts.is_empty() => self.acts_came(state, number, call, shown, now),
+            None if shown.stricter.is_some() => self.is_stricter(state, number, call, shown, now),
+            // One that was to run at once has no card to change.
+            None => {}
+        }
+    }
+
+    /// The app was told to run the call `number`, and did not: its
+    /// arguments ask for more than the person was thought to have allowed.
+    /// It runs if they relaxed calls that are as strict as this one, and
+    /// else is asked about.
+    fn is_stricter(
+        &mut self,
+        state: &mut State,
+        number: Number,
+        call: CallNumber,
+        shown: &Shown,
+        now: Now,
+    ) {
+        self.did_not_run(number, call);
+        if self.before(state, number, Judges::Call, now) != Before::Go {
+            return self.look_again(state, number);
+        }
+        let Some(app) = self.open.get(&number).and_then(|open| open.app.clone()) else { return };
+        self.say(state, &app, ToApp::Run { call, said_yes_to: shown.digest(), may_act: None });
+        self.begin(number, call, now);
     }
 
     fn progress(
@@ -296,6 +339,7 @@ impl Calls {
         if !matches!(end, End::Managed { .. }) {
             self.count_taken_back(state, number, now);
         }
+        self.prompt_ended(state, number, &end, now);
         let Some(open) = self.open.get_mut(&number) else { return Ok(()) };
         open.untold = None;
         if let Some(app) = &open.app
@@ -318,11 +362,20 @@ impl Calls {
 
     /// Hands on how the call `number` ended.
     fn answer(&mut self, state: &mut State, number: Number, end: End, now: Now) {
-        let Some(open) = self.open.get(&number) else { return };
+        let Some(open) = self.open.get_mut(&number) else { return };
+        let picture = open.picture.take();
         let (came, end) = match end {
+            // The window server sends it before the desktop answers.
+            End::Value { .. } if picture.is_none() && Calls::asks_for_picture(open) => {
+                return self.tell(state, number, Told::App(NO_PICTURE.to_owned()), now);
+            }
             End::Value { value } if matches!(open.nature, Nature::Reads | Nature::Replies) => {
                 self.answered_with(state, number, &value);
-                (Came::Value(value), log::End::Gave)
+                let came = match picture {
+                    Some(png) => Came::Pictured(value, png),
+                    None => Came::Value(value),
+                };
+                (came, log::End::Gave)
             }
             End::Done { undo } if matches!(open.nature, Nature::Runs | Nature::Long) => {
                 let undo = undo.map(|undo| fit(&undo, WORDS_MOST));
@@ -336,6 +389,7 @@ impl Calls {
                 let why = "Several parts could take it.".to_owned();
                 (Came::Choose(chosen(targets)), log::End::Not { why })
             }
+            End::Declined => return self.tell(state, number, Told::Declined, now),
             End::Refused { why } | End::Failed { why } => {
                 self.read(state, number, now);
                 return self.tell(state, number, Told::App(fit(&why, WORDS_MOST)), now);

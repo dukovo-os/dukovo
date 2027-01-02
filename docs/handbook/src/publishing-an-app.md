@@ -133,6 +133,22 @@ dukovo test
 dukovo pack
 ```
 
+`dukovo pack` writes three files: the `.dkv`, which people install; its
+`.label`, which is the package without its files, for a store to read first;
+and its `.symbols`, by which you read a crash report's addresses. Keep the
+symbols of every version you hand out. They are in no package.
+
+A store shows your app from the folder `page/`: `page.toml` with its
+categories and the words to find it by, `en/about.md` and `en/new.md` (and the
+same for each other language), and `pictures/NAME-light.png` with
+`NAME-dark.png`. `dukovo check` says what is missing or too large, and
+`dukovo preview --page` shows the page in light and dark. dukovo(1) has the
+bounds.
+
+```toml
+{{#include ../../../userspace/programs/sdk/dukovo/src/check/page/page.toml:page}}
+```
+
 `dukovo report` prints what the three found as Markdown when `DUKOVO_REPORT`
 named a folder for them. To publish, a second job gets the key in
 `DUKOVO_KEY`, its password in `DUKOVO_KEY_PASSWORD`, and the first one's
@@ -181,6 +197,36 @@ The old key signs that the new one takes its place. Commit the file
 `rollover` that this leaves beside `bundle.toml`: each later version holds
 it, and computers follow it. When the old key is gone for good, there is no
 way to do this, and the app has to begin again with a new ID.
+
+## Fonts for every program
+
+An app that only wants a font for itself carries it in its own `[files]`. A
+bundle that brings fonts for the whole computer, such as the letters of a script
+that Dukovo has no font of, or signs of mathematics, is a project of its own with
+no code:
+
+```
+id = "org.example.fonts"
+name = "Example Fonts"
+summary = "Fonts for Arabic and Hebrew."
+kind = "files"
+version = "1.0.0"
+license = "OFL-1.1"
+sdk = "1.1"
+
+[fonts]
+folder = "fonts"
+```
+
+Put the font files (`.ttf`, `.otf`, `.ttc`) and their licenses (`.txt`) in the
+folder. `dukovo check` says of each file what is wrong with it, and
+`dukovo pack` writes the index that programs find the fonts by. Give each
+weight a file of its own: a variable font counts as its plain weight alone.
+Arrows and signs need no word from you: a program takes those that its letters'
+font lacks from a font that has the common ones. Dukovo has a font for emoji.
+Try it with `elevate bundle install --for-everyone FILE.dkv` on a Dukovo of your
+own, and start a program again to see the fonts in it. bundle.toml(5) has the
+bounds.
 
 ## Troubleshooting
 

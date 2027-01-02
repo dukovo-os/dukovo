@@ -31,30 +31,60 @@ use dukui_tokens::Resolved;
 use toml::Table;
 
 use super::tests::{Cmd, E, locked};
-use super::{Mark, button, card, facts, image, progress, swatch, text, toggle};
-use crate::element::Element;
+use super::{Mark, box_line, button, card, facts, image, line_box, progress, swatch, text, toggle};
+use crate::element::{Element, Node};
 use crate::image::{Alpha, DEFAULT_BUDGET, Image, ImageSource, Pictures};
 use crate::layout::{Length, Size};
 use crate::style::{ControlSize, Corner, Outline, Scheme};
 use crate::window_tree::WindowTree;
 use crate::window_tree::env::{Direction, Env, Shared};
-use crate::{IntoElement, Text, col, row};
+use crate::{IntoElement, Text, col, menu, row};
 
 const SCALES: [f64; 4] = [1.0, 1.25, 1.5, 2.0];
 
 /// The sheets that are a picture at [`SEEN_AT`] too, so that a person sees
 /// how lines of one pixel and small letters come out between two pixels.
-const SEEN: [&str; 5] = ["button", "calendar", "form", "menu", "tabs"];
+const SEEN: [&str; 6] = ["button", "calendar", "code-marks", "form", "menu", "tabs"];
 
 /// The scale at which most lines fall between two pixels.
 const SEEN_AT: f64 = 1.25;
+
+/// The sheets of large looks, which take hundreds of kilobytes each. Their
+/// picture, `NAME-schemes@1x`, has the first row alone, and the whole sheet is
+/// kept as a checksum at every scale.
+const LARGE: [&str; 24] = [
+    "chart-moves",
+    "chart_area",
+    "chart_line",
+    "chart_part",
+    "chart_point",
+    "chart_ring",
+    "chart_rings",
+    "chart_square",
+    "choice_listed",
+    "color-chooser",
+    "color-chooser-wrong",
+    "date_fields",
+    "date_range_calendar",
+    "emoji",
+    "emoji-picker",
+    "file-fields",
+    "font-list",
+    "line_box",
+    "rich-text",
+    "rich-text-blocks",
+    "rich-text-from-the-right",
+    "rich-text-remote",
+    "shelf",
+    "text_more",
+];
 
 /// The theme file that the tokens are read from.
 const THEME: &str = include_str!("../../../../window-frame/themes/dukovo.toml");
 
 /// The tokens of `scheme`: its app table laid over the dark one, as
 /// window-frame lays them.
-fn tokens(scheme: Scheme) -> Resolved {
+pub(crate) fn tokens(scheme: Scheme) -> Resolved {
     fn lay(under: &mut Table, over: &Table) {
         for (key, value) in over {
             match (under.get_mut(key), value) {
@@ -115,14 +145,25 @@ pub(crate) fn panel<C>(
     scale: f64,
     workers: &dyn TileWorkers,
 ) -> Picture {
-    panel_with(view, size, variant, scale, false, &|_| {}, workers)
+    panel_with(&view.node, size, variant, scale, false, &|_| {}, workers)
+}
+
+/// `panel`, after `prepare` has had its tree.
+pub(crate) fn panel_after<C>(
+    view: &Element<C>,
+    size: Size,
+    variant: (Scheme, f64, Direction),
+    scale: f64,
+    prepare: &dyn Fn(&mut WindowTree),
+) -> Picture {
+    panel_with(&view.node, size, variant, scale, false, prepare, &CallingThread)
 }
 
 /// `panel`, with the person reducing motion where `reduce_motion`. Every
 /// decode in view is waited for before the picture is drawn, as the design
 /// says of golden images (section 22.5).
-fn panel_with<C>(
-    view: &Element<C>,
+fn panel_with(
+    view: &Rc<Node>,
     size: Size,
     variant: (Scheme, f64, Direction),
     scale: f64,
@@ -132,7 +173,7 @@ fn panel_with<C>(
 ) -> Picture {
     let (scheme, text_size, direction) = variant;
     let mut window = WindowTree::new(env_with(scheme, text_size, direction, scale, reduce_motion));
-    window.show(&view.node);
+    window.show(view);
     window.layout(size);
     prepare(&mut window);
     let pictures = Rc::clone(&window.env().pictures);
@@ -174,7 +215,19 @@ pub(crate) fn sheets<C>(name: &str, size: Size, view: &Element<C>) {
 
 /// `sheets`, with the person reducing motion where `reduce_motion`.
 pub(crate) fn sheets_with<C>(name: &str, size: Size, view: &Element<C>, reduce_motion: bool) {
-    drawn(name, size, view, reduce_motion, &|_| {});
+    drawn(name, size, &|_| Rc::clone(&view.node), reduce_motion, &|_| {}, &SCALES);
+}
+
+/// `sheets` of a look that holds colors of the scheme it is drawn in, which
+/// `view` makes.
+pub(crate) fn sheets_in_scheme<C>(name: &str, size: Size, view: &dyn Fn(Scheme) -> Element<C>) {
+    drawn(name, size, &|scheme| view(scheme).node, false, &|_| {}, &SCALES);
+}
+
+/// `sheets` at one and two pixels alone, for large looks of whose edges no
+/// other scale says more.
+pub(crate) fn sheets_at_whole_scales<C>(name: &str, size: Size, view: &Element<C>) {
+    drawn(name, size, &|_| Rc::clone(&view.node), false, &|_| {}, &[1.0, 2.0]);
 }
 
 /// `sheets`, after `prepare` has had each panel's tree, for a look that an
@@ -185,15 +238,16 @@ pub(crate) fn sheets_after<C>(
     view: &Element<C>,
     prepare: &dyn Fn(&mut WindowTree),
 ) {
-    drawn(name, size, view, false, prepare);
+    drawn(name, size, &|_| Rc::clone(&view.node), false, prepare, &SCALES);
 }
 
-fn drawn<C>(
+fn drawn(
     name: &str,
     size: Size,
-    view: &Element<C>,
+    view: &dyn Fn(Scheme) -> Rc<Node>,
     reduce_motion: bool,
     prepare: &dyn Fn(&mut WindowTree),
+    scales: &[f64],
 ) {
     let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
     let mut goldens = Golden::new(folder, std::env::temp_dir().join("dukui-golden"));
@@ -204,21 +258,28 @@ fn drawn<C>(
         (2.0, Direction::LeftToRight),
         (2.0, Direction::RightToLeft),
     ];
-    for scale in SCALES {
-        let sheet = |_: &Renderer, workers: &dyn TileWorkers| {
+    let is_large = LARGE.contains(&name);
+    for &scale in scales {
+        let sheet_of = |rows: &[(f64, Direction)], workers: &dyn TileWorkers| {
             let panels: Vec<Picture> = rows
                 .iter()
                 .flat_map(|&(text_size, direction)| {
                     schemes.map(|scheme| (scheme, text_size, direction))
                 })
                 .map(|variant| {
-                    panel_with(view, size, variant, scale, reduce_motion, prepare, workers)
+                    let view = view(variant.0);
+                    panel_with(&view, size, variant, scale, reduce_motion, prepare, workers)
                 })
                 .collect();
             Picture::sheet(&panels, schemes.len())
         };
+        let sheet = |_: &Renderer, workers: &dyn TileWorkers| sheet_of(&rows, workers);
         let at_scale = format!("{name}@{scale}x");
-        if scale == 1.0 || (scale == SEEN_AT && SEEN.contains(&name)) {
+        if is_large && scale == 1.0 {
+            let first = |_: &Renderer, workers: &dyn TileWorkers| sheet_of(&rows[..1], workers);
+            goldens.check_with(&format!("{name}-schemes@1x"), &[], first);
+        }
+        if (scale == 1.0 && !is_large) || (scale == SEEN_AT && SEEN.contains(&name)) {
             goldens.check_with(&at_scale, &[2, 8], sheet);
         } else {
             goldens.check_sum_with(name, &at_scale, &[2, 8], sheet);
@@ -312,6 +373,14 @@ fn buttons_in_their_variants() {
 }
 
 #[test]
+fn a_pill_with_an_icon_and_without() {
+    let view: E = row![button(Cmd::Save).pill("folder"), button(Cmd::Pin(true)).pill("")]
+        .spacing(8.0)
+        .padding(8.0);
+    sheets("button_pill", Size::new(200.0, 50.0), &view);
+}
+
+#[test]
 fn a_plate_with_its_buttons_over_a_scene() {
     let view: E = card(
         row![button(Cmd::Save).prominent(), button(Cmd::Pin(true)), button(Cmd::Locked(false))]
@@ -338,6 +407,53 @@ fn toggles_in_their_variants() {
     .padding(8.0)
     .spacing(7.0);
     sheets("toggle", Size::new(210.0, 250.0), &view);
+}
+
+#[test]
+fn toggles_without_their_labels() {
+    let line = |name, toggle: E| box_line(text(Text::verbatim(name))).at_end(toggle);
+    let view = line_box([
+        line("Browser", toggle(true, Cmd::Pin).bare().into_element()),
+        line("Meeting", toggle(false, Cmd::Pin).bare().into_element()),
+        line("Terminal", toggle(true, Cmd::Locked).bare().into_element()),
+        line("Mail", toggle(true, Cmd::Pin).switch().bare().into_element()),
+    ]);
+    let view: E = col![view].padding(8.0);
+    sheets("toggle_bare", Size::new(210.0, 162.0), &view);
+}
+
+#[test]
+fn a_toggle_whose_label_takes_several_lines() {
+    let view: E = col![
+        toggle(true, Cmd::Pin).width(Length::Fixed(60.0)),
+        toggle(false, Cmd::Pin).switch().width(Length::Fixed(78.0)),
+    ]
+    .spacing(8.0)
+    .padding(8.0);
+    sheets("toggle_wrapped", Size::new(110.0, 130.0), &view);
+}
+
+#[test]
+fn options_beside_the_button_that_they_are_of() {
+    let delay = || {
+        menu::menu_button(
+            Text::verbatim("At once"),
+            menu![Text::verbatim("At once"), menu::item(Cmd::Save)],
+        )
+    };
+    let view: E = col![
+        row![
+            toggle(true, Cmd::Pin).as_option(),
+            toggle(false, Cmd::Pin).as_option(),
+            delay().as_option(),
+        ]
+        .spacing(6.0),
+        row![toggle(true, Cmd::Locked).as_option(), toggle(false, Cmd::Locked).as_option()]
+            .spacing(6.0),
+    ]
+    .padding(8.0)
+    .spacing(7.0);
+    sheets("option", Size::new(250.0, 70.0), &view);
 }
 
 #[test]

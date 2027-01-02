@@ -6,11 +6,12 @@
 //! what the service hears of it.
 
 use std::cell::Cell;
+use std::num::NonZeroU32;
 use std::time::Duration;
 
 use dukui_actions_protocol::{
-    Answer, Ask, CALLS_MOST, Call, Client, Digest, End, FromApp, Go, Held, Target, ToApp, Touched,
-    Watched,
+    Answer, Ask, CALLS_MOST, Call, Client, Digest, End, FromApp, Go, Held, Stricter, Target, ToApp,
+    Touched, Watched,
 };
 use serde_json::{Value, json};
 
@@ -18,7 +19,7 @@ use super::{Calls, Desk, Frames, Front, Showing};
 use crate::actions::memos_app::{HELP, MemoCommand, MemoId, Memos, Page, Post, arguments, started};
 use crate::ids::InstanceId;
 use crate::runtime::Runtime;
-use crate::{Origin, Shared};
+use crate::{DesktopAct, Origin, Shared};
 
 const MS: u64 = 1_000_000;
 const SECOND: u64 = 1000 * MS;
@@ -169,7 +170,7 @@ impl Test {
 }
 
 fn client() -> Client {
-    Client { number: 1, name: "Terminal's client".to_owned(), app: None }
+    Client { number: 1, name: "Terminal's client".to_owned(), app: None, key: "7f".into() }
 }
 
 fn called(call: u64, action: &str, with: Value) -> Call {
@@ -365,7 +366,7 @@ fn a_query_that_asks_is_answered_at_the_yes_to_the_words_it_gave() {
     let says = test.ask(1, "memo.titles", json!({}));
     let to = words_in(&says);
     assert!(!says.iter().any(|said| matches!(said, FromApp::Ended { .. })), "{says:?}");
-    test.hear(ToApp::Run { call: 1, said_yes_to: to });
+    test.hear(ToApp::Run { call: 1, said_yes_to: to, may_act: None });
     let says = test.turn();
     let value = json!(["Plans", "Bread"]);
     assert_eq!(says, [ended(1, End::Value { value })]);
@@ -375,7 +376,7 @@ fn a_query_that_asks_is_answered_at_the_yes_to_the_words_it_gave() {
 fn a_yes_to_other_words_than_a_query_s_asks_again() {
     let mut test = Test::new(1);
     let words = words_in(&test.ask(1, "memo.titles", json!({})));
-    test.hear(ToApp::Run { call: 1, said_yes_to: Digest::of_link("other words") });
+    test.hear(ToApp::Run { call: 1, said_yes_to: Digest::of_link("other words"), may_act: None });
     assert_eq!(words_in(&test.turn()), words);
 }
 
@@ -386,7 +387,7 @@ fn a_call_that_asks_runs_at_the_yes_to_the_words_it_gave() {
     assert_eq!(test.turn(), [], "it waits for the person");
     assert_eq!(Memos::title(1).as_deref(), Some("Plans"));
 
-    test.hear(ToApp::Run { call: 1, said_yes_to: words });
+    test.hear(ToApp::Run { call: 1, said_yes_to: words, may_act: None });
     assert!(matches!(end_in(&test.turn()), End::Done { .. }));
     assert_eq!(Memos::title(1).as_deref(), Some("Trip"));
 }
@@ -397,16 +398,70 @@ fn a_yes_to_words_that_changed_since_asks_again_with_the_new_ones() {
     let words = words_in(&test.ask(1, "memo.rename", rename(1, "Trip")));
 
     test.run(MemoCommand::Rename { memo: MemoId(1), title: "Journal".to_owned() });
-    test.hear(ToApp::Run { call: 1, said_yes_to: words.clone() });
+    test.hear(ToApp::Run { call: 1, said_yes_to: words.clone(), may_act: None });
     let changed = words_in(&test.turn());
     assert_ne!(changed, words);
     assert_eq!(Memos::title(1).as_deref(), Some("Journal"), "nothing ran");
     // The yes that was given goes for nothing else.
-    test.hear(ToApp::Run { call: 1, said_yes_to: words });
+    test.hear(ToApp::Run { call: 1, said_yes_to: words, may_act: None });
     assert_eq!(words_in(&test.turn()), changed);
 
-    test.hear(ToApp::Run { call: 1, said_yes_to: changed });
+    test.hear(ToApp::Run { call: 1, said_yes_to: changed, may_act: None });
     assert!(matches!(end_in(&test.turn()), End::Done { .. }));
+}
+
+#[test]
+fn a_command_whose_values_are_stricter_than_its_marks_waits_for_a_yes_to_them() {
+    let mut test = Test::new(0);
+    // The service let it go, as its marks say.
+    let says = test.call(1, "memo.rename", rename(1, "Diary"));
+    let [FromApp::Ready { shown, .. }] = &*says else { panic!("{says:?}") };
+    assert_eq!(shown.stricter, Some(Stricter::AlwaysAsked), "the strictest that was said");
+    assert_eq!(Memos::title(1).as_deref(), Some("Plans"), "nothing ran");
+    // No other words' yes goes for it, though the marks ask for none.
+    test.hear(ToApp::Run { call: 1, said_yes_to: Digest::of_link("other words"), may_act: None });
+    assert_eq!(words_in(&test.turn()), shown.digest());
+
+    test.hear(ToApp::Run { call: 1, said_yes_to: shown.digest(), may_act: None });
+    assert!(matches!(end_in(&test.turn()), End::Done { .. }));
+    assert_eq!(Memos::title(1).as_deref(), Some("Diary"));
+    let says = test.call(2, "memo.rename", rename(1, "Plans"));
+    assert!(matches!(end_in(&says), End::Done { .. }), "another title is as its marks say");
+}
+
+#[test]
+fn what_the_desktop_does_runs_with_the_serial_for_those_very_acts() {
+    let mut test = Test::new(0);
+    // The service let it go, and hears of the acts before anything runs.
+    let says = test.call(1, "memo.rename", rename(1, "Front"));
+    let [FromApp::Ready { shown, .. }] = &*says else { panic!("{says:?}") };
+    assert_eq!((&shown.acts[..], shown.stricter), (&[DesktopAct::Show { window: 1 }][..], None));
+    assert_eq!(Memos::title(1).as_deref(), Some("Plans"), "nothing ran");
+    // Another window is other words.
+    let says = test.call(2, "memo.rename", rename(2, "Front"));
+    assert_ne!(words_in(&says), shown.digest());
+
+    let may_act = NonZeroU32::new(41);
+    test.hear(ToApp::Run { call: 1, said_yes_to: shown.digest(), may_act });
+    assert!(matches!(end_in(&test.turn()), End::Done { .. }));
+    assert_eq!(Memos::title(1).as_deref(), Some("Front 41"));
+    // The next call has none of it.
+    let says = test.call(3, "memo.rename", rename(1, "Plans"));
+    assert!(matches!(end_in(&says), End::Done { .. }));
+    assert_eq!(Memos::title(1).as_deref(), Some("Plans"));
+}
+
+#[test]
+fn a_query_whose_arguments_are_stricter_than_its_marks_waits_for_a_yes_to_them() {
+    let mut test = Test::new(0);
+    let says = test.call(1, "memo.titles", json!({ "from": 1 }));
+    let [FromApp::Ready { shown, .. }] = &*says else { panic!("{says:?}") };
+    assert_eq!(shown.stricter, Some(Stricter::Reads));
+    test.hear(ToApp::Run { call: 1, said_yes_to: shown.digest(), may_act: None });
+    let value = json!(["Plans", "Bread"]);
+    assert_eq!(test.turn(), [ended(1, End::Value { value })]);
+    let says = test.call(2, "memo.titles", json!({ "from": 2 }));
+    assert_eq!(says, [ended(2, End::Value { value: json!(["Bread"]) })]);
 }
 
 #[test]
@@ -414,7 +469,7 @@ fn a_command_that_cannot_run_any_more_at_the_yes_is_refused() {
     let mut test = Test::new(0);
     let words = words_in(&test.ask(1, "memo.rename", rename(1, "Trip")));
     test.run(MemoCommand::Remove { memo: MemoId(1) });
-    test.hear(ToApp::Run { call: 1, said_yes_to: words });
+    test.hear(ToApp::Run { call: 1, said_yes_to: words, may_act: None });
     assert_eq!(test.turn(), [ended(1, refused("That memo is gone."))]);
 }
 
@@ -631,7 +686,7 @@ fn a_canceled_call_does_not_run_and_what_runs_of_it_stops() {
     let mut test = Test::new(0);
     let words = words_in(&test.ask(1, "memo.rename", rename(1, "Trip")));
     test.hear(ToApp::Cancel { call: 1 });
-    test.hear(ToApp::Run { call: 1, said_yes_to: words });
+    test.hear(ToApp::Run { call: 1, said_yes_to: words, may_act: None });
     let stopped = |call| ended(call, End::Stopped { why: None });
     assert_eq!(test.turn(), [stopped(1)]);
     assert_eq!(Memos::title(1).as_deref(), Some("Plans"));
@@ -763,6 +818,28 @@ fn a_watched_query_tells_a_change_once_until_it_is_asked_again() {
     test.call(2, "memo.titles", json!({}));
     test.run(retitle("Way"));
     assert_eq!(test.turn(), []);
+}
+
+#[test]
+fn a_change_that_the_answer_does_not_show_is_not_told() {
+    let mut test = Test::new(0);
+    test.hear(ToApp::Watch { queries: vec![watched(4, "memo.titles")] });
+    let says = test.call(1, "memo.titles", json!({}));
+    assert!(matches!(end_in(&says), End::Value { .. }));
+    let retitle = |title: &str| MemoCommand::Rename { memo: MemoId(1), title: title.to_owned() };
+    for _ in 0..2 {
+        test.run(retitle("Plans"));
+        assert_eq!(test.turn(), [], "it was called so before");
+        assert_eq!(test.calls.due(), None);
+    }
+    test.run(retitle("Trip"));
+    assert_eq!(test.turn(), changed(&[4]));
+
+    // What another client's call found is told the one that watches.
+    test.call(2, "memo.titles", json!({}));
+    test.run(retitle("Tour"));
+    let says = test.call(3, "memo.titles", json!({}));
+    assert!(says.contains(&FromApp::Changed { queries: vec![4] }), "{says:?}");
 }
 
 #[test]

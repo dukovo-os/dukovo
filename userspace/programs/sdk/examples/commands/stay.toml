@@ -1,0 +1,22 @@
+format = 1
+prefix = "stay"
+
+[commands.nights]
+description = "Sets the first and the last day."
+args = [{ name = "value", type = "tuple", of = ["date", "date"] }]
+value = "value"
+
+[commands.arrival]
+description = "Sets when the guests arrive."
+args = [{ name = "value", type = "time" }]
+value = "value"
+
+[commands.price]
+description = "Sets the least and the most a night may cost."
+args = [{ name = "value", type = "tuple", of = ["u32", "u32"] }]
+value = "value"
+
+[commands.stars]
+description = "Sets how many stars the hotel has at least."
+args = [{ name = "value", type = "f32" }]
+value = "value"

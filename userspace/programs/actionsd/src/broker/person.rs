@@ -10,14 +10,22 @@
 //! would ask again. Only a grant is taken back for any program, which makes
 //! less, and the program hears nothing by it: neither whether there was
 //! one, nor which clients and apps there are.
+//!
+//! A terminal that was started with `actions` as its command shows the log,
+//! which is what the desktop starts one for. It takes nothing else as the
+//! person's: a launcher and a startup app start such a terminal too, and any
+//! program of the person's can write both.
+//!
+//! What Settings asks for its page about clients is [`page`](super::page)'s.
 
 use actions::manage::{Reply, Request, TYPE_IT};
 use consent::Card;
 use window_protocols::consent::Answer;
 
 use super::{Broker, Connected, Stage, note};
+use crate::catalog::Catalog;
 use crate::grants::Listed;
-use crate::log::{By, Canceler, Filter, What};
+use crate::log::{By, Canceler, Filter, Record, What};
 use crate::manage;
 use crate::now::Now;
 use crate::state::{CardNumber, Client, ClientNumber, Conn, Does};
@@ -28,6 +36,18 @@ const TAKEN_BACK: &str = "What this client may do there, if anything, is taken b
                           stays: to take that back too, type this at the prompt of a terminal \
                           window yourself.";
 
+/// What is told of a record of the log, if anything.
+pub(super) type Tells = fn(&Record, &Catalog) -> Option<Reply>;
+
+/// The whole record, as `actions log` prints it.
+pub(super) fn whole(record: &Record, _: &Catalog) -> Option<Reply> {
+    Some(manage::record(record))
+}
+
+/// What the person hears who types what Settings alone asks.
+const OF_SETTINGS: &str = "Settings asks this for its page about AI assistants. `actions` says \
+                           what clients may do, and `actions remove` takes it back.";
+
 impl Broker {
     /// Carries out the one request of a connection.
     pub(super) fn managed(&mut self, conn: Conn, named: &Named, line: &[u8], now: Now) {
@@ -35,11 +55,15 @@ impl Broker {
             Ok(request) => request,
             Err(error) => return self.fails(conn, &format!("the request does not read: {error}")),
         };
-        let types = matches!(named.identity, Identity::Typed { .. });
+        let shell = match named.identity {
+            Identity::Typed { shell } => Some(shell),
+            _ => None,
+        };
+        let types = shell.is_some_and(|shell| !self.terminals.contains(&shell));
         match request {
             Request::Remove { client, app } if !types => {
                 let found = manage::grants_of(&self.state.grants, &client, app.as_deref());
-                let by = By::Client { name: named.name.clone(), owner: named.owner.clone() };
+                let by = self.state.by(named);
                 self.takes_back(&found, (&by, Canceler::Program), now);
                 self.replies(conn, &[Reply::Done { said: TAKEN_BACK.into() }]);
             }
@@ -47,24 +71,25 @@ impl Broker {
                 match manage::matching(&self.state.grants, &client, app.as_deref()) {
                     Ok(found) => {
                         let said = self.takes_back(&found, (&By::Person, Canceler::Person), now);
-                        self.replies(conn, &said);
+                        self.took_back(conn, said);
                     }
                     Err(why) => self.fails(conn, &why),
                 }
             }
+            // Stopping only makes less possible, so any program may.
+            Request::Stop { on } if types || on == Some(true) => {
+                let by = if types { By::Person } else { self.state.by(named) };
+                self.stop_managed(conn, on, &by, now);
+            }
+            Request::Log { since, app, client } if shell.is_some() => {
+                self.logs(conn, Filter { since, app, client, key: None }, whole);
+            }
             _ if !types => self.fails(conn, TYPE_IT),
-            Request::List => {
-                let list = manage::list(&self.state.grants, &self.state.catalog);
-                self.replies(conn, &list);
+            Request::Stop { .. } | Request::Log { .. } => self.fails(conn, TYPE_IT),
+            Request::Page | Request::Did { .. } | Request::Act { .. } => {
+                self.fails(conn, OF_SETTINGS);
             }
-            Request::Log { since, app, client } => {
-                match self.state.log.read(Filter { since, app, client }) {
-                    Ok(reading) => {
-                        self.stage(conn, Stage::Reads(reading, true));
-                    }
-                    Err(error) => self.fails(conn, &format!("the log cannot be read: {error}")),
-                }
-            }
+            Request::List => self.lists(conn),
             Request::Remote { on: None } => {
                 self.replies(conn, &[Reply::Remote { on: self.state.grants.remotes_allowed() }]);
             }
@@ -96,6 +121,23 @@ impl Broker {
         }
     }
 
+    /// Answers with what each client may do.
+    pub(super) fn lists(&mut self, conn: Conn) {
+        let mut list = manage::list(&self.state.grants, &self.state.catalog);
+        list.extend(self.not_kept.iter().map(|what| Reply::NotKept { what: what.clone() }));
+        self.replies(conn, &list);
+    }
+
+    /// Answers with what `tells` makes of the records that `filter` lets
+    /// through.
+    pub(super) fn logs(&mut self, conn: Conn, filter: Filter, tells: Tells) {
+        self.settles_log();
+        match self.state.log.read(filter) {
+            Ok(reading) => self.stage(conn, Stage::Reads(reading, true, tells)),
+            Err(error) => self.fails(conn, &format!("the log cannot be read: {error}")),
+        }
+    }
+
     pub(super) fn stage(&mut self, conn: Conn, stage: Stage) {
         if let Some(connected) = self.conns.get_mut(&conn) {
             connected.stage = stage;
@@ -103,7 +145,7 @@ impl Broker {
     }
 
     /// Writes the last of the replies, and ends the connection.
-    fn replies(&mut self, conn: Conn, replies: &[Reply]) {
+    pub(super) fn replies(&mut self, conn: Conn, replies: &[Reply]) {
         for reply in replies {
             self.state.does.push(Does::Write { conn, line: manage::line(reply) });
         }
@@ -118,8 +160,10 @@ impl Broker {
     /// next part of it at the next tick, so that a log of any length waits
     /// in its files and not in memory.
     pub(super) fn written(&mut self, conn: Conn) {
-        if let Some(Stage::Reads(_, is_due)) = self.conns.get_mut(&conn).map(|one| &mut one.stage) {
-            *is_due = true;
+        match self.conns.get_mut(&conn).map(|one| &mut one.stage) {
+            Some(Stage::Reads(_, is_due, _)) => *is_due = true,
+            Some(Stage::Follows(follows)) => follows.written(),
+            _ => {}
         }
     }
 
@@ -128,15 +172,17 @@ impl Broker {
     /// once: the others are served in between, however long the log is.
     pub(super) fn read_on(&mut self) {
         let due = |(conn, one): (&Conn, &Connected)| {
-            matches!(one.stage, Stage::Reads(_, true)).then_some(*conn)
+            matches!(one.stage, Stage::Reads(_, true, _)).then_some(*conn)
         };
         for conn in self.conns.iter().filter_map(due).collect::<Vec<_>>() {
             let stage = self.conns.get_mut(&conn).map(|one| &mut one.stage);
-            let Some(Stage::Reads(reading, is_due)) = stage else { continue };
+            let Some(Stage::Reads(reading, is_due, tells)) = stage else { continue };
             match reading.more() {
                 Ok(Some(records)) => {
                     *is_due = records.is_empty();
-                    let lines = records.iter().map(|record| manage::line(&manage::record(record)));
+                    let tells =
+                        records.iter().filter_map(|record| tells(record, &self.state.catalog));
+                    let lines = tells.map(|reply| manage::line(&reply));
                     self.state.does.extend(lines.map(|line| Does::Write { conn, line }));
                 }
                 Ok(None) => self.replies(conn, &[]),
@@ -147,12 +193,12 @@ impl Broker {
 
     /// Takes back what was `found`, for whom the log names, and returns what
     /// that did.
-    fn takes_back(
+    pub(super) fn takes_back(
         &mut self,
         found: &[Listed],
         (by, cancels): (&By, Canceler),
         now: Now,
-    ) -> Vec<Reply> {
+    ) -> Vec<String> {
         let mut said = Vec::new();
         for listed in found {
             if !self.state.grants.take_back(&listed.which) {
@@ -172,9 +218,21 @@ impl Broker {
             }
             let what = manage::said(listed);
             note(&mut self.state, by.clone(), None, What::TakenBack { what: what.clone() }, now);
-            said.push(Reply::Done { said: what });
+            said.push(what);
         }
         said
+    }
+
+    /// Answers the person who typed that something goes with what was taken
+    /// back, `said`, and with an error where it is not on the disk.
+    fn took_back(&mut self, conn: Conn, said: Vec<String>) {
+        let kept = self.keeps_taken(said.iter().cloned());
+        let done = said.into_iter().map(|said| manage::line(&Reply::Done { said }));
+        self.state.does.extend(done.map(|line| Does::Write { conn, line }));
+        match kept {
+            Ok(()) => self.replies(conn, &[]),
+            Err(why) => self.fails(conn, &why),
+        }
     }
 
     /// Clients of other login sessions may ask no more, and those there are
@@ -187,9 +245,13 @@ impl Broker {
         for client in far {
             self.drop_client(client, Canceler::Person, now);
         }
-        let what = "programs outside the desktop session".into();
+        let what = "programs outside the desktop session".to_owned();
+        let kept = self.keeps_taken([what.clone()]);
         note(&mut self.state, By::Person, None, What::TakenBack { what }, now);
-        self.replies(conn, &[Reply::Remote { on: false }]);
+        match kept {
+            Ok(()) => self.replies(conn, &[Reply::Remote { on: false }]),
+            Err(why) => self.fails(conn, &why),
+        }
     }
 
     /// Whether `card` was the one about clients of other login sessions, and

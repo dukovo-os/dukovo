@@ -82,6 +82,46 @@ ending and gets no dot at its start. What the app has open goes on at the new
 place. Such a move is a job like any other: it is in the list if it takes long,
 and the person can undo it. The work that an app asks for goes through no link.
 
+A confined app that asks for files to be opened has them opened only while
+the person is in that app, and once a second at the most.
+
+An app has a link opened by the app whose manifest names its scheme, which the
+desktop starts with it. The link is at most 8192 bytes, with no line end,
+space or invisible character, and is of no scheme that holds code or that is
+the system's own, as _file_, _settings_, _manual_ and _tool_ are. An app sends one a
+second at the most, and the desktop starts nothing unless the person is in
+that app. Where no app has such links by itself and some could, docd names up to
+8 of them to the desktop, which asks the person. The app that sent the link
+hears nothing of that.
+
+With a file, a link, a page or a file to show, a program gives docd the activation
+token of the press that led to it, as DukUI does by itself. The desktop asks
+the window server what it is worth. What a fresh press in the asking app led
+to opens in front, and has the keyboard. Anything else opens behind the
+person's work, and the taskbar shows it: without a token, with an old or a used
+one, and with one of another app's.
+
+The app that a link goes to can ask docd once who sent it: which app, whether a
+press of the person's in that app led to it, and the AI client in whose name it
+was sent, if any. The desktop starts the app with a number for that in the
+variable _DUKUI_SENT_BY_. A number that docd does not know says only that the
+link is not the person's.
+
+A page of Settings, a page of the manual or a tool of the system is no link,
+and has an ask of its own. A page of Settings is a word of the letters a to z,
+digits and *-*, or two with a */* between them; a page of the
+manual is a name and a section. Each is at most 64 bytes, and none can be taken
+for an option or a path. A tool is one of those that only show something, by
+its launcher's name: _monitor_. docd has the desktop start *settings*(1) or
+*help*(1) on the page, or the tool with nothing said to it. The rule of links holds: an app
+has one a second, and the desktop starts nothing unless the person is in it.
+
+An app may have a file or folder in its hands shown to the person in the folder
+around it. docd has the desktop open Atlas there, and tells the app neither where
+that is nor what else is in it. The desktop does so only while the person works
+in a window of that app, and docd passes on one file within two seconds, so that
+no app covers the person's work with windows.
+
 Files on their way from one program to another, by a drag or the clipboard, go
 by a ticket: a word that nobody can guess, good for one use within 30 seconds
 (ADR 1227).
@@ -145,6 +185,36 @@ file: the title and a line about each. The person finds these in *settings*(1)
 and can delete them there, also while the app is not running. The app hears of
 it when it tells docd the next time, and deletes them then. docd notes 500 of
 an app at the most.
+
+# FILES OF THE SYSTEM'S
+
+An app can ask that a file in its hands which the person may read but not change
+gets another text, by an administrator's yes (ADR 1351). It names the file and
+what that held when it read it, and never a path. docd looks at the file with
+the person's own rights and passes the question on to *authd*(8), which looks
+again itself, asks in its own words, and writes. A person who is no
+administrator is told so with no prompt. Nobody is asked about
+
+- a place that belongs to Dukovo itself (ADR 1235),
+- a link, for which docd says where it leads,
+- a file that has other names (hard links),
+- what is no regular file, and
+- a file or a text of more than 20 MB.
+
+One such question is open at a time for each person. An app whose questions they
+closed three times within 10 minutes is refused until that is over. An app that
+ends, or waits no longer, takes its question along, which counts as closed.
+
+docd keeps what the last 20 of these saves replaced, 60 MB at most, in its
+memory alone, so that the app can take one back. That asks for an administrator
+again. It is not among the acts of UNDO below, and gone once docd ends.
+
+Before it saves, an app can have a text checked by the program that reads such a
+file: *service check --input* _name_ (*service*(8)) or *sshd -t -f -* (*sshd*(8)).
+The app says which, and never a command. The program gets the text on its
+standard input and can reach nothing else. It has 5 seconds and says 64 KB
+at the most: of a text that is wrong all over, the first mistakes. One check
+runs at a time for each app, and 4 in all.
 
 # FILES USED LAST
 
@@ -262,4 +332,4 @@ log, and 2 for a mistake in the command line.
 # SEE ALSO
 
 *atlas*(1), *open*(1), *file-job*(8), *file-worker*(8), *findd*(8),
-*files.json*(5), *documents.json*(5), *authd*(8), *bundled*(8), *timed*(8)
+*files.json*(5), *documents.json*(5), *authd*(8), *bundled*(8), *service*(8), *sshd*(8), *timed*(8)

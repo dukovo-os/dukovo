@@ -150,3 +150,18 @@ fn an_unknown_name_panics_in_a_debug_build_and_names_the_set() {
         &format!("there is no icon called `no-such-icon` in the icon set at {directory}")
     );
 }
+
+#[test]
+fn a_tinted_icon_is_drawn_whole_in_the_color_of_the_data() {
+    let red = dukui_render::color::Color::rgb8(180, 0, 0);
+    let view: E = col![decorative("go-home").tint(red)];
+    let mut window = shown(Env::for_tests(), &view, 32.0, 32.0);
+    let data = pixels(&mut window, 32);
+    // The most covered pixels are the data's color, and no pixel brings in
+    // a color of the icon's own file.
+    assert!(
+        data.as_chunks::<4>().0.iter().any(|p| p[0] > 150 && p[1] < 80 && p[2] < 80),
+        "drawn red"
+    );
+    assert!(data.as_chunks::<4>().0.iter().all(|p| p[1] < 90), "no other color");
+}

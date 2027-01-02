@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::{Face, Index, IndexError, Style, format};
+use crate::{EMOJI, Face, Index, IndexError, SYMBOLS, Style, format};
 
 fn face(family: &str, style: Style, weight: u16, file: &str, scripts: &[&[u8; 4]]) -> Face {
     Face {
@@ -266,10 +266,72 @@ fn a_missing_folder_is_named() {
 }
 
 #[test]
+fn a_file_holds_a_face_by_its_family_and_number_alone() {
+    let font = test_font("dukui/dukui-render/testdata/NotoSans-Ascii.ttf");
+    let mut listed = crate::describe(&font, Path::new("a.ttf")).unwrap().remove(0);
+    assert!(crate::holds(&font, &listed));
+    for wrong in [&b""[..], b"not a font", &font[..font.len() / 64]] {
+        assert!(!crate::holds(wrong, &listed));
+    }
+    listed.index = 1;
+    assert!(!crate::holds(&font, &listed));
+    listed.index = 0;
+    listed.family = "Noto Serif".into();
+    assert!(!crate::holds(&font, &listed));
+}
+
+#[test]
 fn a_description_needs_a_path_the_index_can_keep() {
     let font = test_font("dukui/dukui-render/testdata/NotoSans-Ascii.ttf");
     assert_eq!(crate::describe(&font, Path::new("a/b.ttf")).unwrap().len(), 1);
     for file in ["/abs.ttf", "../up.ttf", ""] {
         assert!(crate::describe(&font, Path::new(file)).is_err(), "{file:?}");
     }
+}
+
+/// The scripts of the one face in the font file `bytes`.
+fn scripts_of(bytes: &[u8]) -> Vec<[u8; 4]> {
+    let faces = crate::describe(bytes, Path::new("a.ttf")).unwrap();
+    assert_eq!(faces.len(), 1);
+    faces[0].scripts.clone()
+}
+
+#[test]
+fn a_face_that_paints_emoji_in_colors_is_one_for_emoji_and_one_with_signs_for_symbols() {
+    let emoji = test_font("dukui/dukui-text/testdata/NotoColorEmoji-Subset.ttf");
+    let math = test_font("dukui/dukui-text/testdata/NotoSansMath-Subset.ttf");
+    assert_eq!(scripts_of(&emoji), [EMOJI]);
+    assert_eq!(scripts_of(&math), [SYMBOLS]);
+    let index = Index::new(crate::describe(&emoji, Path::new("emoji.ttf")).unwrap());
+    assert_eq!(Index::read(&index.write()).unwrap(), index, "the tags are ones a reader takes");
+}
+
+#[test]
+fn colors_for_other_letters_and_emoji_without_colors_make_no_face_for_emoji() {
+    // Colors, and no emoji among what they are for.
+    let colors = test_font("dukui/dukui-render/testdata/ColrV1-TestGlyphs.ttf");
+    assert!(!scripts_of(&colors).contains(&EMOJI));
+    // The emoji's letters, without the table that paints them or with one
+    // that says nothing of them.
+    let emoji = test_font("dukui/dukui-text/testdata/NotoColorEmoji-Subset.ttf");
+    let record = emoji.windows(4).position(|tag| tag == b"COLR").unwrap();
+    let mut plain = emoji.clone();
+    plain[record..record + 4].copy_from_slice(b"COLX");
+    assert_eq!(scripts_of(&plain), Vec::<[u8; 4]>::new());
+    let start = u32::from_be_bytes(emoji[record + 8..record + 12].try_into().unwrap()) as usize;
+    for (at, value) in [(14, 0u32), (14, u32::MAX), (14, 0x00FF_FFFF)] {
+        let mut lying = emoji.clone();
+        lying[start + at..start + at + 4].copy_from_slice(&value.to_be_bytes());
+        assert_eq!(scripts_of(&lying), Vec::<[u8; 4]>::new(), "base glyphs at {value:#x}");
+    }
+    for cut in start..start + 64 {
+        // A cut font may be refused; it is never one that panics.
+        let _ = crate::describe(&emoji[..cut], Path::new("cut.ttf"));
+    }
+}
+
+#[test]
+fn a_letter_font_with_a_few_signs_is_none_for_symbols() {
+    let sans = test_font("dukui/dukui-render/testdata/NotoSans-Ascii.ttf");
+    assert_eq!(scripts_of(&sans), [*b"Latn"]);
 }

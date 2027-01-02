@@ -35,6 +35,9 @@ pub const LINE_MAX: usize = 2048;
 /// The most bytes of the folder a `launch` names.
 pub const FOLDER_MAX: usize = 1024;
 
+/// The characters of an activation token of the window server's.
+const ACTIVATION_LENGTH: usize = 32;
+
 /// The most bytes of the words of an inhibit or a `verify`, so that the
 /// line fits.
 pub const WORDS_MAX: usize = 200;
@@ -312,6 +315,14 @@ pub enum Said {
         /// Why, in words for the person of at most [`WORDS_MAX`] bytes.
         why: String,
     },
+    /// The program of [`Says::GoOnProgram`] does not go on. One that does
+    /// answers its window server again.
+    NotGoneOn {
+        /// The process that was named.
+        process: u64,
+        /// Why, in words for the person of at most [`WORDS_MAX`] bytes.
+        why: String,
+    },
     /// An app asks for an administrator's rights, and the secure screen
     /// is to say which client had it ask: [`Says::WhoAsked`] with this
     /// number answers.
@@ -492,6 +503,9 @@ impl Said {
             ("not-ended", Some(process), Some(first)) => {
                 Said::NotEnded { process: process_of(process)?, why: why_of(first, words)? }
             }
+            ("not-gone-on", Some(process), Some(first)) => {
+                Said::NotGoneOn { process: process_of(process)?, why: why_of(first, words)? }
+            }
             ("ai-actions", Some(serial), Some(rule)) if words.next().is_none() => {
                 Said::AiActions { serial: number_of(serial)?, rule: AiRule::of(rule)? }
             }
@@ -567,6 +581,9 @@ impl fmt::Display for Said {
             }
             Said::NotEnded { process, why } => {
                 write!(f, "not-ended {process} {}", plain(why, WORDS_MAX, ' '))
+            }
+            Said::NotGoneOn { process, why } => {
+                write!(f, "not-gone-on {process} {}", plain(why, WORDS_MAX, ' '))
             }
             Said::AiActions { serial, rule } => {
                 write!(f, "ai-actions {serial} {}", rule.word())
@@ -669,9 +686,9 @@ pub enum Says {
     /// The person pressed Ctrl+Alt+T: authd is to start a terminal in
     /// the session, in the person's own domain.
     Terminal,
-    /// The person chose Open the actions log in the status area: authd is
-    /// to start a terminal that shows it.
-    ActionsLog,
+    /// The person chose Open the actions log: authd is to start a terminal
+    /// that shows it, of the AI clients of this name alone if one is given.
+    ActionsLog(Option<String>),
     /// authd is to start an app in the session, as itself starts a
     /// terminal: [`Said::Started`] answers (ADR 1098).
     App {
@@ -701,6 +718,10 @@ pub enum Says {
         folder: Option<String>,
         /// How it starts.
         how: Launches,
+        /// The activation token ([`is_activation`]) by which its window comes
+        /// forward, whichever program opens it: only for one that starts
+        /// [`Launches::InFront`].
+        activation: Option<String>,
     },
     /// The person chose a command of their own on the desktop (launchers(5)):
     /// authd is to start it in the session. The command comes with the line,
@@ -719,11 +740,16 @@ pub enum Says {
         /// The ID of the person's own launcher it is of, `own/NAME`, if it is
         /// of one.
         launcher: Option<String>,
+        /// As that of [`Says::Launch`], for one that has windows of its own.
+        activation: Option<String>,
     },
     /// The person would have the program that connected as this process
     /// ended, as its window does not answer: authd ends it, or
     /// [`Said::NotEnded`] says why not.
     EndProgram(u64),
+    /// The person would have the paused program that connected as this
+    /// process go on: authd has it, or [`Said::NotGoneOn`] says why not.
+    GoOnProgram(u64),
     /// What the account's managers allow AI clients is asked:
     /// [`Said::AiActions`] with this number answers. With a client's
     /// name, what they allow that client; empty, every client.
@@ -959,7 +985,8 @@ impl Says {
             ("sign-out", "canceled") => Says::SignOutCanceled,
             ("picture", "") => Says::Picture,
             ("terminal", "") => Says::Terminal,
-            ("actions-log", "") => Says::ActionsLog,
+            ("actions-log", "") => Says::ActionsLog(None),
+            ("actions-log", client) => Says::ActionsLog(Some(client_name(client)?)),
             ("sleep", "") => Says::Sleep,
             ("reader", "") => Says::Reader,
             ("ai-service", "") => Says::AiService,
@@ -977,6 +1004,7 @@ impl Says {
             ("launch", rest) => launch_of(rest)?,
             ("run", rest) => run_of(rest)?,
             ("end-program", process) => Says::EndProgram(process_of(process)?),
+            ("go-on-program", process) => Says::GoOnProgram(process_of(process)?),
             ("ai-actions", rest) => match rest.split_once(' ') {
                 Some((serial, client)) => Says::AiActions(number_of(serial)?, client_name(client)?),
                 None => Says::AiActions(number_of(rest)?, String::new()),
@@ -1024,7 +1052,10 @@ impl fmt::Display for Says {
             Says::SignOutCanceled => f.write_str("sign-out canceled"),
             Says::Picture => f.write_str("picture"),
             Says::Terminal => f.write_str("terminal"),
-            Says::ActionsLog => f.write_str("actions-log"),
+            Says::ActionsLog(None) => f.write_str("actions-log"),
+            Says::ActionsLog(Some(client)) => {
+                write!(f, "actions-log {}", plain(client, WORDS_MAX, ' '))
+            }
             Says::Sleep => f.write_str("sleep"),
             Says::Reader => f.write_str("reader"),
             Says::AiService => f.write_str("ai-service"),
@@ -1032,18 +1063,23 @@ impl fmt::Display for Says {
             Says::Brightness(step) => write!(f, "brightness {}", step.word()),
             Says::Volume(key) => write!(f, "volume {}", key.word()),
             Says::App { serial, id, opens } => write!(f, "app {serial} {} {id}", opens.word()),
-            Says::Launch { serial, launcher, task, folder, how } => {
+            Says::Launch { serial, launcher, task, folder, how, activation } => {
                 write!(f, "launch {serial} {} {launcher}", how.word())?;
                 task.as_ref().map_or(Ok(()), |task| write!(f, " {task}"))?;
-                folder.as_ref().map_or(Ok(()), |folder| write!(f, "\t{folder}"))
+                // An empty folder before a token is none.
+                let folder = folder.as_deref().or(activation.as_ref().map(|_| ""));
+                folder.map_or(Ok(()), |folder| write!(f, "\t{folder}"))?;
+                activation.as_ref().map_or(Ok(()), |activation| write!(f, "\t{activation}"))
             }
-            Says::Run { serial, terminal, administrator, launcher } => {
+            Says::Run { serial, terminal, administrator, launcher, activation } => {
                 let place = if *terminal { "terminal" } else { "window" };
                 let whose = if *administrator { "administrator" } else { "person" };
                 write!(f, "run {serial} {place} {whose}")?;
-                launcher.as_ref().map_or(Ok(()), |launcher| write!(f, " {launcher}"))
+                launcher.as_ref().map_or(Ok(()), |launcher| write!(f, " {launcher}"))?;
+                activation.as_ref().map_or(Ok(()), |activation| write!(f, "\t{activation}"))
             }
             Says::EndProgram(process) => write!(f, "end-program {process}"),
+            Says::GoOnProgram(process) => write!(f, "go-on-program {process}"),
             Says::AiActions(serial, client) if client.is_empty() => {
                 write!(f, "ai-actions {serial}")
             }
@@ -1145,12 +1181,18 @@ pub fn is_folder(folder: &str) -> bool {
     folder.starts_with('/') && folder.len() <= FOLDER_MAX && !folder.contains(char::is_control)
 }
 
-/// The `launch` of `SERIAL HOW LAUNCHER[ TASK][<TAB>FOLDER]`.
+/// Whether `text` is an activation token (`xdg-activation-v1`) as the window
+/// server makes them. A started program finds it in its environment, where
+/// nothing else is to come in its place.
+pub fn is_activation(text: &str) -> bool {
+    text.len() == ACTIVATION_LENGTH && text.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
+/// The `launch` of `SERIAL HOW LAUNCHER[ TASK][<TAB>[FOLDER][<TAB>ACTIVATION]]`.
 fn launch_of(rest: &str) -> Option<Says> {
-    let (rest, folder) = match rest.split_once('\t') {
-        Some((rest, folder)) => (rest, Some(folder)),
-        None => (rest, None),
-    };
+    let mut texts = rest.splitn(3, '\t');
+    let (rest, folder, activation) = (texts.next()?, texts.next(), texts.next());
+    let folder = folder.filter(|folder| !folder.is_empty() || activation.is_none());
     let mut words = rest.split(' ');
     let (serial, how, launcher) = (words.next()?, words.next()?, words.next()?);
     let task = words.next();
@@ -1160,17 +1202,27 @@ fn launch_of(rest: &str) -> Option<Says> {
     if !folder.is_none_or(is_folder) {
         return None;
     }
+    let how = Launches::of(how)?;
+    if activation.is_some_and(|text| how != Launches::InFront || !is_activation(text)) {
+        return None;
+    }
     Some(Says::Launch {
         serial: number_of(serial)?,
         launcher: launcher.to_owned(),
         task: task.map(str::to_owned),
         folder: folder.map(str::to_owned),
-        how: Launches::of(how)?,
+        how,
+        activation: activation.map(str::to_owned),
     })
 }
 
-/// The `run` of `SERIAL window|terminal person|administrator[ own/NAME]`.
+/// The `run` of `SERIAL window|terminal person|administrator[
+/// own/NAME][<TAB>ACTIVATION]`.
 fn run_of(rest: &str) -> Option<Says> {
+    let (rest, activation) = match rest.split_once('\t') {
+        Some((rest, activation)) => (rest, Some(activation)),
+        None => (rest, None),
+    };
     let mut words = rest.split(' ');
     let (serial, place, whose) = (words.next()?, words.next()?, words.next()?);
     let one_of =
@@ -1180,11 +1232,17 @@ fn run_of(rest: &str) -> Option<Says> {
     if !launcher.is_none_or(own) || words.next().is_some() {
         return None;
     }
+    let terminal = one_of(place, "window", "terminal")?;
+    let administrator = one_of(whose, "person", "administrator")?;
+    if activation.is_some_and(|text| terminal || administrator || !is_activation(text)) {
+        return None;
+    }
     Some(Says::Run {
         serial: number_of(serial)?,
-        terminal: one_of(place, "window", "terminal")?,
-        administrator: one_of(whose, "person", "administrator")?,
+        terminal,
+        administrator,
         launcher: launcher.map(str::to_owned),
+        activation: activation.map(str::to_owned),
     })
 }
 
@@ -1363,6 +1421,9 @@ mod tests {
         }
     }
 
+    /// A token as the window server makes them.
+    const TOKEN: &str = "0aZ9bY8cX7dW6eV5fU4gT3hS2iR1jQ0k";
+
     #[test]
     fn what_sessiond_says_reads_back_as_it_was_said() {
         let mut said = vec![
@@ -1406,6 +1467,7 @@ mod tests {
             Said::Started { serial: 5, process: Err("the app  is not installed".into()) },
             Said::Started { serial: 6, process: Err(String::new()) },
             Said::NotEnded { process: 803, why: "it is not  running".into() },
+            Said::NotGoneOn { process: 803, why: "it is not running".into() },
             Said::AiActions { serial: 7, rule: AiRule::Allowed },
             Said::AiActions { serial: 8, rule: AiRule::Unknown },
             Said::WhoAsks { serial: 9, app: "org.dukovo.disks".into() },
@@ -1536,6 +1598,7 @@ mod tests {
                 task: Some("today".into()),
                 folder: None,
                 how: Launches::Behind,
+                activation: None,
             },
             Says::Launch {
                 serial: 7,
@@ -1543,6 +1606,7 @@ mod tests {
                 task: None,
                 folder: None,
                 how: Launches::InTerminal,
+                activation: None,
             },
             Says::Launch {
                 serial: 8,
@@ -1550,6 +1614,7 @@ mod tests {
                 task: None,
                 folder: None,
                 how: Launches::Administrator,
+                activation: None,
             },
             Says::Launch {
                 serial: 9,
@@ -1557,6 +1622,7 @@ mod tests {
                 task: None,
                 folder: Some("/volumes/My  stick (2)".into()),
                 how: Launches::InFront,
+                activation: Some(TOKEN.into()),
             },
             Says::Launch {
                 serial: u32::MAX,
@@ -1564,6 +1630,7 @@ mod tests {
                 task: Some("b".repeat(ID_MAX)),
                 folder: Some("/f".repeat(FOLDER_MAX / 2)),
                 how: Launches::Administrator,
+                activation: None,
             },
             Says::Launch {
                 serial: 8,
@@ -1571,6 +1638,7 @@ mod tests {
                 task: Some("added-by-you/backup-photos".into()),
                 folder: None,
                 how: Launches::InFront,
+                activation: Some(TOKEN.into()),
             },
             Says::Launch {
                 serial: 9,
@@ -1578,13 +1646,21 @@ mod tests {
                 task: None,
                 folder: None,
                 how: Launches::Windowless,
+                activation: None,
             },
-            Says::Run { serial: 9, terminal: false, administrator: false, launcher: None },
+            Says::Run {
+                serial: 9,
+                terminal: false,
+                administrator: false,
+                launcher: None,
+                activation: Some(TOKEN.into()),
+            },
             Says::Run {
                 serial: 10,
                 terminal: true,
                 administrator: true,
                 launcher: Some("own/backup-photos".into()),
+                activation: None,
             },
             Says::Launchers,
             Says::AiActions(5, String::new()),
@@ -1619,7 +1695,9 @@ mod tests {
             Says::Picture,
             Says::Terminal,
             Says::EndProgram(803),
-            Says::ActionsLog,
+            Says::GoOnProgram(803),
+            Says::ActionsLog(None),
+            Says::ActionsLog(Some("Terminal's client".into())),
             Says::Sleep,
             Says::Volume(VolumeKey::Up),
             Says::Volume(VolumeKey::Down),
@@ -1669,11 +1747,37 @@ mod tests {
             launcher: "settings".into(),
             task: Some(format!("{id}/{id}")),
             folder: Some("/f".repeat(FOLDER_MAX / 2)),
-            how: Launches::Administrator,
+            how: Launches::InFront,
+            activation: Some(TOKEN.into()),
         };
         assert!(longest.line().len() <= LINE_MAX);
         let launcher = format!("{id}@{id}/{id}");
         assert!(Said::Launcher { process: u64::MAX, launcher }.line().len() <= LINE_MAX);
+    }
+
+    #[test]
+    fn only_a_token_of_the_window_server_s_goes_with_what_opens_in_front() {
+        let token = TOKEN;
+        for line in [
+            format!("launch 8 shown settings sound\t\t{token}"),
+            format!("launch 8 shown terminal\t/volumes\t{token}"),
+            format!("run 8 window person own/backup\t{token}"),
+        ] {
+            assert_eq!(Says::parse(&line).map(|says| says.line()), Some(format!("{line}\n")));
+        }
+        let another = |c: char| format!("{}{c}", &token[1..]);
+        let wrong = ["", &token[1..], &format!("{token}a"), &another('='), &another('é')];
+        for wrong in wrong.into_iter().chain([&*another('\t'), "PATH=/volumes/stick/commands"]) {
+            assert_eq!(Says::parse(&format!("launch 8 shown settings\t\t{wrong}")), None);
+            assert_eq!(Says::parse(&format!("run 8 window person\t{wrong}")), None, "{wrong:?}");
+        }
+        // Nobody waits for the window of the others, or it is a terminal's.
+        for how in ["quiet", "windowless", "terminal", "administrator"] {
+            assert_eq!(Says::parse(&format!("launch 8 {how} settings\t\t{token}")), None);
+        }
+        for how in ["terminal person", "terminal administrator", "window administrator"] {
+            assert_eq!(Says::parse(&format!("run 8 {how}\t{token}")), None);
+        }
     }
 
     #[test]

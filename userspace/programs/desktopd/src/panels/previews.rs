@@ -534,6 +534,7 @@ impl Component for PreviewsPanel {
             .initial_focus()
             .offer(PreviewsCommand::Desk(PreviewCommand::Close))
             .panel_place(place)
+            .window_title(t!("windows"))
     }
 
     fn run(&mut self, command: PreviewsCommand, cx: &mut Cx<PreviewsPanel>) {

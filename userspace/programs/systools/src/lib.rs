@@ -249,7 +249,6 @@ mod power_usage;
 mod priority;
 mod private_access;
 mod probe;
-mod proc;
 mod ps;
 mod quota;
 mod raid;
@@ -335,6 +334,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use args::Args;
+use processes as proc;
 use sysapi::prompt;
 use util::Fail;
 

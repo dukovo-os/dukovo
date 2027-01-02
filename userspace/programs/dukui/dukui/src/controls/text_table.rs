@@ -76,6 +76,13 @@ pub fn text_table<const COLUMNS: usize>(
 }
 
 impl TextTable {
+    /// The table of `lines`, the first of which has the titles, all of one
+    /// length: for a control whose columns its data decides.
+    #[track_caller]
+    pub(crate) fn of_lines(lines: Vec<Vec<Text>>) -> TextTable {
+        TextTable { lines, made: MadeAt::here() }
+    }
+
     /// The titles and the rows in the person's language, a line each, with
     /// a tab between two cells, as a spreadsheet takes them. A tab or an end
     /// of a line in a cell's own words is a space.

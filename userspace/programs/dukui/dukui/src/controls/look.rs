@@ -18,6 +18,7 @@ use dukui_text::Laid;
 use dukui_tokens::Resolved;
 
 use crate::access::Action;
+use crate::command::AnyCommand;
 use crate::element::Act;
 use crate::render::Painter;
 use crate::style::{ControlSize, Outline, Scheme, token_size};
@@ -56,7 +57,24 @@ pub(crate) enum Emphasis {
     Primary,
     /// The one that goes on, over a scene, in the theme's highlight.
     Prominent,
+    /// The one that ends what others do, with a border and words in the color
+    /// of a warning.
+    Warning,
+    /// The one that destroys something: a soft red ground in a red border.
+    Destructive,
 }
+
+impl Emphasis {
+    /// How a button that sends `command` stands out among plain ones.
+    pub(crate) fn of(command: &dyn AnyCommand) -> Emphasis {
+        if command.attributes().destructive { Emphasis::Destructive } else { Emphasis::Plain }
+    }
+}
+
+/// How much red a pointed-at and a pressed destructive button add to their
+/// soft ground.
+const DESTRUCTIVE_HOVER: f32 = 0.14;
+const DESTRUCTIVE_PRESSED: f32 = 0.26;
 
 impl Face {
     fn tokens(self) -> ([&'static str; 4], &'static str) {
@@ -98,6 +116,12 @@ pub(crate) fn control_height(tokens: &Resolved, size: ControlSize) -> f64 {
         ControlSize::Large => (height * 1.25).round(),
         ControlSize::Scene => (height * 5.0 / 3.0).round(),
     }
+}
+
+/// The height of an option at `size`, a sixth less than that of a button, which
+/// stays the larger of the two where they stand side by side.
+pub(crate) fn option_height(tokens: &Resolved, size: ControlSize) -> f64 {
+    (control_height(tokens, size) * 5.0 / 6.0).round()
 }
 
 impl LayoutCx<'_> {
@@ -177,8 +201,9 @@ pub(crate) fn item_ground<S: Shape>(
 /// its inner edge and, when it is held, the shade inside its top.
 /// A default button has the hover blue for its border and a glow around it;
 /// a prominent one has a fill of its own, which is lighter under the pointer
-/// and darker when it is held. In high contrast the fill is one color and the
-/// border a line.
+/// and darker when it is held; one that warns has the border alone in the color
+/// of a warning; a destructive one has a soft red ground in a red border. In
+/// high contrast the fill is one color and the border a line.
 pub(crate) fn button_face(
     cx: &PaintCx<'_>,
     painter: &mut Painter<'_>,
@@ -188,13 +213,14 @@ pub(crate) fn button_face(
 ) {
     let radius = cx.token_size("corner.button");
     let (fills, border) = match emphasis {
+        Emphasis::Destructive => return destructive_face(cx, painter, rect, face),
         Emphasis::Prominent => (PROMINENT, "button.prominent.border"),
         Emphasis::Primary => (face.tokens().0, "button.hover.border"),
-        Emphasis::Plain => face.tokens(),
+        Emphasis::Plain | Emphasis::Warning => face.tokens(),
     };
     let outline = RoundedRect::new(rect, radius);
     let glow = match emphasis {
-        Emphasis::Plain => None,
+        Emphasis::Plain | Emphasis::Warning | Emphasis::Destructive => None,
         Emphasis::Primary => Some((dukui_tokens::Token::Accent, 4.0)),
         Emphasis::Prominent => Some((dukui_tokens::Token::Highlight, 14.0)),
     };
@@ -237,7 +263,74 @@ pub(crate) fn button_face(
     }
     let line = 1.0 + f64::from(cx.high_contrast());
     let edge = RoundedRect::new(rect.inset(line / 2.0), radius);
+    let border = if emphasis == Emphasis::Warning {
+        cx.color(dukui_tokens::Token::Warn)
+    } else {
+        cx.color_named(border)
+    };
+    painter.stroke(&edge, border, &StrokeStyle::new(line));
+}
+
+/// Draws the face of an option in `rect`: flat with round ends, and in the
+/// colors of a chosen item while `state` is selected. Its words have the color
+/// of [`PaintCx::item_ink`].
+pub(crate) fn option_face(
+    cx: &PaintCx<'_>,
+    painter: &mut Painter<'_>,
+    rect: Rect,
+    state: LookState,
+) {
+    let (top, bottom, border) = match (state.selected, state.hovered || state.pressed) {
+        (true, _) => ("item.selected.1", "item.selected.2", "item.selected.border"),
+        (false, true) => ("item.hover.1", "item.hover.2", "item.hover.border"),
+        (false, false) => ("pane", "pane", "border"),
+    };
+    let radius = rect.height() / 2.0;
+    let fill = two_stops(&rect, cx.color_named(top), cx.color_named(bottom));
+    painter.fill(&RoundedRect::new(rect, radius), fill);
+    let line = 1.0 + f64::from(cx.high_contrast());
+    let edge = RoundedRect::new(rect.inset(line / 2.0), radius - line / 2.0);
     painter.stroke(&edge, cx.color_named(border), &StrokeStyle::new(line));
+}
+
+/// Draws the face of a button that destroys something.
+fn destructive_face(cx: &PaintCx<'_>, painter: &mut Painter<'_>, rect: Rect, face: Face) {
+    let radius = cx.token_size("corner.button");
+    let outline = RoundedRect::new(rect, radius);
+    painter.fill(&outline, cx.color(dukui_tokens::Token::BadSoft));
+    let strength = match face {
+        Face::Rest => 0.0,
+        Face::Hover => DESTRUCTIVE_HOVER,
+        Face::Pressed | Face::Chosen => DESTRUCTIVE_PRESSED,
+    };
+    let red = cx.color(dukui_tokens::Token::Bad);
+    if strength > 0.0 {
+        painter.fill(&outline, red.with_alpha(strength));
+    }
+    let line = 1.0 + f64::from(cx.high_contrast());
+    let edge = RoundedRect::new(rect.inset(line / 2.0), radius);
+    painter.stroke(&edge, red, &StrokeStyle::new(line));
+}
+
+/// The color of the words of a button of `emphasis` on the `face` that
+/// [`button_face`] drew, as [`face_ink`] has it for a plain one.
+pub(crate) fn emphasis_ink(
+    cx: &PaintCx<'_>,
+    face: Face,
+    emphasis: Emphasis,
+    available: bool,
+) -> Color {
+    match emphasis {
+        Emphasis::Prominent => cx.color_named("button.prominent.text"),
+        // The red ground stays dark, or light, when it is pressed.
+        Emphasis::Destructive => face_ink(cx, Face::Rest, available),
+        // On the lighter face under a pointer, and on a pressed one, the
+        // warning's color would not be read.
+        Emphasis::Warning if face == Face::Rest && available && !cx.high_contrast() => {
+            cx.color(dukui_tokens::Token::Warn)
+        }
+        Emphasis::Warning | Emphasis::Plain | Emphasis::Primary => face_ink(cx, face, available),
+    }
 }
 
 /// The color of a button's own words on the `face` that [`button_face`]
@@ -594,8 +687,19 @@ impl LayoutCx<'_> {
         style: &dukui_text::TextStyle,
         width: f64,
     ) -> std::sync::Arc<dukui_text::Laid> {
-        let own = dukui_text::Options::default();
-        let options = text_options(self.env(), self.inherited.direction, &own);
+        self.lines_of(words, style, width, &dukui_text::Options::default())
+    }
+
+    /// [`LayoutCx::lines`] with `options`, as for a part of `words` that is
+    /// heavier than the rest.
+    pub(crate) fn lines_of(
+        &self,
+        words: &str,
+        style: &dukui_text::TextStyle,
+        width: f64,
+        options: &dukui_text::Options,
+    ) -> std::sync::Arc<dukui_text::Laid> {
+        let options = text_options(self.env(), self.inherited.direction, options);
         let scale = self.scale();
         let first = self.shaper().layout(words, style, &options, Some(width), scale);
         let own = (first.size().width * scale).ceil() / scale;

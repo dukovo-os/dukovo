@@ -12,9 +12,9 @@
 //!   the publisher has moved to a new key (ADR 1248). From there TUF guards
 //!   it as it guards a catalog: against an old feed served again, one held
 //!   back past its time, and files other than those it signs.
-//! - It keeps a client for each place and bundle, in [`STATE`]`/PLACE/ID`,
-//!   with the key and address it started from; a manifest that names
-//!   another starts it over, unless the root it trusts already names that
+//! - It keeps a client for each place and bundle, in `feeds/PLACE/ID` of
+//!   its state, with the key and address it started from; a manifest that
+//!   names another starts it over, unless the root it trusts already names that
 //!   key, which the publisher has rotated to.
 //! - The feed may list other bundles of its publisher: bundled takes the
 //!   newest version of the bundle's own ID and line.
@@ -25,9 +25,6 @@ use dkv::minisign::PublicKey;
 
 use super::catalogs::{self, Open};
 use super::registry::Place;
-
-/// Where bundled keeps each feed's client.
-pub const STATE: &str = "/system/state/bundled/feeds";
 
 /// In a feed's client: the key and address it started from.
 const KEY_FILE: &str = "key";

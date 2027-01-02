@@ -1,0 +1,169 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+<protocol name="dukovo_tabs_v1">
+  <copyright>
+    Copyright 2026 The Dukovo contributors.
+
+    Licensed under the Apache License, Version 2.0, or the MIT license,
+    at your option.
+  </copyright>
+
+  <description summary="windows as tabs in one frame">
+    Dukovo's window server can hold several windows of one program in one
+    frame, as tabs in the frame's title bar. Each stays a window of its
+    own: a toplevel with its surface, its title and its size. One of them
+    is in front and shows; the others are suspended, as a minimized window
+    is.
+
+    The window server draws the bar of tabs and does what the person asks
+    of it: turning to a tab, closing one, changing their order, taking one
+    out into a window of its own and putting it into another frame. A
+    program says with this protocol which of its windows go together, and
+    asks for what its own Window menu offers.
+
+    A window shares a frame only with windows of the same connection, the
+    same app ID and the same group, and a private window
+    (dukovo_title_bar_v1's flag) only with private ones. The window server
+    holds every request to that. That a tab has changes not saved is the
+    edited flag of dukovo_title_bar_v1, and its name is the toplevel's
+    title.
+  </description>
+
+  <interface name="dukovo_tabs_manager_v1" version="1">
+    <description summary="gives windows a tabs object">
+      The global a program binds to have its windows tab together.
+    </description>
+
+    <enum name="error">
+      <entry name="already_exists" value="0"
+             summary="the toplevel has a tabs object already"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the manager">
+        The tabs objects made with the manager stay as they are.
+      </description>
+    </request>
+
+    <request name="get_tabs">
+      <description summary="make the tabs object of a toplevel">
+        Makes the tabs object of a toplevel. A toplevel has one at the
+        most: asking for a second while the first is alive is the
+        already_exists error. A window with no such object is alone in its
+        frame.
+      </description>
+      <arg name="id" type="new_id" interface="dukovo_tabs_v1"/>
+      <arg name="toplevel" type="object" interface="xdg_toplevel"/>
+    </request>
+  </interface>
+
+  <interface name="dukovo_tabs_v1" version="1">
+    <description summary="a toplevel as a tab">
+      When the toplevel is destroyed, the object does nothing more.
+    </description>
+
+    <enum name="mode">
+      <description summary="whether the window opens as a tab"/>
+      <entry name="never" value="0" summary="the window is alone in its frame"/>
+      <entry name="automatic" value="1"
+             summary="as the person's setting for new windows says"/>
+      <entry name="preferred" value="2"
+             summary="in the frame of the group's window the person used last"/>
+    </enum>
+
+    <enum name="flags" bitfield="true">
+      <entry name="always" value="1"
+             summary="the bar shows while there is one tab too"/>
+      <entry name="makes_tabs" value="2"
+             summary="the bar has a button for a new tab"/>
+    </enum>
+
+    <enum name="error">
+      <entry name="invalid_group" value="0"
+             summary="a mode or a flag this version does not name, or a name of
+                      more than 128 bytes"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="have the window be no tab any more">
+        A window that shares a frame has one of its own from here on.
+      </description>
+    </request>
+
+    <request name="set_group">
+      <description summary="say which windows this one goes together with">
+        Whether the window opens as a tab, what its bar shows, and the name
+        of the group, in the place of what was said before. Windows tab
+        together when their groups have the same name, the empty one too.
+        A name is no text for the person, and at most 128 bytes long.
+
+        The mode is for the window's first showing. A window whose mode is
+        never, or whose group is another than that of the windows it shares
+        a frame with, leaves that frame at once.
+      </description>
+      <arg name="mode" type="uint" enum="mode"/>
+      <arg name="flags" type="uint" enum="flags"/>
+      <arg name="name" type="string"/>
+    </request>
+
+    <request name="open_beside">
+      <description summary="be a tab beside another window">
+        The window is the tab after the one of the toplevel sibling, in its
+        frame: from its first showing, for one that has not shown yet, which
+        is how a program answers new_tab. It holds in the automatic mode
+        whatever the person's setting is. Nothing happens when the two do
+        not go together, or when the frame has 100 tabs.
+      </description>
+      <arg name="sibling" type="object" interface="xdg_toplevel"/>
+    </request>
+
+    <request name="show_next">
+      <description summary="turn to the next tab">
+        The frame turns to the tab after the one in front, and from the
+        last to the first.
+      </description>
+    </request>
+
+    <request name="show_previous">
+      <description summary="turn to the tab before">
+        The frame turns to the tab before the one in front, and from the
+        first to the last.
+      </description>
+    </request>
+
+    <request name="move_out">
+      <description summary="have a window of its own">
+        The window leaves the frame it shares for one of its own, of the
+        same size. Nothing happens to the only window of a frame.
+      </description>
+    </request>
+
+    <request name="merge_all">
+      <description summary="gather the group into one frame">
+        Every window that goes together with this one is a tab of its frame,
+        after those that are there.
+      </description>
+    </request>
+
+    <event name="new_tab">
+      <description summary="the person asks for a new tab">
+        The person pressed the bar's button for a new tab. The program opens
+        a window and names this one with open_beside.
+      </description>
+    </event>
+
+    <event name="tabs">
+      <description summary="where the window is among the tabs">
+        Which tab of its frame the window is, counted from 0, how many there
+        are, and how many windows in other frames go together with it. Sent
+        when one of them changes; until then the window is the only one.
+      </description>
+      <arg name="place" type="uint"/>
+      <arg name="count" type="uint"/>
+      <arg name="others" type="uint"/>
+    </event>
+  </interface>
+</protocol>

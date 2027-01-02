@@ -63,13 +63,48 @@ fn a_key_that_is_not_one_is_at_its_line_and_fix_writes_the_near_one() {
 #[test]
 fn a_literal_shown_as_data_is_advice_and_data_alone_is_not() {
     let main = "fn view() {\n    text(format!(\"Count: {}\", 1));\n    Text::data(\"{x}\");\n    \
-                // Text::data(\"Words\")\n    Text::data(name);\n}\n";
+                // Text::data(\"Words\")\n    Text::data(name);\n}\n\
+                #[cfg(test)]\nmod tests {\n    Text::data(\"Words\");\n}\n";
     let folder = project("words", BUNDLE, &[("src/main.rs", main)]);
     let read = of_project(&folder.0).unwrap();
     assert_eq!(rules(&read.findings), [("words", Level::Advice)]);
     let place = read.findings[0].place.as_ref().unwrap();
     assert_eq!((place.line, read.findings[0].column), (2, Some(5)));
     assert_eq!(place.file, "src/main.rs");
+}
+
+#[test]
+fn a_chart_without_words_is_advice_at_its_line() {
+    let main = "fn view() {\n    let a = chart![line(x)]\n        .height(h);\n    \
+                let b = chart![line(y)].height(h).describe(t!(\"b\"));\n    \
+                let c = chart![line(z)];\n    c\n        .describe(t!(\"c\"));\n    \
+                let d = chart![line(d)];\n    card(d.height(h)\n  .describe(t!(\"d\")));\n    \
+                chart![line(w)]\n        // The unit.\n        .describe(t!(\"e\"));\n}\n";
+    let folder = project("charts", BUNDLE, &[("src/main.rs", main)]);
+    let read = of_project(&folder.0).unwrap();
+    assert_eq!(rules(&read.findings), [("chart-words", Level::Advice)]);
+    let place = read.findings[0].place.as_ref().unwrap();
+    assert_eq!((place.line, read.findings[0].column), (2, Some(13)));
+}
+
+#[test]
+fn a_command_that_loses_something_asks_or_can_be_undone() {
+    let commands = "prefix = \"note\"\n[commands.delete]\nflags = [\"destructive\"]\n\
+                    [commands.clear]\nflags = [\"destructive\"]\n\
+                    [commands.wipe]\nflags = [\"destructive\", \"confirm\"]\n";
+    let words = "note-delete = Delete\nnote-clear = Clear\n    .undo = Clear\nnote-wipe = Wipe\n";
+    let folder = project(
+        "destructive",
+        BUNDLE,
+        &[("commands/note.toml", commands), ("i18n/en-US/main.ftl", words)],
+    );
+    let read = of_project(&folder.0).unwrap();
+    let told: Vec<&Finding> =
+        read.findings.iter().filter(|finding| finding.rule == "destructive").collect();
+    assert_eq!(told.len(), 1, "{:?}", read.findings);
+    assert!(told[0].message.starts_with("`note.delete`"), "{}", told[0].message);
+    let place = told[0].place.as_ref().unwrap();
+    assert_eq!((place.file.as_str(), place.line), ("commands/note.toml", 2));
 }
 
 #[test]
@@ -86,6 +121,18 @@ fn a_translation_that_asks_for_more_than_english_is_an_error_and_a_missing_one_a
     assert_eq!(rules(&read.findings), [("words", Level::Error), ("words", Level::Advice)]);
     assert!(read.findings[0].message.contains("`who`"), "{:?}", read.findings[0]);
     assert!(read.findings[1].message.contains("`bye`"), "{:?}", read.findings[1]);
+}
+
+#[test]
+fn two_messages_with_one_key_are_told_and_are_an_error_where_they_differ() {
+    let words = "save = Save\n# Beside a number\ntiles = tiles\nsave = Keep\ntiles = tiles\n";
+    let folder = project("one-key", BUNDLE, &[("i18n/en-US/main.ftl", words)]);
+    let read = of_project(&folder.0).unwrap();
+    assert_eq!(rules(&read.findings), [("words", Level::Error), ("words", Level::Advice)]);
+    let line = |at: usize| read.findings[at].place.as_ref().unwrap().line;
+    assert_eq!((line(0), line(1)), (4, 5));
+    let told = &read.findings[0].message;
+    assert!(told.contains("`save` is another than the one at i18n/en-US/main.ftl:1"), "{told}");
 }
 
 #[test]
@@ -220,6 +267,19 @@ fn what_the_packing_would_refuse_is_an_error_at_its_place() {
     assert_eq!((&*finding.rule, finding.place.unwrap().line), ("icon", 3));
     std::fs::write(folder.0.join("accessories-calculator.svg"), "<svg/>").unwrap();
     assert_eq!(of_icon(&project, &folder.0), None);
+}
+
+#[test]
+fn what_is_no_font_in_a_bundle_of_fonts_is_an_error_for_each_file() {
+    let bundle = "id = \"org.example.fonts\"\nname = \"Fonts\"\nkind = \"files\"\n\
+                  sdk = \"1.1\"\n[fonts]\nfolder = \"fonts\"\n";
+    let files = [("fonts/Cut.ttf", "OTTO"), ("fonts/Web.woff", "wOFF"), ("fonts/OFL.txt", "OFL")];
+    let project = project("fonts", bundle, &files);
+    let mut findings = of_project(&project.0).unwrap().findings;
+    findings.sort_by(|a, b| a.message.cmp(&b.message));
+    assert_eq!(rules(&findings), [("fonts", Level::Error); 2], "{findings:?}");
+    assert!(findings[0].message.starts_with("fonts/Cut.ttf: it is no font"), "{findings:?}");
+    assert!(findings[1].message.starts_with("fonts/Web.woff: "), "{findings:?}");
 }
 
 #[test]

@@ -169,15 +169,41 @@ const PORT_EXTRA_ALLOW: &[&str] = &[
 /// links them, under a license their Cargo.toml does not name: each
 /// crate, the license that code adds, and the files in the crate that
 /// hold its notice. onig_sys builds Oniguruma, by K. Kosako, which uutils'
-/// `expr` matches regular expressions with.
-const BUNDLED_C: &[(&str, &str, &[&str])] = &[("onig_sys", "BSD-2-Clause", &["oniguruma/COPYING"])];
+/// `expr` matches regular expressions with; tree-sitter reads UTF-8 with
+/// three headers of ICU (ADR 1358).
+const BUNDLED_C: &[(&str, &str, &[&str])] = &[
+    ("onig_sys", "BSD-2-Clause", &["oniguruma/COPYING"]),
+    ("tree-sitter", "Unicode-DFS-2016", &["src/unicode/LICENSE"]),
+];
 
 /// Crates whose packages on crates.io carry no license file: the one their
 /// repository has at that version, which Dukovo's keeps (REUSE.toml says
 /// whose it is), as their licenses ask a binary's documentation to hold
 /// their notices.
-const KEPT_NOTICES: &[(&str, &str, &str)] =
-    &[("boringtun", "0.7.1", "userspace/programs/systools/notices/LICENSE-boringtun.md")];
+const KEPT_NOTICES: &[(&str, &str, &str)] = &[
+    ("boringtun", "0.7.1", "userspace/programs/systools/notices/LICENSE-boringtun.md"),
+    (
+        "tree-sitter-diff",
+        "0.1.0",
+        "userspace/programs/code-parser/notices/LICENSE-tree-sitter-diff",
+    ),
+    (
+        "tree-sitter-html",
+        "0.23.2",
+        "userspace/programs/code-parser/notices/LICENSE-tree-sitter-html",
+    ),
+    (
+        "tree-sitter-json",
+        "0.24.8",
+        "userspace/programs/code-parser/notices/LICENSE-tree-sitter-json",
+    ),
+    ("tree-sitter-md", "0.5.4", "userspace/programs/code-parser/notices/LICENSE-tree-sitter-md"),
+    (
+        "tree-sitter-toml-ng",
+        "0.7.0",
+        "userspace/programs/code-parser/notices/LICENSE-tree-sitter-toml-ng",
+    ),
+];
 
 /// Names of the files in a source tree that hold license terms or notices.
 /// PATENTS is the patent grant that Go's tree and the golang.org/x modules
@@ -462,6 +488,14 @@ pub fn install(ctx: &Ctx, staging: &Path, extras: &Extras<'_>) -> Result<String>
 /// under the Bitstream Vera license, which lets them be bundled with
 /// software if their notice goes with them and they are not sold alone, and
 /// SciPy's Qhull under its own permissive license.
+/// Autoconf, Automake and Libtool (ADR 1440) are under the GPL, and put
+/// parts of themselves into the packages that use them: a configure script,
+/// its helpers and `ltmain.sh` come under the same GPL with an exception
+/// that lets the package go under its own license, and the macros of
+/// Automake and Libtool are under the FSF's two short licenses, which let
+/// anyone copy them, changed or not, as long as the notice stays.
+/// LLVM's regular expressions (ADR 1442) are Henry Spencer's of 1994, under
+/// an earlier wording of the license PostgreSQL's are.
 const BUNDLE_EXTRA_ALLOW: &[&str] = &[
     "Artistic-2.0",
     "BlueOak-1.0.0",
@@ -477,6 +511,7 @@ const BUNDLE_EXTRA_ALLOW: &[&str] = &[
     "LicenseRef-crypt-blowfish-public-domain",
     "LicenseRef-re2c-public-domain",
     "PostgreSQL",
+    "Spencer-94",
     "Spencer-99",
     "Artistic-1.0-Perl",
     "LicenseRef-pg-dump-Warner",
@@ -496,6 +531,13 @@ const BUNDLE_EXTRA_ALLOW: &[&str] = &[
     "MIT-0",
     "Bitstream-Vera",
     "Qhull",
+    "GPL-3.0-or-later WITH Autoconf-exception-3.0",
+    "GPL-3.0-or-later WITH Autoconf-exception-generic-3.0",
+    "GPL-2.0-or-later WITH Autoconf-exception-generic",
+    "GPL-2.0-or-later WITH Libtool-exception",
+    "LGPL-2.0-or-later WITH Libtool-exception",
+    "FSFULLR",
+    "FSFULLRWD",
 ];
 
 /// What a bundle says of its licenses (ADR 0370): every component of the
@@ -2229,7 +2271,9 @@ pub fn text_source(root: &Path, id: &str) -> PathBuf {
 /// A parsed SPDX license expression.
 #[derive(Debug, PartialEq, Eq)]
 enum Expr {
-    /// A license, or `<license> WITH <exception>`.
+    /// A license, or `<license> WITH <exception>`. A license whose name
+    /// ends in `+` is that version or a later one, so that the version
+    /// named is one it may be taken under.
     License {
         id: String,
         exception: Option<String>,
@@ -2300,7 +2344,9 @@ impl Expr {
     /// LLVM-exception`.
     fn satisfied_by(&self, allowed: &[String]) -> bool {
         match self {
-            Expr::License { id, exception: None } => allowed.iter().any(|a| a == id),
+            Expr::License { id, exception: None } => {
+                allowed.iter().any(|a| a == id || Some(a.as_str()) == id.strip_suffix('+'))
+            }
             Expr::License { id, exception: Some(exception) } => {
                 allowed.iter().any(|a| *a == format!("{id} WITH {exception}"))
             }
@@ -2312,7 +2358,7 @@ impl Expr {
     fn collect_ids(&self, ids: &mut BTreeSet<String>) {
         match self {
             Expr::License { id, exception } => {
-                ids.insert(id.clone());
+                ids.insert(id.strip_suffix('+').unwrap_or(id).to_string());
                 ids.extend(exception.clone());
             }
             Expr::And(a, b) | Expr::Or(a, b) => {
@@ -2540,6 +2586,13 @@ mod tests {
         assert!(!ok("MIT AND GPL-2.0-only", &["MIT"]));
         assert!(!ok("Apache-2.0 WITH LLVM-exception", &["Apache-2.0"]));
         assert!(ok("Apache-2.0 WITH LLVM-exception", &["Apache-2.0 WITH LLVM-exception"]));
+        // That version or a later one: taken under the one it names, whose
+        // text goes with it.
+        assert!(ok("MPL-2.0+", &["MPL-2.0"]));
+        assert!(!ok("MPL-1.1+", &["MPL-2.0"]));
+        let mut ids = BTreeSet::new();
+        Expr::parse("MPL-2.0+").unwrap().collect_ids(&mut ids);
+        assert_eq!(ids.into_iter().collect::<Vec<_>>(), ["MPL-2.0"]);
     }
 
     #[test]

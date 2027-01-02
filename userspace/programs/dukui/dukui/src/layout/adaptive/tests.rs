@@ -10,8 +10,8 @@ use crate::deferred::{Idiom, SizeClass};
 use crate::layout::Size;
 use crate::testing::TestApp;
 use crate::{
-    Attributes, Commands, Component, Cx, Element, IntoElement, Text, button, col, search_field,
-    system, text,
+    Attributes, Commands, Component, Cx, Element, IntoElement, NoCommands, Text, button, col,
+    search_field, system, text,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -352,4 +352,51 @@ fn a_responsive_row_of_a_list_is_built_for_its_room() {
     app.expect(Role::ListItem, "wide");
     app.resize(200, 400);
     app.expect(Role::ListItem, "narrow");
+}
+
+/// A list in a page that is made for its room, with rows as wide as there is
+/// room for.
+struct Page {
+    items: Vec<u32>,
+}
+
+impl Page {
+    fn items(&self) -> &[u32] {
+        &self.items
+    }
+
+    #[allow(clippy::unused_self, reason = "a responsive method takes the component")]
+    fn page(&self, room: Room) -> Element<NoCommands> {
+        let wide = room.width() >= 300.0;
+        crate::list(Page::items, move |_: &Page, _: &u32| {
+            let (words, width) = if wide { ("wide", 290.0) } else { ("narrow", 90.0) };
+            crate::row![text(Text::verbatim(words)).width(crate::widget::Length::Fixed(width))]
+        })
+        .into_element()
+    }
+}
+
+impl Component for Page {
+    type Command = NoCommands;
+
+    fn view(&self) -> Element<NoCommands> {
+        responsive(Page::page)
+    }
+
+    fn run(&mut self, command: NoCommands, _: &mut Cx<Page>) {
+        match command {}
+    }
+}
+
+#[test]
+fn a_list_in_a_responsive_page_has_rows_for_the_new_room_and_nothing_is_said_of_the_old_ones() {
+    let mut app = TestApp::showing(Page { items: vec![0] });
+    app.resize(400, 300);
+    app.expect(Role::ListItem, "wide");
+    crate::log::take();
+    app.resize(200, 300);
+    app.expect(Role::ListItem, "narrow");
+    app.expect_none(Role::ListItem, "wide");
+    let said = crate::log::take();
+    assert!(said.is_empty(), "{said:?}");
 }

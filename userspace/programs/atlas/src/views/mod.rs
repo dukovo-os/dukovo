@@ -68,7 +68,7 @@ impl Atlas {
             return self.folder_menu(pane.list());
         }
         let goals = common.drives().goals();
-        let openers = common.openers().of_all(chosen.iter().map(|item| item.kind));
+        let openers = common.openers().of_menu(chosen.iter().map(|item| item.kind));
         let around = Around { openers: &openers, ..self.around(&common, pane, &chosen, &goals) };
         self.context(&common, around.menu(), &pane.about())
     }

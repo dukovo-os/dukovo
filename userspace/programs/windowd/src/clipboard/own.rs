@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! windowd's own copy, a picture of the screen (ADR 1211), written out for
-//! the programs that paste it.
+//! windowd's own copy, a picture of the screen (ADR 1211) or the code of a
+//! color on it, written out for the programs that paste it.
 //!
 //! A pipe takes some of the bytes and then waits for its reader, which may
 //! never read on. So each paste is written on a thread of its own, there
@@ -21,6 +21,9 @@ use crate::screen_picture::saving::Png;
 
 /// The kind of data a picture is.
 pub const KIND: &str = "image/png";
+
+/// The kinds of data that words are.
+pub const WORDS: [&str; 3] = ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING"];
 
 /// How many programs are written to at once: a person pastes into one, and
 /// a program that watches the clipboard may read it too.
@@ -52,10 +55,12 @@ impl Drop for Turn {
     }
 }
 
-/// Writes `png` into `pipe` and closes it, without waiting for it here.
+/// Writes `png`, the bytes of a picture or of words, into `pipe` and closes it, without waiting for it here.
 pub fn write(png: &Png, pipe: &OwnedFd) {
     let Some(turn) = Turn::take() else {
-        return eprintln!("desktop: a paste of a picture is passed over: too many are under way");
+        return eprintln!(
+            "desktop: a paste of windowd's own copy is passed over: too many are under way"
+        );
     };
     let Ok(pipe) = pipe.try_clone() else { return };
     let png = png.clone();
@@ -65,7 +70,7 @@ pub fn write(png: &Png, pipe: &OwnedFd) {
         let _ = write_all(&png, pipe);
     };
     if let Err(why) = std::thread::Builder::new().name("paste".to_owned()).spawn(writes) {
-        eprintln!("desktop: a picture could not be pasted: {why}");
+        eprintln!("desktop: windowd's own copy could not be pasted: {why}");
     }
 }
 

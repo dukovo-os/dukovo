@@ -184,8 +184,8 @@ pub enum Do {
     /// (`screen-terminal`).
     Terminal(Number),
     /// Ask authd to start a terminal in the session that shows the actions
-    /// log (`screen-terminal`).
-    ActionsLog(Number),
+    /// log, or what the AI clients of a name did (`screen-terminal`).
+    ActionsLog(Number, Option<String>),
     /// Ask authd to start an app in the session (`screen-app`).
     App {
         /// The session.
@@ -213,6 +213,9 @@ pub enum Do {
         folder: Option<String>,
         /// How it starts.
         how: Launches,
+        /// The activation token by which its window comes forward, if the
+        /// window server gave one.
+        activation: Option<String>,
     },
     /// Ask authd to start the command of the person's own that came with a
     /// `run` line (`screen-run`).
@@ -227,10 +230,14 @@ pub enum Do {
         administrator: bool,
         /// The person's own launcher it is of, if it is of one.
         launcher: Option<String>,
+        /// As that of [`Do::Launch`].
+        activation: Option<String>,
     },
     /// Ask authd to end the program that this process is of, in the session
     /// (`end-program`).
     EndProgram(Number, u64),
+    /// Have a paused program of a session's person go on (`go-on-program`).
+    GoOnProgram(Number, u64),
     /// Ask authd for what the service that answers AI clients needs in the
     /// session (`screen-ai-service`).
     AiService(Number),
@@ -589,17 +596,17 @@ impl Sessions {
             }
             // What the person asks of the session in front, and of no
             // other: a window server behind hears no keys.
-            Says::Lock | Says::Switch | Says::Console(_) | Says::Terminal | Says::ActionsLog
+            Says::Lock | Says::Switch | Says::Console(_) | Says::Terminal | Says::ActionsLog(_)
                 if !in_front =>
             {
                 return Err(OutOfTurn("asked while not in front"));
             }
             // In front is unlocked; a lock is taken as asked first.
-            Says::Terminal | Says::ActionsLog if session.locked => {
+            Says::Terminal | Says::ActionsLog(_) if session.locked => {
                 return Err(OutOfTurn("asked while locked"));
             }
             Says::Terminal => return Ok(vec![Do::Terminal(number)]),
-            Says::ActionsLog => return Ok(vec![Do::ActionsLog(number)]),
+            Says::ActionsLog(client) => return Ok(vec![Do::ActionsLog(number, client)]),
             // An AI client's call may start an app while the person is
             // away; its window server says when a client may act.
             Says::App { serial, id, opens } => {
@@ -613,11 +620,13 @@ impl Sessions {
                 let process = Err(NOT_IN_FRONT.to_owned());
                 return Ok(vec![Do::Say(number, Said::Started { serial, process })]);
             }
-            Says::Launch { serial, launcher, task, folder, how } => {
-                return Ok(vec![Do::Launch { number, serial, launcher, task, folder, how }]);
+            Says::Launch { serial, launcher, task, folder, how, activation } => {
+                let launch = Do::Launch { number, serial, launcher, task, folder, how, activation };
+                return Ok(vec![launch]);
             }
-            Says::Run { serial, terminal, administrator, launcher } => {
-                return Ok(vec![Do::Run { number, serial, terminal, administrator, launcher }]);
+            Says::Run { serial, terminal, administrator, launcher, activation } => {
+                let run = Do::Run { number, serial, terminal, administrator, launcher, activation };
+                return Ok(vec![run]);
             }
             // The person's press on the box over its window, which may have
             // come just before a lock, too.
@@ -626,6 +635,11 @@ impl Sessions {
                 return Ok(vec![Do::Say(number, Said::NotEnded { process, why })]);
             }
             Says::EndProgram(process) => return Ok(vec![Do::EndProgram(number, process)]),
+            Says::GoOnProgram(process) if !in_front || session.locked => {
+                let why = NOT_IN_FRONT.to_owned();
+                return Ok(vec![Do::Say(number, Said::NotGoneOn { process, why })]);
+            }
+            Says::GoOnProgram(process) => return Ok(vec![Do::GoOnProgram(number, process)]),
             Says::AiService => return Ok(vec![Do::AiService(number)]),
             // Asked as the desktop starts, which is before it is in front.
             Says::Notifications => return Ok(vec![Do::Notifications(number)]),
@@ -1355,10 +1369,14 @@ mod tests {
         let mut sessions = ana_in_front();
         // A terminal is the session in front's, started as its person.
         assert_eq!(sessions.said(40, Says::Terminal, 2 * S), Ok(vec![Do::Terminal(40)]));
-        assert_eq!(sessions.said(40, Says::ActionsLog, 2 * S), Ok(vec![Do::ActionsLog(40)]));
+        for of in [None, Some("Assistant".to_owned())] {
+            let says = Says::ActionsLog(of.clone());
+            assert_eq!(sessions.said(40, says, 2 * S), Ok(vec![Do::ActionsLog(40, of)]));
+        }
         sessions.opened(41, "ben", 3 * S);
         sessions.said(41, Says::Up { terminal: false }, 4 * S).unwrap();
-        for says in [Says::Lock, Says::Switch, Says::Console(2), Says::Terminal, Says::ActionsLog] {
+        let log = Says::ActionsLog(None);
+        for says in [Says::Lock, Says::Switch, Says::Console(2), Says::Terminal, log] {
             assert!(sessions.said(41, says, 5 * S).is_err());
         }
         // An AI client's call goes on while the person is elsewhere.
@@ -1397,6 +1415,7 @@ mod tests {
     fn a_launcher_starts_in_the_session_in_front_and_any_other_hears_why_not() {
         let mut sessions = ana_in_front();
         let (launcher, how) = ("logs".to_owned(), Launches::InFront);
+        let activation = Some("a1".to_owned());
         let (task, folder) = (Some("boot".to_owned()), Some("/volumes/stick".to_owned()));
         let launch = Says::Launch {
             serial: 2,
@@ -1404,14 +1423,22 @@ mod tests {
             task: task.clone(),
             folder: folder.clone(),
             how,
+            activation: activation.clone(),
         };
-        let asks = Do::Launch { number: 40, serial: 2, launcher, task, folder, how };
+        let number = 40;
+        let asks = Do::Launch { number, serial: 2, launcher, task, folder, how, activation };
         assert_eq!(sessions.said(40, launch.clone(), 2 * S), Ok(vec![asks]));
         // So does a command of the person's own.
-        let (terminal, administrator) = (true, false);
-        let launcher = Some("own/backup".to_owned());
-        let run = Says::Run { serial: 2, terminal, administrator, launcher: launcher.clone() };
-        let asks = Do::Run { number: 40, serial: 2, terminal, administrator, launcher };
+        let (terminal, administrator) = (false, false);
+        let (launcher, activation) = (Some("own/backup".to_owned()), Some("a2".to_owned()));
+        let run = Says::Run {
+            serial: 2,
+            terminal,
+            administrator,
+            launcher: launcher.clone(),
+            activation: activation.clone(),
+        };
+        let asks = Do::Run { number, serial: 2, terminal, administrator, launcher, activation };
         assert_eq!(sessions.said(40, run.clone(), 2 * S), Ok(vec![asks]));
         let refused = |told: Result<Vec<Do>, OutOfTurn>, of: Number| {
             let told = told.unwrap();
@@ -1436,6 +1463,8 @@ mod tests {
         let mut sessions = ana_in_front();
         let end = || Says::EndProgram(803);
         assert_eq!(sessions.said(40, end(), 2 * S), Ok(vec![Do::EndProgram(40, 803)]));
+        let go_on = sessions.said(40, Says::GoOnProgram(803), 2 * S);
+        assert_eq!(go_on, Ok(vec![Do::GoOnProgram(40, 803)]));
         let refused = |number| {
             let said = Said::NotEnded { process: 803, why: NOT_IN_FRONT.to_owned() };
             Ok(vec![Do::Say(number, said)])

@@ -1,0 +1,26 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# mdBook (ADR 1440), which makes a website of a book written in Markdown,
+# as Dukovo's handbook is. A bundle of the Dukovo catalog, not of the
+# image (ADR 0370), built as the other ports in Rust are, with its book
+# search, and its serve and watch commands, which look at the files'
+# times now and then: mdBook's watcher knows no events of Radix's.
+# Its command runs with the access of whoever runs it, as command-line
+# tools do.
+name = "mdbook"
+version = "0.5.4"
+summary = "makes a website of a book written in Markdown"
+license = "MPL-2.0"
+homepage = "https://rust-lang.github.io/mdBook/"
+depends = ["rust-crates"]
+
+[source]
+git = "https://github.com/rust-lang/mdBook.git"
+commit = "2ea30c00f00647d2b3f4c0f79b3e0e1eabc0b66d"
+tag = "v0.5.4"
+
+[bundle]
+id = "io.github.rust-lang.mdbook"
+name = "mdBook"
+commands = ["mdbook"]

@@ -445,5 +445,6 @@ suits-query-moves = The moves allowed now
 days-choose = Day
 days-play = Play
 guide-show = Solitaire
+statistics-results = Results
 statistics-show = Solitaire
 statistics-copy-as-text = Copy as text

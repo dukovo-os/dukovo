@@ -69,6 +69,8 @@ pub(crate) struct Outcome {
     pub(crate) flowed: Vec<(TaskId, Flowed)>,
     /// The writes of stored files that ended.
     pub(crate) stored: Vec<(FileId, Result<Written, FileError>)>,
+    /// Whether the app's stored files are to be looked at.
+    pub(crate) touched: bool,
     /// What the person chose in the desktop's choosers.
     pub(crate) chosen: Vec<Chosen>,
     /// The tasks of clients' calls that the app stopped, each by the chain
@@ -334,11 +336,13 @@ impl Tasks {
         self.lives.get(&owner).is_some_and(|life| life.load(Ordering::Acquire))
     }
 
-    /// Tasks not yet ended, but for those held to spare power and the
-    /// subscriptions' streams that wait for something to come.
+    /// Tasks not yet ended, but for those held to spare power, the
+    /// subscriptions' streams that wait for something to come and the tasks
+    /// that listen to the system.
     pub(crate) fn len(&self) -> usize {
         let waits = |live: &&Live| match (&live.make, &live.state) {
             (Make::Flow, State::Running { task, .. }) => task.is_idle(),
+            (_, State::Running { task, .. }) => task.is_listening(),
             _ => false,
         };
         self.live.len() - self.live.values().filter(waits).count() - self.held.len()
@@ -732,6 +736,16 @@ impl Tasks {
             || self.landing.values().any(|landing| Arc::ptr_eq(&landing.chain, chain))
     }
 
+    /// The person stopped the client whose call `chain` is of, which its
+    /// running tasks see in [`Progress::is_held`](super::Progress::is_held).
+    pub(crate) fn hold(&self, chain: &Arc<Chain>) {
+        for live in self.live.values().filter(|live| Arc::ptr_eq(&live.chain, chain)) {
+            if let State::Running { task, .. } = &live.state {
+                task.hold();
+            }
+        }
+    }
+
     /// The client gave up the call of `chain`: its tasks end, and their
     /// owners hear it, but `.latest` ones, whose writes keep what the call
     /// changed already.
@@ -838,6 +852,7 @@ impl Tasks {
                     out.asks.push(Ask { chain, work, identifier, answer });
                 }
                 Event::Stored { file, written } => out.stored.push((file, written)),
+                Event::StoredTouched => out.touched = true,
                 Event::Chosen(chosen) => out.chosen.push(chosen),
             }
         }

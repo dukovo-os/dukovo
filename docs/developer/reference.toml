@@ -22,10 +22,18 @@ unwritten = [
     "ClientApp", "Noting", "Recipient", "Sending", "library",
     # commands
     "ModelCommands",
+    # commands: what the desktop's own app alone has on its cards
+    "DesktopAct", "DesktopLayout", "DesktopPlace",
     # ai-clients
     "DocumentId",
     # windows
     "OpenAnswer",
+    # widgets: what `InputPattern::code` and `InputPattern::custom` make
+    "Groups", "Template",
+    # widgets: a block of a kind that DukUI added later
+    "Other",
+    # widgets: what `pages` makes
+    "Pages",
     # menus
     "IntoMenuSource", "KeepVisible", "Kept", "MenuCommand",
     # clipboard
@@ -33,7 +41,9 @@ unwritten = [
     # files: what a start page and `cx.open_document` take
     "StartCommand", "ToOpen",
     # widgets
-    "Bar", "Field", "NumberField",
+    "Bar", "ColorWell", "Field", "FileField", "FolderField", "FontField", "NumberField",
+    # charts: what the marks and `chart!` make, and what they take
+    "AnyX", "Chart", "Data", "Mark", "Marks", "Place", "Placing", "Rule",
     # lists
     "Activate", "ChildrenMethod", "IntoItems", "IntoSections", "IntoTreeChildren",
     "Items", "ItemsMethod", "Rebuilding", "SectionsMethod", "TreeAnswer",
@@ -45,6 +55,8 @@ unwritten = [
     "Record",
     # tasks
     "Connects", "Owned",
+    # system: what `cx.capture` can give, and what `capture_view` makes
+    "Captured", "CaptureView",
     # testing
     "Preview",
     # words
@@ -53,7 +65,7 @@ unwritten = [
 
 # Macros that make an element, which their declarations do not say.
 elements = [
-    "button_row!", "col!", "command_bar!", "form!", "menu_bar!", "row!", "section!",
+    "button_row!", "chart!", "col!", "command_bar!", "form!", "menu_bar!", "row!", "section!",
     "split!", "stack!", "status_bar!", "wrap!",
 ]
 
@@ -75,39 +87,57 @@ canvas = ["custom drawing", "painting"]
 card = ["panel", "group box"]
 choice = ["radio button", "dropdown", "drop-down", "combo box", "select", "picker", "segmented control"]
 choices = ["check boxes", "multi select"]
+color_well = ["color picker", "colour picker", "eyedropper"]
 "col!" = ["column", "vstack", "vertical box"]
 combo_field = ["autocomplete", "editable combo box", "suggestions"]
 "command_bar!" = ["toolbar", "ribbon"]
 "context_menu!" = ["right-click menu", "popup menu"]
+crop_frame = ["crop tool", "crop rectangle"]
+date_field = ["date picker"]
+date_range_field = ["date range picker"]
 dialog = ["modal", "alert", "message box", "popup"]
 disclosure = ["accordion", "expander", "collapsible"]
+file_field = ["file picker", "browse button", "path box"]
 first_fit = ["view that fits", "overflow"]
+folder_field = ["folder picker", "directory picker"]
+font_field = ["font picker", "typeface"]
+full_view = ["lightbox", "photo viewer"]
 grid_auto = ["responsive grid"]
 grid_list = ["collection view", "icon view", "tiles"]
 info_bar = ["banner", "snackbar", "toast", "inline message"]
 link = ["hyperlink"]
+InputPattern = ["input mask", "masked text box"]
 list = ["list view", "list box", "lazy column", "virtual list"]
 meter = ["gauge", "level indicator"]
 nav_pane = ["sidebar", "navigation view", "drawer"]
 Notification = ["toast"]
 number_field = ["spin box", "numeric input"]
 pages = ["navigation stack", "router"]
+pager = ["carousel", "page view", "slideshow"]
 popover_button = ["popover", "flyout"]
+job_view = ["transfer", "download"]
 progress = ["progress bar"]
+range_slider = ["dual slider", "two-thumb slider"]
+rating = ["stars"]
+rich_text = ["markdown view", "document viewer", "rich text block"]
 ring = ["spinner", "loading"]
 "row!" = ["hstack", "horizontal box"]
 Shared = ["observable", "store", "signal", "provider"]
+shortcut_field = ["key binding", "hotkey recorder"]
 slider = ["range input", "track bar"]
 spacer = ["flexible space"]
 split_button = ["drop-down button"]
 "stack!" = ["zstack", "overlay"]
+shelf = ["carousel", "row of cards"]
 status_page = ["empty state", "placeholder page"]
 stepper = ["spin button", "counter"]
 table = ["data grid"]
 tabs = ["tab view", "notebook"]
+teaching_tip = ["coach mark", "callout", "hint"]
 text = ["label"]
 text_area = ["multiline text", "text box"]
 text_field = ["text input", "text box", "entry", "line edit"]
+time_field = ["time picker"]
 toggle = ["check box", "checkbox", "switch"]
 token_field = ["tags", "chips"]
 tree = ["tree view", "outline"]
@@ -183,7 +213,9 @@ from = [
     "dukui/dukui/src/dynamic.rs",
     "dukui/dukui/src/encoding/",
     "dukui/dukui-macros/",
+    "consent/src/act.rs",
 ]
+also = ["Arguments", "Stricter"]
 
 [[group.topic]]
 title = "Writing commands"
@@ -202,6 +234,13 @@ title = "What followed a command"
 names = ["Changed", "NewId", "SendError"]
 
 [[group.topic]]
+title = "When an AI client calls"
+names = [
+    "calling_client", "CallingClient", "Arguments", "Stricter", "DesktopAct", "DesktopPlace",
+    "DesktopLayout",
+]
+
+[[group.topic]]
 title = "Permissions, as `uses(..)` names them"
 names = [
     "NETWORK_OUTBOUND", "NETWORK_LOCAL", "DEVICE_CAMERA", "DEVICE_MICROPHONE", "LOCATION",
@@ -213,41 +252,87 @@ names = [
 title = "Widgets"
 at = "widgets"
 words = "What a person presses, types in, chooses from and reads."
-from = ["dukui/dukui/src/controls/", "dukui/dukui/src/popover.rs"]
+from = ["dukui/dukui/src/controls/", "dukui/dukui/src/popover", "dukui/dukui/src/rich"]
 
 [[group.topic]]
 title = "Buttons and links"
-names = ["button", "link", "popover_button", "disclosure", "next_keys"]
+names = ["button", "link", "popover_button", "teaching_tip", "disclosure", "next_keys"]
 
 [[group.topic]]
 title = "Text to read"
 names = ["text", "avatar", "avatar_stack", "swatch", "keys_label", "status_page"]
 
 [[group.topic]]
+title = "Long text with headings and links"
+names = [
+    "rich_text", "RichText", "Measure", "Pictures", "RemotePictures", "Find", "Heading", "Link",
+    "Builder", "Block", "BlockKind", "BlockId", "ListMark", "NoteKind", "Code", "rich::Table",
+    "rich::Picture", "StyledText", "Span", "SpanStyle", "TextColor", "SourceMap",
+]
+
+[[group.topic]]
 title = "Text to write"
 names = [
     "text_field", "text_area", "text_editor", "search_field", "password_field",
-    "combo_field", "token_field",
+    "combo_field", "token_field", "InputPattern",
+]
+
+[[group.topic]]
+title = "Text of code, and marks in it"
+names = [
+    "code_editor", "Decoration", "Decorations", "Diagnostic", "Diagnostics", "Severity",
+    "GutterMark", "GutterMarks", "Folds", "Indent",
 ]
 
 [[group.topic]]
 title = "Values to set"
-names = ["toggle", "choice", "choices", "slider", "stepper", "number_field", "calendar"]
+names = [
+    "toggle", "choice", "choices", "slider", "range_slider", "stepper", "number_field", "calendar",
+    "date_field", "date_range_field", "time_field", "rating", "rating_shown", "shortcut_field",
+    "NotAShortcut", "color_well", "font_field", "FontFamily", "file_field", "folder_field",
+]
 
 [[group.topic]]
 title = "How far something is"
-names = ["progress", "busy", "ring", "meter"]
+names = [
+    "progress", "busy", "ring", "meter", "job_view", "job_list", "Job", "JobState", "Pace",
+    "time_ruler",
+]
 
 [[group.topic]]
 title = "Ways through an app"
 names = [
     "tabs", "tab", "nav_pane", "nav_pane_within", "nav_item", "nav_group", "nav_section",
-    "pages", "Page", "breadcrumb", "Crumb",
+    "pages", "Page", "breadcrumb", "address_bar", "Crumb",
 ]
 
 [[group.topic]]
 title = "Groups of controls"
-names = ["form!", "section!", "card"]
+names = ["form!", "section!", "card", "shelf", "pager", "full_view", "zoomable", "crop_frame"]
+
+[[group]]
+title = "Charts"
+at = "charts"
+words = "Data drawn as marks, with axes, a legend and what a person reads there."
+from = ["dukui/dukui/src/chart/"]
+
+[[group.topic]]
+title = "A chart and its data"
+names = ["chart!", "Rows"]
+
+[[group.topic]]
+title = "Marks for each item"
+names = [
+    "line_mark", "Curve", "area_mark", "bar_mark", "point_mark", "rect_mark", "sector_mark",
+]
+
+[[group.topic]]
+title = "Marks at one value"
+names = ["rule_x", "rule_y", "band_x", "band_y"]
+
+[[group.topic]]
+title = "Axes and the legend"
+names = ["Axis", "Ticks", "Scale", "Legend"]
 
 [[group]]
 title = "Menus and bars"
@@ -266,7 +351,7 @@ names = [
 title = "What a menu holds"
 names = [
     "item", "check_item", "radio_item", "radio_items", "radio_items_of", "heading",
-    "separator", "icon_row",
+    "separator", "icon_row", "slider_item",
 ]
 
 [[group.topic]]
@@ -281,11 +366,14 @@ names = ["command_bar!", "info_bar", "InfoKind", "status_bar!"]
 title = "Lists, tables and trees"
 at = "lists"
 words = "Many things of one kind, with what is chosen among them, sorted, moved and shown only as far as they are seen."
-from = ["dukui/dukui/src/collection/", "dukui/dukui/src/sorted/"]
+from = ["dukui/dukui/src/collection/", "dukui/dukui/src/sorted/", "dukui/dukui/src/feed/"]
 
 [[group.topic]]
 title = "Views of many items"
-names = ["list", "table", "table_column", "tree", "grid_list", "column_browser", "browser_column"]
+names = [
+    "list", "table", "table_column", "TreeTable", "tree", "grid_list", "column_browser",
+    "browser_column",
+]
 
 [[group.topic]]
 title = "What the person selected"
@@ -298,6 +386,14 @@ names = ["Sorted", "Sort", "Sorts", "ColumnLayout", "MOST_SORTS", "table_copy"]
 [[group.topic]]
 title = "Rows"
 names = ["row_edit", "RowState", "Move", "Place", "TreeChildren"]
+
+[[group.topic]]
+title = "Rows read from elsewhere"
+names = ["paged_list", "paged_table", "Paged", "Need", "Ranges"]
+
+[[group.topic]]
+title = "Rows from a thread"
+names = ["Feed", "Changes"]
 
 [[group.topic]]
 title = "What is in view"
@@ -393,13 +489,18 @@ title = "Numbers and formats"
 at = "formats"
 words = "Numbers, money, sizes, names and dates as each person writes them."
 from = ["dukui/dukui/src/format", "dukui/dukui/src/number/"]
+also = ["sort_key", "sort_key_in"]
 
 [[group.topic]]
 title = "Numbers and money"
 names = [
-    "number", "NumberStyle", "NumberFormat", "percent", "bytes", "in_words", "Currency",
-    "Decimal", "decimal_point",
+    "number", "NumberStyle", "NumberFormat", "percent", "bytes", "measure", "in_words", "Currency",
+    "currency", "Decimal", "decimal_point",
 ]
+
+[[group.topic]]
+title = "Files"
+names = ["file_name", "file_size", "when", "day", "sort_key", "sort_key_in"]
 
 [[group.topic]]
 title = "Dates and times"
@@ -548,7 +649,7 @@ also = ["Tag"]
 
 [[group.topic]]
 title = "What is printed"
-names = ["PrintJob", "View", "print::Text", "Table", "Picture", "pdf::write"]
+names = ["PrintJob", "View", "print::Text", "print::Table", "print::Picture", "pdf::write"]
 
 [[group.topic]]
 title = "Paper and pages"
@@ -630,11 +731,18 @@ names = [
 ]
 
 [[group.topic]]
+title = "A file of the system's"
+names = [
+    "SystemFile", "FileSaving", "NeverSaved", "FileCheck", "FileMistake", "NotChecked",
+    "SavedAsAdministrator", "NotSaved",
+]
+
+[[group.topic]]
 title = "Documents"
 names = [
     "Document", "DocumentReader", "DocumentWriter", "Doc", "DocState", "Autosave",
     "Package", "PackageWriter", "StartPage", "recent_documents", "RecentDocument", "Loaded",
-    "doc_changes", "DocChange", "DocRead", "StartCommand", "ToOpen",
+    "doc_changes", "DocChange", "doc_states", "DocRead", "StartCommand", "ToOpen",
 ]
 
 [[group.topic]]
@@ -675,6 +783,7 @@ words = "What an app asks of the computer it runs on: permissions, notifications
 from = [
     "dukui/dukui/src/system",
     "dukui/dukui/src/permission.rs",
+    "dukui/dukui/src/capture",
     "dukui/dukui/src/power.rs",
     "dukui/dukui/src/network.rs",
     "dukui/dukui/src/notification.rs",
@@ -682,6 +791,9 @@ from = [
     "dukui/dukui/src/sign_in.rs",
     "dukui/dukui/src/url.rs",
     "dukui/dukui/src/deferred.rs",
+    "dukui/dukui/src/administrator.rs",
+    "dukui/dukui/src/verify.rs",
+    "file-work/src/administrator.rs",
 ]
 
 [[group.topic]]
@@ -693,13 +805,27 @@ names = [
 
 [[group.topic]]
 title = "Permissions"
-names = ["permission", "PermissionKind", "PermissionRequest", "ReasonedRequest", "PermissionState"]
+names = [
+    "permission", "PermissionKind", "PermissionRequest", "ReasonedRequest", "PermissionState",
+    "VerifyRequest", "Verified",
+]
+
+[[group.topic]]
+title = "An administrator's work"
+names = ["AdministratorPlan", "ServiceAct", "NotAdministered", "AdministratorsWork", "UnlockedPage"]
+
+[[group.topic]]
+title = "Capturing the screen"
+names = [
+    "CaptureRequest", "CaptureSources", "CaptureCursor", "CaptureStream", "CaptureFrames",
+    "CaptureFrame", "CaptureArea", "capture_view", "CaptureToken", "CaptureEnded", "CaptureError",
+]
 
 [[group.topic]]
 title = "The computer"
 names = [
     "supports", "Feature", "power", "PowerSource", "Thermal", "network", "Connectivity",
-    "idiom", "Idiom", "SystemEvent",
+    "idiom", "Idiom", "SystemEvent", "fonts", "SystemFont",
 ]
 
 [[group.topic]]
@@ -708,7 +834,7 @@ names = ["accessibility", "locale", "SettingsPage"]
 
 [[group.topic]]
 title = "The window's size"
-names = ["size_class", "SizeClass", "window_is_open"]
+names = ["size_class", "SizeClass", "insets", "window_is_open"]
 
 [[group.topic]]
 title = "Links, secrets and signing in"
@@ -765,7 +891,7 @@ from = [
     "dukui/dukui/src/recording",
     "dukui/dukui/src/chain/record.rs",
 ]
-also = ["test", "preview", "span"]
+also = ["test", "preview", "sample_rows", "span"]
 
 [[group.topic]]
 title = "Opening an app and using it"
@@ -777,7 +903,7 @@ names = [
 [[group.topic]]
 title = "What the app did"
 names = [
-    "PostedNotification", "OpenedLink", "Announcement", "ShownCard", "ShownNote",
+    "PostedNotification", "CaptureChoice", "OpenedLink", "Announcement", "ShownCard", "ShownNote",
     "PrintDialog", "PendingAuthentication", "SignOut",
 ]
 
@@ -801,7 +927,7 @@ names = ["Explore", "Recording", "Played", "ScanStop"]
 
 [[group.topic]]
 title = "Pictures"
-names = ["#[dukui::preview]", "Preview", "snapshot_image"]
+names = ["#[dukui::preview]", "Preview", "sample_rows!", "snapshot_image"]
 
 [[group.topic]]
 title = "Speed"

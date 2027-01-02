@@ -52,6 +52,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
+use file_work::administrator::APART;
 use sysapi::signal::{self, Caught};
 
 use crate::args::Args;
@@ -631,10 +632,21 @@ fn panic_section(dump: &[u8]) -> Vec<String> {
 }
 
 /// Whether `domain` is the path of the domain of the person numbered
-/// `user`, named `name`: authd names it for them, or for their number when
-/// the name is too long for a domain (ADR 0630).
+/// `user`, named `name`, or of a run of an app or a Linux program below it,
+/// of which a record keeps the start: authd names the person's for them, or
+/// for their number when the name is too long for a domain (ADR 0630), and a
+/// run's is `app-N` or `linux-N` (ADR 1481). The system's programs that may
+/// ask for an administrator's work run in one beside it (ADR 1272).
 fn is_persons_domain(domain: &str, user: u32, name: &str) -> bool {
-    domain.strip_prefix("people/").is_some_and(|own| own == name || own == user.to_string())
+    let theirs = |own: &str| own == name || own == user.to_string();
+    if let Some(own) = domain.strip_prefix(APART) {
+        return theirs(own);
+    }
+    domain.strip_prefix("people/").is_some_and(|path| {
+        let (own, below) = path.split_once('/').unwrap_or((path, ""));
+        let runs = |kind: &&str| below.starts_with(*kind) || kind.starts_with(below);
+        theirs(own) && ["app-", "linux-"].iter().any(runs)
+    })
 }
 
 /// The names of Spark's services; none when Spark does not answer.
@@ -778,7 +790,19 @@ mod tests {
         assert!(is_persons_domain("people/alice", 1000, "alice"));
         assert!(is_persons_domain("people/1000", 1000, "a-name-longer-than-a-domain-may-be"));
         assert!(!is_persons_domain("services/authd", 1000, "alice"));
-        assert!(!is_persons_domain("people/alice/linux-7", 1000, "alice"));
+        assert!(is_persons_domain("people/=system-alice", 1000, "alice"));
+        assert!(!is_persons_domain("people/=system-bob", 1000, "alice"));
+        assert!(!is_persons_domain("people/=screen-alice", 1000, "alice"));
+        assert!(is_persons_domain("people/alice/app-7", 1000, "alice"));
+        // As much of a path as a record has room for.
+        assert!(is_persons_domain(
+            "people/twenty-three-characters/a",
+            1000,
+            "twenty-three-characters"
+        ));
+        assert!(is_persons_domain("people/alice/linux-7", 1000, "alice"));
+        assert!(!is_persons_domain("people/alice/help-2", 1000, "alice"));
+        assert!(!is_persons_domain("people/bob/app-7", 1000, "alice"));
         assert!(!is_persons_domain("people/bob/alice", 1000, "alice"));
     }
 

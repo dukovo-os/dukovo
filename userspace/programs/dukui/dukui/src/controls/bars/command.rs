@@ -42,17 +42,18 @@ use dukui_tokens::Token;
 
 use super::customize::{self, MOST_ENTRIES, Mode, Row, Session};
 use crate::access::{self, Action, Role, State};
-use crate::command::label_message;
+use crate::command::{Commands, Route, label_message};
 use crate::controls::look::{
     LookState, Shown, Touch, at_start, control_height, from_start, paint_icon, same_act, two_stops,
 };
 use crate::controls::menu::{
     Beside, Check, Entry, Mark, MenuArg, MenuSource, Placed, Spec, bar_menu_button,
 };
-use crate::element::{Element, ElementKind, IntoElement, Kind, MadeAt};
+use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt};
 use crate::i18n::Translations;
 use crate::log;
 use crate::render::Painter;
+use crate::standard::Standard;
 use crate::text::{Parts, Text};
 use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Edge, Event, EventCx, Focus, Handled, KeyPhase,
@@ -102,7 +103,8 @@ struct Shows {
 pub struct Slots(Vec<Slot>);
 
 /// What a command bar takes as an entry: what `item(command)`,
-/// `check_item(..)` and `radio_items(..)` make, a menu that `submenu(..)`
+/// `check_item(..)` and `radio_items(..)` make, with `Standard::Undo` and
+/// `Standard::Redo` as the only standard commands, a menu that `submenu(..)`
 /// makes, `menu::separator()`, one marked `.keep_visible()` or
 /// `.icon_only()`, or an `Option` or a `Vec` of them.
 pub trait IntoBarEntries<C> {
@@ -190,9 +192,13 @@ fn slot_of(spec: Spec, shows: Shows) -> Option<Slot> {
         Spec::Command { .. } | Spec::Submenu { .. } | Spec::Lazy { .. } | Spec::Separator => {
             Some(Slot { spec, shows })
         }
+        Spec::Standard { standard: Standard::Undo | Standard::Redo, .. } => {
+            Some(Slot { spec, shows })
+        }
         Spec::Standard { .. } => {
             log::bug(format_args!(
-                "a command bar holds the app's own commands: a standard command is in a menu"
+                "of the standard commands a command bar holds Undo and Redo, which the window \
+                 itself runs: the others are in a menu"
             ));
             None
         }
@@ -323,6 +329,11 @@ impl Known {
                 };
                 Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
             }
+            Spec::Standard { standard, .. } => {
+                let act = Act::new(Rc::new(*standard), Route::Own);
+                let kind = ItemKind { act, label: None, keys: None, check: Check::None, bare };
+                Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
+            }
             Spec::Submenu { label, mark, .. } | Spec::Lazy { label, mark, .. } => {
                 // A button has no place for a picture; it shows in More.
                 let icon = match mark {
@@ -359,6 +370,7 @@ fn keys_of(specs: &[Spec]) -> Vec<String> {
                 format!("{} {}", act.command.id(), label.as_ref().map_or_default(said))
             }
             Spec::Command { act, .. } => act.command.id().to_owned(),
+            Spec::Standard { standard, .. } => Commands::id(standard).to_owned(),
             Spec::Submenu { label, .. } | Spec::Lazy { label, .. } => match label.parts() {
                 Parts::Message { id, .. } => id.to_owned(),
                 Parts::Words(words) => words.to_owned(),
@@ -855,7 +867,7 @@ fn paint_ground(cx: &PaintCx<'_>, painter: &mut Painter<'_>) {
 /// in its tip (`host::tips`) and on its node.
 #[derive(Clone)]
 pub(crate) struct ItemKind {
-    act: crate::element::Act,
+    act: Act,
     /// The label the entry has in place of its command's.
     label: Option<Text>,
     /// The keys it has in place of its command's.
@@ -877,8 +889,13 @@ impl ElementKind for ItemKind {
         if self.bare { "command_bar_icon" } else { "command_bar_item" }
     }
 
-    fn command(&self) -> Option<&crate::element::Act> {
-        Some(&self.act)
+    fn command(&self) -> Option<&Act> {
+        self.standard().is_none().then_some(&self.act)
+    }
+
+    fn standard(&self) -> Option<Standard> {
+        let command: &dyn Any = self.act.command.as_any();
+        command.downcast_ref().copied()
     }
 
     fn shows_label(&self) -> bool {
@@ -1019,7 +1036,10 @@ impl AnyWidget for ItemWidget {
             cx.repaint();
         }
         if touched.activated && self.shown.available {
-            cx.send(self.kind.act.clone());
+            match self.kind.standard() {
+                Some(standard) => cx.standard(standard),
+                None => cx.send(self.kind.act.clone()),
+            }
         }
         Handled::Yes
     }

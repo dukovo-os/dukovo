@@ -43,7 +43,9 @@ impl Commands for Cmd {
     fn attributes(&self) -> Attributes {
         match self {
             Cmd::Save => Attributes::new().shortcuts(&["Ctrl+S", "s"]),
-            _ => Attributes::new(),
+            Cmd::Zap(_) => Attributes::new(),
+            // As an app's is, since a key has no form that a client could send.
+            Cmd::Locked(_) => Attributes::new().internal(),
         }
     }
 

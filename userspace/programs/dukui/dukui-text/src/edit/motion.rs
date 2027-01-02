@@ -9,37 +9,29 @@ use std::ops::Range;
 
 use dukui_render::geometry::Point;
 
-use super::geometry::{Affinity, Para, Pos};
+use super::geometry::{Affinity, Block, Pos};
 use super::segment::Reader;
 use super::{Layouts, Motion, Movement, Selection, Unit};
 
-/// What one intent reads: the source, the layouts, and where the
-/// composition was shown when they were laid out.
+/// What one intent reads: the source and the layouts.
 pub(crate) struct Cx<'a, 'l> {
     pub(crate) reader: Reader<'a>,
     layouts: &'l mut dyn Layouts,
-    shown: Option<(usize, usize)>,
 }
 
 impl<'a, 'l> Cx<'a, 'l> {
-    pub(crate) fn new(
-        reader: Reader<'a>,
-        layouts: &'l mut dyn Layouts,
-        shown: Option<(usize, usize)>,
-    ) -> Cx<'a, 'l> {
-        Cx { reader, layouts, shown }
+    pub(crate) fn new(reader: Reader<'a>, layouts: &'l mut dyn Layouts) -> Cx<'a, 'l> {
+        Cx { reader, layouts }
     }
 
-    /// The layout of the paragraph `range`.
-    fn para(&mut self, range: Range<usize>) -> Para {
-        let (laid, top) = self.layouts.laid(range.clone());
-        Para::new(range, laid, top, self.shown)
+    /// The block that shows a cursor at `pos`.
+    pub(crate) fn block(&mut self, pos: Pos) -> Block {
+        self.layouts.block(pos.offset, pos.affinity == Affinity::Upstream)
     }
 
-    /// The layout of the paragraph that holds `offset`.
-    pub(crate) fn para_at(&mut self, offset: usize) -> Para {
-        let range = self.reader.paragraph(offset);
-        self.para(range)
+    /// Whether the paragraph that holds `offset` goes right to left.
+    fn rtl(&mut self, offset: usize) -> bool {
+        self.block(Pos::downstream(offset)).rtl()
     }
 
     /// `pos` moved onto a grapheme boundary if it is not on one.
@@ -50,10 +42,9 @@ impl<'a, 'l> Cx<'a, 'l> {
 
     /// Where a click at `at`, in the text coordinates, puts the cursor.
     pub(crate) fn hit(&mut self, at: Point) -> Pos {
-        let range = self.layouts.paragraph_at(at.y);
-        let para = self.para(range);
-        let line = para.line_at(at.y);
-        let pos = para.hit(at.x, line);
+        let block = self.layouts.block_at(at);
+        let line = block.line_at(at.y);
+        let pos = block.hit(at.x, line);
         self.snapped(pos)
     }
 
@@ -86,7 +77,7 @@ impl<'a, 'l> Cx<'a, 'l> {
                 if !extend && !selection.is_empty() {
                     // A selection collapses to its end the arrow points
                     // to, in the paragraph's direction.
-                    let toward_end = right != self.para_at(head.offset).rtl();
+                    let toward_end = right != self.rtl(head.offset);
                     let range = selection.range();
                     return (
                         Pos::downstream(if toward_end { range.end } else { range.start }),
@@ -100,15 +91,15 @@ impl<'a, 'l> Cx<'a, 'l> {
                 (pos, None)
             }
             Motion::WordLeft | Motion::WordRight => {
-                let forward = (motion == Motion::WordRight) != self.para_at(head.offset).rtl();
+                let forward = (motion == Motion::WordRight) != self.rtl(head.offset);
                 let offset =
                     if forward { self.word_end(head.offset) } else { self.word_start(head.offset) };
                 (Pos::downstream(offset), None)
             }
             Motion::LineStart | Motion::LineEnd => {
-                let para = self.para_at(head.offset);
-                let (line, _) = para.place(head);
-                let range = para.line_range(line);
+                let block = self.block(head);
+                let (line, _) = block.place(head);
+                let range = block.line_range(line);
                 let pos = if motion == Motion::LineStart {
                     Pos::downstream(range.start)
                 } else {
@@ -128,7 +119,7 @@ impl<'a, 'l> Cx<'a, 'l> {
     /// place the cursor stops on the line, past places at the same offset
     /// and inside a character, and on to the next line at a line's end.
     fn visual(&mut self, start: Pos, right: bool) -> Pos {
-        let mut para = self.para_at(start.offset);
+        let mut para = self.block(start);
         let mut pos = start;
         // A line has a place at each edge of each cluster, and every step
         // reaches a new one, so a few more steps than the line's places
@@ -163,7 +154,7 @@ impl<'a, 'l> Cx<'a, 'l> {
 
     /// The place beside `pos` on its line, or the first place on the line
     /// it goes on to, with that line's paragraph.
-    fn visual_step(&mut self, para: Para, pos: Pos, right: bool) -> Option<(Pos, Para)> {
+    fn visual_step(&mut self, para: Block, pos: Pos, right: bool) -> Option<(Pos, Block)> {
         let (line, x) = para.place(pos);
         let stops = para.stops(line);
         let mut at = 0;
@@ -184,17 +175,11 @@ impl<'a, 'l> Cx<'a, 'l> {
         // paragraph's right end and a right-to-left one's left end.
         let later = right != para.rtl();
         let (para, line) = if later {
-            if line + 1 < para.lines() {
-                (para, line + 1)
-            } else {
-                let next = self.reader.next_paragraph(&para.range)?;
-                (self.para(next), 0)
-            }
+            if line + 1 < para.lines() { (para, line + 1) } else { (self.layouts.after(&para)?, 0) }
         } else if line > 0 {
             (para, line - 1)
         } else {
-            let previous = self.reader.previous_paragraph(&para.range)?;
-            let para = self.para(previous);
+            let para = self.layouts.before(&para)?;
             let last = para.lines() - 1;
             (para, last)
         };
@@ -206,7 +191,7 @@ impl<'a, 'l> Cx<'a, 'l> {
     /// One character on through the text's order: forward when the arrow
     /// points the paragraph's way.
     fn logical(&mut self, start: Pos, right: bool) -> Pos {
-        let forward = right != self.para_at(start.offset).rtl();
+        let forward = right != self.rtl(start.offset);
         Pos::downstream(if forward { self.next(start.offset) } else { self.previous(start.offset) })
     }
 
@@ -270,27 +255,22 @@ impl<'a, 'l> Cx<'a, 'l> {
     /// the first line, and its end below the last.
     fn vertical(&mut self, selection: Selection, down: bool) -> (Pos, Option<f64>) {
         let head = selection.head_pos();
-        let para = self.para_at(head.offset);
-        let (line, x) = para.place(head);
+        let block = self.block(head);
+        let (line, x) = block.place(head);
         let goal = selection.goal.unwrap_or(x);
-        let target = if down {
-            if line + 1 < para.lines() {
-                Some((para, line + 1))
-            } else {
-                self.reader.next_paragraph(&para.range).map(|next| (self.para(next), 0))
-            }
-        } else if line > 0 {
-            Some((para, line - 1))
+        let target = if down && line + 1 < block.lines() {
+            Some((block, line + 1))
+        } else if !down && line > 0 {
+            Some((block, line - 1))
         } else {
-            self.reader.previous_paragraph(&para.range).map(|previous| {
-                let para = self.para(previous);
-                let last = para.lines() - 1;
-                (para, last)
+            self.layouts.beside(&block, down, goal).map(|block| {
+                let line = if down { 0 } else { block.lines() - 1 };
+                (block, line)
             })
         };
         let pos = match target {
-            Some((para, line)) => {
-                let pos = para.hit(goal, line);
+            Some((block, line)) => {
+                let pos = block.hit(goal, line);
                 self.snapped(pos)
             }
             None if down => Pos::downstream(self.reader.len()),
@@ -302,24 +282,23 @@ impl<'a, 'l> Cx<'a, 'l> {
     /// Up or down by `by`, keeping to the goal x.
     fn page(&mut self, selection: Selection, by: f64) -> (Pos, Option<f64>) {
         let head = selection.head_pos();
-        let para = self.para_at(head.offset);
-        let (line, x) = para.place(head);
+        let block = self.block(head);
+        let (line, x) = block.place(head);
         let goal = selection.goal.unwrap_or(x);
-        let shape = para.line(line);
-        let y = para.top + shape.top + shape.height / 2.0 + by;
-        let range = self.layouts.paragraph_at(y);
-        let para = self.para(range);
-        let line = para.line_at(y);
-        let pos = para.hit(goal, line);
+        let shape = block.line(line);
+        let y = block.at.y + shape.top + shape.height / 2.0 + by;
+        let block = self.layouts.block_at(Point::new(goal, y));
+        let line = block.line_at(y);
+        let pos = block.hit(goal, line);
         (self.snapped(pos), Some(goal))
     }
 
     /// The line as laid out that shows a cursor at `pos`, its ends on
     /// characters' edges where the line broke inside one.
     fn line_around(&mut self, pos: Pos) -> Range<usize> {
-        let para = self.para_at(pos.offset);
-        let (line, _) = para.place(pos);
-        let line = para.line_range(line);
+        let block = self.block(pos);
+        let (line, _) = block.place(pos);
+        let line = block.line_range(line);
         self.reader.snap(line.start)..self.reader.snap(line.end)
     }
 

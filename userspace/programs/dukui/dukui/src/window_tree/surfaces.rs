@@ -22,13 +22,16 @@ use dukui_render::scene::Scene;
 use super::env::{Direction, Inherited};
 use super::paint::PaintWalk;
 use super::{WindowTree, focus, hit, motion, paint, window_place};
+use crate::access;
 use crate::cx::picture::Recorded;
 use crate::element::Act;
+use crate::keymap::Keymap;
 use crate::popover::{Ground, Popover, bubble, facing, with_gap};
 use crate::reconcile::Retained;
 use crate::render::Painter;
 use crate::style::Scheme;
-use crate::widget::{Edge, Focus, Surface, SurfaceKind};
+use crate::text::Text;
+use crate::widget::{AccessCx, Edge, Focus, Surface, SurfaceKind};
 
 /// A surface a widget of the window shows.
 pub(crate) struct Declared {
@@ -53,11 +56,15 @@ impl WindowTree {
         let Some(root) = self.root.as_ref() else { return Vec::new() };
         let mut found = Vec::new();
         let mut popovers = Vec::new();
+        // A window shows one teaching tip, the first in the view.
+        let mut hinted = false;
         self.each_wanting(&mut |node, path| {
             if let Some(surface) = node.state.as_ref().and_then(|widget| widget.surface()) {
                 found.push((path.to_vec(), node.serial, surface));
             }
-            if let Some(popover) = &node.modifiers.popover {
+            if let Some(popover) = &node.modifiers.popover
+                && !(popover.hint.is_some() && std::mem::replace(&mut hinted, true))
+            {
                 let gap = if popover.grab { POPOVER_GAP } else { NOTE_GAP };
                 popovers.push((path.to_vec(), popover.placement, gap));
                 let surface = popover_surface(popover, node.laid.direction);
@@ -84,6 +91,26 @@ impl WindowTree {
                 Some(Declared { owner, serial, anchor, surface })
             })
             .collect()
+    }
+
+    /// What the screen reader is told as the teaching tip of the element
+    /// at `path` appears, if it has one.
+    pub(crate) fn hint_announcement(&self, path: &[usize]) -> Option<Text> {
+        let node = focus::node_at(self.root.as_ref()?, path)?;
+        let (title, words) = node.modifiers.popover.as_ref()?.hint.as_ref()?;
+        let mut written = access::Node::default();
+        if let Some(widget) = &node.state {
+            let cx = AccessCx { bounds: node.content, keymap: Keymap::default(), menu: false };
+            widget.accessibility(&cx, &mut written);
+        }
+        if let Some(name) = &node.modifiers.accessible_name {
+            written.set_name(name.clone());
+        }
+        let said = match written.words(&self.env) {
+            Some(name) => Text::message("dukui-tip-said").arg("name", name),
+            None => Text::message("dukui-tip-said-unnamed"),
+        };
+        Some(said.arg("title", title.clone()).arg("words", words.clone()))
     }
 
     /// The command that dismisses the popover of the element at `path`.
@@ -219,10 +246,10 @@ impl WindowTree {
     }
 
     /// Paints the widget at `path` and what it holds into a scene of its
-    /// own whose corner is the widget's: a surface's content, all of it.
-    pub(crate) fn paint_surface(&self, path: &[usize]) -> Option<Scene> {
+    /// own, whose corner is that of `place`: a surface's content, all of it,
+    /// with the room its shadow falls in.
+    pub(crate) fn paint_surface(&self, path: &[usize], place: Rect) -> Option<Scene> {
         let root = self.root.as_ref()?;
-        let place = window_place(root, path)?;
         let ring = self
             .focus()
             .filter(|focused| self.ring_shown() && focused.starts_with(path))
@@ -334,7 +361,7 @@ pub(crate) fn popover_surface(popover: &Popover, direction: Direction) -> Surfac
     let toward = popover.arrow.then(|| facing(edge));
     let ground = match popover.at {
         Some(_) => Ground::Sheet,
-        None => Ground::Panel { toward, edge: popover.edge },
+        None => Ground::Panel { toward, edge: popover.edge, hint: popover.hint.is_some() },
     };
     let (anchor_edge, gravity, offset) = match (popover.grab, edge, direction) {
         // The title stands at the window's left in every language.

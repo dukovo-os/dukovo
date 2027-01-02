@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# System monitor (launchers(5), monitor(1)): why the computer is slow, and
+# which program uses most.
+id = "monitor"
+name = "System monitor"
+summary = "See why the computer is slow, and what uses most"
+program = "/system/commands/monitor"
+icon = "icons/monitor.svg"
+keywords = ["slow", "processor", "cpu", "memory", "disk", "heat", "processes", "task manager", "performance"]
+# What AI clients know it by (actionsd(8)).
+app = "org.dukovo.monitor"

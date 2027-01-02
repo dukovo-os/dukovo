@@ -1,0 +1,80 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The Text editor on a machine in the lab, a program of the system,
+# started by its name as Git starts one: `text-editor --wait` in
+# `desktop`, on the machine's own card, keyboard and screen. A line is typed
+# at the file's second line, Ctrl+S saves, Ctrl+W closes the window, and
+# with it the wait and the desktop end. The bytes that nobody touched, CRLF
+# among them, are the same. The next start makes a file that is not there.
+# What needs someone to look at the picture and press with the mouse is the
+# boot test's: text-editor.
+about = "the Text editor, the system's own, runs in the desktop on the machine's card and keyboard: a file opens at a line, what is typed is saved with its line endings kept, --wait ends when the window is closed, and a file that is not there is made by its first save. Check the screenshot text-editor by hand: the text with its line numbers, the menus and the foot"
+time = "5m"
+
+[[step]]
+run = "sh -c 'rm -rf ~/lab-text; mkdir ~/lab-text; printf \"one\\r\\ntwo\\r\\n\" > ~/lab-text/list.ini; cksum < ~/lab-text/list.ini'"
+[[step]]
+screen = "Name:"
+[[step]]
+type = "lab\n"
+[[step]]
+screen = "Password:"
+[[step]]
+type = "{password}\n"
+[[step]]
+serial = "authd: lab signed in on pts/"
+# The words after the command are written so that the typed line does not
+# hold what the screen is read for.
+[[step]]
+type = "desktop text-editor --wait --line 2 ~/lab-text/list.ini; echo \"desktop ended\"\": $?\"\n"
+[[step]]
+serial = "consoled: the screens are lent to another program"
+# The window shows and has the keyboard a moment after the desktop has the
+# screens.
+[[step]]
+wait = "10s"
+[[step]]
+type = "more "
+[[step]]
+wait = "2s"
+[[step]]
+screenshot = "text-editor"
+[[step]]
+keys = ["ctrl-s"]
+[[step]]
+wait = "3s"
+[[step]]
+run = "sh -c 'od -An -c ~/lab-text/list.ini | tr -d \" \\n\"'"
+expect = "one\\r\\nmoretwo\\r\\n"
+[[step]]
+keys = ["ctrl-w"]
+[[step]]
+screen = "desktop ended: 0"
+
+# A file that is not there.
+[[step]]
+type = "desktop text-editor --wait ~/lab-text/begun.txt; echo \"and again\"\": $?\"\n"
+[[step]]
+serial = "consoled: the screens are lent to another program"
+[[step]]
+wait = "10s"
+[[step]]
+type = "begun"
+[[step]]
+keys = ["ctrl-s"]
+[[step]]
+wait = "3s"
+[[step]]
+run = "cat /users/lab/lab-text/begun.txt"
+expect = "begun"
+[[step]]
+keys = ["ctrl-w"]
+[[step]]
+screen = "and again: 0"
+[[step]]
+type = "exit\n"
+[[step]]
+serial = "authd: lab signed out on pts/"
+[[step]]
+run = "rm -rf /users/lab/lab-text"

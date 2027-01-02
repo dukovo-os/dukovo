@@ -10,6 +10,8 @@ use std::fmt;
 use std::ops::Deref;
 use std::rc::Rc;
 
+use dukui_actions_protocol::Arguments;
+
 use crate::actions::ActsOn;
 use crate::command::{AnyCommand, downcast};
 use crate::component::Declare;
@@ -29,6 +31,13 @@ pub trait Model: Sized + 'static {
 
     /// The only place the model changes.
     fn run(&mut self, command: Self::Command, cx: &mut ModelCx<Self>);
+
+    /// Puts each setting that is outside its range back to its default, and
+    /// gives their names: `#[derive(Settings)]` writes it for a stored type.
+    #[doc(hidden)]
+    fn __hold_to_ranges(&mut self) -> Vec<&'static str> {
+        Vec::new()
+    }
 
     /// Whether a command can run now. Every command is available unless
     /// this says otherwise.
@@ -50,6 +59,13 @@ pub trait Model: Sized + 'static {
     /// unless this says otherwise.
     fn acts_on(&self, command: &Self::Command, on: &mut ActsOn) {
         let _ = (command, on);
+    }
+
+    /// What the card of an AI client's query is to say besides its
+    /// arguments, as [`Component::reads`](crate::Component::reads) says.
+    /// Nothing unless this says otherwise.
+    fn reads(&self, query: &str, arguments: &Arguments, on: &mut ActsOn) {
+        let _ = (query, arguments, on);
     }
 
     /// Inputs that last as long as the state says. None unless this says
@@ -198,6 +214,12 @@ impl<T: Model> Shared<T> {
         self.0.id
     }
 
+    /// The model, for the runtime of an app that it was made before.
+    #[cfg(feature = "testing")]
+    pub(crate) fn untyped(&self) -> Rc<dyn AnyModel> {
+        Rc::clone(&self.0) as _
+    }
+
     /// The model, for a change outside its own `run`: a document's edit,
     /// which the runtime is told of apart.
     ///
@@ -261,6 +283,7 @@ pub(crate) trait AnyModel: 'static {
     fn command_state(&self, command: &dyn AnyCommand) -> CommandState;
     fn describe(&self, command: &dyn AnyCommand) -> Option<Text>;
     fn acts_on(&self, command: &dyn AnyCommand, on: &mut ActsOn);
+    fn reads(&self, query: &str, arguments: &Arguments, on: &mut ActsOn);
     fn offering(&self) -> Offering;
     /// Calls `look` with the model itself.
     fn look(&self, look: &mut dyn FnMut(&dyn Any));
@@ -269,6 +292,9 @@ pub(crate) trait AnyModel: 'static {
     fn trim(&self, level: TrimLevel);
     /// The commands of its group a key reaches without an offer.
     fn keyed(&self) -> Vec<crate::command::ErasedKeyed>;
+
+    /// The group's commands that take a value a query lists.
+    fn asked(&self) -> Vec<crate::command::ErasedAsked>;
     /// The type of its command group, which a test's `run` is sent by.
     fn group(&self) -> std::any::TypeId;
     /// Whether it can take a client's call ([`Model::ready`]).
@@ -341,6 +367,10 @@ impl<T: Model> AnyModel for ModelCell<T> {
         }
     }
 
+    fn reads(&self, query: &str, arguments: &Arguments, on: &mut ActsOn) {
+        self.state().reads(query, arguments, on);
+    }
+
     fn offering(&self) -> Offering {
         let mut declare = Declare::of_type();
         T::declare(&mut declare);
@@ -361,6 +391,10 @@ impl<T: Model> AnyModel for ModelCell<T> {
 
     fn keyed(&self) -> Vec<crate::command::ErasedKeyed> {
         crate::command::erased_keyed::<T::Command>()
+    }
+
+    fn asked(&self) -> Vec<crate::command::ErasedAsked> {
+        crate::command::erased_asked::<T::Command>()
     }
 
     fn start(&self, core: CxCore) -> CxCore {

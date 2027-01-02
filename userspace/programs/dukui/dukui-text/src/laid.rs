@@ -277,7 +277,7 @@ impl Laid {
     }
 
     /// Draws the text likewise, with each of `parts`, byte ranges of the
-    /// text, in the color beside it. Where two overlap the first one counts.
+    /// text in order and apart, in the color beside it.
     pub fn paint_parts(
         &self,
         painter: &mut Painter<'_>,
@@ -286,22 +286,35 @@ impl Laid {
         parts: &[(Range<usize>, Color)],
         antialias: Antialias,
     ) {
-        let places: Vec<(usize, Rect, Color)> = parts
-            .iter()
-            .flat_map(|(range, color)| {
-                let places = self.stretches(range.clone()).into_iter();
-                places.map(|(line, rect)| (line, rect, *color))
-            })
-            .collect();
+        // The stretches of clusters in one color, line by line and left to
+        // right, as the clusters are.
+        let mut places: Vec<(usize, f64, f64, Color)> = Vec::new();
+        for cell in &self.cells {
+            let at = parts.partition_point(|(range, _)| range.end <= cell.range.start);
+            let part = parts.get(at).filter(|(range, _)| range.start < cell.range.end);
+            let Some((_, color)) = part else { continue };
+            let right = cell.x + cell.width;
+            match places.last_mut() {
+                // Cells meet where the one before ends, give or take the
+                // rounding of `f32` pens.
+                Some((line, _, end, last))
+                    if *line == cell.line && last == color && (*end - cell.x).abs() < 1e-3 =>
+                {
+                    *end = right;
+                }
+                _ => places.push((cell.line, cell.x, right, *color)),
+            }
+        }
         for (run, at) in &self.runs {
             // A run stands on the baseline of its line.
-            let is_its = |&line: &usize| (self.lines[line].baseline - at.y).abs() < 1.0;
-            let here: Vec<_> = places.iter().filter(|(line, ..)| is_its(line)).collect();
+            let line = self.lines.partition_point(|line| line.baseline < at.y - 1.0);
+            let first = places.partition_point(|(of, ..)| *of < line);
+            let here = &places[first..places.partition_point(|(of, ..)| *of <= line)];
             let of = |glyph: &Glyph| {
                 // Half a point in, for what stands on the edge of two.
                 let x = at.x + f64::from(glyph.x) + 0.5;
-                let place = here.iter().find(|(_, rect, _)| rect.left() <= x && x < rect.right());
-                place.map_or(color, |(.., color)| *color)
+                let place = here.get(here.partition_point(|(_, _, right, _)| *right <= x));
+                place.filter(|(_, left, ..)| *left <= x).map_or(color, |(.., color)| *color)
             };
             let by = Vector::new(origin.x + at.x, origin.y + at.y);
             painter.transform(Transform::translate(by), |painter| {
@@ -338,7 +351,12 @@ impl Laid {
     /// line.
     fn stretches(&self, range: Range<usize>) -> Vec<(usize, Rect)> {
         let mut rects: Vec<(usize, Rect)> = Vec::new();
-        for cell in &self.cells {
+        // The cells are in the order of their lines, and those are in the
+        // order of the text: a text of many links asks for each of them.
+        let first = self.lines.partition_point(|line| line.range.end <= range.start);
+        let first = self.cells.partition_point(|cell| cell.line < first);
+        let within = |cell: &&Cell| self.lines[cell.line].range.start < range.end;
+        for cell in self.cells[first..].iter().take_while(within) {
             if cell.range.start >= range.end || range.start >= cell.range.end {
                 continue;
             }

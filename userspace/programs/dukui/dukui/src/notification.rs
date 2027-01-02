@@ -278,6 +278,8 @@ pub(crate) struct Notice {
     pub(crate) body: Option<Text>,
     pub(crate) key: Option<NotificationKey>,
     pub(crate) thread: Option<NotificationKey>,
+    /// The ID that the app's manifest has for its kind.
+    pub(crate) kind: Option<String>,
     pub(crate) at: NotifyAt,
     pub(crate) repeat: Option<Recurrence>,
     pub(crate) urgency: Urgency,
@@ -309,6 +311,7 @@ impl<C: Commands> Notification<C> {
                 body: None,
                 key: None,
                 thread: None,
+                kind: None,
                 at: NotifyAt::Now,
                 repeat: None,
                 urgency: Urgency::Normal,
@@ -345,6 +348,18 @@ impl<C: Commands> Notification<C> {
     #[must_use]
     pub fn thread(mut self, key: impl Into<NotificationKey>) -> Self {
         self.notice.thread = Some(key.into());
+        self
+    }
+
+    /// Which of the app's kinds of notices it is, by the ID that `notices` of
+    /// `bundle.toml` has for it, such as `"reminder"`. The person turns each
+    /// kind off by itself in Settings, on the page of the app, and a
+    /// notification of one that is off does not come. One without a kind is
+    /// held by what they chose for the app as a whole. An ID that is not one
+    /// word of lowercase letters, digits and `-` is refused.
+    #[must_use]
+    pub fn kind(mut self, id: impl Into<String>) -> Self {
+        self.notice.kind = Some(id.into());
         self
     }
 

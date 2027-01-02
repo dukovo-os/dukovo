@@ -42,7 +42,7 @@ use dukui_text::{Laid, TextAlign, TextStyle};
 use dukui_tokens::Token as Ink;
 
 use super::frame::{NATURAL_WIDTH, NoteKind, Notes, PAD_X, PAD_Y, ink, paint_box};
-use super::input::{Input, Outcome, PASTE_CUT, PASTE_MOST, Rules};
+use super::input::{Input, Outcome, PASTE_CUT, PASTE_MOST, Plain, Rules};
 use super::suggestions::{
     Keyed, Offered, Suggesting, Suggestion, SuggestionSource, SuggestionsAsk, source_of_tokens,
 };
@@ -853,7 +853,7 @@ impl<K: Clone + PartialEq + From<String> + 'static> AnyWidget for TokenWidget<K>
                     painter,
                     outer,
                     ink(cx, self.shown.available),
-                    &[],
+                    &Plain,
                     self.focused && self.selected.is_none(),
                 ),
             }

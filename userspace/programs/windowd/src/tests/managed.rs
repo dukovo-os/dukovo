@@ -777,7 +777,7 @@ fn the_window_menu_does_what_the_buttons_do_and_has_the_keys_move_and_resize() {
     world.shows_menu(&menu(false), Some(1), under_bar);
     world.tap(KEY_UP);
     world.settle();
-    world.shows_menu(&menu(false), Some(14), under_bar);
+    world.shows_menu(&menu(false), Some(15), under_bar);
     for _ in 0..4 {
         world.tap(KEY_DOWN);
     }
@@ -1018,8 +1018,8 @@ fn a_look_of_other_sizes_lays_each_frame_out_again_and_a_window_that_fills_is_dr
     std::fs::write(themes.join("tall.toml"), "bar = 44\n").unwrap();
     let places = Places {
         themes: vec![themes.clone()],
-        pointers: Vec::new(),
-        fonts: "/no/fonts/here".into(),
+        fonts: vec!["/no/fonts/here".into()],
+        ..Places::default()
     };
     let dress_in = |world: &mut World, looks: &Looks| {
         let (dress, _) = world.desktop.dress().as_set(looks, &places);

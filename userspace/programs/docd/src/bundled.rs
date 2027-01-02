@@ -95,6 +95,16 @@ impl Bundled {
         self.ask_with(&openers::all_request(At::Desktop), openers::read)
     }
 
+    /// The lines that apps add to the menu of files (ADR 1291), by the kinds
+    /// of the files.
+    ///
+    /// # Errors
+    ///
+    /// As [`Bundled::openers`]'s.
+    pub fn file_lines(&self) -> io::Result<Vec<Openers>> {
+        self.ask_with(&format!("{}\n", openers::LINES), openers::read_lines)
+    }
+
     /// The IDs of the apps that the person can run.
     ///
     /// # Errors

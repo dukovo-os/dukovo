@@ -194,7 +194,8 @@ fn off_and_on(vm: &mut Vm) -> Result<(), String> {
 /// and her session once she is back in it.
 fn beyond_sessiond(vm: &mut Vm, alice: u64) -> Result<(), String> {
     vm.type_text("elevate service sessiond restart\n")?;
-    vm.expect(&format!("sessiond: the screens show the prompt of session {alice}"))?;
+    // The reader may say it before sessiond says that it shows.
+    vm.expect_ahead(&format!("sessiond: the screens show the prompt of session {alice}"))?;
     said(vm, "Terminal wants to run a command as administrator")?;
     vm.type_text(&format!("{ALICE_PASSWORD}\n"))?;
     said(vm, "Choose who signs in")?;

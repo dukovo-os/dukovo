@@ -23,8 +23,8 @@ use window_protocols::client::{
 };
 use window_protocols::shell::{MANAGER, manager};
 
-pub use window_protocols::client::{Lies, PictureOf, Pictured, SurfaceTold as PanelTold};
-pub use window_protocols::shell::{Backdrop, Keyboard, Layer};
+pub use window_protocols::client::{Boxed, Lies, PictureOf, Pictured, SurfaceTold as PanelTold};
+pub use window_protocols::shell::{Backdrop, Keyboard, Layer, When};
 
 use crate::{Area, Client, Outcome, Role, Told};
 
@@ -221,10 +221,25 @@ impl Client {
     ///
     /// When there is no such screen, or the window server is gone.
     pub fn make_panel(&mut self, screen: usize, layer: Layer, lies: Lies) -> Outcome<usize> {
+        self.make_panel_named(screen, layer, lies, "panel")
+    }
+
+    /// Makes a panel as [`Client::make_panel`] does, with this name.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::make_panel`].
+    pub fn make_panel_named(
+        &mut self,
+        screen: usize,
+        layer: Layer,
+        lies: Lies,
+        name: &str,
+    ) -> Outcome<usize> {
         self.be_the_desktop()?;
         let surface = self.plain_surface()?;
         let output = self.output(screen)?;
-        let object = self.desk()?.surface(&surface.id(), &output.id(), layer, "panel")?;
+        let object = self.desk()?.surface(&surface.id(), &output.id(), layer, name)?;
         object.lie(lies)?;
         let (view, clock, accessible, part) = (None, None, None, None);
         let (told, shown) = (Vec::new(), Vec::new());
@@ -312,6 +327,18 @@ impl Client {
         self.sent()
     }
 
+    /// Starts a drag of `text` in each of `kinds` from the panel `number`, with
+    /// the press on it that the program heard last.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::drag`], and when there is no such panel.
+    pub fn drag_panel(&mut self, number: usize, kinds: &[&str], text: &str) -> Outcome {
+        let origin = self.panel(number)?.surface.clone();
+        let serial = self.told.pressed.unwrap_or(0);
+        self.drag_all(&origin, (kinds, text), None, serial)
+    }
+
     /// The number of each window there is, in the order the window server
     /// has them.
     ///
@@ -339,6 +366,17 @@ impl Client {
         let windows = self.desk.windows.as_ref().ok_or("the windows were not asked for")?;
         self.panel_object(number)?.show(pictures, windows)?;
         self.sent()
+    }
+
+    /// Leaves `boxes` of the panel `number` out of pictures, and no others,
+    /// and commits it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::commit_panel`].
+    pub fn leave_out_of_panel(&mut self, number: usize, boxes: &[(Boxed, When)]) -> Outcome {
+        self.panel_object(number)?.leave_out(boxes)?;
+        self.commit_panel(number)
     }
 
     /// Asks when to draw the panel `number` next, and commits it

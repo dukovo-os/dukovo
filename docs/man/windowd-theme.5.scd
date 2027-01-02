@@ -373,6 +373,41 @@ rests on it:
 *shadow-rows*, *shadow*
 	The shadow under it.
 
+# TABS
+
+*[tabs]* is the bar of tabs in the title bar of a frame that several
+windows of a program share (*windowd*(1), *TABS*):
+
+*height*, *radius*, *widest*, *least*, *between*
+	How high a tab is, how round its upper corners, how wide it is at the
+	most, and at the least before arrows lead to those that do not fit,
+	and the room between two.
+
+*room*, *gap*, *icon-side*, *sign*, *stroke-tenths*
+	The room at a tab's sides and between the things in it, the sides of
+	the icon and of the plate behind a cross, the plus and an arrow, and
+	the thickness of their strokes in tenths of a pixel.
+
+*dot*, *edited*
+	How wide the dot of changes not saved is, and its color.
+
+*front*, *front-line*, *top-rows*, *top*
+	The tab that shows: its fill, its line, and how many rows along its
+	top are in a color of their own.
+
+*other*, *line*, *lit*
+	The fill and the line of the other tabs, and the fill of one under the
+	pointer.
+
+*sign-lit*, *sign-pressed*, *sign-line*, *sign-pressed-ink*
+	The plate of a sign under the pointer and of a pressed one, the line of
+	both, and the strokes of a pressed one if the title's color does not
+	read there.
+
+*mark-width*, *mark*, *outline*
+	The line that shows where a dragged tab goes, and the dashes around the
+	window that it makes.
+
 # THE LEVEL
 
 *[level]* is the box shown near the bottom of a screen for a moment when
@@ -480,6 +515,12 @@ written as a dotted key, with a value of the kind it has:
 	purple, pink, brown and gray. Each keeps a contrast of 3:1 with every
 	ground of its scheme, so a scheme gives its own lightness for each.
 
+*series.1* to *series.8*
+	The colors of a chart's series, in the order the chart names them. A
+	ninth series begins again with the first. Each keeps a contrast of 3:1
+	with every ground of its scheme; the high-contrast scheme has three
+	colors, repeated, since each series has a shape and a dash of its own.
+
 *elevation.dialog*
 	The shadow of a dialog: a list of tables with *dx*, *dy*, *blur*,
 	*spread* and *color*, which is empty for a shadow it does not have.
@@ -516,7 +557,8 @@ a theme leaves out has the built-in theme's value.
 	*family*, the family the desktop's words are set in, and
 	*fallback*, a list of families tried after it, in their order, for
 	a letter it lacks, before any other installed font. The fonts are
-	the files under _/system/resources/fonts_. *"Noto Sans"* in the
+	the files under _/system/resources/fonts_, and those of installed
+	bundles for a script these do not write. *"Noto Sans"* in the
 	built-in theme (ADR 0873). Without the family the desktop writes
 	in the consoles' letters and says so.
 

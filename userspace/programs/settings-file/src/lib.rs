@@ -23,12 +23,16 @@
 //!   their country until they choose.
 //! - [`before`] remembers the theme that high contrast replaces and the size
 //!   that "Larger text" off leaves, for whatever turns them back.
+//! - [`lately`] notes who changed which key from what to what, and puts a
+//!   change back while nobody changed the key since.
 //! - [`keys`] is the one reader of what a person set of the desktop's
 //!   keys, for the window server and for whatever shows a key.
 //! - [`screens`] is where windowd.json's `screens` and `layouts` put the
 //!   screens on the desktop.
 //! - [`hours`] says when hours of the day that a file names begin and end,
 //!   by the clock on the wall.
+//! - [`updates`] and [`went_out`] are no settings, but what the system's
+//!   services write down and Settings and the desktop show.
 //!
 //! The crate prints nothing: what goes wrong is returned in words for the
 //! person, with the file's name, and the program says it (`log windowd`
@@ -45,10 +49,13 @@ pub mod files;
 pub mod hours;
 pub mod keys;
 mod laid;
+pub mod lately;
 mod reading;
 pub mod region;
 pub mod screens;
+pub mod updates;
 mod watched;
+pub mod went_out;
 pub mod windows;
 
 pub use edit::{with, without};

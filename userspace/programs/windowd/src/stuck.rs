@@ -21,6 +21,12 @@
 //! The box of an elevated program's window has Wait alone: what runs as the
 //! administrator is not the person's to end from the desktop.
 //!
+//! A program that a signal stopped, as System monitor pauses one, does not
+//! answer either ([`stands_still`]): the box says that it is paused and has
+//! **Go on**, which only the person's press sends. In a screen session authd
+//! has all of the program's processes go on, as it would end them. Go on
+//! takes the box away and leaves the window open.
+//!
 //! When the program answers after all, the box goes and its window is asked
 //! to close as any other is.
 
@@ -47,14 +53,22 @@ const UNTITLED: &str = "Window";
 
 /// What the person can do, and what of an elevated program.
 const WHAT: &str = "You can wait, or end it. Unsaved work in it is lost.";
+const PAUSED: &str = "Go on has it run again. If you end it, unsaved work in it is lost.";
 const ELEVATED: &str = "It runs as administrator. End it from a terminal.";
 
 /// The buttons, in their order: Wait is the default.
 const BUTTONS: [Button<'static>; 2] =
     [Button { words: "Wait", off: false }, Button { words: "End it", off: false }];
 
+/// Those of a paused program.
+const PAUSED_BUTTONS: [Button<'static>; 3] =
+    [BUTTONS[0], Button { words: "Go on", off: false }, BUTTONS[1]];
+
 /// The place of Wait among them.
 const WAIT: usize = 0;
+
+/// The most processes of one program that go on.
+const TREE_MOST: usize = 256;
 
 /// A second, in nanoseconds.
 const SECOND_NS: u64 = 1_000_000_000;
@@ -92,6 +106,28 @@ impl Stuck {
     }
 }
 
+/// Has `program` and what of its account runs below it go on, in a desktop
+/// with no sessiond to have it done.
+///
+/// # Errors
+///
+/// Why it does not, in words that go after its name.
+pub fn go_on(program: Stuck) -> Result<(), String> {
+    let all = processes::processes().map_err(|_| "the processes cannot be read")?;
+    let mut tree = vec![program.process];
+    let mut next = 0;
+    while let Some(&parent) = tree.get(next) {
+        let below = all.iter().filter(|p| p.parent == parent && p.user == program.user);
+        tree.extend(below.map(|p| p.number).filter(|&number| number != parent));
+        tree.truncate(TREE_MOST);
+        next += 1;
+    }
+    for process in tree {
+        signal_by(Stuck { process, ..program }, |number| process::kill(number, libc::SIGCONT))?;
+    }
+    Ok(())
+}
+
 /// Ends `program` at once, in a desktop with no sessiond to have it done.
 /// The number is its process's alone: none is used twice while the machine
 /// runs.
@@ -100,11 +136,11 @@ impl Stuck {
 ///
 /// Why it is not ended, in words that go after its name.
 pub fn end(program: Stuck) -> Result<(), String> {
-    end_by(program, |number| process::kill(number, libc::SIGKILL))
+    signal_by(program, |number| process::kill(number, libc::SIGKILL))
 }
 
-/// As [`end`], with `kill` for the kill itself.
-fn end_by(program: Stuck, kill: impl FnOnce(i32) -> io::Result<()>) -> Result<(), String> {
+/// As [`end`], with `kill` for the signal itself.
+fn signal_by(program: Stuck, kill: impl FnOnce(i32) -> io::Result<()>) -> Result<(), String> {
     if let Some(why) = program.refused(u64::from(std::process::id()), process::euid()) {
         return Err(why.to_owned());
     }
@@ -120,6 +156,8 @@ fn end_by(program: Stuck, kill: impl FnOnce(i32) -> io::Result<()>) -> Result<()
 pub enum Choice {
     /// To wait.
     Wait,
+    /// To have the paused program go on.
+    GoOn,
     /// To end the program.
     End,
 }
@@ -144,12 +182,20 @@ fn since(passed_ns: u64) -> String {
     }
 }
 
+/// Whether the process stands still by a signal, as the kernel says.
+pub fn stands_still(process: u64) -> bool {
+    processes::process(process).is_ok_and(|it| it.run == "stopped")
+}
+
 /// What the box says of the program of the window `name`, which is
-/// `elevated` or not and has not answered `since`.
-fn said_of<'a>(name: &'a str, elevated: bool, since: &'a str) -> Said<'a> {
-    let (what, buttons) =
-        if elevated { (ELEVATED, &BUTTONS[..=WAIT]) } else { (WHAT, &BUTTONS[..]) };
-    Said { name, what, since, buttons }
+/// `elevated` or not and `paused` or not, and has not answered `since`.
+fn said_of<'a>(name: &'a str, (elevated, paused): (bool, bool), since: &'a str) -> Said<'a> {
+    let (what, buttons) = match (elevated, paused) {
+        (true, _) => (ELEVATED, &BUTTONS[..=WAIT]),
+        (false, true) => (PAUSED, &PAUSED_BUTTONS[..]),
+        (false, false) => (WHAT, &BUTTONS[..]),
+    };
+    Said { name, paused, what, since, buttons }
 }
 
 /// The box on the desktop.
@@ -159,7 +205,8 @@ pub struct Sheet {
     window: Window,
     /// The window's name.
     name: String,
-    elevated: bool,
+    /// Whether its program is elevated, and whether it is paused.
+    kind: (bool, bool),
     /// What it says of the time, and when that is next another.
     since: String,
     due_ns: u64,
@@ -173,19 +220,20 @@ pub struct Sheet {
 }
 
 impl Sheet {
-    /// The box over `window`, called `name`, whose frame is `frame`: in the
-    /// frame's middle, as near to that as leaves it whole on `screen`. The
-    /// program has not answered for `passed_ns`.
+    /// The box over `window`, called `name`, of a program of `kind`, elevated
+    /// and paused or not, whose frame is `frame`: in the frame's middle, as
+    /// near to that as leaves it whole on `screen`. The program has not
+    /// answered for `passed_ns`.
     pub fn over_window(
         dress: &Dress,
-        (window, name, elevated): (Window, &str, bool),
+        (window, name, kind): (Window, &str, (bool, bool)),
         frame: Rectangle<i32, Logical>,
         (screen, zoom): On,
         passed_ns: u64,
     ) -> Sheet {
         let name = if name.is_empty() { UNTITLED } else { name };
         let since = since(passed_ns);
-        let placed = drawn::place(&dress.theme, &*dress.letters, &said_of(name, elevated, &since));
+        let placed = drawn::place(&dress.theme, &*dress.letters, &said_of(name, kind, &since));
         let within =
             |at: i32, size: i32, from: i32, room: i32| at.min(from + room - size).max(from);
         let size = placed.size;
@@ -198,7 +246,7 @@ impl Sheet {
         let mut sheet = Sheet {
             window,
             name: name.to_owned(),
-            elevated,
+            kind,
             since,
             due_ns: 0,
             at,
@@ -217,7 +265,7 @@ impl Sheet {
     }
 
     fn said(&self) -> Said<'_> {
-        said_of(&self.name, self.elevated, &self.since)
+        said_of(&self.name, self.kind, &self.since)
     }
 
     fn draw(&mut self, dress: &Dress) {
@@ -281,16 +329,18 @@ impl Sheet {
         another
     }
 
-    fn choice(spot: Spot) -> Choice {
+    fn choice(&self, spot: Spot) -> Choice {
         match spot {
             Spot::Close | Spot::Button(WAIT) => Choice::Wait,
+            // Only a paused program's box has a third button, between them.
+            Spot::Button(at) if at + 1 < self.said().buttons.len() => Choice::GoOn,
             Spot::Button(_) => Choice::End,
         }
     }
 
     /// What a press at the place `at` of the desktop chooses.
     pub fn choice_at(&self, at: Point<f64, Logical>) -> Option<Choice> {
-        self.spot_at(at).map(Sheet::choice)
+        self.spot_at(at).map(|spot| self.choice(spot))
     }
 
     /// A key of Linux code `code` went down, with Shift held or not.
@@ -299,7 +349,7 @@ impl Sheet {
             KEY_ESC => return Pressed::Chose(Choice::Wait),
             KEY_ENTER | KEY_KPENTER | KEY_SPACE => {
                 let keyed = self.lit.keyed.unwrap_or(Spot::Button(WAIT));
-                return Pressed::Chose(Sheet::choice(keyed));
+                return Pressed::Chose(self.choice(keyed));
             }
             KEY_LEFT | KEY_UP => true,
             KEY_RIGHT | KEY_DOWN => false,
@@ -328,7 +378,7 @@ impl Sheet {
             keyed: self.lit.keyed == Some(Spot::Button(at)),
         });
         Reads {
-            title: format!("{} is not answering", self.name),
+            title: format!("{}{}", self.name, said.title()),
             what: said.what,
             buttons: buttons.collect(),
         }
@@ -381,7 +431,7 @@ mod tests {
         let own = Stuck { user: process::euid(), ..PROGRAM };
         let mut killed = None;
         assert_eq!(
-            end_by(own, |number| {
+            signal_by(own, |number| {
                 killed = Some(number);
                 Ok(())
             }),
@@ -389,15 +439,15 @@ mod tests {
         );
         assert_eq!(killed, Some(70));
         let fails = |code| move |_| Err(io::Error::from_raw_os_error(code));
-        assert_eq!(end_by(own, fails(libc::ESRCH)), Err("it is not running".to_owned()));
+        assert_eq!(signal_by(own, fails(libc::ESRCH)), Err("it is not running".to_owned()));
         let barred = "the system does not let this desktop end it".to_owned();
-        assert_eq!(end_by(own, fails(libc::EPERM)), Err(barred));
+        assert_eq!(signal_by(own, fails(libc::EPERM)), Err(barred));
         // A number no process can have, and a program that is refused, reach
         // no kill.
         let never = |_| panic!("it was signaled");
         let past = Stuck { process: u64::MAX, ..own };
-        assert_eq!(end_by(past, never), Err("it is not running".to_owned()));
-        assert!(end_by(Stuck { desktop: true, ..own }, never).is_err());
+        assert_eq!(signal_by(past, never), Err("it is not running".to_owned()));
+        assert!(signal_by(Stuck { desktop: true, ..own }, never).is_err());
     }
 
     #[test]

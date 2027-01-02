@@ -59,6 +59,31 @@ fn receipt<C: 'static>(weight: u64, paid: f64) -> Element<C> {
 }
 // ANCHOR_END: formats
 
+/// Says what is about to be lost, by the name of the disk.
+struct Erasing(&'static str);
+
+#[derive(Commands)]
+#[commands(prefix = "erasing")]
+enum ErasingCommand {}
+
+impl Component for Erasing {
+    type Command = ErasingCommand;
+
+    fn view(&self) -> Element<ErasingCommand> {
+        text(t!("erase", disk = Text::data(self.0))).into_element()
+    }
+
+    fn run(&mut self, command: ErasingCommand, _cx: &mut Cx<Self>) {
+        match command {}
+    }
+}
+
+#[test]
+fn a_mark_is_no_part_of_the_words_and_a_name_makes_none() {
+    let mut app = TestApp::showing(Erasing("<b>"));
+    app.expect(Role::Label, "This erases all of \u{2068}<b>\u{2069}.");
+}
+
 struct Receipt;
 
 #[derive(Commands)]

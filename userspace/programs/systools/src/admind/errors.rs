@@ -754,7 +754,7 @@ mod tests {
             ),
             (Attempt::Code, "that code is not right", Kind::WrongCode),
             (Attempt::Code, "that code was used already: give the app's next one", Kind::WrongCode),
-            (Attempt::Code, "unlocking takes the app's 6 digits", Kind::WrongCode),
+            (Attempt::Code, "this takes the 6 digits of the app's code", Kind::WrongCode),
             (Attempt::Code, "authd cannot write /system/state/authd", Kind::Refused),
             (
                 Attempt::Passkey,

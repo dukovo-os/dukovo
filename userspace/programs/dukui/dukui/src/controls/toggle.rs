@@ -1,16 +1,18 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! `toggle(value, make)`: a check box, `.switch()` or `.as_button()`
-//! (sections 10.1 and 12).
+//! `toggle(value, make)`: a check box, `.switch()`, `.as_button()` or
+//! `.as_option()` (sections 10.1 and 12). `.bare()` leaves the label of the
+//! first two to what stands beside them.
 //!
 //! The control shows the value it is given and keeps none of its own: when
 //! the person changes it, the command `make` gave for the value that
 //! shows is sent with the other value in its value field, and the view
 //! that follows shows what the state holds. A switch is a rounded track
 //! that fills blue when on, with a glossy thumb; a toggle button stays
-//! pressed while it is on, in the pressed-button colors. Where the room is too
-//! narrow for the label of a check box or a switch, the label wraps.
+//! pressed while it is on, in the pressed-button colors; an option is round
+//! at its ends and filled while it is on. Where the room is too narrow for the
+//! label of a check box or a switch, the label wraps.
 
 use std::any::Any;
 use std::marker::PhantomData;
@@ -26,13 +28,14 @@ use dukui_text::{Laid, TextStyle};
 use dukui_tokens::Token;
 
 use super::look::{
-    Emphasis, Face, Shown, Touch, button_face, control_height, face_ink, from_start, paint_on_face,
-    same_act, two_stops,
+    Emphasis, Face, LookState, Shown, Touch, at_start, button_face, control_height, face_ink,
+    from_start, option_face, option_height, paint_icon, paint_on_face, same_act, two_stops,
 };
 use crate::access::{self, Action, Role, State};
 use crate::command::{Commands, SetsValue, Uses};
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt, Node};
 use crate::render::{Paint, Painter};
+use crate::style::Outline;
 use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Focus, Handled, LayoutCx, PaintCx,
     UpdateCx,
@@ -45,6 +48,8 @@ enum Look {
     Check,
     Switch,
     Button,
+    /// A round one, which says how the button beside it does its work.
+    Option,
     /// A button that is pressed while its popover is up.
     Opener,
 }
@@ -61,12 +66,23 @@ const THUMB_INSET: f64 = 2.0;
 /// Room between a label and the box or the switch beside it.
 pub(super) const GAP: f64 = 5.0;
 
+/// The least side of what a press on a toggle without its label counts in.
+const TARGET: f64 = 24.0;
+
+/// Room between a button's edge and what it shows, and between an option's icon
+/// and its words, and how large that icon is.
+const PADDING: f64 = 10.0;
+const ICON_GAP: f64 = 4.0;
+const ICON: f64 = 12.0;
+
 /// A toggle, as `toggle(value, make)` makes it.
 pub struct Toggle<C, G> {
     value: bool,
     command: G,
     other: G,
     look: Look,
+    /// Whether what stands beside it says what it is for, in place of a label.
+    bare: bool,
     content: Option<Rc<Node>>,
     /// Where the app's code made it.
     made: MadeAt,
@@ -96,6 +112,7 @@ where
         command,
         other,
         look: Look::Check,
+        bare: false,
         content: None,
         made: MadeAt::here(),
         _commands: PhantomData,
@@ -111,10 +128,31 @@ impl<C, G: Commands> Toggle<C, G> {
         self
     }
 
+    /// Shows the check box or the switch without its label, for a column of
+    /// them whose lines say what each is for. The label stays its name for a
+    /// screen reader, so give it one of its own with `.accessible_name(..)`
+    /// where several lines have the same command. A press counts all around
+    /// the box, in a square that a finger hits.
+    #[must_use]
+    pub fn bare(mut self) -> Toggle<C, G> {
+        self.bare = true;
+        self
+    }
+
     /// Shows a button that stays pressed while the value is on.
     #[must_use]
     pub fn as_button(mut self) -> Toggle<C, G> {
         self.look = Look::Button;
+        self
+    }
+
+    /// Shows an option of what a button beside it does, such as what a
+    /// picture is taken of beside **Take it**: round at its ends and filled
+    /// while the value is on, so that the square button stands out as the one
+    /// that acts. The command's icon, if it has one, stands before the label.
+    #[must_use]
+    pub fn as_option(mut self) -> Toggle<C, G> {
+        self.look = Look::Option;
         self
     }
 
@@ -124,8 +162,8 @@ impl<C, G: Commands> Toggle<C, G> {
         self
     }
 
-    /// Shows `element` in a toggle button in place of the label, which
-    /// stays the button's name.
+    /// Shows `element` in a toggle button or an option in place of the label,
+    /// which stays its name.
     #[must_use]
     pub fn content(mut self, element: impl IntoElement<C>) -> Toggle<C, G> {
         self.content = Some(element.into_element().node);
@@ -142,9 +180,12 @@ impl<C: Uses<G>, G: Commands> IntoElement<C> for Toggle<C, G> {
             shown: Act::new(Rc::new(self.command), route),
             change: Act::new(Rc::new(self.other), route),
             look: self.look,
+            bare: self.bare,
         };
+        let is_option = kind.look == Look::Option;
         let children = self.content.into_iter().map(Element::from_rc).collect();
-        Element::new(Kind::Widget(Rc::new(kind)), children, false).made(made)
+        let element = Element::new(Kind::Widget(Rc::new(kind)), children, false).made(made);
+        if is_option { element.modified(|m| m.ring = Some(Outline::Capsule)) } else { element }
     }
 }
 
@@ -156,6 +197,8 @@ pub(crate) struct ToggleKind {
     /// The command with the other value, which a change sends.
     change: Act,
     look: Look,
+    /// Whether what stands beside it says what it is for, in place of a label.
+    bare: bool,
 }
 
 impl ElementKind for ToggleKind {
@@ -187,6 +230,8 @@ struct ToggleWidget {
     shown: Shown,
     touch: Touch,
     text: Option<Arc<Laid>>,
+    /// The icon before an option's label, if the set has it.
+    icon_shown: Option<&'static str>,
     has_content: bool,
     /// Where the label's left edge sits from the start edge, and where the
     /// indicator does.
@@ -204,6 +249,7 @@ impl ToggleWidget {
             shown: Shown { available: true, reason: None },
             touch: Touch::default(),
             text: None,
+            icon_shown: None,
             has_content: false,
             label_at: 0.0,
             indicator_at: 0.0,
@@ -219,14 +265,26 @@ impl ToggleWidget {
         self.shown = Shown::of(env, &self.kind.change);
     }
 
+    /// The icon that stands before the label: an option's alone.
+    fn icon(&self) -> Option<&'static str> {
+        let icon = || self.kind.shown.command.attributes().menu_icon();
+        (self.kind.look == Look::Option).then(icon).flatten()
+    }
+
     fn lay_out_button(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
-        let height = control_height(cx.inherited.tokens, cx.control_size());
-        let least = cx.token_size("control-size.button-width");
+        let (tokens, size) = (cx.inherited.tokens, cx.control_size());
+        let (height, least, style) = if self.kind.look == Look::Option {
+            (option_height(tokens, size), 0.0, TextStyle::caption())
+        } else {
+            let least = cx.token_size("control-size.button-width");
+            (control_height(tokens, size), least, TextStyle::body())
+        };
+        let around = 2.0 * PADDING;
         self.has_content = cx.len() > 0;
         if self.has_content {
-            let inner = Size::new((room.max.width - 20.0).max(0.0), height);
+            let inner = Size::new((room.max.width - around).max(0.0), height);
             let content = cx.measure(0, Constraints::loose(inner));
-            let size = room.fit(Size::new((content.width + 20.0).max(least), height));
+            let size = room.fit(Size::new((content.width + around).max(least), height));
             let at = Point::new(
                 ((size.width - content.width) / 2.0).max(0.0),
                 ((size.height - content.height) / 2.0).max(0.0),
@@ -234,9 +292,11 @@ impl ToggleWidget {
             cx.place(0, at, content);
             return size;
         }
-        let available = room.max.width.is_finite().then(|| (room.max.width - 20.0).max(0.0));
-        let laid = cx.line(&self.label, &TextStyle::body(), available);
-        let width = (laid.size().width + 20.0).max(least);
+        self.icon_shown = self.icon().filter(|name| cx.env().icons.get(name).is_some());
+        let around = around + self.icon_shown.map_or(0.0, |_| ICON + ICON_GAP);
+        let available = room.max.width.is_finite().then(|| (room.max.width - around).max(0.0));
+        let laid = cx.line(&self.label, &style, available);
+        let width = (laid.size().width + around).max(least);
         self.text = Some(laid);
         room.fit(Size::new(width, height))
     }
@@ -245,6 +305,12 @@ impl ToggleWidget {
         let switch = self.kind.look == Look::Switch;
         let indicator = if switch { TRACK } else { Size::new(BOX, BOX) };
         let row = cx.token_size("control-size.row");
+        if self.kind.bare {
+            let size = Size::new(indicator.width.max(TARGET), row.max(TARGET));
+            self.text = None;
+            self.indicator_at = ((size.width - indicator.width) / 2.0).round();
+            return room.fit(size);
+        }
         let available =
             room.max.width.is_finite().then(|| (room.max.width - indicator.width - GAP).max(0.0));
         let mut laid = cx.line(&self.label, &TextStyle::body(), available);
@@ -273,7 +339,9 @@ impl AnyWidget for ToggleWidget {
         let (label, available, reason) =
             (self.label.clone(), self.shown.available, self.shown.reason.clone());
         let (value, look) = (self.kind.value, self.kind.look);
-        let changed = !same_act(&kind.change, &self.kind.change) || kind.look != look;
+        let changed = !same_act(&kind.change, &self.kind.change)
+            || kind.look != look
+            || kind.bare != self.kind.bare;
         let value_changed = kind.value != value;
         self.kind = kind.clone();
         self.read(cx.env);
@@ -289,7 +357,7 @@ impl AnyWidget for ToggleWidget {
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
         match self.kind.look {
-            Look::Button | Look::Opener => self.lay_out_button(cx, room),
+            Look::Button | Look::Option | Look::Opener => self.lay_out_button(cx, room),
             Look::Check | Look::Switch => self.lay_out_row(cx, room),
         }
     }
@@ -303,6 +371,7 @@ impl AnyWidget for ToggleWidget {
         };
         painter.opacity(dim, |painter| match self.kind.look {
             Look::Button | Look::Opener => self.paint_button(cx, painter, bounds),
+            Look::Option => self.paint_option(cx, painter, bounds),
             Look::Check => self.paint_row(cx, painter, bounds, paint_check),
             Look::Switch => self.paint_row(cx, painter, bounds, paint_switch),
         });
@@ -334,7 +403,7 @@ impl AnyWidget for ToggleWidget {
         node.set_role(match self.kind.look {
             Look::Check => Role::CheckBox,
             Look::Switch => Role::Switch,
-            Look::Button => Role::ToggleButton,
+            Look::Button | Look::Option => Role::ToggleButton,
             Look::Opener => Role::PopupButton,
         });
         node.name_by_command(&*self.kind.shown.command);
@@ -358,7 +427,7 @@ impl AnyWidget for ToggleWidget {
         }
         if self.has_content {
             node.read_content_as_value();
-        } else {
+        } else if !self.kind.bare {
             node.show_name();
         }
         match &self.shown.reason {
@@ -394,6 +463,31 @@ impl ToggleWidget {
         laid.paint(painter, Point::new(x, top), face_ink(cx, face, true), Antialias::Gray);
     }
 
+    fn paint_option(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect) {
+        let touch = self.touch;
+        let state = LookState {
+            hovered: touch.hovered && self.shown.available,
+            pressed: touch.pressed && self.shown.available,
+            selected: self.kind.value,
+            ..LookState::default()
+        };
+        option_face(cx, painter, bounds, state);
+        if self.has_content {
+            cx.paint_children_of_item(cx.high_contrast() && state.selected, painter);
+            return;
+        }
+        let Some(laid) = &self.text else { return };
+        let before = self.icon_shown.map_or(0.0, |_| ICON + ICON_GAP);
+        let size = laid.size();
+        let start = ((bounds.width() - size.width - before) / 2.0).round().max(PADDING);
+        if let Some(icon) = self.icon_shown {
+            paint_icon(cx, painter, icon, at_start(bounds, cx.direction(), start, ICON));
+        }
+        let x = from_start(bounds, cx.direction(), start + before, size.width);
+        let top = bounds.top() + ((bounds.height() - size.height) / 2.0).round();
+        laid.paint(painter, Point::new(x, top), cx.item_ink(state), Antialias::Gray);
+    }
+
     /// Draws the label and the indicator `draw` makes, which are at the
     /// start and the end of the row in the order the look sets.
     fn paint_row(
@@ -403,15 +497,17 @@ impl ToggleWidget {
         bounds: Rect,
         draw: fn(&ToggleWidget, &PaintCx<'_>, &mut Painter<'_>, Rect),
     ) {
-        let Some(laid) = &self.text else { return };
         let direction = cx.direction();
-        let size = laid.size();
-        let x = from_start(bounds, direction, self.label_at, size.width);
-        let top = bounds.top() + ((bounds.height() - size.height) / 2.0).round();
-        let ink = if self.shown.available { Token::Text } else { Token::Muted };
-        // Beside a label of several lines the indicator is at the first one.
-        let below = laid.lines().last().map_or(0.0, |last| last.top).round();
-        laid.paint(painter, Point::new(x, top), cx.color(ink), Antialias::Gray);
+        let mut below = 0.0;
+        if let Some(laid) = &self.text {
+            let size = laid.size();
+            let x = from_start(bounds, direction, self.label_at, size.width);
+            let top = bounds.top() + ((bounds.height() - size.height) / 2.0).round();
+            let ink = if self.shown.available { Token::Text } else { Token::Muted };
+            laid.paint(painter, Point::new(x, top), cx.color(ink), Antialias::Gray);
+            // Beside a label of several lines the indicator is at the first one.
+            below = laid.lines().last().map_or(0.0, |last| last.top).round();
+        }
         let indicator = if self.kind.look == Look::Switch { TRACK } else { Size::new(BOX, BOX) };
         let left = from_start(bounds, direction, self.indicator_at, indicator.width);
         let place = Rect::new(

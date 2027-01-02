@@ -9,6 +9,7 @@ use super::choices::{Choices, Field, SOME_PAGES};
 use super::layout::{Parts, rule, standing};
 use super::{Cmd, Sheet, message};
 use crate::command::Uses;
+use crate::controls::look::Emphasis;
 use crate::controls::progress;
 use crate::dialog::{FrameKind, Press, framed, own_button};
 use crate::element::{Act, Element, IntoElement};
@@ -349,8 +350,8 @@ impl Sheet {
         // The fields of the choices would take the focus otherwise, and what
         // most people do here is save.
         let accept = accept.initial_focus();
-        let cancel =
-            own_button(Text::message("dukui-dialog-cancel"), Press::Act(own(Cmd::Cancel)), false);
+        let press = Press::Act(own(Cmd::Cancel));
+        let cancel = own_button(Text::message("dukui-dialog-cancel"), press, Emphasis::Plain);
         arrange(Arrangement::ButtonRow, vec![accept, cancel.key("cancel")]).width(Length::Fill)
     }
 }

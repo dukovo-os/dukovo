@@ -146,6 +146,13 @@ fn is_of_devices(folder: &str) -> bool {
         })
 }
 
+/// Whose place stands in the way of writing another text into the file at
+/// `path`; none when an administrator may.
+#[must_use]
+pub fn unwritable(path: &str, home: &str) -> Option<Keeper> {
+    keeper_in(path, home)
+}
+
 /// Whether `folder` is where the system's settings are, or in there. A
 /// program that can change a file in it can change the system.
 #[must_use]
@@ -199,7 +206,7 @@ pub fn in_the_way(act: &Act, item: &Item, home: &str) -> Option<Keeper> {
         Act::Rights(_) | Act::Share(_) | Act::Point(_) => {
             let is_whole = act.rights(&item.path).is_some_and(|rights| rights.inside);
             let inside = is_whole.then(|| closed(&item.path, home)).flatten();
-            keeper_in(&item.path, home).or(inside)
+            unwritable(&item.path, home).or(inside)
         }
         Act::Move | Act::Trash | Act::PutBack | Act::Delete => keeper(&item.path, home),
     };

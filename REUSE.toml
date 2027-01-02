@@ -77,6 +77,54 @@ path = "userspace/programs/fuzz/corpus/**"
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
+# Its two fonts, which are those of DukUI's text tests (below).
+[[annotations]]
+path = "userspace/programs/fuzz/corpus/font-file/*"
+SPDX-FileCopyrightText = [
+    "2022 Google Inc.",
+    "2022 The Noto Project Authors (https://github.com/notofonts/)",
+]
+SPDX-License-Identifier = "OFL-1.1"
+
+# The public test suites the Text editor's checks are held to, byte for
+# byte: nst/JSONTestSuite, toml-lang/toml-test and yaml/yaml-test-suite, each
+# under the MIT license beside it.
+[[annotations]]
+path = "userspace/programs/text/checks/tests/suites/json/**"
+SPDX-FileCopyrightText = "2016 Nicolas Seriot"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "userspace/programs/text/checks/tests/suites/toml/**"
+SPDX-FileCopyrightText = "2018 TOML authors"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "userspace/programs/text/checks/tests/suites/yaml/**"
+SPDX-FileCopyrightText = "2016-2020 Ingy döt Net"
+SPDX-License-Identifier = "MIT"
+
+# The schema the Text editor's golden words are checked against: JSON has no
+# comments.
+[[annotations]]
+path = "userspace/programs/text/checks/tests/words/schema.json"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
+# The JSON Schemas of Dukovo's own settings files, which the Text editor
+# checks them with: JSON has no comments.
+[[annotations]]
+path = "userspace/schemas/*.json"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
+# What code-parser's tests read: a text of each language, some of which have
+# no comments, or say something else with a first line.
+[[annotations]]
+path = "userspace/programs/code-parser/tests/samples/*"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
 # The drawings of Meander's mazes, Rubble Rebound's levels and Zenith
 # Zappers' stages (ADR 1320): text the games read whole, which has
 # no comments to hold a header.
@@ -155,7 +203,8 @@ SPDX-License-Identifier = "Apache-2.0 OR MIT"
 # Noto Sans Regular 2.015, the pinned file of the noto-sans port, cut with
 # fontTools' subsetter (hinting kept, no layout features) to what plain English
 # is written in, which `Fonts::for_tests` lists: the face DukUI's renderer tests
-# and golden images set their words in.
+# and golden images set their words in. Noto Sans has no ▸, so that glyph is a
+# triangle of this project's own, added to the cut file.
 [[annotations]]
 path = "userspace/programs/dukui/dukui-render/testdata/NotoSans-Ascii.ttf"
 SPDX-FileCopyrightText = "2022 The Noto Project Authors (https://github.com/notofonts/)"
@@ -184,6 +233,24 @@ SPDX-License-Identifier = "Apache-2.0"
 [[annotations]]
 path = "userspace/programs/dukui/dukui-text/testdata/NotoSansArabic-Subset.ttf"
 SPDX-FileCopyrightText = "2022 The Noto Project Authors (https://github.com/notofonts/arabic)"
+SPDX-License-Identifier = "OFL-1.1"
+
+# Noto Color Emoji 2.047 in its COLRv1 form (fonts/Noto-COLRv1.ttf of the
+# project's v2.047), cut with fontTools' subsetter (every layout feature
+# kept) to some faces, signs, people with one color of skin, a family, two
+# flags and four keycaps: the face DukUI's tests set emoji in.
+[[annotations]]
+path = "userspace/programs/dukui/dukui-text/testdata/NotoColorEmoji-Subset.ttf"
+SPDX-FileCopyrightText = "2022 Google Inc."
+SPDX-License-Identifier = "OFL-1.1"
+
+# Noto Sans Math Regular 3.000, the hinted file of the notofonts.github.io
+# repository at the commit that ports/noto-sans takes, cut with fontTools'
+# subsetter (hinting kept, no layout features) to common arrows, signs of
+# mathematics, shapes and marks: the face DukUI's tests set symbols in.
+[[annotations]]
+path = "userspace/programs/dukui/dukui-text/testdata/NotoSansMath-Subset.ttf"
+SPDX-FileCopyrightText = "2022 Google LLC (https://github.com/notofonts/math)"
 SPDX-License-Identifier = "OFL-1.1"
 
 # JetBrains Mono Regular 2.304, from the project's v2.304 release, cut with
@@ -359,6 +426,33 @@ SPDX-License-Identifier = "MIT"
 path = "userspace/programs/systools/notices/LICENSE-boringtun.md"
 SPDX-FileCopyrightText = "2019 Cloudflare, Inc."
 SPDX-License-Identifier = "BSD-3-Clause"
+
+# The LICENSE files of the grammars whose crates.io packages leave them out,
+# verbatim, from their repositories at those versions (ADR 1358).
+[[annotations]]
+path = "userspace/programs/code-parser/notices/LICENSE-tree-sitter-diff"
+SPDX-FileCopyrightText = "2021 Michael Davis"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "userspace/programs/code-parser/notices/LICENSE-tree-sitter-html"
+SPDX-FileCopyrightText = "2014 Max Brunsfeld"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "userspace/programs/code-parser/notices/LICENSE-tree-sitter-json"
+SPDX-FileCopyrightText = "2014 Max Brunsfeld"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "userspace/programs/code-parser/notices/LICENSE-tree-sitter-md"
+SPDX-FileCopyrightText = "2021 Matthias Deiml"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "userspace/programs/code-parser/notices/LICENSE-tree-sitter-toml-ng"
+SPDX-FileCopyrightText = "Ika"
+SPDX-License-Identifier = "MIT"
 
 # What file-worker's tests read: pictures of one or two plain colors, made
 # with Pillow, and archives of a few made-up files.
@@ -634,7 +728,13 @@ SPDX-License-Identifier = "Apache-2.0 OR MIT"
 # The pictures of the widget gallery's pages, drawn by its own tests
 # (userspace/programs/dukui/dukui-gallery/src/tests.rs).
 [[annotations]]
-path = "userspace/programs/dukui/dukui-gallery/tests/golden/*.png"
+path = ["userspace/programs/dukui/dukui-gallery/tests/golden/*.png", "userspace/programs/dukui/dukui-gallery/tests/golden/*.sums"]
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
+# The rows of the reference's example of `sample_rows!`: CSV has no comments.
+[[annotations]]
+path = "userspace/programs/sdk/examples/previews/week.csv"
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
@@ -642,6 +742,20 @@ SPDX-License-Identifier = "Apache-2.0 OR MIT"
 # (userspace/programs/sdk/examples/src/guides/printing.rs).
 [[annotations]]
 path = "userspace/programs/sdk/examples/tests/golden/*.png"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
+# Help's windows (userspace/programs/help), and its commands, which the
+# derive writes.
+[[annotations]]
+path = ["userspace/programs/help/tests/golden/*.png", "userspace/programs/help/tests/golden/*.sums", "userspace/programs/help/commands/help.toml"]
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
+# System monitor's window (userspace/programs/monitor), and its commands,
+# which the derive writes.
+[[annotations]]
+path = ["userspace/programs/monitor/tests/golden/*.png", "userspace/programs/monitor/tests/golden/*.sums", "userspace/programs/monitor/commands/monitor.toml"]
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
@@ -666,6 +780,13 @@ path = "userspace/programs/file-kit/tests/golden/*.png"
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
+# The Text editor's windows as they are expected to look, drawn by its own
+# tests (userspace/programs/text/app/src/window/tests/pictures.rs).
+[[annotations]]
+path = "userspace/programs/text/app/tests/golden/*.png"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
 # The games' windows as they are expected to look, drawn by their own tests
 # (userspace/programs/games/*/src/app/tests).
 [[annotations]]
@@ -687,11 +808,18 @@ path = "userspace/programs/desktopd/tests/golden/*.png"
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
+# The cards that ask for a permission as they are expected to look, drawn by
+# their own test (userspace/programs/windowd/src/permissions/pictures.rs).
+[[annotations]]
+path = "userspace/programs/windowd/tests/golden/*.png"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
 # The pages of Settings as they are expected to look, drawn by its own
 # tests (userspace/programs/settings/src/tests.rs), and the list that
 # `settings --search-list` prints for the desktop's search.
 [[annotations]]
-path = ["userspace/programs/settings/tests/golden/*.png", "userspace/programs/settings/search.json"]
+path = ["userspace/programs/settings/tests/golden/*.png", "userspace/programs/settings/tests/golden/*.sums", "userspace/programs/settings/search.json"]
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
@@ -704,7 +832,8 @@ SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
 # The emoji and symbols of DukUI's picker, which tools/dukui/emoji.py writes
 # from Unicode 16.0's emoji-test.txt and UnicodeData.txt and from the
-# English annotations of CLDR 47. The names, keywords and sequences are
+# English annotations of CLDR 47, and their German names and keywords from
+# CLDR 47's German ones. The names, keywords and sequences are
 # Unicode's data files under the Unicode License v3.
 [[annotations]]
 path = "userspace/programs/dukui/dukui/data/emoji/*.txt"
@@ -828,6 +957,18 @@ SPDX-License-Identifier = "OFL-1.1"
 path = [
     "userspace/programs/sdk/dukovo/src/publish/page/page.css",
     "userspace/programs/sdk/dukovo/src/report/pictures.css",
+]
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
+# What the builds of Autoconf and Automake put into the programs they
+# install, and the list of folders that aclocal reads, which the bundle has
+# as it is: a header would be in each of them.
+[[annotations]]
+path = [
+    "ports/autoconf/bundle.pl",
+    "ports/automake/bundle.pl",
+    "ports/automake/dirlist",
 ]
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"

@@ -1,0 +1,51 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# GNU Autoconf (ADR 1440), which writes the configure script of a program
+# from its configure.ac. A bundle of the Dukovo catalog, not of the image
+# (ADR 0370), with autoconf, autoheader, autom4te, autoreconf, autoscan,
+# autoupdate and ifnames. They are Perl scripts, which run GNU m4 over
+# Autoconf's macros: env finds Perl on PATH, and they run m4 by that
+# name, so they use the catalog's bundles org.perl.perl (ports/perl) and
+# org.gnu.m4 (ports/m4) wherever those are installed. Each script finds
+# Autoconf's library from where it is itself (build.sh), so a copy in a
+# person's own applications folder uses its own.
+# The config.guess and config.sub it puts into other programs know
+# Dukovo (patch 0002).
+# Autoconf is under the GPL 3 or later. What it writes into a configure
+# script carries the Autoconf exception, which lets it be part of a
+# program under any license. config.guess and config.sub have an
+# exception of their own that does the same, and install-sh is under the
+# MIT license of X11.
+# Its commands run with the access of whoever runs them, as command-line
+# tools do.
+name = "autoconf"
+version = "2.73"
+summary = "GNU Autoconf, which writes configure scripts"
+license = "GPL-3.0-or-later AND GPL-3.0-or-later WITH Autoconf-exception-3.0 AND X11"
+homepage = "https://www.gnu.org/software/autoconf/"
+depends = []
+notices = ["COPYINGv3", "COPYING.EXCEPTION", "build-aux/install-sh"]
+
+[source]
+url = "https://ftp.gnu.org/gnu/autoconf/autoconf-2.73.tar.gz"
+sha256 = "259ddfa3bddc799cfb81489cc0f17dfdf1bd6d1505dda53c0f45ff60d6a4f9a7"
+mirrors = ["https://mirrors.kernel.org/gnu/autoconf/autoconf-2.73.tar.gz"]
+
+[upstream]
+git = "https://git.savannah.gnu.org/git/autoconf.git"
+tag = "v2.73"
+
+[bundle]
+id = "org.gnu.autoconf"
+name = "Autoconf"
+commands = [
+	"autoconf",
+	"autoheader",
+	"autom4te",
+	"autoreconf",
+	"autoscan",
+	"autoupdate",
+	"ifnames",
+]
+links = []

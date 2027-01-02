@@ -367,10 +367,16 @@ below), and *plugins* (1.10).
 	*apps* = [_"id"_, ...]
 		For *files.app-data*: the IDs of the other bundles.
 
-*data* = { *settings*, *data*, *cache* }
+*data* = { *settings*, *data*, *cache*, *skip_in_backup* }
 	Which of its folders it keeps, each *true* or *false*: settings and
 	data, which backups keep, and a cache, which is never backed up or
 	snapshotted.
+
+	*skip_in_backup*, from manifest version 2, lists at most 32 folders
+	below the data folder that can be made again, such as _"index"_ or
+	_"made/thumbnails"_, so that backups leave them out. Each is a
+	relative path without _.._, and never the data folder itself. No
+	backup reads it yet.
 
 *arguments_reach_data* = *true* | *false*
 	Whether the arguments one of its programs is run with can make it run
@@ -456,18 +462,142 @@ below), and *plugins* (1.10).
 	*bundle feed* makes and signs one (*bundle*(1), OWN FEEDS). It lists
 	each bundle as a catalog does.
 
-*entries* = { *launchers* = [...], *opens* = [...], *types* = [...] }
+*entries* = { *launchers* = [...], *opens* = [...], *types* = [...],
+*fonts* = {...}, *settings* = [...], *file_actions* = [...], *start* = {...},
+*search* = {...}, *notices* = [...], *shortcuts* = [...] }
 	How its apps show on the desktop, from manifest version 2, a preview
 	until Dukovo 1.0.0 (ADR 1203). Each of at most 16 *launchers* has an
 	*id*, unique in the bundle, a *program* of *programs*, and if wanted
 	a *name*, *summary*, *arguments*, *icon*, *keywords*, *terminal* and
 	at most 8 *tasks*; *launchers*(5) says each. A bundle that asks for
 	*display* and names none has one made from its first program.
-	*opens* and *types* say what they open (OPENING FILES AND LINKS).
+	*opens* and *types* say what they open (OPENING FILES AND LINKS), and
+	*fonts* that the bundle brings fonts for every program (FONTS).
+	*settings* are its pages in Settings (SETTINGS PAGES). The last five
+	are what it adds to the system (WHAT AN APP ADDS).
 
-*translations* = { _"language"_: { *name*, *summary*, *description*, *why* } }
+*translations* = { _"language"_: { *name*, *summary*, *description*, *why*,
+*settings*, *entries* } }
 	Its texts in other languages, by BCP 47 tag such as *"de"* or
-	*"pt-BR"*; *why* gives the reason for each permission it asks for.
+	*"pt-BR"*; *why* gives the reason for each permission it asks for,
+	and *settings* the words of its settings pages (SETTINGS PAGES).
+	*entries* there has the names of *file_actions.ID*, *notices.ID*
+	and *shortcuts.COMMAND* (WHAT AN APP ADDS).
+
+# WHAT AN APP ADDS
+
+Each of these stands in the signed manifest, is known before the install and is
+gone with the app; an app adds nothing while it runs (ADR 1291). An app's links of
+a scheme of its own are items of *entries.opens*. *bundle sheet* and *bundle
+info* say them all, and so does the sheet that Atlas shows before an install.
+Nothing acts on *search* yet.
+
+*file_actions*, at most 4, are lines in the menu of files: *id*, *name*,
+*types* (1 to 32 types or groups such as _image/\*_), and if wanted the
+*launcher* it starts (else the first) and *arguments* before the files. Atlas
+and the desktop show those that are for every file chosen, and a line that is
+called as another app's has its app's name behind. The app gets the files that
+the line is for, as it gets one that it opens, and may change them if its
+*opens* says *edit* for their type.
+
+*start* = { *launcher*, *arguments* } says that the app can start when the
+person signs in. It is off until the person turns it on, on the app's page in
+Settings or under Startup apps. The desktop then starts *launcher* (else the
+first) with *arguments* in place of its own. What the person said stays when
+the app is updated, or removed and installed again.
+
+*search* = { *word*, *query* }: the app answers in the search when the person
+types _word_ (at least two characters) first, by its query _query_.
+
+*notices*, at most 32, are kinds of notices with *id* and *name*, so that the
+person can turn off each by itself, on the app's page in Settings or under
+Notifications. The app names the kind of each notification by its *id*
+(*notifyd*(8), *kind*). One of a kind that is off does not come; one without a
+kind, or of a kind that the manifest does not name, is held by what the person
+chose for the app as a whole.
+
+*shortcuts*, at most 8, are keys that work everywhere once the person allows
+them, on the app's page in Settings, under Shortcuts, or on the card that asks
+as the app proposes the command: the *command*'s ID, its *name* and *keys*, _Ctrl_, _Alt_ or _Super_, if wanted
+_Shift_, and a letter, a digit, _F1_ to _F24_, _Space_ or _Print_, such as
+_Ctrl+Alt+N_.
+
+# SETTINGS PAGES
+
+*entries.settings* holds an app's own pages in Settings as facts (ADR 1273), at
+most 8 pages with 200 rows together, headings among them. The app draws nothing
+there. The build of a DukUI app writes them from its code (*bundle.toml*(5),
+PAGES IN SETTINGS).
+
+A page has an *id*, a *title* of at most 40 characters, if wanted an *icon* (the
+name of a system icon) and *search* (at most 20 other words it is found by), a
+*model* (the app keeps its values in _MODEL.toml_ in its data folder), the
+*version* of that file's form (1 when left out) and *rows*. The file has it as
+_stored-version_ from 2 on. A file of another version is the app's to bring
+forward, and nothing is written into it. Every ID and *model* is one word of lowercase letters, digits and _-_,
+at most 32, so that none names a path. A title that is the name of one of the
+system's pages of safety, such as _Firewall_ or _Permissions_, is refused.
+
+With *decimals* the four numbers of a number count tenths, hundredths and so
+on, and the file has a number with a point; without, a whole one. None is
+further from 0 than 9007199254740991, so that each is exact. A text has no rule
+but its length: what an app reads with rules of its own is a button's. Each row has a *kind* and an *id*, unique in its page. A setting's *id* is its
+key in the file, and one key of one model stands on one row only. No key is
+_stored-version_ or begins with _dukui-_, which the file has for itself. A row with a
+*label* (at most 100 characters) may have a *detail*, a line under it.
+
+[[ *kind*
+:- *its other fields*
+|  _heading_
+:  *title*
+|  _switch_
+:  *label*, *default* (*true* or *false*)
+|  _number_
+:  *label*, *min*, *max*, *step*, *default*, *decimals* (0 to 6)
+|  _choice_
+:  *label*, *choices* (1 to 50 of *id* and *label*), *default* (the ID of one)
+|  _text_
+:  *label*, *max* (characters, 1 to 500), *default* (one line)
+|  _button_
+:  *label*, *command* (the ID of the command the app is opened at)
+
+```
+"entries": { "settings": [ {
+  "id": "general", "title": "General", "model": "prefs",
+  "rows": [
+    { "kind": "switch", "id": "wrap-lines", "label": "Wrap lines", "default": true },
+    { "kind": "number", "id": "font-size", "label": "Text size",
+      "min": 8, "max": 72, "step": 1, "default": 12 }
+  ]
+} ] },
+"translations": { "de": { "settings": {
+  "general": "Allgemein", "general.wrap-lines": "Zeilen umbrechen"
+} } }
+```
+
+In *translations.LANGUAGE.settings* a page's title is _PAGE_, its other words
+_PAGE:search_ (one line, with commas between them), a heading's title
+and a row's label _PAGE.ROW_, a detail _PAGE.ROW:detail_ and a choice
+_PAGE.ROW.CHOICE_. A name that names no text is refused.
+
+# FONTS
+
+A bundle whose *entries.fonts* names a *folder* brings the fonts in it for every
+program of the computer (ADR 1313):
+
+```
+"entries": { "fonts": { "folder": "fonts" } }
+```
+
+Every program reads them, so such a bundle holds nothing else. It has no
+*programs*, *commands*, *services*, *permissions*, *data*, *provides*, *uses*,
+*actions*, *add_ons* or *line*, and no other *entries*. The folder holds
+_.ttf_, _.otf_ and _.ttc_ files, their licenses as _.txt_ files, and _index_,
+which is dukovo-font-index(5); *bundle.toml*(5) has the bounds. Signing the
+bundle writes the index. *bundled*(8) has it made anew from the fonts as it
+unpacks the bundle, by a process that holds nothing but the bundle, and
+refuses one that is not the same bytes. The bundle is installed for everyone
+and not for one person.
 
 # OPENING FILES AND LINKS
 
@@ -498,7 +628,10 @@ Each of at most 32 items has either *types*, with a *role*, or *schemes*:
 *schemes* = [_"scheme"_, ...]
 	The schemes of links, such as _mailto_, at most 16. _http_ and _https_
 	are one. The schemes that name files or hold what a page runs, and
-	the system's own, are nobody's.
+	the system's own, _settings_ and _manual_ among them, are nobody's.
+	An app is given a link of its scheme as an argument, at most 8192
+	bytes with no line end, space or mark that turns the direction of
+	text. It asks and does not act: any page can hold one.
 
 *launcher* = _"id"_
 	The launcher that opens them, if there are several.
@@ -548,9 +681,10 @@ breaks these rules is passed over where the bundle is installed.
 Each permission has the words the system shows for it and a way it is
 given: at install, with the bundle; on first use, asked the first time
 it runs wanting it, on the console's trusted prompt; with a warning, the
-same way, in red; by an administrator; or always, unless the person
-turns it off with *bundle revoke* (*bundle*(1), PERMISSIONS). Version 1
-defines these:
+same way, in red; by an administrator; always, unless the person turns
+it off with *bundle revoke* (*bundle*(1), PERMISSIONS); or at use, while
+the app runs, once the person does what needs it (*AT USE* below).
+Version 1 defines these:
 
 [[ *Permission*
 :- *What the system says*
@@ -609,6 +743,12 @@ defines these:
 |  *clipboard.read*
 :  Read the clipboard while not in front
 :  on first use
+|  *screen.capture*
+:  Ask you to share a window or the screen, which you pick each time
+:  at use
+|  *input.control*
+:  Ask to use your mouse and keys, each time anew
+:  at use
 |  *processes.debug*
 :  Trace or debug your other programs
 :  with a warning
@@ -636,12 +776,33 @@ as a clipboard manager does.
 These are reserved, each until the release that brings it: *devices.usb*
 (1.6), *devices.camera* (1.6.6), *devices.microphone* (1.7),
 *devices.bluetooth* (1.6.5), *devices.scanner* (1.7.1),
-*devices.gpu-compute* (1.6), *devices.hardware* (1.8), *screen.capture*
-(1.5.2), *input.control* (1.5), *shortcuts.global* (1.5), *background*
-(1.6), *location* (1.6), *contacts*, *calendar*, *reminders* and *mail*
-(1.5.6) and *ai.ask* (1.10). A release defines a
+*devices.gpu-compute* (1.6), *devices.hardware* (1.8), *fonts* (1.5.2),
+*shortcuts.global* (1.5), *background* (1.6), *location* (1.6),
+*contacts*, *calendar*, *reminders* and *mail* (1.5.6) and *ai.ask*
+(1.10). A release defines a
 permission in the manifest version there is then: a Dukovo that lacks
 it refuses the bundle and names the permission and its release.
+
+## AT USE
+
+An app starts without being asked about a permission that is given at
+use, whether its manifest says that it requires it or not. It asks while
+it runs, and only what the person does themselves in one of its windows
+brings the question up (ADR 1270). What they answer lasts as the
+permission says:
+
+[[ *Permission*
+:- *Answers*
+|  *screen.capture*
+:  Allow; only this time; don't allow. An app that runs from a folder in
+   development is asked about anew each time it runs
+|  *input.control*
+:  Allow until it is stopped; don't allow. Never kept
+
+"Only this time" ends when the app does, or as the session locks. After
+a "don't allow" the app is not asked about again, and is told no, until
+the person changes that. An app that names none of these in its manifest
+is refused without a question.
 
 Dukovo may later narrow what a permission gives, or ask again, when that
 protects people: a bundle keeps installing and running, perhaps with

@@ -14,7 +14,7 @@
 
 use super::super::*;
 use super::atlas_files::{
-    DISKS, SHOWS, STICK, at_full_speed, copies_slowly, goes_on, is_whole, keys, on_the_disk,
+    SHOWS, STICK, at_full_speed, copies_slowly, goes_on, is_whole, keys, on_the_disk,
     on_the_disk_beside_work, opens_atlas, to_the_terminal, writes_large,
 };
 use super::desktop_start::{alice_has_a_desktop, prepare_untouched};
@@ -22,6 +22,16 @@ use super::desktop_usb::{plugged, pulled};
 use super::desktop_windows::CARD_AND_TABLET;
 use super::session_prompts::next_terminal;
 use super::session_sign_in::powers_off;
+
+/// The disks of atlas-files, the first with room after its root.
+const DISKS: &[Disk] = &[
+    Disk {
+        label: image::ROOT_LABEL,
+        kib: 512 * 1024,
+        ..btrfs_disk(Bus::Virtio, 512, ROOT_ROOM, root_checked)
+    },
+    fat_disk(256 * 1024, 32, STICK, Table::None, Bus::Usb("2")),
+];
 
 /// The test.
 pub const CASE: Case = Case {
@@ -46,6 +56,11 @@ const BEFORE_IT_GOES: Duration = Duration::from_secs(8);
 
 fn set_up(vm: &mut Vm, case: &Case) -> Result<(), String> {
     prepare_untouched(vm, case)?;
+    unlock(vm)?;
+    answer_prompt(vm, "$", "clear; elevate rdisk --grow /devices/vda")?;
+    vm.expect_screen(&["/devices/vda3 grows from 512 MiB to 1 GiB."])?;
+    answer_prompt(vm, "$", "clear; elevate device resize max /system/settings")?;
+    vm.expect_screen(&["Resized device id 1 of '/system/settings' to "])?;
     writes_large(vm, "one")?;
     writes_large(vm, "two")?;
     powers_off(vm)

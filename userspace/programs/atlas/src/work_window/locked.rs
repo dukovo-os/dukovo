@@ -12,9 +12,9 @@
 use std::time::Duration;
 
 use dukui::Attributes;
+use dukui::format;
 use dukui::icon;
 use dukui::prelude::*;
-use file_kit::names;
 use file_kit::work::{Docd, Failure, words};
 use file_work::archive::Password;
 use file_work::ask::{Row, Saying, State};
@@ -203,7 +203,7 @@ impl Component for Locked {
     fn view(&self) -> Element<LockedCommand> {
         let trouble = self.trouble.clone().map(|why| info_bar(InfoKind::Error, why));
         let name = split(&self.archive).map_or(&*self.archive, |(_, name)| name);
-        let name = names::shown(name).into_owned();
+        let name = format::file_name(name).into_owned();
         let wrong = self.wrong && self.given.is_none();
         let packs = self.row().is_some_and(|row| matches!(row.doing.act, Act::Pack(_)));
         let below = if packs { t!("atlas-locked-pack") } else { t!("atlas-locked-below") };

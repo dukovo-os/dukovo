@@ -127,6 +127,32 @@ fn keys_alone_lead_to_a_computer() {
 }
 
 #[test]
+fn a_question_that_comes_late_has_the_keyboard_as_one_that_comes_at_once() {
+    let mut stage = stage();
+    stage.app.press("ctrl+l");
+    stage.app.type_text("network\n");
+    stage.wait("not on the page", |stage| stage.title() == "Network");
+    stage.computers(&[computer("nas", Kind::Smb, false)]);
+    stage.app.type_text("nas");
+    stage.app.press("enter");
+    stage.wait("not asked", |stage| stage.other.asked().len() == 1);
+    stage.app.run(AtlasCommand::Connecting(OnConnecting::Waits));
+    stage.app.expect(Role::Heading, "Connecting to nas…");
+    stage.other.says(Say::SignIn { name: "alex".into(), is_wrong: false, guests: false });
+    waits_for(&mut stage, Role::Heading, "nas asks who you are");
+    assert!(stage.app.find(Role::PasswordField, "Password").has_focus());
+    stage.app.press("shift+tab");
+    stage.app.press("ctrl+a");
+    stage.app.type_text("dana\tbeyond the mirror");
+    connected(&mut stage);
+    stage.app.press("enter");
+    stage.wait("not there", |stage| stage.title() == "films");
+    let password = Typed_("beyond the mirror".into());
+    let sign_in = SignIn::Name { name: "dana".into(), password, keep: true };
+    assert_eq!(stage.other.connects().sign_in, Some(sign_in));
+}
+
+#[test]
 fn a_new_computer_is_connected_to_once_its_key_was_compared() {
     let mut stage = stage();
     typed(&mut stage, "sftp://dana@studio");

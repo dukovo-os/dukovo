@@ -11,14 +11,16 @@ value = "value"
 [commands.keep]
 description = "Keeps the note of today's loaf."
 
+[commands.set-code]
+flags = ["not-scriptable"]
+description = "Takes the code of the club as it is typed."
+args = [{ name = "value", type = "secret" }]
+value = "value"
+
 [commands.join]
 description = "Stays a member of the bakers' club on this computer."
 
 [internal.kept]
-args = [{ name = "value", type = "native" }]
-value = "value"
-
-[internal.set-code]
 args = [{ name = "value", type = "native" }]
 value = "value"
 

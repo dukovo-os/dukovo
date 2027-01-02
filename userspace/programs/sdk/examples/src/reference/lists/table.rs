@@ -122,6 +122,54 @@ impl Component for Documents {
     }
 }
 
+/// The papers of a trip, two of them in a folder.
+const PAPERS: [&str; 3] = ["Tickets", "Train", "Museum"];
+
+/// The papers as a table, by their places in [`PAPERS`].
+#[derive(Default)]
+struct Papers {
+    open: Keys<usize>,
+}
+
+#[derive(Commands)]
+enum PapersCommand {
+    /// Shows or hides what is in the folders.
+    #[command(internal)]
+    Expand(Keys<usize>),
+}
+
+impl Papers {
+    fn roots(&self) -> &[usize] {
+        &[0]
+    }
+
+    fn inside(&self, paper: &usize) -> TreeChildren<usize> {
+        match paper {
+            0 => TreeChildren::Keys([1, 2].into_iter().collect()),
+            _ => TreeChildren::None,
+        }
+    }
+}
+
+impl Component for Papers {
+    type Command = PapersCommand;
+
+    fn view(&self) -> Element<PapersCommand> {
+        let name = |_: &Self, paper: &usize| text(Text::data(PAPERS[*paper]));
+        // ANCHOR: TreeTable
+        table(Self::roots, [table_column(t!("documents-name"), name)])
+            .children(Self::inside)
+            .expanded(&self.open, PapersCommand::Expand)
+            // ANCHOR_END: TreeTable
+            .accessible_name(t!("documents-title"))
+    }
+
+    fn run(&mut self, command: PapersCommand, _cx: &mut Cx<Self>) {
+        let PapersCommand::Expand(open) = command;
+        self.open = open;
+    }
+}
+
 // ANCHOR: MOST_SORTS
 /// The sorts to keep for the next start: never more than a table takes.
 fn kept(sorts: &Sorts<By>) -> Vec<By> {
@@ -151,6 +199,19 @@ fn column_layout_picture() -> App {
         320.0,
         130.0,
     )
+}
+
+#[dukui::preview]
+fn tree_table_picture() -> App {
+    shown(|| Papers { open: [0].into_iter().collect() }, 320.0, 130.0)
+}
+
+#[test]
+fn a_folder_of_a_table_opens() {
+    let mut app = TestApp::showing(Papers::default());
+    app.click(Role::RowHeader, "Tickets");
+    app.press("Right");
+    app.expect(Role::RowHeader, "Museum");
 }
 
 #[test]

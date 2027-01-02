@@ -1,0 +1,76 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+== toml+schema a setting is missing
+delay = 5
+-- mistake: The setting “command” is missing here.
+
+== toml+schema a name that is close
+command = "ab"
+descripton = "x"
+-- mistake: There is no setting called “descripton” here. Did you mean “description”? [Change to “description”]
+
+== toml+schema a name that is not known
+command = "ab"
+color = "x"
+-- mistake: There is no setting called “color” here.
+
+== toml+schema another type
+command = 1
+-- mistake: This should be text.
+
+== toml+schema one of a list
+command = "ab"
+restart = "sometimes"
+-- mistake: This should be one of: "always", "on-failure", "never".
+
+== toml+schema bounds
+command = "a"
+delay = 61
+ratio = 0
+-- mistake: This should have at least 2 characters.
+-- mistake: This should be less than 60.
+-- mistake: This should be a multiple of 5.
+-- mistake: This should be more than 0.
+
+== toml+schema more bounds
+command = "abcdefghi"
+delay = 0
+ratio = 2
+-- mistake: This should have no more than 8 characters.
+-- mistake: This should be 1 or more.
+-- mistake: This should be 1 or less.
+
+== toml+schema a form and a list
+command = "ab"
+name = "A1"
+ports = []
+-- mistake: This does not have the form that is wanted here (^[a-z]+$).
+-- mistake: This list should have at least 1 item.
+
+== toml+schema items
+command = "ab"
+ports = [1, 1, 2]
+-- mistake: This list should have no more than 2 items.
+-- mistake: This item is in the list twice.
+
+== toml+schema no form fits
+command = "ab"
+either = "x"
+off = 1
+-- mistake: This is not in any of the forms that are taken here.
+-- mistake: This cannot be used here.
+
+== yaml+schema two types
+command: ab
+ratio: x
+-- mistake: This should be a number or null.
+
+== json+schema too many settings
+{"command": "ab", "delay": 5, "ratio": 1, "name": "a", "ports": [1], "either": 1, "description": ""}
+-- mistake: This should hold no more than 6 settings.
+
+== toml+schema a date for text
+command = "ab"
+description = 2026-01-01
+-- advice: This is read as a date. Put quotes around it if text is wanted. [Put in quotes]

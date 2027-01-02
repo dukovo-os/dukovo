@@ -77,7 +77,7 @@ impl RowKind {
     }
 
     /// How the row stands apart from the rest.
-    fn apart(self) -> Apart {
+    pub(crate) fn apart(self) -> Apart {
         match self {
             RowKind::Item { apart, .. } => apart,
             RowKind::Header { .. } => Apart::No,
@@ -250,8 +250,13 @@ impl AnyWidget for RowWidget {
                 if selected {
                     node.set_state(State::Selected);
                 }
-                if apart == Apart::Busy {
-                    node.set_state(State::Busy);
+                match apart {
+                    Apart::Busy => node.set_state(State::Busy),
+                    Apart::Ended => {
+                        node.set_state(State::Disabled);
+                        node.set_description(Text::message("dukui-list-row-ended"));
+                    }
+                    Apart::No | Apart::Faint => {}
                 }
                 if let Some(level) = level {
                     node.set_level(level);

@@ -6,7 +6,10 @@
 //! desktop shows. What [`Startup`](crate::startup::Startup) decides is done
 //! here.
 
+use launchers::ways::AT_SIGN_IN;
+
 use super::*;
+use crate::startup::Next;
 
 /// What reaches the desk of the starts at a sign-in.
 #[derive(Clone, Debug, PartialEq)]
@@ -48,7 +51,10 @@ impl Desk {
         let session = self.preferences.desktop().session.clone();
         // A window server that started again is no sign-in.
         let most = if found.signed_in { APPS_MOST } else { 0 };
-        let apps: Vec<&str> = session.starts().take(most).collect();
+        let starts = session.starts().take(most);
+        let apps: Vec<String> =
+            starts.filter_map(|said| self.apps.id_of(said)).map(str::to_owned).collect();
+        let apps: Vec<&str> = apps.iter().map(String::as_str).collect();
         let open: Vec<String> =
             found.open.into_iter().filter(|id| self.apps.get(id).is_some()).collect();
         let mut open = if session.open_again { open } else { Vec::new() };
@@ -71,18 +77,20 @@ impl Desk {
         }
         let session = &self.preferences.desktop().session;
         let known: Vec<&str> =
-            session.starts().take(APPS_MOST).filter(|id| self.apps.get(id).is_some()).collect();
+            session.starts().take(APPS_MOST).filter_map(|said| self.apps.id_of(said)).collect();
         self.startup.line_up(&[], &known);
     }
 
-    /// Starts `id` behind the windows. One that is gone or may not be
-    /// started is passed over without a word to the person.
-    fn start_quietly(&mut self, id: &str, cx: &mut ModelCx<Desk>) {
-        if self.apps.get(id).is_none() {
-            return;
-        }
+    /// Starts `next` behind the windows, an installed app that starts by
+    /// itself in the way that its manifest has for that. One that is gone or
+    /// may not be started is passed over without a word to the person.
+    fn start_quietly(&mut self, next: &Next, cx: &mut ModelCx<Desk>) {
+        let Next { id, by_itself } = next;
+        let Some(app) = self.apps.get(id) else { return };
+        let is_installed = app.own.is_none() && id.contains('/');
+        let way = (*by_itself && is_installed).then(|| AT_SIGN_IN.to_owned());
         self.launched = self.launched.wrapping_add(1);
-        match self.request(id, None, None, How::Quiet) {
+        match self.request(id, way, None, How::Quiet) {
             Ok(request) => cx.ask_shell(request),
             Err(why) => log::say(&format!("{id} did not start at sign-in: {why}")),
         }
@@ -139,8 +147,8 @@ impl Desk {
     pub(super) fn startup_command(&mut self, command: StartupCommand, cx: &mut ModelCx<Desk>) {
         match command {
             StartupCommand::Next => {
-                if let Some(id) = self.startup.next(self.now) {
-                    self.start_quietly(&id, cx);
+                if let Some(next) = self.startup.next(self.now) {
+                    self.start_quietly(&next, cx);
                 }
             }
             StartupCommand::Returned => self.startup.returned(),

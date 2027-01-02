@@ -3982,6 +3982,79 @@ fn a_rename_needs_both_places_of_a_view_to_take_writes() {
     vfs.rename(&ALICE, &root, "scratch/folder/mine", &ALICE, &root, "launchers/new").unwrap();
 }
 
+/// The sockets in a folder are reached by no way that leads through a place
+/// without them: not by its names, from what was opened in it or attached
+/// from it, nor by a name made or moved elsewhere. What the folder's files
+/// are is as it was.
+#[test]
+fn a_place_without_sockets_leads_to_none_and_gives_none_away() {
+    let vfs = vfs();
+    let root = vfs.root();
+    for folder in ["home", "home/app", "home/app/run", "home/sub", "own", "over"] {
+        vfs.make_directory(&K, &root, folder, owned(&ALICE, 0o755)).unwrap();
+    }
+    vfs.open(&K, &root, "home/file", makes(owned(&ALICE, 0o644))).unwrap();
+    for name in ["home/agent", "home/sub/agent", "home/app/agent", "own/agent"] {
+        let binding: crate::SocketBinding = mem::arc(7u32).unwrap();
+        vfs.make_socket(&ALICE, &root, name, binding, owned(&ALICE, 0o600)).unwrap();
+    }
+    let place = |path: &str| vfs.open(&ALICE, &root, path, OpenFlags::default()).unwrap();
+    let reaches = |base: &Location, path: &str| {
+        let at = vfs.resolve(&ALICE, base, path).unwrap();
+        assert!(at.node.socket_binding().is_some(), "{path}");
+        at.reaches_sockets()
+    };
+    let view = vfs.make_view(&ALICE, 1, 0).unwrap();
+    vfs.attach_under(&view, "home", &place("home").without_sockets(), &ALICE, RW).unwrap();
+    vfs.attach(&view, "home/app", &place("home/app"), &ALICE, RW).unwrap();
+    vfs.attach(&view, "own", &place("own"), &ALICE, RW).unwrap();
+    for path in ["home/agent", "home/sub/agent", "own/../home/sub/../agent"] {
+        assert_eq!(reaches(&view, path), Err(Error::Denied), "{path}");
+        assert_eq!(reaches(&root, path), Ok(()), "{path} by another way");
+    }
+    // What is attached on top of it is a place of its own.
+    assert_eq!(reaches(&view, "home/app/agent"), Ok(()));
+    assert_eq!(reaches(&view, "own/agent"), Ok(()));
+    // What was opened there stays so, and what is attached by that, in any
+    // view and with a folder of the view's above it.
+    let held = vfs.open(&ALICE, &view, "home/sub", OpenFlags::default()).unwrap();
+    assert_eq!(reaches(&held, "agent"), Err(Error::Denied));
+    let second = vfs.make_view(&ALICE, 1, 0).unwrap();
+    vfs.attach(&second, "a/b", &held, &ALICE, LOCKED).unwrap();
+    assert_eq!(reaches(&second, "a/b/agent"), Err(Error::Denied));
+    let copy = vfs.copy_view(&view, true, 2, 0).unwrap();
+    assert_eq!(reaches(&copy, "home/agent"), Err(Error::Denied));
+    assert_eq!(reaches(&copy, "home/app/agent"), Ok(()));
+    // A socket gets no second name where it would be reached, nor is it
+    // moved there, alone or in its folder.
+    let link = |from: &str, to: &str| vfs.link(&ALICE, &view, from, &ALICE, &view, to, false);
+    let rename = |from: &str, to: &str| vfs.rename(&ALICE, &view, from, &ALICE, &view, to);
+    assert_eq!(link("home/agent", "own/linked"), Err(Error::CrossMount));
+    for (from, to) in
+        [("home/agent", "own/agent"), ("home/sub", "own/sub"), ("home/sub", "home/app/run")]
+    {
+        assert_eq!(rename(from, to), Err(Error::CrossMount), "{from} to {to}");
+    }
+    assert_eq!(vfs.bind(&K, &root, "over", &held, false).err(), Some(Error::NotSupported));
+    // Files go both ways, and sockets within the place and into it.
+    link("home/file", "own/linked").unwrap();
+    rename("home/file", "own/file").unwrap();
+    rename("own/file", "home/file").unwrap();
+    rename("home/agent", "home/sub/second").unwrap();
+    rename("own/agent", "home/agent").unwrap();
+    assert_eq!(reaches(&view, "home/agent"), Err(Error::Denied));
+    // It bars no writes, and reading alone bars no sockets.
+    write(&vfs, &view, "home/new", b"x").unwrap();
+    vfs.attach(&view, "read", &place("home/app"), &ALICE, RO).unwrap();
+    assert_eq!(reaches(&view, "read/agent"), Ok(()));
+    vfs.attach(&view, "both", &place("home/sub").without_sockets(), &ALICE, RO).unwrap();
+    assert_eq!(reaches(&view, "both/agent"), Err(Error::Denied));
+    assert_eq!(write(&vfs, &view, "both/new", b"x"), Err(Error::ReadOnly));
+    vfs.remount(&view, "both", false).unwrap();
+    write(&vfs, &view, "both/new", b"x").unwrap();
+    assert_eq!(reaches(&view, "both/agent"), Err(Error::Denied), "it takes writes again");
+}
+
 /// An access list's attribute value, from (tag, perm, id) entries.
 fn acl_value(entries: &[(u16, u16, u32)]) -> Vec<u8> {
     let mut value = 2u32.to_le_bytes().to_vec();

@@ -8,7 +8,7 @@
 //! popup that grabs, placed under the widget or over it where the window
 //! server flips it (`host::surfaces`). The rows only draw: this module
 //! turns the pointer over the list into what the widget is sent as
-//! `Event::Popup`, a press on a row, the wheel over the list and the pointer
+//! `Event::Popup`, a press on a row and its release, the wheel over the list and the pointer
 //! moving over a row, and the widget keeps the keyboard's focus and its
 //! state. A press anywhere else closes the list through the surface's
 //! dismissal.
@@ -25,7 +25,7 @@ use crate::widget::{Event, PopupEvent};
 
 /// The name of the element that is a combo box's list, by which the host
 /// knows a surface whose widget keeps the focus.
-pub(super) const LIST: &str = "choice list";
+pub(crate) const LIST: &str = "choice list";
 
 impl WindowHost {
     /// Takes the pointer's `event` where it is over a list a widget shows:
@@ -53,6 +53,9 @@ impl WindowHost {
                 }
                 self.guard.arrives(Some(By::Choice));
                 (row.map(PopupEvent::Pick), true)
+            }
+            PointerKind::Button { pressed: false, .. } if in_list => {
+                (row.map(PopupEvent::Release), false)
             }
             _ => (None, false),
         };

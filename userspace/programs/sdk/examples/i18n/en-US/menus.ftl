@@ -29,6 +29,7 @@ mail-unread = { $count ->
 }
 viewer-fit = Fit to window
 viewer-actual-size = Actual size
+viewer-zoom = Zoom
 viewer-album = Show album
 
 sticky-copies = { $count ->

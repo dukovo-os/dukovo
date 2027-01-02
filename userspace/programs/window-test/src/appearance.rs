@@ -86,6 +86,17 @@ impl Client {
         self.look()?.tokens().map_err(|why| format!("the file of tokens: {why}"))
     }
 
+    /// The file of the app's keys the look object was last sent, if one
+    /// came.
+    ///
+    /// # Errors
+    ///
+    /// When the look is not bound or the file does not read.
+    pub fn look_app_keys(&mut self) -> Outcome<Option<Vec<u8>>> {
+        self.sent()?;
+        self.look()?.app_keys().map_err(|why| format!("the file of the app's keys: {why}"))
+    }
+
     /// Stops hearing the look.
     ///
     /// # Errors

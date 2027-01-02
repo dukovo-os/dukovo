@@ -134,6 +134,8 @@ terminal = true
 *data* = _table_
 	What the app keeps: *settings*, *data* and *cache*, each _true_ or
 	_false_. Without the table, an app keeps its settings.
+	*skip_in_backup* lists folders of its data that can be made again, such
+	as _"index"_, which backups leave out (*manifest.json*(5)).
 
 *arguments_reach_data* = _true_ | _false_
 	Whether what the app is run with can run code or reach its data, as
@@ -158,7 +160,11 @@ terminal = true
 	they are, such as _"sounds"_. A folder of the bundle that *dukovo*
 	fills itself (_bin_, _resources_, _i18n_, _skills_ and _licenses_) is
 	not one of them. A bundle of the kind *files* needs one with a file in
-	it, or skills.
+	it, or skills, or *fonts*.
+
+*fonts* = _table_
+	Fonts that a bundle of the kind *files* brings for every program of the
+	computer. Its *folder* is the project's folder of them. See FONTS.
 
 *opens* = _list_
 	The kinds of files and links the app opens, as *manifest.json*(5)
@@ -167,6 +173,38 @@ terminal = true
 *types* = _list_
 	The kinds of files the app brings that the system does not know, as
 	*manifest.json*(5) writes *entries.types*.
+
+*settings* = _list_
+	The app's own pages in Settings. See PAGES IN SETTINGS.
+
+*file_actions* = _list_
+	Lines in the menu of files, as *manifest.json*(5) writes
+	*entries.file_actions*.
+
+*start* = _table_
+	That the app can start when the person signs in (*entries.start*).
+
+*search* = _table_
+	That the app answers in the search (*entries.search*).
+
+*notices* = _list_
+	The app's kinds of notices (*entries.notices*).
+
+*shortcuts* = _list_
+	The keys it asks to have everywhere (*entries.shortcuts*). A command
+	whose code says *global_shortcut* asks for its key without a line here,
+	and the *name* of one that stands here is its command's label. These
+	five are each written as *manifest.json*(5) writes them:
+
+	```
+	[[notices]]
+	id = "done"
+	name = "Export done"
+
+	[[shortcuts]]
+	command = "note.new"
+	keys = "Ctrl+Alt+N"
+	```
 
 *actions* = _table_
 	What the app offers AI clients that no command says: its
@@ -226,6 +264,45 @@ network.listen = { why = "Shares a page.", ports = [8080] }
 An app of windows is given *display* without asking for it. Adding a
 permission in a new version asks the person again at the update.
 
+# FONTS
+
+A bundle of the kind *files* with a *[fonts]* table brings fonts that every
+program sets text in (ADR 1313), for scripts or families that Dukovo has no
+fonts of. The fonts of one app alone go into *[files]* instead, and the app
+gives them to DukUI itself.
+
+```
+id = "org.example.fonts"
+name = "Example Fonts"
+summary = "Fonts for Arabic and Hebrew."
+kind = "files"
+version = "1.0.0"
+license = "OFL-1.1"
+sdk = "1.1"
+
+[fonts]
+folder = "fonts"
+```
+
+The folder, and the folders in it, hold font files that end in _.ttf_, _.otf_
+or _.ttc_, and their licenses as files that end in _.txt_. *dukovo pack* writes
+their index, _index_ in the folder (*dukovo-font-index*(5)); one that is there
+already is left out. The bundle holds nothing else but its icon, _i18n_ and
+_licenses_: no program, no permission, no data and no *[files]*.
+
+The bounds are 2048 font files of at most 64 MiB each and 512 MiB together,
+128 faces in one file and 4096 in all, and 100 characters for the name of a
+family. A face has outlines (*glyf*, *CFF* or *CFF2*) and a character map for
+Unicode, and no pictures of glyphs (*CBDT*, *sbix*). A glyph that is made of others
+is at most 16 deep, has at most 65,535 points with all it is made of, and
+reaches at most 64 ems from its origin. A color glyph has at most 16,384
+paints. *dukovo check* says of each file what is wrong with it.
+
+Such a bundle is installed for everyone on the computer, by an administrator:
+*bundle install --for-everyone*. Bundles of fonts lie side by side. Where two have
+a family of the same name, the image's comes first, and then that of the bundle
+whose ID comes first.
+
 # FILES THE APP OPENS
 
 An app that says what it opens is there under *Open with*, and a person can
@@ -246,6 +323,60 @@ type = "application/vnd.example.notebook"
 words = "Notebook"
 endings = ["notebook"]
 ```
+
+# PAGES IN SETTINGS
+
+Each *[[settings]]* is a page of the app's own under Apps > Installed apps in
+Settings, at most 8 of them. It says which settings stand there and in what
+order. What each setting can be, its range, its choices and what it is at first
+come from the code's *#[derive(Settings)]*, by way of the _commands/_ folder
+(*dukui-commands*(5)), and its words from the Fluent files:
+
+```
+[[settings]]
+id = "general"
+title = "General"
+keys = ["# Reading", "wrap-lines", "zoom", "# Your notes", "note.export"]
+steps = { zoom = 0.25 }
+search = ["line length"]
+```
+
+*id*, *title*
+	The page's ID, one word, and its title in English. No page has the name
+	of one of the system's pages of safety, such as _Firewall_.
+
+*icon*
+	If wanted, the name of an icon of the system's set.
+
+*model*
+	The name of the file the settings are kept in, _name_ of
+	*#[stored(name = ..)]*. An app with one model of settings need not say.
+
+*keys*
+	The rows, at most 200 on all pages together, headings among them. A
+	setting is named by its field, in kebab case. Text after _#_ is a
+	heading. A command's ID, which has a dot, is a button: the app comes in
+	front, started if it does not run, and runs the command, which has no
+	arguments.
+
+*steps*
+	What one press changes a number by, where that is not 1.
+
+*search*
+	At most 20 other words the page is found by.
+
+A row is a *bool*, an integer of up to 32 bits, an *f32* or *f64* with a
+*range*, a *String* or an enum of plain variants. A range is written with
+numbers. A list, a date or a number of 64 bits has no row, and a model with
+*#[stored(check = ..)]* no page: Settings would write what the check refuses.
+
+Its words are Fluent messages. In English, a row has the label of its
+command, _.title_ of it where the label is made with the value, and its
+_.detail_ as a line below. Other languages add _settings-PAGE_ with the title,
+its attribute _.search_ with the other words, commas between them, and
+_settings-PAGE-HEADING_ with a heading, whose English text is written there in
+lowercase with hyphens: _settings-general-your-notes_. What a language does not
+say is shown in English.
 
 # PUBLISHING
 
@@ -301,7 +432,8 @@ The rest of the manifest has no key here:
 - *translations* comes from the Fluent files of _i18n/_: the messages
   _app-name_, _app-summary_ and _app-description_, and for each
   permission _permission-_ with its name, its dots as hyphens, such as
-  _permission-network-outbound_.
+  _permission-network-outbound_. _file-action-ID_ and _notice-ID_ name the
+  app's *file_actions* and *notices*, and PAGES IN SETTINGS has the rest.
 - The licenses of the crates the program is made of, and of the standard
   library and the C library in it, go into the bundle as
   _licenses/third-party.txt_.

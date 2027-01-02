@@ -19,7 +19,7 @@ use alloc::vec::Vec;
 
 use radix_abi::UserBuffer;
 use radix_abi::errors::{File, Kernel};
-use radix_abi::network::{AddressFamily, SegmentKind, SocketType};
+use radix_abi::network::{self, AddressFamily, SegmentKind, SocketType};
 use radix_abi::network_space::{
     self as abi, AddressArgs, InfoArgs, InfoResults, JoinPlaceArgs, JoinPlaceResults,
     JoinSegmentArgs, LeavePlaceArgs, LeaveSegmentArgs, LinksArgs, LinksResults, PlaceFlags,
@@ -519,7 +519,9 @@ fn place_request(bytes: &[u8; PlaceRequest::SIZE]) -> Result<(Request<'static>, 
 #[inline(never)]
 pub fn method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) -> Result<Answer> {
     match label {
-        abi::SOCKET => {
+        // The C library asks its SLOT_NETWORK for a socket by a network
+        // capability's label, whatever is in it. The two take the same words.
+        abi::SOCKET | network::SOCKET => {
             let a = SocketArgs::decode(args)?;
             let (cap, space) = lookup(user, slot, Rights::NONE)?;
             let rights = cap.rights();

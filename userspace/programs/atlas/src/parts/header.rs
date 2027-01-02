@@ -24,9 +24,6 @@ use crate::words;
 
 /// The icon of a tab, in points.
 const TAB_ICON: f64 = 14.0;
-/// How large the glass balls of Back and Forward are, and their arrows.
-const BALL: f64 = 26.0;
-const BALL_ICON: f64 = 14.0;
 /// The cross of a tab, and the plus behind the last.
 const SIGN: f64 = 9.0;
 /// The widest a tab is, in points.
@@ -147,19 +144,11 @@ fn both_names(atlas: &Atlas) -> Element<AtlasCommand> {
 
 /// Back or Forward. Its menu lists the places it goes to.
 pub(crate) fn ball(atlas: &Atlas, pane: &Pane, along: Along) -> Element<AtlasCommand> {
-    let (does, icon) = match along {
-        Along::Back => (Does::Back, "arrow-previous"),
-        Along::Forward => (Does::Forward, "arrow-next"),
+    let does = match along {
+        Along::Back => Does::Back,
+        Along::Forward => Does::Forward,
     };
-    let command = AtlasCommand::Key(does);
-    let words = command.message().unwrap_or_else(words::none);
-    press(Face::Ball, words.clone(), command)
-        .refused(atlas.cannot_walk(along))
-        .holds(sized(icon::decorative(icon), BALL_ICON))
-        .width(Length::Fixed(BALL))
-        .height(Length::Fixed(BALL))
-        .tooltip(words)
-        .context_menu(places_along(atlas, pane, along))
+    button(AtlasCommand::Key(does)).ball().context_menu(places_along(atlas, pane, along))
 }
 
 fn places_along(atlas: &Atlas, pane: &Pane, along: Along) -> ContextMenu<AtlasCommand> {

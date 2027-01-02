@@ -11,6 +11,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::page::{self, Act, Page};
+
 /// The longest line of a reply. A record of the log holds a summary of its
 /// arguments, never the arguments whole.
 pub const REPLY_MAX: usize = 1 << 20;
@@ -53,6 +55,26 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         on: Option<bool>,
     },
+    /// Says whether every client is stopped, or stops them or lets them go
+    /// on. Any program may stop them, and only the person lets them go on.
+    Stop {
+        /// Whether to stop them; none only asks.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        on: Option<bool>,
+    },
+    /// The page of Settings about clients, again whenever it changes. This
+    /// and the two after it are Settings' alone ([`crate::page`]).
+    Page,
+    /// All that the log has of what one client did, as the page shows it.
+    Did {
+        /// The client's key ([`page::Client::key`]).
+        client: String,
+    },
+    /// Does what the person pressed on that page.
+    Act {
+        /// What.
+        act: Act,
+    },
 }
 
 /// One line of the answer.
@@ -70,11 +92,28 @@ pub enum Reply {
         /// Whether they are.
         on: bool,
     },
+    /// Whether every client is stopped.
+    Stopped {
+        /// Whether they are.
+        on: bool,
+    },
+    /// Something that the person took back, in words, that the disk has not
+    /// taken yet: it is back after the next start until it does.
+    NotKept {
+        /// The words.
+        what: String,
+    },
     /// What a request that changes something did, in words.
     Done {
         /// The words.
         said: String,
     },
+    /// What the page of Settings says of all clients. Those follow.
+    Page(Page),
+    /// One of them.
+    Client(Box<page::Client>),
+    /// Something that the client did which was asked about, the oldest first.
+    Did(page::Done),
     /// The request is not carried out, and why. It ends the answer.
     Error {
         /// Why, in words for the person.
@@ -156,6 +195,9 @@ mod tests {
             Request::Remove { client: "a\nb".into(), app: None },
             Request::Log { since: Some(1), app: Some("org.example.notes".into()), client: None },
             Request::Remote { on: Some(true) },
+            Request::Page,
+            Request::Did { client: "0f".into() },
+            Request::Act { act: Act::Stop { client: "0f".into() } },
         ] {
             let line = serde_json::to_string(&request).unwrap();
             assert!(!line.contains('\n'), "{line}");

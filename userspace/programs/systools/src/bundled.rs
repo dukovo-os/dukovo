@@ -59,6 +59,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use accounts::request::{Choice, Question};
 use dkv::develop::{FromFolder, is_developed};
+use launchers::permitted::When;
 use manifest::bundle::permissions::{self, Tier};
 use manifest::bundle::{Manifest, Need, OsVersion, Request as Asked, RunsWith, name_by_id};
 use radix_abi::process::LoginKind;
@@ -99,7 +100,7 @@ pub const EVERYONE: &str = "/applications";
 pub const APPLICATIONS: &str = "applications";
 /// The folder in a home that each app finds its data in, in the view it
 /// has, and that people's apps' data was in before (ADR 1099).
-pub const APP_DATA: &str = "app-data";
+pub const APP_DATA: &str = launchers::trusted::APP_DATA;
 /// The folder of a place that holds a link by each command of its
 /// bundles, which a session's PATH names.
 pub const COMMANDS: &str = "commands";
@@ -144,17 +145,25 @@ macro_rules! audit {
 }
 
 // After `audit`, which app_data says its moves with.
+mod adds;
 mod app_data;
 mod asks;
+mod at_use;
+mod clear;
 pub(crate) mod develop;
+mod fonts;
 mod menus;
 mod openers;
+mod permitted;
 mod programs;
 mod runs;
+mod web;
+mod went_out;
 
 use self::app_data::{Store, Tree};
 use self::asks::Asks;
 use self::runs::{Account, Watcher};
+use self::went_out::Goes;
 
 /// Makes `fd`'s file root's, with `mode`.
 fn set_root(fd: impl AsFd, mode: libc::mode_t) -> io::Result<()> {
@@ -226,6 +235,10 @@ struct Shared {
     asks: Asks,
     /// The programs of the system that AI clients use (ADR 1266).
     programs: programs::Programs,
+    /// The window servers that ask people what apps may (ADR 1270).
+    links: at_use::Links,
+    /// When people last opened and used what.
+    uses: at_use::AllUses,
 }
 
 /// The one download bundled keeps beyond the install it was fetched for:
@@ -288,6 +301,8 @@ impl Shared {
             asks: Asks::default(),
             programs: programs::Programs::default(),
             openers: openers::Kept::default(),
+            links: at_use::Links::default(),
+            uses: at_use::AllUses::default(),
         }
     }
 
@@ -377,6 +392,13 @@ fn save_grants(grants: &Grants, uid: u32) -> Result<(), String> {
     write_whole(&grants_file(uid), &Grants::text(records), 0o600)
 }
 
+/// Forgets what `uid` said of app `id`, in memory and in their file, as the
+/// app goes with its data.
+fn forget_said(shared: &Shared, uid: u32, id: &str) -> Result<(), String> {
+    let mut grants = shared.grants();
+    if grants.forget(uid, id) { save_grants(&grants, uid) } else { Ok(()) }
+}
+
 /// Forgets every grant held for the account `uid`, in memory and in its
 /// file, with the apps it runs from folders and the keys it added for them:
 /// root's to ask, as authd does as it removes an account (ADR 1252) and as
@@ -392,6 +414,9 @@ fn forget_person(shared: &Shared, asker: u32, uid: u32) -> Result<String, String
     let forgotten = grants.0.remove(&uid).map_or(0, |records| records.len());
     let saved = save_grants(&grants, uid);
     drop(grants);
+    shared.uses.forget_person(uid);
+    went_out::forget_person(uid);
+    at_use::changed(shared, uid, None);
     developed.and(saved).and(shared.openers.forget_person(uid))?;
     audit!("forgot the {forgotten} grants of user {uid}, as authd asked");
     Ok(format!("forgot the {forgotten} grants of user {uid}"))
@@ -699,6 +724,21 @@ fn managed_check(uid: u32, wanted: &Wanted<'_>) -> Result<(), String> {
     }
 }
 
+/// What an install that the person says no to ends with, and one whose
+/// question is left, which is a no too.
+const AS_YOU_SAID: &str = "not installed, as you said";
+const NO_ANSWER: &str = "not installed: no answer came";
+
+/// Writes to the log why the file that `asker` handed over was not installed:
+/// the window that says it may be gone before anyone looks for the cause. A no
+/// of the person's is no fault.
+fn log_refusal(asker: u32, why: &str) {
+    if ![AS_YOU_SAID, NO_ANSWER].contains(&why) {
+        let why = why.replace(char::is_control, " ");
+        eprintln!("bundled: no app installed for {}: {why}", whom(Place::User(asker)));
+    }
+}
+
 fn install(
     shared: &Shared,
     talk: Option<&mut Connection>,
@@ -756,8 +796,12 @@ fn own_copy(places: &Dir, archive: &File) -> Result<File, String> {
     if sysapi::fs::clone_data(&to, archive).is_err() {
         // What comes out of it needs as much room again. And a file can say
         // that it is longer than any drive.
-        let room = places.statvfs().map_err(failed)?;
-        if facts.len() > room.f_bavail * room.f_frsize / 2 {
+        let has_room = || {
+            let room = places.statvfs().map_err(failed)?;
+            Ok::<bool, String>(facts.len() <= room.f_bavail * room.f_frsize / 2)
+        };
+        // Btrfs gives the room of what was removed back as it next writes.
+        if !has_room()? && (places.sync_filesystem().is_err() || !has_room()?) {
             return Err("there is not enough room to install it".into());
         }
         let mut from = archive.try_clone().map_err(failed)?;
@@ -857,7 +901,7 @@ fn rebind_grants(
 fn listing(id: &str, sha256: &str, length: u64, from: Option<&str>) -> Vec<String> {
     let (catalogs, _) = read_catalogs();
     let now = tuf::time::now();
-    let state = Path::new(catalogs::STATE);
+    let state = &PathBuf::from(state("catalogs"));
     let mut listed: Vec<String> = catalogs
         .iter()
         .filter(|c| !c.off)
@@ -881,7 +925,7 @@ fn listing(id: &str, sha256: &str, length: u64, from: Option<&str>) -> Vec<Strin
 fn owners(id: &str) -> Vec<String> {
     let (catalogs, _) = read_catalogs();
     let now = tuf::time::now();
-    let state = Path::new(catalogs::STATE);
+    let state = &PathBuf::from(state("catalogs"));
     catalogs
         .iter()
         .filter(|c| !c.off)
@@ -983,6 +1027,9 @@ fn install_in(
     let mut refused = None;
     let running = crate::util::uname().1;
     if let Some(why) = installs_nowhere(&id, checked.manifest.requires_os, &running) {
+        stop(&how, &mut refused, why)?;
+    }
+    if let Some(why) = fonts::refusal(&checked.manifest, place) {
         stop(&how, &mut refused, why)?;
     }
     // A version a catalog or feed withdrew installs nowhere (ADR 0593).
@@ -1165,8 +1212,8 @@ fn install_in(
             talk.send(&Answer::Question).map_err(|e| format!("{e}"))?;
             match talk.line(ANSWER_TIME).as_deref() {
                 Ok("yes") => {}
-                Ok(_) => return Err("not installed, as you said".into()),
-                Err(_) => return Err("not installed: no answer came".into()),
+                Ok(_) => return Err(AS_YOU_SAID.into()),
+                Err(_) => return Err(NO_ANSWER.into()),
             }
         }
     }
@@ -1209,7 +1256,10 @@ fn install_in(
     // trust said each binding to another key moves to this one. What the
     // old publisher's feed withdrew is not said of the new one's versions.
     let rebound = match trust {
-        Trust::NewKey { .. } => registry.rebind(place, &id, &checked.key, when),
+        Trust::NewKey { old, .. } => {
+            registry.same_maker(&id, &old, &checked.key);
+            registry.rebind(place, &id, &checked.key, when)
+        }
         Trust::Takes { .. } => {
             registry.forget_feed_withdrawals(place, &id);
             registry.rebind(place, &id, &checked.key, when)
@@ -1282,9 +1332,9 @@ fn install_in(
         note,
     });
     let whose = if place == Place::Everyone { "everyone" } else { "you" };
-    let linked = link_commands(&shared.lock(), place)
+    let linked = make_links(&shared.lock(), place)
         .err()
-        .map_or_default(|why| format!("; its commands are not linked: {why}"));
+        .map_or_default(|why| format!("; what it adds is not linked: {why}"));
     let ran = run_services((&checked.manifest, &at), old.as_ref(), &services::reaches(&wanted));
     let aside = if aside.is_empty() {
         String::new()
@@ -2049,6 +2099,15 @@ fn commands_of(registry: &Registry, place: Place, of: impl Fn(&Manifest) -> bool
     commands
 }
 
+/// Links what the bundles of `place` add: their commands, and in the place
+/// for everyone the fonts they bring. Where one fails the other is
+/// linked all the same.
+fn make_links(registry: &Registry, place: Place) -> Result<(), String> {
+    let commands = link_commands(registry, place);
+    let fonts = if place == Place::Everyone { fonts::link(registry) } else { Ok(()) };
+    commands.and(fonts)
+}
+
 /// Makes the `commands` folder of `place` hold a link to [`LAUNCHER`] by
 /// each command of its bundles, the list [`REACHING`], and nothing else:
 /// root's, mode 0755, made if it is not there. A `commands` there that is
@@ -2371,8 +2430,8 @@ fn by_full_id(registry: &Registry, asker: u32, request: Request) -> Result<Reque
             Request::Grant { id: id(word)?, permission, words }
         }
         Request::Revoke { id: word, permission } => Request::Revoke { id: id(word)?, permission },
-        Request::Update { ids: words, everyone, check, yes } => {
-            Request::Update { ids: ids(words)?, everyone, check, yes }
+        Request::Update { ids: words, everyone, check, yes, unasked } => {
+            Request::Update { ids: ids(words)?, everyone, check, yes, unasked }
         }
         Request::Rollback { id: word, everyone } => Request::Rollback { id: id(word)?, everyone },
         Request::Forget { id: word, everyone } => Request::Forget { id: id(word)?, everyone },
@@ -2676,7 +2735,7 @@ pub(crate) fn app_name(uid: u32, id: &str) -> Option<String> {
     if is_developed(id) {
         return Some(name_by_id(id, NAME_SHOWN));
     }
-    let mut texts: [String; 11] = Default::default();
+    let mut texts: [String; 12] = Default::default();
     for (text, name) in texts.iter_mut().zip(registry::FILES) {
         *text = read_state(name).ok()?;
     }
@@ -2695,7 +2754,7 @@ fn list(shared: &Shared, connection: &mut Connection, asker: u32) -> Result<Stri
         .filter(|i| i.place == Place::Everyone || i.place == Place::User(asker))
         .cloned()
         .collect();
-    let state = Path::new(catalogs::STATE);
+    let state = &PathBuf::from(state("catalogs"));
     let mut lists = std::collections::HashMap::new();
     let mut indexes = std::collections::HashMap::new();
     let events = history::read(&self::state(history::HISTORY));
@@ -2769,7 +2828,7 @@ fn newer_listed(
 ) -> Option<String> {
     let index = indexes
         .entry(bound?.into())
-        .or_insert_with_key(|catalog| catalogs::read_index(Path::new(catalogs::STATE), catalog));
+        .or_insert_with_key(|catalog| catalogs::read_index(Path::new(&state("catalogs")), catalog));
     let newest = index.as_ref()?.newest(&installed.id)?;
     let newer = catalogs::compare_versions(&newest.version, &installed.version);
     (newer == std::cmp::Ordering::Greater).then(|| newest.version.clone())
@@ -2862,13 +2921,14 @@ fn info(
 ) -> Result<String, String> {
     let About { installed, trust, folder, manifest, files, bytes, refused } =
         about(shared, asker, id)?;
-    let (name, from_folder) = {
+    let (name, own_name, from_folder) = {
         let registry = shared.lock();
         let name = match installed.place {
             Place::Everyone => new_name(shared, &registry, id),
             Place::User(uid) => data_name(shared, &registry, uid, id),
         };
-        (name, registry.developed(asker, id).is_some())
+        let own_name = data_name(shared, &registry, asker, id);
+        (name, own_name, registry.developed(asker, id).is_some())
     };
     let flaws = kept_flaws(&trust);
     let facts = Facts {
@@ -2899,10 +2959,14 @@ fn info(
         (kept, registry.held(installed.place, id).is_some(), withdrawn)
     };
     let data_size = match installed.place {
-        Place::Everyone => data_size_of(&installed.id),
+        Place::Everyone if !manifest.services.is_empty() => data_size_of(&installed.id),
         // No program of theirs sees it, so it is measured as they ask.
-        Place::User(uid) if shared.data.is_out(uid) => sizes::asked(Path::new(&data), now() * 1000),
-        Place::User(_) => None,
+        _ if shared.data.is_out(asker) => {
+            let own = account(asker).map(|user| shared.data.path(&user));
+            let own = own.map(|own| format!("{own}/{}", names::entry_at(&own, id, &own_name)));
+            own.ok().and_then(|own| sizes::asked(Path::new(&own), now() * 1000))
+        }
+        _ => None,
     };
     if json {
         let said = shared.grants().of(asker, id, &installed.key);
@@ -3052,9 +3116,16 @@ fn remove(
     remove_folders(&places, &path, (id, &named))?;
     registry.forget(place, id);
     save(&registry)?;
-    let _ = link_commands(&registry, place);
+    let _ = make_links(&registry, place);
     drop(registry);
     runs::changed(shared, place);
+    if purge {
+        // What they said of it goes with its data, and with its services'
+        // data what root said of it, which is the machine's answer. What
+        // other people keep of it stays, and so does what they said.
+        let whose = if let Place::User(uid) = place { uid } else { 0 };
+        forget_said(shared, whose, id)?;
+    }
     let mut data = String::new();
     let mut purged = false;
     if purge && let Place::User(uid) = place {
@@ -3064,16 +3135,8 @@ fn remove(
             data = format!(", and its data in {}", gone.join(" and "));
         }
         purged = true;
-        // Its own /tmp, which nothing of theirs but the app reaches.
-        if let Ok(tmps) = Dir::open(&format!("{}/{uid}", signin::APPS_TMP)) {
-            let _ = tmps.remove_tree(&named, 0);
-        }
-        // What they said of it goes with its data.
-        let mut grants = shared.grants();
-        if grants.forget(uid, id) {
-            save_grants(&grants, uid)?;
-        }
-        drop(grants);
+        clear_tmp(uid, &named);
+        shared.uses.forget(uid, id);
         shared.openers.change(|who| who == uid, false, |choices| choices.forget(id))?;
     }
     audit!(
@@ -3104,6 +3167,15 @@ fn remove(
     }
     let and = if purged { ", and its data" } else { "" };
     Ok(format!("removed {id} {}{and}{add_ons}{services}", installed.version))
+}
+
+/// Removes the `/tmp` of its own that the app of the folder name `folder` has
+/// for `uid`, which nothing of theirs but the app reaches.
+fn clear_tmp(uid: u32, folder: &str) {
+    // There may be none, and what stays goes as the machine starts.
+    if let Ok(tmps) = Dir::open(&format!("{}/{uid}", signin::APPS_TMP)) {
+        let _ = tmps.remove_tree(folder, 0);
+    }
 }
 
 /// The folder, in a folder of data, that holds what an app's old
@@ -3502,7 +3574,11 @@ fn rename_app_data(
 /// The bundle `id` that `asker` runs: the one from their folder, then their
 /// own before everyone's.
 fn installed_for(shared: &Shared, asker: u32, id: &str) -> Result<Installed, String> {
-    let registry = shared.lock();
+    installed_in(&shared.lock(), asker, id)
+}
+
+/// [`installed_for`], for a caller that holds the registry.
+fn installed_in(registry: &Registry, asker: u32, id: &str) -> Result<Installed, String> {
     registry.runs(asker, id).cloned().ok_or_else(|| format!("{id} is not installed"))
 }
 
@@ -3512,8 +3588,11 @@ fn with_manifest(shared: &Shared, asker: u32, id: &str) -> Result<(Installed, Ma
     if let Some(app) = develop::with_manifest(shared, asker, id)? {
         return Ok(app);
     }
-    let installed = installed_for(shared, asker, id)?;
-    let manifest = installed_manifest(&shared.lock(), installed.place, id)?;
+    // Under one lock: an update between the two would put the words of one
+    // version beside the signed list of another.
+    let registry = shared.lock();
+    let installed = installed_in(&registry, asker, id)?;
+    let manifest = installed_manifest(&registry, installed.place, id)?;
     Ok((installed, manifest))
 }
 
@@ -3581,11 +3660,15 @@ fn ask_person(
     }
 }
 
-/// Keeps what `uid` said of app `id`, signed by `key`, and writes it.
+/// Keeps what `uid` said of app `id`, signed by `key`, writes it, and tells
+/// the window server that asks for the app. The caller holds no lock.
 fn record(shared: &Shared, uid: u32, id: &str, key: PublicKey, grant: Grant) -> Result<(), String> {
     let mut grants = shared.grants();
     grants.set(uid, id, key, grant)?;
-    save_grants(&grants, uid)
+    let saved = save_grants(&grants, uid);
+    drop(grants);
+    at_use::changed(shared, uid, Some(id));
+    saved
 }
 
 /// The words of a grant, for the audit log.
@@ -3703,9 +3786,14 @@ fn grant(
     if let Some(twice) = folders.iter().enumerate().find(|(i, f)| folders[..*i].contains(f)) {
         return Err(format!("{} is named twice: give it to read, or to read and change", twice.1));
     }
-    let elsewhere = "bundle grant asks you on a console or the secure screen, where no program \
-                     can answer for you, and it was run from neither";
-    let at = asked_at(&connection.stream, asker).ok_or(elsewhere)?;
+    let elsewhere = || {
+        format!(
+            "bundle grant asks you on a console or the secure screen, where no program can \
+             answer for you, and it was run from neither. {}",
+            grants::how_to_allow(&sheet::shown(&manifest.name.0, NAME_SHOWN), id, permission)
+        )
+    };
+    let at = asked_at(&connection.stream, asker).ok_or_else(elsewhere)?;
     let terminal = place(&at);
     let user = account(asker)?;
     let text =
@@ -3717,7 +3805,11 @@ fn grant(
         None if word == accounts::request::CANCELLED => {
             return Err("not given: you closed the question".into());
         }
-        None => return Err(elsewhere.into()),
+        None => return Err(elsewhere()),
+    }
+    if at_use::may_ask_again(shared, asker, id, permission)? {
+        audit!("{} lets {id} ask for {permission} again, on {terminal}", user.name);
+        return Ok(format!("{id} may ask for {permission} again: it is not given for good"));
     }
     let shown = shown_words(&given);
     let grant =
@@ -3727,10 +3819,16 @@ fn grant(
     Ok(format!("gave {id} {permission}{shown}"))
 }
 
-/// `bundle revoke`: takes `permission` away from app `id`, now and from
-/// now on: each run of it that watches is told at once. Taking away needs
-/// no prompt.
-fn revoke(shared: &Shared, asker: u32, id: &str, permission: &str) -> Result<String, String> {
+/// `bundle revoke`, and Settings: takes `permission` away from app `id`, from
+/// now on. Each run of it that watches is told at once, which ends it, or with
+/// [`When::AsItCloses`] has it until it closes. Taking away needs no prompt.
+fn take_away(
+    shared: &Shared,
+    asker: u32,
+    id: &str,
+    permission: &str,
+    when: When,
+) -> Result<String, String> {
     let found = permissions::find(permission).ok_or("no such permission")?;
     let (installed, asked) = match with_manifest(shared, asker, id) {
         Ok((installed, manifest)) => {
@@ -3751,9 +3849,24 @@ fn revoke(shared: &Shared, asker: u32, id: &str, permission: &str) -> Result<Str
         given: Vec::new(),
         asked,
     };
+    let before = shared.grants().of(asker, id, &installed.key);
+    let refused = before.iter().any(|g| g.permission == permission && g.said == Said::Never);
+    // First, so that no run has it for the moment between the two.
+    at_use::end_here(shared, asker, id, permission);
     record(shared, asker, id, installed.key, grant)?;
     let user = account(asker).map_or_else(|_| format!("user {asker}"), |u| u.name);
     audit!("{user} took {permission} away from {id}");
+    if found.tier == Tier::AtUse {
+        // It goes on without it, and its runner has nothing to do with that.
+        return Ok(format!("took {permission} away from {id}"));
+    }
+    if when == When::AsItCloses {
+        // One that runs since an earlier no has nothing to keep.
+        let runs = !refused && runs::keep_until_closed(shared, asker, id, permission) > 0;
+        at_use::changed(shared, asker, Some(id));
+        let running = if runs { "; it runs, and has it until it closes" } else { "" };
+        return Ok(format!("took {permission} away from {id}{running}"));
+    }
     let told = tell_watchers(shared, asker, id, permission);
     let running = if told > 0 { format!("; {told} running told at once") } else { String::new() };
     Ok(format!("took {permission} away from {id}{running}"))
@@ -3788,10 +3901,13 @@ fn tell_watchers(shared: &Shared, uid: u32, id: &str, permission: &str) -> usize
     told
 }
 
-/// Answers one connection.
 /// The catalogs set, and why each that is left out is.
 fn read_catalogs() -> (Vec<Catalog>, Vec<String>) {
-    catalogs::read_all(Path::new(catalogs::SETTINGS), Path::new(catalogs::DEFAULTS))
+    #[cfg(not(test))]
+    let settings = catalogs::SETTINGS;
+    #[cfg(test)]
+    let settings = state("catalogs-set");
+    catalogs::read_all(Path::new(&settings), Path::new(catalogs::DEFAULTS))
 }
 
 /// A catalog that could not be read, and why.
@@ -3813,7 +3929,7 @@ type Opened = (Vec<(Catalog, catalogs::Open)>, Vec<Unread>);
 /// Reads every catalog that is on anew, or `only`: each one read, and why
 /// each other could not be. What each withdraws is kept
 /// ([`learn_withdrawals`]).
-fn open_catalogs(shared: &Shared, only: Option<&str>) -> Result<Opened, String> {
+fn open_catalogs(shared: &Shared, only: Option<&str>, goes: Goes) -> Result<Opened, String> {
     let (all, _) = read_catalogs();
     let chosen: Vec<Catalog> = match only {
         Some(name) => {
@@ -3830,11 +3946,10 @@ fn open_catalogs(shared: &Shared, only: Option<&str>) -> Result<Opened, String> 
     if chosen.is_empty() {
         return Err("no catalog is set: `bundle catalog add` adds one".into());
     }
-    let state = Path::new(catalogs::STATE);
     let mut open = Vec::new();
     let mut failed = Vec::new();
     for catalog in chosen {
-        match catalogs::open(&catalog, state, Path::new(python_index::PUBLIC)) {
+        match went_out::catalog(&catalog, goes) {
             Ok(read) => {
                 learn_withdrawals(
                     shared,
@@ -3914,8 +4029,8 @@ fn search(
     words: &[String],
 ) -> Result<String, String> {
     let _reading = shared.catalogs();
-    let (open, failed) = open_catalogs(shared, None)?;
-    let state = Path::new(catalogs::STATE);
+    let (open, failed) = open_catalogs(shared, None, Goes::Asked)?;
+    let state = &PathBuf::from(state("catalogs"));
     let (all, _) = read_catalogs();
     let mut notes: Vec<String> = failed.iter().map(Unread::note).collect();
     let mut found = 0;
@@ -3958,7 +4073,7 @@ fn none_read(failed: &[Unread]) -> String {
 /// catalog set to be read, and one for the catalog asked for that is not
 /// there or is off.
 fn open_for_asker(shared: &Shared, only: Option<&str>) -> Result<Opened, String> {
-    open_catalogs(shared, only)
+    open_catalogs(shared, only, Goes::Asked)
         .map_err(|why| format!("{why} ({})", if only.is_some() { "APP-101" } else { "APP-103" }))
 }
 
@@ -3988,7 +4103,7 @@ fn search_json(
                 (Vec::new(), unread_pairs(failed), Some(why))
             }
             Ok((open, failed)) => {
-                let state = Path::new(catalogs::STATE);
+                let state = &PathBuf::from(state("catalogs"));
                 let mut hits = Vec::new();
                 for (catalog, read) in &open {
                     let flaws = catalogs::read_flaws(state, &catalog.name);
@@ -4297,7 +4412,7 @@ fn waits_for_wave(
         Ok(Some(rollout)) => Ok(rollout),
         Err(why) => Err(why),
     };
-    let flaws = catalogs::read_flaws(Path::new(catalogs::STATE), catalog);
+    let flaws = catalogs::read_flaws(Path::new(&state("catalogs")), catalog);
     let fixes = catalogs::fixes_a_flaw(
         flaws.as_ref(),
         (&installed.id, &installed.version),
@@ -4330,7 +4445,7 @@ fn wave_lines(lines: &[String]) -> impl Iterator<Item = String> + '_ {
 /// The list of known flaws kept of the catalog a bundle is trusted as
 /// coming from, if it is one's (ADR 0389).
 fn kept_flaws(trust: &Trust) -> Option<dkv::flaws::List> {
-    catalogs::read_flaws(Path::new(catalogs::STATE), trust.catalog()?)
+    catalogs::read_flaws(Path::new(&state("catalogs")), trust.catalog()?)
 }
 
 /// The most flaws a history event names.
@@ -4339,9 +4454,10 @@ const FLAWS_NAMED: usize = 5;
 /// The daily check of installed bundles (ADR 0389): reads anew each
 /// catalog that installed bundles come from, which fetches its list of
 /// known flaws, then tells the history and the log of each installed
-/// version that list knows flaws of, once for each change. Gives the
-/// names of the catalogs it read.
-fn check_flaws(shared: &Shared) -> Vec<String> {
+/// version that list knows flaws of, once for each change. Where nothing
+/// `goes_out` by itself, the lists that were read before are gone by. Gives
+/// the names of the catalogs it read.
+fn check_flaws(shared: &Shared, goes_out: bool) -> Vec<String> {
     let installed: Vec<(Installed, String)> = {
         let registry = shared.lock();
         registry
@@ -4357,7 +4473,7 @@ fn check_flaws(shared: &Shared) -> Vec<String> {
     names.sort_unstable();
     names.dedup();
     let (all, _) = read_catalogs();
-    let kept = Path::new(catalogs::STATE);
+    let kept = &PathBuf::from(state("catalogs"));
     let history = history::read(&state(history::HISTORY));
     // What the next sign-in says (ADR 0504); kept as it was when a
     // catalog could not be read, since its bundles' flaws are not known.
@@ -4366,19 +4482,21 @@ fn check_flaws(shared: &Shared) -> Vec<String> {
     let mut read_names = Vec::new();
     for name in names {
         let Some(catalog) = all.iter().find(|c| c.name == name && !c.off) else { continue };
-        let read = {
-            let _reading = shared.catalogs();
-            catalogs::open(catalog, kept, Path::new(python_index::PUBLIC))
-        };
-        match read {
-            Ok(read) => {
-                read_names.push(name.to_string());
-                learn_withdrawals(shared, &Source::Catalog(name.into()), &read.index, None);
-            }
-            Err(why) => {
-                eprintln!("bundled: the daily check could not read catalog {name}: {why}");
-                read_all = false;
-                continue;
+        if goes_out {
+            let read = {
+                let _reading = shared.catalogs();
+                went_out::catalog(catalog, Goes::ByItself)
+            };
+            match read {
+                Ok(read) => {
+                    read_names.push(name.to_string());
+                    learn_withdrawals(shared, &Source::Catalog(name.into()), &read.index, None);
+                }
+                Err(why) => {
+                    eprintln!("bundled: the daily check could not read catalog {name}: {why}");
+                    read_all = false;
+                    continue;
+                }
             }
         }
         let Some(list) = catalogs::read_flaws(kept, name) else { continue };
@@ -4452,23 +4570,32 @@ fn check_flaws(shared: &Shared) -> Vec<String> {
 /// The daily read of each catalog whose index of Python packages pip is
 /// offered, and that [`check_flaws`] did not read, `read` (ADR 0916): a
 /// read keeps the metadata the index was written from new, and the index
-/// is offered only while that metadata is good. An index whose metadata
-/// has expired is then taken away, read or not.
+/// is offered only while that metadata is good.
 fn refresh_python_indexes(shared: &Shared, read: &[String]) {
-    let (kept, public) = (Path::new(catalogs::STATE), Path::new(python_index::PUBLIC));
     let (all, _) = read_catalogs();
-    for name in catalogs::indexed(public) {
+    for name in catalogs::indexed(Path::new(python_index::PUBLIC)) {
         if read.contains(&name) {
             continue;
         }
         let Some(catalog) = all.iter().find(|c| c.name == name && !c.off) else { continue };
         let _reading = shared.catalogs();
-        if let Err(why) = catalogs::open(catalog, kept, public) {
+        if let Err(why) = went_out::catalog(catalog, Goes::ByItself) {
             eprintln!("bundled: the daily read of catalog {name}, for its Python packages: {why}");
         }
     }
-    let _reading = shared.catalogs();
-    catalogs::drop_expired(kept, public, tuf::time::now());
+}
+
+/// Takes away each index of Python packages whose metadata has expired, read
+/// that day or not.
+fn drop_expired_python_indexes(shared: &Shared) {
+    {
+        let _reading = shared.catalogs();
+        catalogs::drop_expired(
+            Path::new(&state("catalogs")),
+            Path::new(python_index::PUBLIC),
+            tuf::time::now(),
+        );
+    }
     menus::changed(shared, Place::Everyone);
 }
 
@@ -4483,7 +4610,7 @@ fn read_feeds(shared: &Shared) {
     for installed in from_feeds {
         let read = {
             let _reading = shared.catalogs();
-            read_feed(shared, &installed)
+            read_feed(shared, &installed, Goes::ByItself)
         };
         if let Err(why) = read {
             eprintln!("bundled: the daily check, for {}: {why}", whom(installed.place));
@@ -4595,7 +4722,7 @@ fn act_on_withdrawals(shared: &Shared) {
                 ),
             }
         }
-        if !back && shared.lock().automatic(place).is_some() {
+        if !back && shared.lock().automatic(place).is_some() && went_out::by_itself() {
             updates.push((place, id));
         }
     }
@@ -4769,6 +4896,7 @@ fn find_updates(
     place: Place,
     ids: &[String],
     fetch: bool,
+    goes: Goes,
 ) -> Result<(Vec<Pending>, Vec<String>, usize), String> {
     let mut notes = Vec::new();
     let candidates: Vec<(Installed, Option<String>, bool)> = {
@@ -4794,7 +4922,7 @@ fn find_updates(
     names.dedup();
     let mut open = Vec::new();
     for name in names {
-        match open_catalogs(shared, Some(name)) {
+        match open_catalogs(shared, Some(name), goes) {
             Ok((read, failed)) => {
                 open.extend(read);
                 notes.extend(failed.iter().map(Unread::note));
@@ -4807,7 +4935,8 @@ fn find_updates(
     let named = !ids.is_empty();
     for (installed, catalog, held) in candidates {
         let Some(catalog) = catalog else {
-            match from_feed(shared, &installed, held, fetch, ids.contains(&installed.id)) {
+            let asked = ids.contains(&installed.id);
+            match from_feed(shared, &installed, held, fetch, asked, goes) {
                 Ok(Feeding::Newer(p)) => pending.push(*p),
                 Ok(Feeding::Current) => current += 1,
                 Ok(Feeding::None) => {}
@@ -4876,12 +5005,15 @@ enum Feeding {
 /// Reads anew the feed of `installed`, from no catalog, if its manifest
 /// names one (ADR 0390), and keeps what it withdraws of the bundle's own
 /// ID (ADR 0593). The caller holds the catalogs.
-fn read_feed(shared: &Shared, installed: &Installed) -> Result<Option<catalogs::Open>, String> {
+fn read_feed(
+    shared: &Shared,
+    installed: &Installed,
+    goes: Goes,
+) -> Result<Option<catalogs::Open>, String> {
     let (place, id) = (installed.place, &installed.id);
     let manifest = installed_manifest(&shared.lock(), place, id)?;
     let Some(update) = &manifest.update else { return Ok(None) };
-    let state = Path::new(feeds::STATE);
-    let open = feeds::open(state, place, id, &update.feed.0, &update.key.0)
+    let open = went_out::feed((place, id), &update.feed.0, &update.key.0, goes)
         .map_err(|why| format!("{id}: its feed: {why}"))?;
     learn_withdrawals(shared, &Source::Feed(place), &open.index, Some(id));
     Ok(Some(open))
@@ -4896,9 +5028,10 @@ fn from_feed(
     held: bool,
     fetch: bool,
     asked: bool,
+    goes: Goes,
 ) -> Result<Feeding, String> {
     let id = &installed.id;
-    let Some(mut open) = read_feed(shared, installed)? else {
+    let Some(mut open) = read_feed(shared, installed, goes)? else {
         return if asked {
             Err(format!("{id} came from a file and names no feed, so nothing updates it"))
         } else {
@@ -4940,15 +5073,14 @@ fn whose_word(place: Place) -> &'static str {
 /// the catalog it came from, to the newest version that catalog lists
 /// (ADR 0384). One that asks for more than the version it replaces shows
 /// its sheet and asks; a held one is left as it is.
-#[allow(clippy::too_many_arguments)]
 fn update(
     shared: &Shared,
     connection: &mut Connection,
     asker: u32,
     ids: &[String],
     everyone: bool,
-    check: bool,
-    yes: bool,
+    (check, yes): (bool, bool),
+    goes: Goes,
 ) -> Result<String, String> {
     if everyone && asker != 0 && !check {
         return Err("updating for everyone is an administrator's: run elevate bundle update \
@@ -4958,7 +5090,7 @@ fn update(
     let place = if everyone { Place::Everyone } else { Place::User(asker) };
     let (pending, notes, current) = {
         let _reading = shared.catalogs();
-        find_updates(shared, place, ids, !check)?
+        find_updates(shared, place, ids, !check, goes)?
     };
     let mut said = String::new();
     let waiting = pending.iter().filter(|p| p.waits.is_some()).count();
@@ -5074,10 +5206,13 @@ fn update_by_themselves(shared: &Shared) {
 /// those of `ids` there, whatever their waves say: as `bundle update`
 /// does, but one that asks for more than the version it replaces waits
 /// for a person's yes, and a held one is left alone.
+///
+/// The caller made sure that bundled goes out by itself
+/// ([`went_out::by_itself`]).
 fn update_place(shared: &Shared, place: Place, ids: &[String]) {
     let found = {
         let _reading = shared.catalogs();
-        find_updates(shared, place, ids, true)
+        find_updates(shared, place, ids, true, Goes::ByItself)
     };
     let (pending, notes, _) = match found {
         Ok(found) => found,
@@ -5223,19 +5358,17 @@ fn data_size_of(id: &str) -> Option<sizes::DataSize> {
     sizes::Sizes::read(&read_state(sizes::FILE).unwrap_or_default()).data_size(id)
 }
 
-/// Runs [`check_flaws`], and [`update_by_themselves`] where a place
-/// turned it on, some minutes after bundled starts, then daily, and at
-/// once when a place turns updating by themselves on; then measures what
-/// the apps' data takes ([`measure_data`]). While an update waits for
-/// tonight, it wakes too for the start of the window, and at least each
-/// hour, which is when a request is looked at ([`tonight_tick`]). It acts
-/// on withdrawals ([`act_on_withdrawals`]) as bundled starts, at once
+/// Does the work of a day ([`daily`]) some minutes after bundled starts, then
+/// daily, and at once when a place turns updating by themselves on. While an
+/// update waits for tonight, it wakes too for the start of the window, and at
+/// least each hour, which is when a request is looked at ([`tonight_tick`]).
+/// It acts on withdrawals ([`act_on_withdrawals`]) as bundled starts, at once
 /// when a read of a catalog or feed learns a new one, and daily.
 fn updater(shared: &Shared) {
     let mut next = Instant::now() + AUTOMATIC_FIRST;
     loop {
         let window_at = waiting_nap().map(|nap| Instant::now() + nap);
-        let mut daily = false;
+        let mut is_daily = false;
         let mut withdrawals = false;
         {
             let (flags, signal) = &shared.wake;
@@ -5248,7 +5381,7 @@ fn updater(shared: &Shared) {
                 }
                 if wake.updates {
                     wake.updates = false;
-                    daily = true;
+                    is_daily = true;
                     break;
                 }
                 if wake.tonight {
@@ -5257,7 +5390,7 @@ fn updater(shared: &Shared) {
                 }
                 let at = Instant::now();
                 if at >= next {
-                    daily = true;
+                    is_daily = true;
                     break;
                 }
                 if window_at.is_some_and(|due| at >= due) {
@@ -5274,20 +5407,32 @@ fn updater(shared: &Shared) {
             act_on_withdrawals(shared);
             continue;
         }
-        if daily {
+        if is_daily {
             next = Instant::now() + AUTOMATIC_EVERY;
-            let read = check_flaws(shared);
-            refresh_python_indexes(shared, &read);
-            read_feeds(shared);
-            // Again what failed before, and what was just read.
-            act_on_withdrawals(shared);
-            if !shared.lock().automatic.is_empty() {
-                update_by_themselves(shared);
-            }
-            measure_data(shared);
+            daily(shared, went_out::by_itself());
         }
         tonight_tick(shared);
     }
+}
+
+/// The work of a day. What goes to the internet is done only where bundled
+/// `goes_out` by itself: the reads of the catalogs and feeds, for flaws and
+/// what was withdrawn, and the updates of the places that turned them on
+/// ([`update_by_themselves`]). The rest goes by what is here.
+fn daily(shared: &Shared, goes_out: bool) {
+    let read = check_flaws(shared, goes_out);
+    if goes_out {
+        refresh_python_indexes(shared, &read);
+        read_feeds(shared);
+    }
+    drop_expired_python_indexes(shared);
+    // Again what failed before, and what was just read.
+    act_on_withdrawals(shared);
+    if goes_out && !shared.lock().automatic.is_empty() {
+        update_by_themselves(shared);
+    }
+    at_use::note_open(shared);
+    measure_data(shared);
 }
 
 /// The requests for tonight, as bundled last kept them.
@@ -5377,7 +5522,7 @@ fn install_tonight(shared: &Shared, want: &tonight::Want) {
     let id = &want.id;
     let found = {
         let _reading = shared.catalogs();
-        find_updates(shared, Place::Everyone, std::slice::from_ref(id), true)
+        find_updates(shared, Place::Everyone, std::slice::from_ref(id), true, Goes::Asked)
     };
     let (pending, notes, _) = match found {
         Ok(found) => found,
@@ -5511,7 +5656,7 @@ fn tonight_ask(
     let (pending, notes, _) = {
         let _reading = shared.catalogs();
         // Without a yes, the new versions are fetched to see what they ask for.
-        find_updates(shared, Place::Everyone, ids, !yes)?
+        find_updates(shared, Place::Everyone, ids, !yes, Goes::Asked)?
     };
     let with_update: Vec<String> = pending.iter().map(|p| p.installed.id.clone()).collect();
     let asked_ms = now() * 1000;
@@ -5636,6 +5781,12 @@ fn automatic(shared: &Shared, asker: u32, everyone: bool, on: bool) -> Result<St
         let (flags, signal) = &shared.wake;
         flags.lock().unwrap_or_else(std::sync::PoisonError::into_inner).updates = true;
         signal.notify_all();
+        if !went_out::by_itself() {
+            return Ok(format!(
+                "{whose} update by themselves once check = \"off\" is gone from updates.toml(5), \
+                 which keeps Dukovo from looking for updates by itself: update set --check notify"
+            ));
+        }
         Ok(format!(
             "{whose} update by themselves from now on, daily, from their catalogs; one that asks \
              for more waits for your yes"
@@ -5812,9 +5963,9 @@ fn go_back(shared: &Shared, place: Place, id: &str, back: &Back<'_>) -> Result<S
     // Held, so that no update, by itself or not, undoes it unasked.
     let held = hold && registry.set_held(place, id, true, now());
     save(&registry)?;
-    let linked = link_commands(&registry, place)
+    let linked = make_links(&registry, place)
         .err()
-        .map_or_default(|why| format!("; its commands are not linked: {why}"));
+        .map_or_default(|why| format!("; what it adds is not linked: {why}"));
     // A rollback goes forward again, to a version not withdrawn.
     let forward = match registry.withdrawal(place, id, &current.version) {
         Some(_) => String::new(),
@@ -5926,7 +6077,7 @@ fn history_of(connection: &mut Connection, asker: u32, id: Option<&str>) -> Resu
 /// `bundle catalog`: each catalog, and what bundled last read of it.
 fn list_catalogs(connection: &mut Connection) -> Result<String, String> {
     let (all, errors) = read_catalogs();
-    let state = Path::new(catalogs::STATE);
+    let state = &PathBuf::from(state("catalogs"));
     for catalog in &all {
         let index = catalogs::read_index(state, &catalog.name);
         let shown = Shown {
@@ -5991,7 +6142,7 @@ fn catalog_add(
         default: false,
     };
     let _reading = shared.catalogs();
-    let state = Path::new(catalogs::STATE);
+    let state = &PathBuf::from(state("catalogs"));
     let public = Path::new(python_index::PUBLIC);
     let read = catalogs::open(&catalog, state, public).map_err(|why| {
         catalogs::forget(state, public, name);
@@ -6032,7 +6183,7 @@ fn catalog_remove(shared: &Shared, asker: u32, name: &str) -> Result<String, Str
     } else {
         fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    catalogs::forget(Path::new(catalogs::STATE), Path::new(python_index::PUBLIC), name);
+    catalogs::forget(Path::new(&state("catalogs")), Path::new(python_index::PUBLIC), name);
     menus::changed(shared, Place::Everyone);
     audit!("root removed catalog {name}");
     Ok(if catalog.default {
@@ -6042,10 +6193,23 @@ fn catalog_remove(shared: &Shared, asker: u32, name: &str) -> Result<String, Str
     })
 }
 
+/// A connection that goes on once its request is answered.
+enum Lasts {
+    /// It hears of a person's launchers.
+    Menus(menus::Following),
+    /// It is a page of an app in Settings, which hears of what the app is.
+    Page(adds::Page),
+    /// It is the page of the permissions in Settings.
+    Permitted(permitted::Page),
+    /// It is a window server's link for permissions, with what it said after
+    /// its first line.
+    Permissions(Arc<at_use::Link>, UnixStream, Vec<u8>),
+}
+
 /// Answers the request that comes on `stream` from a program of the account
 /// `asker`. A connection that follows the launchers is handed back, to be
 /// run once it is not counted among the requests.
-fn serve(shared: &Shared, stream: UnixStream, asker: u32) -> Option<menus::Following> {
+fn serve(shared: &Shared, stream: UnixStream, asker: u32) -> Option<Lasts> {
     let deadline = Instant::now() + REQUEST_TIME;
     let mut fds = Vec::new();
     let mut bytes = Vec::new();
@@ -6069,7 +6233,10 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) -> Option<menus::Follo
     let request = request.and_then(|line| Request::read(&line));
     let goes_on = matches!(
         request,
-        Ok(Request::Account { .. } | Request::Started { .. } | Request::Lend { .. })
+        Ok(Request::Account { .. }
+            | Request::Started { .. }
+            | Request::Lend { .. }
+            | Request::Permissions)
     );
     if !rest.is_empty() && !goes_on {
         // Nothing comes after a request but an answer to a question, or
@@ -6085,7 +6252,12 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) -> Option<menus::Follo
             Some(fd) if fds.is_empty() => {
                 let only = sha256.as_deref();
                 let how = How { yes, facts, only, handed: true, ..How::default() };
-                install(shared, Some(&mut connection), asker, &File::from(fd), everyone, how)
+                let file = File::from(fd);
+                let done = install(shared, Some(&mut connection), asker, &file, everyone, how);
+                if let Err(why) = &done {
+                    log_refusal(asker, why);
+                }
+                done
             }
             _ => Err("an install request comes with its archive, and nothing else".into()),
         },
@@ -6138,8 +6310,10 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) -> Option<menus::Follo
         }
         Ok(Request::Catalogs) => list_catalogs(&mut connection),
         Ok(Request::CatalogRemove { name }) => catalog_remove(shared, asker, &name),
-        Ok(Request::Update { ids, everyone, check, yes }) => {
-            update(shared, &mut connection, asker, &ids, everyone, check, yes)
+        Ok(Request::Update { ids, everyone, check, yes, unasked }) => {
+            // Only the system's own service does so.
+            let goes = if unasked && asker == 0 { Goes::ByItself } else { Goes::Asked };
+            update(shared, &mut connection, asker, &ids, everyone, (check, yes), goes)
         }
         Ok(Request::Rollback { id, everyone }) => rollback(shared, asker, &id, everyone),
         Ok(Request::Forget { id, everyone }) => forget(shared, asker, &id, everyone),
@@ -6179,7 +6353,15 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) -> Option<menus::Follo
         Ok(Request::Grant { id, permission, words }) => {
             grant(shared, &connection, asker, &id, &permission, words)
         }
-        Ok(Request::Revoke { id, permission }) => revoke(shared, asker, &id, &permission),
+        Ok(Request::PermissionWords { uid, id, permission }) => {
+            web::words(shared, &mut connection, asker, (uid, &id, &permission))
+        }
+        Ok(Request::PermissionGive { uid, id, permission, list }) => {
+            web::give(shared, &connection, asker, (uid, &id, &permission), &list)
+        }
+        Ok(Request::Revoke { id, permission }) => {
+            take_away(shared, asker, &id, &permission, When::Now)
+        }
         Ok(Request::Watch { id }) => {
             let installed = installed_for(shared, asker, &id);
             // A run of a stopped version that got this far ends too.
@@ -6195,7 +6377,7 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) -> Option<menus::Follo
         }
         Ok(Request::Launchers { uid, follow: true }) => {
             match menus::follow(shared, asker, uid, &connection.stream) {
-                Ok(following) => return Some(following),
+                Ok(following) => return Some(Lasts::Menus(following)),
                 Err(why) => Err(why),
             }
         }
@@ -6205,6 +6387,10 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) -> Option<menus::Follo
                 Err(why) => Err(why),
             }
         }
+        Ok(Request::Permissions) => match at_use::open(shared, asker, &connection.stream) {
+            Ok(link) => return Some(Lasts::Permissions(link, connection.stream, rest)),
+            Err(why) => Err(why),
+        },
         Ok(Request::LauncherIcon { id, file }) => {
             let sent = menus::icon(shared, asker, &id, &file)
                 .and_then(|icon| menus::send_icon(&connection.stream, &id, icon));
@@ -6220,6 +6406,10 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) -> Option<menus::Follo
             }
             Err(why) => Err(why),
         },
+        Ok(Request::FileLines { languages }) => {
+            let _ = connection.stream.write_all(&openers::lines(shared, asker, &languages));
+            return None;
+        }
         Ok(Request::Choose { kinds, launcher, everyone }) => {
             let what = (kinds.as_slice(), launcher.as_deref());
             openers::choose(shared, &connection.stream, asker, what, everyone)
@@ -6251,6 +6441,42 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) -> Option<menus::Follo
             | Request::Asked { .. }
             | Request::Allow { .. },
         ) => Err("only authd, which runs as root, asks for an account's apps".into()),
+        Ok(Request::Adds { id }) => adds::list(shared, &mut connection, asker, id.as_deref()),
+        Ok(Request::AddsFollowed { id }) => {
+            match adds::follow(shared, &connection.stream, asker, id) {
+                Ok(page) => return Some(Lasts::Page(page)),
+                Err(why) => Err(why),
+            }
+        }
+        Ok(Request::SetSetting { id, model, key, value }) => {
+            adds::set(shared, &connection.stream, asker, (&id, &model, &key, &value))
+        }
+        Ok(Request::PressButton(pressed)) => {
+            adds::press(shared, &connection.stream, asker, &pressed)
+        }
+        Ok(Request::Permitted { follow: true }) => {
+            match permitted::follow(shared, &connection.stream, asker) {
+                Ok(page) => return Some(Lasts::Permitted(page)),
+                Err(why) => Err(why),
+            }
+        }
+        Ok(Request::Permitted { follow: false }) => {
+            let listed = permitted::list(shared, &connection.stream, asker);
+            listed.and_then(|all| {
+                connection.send(&all).map_err(|e| format!("{e}"))?;
+                Ok("what the apps may do".into())
+            })
+        }
+        Ok(Request::ClearData(asked)) => clear::clear(shared, &connection.stream, asker, &asked),
+        Ok(Request::GivePermission(give)) => {
+            permitted::give(shared, &connection.stream, asker, &give)
+        }
+        Ok(Request::TakePermission(take)) => {
+            permitted::take(shared, &connection.stream, asker, &take)
+        }
+        Ok(Request::TakeBackIdle { on, serial }) => {
+            permitted::idle(shared, &connection.stream, asker, (on, serial))
+        }
         Ok(Request::DeveloperKey { key }) => {
             let mut registry = shared.lock();
             let done = format!("kept your developer key {}", key.encoded());
@@ -6479,7 +6705,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         .mode(0o700)
         .create(registry::STATE)
         .map_err(|e| util::failed(&registry::STATE, e))?;
-    let mut texts: [String; 11] = Default::default();
+    let mut texts: [String; 12] = Default::default();
     for (text, name) in texts.iter_mut().zip(registry::FILES) {
         *text = read_state(name).map_err(|e| util::failed(&state(name), e))?;
     }
@@ -6503,8 +6729,8 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     if let Ok(dir) = Dir::open(EVERYONE) {
         tidy(&dir);
     }
-    catalogs::tidy(Path::new(catalogs::STATE));
-    feeds::tidy(Path::new(feeds::STATE));
+    catalogs::tidy(Path::new(&state("catalogs")));
+    feeds::tidy(Path::new(&state("feeds")));
     let (known, errors) = read_catalogs();
     for why in errors {
         eprintln!("bundled: a catalog is left out: {why}");
@@ -6516,8 +6742,8 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     places.sort();
     places.dedup();
     for place in places {
-        if let Err(why) = link_commands(&registry, place) {
-            eprintln!("bundled: the commands of {}: {why}", whom(place));
+        if let Err(why) = make_links(&registry, place) {
+            eprintln!("bundled: the commands and fonts of {}: {why}", whom(place));
         }
     }
     let socket = protocol::SOCKET;
@@ -6542,6 +6768,9 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
             util::strip_os_error(&e)
         );
     }
+    if let Err(why) = at_use::make_folder() {
+        eprintln!("bundled: when apps are used is not kept: {why}");
+    }
     // Anyone may ask: it tells who asks by the connection.
     fs::set_permissions(socket, fs::Permissions::from_mode(0o666))
         .map_err(|e| util::failed(&socket, e))?;
@@ -6551,7 +6780,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     python_index::tidy(Path::new(python_index::PUBLIC), &on);
     // Nor any index whose metadata expired while bundled was not running.
     catalogs::drop_expired(
-        Path::new(catalogs::STATE),
+        Path::new(&state("catalogs")),
         Path::new(python_index::PUBLIC),
         tuf::time::now(),
     );
@@ -6576,6 +6805,8 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         asks: Asks::default(),
         programs: programs::Programs::default(),
         openers,
+        links: at_use::Links::default(),
+        uses: at_use::AllUses::default(),
     });
     // Beside the answers: a home on a disk of its own may take long, and an
     // app that starts meanwhile has its own data moved first.
@@ -6607,12 +6838,16 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         }
         let answering = Arc::clone(&shared);
         let started = std::thread::Builder::new().name("answer".into()).spawn(move || {
-            let following = serve(&answering, stream, asker);
+            let lasts = serve(&answering, stream, asker);
             answering.connections.fetch_sub(counted, Ordering::SeqCst);
             // It lasts as long as its reader, so it holds no request's
             // place, and has a bound of its own.
-            if let Some(following) = following {
-                following.run(&answering);
+            match lasts {
+                Some(Lasts::Menus(following)) => following.run(&answering),
+                Some(Lasts::Page(page)) => page.run(&answering),
+                Some(Lasts::Permitted(page)) => page.run(&answering),
+                Some(Lasts::Permissions(link, stream, said)) => link.run(&answering, stream, said),
+                None => {}
             }
         });
         if started.is_err() {
@@ -7146,6 +7381,7 @@ mod tests {
             everyone: false,
             check: true,
             yes: false,
+            unasked: false,
         };
         assert_eq!(
             by_full_id(&registry, 1000, request).unwrap(),
@@ -7154,6 +7390,7 @@ mod tests {
                 everyone: false,
                 check: true,
                 yes: false,
+                unasked: false,
             }
         );
         let info = Request::Info { id: "notes-3".into(), json: false };
@@ -7335,6 +7572,34 @@ mod tests {
         assert_eq!(theirs.len(), WATCHERS_MAX);
         assert_eq!(theirs.last().map(String::as_str), Some("org.example.mail"));
         drop((runners, only));
+    }
+
+    #[test]
+    fn an_app_gone_with_its_data_leaves_nothing_that_was_said_of_it() {
+        let shared = Shared::empty();
+        let said = |id: &str| grants::Record {
+            id: id.into(),
+            key: PublicKey { id: dkv::minisign::KeyId([5; 8]), key: [5; 32] },
+            grant: Grant {
+                permission: "runs-with-your-access".into(),
+                said: Said::Allow,
+                since: 1,
+                given: Vec::new(),
+                asked: Vec::new(),
+            },
+        };
+        for uid in [0, 1000] {
+            let both = vec![said("org.example.notes"), said("org.example.mail")];
+            shared.grants().0.insert(uid, both);
+        }
+        forget_said(&shared, 0, "org.example.notes").unwrap();
+        let left = |uid: u32| -> Vec<String> {
+            shared.grants().0[&uid].iter().map(|r| r.id.clone()).collect()
+        };
+        assert_eq!(left(0), ["org.example.mail"]);
+        assert_eq!(left(1000), ["org.example.notes", "org.example.mail"]);
+        let kept = fs::read_to_string(grants_file(0)).unwrap();
+        assert!(kept.contains("org.example.mail") && !kept.contains("org.example.notes"));
     }
 
     #[test]

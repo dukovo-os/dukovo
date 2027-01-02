@@ -19,6 +19,8 @@ audio = { path = "../audio" }
 # getfacl(1)'s and setfacl(1)'s access lists, in their attributes (ADR
 # 0256).
 acl = { path = "../acl" }
+# What a box for an AI client is (ADR 1311), whose view bundle(1) builds.
+actions = { path = "../actions" }
 # authd(8)'s account files and Argon2id hashes, and what it is asked
 # (ADR 0218).
 accounts = { path = "../accounts", features = ["hash", "ntlm"] }
@@ -73,6 +75,9 @@ spark-api = { path = "../spark-api" }
 # the SHA-256 of each file, and the zip a .dkv file is, in the dkv crate
 # that ob shares (ADR 0370).
 dkv = { path = "../dkv" }
+# Where the fonts are that bundles bring, for the links bundled(8) keeps to
+# them and the sandbox (ADR 1313).
+font-index = { path = "../font-index" }
 # bundled(8) reads the catalogs with Dukovo's TUF client (ADRs 0380 and
 # 0383).
 tuf = { path = "../tuf" }
@@ -91,8 +96,8 @@ system-release = { path = "../system-release" }
 # The slot state, versions and update snapshots sysupdate(8) works with,
 # as GRUB's menu and Spark read them (ADRs 0451 to 0454).
 slots = { path = "../slots" }
-# health.toml(5).
-toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
+# health.toml(5), and a settings model as bundled writes it.
+toml = { version = "0.9", default-features = false, features = ["parse", "serde", "display"] }
 # The web console changes a settings file with its comments and order
 # kept (ADR 0516): toml_edit, the toml crate's sibling.
 toml_edit = { version = "0.25.17", default-features = false, features = ["parse", "display"] }
@@ -102,6 +107,8 @@ bundle-feed = { path = "../bundle-feed" }
 # The lines `bundle run` and the window server say to each other when
 # a bundle's program is given `display` (ADR 0841).
 display = { path = "../display" }
+# What the kernel says of each process and of the whole computer.
+processes = { path = "../processes" }
 # The system call interface, generated from abi/*.ridl, for what the C
 # library does not wrap: affinity, I/O priority, tracing.
 radix-abi = { path = "../../../kernel/abi" }
@@ -199,7 +206,9 @@ age = { version = "0.11.5", default-features = false }
 # reportd(8) turns a crash record into a stack trace (ADR 0531): the
 # programs' ELF files, their symbol tables and build IDs with object, and
 # their call frame information (.eh_frame) with gimli, both Apache-2.0 OR
-# MIT; Rust's names made readable with rustc-demangle.
+# MIT; the packed names of the system's own programs (ADR 1359); Rust's
+# names made readable with rustc-demangle.
+function-names = { path = "../function-names" }
 gimli = { version = "0.32", default-features = false, features = ["read", "std"] }
 object = { version = "0.37", default-features = false, features = ["read_core", "elf", "std"] }
 rustc-demangle = "0.1.28"
@@ -265,6 +274,9 @@ workspace = true
 [dev-dependencies]
 # A catalog to read, signed as Dukovo's is.
 catalog-repo = { path = "../catalog-repo" }
+# The Text editor's checks, which the tests beside each settings reader
+# hold its schema to the reader with (design section 8).
+text-checks = { path = "../text/checks", features = ["testing"] }
 # A stub to make startup images of in tests.
 startup-image = { path = "../../../boot/startup-image", features = ["test-stub"] }
 # admind's tests ask over HTTP/2, as a browser does.

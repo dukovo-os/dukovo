@@ -49,7 +49,7 @@ use startup_image::pe;
 use startup_image::request;
 use system_release::list::{Entry, FORMAT, Kind, Release};
 use update_fuzz::{
-    canary_report, phone, root, root_of_version, snapshot, targets, timestamp, value,
+    canary_report, code, phone, root, root_of_version, snapshot, targets, timestamp, value,
 };
 
 /// The test keys of `tools/test-keys/secure-boot/`, which `ob` signs
@@ -69,7 +69,7 @@ const ALLOW_LIST: &[u8] =
 
 /// The fonts dukui-text's tests set text in, each with the path an index
 /// gives it.
-const TEST_FONTS: [(&str, &[u8]); 3] = [
+const TEST_FONTS: [(&str, &[u8]); 5] = [
     (
         "noto-sans/NotoSans-Ascii.ttf",
         include_bytes!("../../../dukui/dukui-render/testdata/NotoSans-Ascii.ttf"),
@@ -82,11 +82,21 @@ const TEST_FONTS: [(&str, &[u8]); 3] = [
         "jetbrains-mono/JetBrainsMono-Subset.ttf",
         include_bytes!("../../../dukui/dukui-text/testdata/JetBrainsMono-Subset.ttf"),
     ),
+    ("noto-color-emoji/NotoColorEmoji-Subset.ttf", EMOJI_FONT),
+    ("noto-sans-math/NotoSansMath-Subset.ttf", SIGNS_FONT),
 ];
 
 /// A font whose glyphs are painted in colors of their own.
 const COLOR_FONT: &[u8] =
     include_bytes!("../../../dukui/dukui-render/testdata/ColrV1-TestGlyphs.ttf");
+
+/// A font whose glyphs are painted in colors.
+const EMOJI_FONT: &[u8] =
+    include_bytes!("../../../dukui/dukui-text/testdata/NotoColorEmoji-Subset.ttf");
+
+/// A font of arrows and signs of mathematics.
+const SIGNS_FONT: &[u8] =
+    include_bytes!("../../../dukui/dukui-text/testdata/NotoSansMath-Subset.ttf");
 
 /// A 16-by-8 JPEG, red on the left and blue on the right, whose Exif says
 /// to turn it a quarter clockwise, as dukui-render's tests have it.
@@ -113,6 +123,24 @@ const TURNED_JPEG: &[u8] = &[
     0x08, 0x45, 0x83, 0xc3, 0xff, 0xda, 0x00, 0x0c, 0x03, 0x01, 0x00, 0x02, 0x11, 0x03, 0x11, 0x00,
     0x3f, 0x00, 0xce, 0x88, 0x10, 0x1c, 0x16, 0x59, 0x8a, 0x36, 0x28, 0xd6, 0x1a, 0x2a, 0xec, 0x8f,
     0xff, 0xd9,
+];
+
+/// The seeds of `rich-text`: each kind of block, the styles of words, and
+/// signs that only look like Markdown.
+const RICH_TEXTS: [(&str, &str); 4] = [
+    (
+        "blocks",
+        "# Trip\n\n1. Pack\n   - socks\n\n     > Warm ones.\n2. Go\n\n- [x] Tickets\n\n\
+         > [!TIP]\n> Leave early.\n\n```sh\nls -l\n```\n\n| a | b |\n|---|--:|\n| 1 | 2 |\n\n---\n\n\
+         ![A lake](lake.png \"By me\")\n",
+    ),
+    (
+        "words",
+        "**strong *both*** ~~struck~~ `code` <kbd>Tab</kbd> <u>under</u> \
+         <span class=\"bad\">Full</span> [a](#trip \"t\") <https://a.example/>\\\nnext &amp; last",
+    ),
+    ("html", "<script>alert(1)</script>\n\n<b onclick=\"x\">no</b> [run](javascript:alert(1))\n"),
+    ("signs", "1986\\. A year\n\\# no heading\n\n**open _ and `ticks\n\n[^1]: a | b\n===\n"),
 ];
 
 /// A RIFF chunk of `kind` holding `payload`, padded to an even length.
@@ -796,7 +824,33 @@ fn luks1_header() -> Vec<u8> {
     header
 }
 
+/// The seeds of the Text editor's checks: a byte that picks the kind of
+/// file and then its text; for a schema, the schema and a zero byte between.
+fn text_seeds() {
+    put("text-checks", "json", b"\x01{\"a\": [1.0, \"b\\u00e9\"], \"c\": {}, \"a\": null,}\n");
+    put("text-checks", "jsonc", b"\x02// c\n{\"a\": /* b */ True \"d\": [1,,]}");
+    put("text-checks", "jsonl", b"\x03{\"a\": 1}\n\n[2\n");
+    put(
+        "text-checks",
+        "toml",
+        b"\x04# c\n[a.b]\nd = 1979-05-27 07:32:00\nl = [ \"x\", {y=1} ]\n[[t]]\n",
+    );
+    put("text-checks", "yaml", b"\x05a: &a [no, 012]\nb: *a\nc: |\n  text\n");
+    put("text-checks", "ini", b"\x06[s]\nk=1\nk: \"2\"\n[t\n");
+    put("text-checks", "text", b"\x00a\xe2\x80\xaeb\xe2\x80\x8d\xc2\xa0c\r\nd\n");
+    put("text-schema", "json", b"\x00{\"type\":\"object\",\"required\":[\"a\"],\"additionalProperties\":false,\"properties\":{\"a\":{\"$ref\":\"#/$defs/n\"},\"name\":{\"enum\":[\"web\",\"db\"]}},\"$defs\":{\"n\":{\"anyOf\":[{\"type\":\"integer\",\"minimum\":1},{\"type\":\"string\",\"pattern\":\"^x\"}]}}}\x00{\"a\": 0, \"nmae\": \"wbe\"}");
+    put("text-schema", "toml", b"\x01{\"type\":\"object\",\"required\":[\"a\"],\"additionalProperties\":false,\"properties\":{\"a\":{\"$ref\":\"#/$defs/n\"},\"name\":{\"enum\":[\"web\",\"db\"]}},\"$defs\":{\"n\":{\"anyOf\":[{\"type\":\"integer\",\"minimum\":1},{\"type\":\"string\",\"pattern\":\"^x\"}]}}}\x00a = \"x\"\nname = 2026-01-01\n");
+    put("text-schema", "yaml", b"\x02{\"type\":\"object\",\"required\":[\"a\"],\"additionalProperties\":false,\"properties\":{\"a\":{\"$ref\":\"#/$defs/n\"},\"name\":{\"enum\":[\"web\",\"db\"]}},\"$defs\":{\"n\":{\"anyOf\":[{\"type\":\"integer\",\"minimum\":1},{\"type\":\"string\",\"pattern\":\"^x\"}]}}}\x00a: 1\nname: web\nb: &b [*b]\n");
+}
+
 fn main() {
+    text_seeds();
+    for (name, seed) in code::messages() {
+        put("code-protocol", name, &seed);
+    }
+    for (name, seed) in code::texts() {
+        put("code-grammars", name, &seed);
+    }
     put("release-list", "empty", &release("0.15.0", Vec::new()).to_bytes());
     let files = vec![
         entry("bin", Kind::Directory, "0755"),
@@ -1011,6 +1065,9 @@ fn main() {
     put("dukui-value", "skipped-tag", b"\x00\xa1\x61x\xda\x54\x74\x00\x01\x07");
     put("dukui-value", "needed-tag", b"\x00\xa1\x61x\xda\x54\x75\x01\x04\x07");
     put("dukui-value", "long-list", b"\x01\xa1\x65value\x9b\xff\xff\xff\xff\xff\xff\xff\xff\x01");
+
+    put("font-file", "emoji", EMOJI_FONT);
+    put("font-file", "signs", SIGNS_FONT);
 
     put("font-index", "empty", &Index::default().write());
     let faces = TEST_FONTS
@@ -1288,6 +1345,10 @@ fn main() {
         ),
     ] {
         put("dukui-text-edit", name, seed);
+    }
+
+    for (name, text) in RICH_TEXTS {
+        put("rich-text", name, text.as_bytes());
     }
 
     // mcp-messages: a byte that picks how the server answers, then what a

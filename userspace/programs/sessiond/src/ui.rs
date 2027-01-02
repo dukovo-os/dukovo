@@ -1035,7 +1035,7 @@ impl Ui {
                     heading: work.heading.clone(),
                     command: None,
                     files: Some(Files {
-                        names: work.files.clone(),
+                        names: work.what.clone(),
                         places: work.places.clone(),
                         warnings: work.warnings.clone(),
                     }),
@@ -1783,9 +1783,9 @@ mod tests {
     #[test]
     fn a_prompt_about_files_says_what_authd_wrote_and_takes_a_password() {
         let mut ui = two();
-        let work = accounts::request::FileWork {
+        let work = accounts::request::PlanWords {
             heading: "Copy 2 files into the system's settings?".into(),
-            files: vec!["fonts.conf, 3 KB".into(), "local.conf, 1 KB".into()],
+            what: vec!["fonts.conf, 3 KB".into(), "local.conf, 1 KB".into()],
             places: vec!["from Downloads to /system/settings/fonts".into()],
             warnings: vec!["This changes how Dukovo works for everyone here.".into()],
         };
@@ -1798,7 +1798,7 @@ mod tests {
         let view = prompt_view(&ui);
         assert_eq!(view.heading, work.heading);
         let files = view.files.unwrap();
-        assert_eq!((&files.names, &files.places), (&work.files, &work.places));
+        assert_eq!((&files.names, &files.places), (&work.what, &work.places));
         assert_eq!(files.warnings, work.warnings);
         assert_eq!(view.words, "Type ana's password to allow it.");
         assert_eq!(

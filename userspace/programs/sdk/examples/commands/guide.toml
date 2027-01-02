@@ -1,0 +1,8 @@
+format = 1
+prefix = "guide"
+
+[commands.open]
+flags = ["view"]
+description = "Opens a page of the guide."
+args = [{ name = "value", type = "string" }]
+value = "value"

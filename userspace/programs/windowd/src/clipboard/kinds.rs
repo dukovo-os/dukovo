@@ -12,12 +12,15 @@
 //! other program ([`names_files`]). Of a program that has the person's whole
 //! reach it is: it names what that program can open too.
 //!
+//! That an AI client put a text there is windowd's to say, and passed on of no
+//! program.
+//!
 //! Nor is any told of an app's marks that have files moved ([`MOVES`]). What
 //! an app was handed stays where the person keeps it, unless they say
 //! otherwise as they let go.
 
 use smithay::reexports::wayland_server::{Client, Resource};
-use window_protocols::drag::{CUT_KIND, FILES_KIND, MAIN_DISK_KIND, OWN_KIND};
+use window_protocols::drag::{CLIENT_KIND, CUT_KIND, FILES_KIND, MAIN_DISK_KIND, OWN_KIND};
 
 use super::Said;
 use crate::clients::{Kind, Peer};
@@ -64,7 +67,7 @@ pub fn told_to(source: &impl Resource, reader: &Client) -> Vec<String> {
 /// the kind `kind`.
 pub fn told(kind: &str, by: &Kind) -> bool {
     let named = bare(kind);
-    if named.eq_ignore_ascii_case(OWN_KIND) {
+    if [OWN_KIND, CLIENT_KIND].iter().any(|own| named.eq_ignore_ascii_case(own)) {
         return false;
     }
     // A kind of files with a parameter is windowd's own to ask for.
@@ -90,9 +93,9 @@ mod tests {
     }
 
     #[test]
-    fn a_program_s_own_kind_and_files_to_change_are_told_to_nobody() {
+    fn a_program_s_own_kind_and_what_is_windowd_s_to_say_are_told_to_nobody() {
         for by in [Kind::Own, app(), Kind::Elevated] {
-            for kind in [OWN_KIND, "Application/X-Dukovo-Drag; a=b", FILES_TO_CHANGE] {
+            for kind in [OWN_KIND, "Application/X-Dukovo-Drag; a=b", FILES_TO_CHANGE, CLIENT_KIND] {
                 assert!(!told(kind, &by), "{kind} of {by:?}");
             }
             for kind in [FILES_KIND, "text/plain;charset=utf-8", "image/png"] {

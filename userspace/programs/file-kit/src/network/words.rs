@@ -4,10 +4,9 @@
 //! What a row, a card and a sheet say of another computer and of a place on
 //! it.
 
+use dukui::format;
 use dukui::{Text, t};
 use file_work::network::{Address, Computer, Kind, Place, State, Typed, Why};
-
-use crate::names;
 
 /// The icon of `computer`.
 #[must_use]
@@ -60,7 +59,7 @@ fn rank(kind: Kind) -> u8 {
 /// connected to by it.
 #[must_use]
 pub fn understood(typed: &Typed) -> (Text, bool) {
-    let shown = |name: &str| names::shown(name).into_owned();
+    let shown = |name: &str| format::file_name(name).into_owned();
     match typed {
         Typed::Nothing => (t!("file-kit-network-example"), false),
         Typed::Computer(host) => (t!("file-kit-network-computer", computer = shown(host)), true),
@@ -73,7 +72,7 @@ pub fn understood(typed: &Typed) -> (Text, bool) {
 
 /// Where `address` leads, as a sentence says it.
 fn leads(address: &Address) -> Text {
-    let computer = names::shown(&address.server()).into_owned();
+    let computer = format::file_name(&address.server()).into_owned();
     if address.folder.is_empty() {
         return match address.kind {
             Kind::Smb => t!("file-kit-network-smb", computer = computer),
@@ -81,7 +80,7 @@ fn leads(address: &Address) -> Text {
             Kind::Sftp => t!("file-kit-network-sftp-computer", computer = computer),
         };
     }
-    let folder = names::shown(&address.folder.join("/")).into_owned();
+    let folder = format::file_name(&address.folder.join("/")).into_owned();
     match address.kind {
         Kind::Smb => t!("file-kit-network-smb-folder", folder = folder, computer = computer),
         Kind::Nfs => t!("file-kit-network-nfs-folder", folder = folder, computer = computer),
@@ -111,7 +110,7 @@ pub fn stands(place: &Place) -> Option<Text> {
 /// done, if that is anything.
 #[must_use]
 pub fn why(why: &Why, computer: &str) -> (Text, Option<Text>) {
-    let computer = names::shown(computer).into_owned();
+    let computer = format::file_name(computer).into_owned();
     match why {
         Why::NoComputer => (
             t!("file-kit-network-no-computer", computer = computer),
@@ -147,7 +146,7 @@ pub fn why(why: &Why, computer: &str) -> (Text, Option<Text>) {
         Why::TurnedOff => (t!("file-kit-network-off"), None),
         Why::Other(why) => (
             t!("file-kit-network-failed", name = computer),
-            Some(Text::from(names::shown(why).into_owned())),
+            Some(Text::from(format::file_name(why).into_owned())),
         ),
     }
 }

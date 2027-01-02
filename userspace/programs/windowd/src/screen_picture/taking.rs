@@ -6,128 +6,49 @@
 //! A picture is drawn from the same pieces as a screen's frame
 //! ([`crate::scene`]), a second time and into memory, at the screen's own
 //! pixels. So nothing that is laid over a frame afterwards is in it: the
-//! color filter, the tint, the magnifier, the pointer. A window that is
-//! left out ([`hides`]) is a plate in its place, and is not drawn at all.
+//! color filter, the tint, the magnifier, the pointer. What is never in a
+//! picture ([`crate::scene::leave_out`]) is a plate in its place, and is not
+//! drawn at all.
 //!
 //! All the pixels here are as pixman has them: blue, green, red and how
 //! much the pixel covers, the colors already times that.
 
 use smithay::backend::allocator::Fourcc;
+use smithay::backend::renderer::element::Element as _;
 use smithay::backend::renderer::pixman::{PixmanError, PixmanRenderer};
 use smithay::backend::renderer::utils::draw_render_elements;
 use smithay::backend::renderer::{Bind, Color32F, ExportMem, Frame, Renderer, TextureFilter};
-use smithay::desktop::Window;
 use smithay::reexports::pixman::{FormatCode, Image};
 use smithay::utils::{Logical, Physical, Rectangle, Transform};
-use window_frame::{Canvas, Colour, Rect, Shape, Zoom, draw};
+use window_frame::{Canvas, Colour, Rect, Shape, Zoom};
 
-use crate::look::Dress;
 use crate::picture::Picture;
 use crate::pointer::{self, Ready};
 use crate::scene::{Onto, Piece, Scene, of_window, solid};
 use crate::screens::Pointing;
-use crate::windows::glaze::pixels_of;
-use crate::windows::{Framed, Windows, elevated};
+use crate::windows::glaze::with_pixels_of;
+use crate::windows::{Framed, Windows};
 
 /// How many bytes a pixel is.
 const PIXEL: usize = 4;
 
-/// How many rows of a screen are drawn at a time. The renderer needs its
-/// own copy of what it draws, and a screen of 3840 by 2160 is 33,177,600
-/// bytes: in bands that copy is a few of them.
-const BAND: i32 = 256;
+/// How many bytes of a picture are drawn at a time. The renderer draws into
+/// pixels of its own and gives a copy of them, and in bands of this size both
+/// stay in the processor's cache. For all of a large picture at once the
+/// kernel clears memory anew each time, which takes longer than to draw it.
+const BAND: usize = 96 * 1024;
 
 /// The side of the picture the pointer is drawn in, in pixels: the largest
 /// a card's pointer plane takes from windowd.
 const POINTER_SIDE: u32 = 128;
 
-/// How much larger than on a title bar the icon on a plate is.
-const PLATE_ICON: f64 = 3.0;
-
 /// The pixels of a picture that was taken.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Pixels {
     /// How wide and how high it is.
     pub size: (u32, u32),
     /// Its rows from the top, with nothing between them.
     pub bytes: Vec<u8>,
-}
-
-/// Why a window is a plate in a picture and is never taken by itself.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Hides {
-    /// Its program says that its contents are private, or says so of a
-    /// window it is a dialog of.
-    Private,
-    /// Its program is elevated: what an administrator works with is no
-    /// program's of the person's to have as a file.
-    Elevated,
-}
-
-/// Why `window` is left out of pictures, if it is.
-pub fn hides(windows: &Windows, window: &Window) -> Option<Hides> {
-    if elevated(window) {
-        Some(Hides::Elevated)
-    } else {
-        windows.private(window).then_some(Hides::Private)
-    }
-}
-
-/// What shows in the place of a window that is left out.
-#[derive(Debug)]
-pub struct Plate {
-    /// The window.
-    pub window: Window,
-    /// The plate, from the frame's corner.
-    pub picture: Picture,
-}
-
-/// The plates of all windows that are left out, also of those that do not
-/// show in their own places: a view of the desktop's may show them.
-pub fn plates(windows: &Windows) -> Vec<Plate> {
-    let plate = |framed: &Framed| {
-        let why = hides(windows, &framed.window)?;
-        let picture = plate(windows.dress(), framed, why == Hides::Elevated);
-        Some(Plate { window: framed.window.clone(), picture })
-    };
-    windows.by_use().into_iter().filter_map(plate).collect()
-}
-
-/// Where the windows that are left out show, but for those that a window in
-/// front of them covers whole.
-pub fn left_out(windows: &Windows) -> Vec<Rectangle<i32, Logical>> {
-    let mut front: Vec<Rectangle<i32, Logical>> = Vec::new();
-    let mut places = Vec::new();
-    for (framed, place) in windows.seen() {
-        let covered = front.iter().any(|before| before.contains_rect(place));
-        front.push(place);
-        if !covered && hides(windows, &framed.window).is_some() {
-            places.push(place);
-        }
-    }
-    places
-}
-
-/// A plain plate as large as the frame of `framed`, with the icon a window
-/// has on its title bar in its middle, or the shield of an elevated one.
-fn plate(dress: &Dress, framed: &Framed, elevated: bool) -> Picture {
-    let zoom = framed.zoom();
-    let (theme, around) = (dress.theme.zoomed(zoom), framed.drawn().frame);
-    let radius = if framed.drawn().shape == Shape::Normal { theme.radius } else { 0 };
-    let large = dress.theme.zoomed(Zoom::nearest(zoom.number() * PLATE_ICON));
-    let side = large.icon_side;
-    let at = (around.x + (around.w - side) / 2, around.y + (around.h - side) / 2);
-    Picture::of(zoom, around, |canvas| {
-        canvas.round(around, [radius; 4], |_| theme.consent.control);
-        let inside = around.grown(-theme.hairline);
-        let within = (radius - theme.hairline).max(0);
-        canvas.round(inside, [within; 4], |_| theme.consent.background);
-        if elevated {
-            draw::shield(canvas, &large, at, true);
-        } else {
-            draw::icon(canvas, &large, at);
-        }
-    })
 }
 
 /// A screen as a picture is taken of it.
@@ -148,26 +69,54 @@ fn smooths(renderer: &mut PixmanRenderer, zoom: Zoom) -> Result<(), PixmanError>
     renderer.upscale_filter(filter)
 }
 
-/// The pixels `seen` of what `pieces` draw over `ground` at `zoom`, drawn
-/// a band of rows at a time.
+/// The pixels `seen` of what `pieces` draw over `ground` at `zoom`.
 fn drawn(
     renderer: &mut PixmanRenderer,
     pieces: &[Piece],
-    (zoom, ground): (Zoom, Color32F),
+    over: (Zoom, Color32F),
     seen: Rectangle<i32, Physical>,
 ) -> Result<Vec<u8>, PixmanError> {
+    let mut bytes = vec![0; seen.size.w.max(0) as usize * seen.size.h.max(0) as usize * PIXEL];
+    draw_part(renderer, pieces, over, (seen, seen), &mut bytes)?;
+    Ok(bytes)
+}
+
+/// Draws `part` of the pixels `seen` of what `pieces` draw over `ground` at
+/// `zoom` into `bytes`, which are all that are seen, a band of rows at a
+/// time. The part is within them.
+///
+/// # Errors
+///
+/// What the renderer fails with, as when a program cut its pixels short.
+pub fn draw_part(
+    renderer: &mut PixmanRenderer,
+    pieces: &[Piece],
+    (zoom, ground): (Zoom, Color32F),
+    (seen, part): (Rectangle<i32, Physical>, Rectangle<i32, Physical>),
+    bytes: &mut [u8],
+) -> Result<(), PixmanError> {
+    if part.is_empty() {
+        return Ok(());
+    }
     smooths(renderer, zoom)?;
-    let mut bytes = Vec::with_capacity(seen.size.w as usize * seen.size.h as usize * PIXEL);
+    let (row_of_all, wide) = (seen.size.w as usize * PIXEL, part.size.w as usize * PIXEL);
+    let left = (part.loc.x - seen.loc.x) as usize * PIXEL;
+    let most = (BAND / wide).max(1) as i32;
     let mut row = 0;
-    while row < seen.size.h {
-        let rows = BAND.min(seen.size.h - row);
-        let band =
-            Rectangle::new((seen.loc.x, seen.loc.y + row).into(), (seen.size.w, rows).into());
-        let pixels = pixels_of(renderer, pieces, (zoom.number(), ground), band)?;
-        bytes.extend(pixels.iter().flat_map(|pixel| pixel.to_ne_bytes()));
+    while row < part.size.h {
+        let rows = most.min(part.size.h - row);
+        let top = part.loc.y + row;
+        let band = Rectangle::new((part.loc.x, top).into(), (part.size.w, rows).into());
+        let first = (top - seen.loc.y) as usize;
+        with_pixels_of(renderer, pieces, (zoom.number(), ground), band, |pixels| {
+            for (at, pixels) in pixels.chunks_exact(wide).enumerate() {
+                let to = (first + at) * row_of_all + left;
+                bytes[to..to + wide].copy_from_slice(pixels);
+            }
+        })?;
         row += rows;
     }
-    Ok(bytes)
+    Ok(())
 }
 
 /// All of the screen `on` as `scene` has it, with the pointer of
@@ -186,26 +135,38 @@ pub fn screen(
     let ground = solid(scene.windows.theme().ground.covering(u8::MAX));
     let seen = Rectangle::from_size(on.size.into());
     let mut bytes = drawn(renderer, &pieces, (on.zoom, ground), seen)?;
-    if let Some(pointing) = pointing {
-        lay_pointer(renderer, pointing, on, &mut bytes)?;
+    if let Some(over) = pointing.map(|it| pointer_over(renderer, it, on)).transpose()?.flatten() {
+        lay(&mut bytes, on.size, over.at, &over.pixels);
     }
     Ok(Pixels { size: (on.size.0 as u32, on.size.1 as u32), bytes })
 }
 
-/// Lays the pointer of `pointing` over `bytes`, the pixels of the screen
-/// `on`, if it shows and is on that screen.
-fn lay_pointer(
+/// The pointer over a picture.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Over {
+    /// The pixels of the picture it is drawn in.
+    pub at: Rect,
+    /// Its own pixels.
+    pub pixels: Vec<u8>,
+}
+
+/// The pointer of `pointing` as it lies over a picture of `on`, if it shows
+/// and is there.
+///
+/// # Errors
+///
+/// What the renderer fails with.
+pub fn pointer_over(
     renderer: &mut PixmanRenderer,
     pointing: &Pointing<'_>,
     on: &On,
-    bytes: &mut [u8],
-) -> Result<(), PixmanError> {
+) -> Result<Option<Over>, PixmanError> {
     if !on.area.to_f64().contains(pointing.at) {
-        return Ok(());
+        return Ok(None);
     }
     let Pointing { shown, own, turn, .. } = *pointing;
     let ready = pointer::ready(renderer, shown, own, on.zoom.number(), POINTER_SIDE, turn);
-    let Some(Ready { drawn, zoom, spot }) = ready else { return Ok(()) };
+    let Some(Ready { drawn, zoom, spot }) = ready else { return Ok(None) };
     let side = POINTER_SIDE as i32;
     let mut image = Image::new(FormatCode::A8R8G8B8, side as usize, side as usize, true)
         .map_err(|_| PixmanError::Unsupported)?;
@@ -220,17 +181,16 @@ fn lay_pointer(
     }
     let copied = Rectangle::from_size((side, side).into());
     let copy = renderer.copy_framebuffer(&target, copied, Fourcc::Argb8888)?;
-    let pixels = renderer.map_texture(&copy)?;
+    let pixels = renderer.map_texture(&copy)?.to_vec();
     let tip = (pointing.at - on.area.loc.to_f64()).to_physical(on.zoom.number());
     let tip = tip.to_i32_floor::<i32>();
     let at = Rect::new(tip.x - spot.0 as i32, tip.y - spot.1 as i32, side, side);
-    lay(bytes, on.size, at, pixels);
-    Ok(())
+    Ok(Some(Over { at, pixels }))
 }
 
-/// Lays `over`, the pixels of `at`, over `bytes`, those of a screen of
-/// `size` that cover all. What of `at` is beside the screen is in none.
-fn lay(bytes: &mut [u8], size: (i32, i32), at: Rect, over: &[u8]) {
+/// Lays `over`, the pixels of `at`, over `bytes`, those of a picture of
+/// `size`. What of `at` is beside the screen is in none.
+pub fn lay(bytes: &mut [u8], size: (i32, i32), at: Rect, over: &[u8]) {
     let seen = at.shared(&Rect::new(0, 0, size.0, size.1));
     for (y, x) in (seen.y..seen.bottom()).flat_map(|y| (seen.x..seen.right()).map(move |x| (y, x)))
     {
@@ -257,12 +217,7 @@ pub fn window(
     framed: &Framed,
 ) -> Result<Pixels, PixmanError> {
     let (zoom, frame) = (framed.zoom(), framed.drawn().frame);
-    // The window lies on a screen of its own, with its corner in that
-    // screen's.
-    let area = Rectangle::new(framed.at(), framed.frame().size);
-    let mut pieces = Vec::new();
-    let onto = Onto::new(area, zoom.number());
-    of_window(renderer, windows.theme(), framed, (framed.frame(), onto), &mut pieces)?;
+    let pieces = pieces_of(renderer, windows, framed, zoom)?;
     let seen = Rectangle::new((frame.x, frame.y).into(), (frame.w, frame.h).into());
     let mut bytes = drawn(renderer, &pieces, (zoom, Color32F::TRANSPARENT), seen)?;
     if framed.drawn().shape == Shape::Normal {
@@ -271,10 +226,57 @@ pub fn window(
     Ok(Pixels { size: (frame.w.max(0) as u32, frame.h.max(0) as u32), bytes })
 }
 
+/// `inner`, the picture of the window of `framed` by itself, with the shadow
+/// around its frame over nothing.
+///
+/// # Errors
+///
+/// What the renderer fails with, as when the program cut its pixels short.
+pub fn with_shadow(
+    renderer: &mut PixmanRenderer,
+    windows: &Windows,
+    framed: &Framed,
+    inner: &Pixels,
+) -> Result<Pixels, PixmanError> {
+    let (zoom, frame) = (framed.zoom(), framed.drawn().frame);
+    if framed.drawn().shape != Shape::Normal {
+        // One that fills a side of its screen casts none.
+        return Ok(inner.clone());
+    }
+    let pieces = pieces_of(renderer, windows, framed, zoom)?;
+    let frame = Rectangle::new((frame.x, frame.y).into(), (frame.w, frame.h).into());
+    let seen = pieces.iter().fold(frame, |seen: Rectangle<i32, Physical>, piece| {
+        seen.merge(piece.geometry(zoom.number().into()))
+    });
+    let mut bytes = drawn(renderer, &pieces, (zoom, Color32F::TRANSPARENT), seen)?;
+    let at = frame.loc - seen.loc;
+    let at = Rect::new(at.x, at.y, inner.size.0 as i32, inner.size.1 as i32);
+    lay(&mut bytes, (seen.size.w, seen.size.h), at, &inner.bytes);
+    Ok(Pixels { size: (seen.size.w as u32, seen.size.h as u32), bytes })
+}
+
+/// What the window of `framed` by itself is drawn from: it lies on a screen of
+/// its own at `zoom`, with its corner in that screen's.
+///
+/// # Errors
+///
+/// What the renderer fails with, as when the program cut its pixels short.
+pub fn pieces_of(
+    renderer: &mut PixmanRenderer,
+    windows: &Windows,
+    framed: &Framed,
+    zoom: Zoom,
+) -> Result<Vec<Piece>, PixmanError> {
+    let mut pieces = Vec::new();
+    let onto = Onto::new(framed.frame(), zoom.number());
+    of_window(renderer, windows.theme(), framed, (framed.frame(), onto), &mut pieces)?;
+    Ok(pieces)
+}
+
 /// Clears of `bytes`, the pixels of `frame`, what is outside its corners
 /// of `radius`: the line and the shadow around a frame reach in there. A
 /// pixel the corner's edge goes through keeps its share.
-fn clear_corners(bytes: &mut [u8], frame: Rect, radius: i32) {
+pub fn clear_corners(bytes: &mut [u8], frame: Rect, radius: i32) {
     let radius = radius.min(frame.w / 2).min(frame.h / 2);
     let (right, bottom) = (frame.right() - radius, frame.bottom() - radius);
     for (x, y) in [(frame.x, frame.y), (right, frame.y), (frame.x, bottom), (right, bottom)] {

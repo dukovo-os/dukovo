@@ -16,7 +16,7 @@ use std::collections::BTreeSet;
 
 use super::{
     ArgSchema, Bind, CommandSchema, FORMAT, Field, GroupSchema, Owner, PromptSchema, QuerySchema,
-    Shape, TypeRef, Types, Variant,
+    Shape, StoredSchema, TypeRef, Types, Variant,
 };
 
 /// Another file of the folder, as far as the choice of where a type is
@@ -139,6 +139,9 @@ pub fn render(group: &GroupSchema, others: &[OtherFile]) -> String {
     for prompt in &group.prompts {
         table(&mut lines, &format!("prompts.{}", prompt.name), prompt_entries(prompt));
     }
+    if let Some(stored) = &group.stored {
+        table(&mut lines, &format!("stored.{}", stored.name), stored_entries(stored));
+    }
     for (id, shape) in group.types.iter() {
         let written_earlier =
             others.iter().any(|other| other.prefix < group.prefix && other.used.contains(id));
@@ -256,6 +259,17 @@ fn query_entries(query: &QuerySchema) -> Entries {
     if !query.uses.is_empty() {
         entries.push(("uses", string_array(query.uses.iter().copied())));
     }
+    entries
+}
+
+fn stored_entries(stored: &StoredSchema) -> Entries {
+    let defaults: Vec<(&str, String)> =
+        stored.defaults.iter().map(|(key, value)| (key.as_str(), value.clone())).collect();
+    let mut entries = vec![("version", stored.version.to_string())];
+    if stored.checked {
+        entries.push(("checked", "true".to_owned()));
+    }
+    entries.push(("defaults", inline_table(&defaults)));
     entries
 }
 
@@ -380,8 +394,8 @@ fn string(text: &str) -> String {
 pub(crate) mod tests {
     use super::{Bind, OtherFile, render, string};
     use crate::folder::{
-        ArgSchema, Card, CommandSchema, Field, GroupSchema, Owner, PromptSchema, QuerySchema,
-        Shape, TypeRef, Types, Variant,
+        ArgSchema, Card, CommandSchema, Entry, Field, GroupSchema, Owner, PromptSchema,
+        QuerySchema, Shape, TypeRef, Types, Variant,
     };
 
     pub(crate) fn command(name: &str) -> CommandSchema {
@@ -474,6 +488,7 @@ pub(crate) mod tests {
                     returns: TypeRef::of("list", summary),
                     uses: Vec::new(),
                     flags: Vec::new(),
+                    message: Entry::of("note-query-notes"),
                 },
                 QuerySchema {
                     name: "text".into(),
@@ -482,12 +497,15 @@ pub(crate) mod tests {
                     returns: TypeRef::Builtin("string"),
                     uses: Vec::new(),
                     flags: vec!["sensitive"],
+                    message: Entry::of("note-query-text"),
                 },
             ],
+            stored: None,
             prompts: vec![PromptSchema {
                 name: "summarize-note".into(),
                 description: "Asks for a short summary of one note and the tasks it holds.".into(),
                 args: vec![arg("note", id)],
+                message: Entry::of("note-prompt-summarize-note"),
             }],
             types,
             undeclared: Vec::new(),
@@ -596,11 +614,11 @@ fields = [{ name = "id", type = "note-id" }, { name = "title", type = "string" }
     fn a_card_leaves_out_what_its_text_does_not_place() {
         let mut group = note_group();
         let order = group.types.declare::<u8>("order", |_| {
-            Shape::Variants(vec![Variant { name: "title".into(), fields: vec![] }])
+            Shape::Variants(vec![Variant { name: "title".into(), fields: vec![], label: None }])
         });
         let due = group.types.declare::<u16>("due", |_| {
             let on = Field { name: "value".into(), ty: TypeRef::Builtin("date") };
-            Shape::Variants(vec![Variant { name: "on".into(), fields: vec![on] }])
+            Shape::Variants(vec![Variant { name: "on".into(), fields: vec![on], label: None }])
         });
         let sort = CommandSchema {
             args: vec![

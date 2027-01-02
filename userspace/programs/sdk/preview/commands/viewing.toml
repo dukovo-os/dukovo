@@ -25,5 +25,9 @@ description = "Whether what a game's frame drew again is marked in the picture."
 args = [{ name = "value", type = "bool" }]
 value = "value"
 
+[stored.viewing]
+version = 1
+defaults = { list = true, panel = true, redrawn = false, view = "one" }
+
 [types.view]
 variants = ["one", "all", "reader", "differences"]

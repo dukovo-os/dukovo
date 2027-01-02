@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
+use std::collections::BTreeSet;
+
+use consent::Act;
 use serde_json::json;
 
 use crate::frame::{FRAME_MAX, Fault, Frames, frame};
@@ -10,7 +13,7 @@ use crate::{Call, Client, Digest, Go, Line, Piece, Shown, ToApp};
 fn call(number: u64) -> ToApp {
     ToApp::Call(Call {
         call: number,
-        client: Client { number: 1, name: "Terminal's client".into(), app: None },
+        client: Client { number: 1, name: "Terminal's client".into(), app: None, key: "7f".into() },
         action: "note.set-pinned".into(),
         arguments: json!({ "note": "7", "pinned": true }).as_object().unwrap().clone(),
         window: None,
@@ -67,6 +70,9 @@ fn shown() -> Shown {
         question: String::new(),
         items: vec![Item { kind: "DraftId".into(), id: "3".into(), name: "Draft 3".into() }],
         acts_on: None,
+        stricter: None,
+        acts: Vec::new(),
+        by_prompt: false,
     }
 }
 
@@ -75,7 +81,7 @@ fn a_yes_is_to_what_the_card_said_and_to_nothing_near_it() {
     let said = shown().digest();
     assert_eq!(said, shown().digest());
     type Edit = fn(&mut Shown);
-    let edits: [(&str, Edit); 7] = [
+    let edits: [(&str, Edit); 10] = [
         ("a name that ends the words", |shown| {
             shown.says = vec![Piece::Words("Send Draft ".into()), Piece::Name("3".into())];
         }),
@@ -91,11 +97,15 @@ fn a_yes_is_to_what_the_card_said_and_to_nothing_near_it() {
         ("another text of the draft", |shown| {
             shown.acts_on = Some(Digest::of(sha2::Sha256::default()));
         }),
+        ("an act of the desktop's", |shown| shown.acts = vec![Act::Show { window: 1 }]),
+        ("the same act for another window", |shown| shown.acts = vec![Act::Show { window: 2 }]),
+        ("the trusted prompt in the card's place", |shown| shown.by_prompt = true),
     ];
+    let mut digests = BTreeSet::from([said]);
     for (what, edit) in edits {
         let mut other = shown();
         edit(&mut other);
-        assert_ne!(other.digest(), said, "{what}");
+        assert!(digests.insert(other.digest()), "{what}");
     }
 }
 

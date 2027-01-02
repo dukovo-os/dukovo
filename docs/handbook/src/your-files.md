@@ -268,6 +268,10 @@ app...** all of them; tick **Always open .txt files with it** there to have it o
 every such file from then on. **Settings**, **Apps**, **Default apps** shows what opens
 what, by kind and by app.
 
+When a link is to open and you have several apps for such links, a card asks
+once which one opens them. It asks again when that app is gone. An app that you
+install never takes links from the one that you use.
+
 An app from the catalog cannot look around in your files. It gets the ones
 that you open with it, drop on it, or choose in the window it shows for opening and
 saving, which is a small Atlas. It keeps them until you press **Take back...**

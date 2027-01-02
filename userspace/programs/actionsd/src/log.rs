@@ -8,8 +8,9 @@
 //! The store's folder `log` has one file for each day (of UTC), such as
 //! `2026-12-22.jsonl`, with one JSON object on each line. A file goes 30
 //! days after its day, but for the records a mark that still stands on an
-//! app's state points to. Nothing else bounds the log: were there a most
-//! that it holds, a client could push out what it did by reading a lot.
+//! app's state points to. No record pushes out another, or a client could
+//! have what it did forgotten by reading a lot: a client that does a lot is
+//! counted instead, and a day's file has a most ([`quiet`]).
 //!
 //! A record that cannot be written, as on a full disk, waits in memory and
 //! goes in first once there is room. Until then [`Log::takes`] says so, and
@@ -41,10 +42,14 @@ use crate::who::{AppKey, Owner};
 
 mod clock;
 mod items;
+mod quiet;
+mod tally;
 #[cfg(test)]
 mod tests;
 
 pub use items::{Item, Items, Known, Renamed};
+use tally::Counted;
+pub use tally::{Did, Tally, did};
 
 /// How long a record is kept.
 const KEPT_SECONDS: u64 = 30 * 86_400;
@@ -106,6 +111,10 @@ pub enum By {
         name: String,
         /// Who answers for it.
         owner: Owner,
+        /// What tells it from every other for good, two of one name too
+        /// ([`Clients::key`](crate::state::Clients::key)).
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        key: String,
     },
     /// The app's own, in work it did later on what clients changed.
     App,
@@ -197,10 +206,35 @@ pub enum What {
         /// What.
         what: Chain,
     },
+    /// The person let clients do more without asking, on the page of Settings.
+    Loosened {
+        /// What, in words.
+        what: String,
+    },
     /// Something the person had allowed or refused was taken back.
     TakenBack {
         /// What, in words.
         what: String,
+    },
+    /// Every client was stopped, or let go on.
+    Stopped {
+        /// Whether they are stopped.
+        on: bool,
+    },
+    /// More calls and reads of a client, or of all of them once the file of
+    /// the day is full, that changed nothing and that nobody was asked about,
+    /// for which there is no record each ([`Log::write_quiet`]).
+    More {
+        /// How many.
+        calls: u32,
+        /// How many of those were answered.
+        ran: u32,
+    },
+    /// The file of the day holds as much as it may.
+    Full {
+        /// Whether no client may change anything until the next day either,
+        /// and not only that what changes nothing is counted from here on.
+        changes: bool,
     },
     /// Something was lost: a file of the store that does not read, or
     /// records there was no room for.
@@ -278,6 +312,8 @@ pub enum Canceler {
     App,
     /// The person, who took the app back from the client.
     Person,
+    /// The person, who stopped every client.
+    Stop,
     /// A program, which took it back without the person typing it. The
     /// record of that says which.
     Program,
@@ -298,6 +334,7 @@ pub enum Answered {
     Unanswered,
     Waited,
     Away,
+    NotAllowed,
 }
 
 impl From<Answer> for Answered {
@@ -313,6 +350,7 @@ impl From<Answer> for Answered {
             Answer::Unanswered => Answered::Unanswered,
             Answer::Waited => Answered::Waited,
             Answer::Away => Answered::Away,
+            Answer::NotAllowed => Answered::NotAllowed,
         }
     }
 }
@@ -327,6 +365,8 @@ pub struct Filter {
     pub app: Option<String>,
     /// Of clients with this in their name, in whatever case.
     pub client: Option<String>,
+    /// Of the client with this key.
+    pub key: Option<String>,
 }
 
 impl Filter {
@@ -342,9 +382,12 @@ impl Filter {
             By::Client { name, .. } => name.to_lowercase().contains(&wanted.to_lowercase()),
             _ => false,
         };
+        let is_its =
+            |wanted: &String| matches!(&record.by, By::Client { key, .. } if key == wanted);
         self.since.is_none_or(|since| record.at >= since)
             && self.app.as_ref().is_none_or(of_app)
             && self.client.as_ref().is_none_or(of_client)
+            && self.key.as_ref().is_none_or(is_its)
     }
 }
 
@@ -361,6 +404,8 @@ pub struct Log {
     /// of them was.
     lost: Option<(u64, u64)>,
     items: Items,
+    counted: Counted,
+    quiet: quiet::Quiet,
     /// The day the old files were last gone through.
     tidied: String,
 }
@@ -396,6 +441,8 @@ impl Log {
             waiting_bytes: 0,
             lost: None,
             items,
+            counted: Counted::default(),
+            quiet: quiet::Quiet::default(),
             tidied: String::new(),
         })
     }
@@ -409,14 +456,9 @@ impl Log {
     pub fn write(&mut self, mut record: Record) -> io::Result<()> {
         shorten(&mut record);
         self.items.take(&record);
+        self.counted.take(&record);
         self.queue(&record)?;
         self.catch_up()
-    }
-
-    /// Whether what happens can be written down. After a write that failed
-    /// this tries again.
-    pub fn takes(&mut self) -> bool {
-        self.catch_up().is_ok()
     }
 
     fn queue(&mut self, record: &Record) -> io::Result<()> {
@@ -603,6 +645,11 @@ pub struct Reading {
 }
 
 impl Reading {
+    /// Whether nothing more comes.
+    fn is_over(&self) -> bool {
+        self.lines.is_none() && self.days.is_empty()
+    }
+
     /// The next records, which may be none yet, or nothing once the log is
     /// read.
     ///
@@ -792,7 +839,9 @@ fn shorten(record: &mut Record) {
         | What::Access { words: text, .. }
         | What::Card { asked: text, .. }
         | What::TakenBack { what: text }
+        | What::Loosened { what: text }
         | What::Lost { what: text } => short(text),
+        What::Stopped { .. } | What::More { .. } | What::Full { .. } => {}
         What::Chain { first, action, what } => {
             short(first);
             action.iter_mut().for_each(short);

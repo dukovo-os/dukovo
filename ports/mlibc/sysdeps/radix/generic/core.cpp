@@ -627,6 +627,15 @@ int Sysdeps<Sysconf>::operator()(int num, long *ret) {
 	case _SC_OPEN_MAX:
 		*ret = radix::files_limit();
 		return 0;
+	// The processes its person may have, and -1 without a limit. Bash asks
+	// at its first job.
+	case _SC_CHILD_MAX: {
+		struct rlimit limit;
+		if(int e = sysdep<GetRlimit>(RLIMIT_NPROC, &limit); e)
+			return e;
+		*ret = limit.rlim_cur == RLIM_INFINITY ? -1 : static_cast<long>(limit.rlim_cur);
+		return 0;
+	}
 	case _SC_PAGESIZE:
 		*ret = 4096;
 		return 0;

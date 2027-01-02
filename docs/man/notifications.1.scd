@@ -51,10 +51,12 @@ not everyone's.
 
 # SETTINGS
 
-*do-not-disturb* *on*|*off*|*hour*|*tomorrow*
+*do-not-disturb* *on*|*off*|*hour*|*tomorrow*|*back*
 	No banner shows while it is on but of what is critical. *hour* turns
 	it on for an hour and *tomorrow* until 7:00 the next morning. *off*
-	in the hours of the schedule holds until they end.
+	in the hours of the schedule holds until they end. *back* undoes the
+	last turn by hand, also one that an AI client asked for, while it
+	holds.
 
 *schedule* _days_ _from_ _to_, *schedule* *never*
 	When do not disturb is on by itself, in the computer's time zone. It
@@ -80,6 +82,10 @@ not everyone's.
 *critical* _app_ *on*|*off*
 	Whether an app that may send critical notifications does; *on* unless
 	set.
+
+*kind* _app_ _kind_ *on*|*off*
+	Whether an app's notifications of one of the kinds that its manifest
+	names (*manifest.json*(5), *notices*) come at all; *on* unless set.
 
 ```
 notifications set schedule mon-fri 22:00 07:00

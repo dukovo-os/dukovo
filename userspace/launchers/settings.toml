@@ -8,5 +8,9 @@ name = "Settings"
 summary = "Set how the desktop looks and works"
 program = "/system/commands/settings"
 icon = "icons/settings.svg"
-pages = ["display", "notifications", "clipboard", "power", "storage", "developers", "wallpaper", "colors", "desktop", "taskbar", "super-menu", "layouts", "mouse", "keyboard", "shortcuts", "drives", "shared-folders", "atlas", "default-apps", "documents", "startup-apps", "added-by-you", "search", "date-and-time", "accessibility"]
+pages = ["home", "display", "notifications", "clipboard", "power", "storage", "developers", "wallpaper", "colors", "desktop", "taskbar", "super-menu", "layouts", "mouse", "keyboard", "shortcuts", "drives", "shared-folders", "atlas", "installed-apps", "default-apps", "documents", "startup-apps", "added-by-you", "screen-capture", "search", "date-and-time", "overview", "permissions", "ai-assistants", "security-check", "accessibility"]
 keywords = ["preferences", "options", "control", "personalize"]
+# Its pages change settings of the whole computer, and services.
+administrator = ["settings", "services"]
+# What AI clients know it by (actionsd(8)).
+app = "org.dukovo.settings"

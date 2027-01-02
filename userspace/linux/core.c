@@ -9,10 +9,10 @@
 // with absolute timeouts, bit sets, requeues and wake-ops, robust futex
 // lists, what an unprivileged program may not do, the descriptor and
 // identity rules, descriptors made by several threads at once, a
-// pseudo-terminal's settings, waits on thousands of descriptors, vectored
-// reads and writes, sendfile, fallocate, a descriptor's owner, getcpu, the
-// vDSO, a PID namespace's numbers, sequenced packet sockets, a Unix
-// socket's peer as a program in namespaces of its own reads it, the
+// pseudo-terminal's settings and speeds, waits on thousands of descriptors,
+// vectored reads and writes, sendfile, fallocate, a descriptor's owner,
+// getcpu, the vDSO, a PID namespace's numbers, sequenced packet sockets, a
+// Unix socket's peer as a program in namespaces of its own reads it, the
 // interface requests of ioctl, System V shared memory and semaphores, the
 // namespace links of /proc/self/ns, user namespaces and their maps, unshare
 // and setns of every kind, a child that is process 1 of a new PID
@@ -1950,31 +1950,40 @@ static void umask_case(void) {
 	CHECK(umask(old) == 0);
 }
 
+// Opens a new pseudo-terminal: its master, and the terminal. Returns 0, with
+// both closed, where there is none to open.
+static int open_terminal(int *master, int *slave) {
+	const char *devices = on_dukovo ? "/devices" : "/dev";
+	char path[64];
+	snprintf(path, sizeof(path), "%s/ptmx", devices);
+	*master = open(path, O_RDWR | O_NOCTTY | O_CLOEXEC);
+	if(*master < 0) {
+		skip("no pseudo-terminals");
+		return 0;
+	}
+	unsigned number = 0;
+	int unlock = 0;
+	CHECK(ioctl(*master, TIOCGPTN, &number) == 0);
+	CHECK(ioctl(*master, TIOCSPTLCK, &unlock) == 0);
+	snprintf(path, sizeof(path), "%s/pts/%u", devices, number);
+	*slave = open(path, O_RDWR | O_NOCTTY | O_CLOEXEC);
+	CHECK(*slave >= 0);
+	if(*slave < 0) {
+		close(*master);
+		return 0;
+	}
+	return 1;
+}
+
 // A pseudo-terminal's settings through the C library's termios calls,
-// which move the kernel's shorter struct termios: isatty says yes for the
+// which move one of the kernel's two records: isatty says yes for the
 // terminal and no, with ENOTTY, for a file; a new terminal is canonical and
 // echoes; cfmakeraw's settings are kept, and the terminal then hands over
 // bytes as they come; tcdrain (TCSBRK) and the window size answer.
 static void terminal(void) {
-	const char *devices = on_dukovo ? "/devices" : "/dev";
-	char path[64];
-	snprintf(path, sizeof(path), "%s/ptmx", devices);
-	int master = open(path, O_RDWR | O_NOCTTY | O_CLOEXEC);
-	if(master < 0) {
-		skip("no pseudo-terminals");
+	int master, slave;
+	if(!open_terminal(&master, &slave))
 		return;
-	}
-	unsigned number = 0;
-	int unlock = 0;
-	CHECK(ioctl(master, TIOCGPTN, &number) == 0);
-	CHECK(ioctl(master, TIOCSPTLCK, &unlock) == 0);
-	snprintf(path, sizeof(path), "%s/pts/%u", devices, number);
-	int slave = open(path, O_RDWR | O_NOCTTY | O_CLOEXEC);
-	CHECK(slave >= 0);
-	if(slave < 0) {
-		close(master);
-		return;
-	}
 	CHECK(isatty(slave) == 1);
 	char directory[512], file[PATH_MAX];
 	make_directory(directory, sizeof(directory), "terminal");
@@ -2016,6 +2025,88 @@ static void terminal(void) {
 	CHECK(tcdrain(slave) == 0);
 	struct winsize size;
 	CHECK(ioctl(slave, TIOCGWINSZ, &size) == 0);
+	close(slave);
+	close(master);
+}
+
+// Linux's struct termios2, with the speeds in bits per second, and the
+// requests that move it. <asm/termbits.h> has them, and no program may
+// include that beside <termios.h>.
+struct terminal_settings {
+	unsigned iflag, oflag, cflag, lflag;
+	unsigned char line, cc[19];
+	unsigned ispeed, ospeed;
+};
+#define GET_SETTINGS _IOR('T', 0x2a, struct terminal_settings)
+#define SET_SETTINGS _IOW('T', 0x2b, struct terminal_settings)
+#define SET_SETTINGS_SENT _IOW('T', 0x2c, struct terminal_settings)
+#define SET_SETTINGS_FLUSH _IOW('T', 0x2d, struct terminal_settings)
+// The bits of cflag that hold the speed's code, two codes, and the one that
+// says the speed is the record's number. glibc's B9600 is a code only
+// before 2.42, and 9600 since.
+#define SPEED_CODE 010017u
+#define SPEED_9600 015u
+#define SPEED_38400 017u
+#define SPEED_OTHER 010000u
+
+// A terminal's settings through TCGETS2 and TCSETS2, which glibc asks with
+// since 2.42, made directly so that every C library checks them: isatty and
+// with it a shell's prompt rest on the first. The speeds are in bits per
+// second; any speed is kept, through the older requests too; TCSETSF2 drops
+// what was typed and not read, and the other two keep it.
+static void terminal_speeds(void) {
+	int master, slave;
+	if(!open_terminal(&master, &slave))
+		return;
+	struct terminal_settings settings, again;
+	memset(&settings, 0xff, sizeof(settings));
+	CHECK(ioctl(slave, GET_SETTINGS, &settings) == 0);
+	CHECK((settings.lflag & (ICANON | ECHO)) == (ICANON | ECHO));
+	CHECK(settings.cc[VINTR] == 3 && settings.cc[VEOF] == 4);
+	CHECK((settings.cflag & SPEED_CODE) == SPEED_38400);
+	CHECK(settings.ispeed == 38400 && settings.ospeed == 38400);
+
+	settings.lflag &= ~(unsigned)(ICANON | ECHO);
+	settings.cc[VMIN] = 0;
+	settings.cc[VTIME] = 0;
+	settings.cflag = (settings.cflag & ~SPEED_CODE) | SPEED_OTHER;
+	settings.ispeed = settings.ospeed = 250000;
+	CHECK(ioctl(slave, SET_SETTINGS, &settings) == 0);
+	CHECK(ioctl(slave, GET_SETTINGS, &again) == 0);
+	CHECK(memcmp(&again, &settings, sizeof(again)) == 0);
+
+	// The older record has no room for the speed, and setting what it
+	// says changes none.
+	unsigned char older[64];
+	CHECK(ioctl(slave, TCGETS, older) == 0);
+	CHECK(memcmp(older, &settings, offsetof(struct terminal_settings, ispeed)) == 0);
+	CHECK(ioctl(slave, TCSETS, older) == 0);
+	CHECK(ioctl(slave, GET_SETTINGS, &again) == 0);
+	CHECK(memcmp(&again, &settings, sizeof(again)) == 0);
+
+	// A code's speed is the code's, whatever the record's numbers say.
+	settings.cflag = (settings.cflag & ~SPEED_CODE) | SPEED_9600;
+	CHECK(ioctl(slave, SET_SETTINGS_SENT, &settings) == 0);
+	CHECK(ioctl(slave, GET_SETTINGS, &again) == 0);
+	CHECK((again.cflag & SPEED_CODE) == SPEED_9600);
+	CHECK(again.ispeed == 9600 && again.ospeed == 9600);
+
+	char got[4];
+	CHECK(write(master, "ab", 2) == 2);
+	CHECK(ioctl(slave, SET_SETTINGS, &again) == 0);
+	CHECK(ioctl(slave, SET_SETTINGS_SENT, &again) == 0);
+	struct pollfd typed = {.fd = slave, .events = POLLIN};
+	CHECK(poll(&typed, 1, 5000) == 1);
+	CHECK(ioctl(slave, SET_SETTINGS_FLUSH, &again) == 0);
+	CHECK(read(slave, got, sizeof(got)) == 0);
+
+	CHECK_ERROR(ioctl(slave, GET_SETTINGS, (void *)1), EFAULT);
+	CHECK_ERROR(ioctl(slave, SET_SETTINGS, (void *)1), EFAULT);
+	int fds[2];
+	CHECK(pipe(fds) == 0);
+	CHECK_ERROR(ioctl(fds[0], GET_SETTINGS, &again), ENOTTY);
+	close(fds[0]);
+	close(fds[1]);
 	close(slave);
 	close(master);
 }
@@ -5825,6 +5916,7 @@ static const struct test_case CASES[] = {
 	{"opens_at_once", opens_at_once},
 	{"umask", umask_case},
 	{"terminal", terminal},
+	{"terminal_speeds", terminal_speeds},
 	{"poll_many", poll_many},
 	{"select_large", select_large},
 	{"writev_pipe", writev_pipe},

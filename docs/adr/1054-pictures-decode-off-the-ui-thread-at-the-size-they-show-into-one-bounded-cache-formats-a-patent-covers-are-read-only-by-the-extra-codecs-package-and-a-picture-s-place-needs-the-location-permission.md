@@ -29,8 +29,7 @@ lived for years, so each one is written in safe Rust or sandboxed.
   so a view makes its sources again on every view and nothing reloads.
   Every other kind of source reads its bytes through one loading seam in
   `image.rs`, which the file chooser's `FileRef` plugs into for
-  `ImageSource::file` and the platform library's fetch for
-  `ImageSource::url`.
+  `ImageSource::file` and DukUI's own fetch for `ImageSource::url`.
 - **Every decode runs on the CPU pool, at the size shown.** A widget asks
   for its source's header to lay itself out, then for the picture at the
   box it paints, in device pixels. The work is queued at the priority of
@@ -174,9 +173,24 @@ lived for years, so each one is written in safe Rust or sandboxed.
   sandbox; AVIF, whose decoder is C, is read by the media service's
   sandboxed decoder. Both come in Phase 26, and until then such a file
   fails with `ExtraCodecs`.
-- **Pictures from the web come through the platform library's fetch**, as
-  an `https` request with the app's own rights, kept in the app's cache
-  folder as the server's headers allow, and decoded under the same limits.
+- **Pictures from the web are fetched by a program of the system's**,
+  web-picture(8), which DukUI starts for each, as an `https` request to
+  addresses on the internet alone, in the app's own sandbox and so with the
+  app's own right to the network. They are decoded by file-worker(8), a
+  process without rights, and kept in memory. A fetch inside the app was
+  not taken: every app, game and app of another developer would compile and
+  carry TLS, a megabyte and more, and read a server's bytes itself. A
+  service that fetches for all apps was not taken either: it would reach
+  the network with its own rights and would have to judge each app's. On a
+  developer's computer the command `dukovo` answers as web-picture. It reads
+  the certificates and what a lookup needs first and then lets go of
+  everything but sending to the internet (`sysapi::walls::keep_internet`),
+  so that a server that takes it over finds no file, no window, no program
+  to start and no machine of the person's network. It keeps the control of
+  its own process, which poll(2) and the clock need. Each is
+  fetched and decoded once, whole, as another size would be another request;
+  past the cache's budget one on screen is made smaller, to about what it
+  shows, since its size is its server's choice and not the app's.
   A picture's metadata (`image::metadata`) is read from its header by a
   reader that decodes no pixel, and its place is given only to an app that
   holds the Location permission. A video's file shows its poster frame

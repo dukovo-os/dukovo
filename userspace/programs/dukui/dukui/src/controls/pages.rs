@@ -35,6 +35,11 @@
 //! serial, until the path grows another way. When a page shows the wrong
 //! content, compare the path the component holds with the titles the
 //! stack's header names.
+//!
+//! With `.steps(..)` the stack is a flow: the steps (`steps.rs`) stand above
+//! it, the pages have no header, and each ends with the buttons of
+//! `Page::step_buttons`, whose main one Enter presses. Closing the window
+//! and quitting ask first while `.leave_asks(..)` holds a command.
 
 use std::any::Any;
 use std::cell::RefCell;
@@ -57,7 +62,7 @@ use crate::arg::CommandArg;
 use crate::command::CommandState;
 use crate::command::{Commands, SetsValue, Uses};
 use crate::deferred::{Ask, DeferredKind, DeferredSource};
-use crate::element::{Act, Element, ElementKind, IntoElement, Kind, Node};
+use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt, Node};
 use crate::key::ElementKey;
 use crate::layout::{Edge, Space};
 use crate::motion::Transition;
@@ -71,6 +76,10 @@ use crate::widget::{
 };
 use crate::window_tree::env::Env;
 use crate::{Component, system};
+
+mod steps;
+
+use steps::StepsKind;
 
 /// The most pages of a path the stack keeps the state of: the pages below
 /// the last `DEEPEST` of a deeper path drop theirs, while Back and Forward
@@ -91,6 +100,9 @@ const HEADER_SIDE: f64 = 9.0;
 /// Room on each side of a navigation button's label.
 const PADDING: f64 = 10.0;
 
+/// The least width of the Back button at a flow's page's foot.
+const STEP_BUTTON: f64 = 82.0;
+
 /// The chevron of a navigation button: how tall it is and how wide.
 const CHEVRON: (f64, f64) = (10.0, 6.0);
 
@@ -98,6 +110,8 @@ const CHEVRON: (f64, f64) = (10.0, 6.0);
 /// path.
 pub struct Page<C> {
     title: Text,
+    /// The command of the button at a flow's page's foot.
+    next: Option<Element<C>>,
     body: Element<C>,
     actions: Vec<Element<C>>,
     header: bool,
@@ -108,7 +122,13 @@ impl<C> Page<C> {
     /// heading, the page's name for the screen reader and what the page
     /// above names its Back button by.
     pub fn new(title: impl Into<Text>, body: impl IntoElement<C>) -> Page<C> {
-        Page { title: title.into(), body: body.into_element(), actions: Vec::new(), header: true }
+        Page {
+            title: title.into(),
+            body: body.into_element(),
+            actions: Vec::new(),
+            header: true,
+            next: None,
+        }
     }
 
     /// Puts `actions` at the end of the header: buttons, as a toolbar
@@ -116,6 +136,20 @@ impl<C> Page<C> {
     #[must_use]
     pub fn actions(mut self, actions: impl IntoIterator<Item = impl IntoElement<C>>) -> Page<C> {
         self.actions = actions.into_iter().map(IntoElement::into_element).collect();
+        self
+    }
+
+    /// Ends a page of a flow of steps with its buttons: Back, but on the
+    /// first page, and a main button for `command`, which is Next, or on
+    /// the last page what the flow does, such as Create. Enter presses it.
+    /// While the page is not complete, the component's `command_state` says
+    /// why, and the button is dim and says so.
+    #[must_use]
+    pub fn step_buttons<G: Commands>(mut self, command: G) -> Page<C>
+    where
+        C: Uses<G>,
+    {
+        self.next = Some(crate::controls::button(command).primary().into_element());
         self
     }
 
@@ -140,20 +174,85 @@ pub fn pages<C, G, T, P>(
     path: &[P],
     make: impl Fn(Vec<P>) -> G + 'static,
     page: impl Fn(&T, &P) -> Page<C> + 'static,
-) -> Element<C>
+) -> Pages<C, T, P>
 where
     C: Uses<G> + 'static,
     G: Commands + SetsValue<Vec<P>>,
     T: Component<Command = C>,
     P: CommandArg + Eq + Hash,
 {
-    let source = Stack {
+    let stack = Stack {
         path: path.to_vec(),
         make: Rc::new(move |path| Act::new(Rc::new(make(path)), C::route())),
         page: Rc::new(page),
+        flow: None,
         _owner: PhantomData,
     };
-    Element::new(Kind::Widget(Rc::new(DeferredKind::new(Rc::new(source)))), Vec::new(), false)
+    Pages { stack, made: MadeAt::here() }
+}
+
+/// A stack of pages, as `pages(path, make, page)` makes it.
+pub struct Pages<C, T, P> {
+    stack: Stack<C, T, P>,
+    /// Where the app's code made it.
+    made: MadeAt,
+}
+
+impl<C, T, P> Pages<C, T, P> {
+    /// Makes the stack a flow of steps, one page of the path for each title
+    /// of `titles`, in order. The steps show above the pages, which have no
+    /// header, and each page ends with [`Page::step_buttons`].
+    #[must_use]
+    pub fn steps(mut self, titles: impl IntoIterator<Item = impl Into<Text>>) -> Pages<C, T, P> {
+        let titles = titles.into_iter().map(Into::into).collect();
+        self.stack.flow.get_or_insert_with(Flow::default).titles = titles;
+        self
+    }
+
+    /// Has leaving a flow ask first, where `discard` is `Some`: give it
+    /// only while leaving would lose something. Closing the window and
+    /// quitting the app then ask what `discard`'s `.confirm` message says,
+    /// and run it only when the person says yes: it closes the window
+    /// itself, where that is what leaving means. A Cancel button of the
+    /// app's own asks the same when it holds `discard`, with
+    /// `#[command(confirm)]`.
+    #[must_use]
+    pub fn leave_asks<G: Commands>(mut self, discard: Option<G>) -> Pages<C, T, P>
+    where
+        C: Uses<G>,
+    {
+        let act = discard.map(|command| {
+            let mut act = Act::new(Rc::new(command), C::route());
+            act.ask = true;
+            act
+        });
+        self.stack.flow.get_or_insert_with(Flow::default).leave = act;
+        self
+    }
+}
+
+impl<C, T, P> IntoElement<C> for Pages<C, T, P>
+where
+    C: 'static,
+    T: Component<Command = C>,
+    P: CommandArg + Eq + Hash,
+{
+    fn into_element(self) -> Element<C> {
+        let kind = DeferredKind::new(Rc::new(self.stack));
+        let mut element = Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false);
+        Rc::make_mut(&mut element.node).made = self.made;
+        element
+    }
+}
+
+/// What makes a stack a flow of steps.
+#[derive(Clone, Default)]
+struct Flow {
+    /// The title of each step, in order.
+    titles: Rc<[Text]>,
+    /// The command that leaves the flow, which asks first, while something
+    /// would be lost.
+    leave: Option<Act>,
 }
 
 /// A component's method that makes the page of a path's value.
@@ -164,6 +263,7 @@ struct Stack<C, T, P> {
     path: Vec<P>,
     make: Rc<dyn Fn(Vec<P>) -> Act>,
     page: PageMethod<C, T, P>,
+    flow: Option<Flow>,
     _owner: PhantomData<fn(&T)>,
 }
 
@@ -219,7 +319,8 @@ where
     fn build(&self, owner: &dyn Any, ask: &Ask) -> Option<Rc<Node>> {
         let owner = owner.downcast_ref::<T>()?;
         let forward = ahead(ask.serial, &self.path).into_iter().next();
-        Some(stack_node(&self.path, forward, &*self.make, &|page| (self.page)(owner, page)))
+        let page = |page: &P| (self.page)(owner, page);
+        Some(flow_node(&self.path, forward, &*self.make, &page, self.flow.as_ref()))
     }
 
     fn rebuild(&self, _used: &Ask, _now: crate::layout::Size) -> bool {
@@ -241,14 +342,43 @@ where
     C: 'static,
     P: Clone + Eq + Hash + std::fmt::Debug + 'static,
 {
+    flow_node(path, forward, make, page_of, None)
+}
+
+/// [`stack_node`], with the steps of `flow` above it where there is one.
+fn flow_node<C, P>(
+    path: &[P],
+    forward: Option<P>,
+    make: &dyn Fn(Vec<P>) -> Act,
+    page_of: &dyn Fn(&P) -> Page<C>,
+    flow: Option<&Flow>,
+) -> Rc<Node>
+where
+    C: 'static,
+    P: Clone + Eq + Hash + std::fmt::Debug + 'static,
+{
     let Some(shown) = path.len().checked_sub(1) else {
-        let kind =
-            StackKind { keys: Vec::new(), title: None, content: 0, back: None, forward: None };
+        let kind = StackKind {
+            keys: Vec::new(),
+            title: None,
+            content: 0,
+            back: None,
+            forward: None,
+            next: None,
+            leave: None,
+        };
         return Element::<C>::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
             .clip(Outline::Rect)
             .node;
     };
-    let page = page_of(&path[shown]);
+    let mut page = page_of(&path[shown]);
+    let next = page.next.as_ref().and_then(|button| match &button.node.kind {
+        Kind::Widget(kind) => kind.command().cloned(),
+        Kind::Empty | Kind::Part(_) => None,
+    });
+    // The steps name the pages of a flow and its buttons go back.
+    let titles = flow.map(|flow| Rc::clone(&flow.titles)).filter(|titles| !titles.is_empty());
+    page.header &= titles.is_none();
     let below = shown.checked_sub(1).map(|index| page_of(&path[index]).title);
     let back = below.as_ref().map(|_| make(path[..shown].to_vec()));
     let forward = forward.map(|next| {
@@ -265,13 +395,21 @@ where
     };
     let content = usize::from(page.header);
     let title = Some(page.title.clone());
+    let foot_back = titles.as_ref().and(back.clone());
     let key = key_of(path, shown);
-    let page = page_node(page, below, back.clone(), forward.clone()).key_node(key);
+    let page = page_node(page, below, back.clone(), forward.clone(), foot_back).key_node(key);
     let page = Element::<C>::from_rc(page).transition(transition);
-    let kind = StackKind { keys, title, content, back, forward };
+    let leave = flow.and_then(|flow| flow.leave.clone());
+    let kind = StackKind { keys, title, content, back, forward, next, leave };
     // A page slides within the stack's place, not over its neighbors, as
     // in a split's pane.
-    Element::<C>::new(Kind::Widget(Rc::new(kind)), vec![page], false).clip(Outline::Rect).node
+    let stack = Element::<C>::new(Kind::Widget(Rc::new(kind)), vec![page], false);
+    let stack = stack.clip(Outline::Rect);
+    let Some(titles) = titles else { return stack.node };
+    let steps = StepsKind { titles, now: shown };
+    let steps = Element::<C>::new(Kind::Widget(Rc::new(steps)), Vec::new(), false);
+    let flow = FlowKind;
+    Element::<C>::new(Kind::Widget(Rc::new(flow)), vec![steps, stack], false).node
 }
 
 /// The node of `page`, with the header's buttons for `back` and `forward`.
@@ -280,8 +418,9 @@ fn page_node<C>(
     below: Option<Text>,
     back: Option<Act>,
     forward: Option<Act>,
+    foot_back: Option<Act>,
 ) -> Node {
-    let Page { title, body, actions, header } = page;
+    let Page { title, body, actions, header, next } = page;
     let mut children = Vec::new();
     if header {
         let mut parts: Vec<Element<C>> = Vec::new();
@@ -297,7 +436,16 @@ fn page_node<C>(
         children.push(Element::new(Kind::Widget(Rc::new(HeaderKind { navs })), parts, false));
     }
     children.push(body);
-    let kind = PageKind { title, header };
+    let foot = next.is_some();
+    if let Some(next) = next {
+        let mut buttons = Vec::new();
+        if let Some(act) = foot_back {
+            buttons.push(nav_button(Way::StepBack, act, None));
+        }
+        buttons.push(next);
+        children.push(Element::new(Kind::Widget(Rc::new(FootKind)), buttons, false));
+    }
+    let kind = PageKind { title, header, foot };
     Node::clone(&Element::new(Kind::Widget(Rc::new(kind)), children, false).node)
 }
 
@@ -327,6 +475,10 @@ struct StackKind {
     content: usize,
     back: Option<Act>,
     forward: Option<Act>,
+    /// The command of a flow's main button, which Enter presses.
+    next: Option<Act>,
+    /// The command that leaves a flow with something to lose.
+    leave: Option<Act>,
 }
 
 impl ElementKind for StackKind {
@@ -389,6 +541,14 @@ impl AnyWidget for StackWidget {
         cx.paint_children(painter);
     }
 
+    fn wants_window(&self) -> bool {
+        self.kind.leave.is_some()
+    }
+
+    fn close_guard(&self) -> Option<Act> {
+        self.kind.leave.clone()
+    }
+
     fn standards(&self) -> Vec<(Standard, CommandState)> {
         if self.kind.keys.is_empty() {
             return Vec::new();
@@ -412,6 +572,9 @@ impl AnyWidget for StackWidget {
                 let plain = !held.alt && !held.control && !held.shift && !held.logo;
                 match key.key() {
                     Key::Named(Named::Escape) if plain => self.kind.back.as_ref(),
+                    // A button that is dim stays unsent: the runtime
+                    // refuses what its command's state does.
+                    Key::Named(Named::Enter) if plain => self.kind.next.as_ref(),
                     _ => None,
                 }
             }
@@ -432,11 +595,103 @@ impl AnyWidget for StackWidget {
     fn accessibility(&self, _cx: &AccessCx, _node: &mut access::Node) {}
 }
 
+/// A flow: its steps and, in the room below, its stack.
+#[derive(Clone)]
+struct FlowKind;
+
+impl ElementKind for FlowKind {
+    fn name(&self) -> &'static str {
+        "flow"
+    }
+
+    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
+        Box::new(FlowWidget)
+    }
+}
+
+struct FlowWidget;
+
+impl AnyWidget for FlowWidget {
+    fn update(&mut self, _element: &dyn ElementKind, _cx: &mut UpdateCx<'_>) {}
+
+    fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
+        let width = if room.max.width.is_finite() { room.max.width } else { 0.0 };
+        let steps = cx.measure(0, Constraints::loose(Size::new(room.max.width, f64::INFINITY)));
+        cx.place(0, Point::new(0.0, 0.0), steps);
+        let fills = room.max.height.is_finite();
+        let left = if fills { (room.max.height - steps.height).max(0.0) } else { 0.0 };
+        let own = Constraints {
+            min: Size::new(width.max(steps.width), left),
+            max: Size::new(room.max.width, if fills { left } else { f64::INFINITY }),
+        };
+        let stack = cx.measure(1, own);
+        cx.place(1, Point::new(0.0, steps.height), stack);
+        room.fit(Size::new(stack.width.max(steps.width), steps.height + stack.height))
+    }
+
+    fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
+        cx.paint_children(painter);
+    }
+
+    fn event(&mut self, _cx: &mut EventCx<'_>, _event: &Event) -> Handled {
+        Handled::No
+    }
+
+    fn accessibility(&self, _cx: &AccessCx, _node: &mut access::Node) {}
+}
+
+/// The foot of a flow's page: Back and the main button, at its end.
+#[derive(Clone)]
+struct FootKind;
+
+impl ElementKind for FootKind {
+    fn name(&self) -> &'static str {
+        "step_buttons"
+    }
+
+    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
+        Box::new(FootWidget)
+    }
+}
+
+struct FootWidget;
+
+impl AnyWidget for FootWidget {
+    fn update(&mut self, _element: &dyn ElementKind, _cx: &mut UpdateCx<'_>) {}
+
+    fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
+        let gap = cx.space(Space::Related);
+        let width = if room.max.width.is_finite() { room.max.width } else { 0.0 };
+        let loose = Constraints::loose(Size::new(width, f64::INFINITY));
+        let sizes: Vec<Size> = (0..cx.len()).map(|index| cx.measure(index, loose)).collect();
+        let row = sizes.iter().fold(0.0_f64, |row, size| row.max(size.height));
+        let mut end = width - HEADER_SIDE;
+        for (index, size) in sizes.iter().enumerate().rev() {
+            end -= size.width;
+            cx.place(index, Point::new(end, HEADER_FOOT), *size);
+            end -= gap;
+        }
+        room.fit(Size::new(width, row + 2.0 * HEADER_FOOT))
+    }
+
+    fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
+        cx.paint_children(painter);
+    }
+
+    fn event(&mut self, _cx: &mut EventCx<'_>, _event: &Event) -> Handled {
+        Handled::No
+    }
+
+    fn accessibility(&self, _cx: &AccessCx, _node: &mut access::Node) {}
+}
+
 /// A page: its header, when it has one, and its body.
 #[derive(Clone)]
 struct PageKind {
     title: Text,
     header: bool,
+    /// Whether the last child is the foot of a flow's page.
+    foot: bool,
 }
 
 impl ElementKind for PageKind {
@@ -471,6 +726,12 @@ impl AnyWidget for PageWidget {
         let mut top = 0.0;
         let mut content = 0.0_f64;
         let mut body = 0;
+        let mut foot = Size::default();
+        let foot_at = cx.len().checked_sub(1).filter(|_| self.kind.foot);
+        if let Some(at) = foot_at {
+            let wide = Size::new(width, 0.0);
+            foot = cx.measure(at, Constraints { min: wide, max: Size::new(width, f64::INFINITY) });
+        }
         if self.kind.header {
             let header = cx.measure(
                 0,
@@ -481,9 +742,10 @@ impl AnyWidget for PageWidget {
             content = header.width;
             body = 1;
         }
-        if cx.len() > body {
+        if cx.len() - usize::from(self.kind.foot) > body {
+            let taken = top + foot.height;
             let left =
-                if room.max.height.is_finite() { (room.max.height - top).max(0.0) } else { 0.0 };
+                if room.max.height.is_finite() { (room.max.height - taken).max(0.0) } else { 0.0 };
             let fills = room.max.height.is_finite();
             let own = Constraints {
                 min: Size::new(width, if fills { left } else { 0.0 }),
@@ -493,6 +755,10 @@ impl AnyWidget for PageWidget {
             cx.place(body, Point::new(0.0, top), size);
             top += size.height;
             content = content.max(size.width);
+        }
+        if let Some(at) = foot_at {
+            cx.place(at, Point::new(0.0, top), foot);
+            top += foot.height;
         }
         room.fit(Size::new(content.max(width), top))
     }
@@ -613,6 +879,8 @@ impl AnyWidget for HeaderWidget {
 enum Way {
     Back,
     Forward,
+    /// Back at the foot of a flow's page, a button like the one beside it.
+    StepBack,
 }
 
 /// Back or Forward in a header.
@@ -663,6 +931,7 @@ struct NavWidget {
 impl NavWidget {
     fn read(&mut self, env: &Env) {
         let (word, long) = match self.kind.way {
+            Way::StepBack => ("dukui-standard-navigate-back", "dukui-standard-navigate-back"),
             Way::Back => ("dukui-standard-navigate-back", "dukui-pages-back-to"),
             Way::Forward => ("dukui-standard-navigate-forward", "dukui-standard-navigate-forward"),
         };
@@ -692,7 +961,8 @@ impl AnyWidget for NavWidget {
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
         let height = control_height(cx.inherited.tokens, cx.control_size());
-        let chrome = 2.0 * PADDING + CHEVRON.1 + 4.0;
+        let chevron = if self.kind.way == Way::StepBack { 0.0 } else { CHEVRON.1 + 4.0 };
+        let chrome = 2.0 * PADDING + chevron;
         let available = room.max.width.is_finite().then(|| (room.max.width - chrome).max(0.0));
         let named = cx.line(&self.spoken, &TextStyle::body(), None);
         let laid = if available.is_none_or(|most| named.size().width <= most) {
@@ -702,7 +972,8 @@ impl AnyWidget for NavWidget {
         };
         let width = laid.size().width + chrome;
         self.text = Some(laid);
-        room.fit(Size::new(width, height))
+        let least = if self.kind.way == Way::StepBack { STEP_BUTTON } else { 0.0 };
+        room.fit(Size::new(width.max(least), height))
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
@@ -714,10 +985,16 @@ impl AnyWidget for NavWidget {
         let color = face_ink(cx, face, self.shown.available);
         // The chevron points the way the button goes: toward the start for
         // Back, and toward the end for Forward.
+        if self.kind.way == Way::StepBack {
+            let left = bounds.left() + (bounds.width() - laid.size().width) / 2.0;
+            let top = bounds.top() + ((bounds.height() - laid.size().height) / 2.0).round();
+            laid.paint(painter, Point::new(left.round(), top), color, Antialias::Gray);
+            return;
+        }
         let toward_start = (self.kind.way == Way::Back) == (direction == Direction::LeftToRight);
         let (tall, wide) = CHEVRON;
         let (chevron, label) = match self.kind.way {
-            Way::Back => (PADDING, PADDING + wide + 4.0),
+            Way::Back | Way::StepBack => (PADDING, PADDING + wide + 4.0),
             Way::Forward => (PADDING + laid.size().width + 4.0, PADDING),
         };
         let x = from_start(bounds, direction, chevron, wide);
@@ -763,3 +1040,6 @@ mod tests;
 
 #[cfg(all(test, feature = "testing"))]
 mod golden;
+
+#[cfg(all(test, feature = "testing"))]
+mod steps_tests;

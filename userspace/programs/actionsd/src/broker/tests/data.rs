@@ -312,6 +312,20 @@ fn a_line_of_the_persons_own_runs_an_app_with_arguments_without_a_card() {
 }
 
 #[test]
+fn a_card_that_the_person_stopped_is_noted_as_stopped_by_them() {
+    let mut world = World::new("data-stopped");
+    let conn = world.asks_for(bundle(400, by(310)), 1, waits(400, Reach::Change, "rm"));
+    let (card, _) = world.card();
+    // The window server says so before it answers the cards with a no.
+    world.hears(Heard::Stopped { number: 1, stopped: true });
+    world.hears(Heard::Answered { card, answer: Answer::Refused, choice: 0 });
+    assert_eq!(world.no(conn), Told::StoppedByThePerson.to_string());
+    let log = world.data_log();
+    assert_eq!(log.len(), 1, "{log:?}");
+    assert!(log[0].ends_with("canceled by you, who stopped every client"), "{log:?}");
+}
+
+#[test]
 fn a_program_that_ends_takes_its_card_with_it() {
     let mut world = World::new("data-ended");
     let conn = world.asks_for(bundle(400, by(310)), 1, waits(400, Reach::Read, LS));
@@ -374,4 +388,19 @@ fn few_of_these_cards_are_out_at_once() {
     let answer = Answer::Allowed;
     world.hears(Heard::Answered { card: first.unwrap(), answer, choice: 0 });
     assert_eq!(world.cards(), 9, "the one that waited");
+}
+
+#[test]
+fn a_yes_to_an_apps_arguments_counts_for_nothing_while_each_change_is_asked_about() {
+    let mut world = World::new("data-asks-each");
+    let asks = |world: &mut World, run, process| {
+        let lineage = bundle(process, by(310));
+        world.asks_for(lineage, run, waits(process, arguments(), "mail"));
+    };
+    asks(&mut world, 1, 400);
+    world.person_answers(Answer::Allowed);
+    assert_eq!(world.allows(), [1]);
+    world.shown(&json!({"ask": "act", "act": {"does": "ask-each"}}));
+    asks(&mut world, 2, 401);
+    assert_eq!((world.allows(), world.cards()), (vec![], 1));
 }

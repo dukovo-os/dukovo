@@ -204,6 +204,9 @@ impl Outside {
         let ready = self.wait()?;
         if ready.desktop.read {
             let heard = self.desktop.read().map_err(lost_desktop)?;
+            if let Some(stream) = self.desktop.handed() {
+                self.desktop_came(stream)?;
+            }
             self.hear(heard)?;
         }
         if ready.bundled.read {
@@ -355,16 +358,25 @@ impl Outside {
                     self.heard.push_back(Heard::Answered { card, answer, choice: 0 });
                 }
             }
+            Does::Loosened { request, client, acts } => {
+                if let Err(error) = self.desktop.loosened(request, client, &acts) {
+                    report(&format!("the desktop's app cannot do what it would: {error}"));
+                    self.heard.push_back(Heard::MayActLoosened { request, serial: None });
+                }
+            }
             Does::Report { why } => report(&why),
             // The desktop did these.
             Does::Start { .. }
             | Does::Typed { .. }
+            | Does::DidPress { .. }
             | Does::AskRule { .. }
             | Does::Withdraw { .. }
             | Does::Client { .. }
+            | Does::ClientKey { .. }
             | Does::ClientGone { .. }
             | Does::Acts { .. }
             | Does::Done { .. }
+            | Does::Stopped { .. }
             | Does::Left { .. } => {}
         }
         Ok(())
@@ -373,6 +385,18 @@ impl Outside {
     /// Asks bundled, if there is room for one more question.
     fn ask(&mut self, ask: Ask) -> Result<bool, Stopped> {
         self.bundled.ask(ask).map_err(|gone| lost_bundled(&gone))
+    }
+
+    /// The window server handed over `stream`, the connection to the desktop's
+    /// own app.
+    fn desktop_came(&mut self, stream: UnixStream) -> Result<(), Stopped> {
+        if let Err(error) = stream.set_nonblocking(true) {
+            report(&format!("the desktop's own app cannot be talked to: {error}"));
+            return Ok(());
+        }
+        let link = Link(self.new_number());
+        self.apps.insert(link, App::new(stream));
+        self.hear([Heard::DesktopCame { link }])
     }
 
     /// The connection `conn` is over, which the broker hears.
@@ -459,9 +483,9 @@ impl Outside {
     fn read_app(&mut self, link: Link) -> Result<(), Stopped> {
         let Some(app) = self.apps.get_mut(&link) else { return Ok(()) };
         match app.read() {
-            Ok(messages) => {
-                self.hear(messages.into_iter().map(|message| Heard::App { link, message }))
-            }
+            Ok(messages) => self.hear(
+                messages.into_iter().map(|message| Heard::App { link, message: Box::new(message) }),
+            ),
             Err(gone) => {
                 self.app_left(link, &gone);
                 self.hear([])

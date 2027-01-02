@@ -171,6 +171,12 @@ line ends are left out of a paste: a text copied from a page cannot
 press a key you did not. A paste of more than a megabyte is not
 pasted.
 
+A text that an AI client put on the clipboard (*windowd*(1), *AI CLIENTS*)
+is not pasted at once: the window says that it was copied by an AI client, and
+by which. Paste again, by any key or button, to use it; half a second after the
+words showed is the soonest, and a key that is held does not count. Esc puts the
+words away, and so does any other key, which does what it does.
+
 When you press Enter in a tab, terminal tells the window server, with
 that key press and the tab's terminal, so that the command typed there
 can be known as yours (*windowd*(1), *THE PERSON'S TYPING*). A paste, a
@@ -274,7 +280,9 @@ Set for what runs in a tab: _TERM_ and _COLORTERM_.
 _/system/resources/fonts/jetbrains-mono/_
 	The typeface the text is drawn in, JetBrains Mono, which comes with
 	Dukovo. A character it does not have is taken from another font
-	beside it if one has it, and otherwise shows as an empty box.
+	beside it if one has it, then from a font that an installed bundle
+	brings (*dukovo-font-index*(5), FOLDERS), and otherwise shows as an
+	empty box.
 	Lines and blocks (U+2500 to U+259F) are drawn by terminal itself,
 	so that they meet from cell to cell.
 

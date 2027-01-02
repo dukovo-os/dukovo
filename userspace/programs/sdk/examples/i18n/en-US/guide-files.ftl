@@ -3,4 +3,5 @@
 
 diary-open = Open…
 diary-note = Add line
+diary-show = Show in folder
 diary-photo = A photo from the trip

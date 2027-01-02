@@ -201,6 +201,7 @@ impl Kit {
             translations,
             icons: Rc::new(icons),
             pictures: Rc::new(pictures),
+            used_colors: Rc::default(),
         }
     }
 }

@@ -50,6 +50,8 @@ impl Drop for Probe {
 
 #[derive(Default)]
 struct Jobs {
+    /// The key of the client each command came from, if from one's call.
+    clients: Vec<Option<String>>,
     gate: Gate,
     dropped: Arc<Mutex<Vec<ThreadId>>>,
     given: Arc<AtomicU64>,
@@ -254,6 +256,7 @@ impl Model for Jobs {
             | JobCommand::Reached(_) => {}
         }
         trace(format!("{command:?} from {:?}", cx.origin()));
+        self.clients.push(cx.client_key().map(str::to_owned));
     }
 }
 
@@ -337,7 +340,7 @@ fn latest_runs_after_the_running_one_and_replaces_the_one_waiting() {
 /// Runs `command` as a client's call begins with it, and returns the
 /// call's chain.
 fn call(runtime: &mut Runtime, jobs: &Shared<Jobs>, command: JobCommand) -> Arc<Chain> {
-    let client = Client { number: 1, name: "Terminal".into(), app: None };
+    let client = Client { number: 1, name: "Terminal".into(), app: None, key: "7f".into() };
     let chain = Arc::new(Chain::called(runtime.client_call(client, 1), &command));
     runtime.run_batch_with(|runtime, _| {
         runtime.run_call(Address::Model(jobs.id()), Box::new(command), &chain, None);
@@ -373,6 +376,13 @@ fn a_call_that_is_given_up_leaves_its_latest_write_to_finish() {
         take_trace(),
         ["Save(1) from Client(\"Terminal\")", "Saved(1) from Client(\"Terminal\")"]
     );
+    // The answer of the call's task is of the call too, and what the person
+    // does next is nobody's.
+    let key = Some("7f".to_owned());
+    assert_eq!(jobs.get().clients, [key.clone(), key.clone()]);
+    runtime.send(Address::Model(jobs.id()), Box::new(JobCommand::Search(2)), Origin::Person);
+    runtime.settle();
+    assert_eq!(jobs.get().clients, [key.clone(), key, None, None]);
 }
 
 #[test]

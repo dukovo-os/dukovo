@@ -29,6 +29,20 @@ A plural is a choice on a number. English uses `one` and `other`, and other lang
 forms, which each translation lists for itself. An exact number such as `[0]` wins over a
 form. DukUI isolates each argument, so a name in another script does not reorder the sentence.
 
+## Marks in a sentence
+
+`<b>` makes words of a message strong and `<i>` stresses them, so each translation marks the
+words of its own sentence:
+
+```ftl
+{{#include ../../../userspace/programs/sdk/examples/i18n/en-US/guide-words.ftl:marks}}
+```
+
+`text(t!("erase", disk = name))` shows the marks, and a screen reader, a title and a button have
+the words alone. An argument never makes a mark: a disk named `<b>` shows as that. Write
+`{ "<b>" }` where a message is to say it. For headings, lists and links there is
+[text to read](dukui-text.md).
+
 ## Another language
 
 A translation is a folder such as `i18n/de` with the same message IDs.
@@ -38,7 +52,8 @@ A translation is a folder such as `i18n/de` with the same message IDs.
 ```
 
 `dukui::i18n::check()` fails on a message that English no longer has, on arguments that
-differ, and on a broken plural.
+differ, on a broken plural, on a mark that is not closed, and on a message without the marks that
+its English has.
 
 ## The person's own words
 
@@ -54,7 +69,12 @@ Use `format` and never build these strings yourself. It follows the person's set
 {{#include ../../../userspace/programs/sdk/examples/src/guides/words.rs:formats}}
 ```
 
-`format::date`, `time`, `relative` and `person_name` cover the rest.
+`format::date`, `time`, `relative`, `currency` and `person_name` cover the rest.
+
+A file has its own: `format::file_name` for a name that anybody may have given,
+which shows a box for a letter that would deceive, `format::file_size` in the
+steps the person chose, `format::when` for its date, and `format::sort_key` for
+its place in a list.
 
 ## Right to left and long words
 

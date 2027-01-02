@@ -90,10 +90,11 @@ are the account's. Such a read fails after 30 seconds or when its answer is
 longer than 256 KiB, and there is no *follow* and no *logs* of it (CTR-114).
 
 Podman must be installed for everyone (CTR-101) and allowed to run with the
-caller's access (CTR-102). containers asks nothing. The question is asked
-only on a console's bottom line, so for a person who has not answered it,
-run *bundle grant io.podman.podman runs-with-your-access* at the machine's
-own console.
+caller's access (CTR-102). containers asks nothing. A person who has not
+allowed it opens the server's web console, then *Apps*, *Podman*,
+*Allow*, or runs *bundle grant io.podman.podman runs-with-your-access* at
+the machine's own screen. If the web console is off, an administrator can
+turn it on.
 
 *shell* runs _/bin/sh_ in a running container on the terminal it is typed at
 (CTR-113 for one that does not run). The shell ends when that terminal goes,

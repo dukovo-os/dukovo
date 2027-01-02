@@ -178,6 +178,7 @@ impl Sender {
             to,
             key: send.key.clone(),
             thread: send.thread.clone(),
+            kind: send.kind.clone(),
             actions: send.actions.iter().map(button).collect::<Result<_, _>>()?,
             open: send.open.clone(),
             reply: send.reply.as_deref().map(|words| clean(words, LABEL_MAX, false)),

@@ -34,6 +34,7 @@
 
 mod access;
 mod activation;
+mod acts;
 mod answers;
 mod app_list;
 mod appearance;
@@ -41,6 +42,7 @@ mod apps;
 mod banners;
 mod by_time;
 mod came_up;
+mod capture;
 mod cards;
 mod clients;
 mod clipboard;
@@ -80,12 +82,14 @@ mod offers;
 mod osd;
 mod outlines;
 mod panel;
+mod permissions;
 mod picker;
 mod picture;
 mod places;
 mod plates;
 mod pointer;
 mod power;
+mod presses;
 mod reader;
 mod scene;
 mod scenes;
@@ -106,6 +110,8 @@ mod socket;
 mod stamps;
 mod starts;
 mod stuck;
+mod tabs;
+mod tabs_protocol;
 mod taskbar_protocol;
 mod tearing;
 mod terminal;
@@ -405,8 +411,12 @@ fn serve_on(
         desktop.keep_places(places, again.then(time::monotonic_ns), set.keep_desktops);
         desktop.keep_trial(trial);
     }
+    if let Some(home) = std::env::var_os("HOME").filter(|home| !home.is_empty()) {
+        desktop.keep_changes(home.into());
+    }
     if screen.is_some() {
         desktop.serve_a_screen_session();
+        desktop.await_makers();
         desktop.session_is_new(!again);
         match session::login() {
             Ok(login) => desktop.set_login(login),
@@ -439,6 +449,10 @@ fn serve_on(
             .or_else(test_desktopd)
             .map(Program::new),
         app_list: None,
+        // bundled takes the link of a screen session's window server alone.
+        permissions: screen.is_some().then(permissions::link::Link::new),
+        // authd too.
+        presses: screen.is_some().then(presses::Link::new),
         says_shown: None,
         up,
         screen,

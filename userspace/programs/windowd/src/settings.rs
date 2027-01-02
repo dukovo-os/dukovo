@@ -34,7 +34,7 @@ use settings_file::desktop::{Switcher, Whose};
 use settings_file::hours::{self, WallClock};
 use settings_file::keys::DesktopKeys;
 use settings_file::region::{Region, formats_of_session, is_tag, tag_of_locale};
-use settings_file::windows::{fixed_keys, fixes, takes};
+use settings_file::windows::{PICTURE_FOLDER, fixed_keys, fixes, names_a_folder, takes};
 use settings_file::{Reading, object_of, with};
 use touchpad::{ClickMethod, PalmRule, ThreeFingerTap};
 use window_frame::theme::{self, Chosen, Scheme};
@@ -44,11 +44,12 @@ use window_protocols::look::{Measurement, Temperature};
 use crate::global_shortcuts::{self, Kept};
 use crate::magnify::{self, LENS_BUILT, LENS_LEAST, PERCENT_LEAST, PERCENT_MOST};
 use crate::mouse_keys;
-use crate::screen_picture::saving::FOLDER;
 use screen_colors::filter::Kind;
 
 pub mod at_sign_in;
 mod files;
+#[cfg(test)]
+mod known;
 pub mod screens;
 mod writer;
 
@@ -209,6 +210,10 @@ pub struct Looks {
     /// Whether the frames are never of glass, and the programs are
     /// told that translucent surfaces are solid (ADR 1024).
     pub opaque: bool,
+    /// Whether what goes away by itself stays longer.
+    pub longer: bool,
+    /// Whether Left and Right move the cursor through the text's order.
+    pub logical_cursor: bool,
     /// The person's desktop style.
     pub style: Style,
 }
@@ -256,6 +261,8 @@ impl Default for Looks {
             glass: false,
             size: theme::Size::Normal,
             opaque: false,
+            longer: false,
+            logical_cursor: false,
             style: Style::Horizon,
         }
     }
@@ -601,14 +608,6 @@ fn names_a_theme(name: &str) -> bool {
         && name.chars().all(|letter| plain(letter) || letter == '-')
 }
 
-/// Whether `folder` names a folder in full: from the top, or from the
-/// person's home folder with `~/`. It is no longer than a path may be, and
-/// what is said of it holds no control character.
-fn names_a_folder(folder: &str) -> bool {
-    let whole = folder.starts_with('/') || folder.starts_with("~/");
-    whole && folder.len() < libc::PATH_MAX as usize && !folder.contains(char::is_control)
-}
-
 /// The most seconds a screen may stay unused before it locks: a day.
 const LOCK_AFTER_SECONDS: RangeInclusive<u32> = 0..=86400;
 
@@ -723,6 +722,13 @@ pub struct Settings {
     pub picture_folder: String,
     /// Whether the pointer is in those pictures.
     pub picture_pointer: bool,
+    /// Whether a window has its shadow in the picture of it.
+    pub picture_shadow: bool,
+    /// Whether the frame around a part stays until Enter once it is drawn.
+    pub picture_stays: bool,
+    /// Whether the bar opens with what the last picture was of, and not with
+    /// an area each time.
+    pub picture_as_last: bool,
     /// Whether a box shows around what the screen reader reads
     /// (ADR 0883).
     pub reader_mark: bool,
@@ -768,6 +774,9 @@ pub struct Settings {
     pub switcher: Switcher,
     /// The applications whose windows' contents show in no preview.
     pub hidden_previews: BTreeSet<String>,
+    /// The applications whose windows are in nothing that an app records or
+    /// shares.
+    pub kept_out: BTreeSet<String>,
     /// Whether the desktop has its shell: the program that shows the
     /// taskbar, the Super menu and the wallpaper.
     pub shell: bool,
@@ -797,8 +806,11 @@ impl Default for Settings {
             pointer: PointerLooks::default(),
             middle_click_paste: false,
             locate_pointer: false,
-            picture_folder: FOLDER.to_owned(),
+            picture_folder: PICTURE_FOLDER.to_owned(),
             picture_pointer: false,
+            picture_shadow: false,
+            picture_stays: false,
+            picture_as_last: false,
             reader_mark: true,
             colors: Colors::default(),
             tint: Tint::default(),
@@ -817,6 +829,7 @@ impl Default for Settings {
             keep_desktops: true,
             switcher: Switcher::default(),
             hidden_previews: BTreeSet::new(),
+            kept_out: BTreeSet::new(),
             shell: true,
             pads: Pads::default(),
             global_shortcuts: Kept::new(),
@@ -907,17 +920,16 @@ fn app_languages(
 }
 
 /// `value`, which is to be an object of applications' IDs and, for each,
-/// whether the contents of its windows are hidden in previews, which is
-/// laid over `hidden`.
-fn hidden_apps(reading: &mut Reading<'_>, key: &str, value: &Value, hidden: &mut BTreeSet<String>) {
+/// whether something holds of its windows, which is laid over `apps`.
+fn apps_that(reading: &mut Reading<'_>, key: &str, value: &Value, apps: &mut BTreeSet<String>) {
     let Some(chosen) = reading.object(key, value) else { return };
     for (app, hides) in chosen {
         match reading.flag(&format!("{key}.{app}"), hides) {
             Some(true) => {
-                hidden.insert(app.clone());
+                apps.insert(app.clone());
             }
             Some(false) => {
-                hidden.remove(app);
+                apps.remove(app);
             }
             None => {}
         }
@@ -1047,9 +1059,14 @@ impl Settings {
                     }
                     continue;
                 }
-                "picture_pointer" => {
-                    let shows = reading.flag(key, value);
-                    self.picture_pointer = shows.unwrap_or(self.picture_pointer);
+                "picture_pointer" | "picture_shadow" | "picture_stays" | "picture_as_last" => {
+                    let set = match key.as_str() {
+                        "picture_pointer" => &mut self.picture_pointer,
+                        "picture_shadow" => &mut self.picture_shadow,
+                        "picture_stays" => &mut self.picture_stays,
+                        _ => &mut self.picture_as_last,
+                    };
+                    *set = reading.flag(key, value).unwrap_or(*set);
                     continue;
                 }
                 "region" => {
@@ -1105,7 +1122,10 @@ impl Settings {
                         self.keep_desktops = keeps.unwrap_or(self.keep_desktops);
                     }
                     "previews.hidden" => {
-                        hidden_apps(&mut reading, &key, value, &mut self.hidden_previews);
+                        apps_that(&mut reading, &key, value, &mut self.hidden_previews);
+                    }
+                    "capture.kept_out" => {
+                        apps_that(&mut reading, &key, value, &mut self.kept_out);
                     }
                     "title_bars.apps" => match value.as_str() {
                         Some("decide") => self.title_bars.all_full = false,
@@ -1309,6 +1329,9 @@ impl Settings {
                     "keys.changed" => {
                         self.desktop_keys.lay_changed(&mut reading, &key, value);
                     }
+                    "keys.apps" => {
+                        self.desktop_keys.lay_apps(&mut reading, &key, value);
+                    }
                     "keys.own" => {
                         self.desktop_keys.lay_own(&mut reading, &key, value);
                     }
@@ -1436,6 +1459,22 @@ impl Settings {
                         _ => reading.complain(
                             &key,
                             format_args!("is {value}, not \"full\" or \"reduced\""),
+                        ),
+                    },
+                    "look.time" => match value.as_str() {
+                        Some("usual") => self.look.longer = false,
+                        Some("longer") => self.look.longer = true,
+                        _ => reading.complain(
+                            &key,
+                            format_args!("is {value}, not \"usual\" or \"longer\""),
+                        ),
+                    },
+                    "look.cursor" => match value.as_str() {
+                        Some("visual") => self.look.logical_cursor = false,
+                        Some("logical") => self.look.logical_cursor = true,
+                        _ => reading.complain(
+                            &key,
+                            format_args!("is {value}, not \"visual\" or \"logical\""),
                         ),
                     },
                     "look.style" => {
@@ -1836,6 +1875,11 @@ mod tests {
                     accepted(json!("23:59"));
                     refused(json!("24:00"));
                 }
+                Takes::Folder(_) => {
+                    accepted(json!("~/shots"));
+                    accepted(json!("/shots"));
+                    refused(json!("shots"));
+                }
                 Takes::Flag(built) => {
                     accepted(json!(!built));
                     refused(json!("yes"));
@@ -2044,6 +2088,26 @@ mod tests {
             let wrong = settings.lay("a", &text, Whose::Person);
             assert_eq!(wrong.len(), 1, "{folder}");
             assert_eq!(settings.picture_folder, "~/shots");
+        }
+    }
+
+    #[test]
+    fn a_picture_s_shadow_its_frame_and_what_the_bar_opens_with_are_each_set_by_itself() {
+        type Of = fn(&Settings) -> bool;
+        let keys: [(&str, Of); 3] = [
+            ("picture_shadow", |set| set.picture_shadow),
+            ("picture_stays", |set| set.picture_stays),
+            ("picture_as_last", |set| set.picture_as_last),
+        ];
+        for (key, _) in keys {
+            let mut settings = Settings::default();
+            let wrong = settings.lay("a", &format!(r#"{{"{key}": true}}"#), Whose::Person);
+            assert!(wrong.is_empty(), "{wrong:?}");
+            for (other, of) in keys {
+                assert_eq!(of(&settings), other == key, "{other} with {key}");
+            }
+            let wrong = settings.lay("a", &format!(r#"{{"{key}": 1}}"#), Whose::Person);
+            assert_eq!(wrong.len(), 1, "{key}");
         }
     }
 
@@ -2489,6 +2553,20 @@ mod tests {
     }
 
     #[test]
+    fn an_application_is_kept_out_of_captures_as_its_menu_says() {
+        let choice = |keeps: bool| {
+            let entry = Some("kept_out".to_owned());
+            let key = "org.example.bank".to_owned();
+            Choice { group: "capture", entry, key, value: keeps.into(), layout: None }
+        };
+        let kept = with_choice(None, &choice(true)).unwrap();
+        let (settings, wrong) = laid(&["{}", &kept]);
+        assert!(settings.kept_out.contains("org.example.bank") && wrong.is_empty());
+        let shown = with_choice(Some(&kept), &choice(false)).unwrap();
+        assert!(laid(&["{}", &shown]).0.kept_out.is_empty());
+    }
+
+    #[test]
     fn the_snap_bar_is_on_until_it_is_turned_off() {
         let (settings, _) = laid(&["{}"]);
         assert!(settings.snap_bar);
@@ -2615,6 +2693,16 @@ mod tests {
             ..Looks::default()
         };
         assert_eq!(settings.look, kept);
+    }
+
+    #[test]
+    fn more_time_and_the_cursors_way_are_words_and_another_is_refused() {
+        let (settings, wrong) = laid(&[r#"{"look": {"time": "longer", "cursor": "logical"}}"#]);
+        assert_eq!((settings.look.longer, settings.look.logical_cursor), (true, true));
+        assert!(wrong.is_empty(), "{wrong:?}");
+        let (settings, wrong) = laid(&[r#"{"look": {"time": 900, "cursor": "both"}}"#]);
+        assert_eq!((settings.look.longer, settings.look.logical_cursor), (false, false));
+        assert_eq!(wrong.len(), 2, "{wrong:?}");
     }
 
     #[test]

@@ -67,7 +67,9 @@ Of *docd*(8), on _/system/live/authd/files/NUMBER/files_: all that is done to
 files, as on the desktop and in the Trash; how far that work is, for Atlas's
 button; and which files each app had last. docd asks it to show Atlas's chooser
 for an app and to start what a file opens with: a window in the person's
-session is the desktop's to open.
+session is the desktop's to open. For a link that no app has, desktopd asks on
+a card which app opens such links, one card at a time, and has *bundled*(8)
+keep the answer.
 
 Of *bundled*(8), on _/system/live/bundled/socket_: the launchers of the
 person's bundles and of everyone's, followed as they change; their icons;
@@ -75,6 +77,31 @@ what it knows of an app, for *App details* and before an app is removed;
 and to remove an app of the person's own. An app that is everyone's is
 removed by running *bundle remove* through *elevate*(8), which keeps each
 person's settings and data.
+
+# AI CLIENTS
+
+desktopd is the app *org.dukovo.desktop*, _The desktop_, for AI clients
+(actionsd(8), ADR 1271). The window server makes the connection over which
+actionsd calls it, so it is started by nothing and listed nowhere.
+
+A client can see which windows, desktops and apps there are, read window
+titles and notifications, open apps, arrange windows and desktops, lock the
+screen, set some quick settings, and reply to or remove notifications. Each
+is asked about on a card as the person allows it. To close a window, sign
+out, restart, shut down, turn do not disturb on or off and anything with a
+notification is asked about each time.
+
+What a client does to a window, a desktop or an app, the window server does,
+and only after the person said yes to it: desktopd asks it for nothing else
+on a client's behalf. While the screen is locked, a client gets nothing done.
+
+Private windows and those of an administrator show to a client as _A private
+window_. No client sees a notification of the programs that keep passwords and
+permissions, one that names a manager, or one with a code of four to eight
+digits; the card says how many were left out. A client cannot open a launcher
+that the person wrote, and cannot make the screen darker than 10 percent. A
+volume under 10 percent while the screen reader speaks is asked about each
+time.
 
 # THE RUN BOX
 
@@ -122,9 +149,11 @@ _/system/resources/launchers/_
 	The system's launchers and their icons (*launchers*(5)).
 
 _/system/resources/settings/search.json_
-	The pages of *settings*(1), which the Super menu's search finds. Read
-	once at the start; without it the search finds no page, which the
-	system log says.
+	The pages of *settings*(1) and the settings on them, which the Super
+	menu's search finds. Read once at the start; without it the search finds
+	neither, which the system log says. At most 256 KiB, 64 pages, 64 settings
+	of one page and 1024 of all are read, and what is after them is left out,
+	but for a file that is longer, which counts as none.
 
 _~/.local/share/launchers/_
 	The launchers of the person's own (*launchers*(5)), followed while it

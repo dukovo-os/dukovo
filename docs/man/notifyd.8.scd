@@ -67,6 +67,15 @@ why it refused it, *{"error":"..."}*, and closes the connection. Only
 	What it belongs to, as a conversation: those of one thread are shown
 	together.
 
+*kind*
+	Which of the kinds of notices it is that the manifest of its app names
+	(*manifest.json*(5), *notices*), by its ID: one word of lowercase
+	letters, digits and *-*, at most 32 characters. One of a kind that the
+	person turned off does not come, whatever its urgency. notifyd does not
+	read the manifest: a kind that it lacks is held by the choice for the
+	app as a whole. At most 32 kinds of an app are kept as turned off, also
+	while the app is gone.
+
 *actions*, *open*, *reply*
 	Up to 4 buttons, each *{"id":"mark","label":"Mark as read"}*, the ID
 	of the action that a press on the notification itself is, and the
@@ -158,7 +167,9 @@ of JSON each, and with *follow* goes on sending each new one as it comes:
 It has what was sent and besides: *user*, the number of the account the
 sender acted for, 0 for the system's own programs, left out if the kernel
 did not say; *desktop*, that *windowd*(1) of the account's desktop sent it (THE
-DESKTOP); *bundle*, the app's ID; *timed*, that the sender said how long
+DESKTOP); *bundle*, the app's ID,
+with the number of its maker behind it where another maker's app had the ID
+before (*bundled*(8), _makers_ in FILES); *timed*, that the sender said how long
 it shows, without which *seconds* is notifyd's 8 and a program that shows
 notifications may use a time of its own; *banner*, whether it shows as one;
 *crowded*, how many of its sender's have come too fast for one; *asks*, that
@@ -226,7 +237,9 @@ a line in the log, and the account goes on without it.
 # SETTINGS
 
 *{"ask":"settings"}* gives the account's settings and *{"ask":"set",...}*
-changes one; *notifications*(1) does both and says what each is. A
+changes one; *notifications*(1) does both and says what each is.
+*{"ask":"follow-settings"}* gives them and keeps the connection open, on which
+they come again each time that they change, and nothing else. A
 program of the account's may, but none in a bundle's sandbox, so an app
 that was turned off cannot turn itself on again.
 
@@ -234,6 +247,13 @@ Do not disturb is on by hand, by its schedule in the computer's time zone,
 and while a window fills a screen. No banner shows meanwhile but of what is
 critical, and at its end the desktop says how many came. What the person chose
 until a time is over as well once the clock is set back by more than a day.
+
+notifyd keeps who turned do not disturb on or off by hand last: *turned* in
+the settings says when, whether it was on before, and which AI client asked
+for it, if one did, for as long as that holds. The change
+*"do-not-disturb-back"* gives back what was chosen before. The desktop names
+the client, with *"do-not-disturb-for"*: that is its word, and any program of
+the person's could say it, so Settings shows the name as what a program said.
 
 The settings name 256 senders at most, with 7 KiB of names. One that the
 person chose nothing about, and of which nothing is kept, makes room.

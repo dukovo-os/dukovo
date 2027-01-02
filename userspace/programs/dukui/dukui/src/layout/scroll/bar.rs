@@ -43,6 +43,16 @@ pub(crate) struct Bar {
 }
 
 impl Bar {
+    /// How far along the bar, whose track is `track`, the point `at` is,
+    /// from the end where the thumb is while nothing is scrolled.
+    pub(crate) fn along(&self, track: Rect, at: Point, direction: Direction) -> f64 {
+        match direction {
+            _ if self.down => at.y - track.top(),
+            Direction::LeftToRight => at.x - track.left(),
+            Direction::RightToLeft => track.right() - at.x,
+        }
+    }
+
     /// The thumb's length and how far along the track it starts.
     pub(crate) fn thumb(&self) -> (f64, f64) {
         let length =

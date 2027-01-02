@@ -3,7 +3,9 @@
 
 //! The machine an app runs on, and what it asks of the system.
 
+mod administrator;
 mod alarm;
+mod capture;
 mod machine;
 mod notifications;
 mod permissions;

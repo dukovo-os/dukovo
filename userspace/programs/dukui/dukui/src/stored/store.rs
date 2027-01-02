@@ -18,7 +18,8 @@
 //! Before a model is written the file is looked at, and where another
 //! program wrote it meanwhile nothing is written: the runtime puts the two
 //! together ([`Written::Elsewhere`]) and the next write has both. The files
-//! are looked at too when the person comes back to the app, and when the
+//! are looked at too as soon as the system says that one changed
+//! ([`Store::listen`]), when the person comes back to the app, and when the
 //! app asks ([`Store::look`]).
 
 use std::any::TypeId;
@@ -33,7 +34,9 @@ use serde::de::DeserializeOwned;
 use super::StoredStatus;
 use super::disk::{Disk, Loaded, News};
 use super::encode::{NoForm, Tree};
+use super::held;
 use crate::chain::SavedMark;
+use crate::file::each_notice;
 use crate::pool::{self, BlockingKind};
 use crate::task::{Event, Inbox};
 use crate::{FileError, FileErrorKind, Priority, log, system};
@@ -268,6 +271,18 @@ impl Store {
         }
     }
 
+    /// Has the stored models' files be looked at as soon as another program
+    /// writes one, for as long as the app runs. A file that is not there is
+    /// listened for too.
+    pub(crate) fn listen(&self) {
+        for file in self.files.iter().filter(|file| matches!(file.source, Source::Model { .. })) {
+            let inbox = Arc::downgrade(&self.inbox);
+            let hears =
+                move || inbox.upgrade().map(|inbox| inbox.push(Event::StoredTouched)).is_some();
+            pool::spawn_async(each_notice(file.disk.path().to_owned(), hears));
+        }
+    }
+
     /// Keeps what [`Store::put`] is given in `disk`, a file of DukUI's own.
     pub(crate) fn own(&mut self, disk: Arc<Disk>) -> FileId {
         self.add(disk, Source::Own(None))
@@ -379,7 +394,10 @@ impl Store {
         let (disk, marks) = (Arc::clone(&file.disk), Arc::clone(&file.marks));
         let today = system::today();
         file.writing = true;
+        // DukUI's own files are the app's alone.
+        let shared = look.map(|_| self.folder.clone());
         self.start(index, move || {
+            let _held = shared.as_deref().map(held::hold).transpose()?;
             if let Some(news) = look.and_then(|look| look(&disk)) {
                 return Ok(Written::Elsewhere(Box::new(news)));
             }

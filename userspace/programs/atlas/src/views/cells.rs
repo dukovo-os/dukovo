@@ -5,6 +5,7 @@
 //! on it, its name, how it stands while something is done to it, and the
 //! field for another name.
 
+use dukui::format;
 use dukui::prelude::*;
 use dukui::style::Token;
 use dukui::{RowEdit, RowState, Weight, icon, row_edit};
@@ -109,7 +110,7 @@ pub fn opened_of(atlas: &Atlas, list: ListId, item: &Item) -> Option<Text> {
     let days = at.date().days_until(atlas.now.date());
     let order = atlas.listed(list)?.rows()?.order();
     Some(match days {
-        _ if order.groups != Groups::Day => names::when(at, atlas.now),
+        _ if order.groups != Groups::Day => format::when(at, atlas.now),
         0..7 => dukui::format::time(at.time()),
         _ => dukui::format::long_month_day(at.date()),
     })
@@ -146,7 +147,7 @@ pub fn spoken(atlas: &Atlas, list: ListId, key: &Name) -> Text {
 /// What people call `item` in the list `list`, else its whole name.
 fn whole_name(atlas: &Atlas, common: &Common, list: ListId, item: &Item) -> Text {
     let called = called(atlas, common, list, item);
-    called.unwrap_or_else(|| Text::data(&names::shown(&item.name)))
+    called.unwrap_or_else(|| Text::data(&format::file_name(&item.name)))
 }
 
 /// How the row `key` stands: dimmed while it is cut or hidden, and with what

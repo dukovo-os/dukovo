@@ -97,7 +97,7 @@ fn a_change_runs_only_after_a_yes_to_the_words_the_app_gave() {
     assert_eq!(world.app_hears(link), [], "nothing before the yes");
     world.answer(card, Answer::Allowed);
     let said_yes_to = words("Pin Plans").digest();
-    assert_eq!(world.app_hears(link), [ToApp::Run { call, said_yes_to }]);
+    assert_eq!(world.app_hears(link), [ToApp::Run { call, said_yes_to, may_act: None }]);
     world.app_ends(link, call, End::Done { undo: Some("Pin".into()) });
     assert_eq!(world.came_for(asker), [Came::Done { undo: Some("Pin".into()) }]);
     world.is_at_rest();
@@ -156,7 +156,7 @@ fn words_that_changed_after_the_yes_are_asked_about_in_place_of_the_first() {
     assert_eq!(world.app_hears(link), []);
     world.answer(card, Answer::Allowed);
     let said_yes_to = words("Pin Groceries").digest();
-    assert_eq!(world.app_hears(link), [ToApp::Run { call, said_yes_to }]);
+    assert_eq!(world.app_hears(link), [ToApp::Run { call, said_yes_to, may_act: None }]);
     world.app_ends(link, call, done());
     assert_eq!(world.came_for(asker), [Came::Done { undo: None }]);
 }
@@ -215,7 +215,7 @@ fn words_that_changed_wait_for_the_card_that_went_out_since() {
     world.app_says(link, FromApp::Ready { call, shown: words("Pin Groceries") });
     world.person(Answer::Allowed);
     let said_yes_to = words("Pin Groceries").digest();
-    assert_eq!(world.app_hears(link), [ToApp::Run { call, said_yes_to }]);
+    assert_eq!(world.app_hears(link), [ToApp::Run { call, said_yes_to, may_act: None }]);
     world.app_ends(link, call, done());
     assert_eq!(world.came_for(first), [Came::Done { undo: None }]);
 }
@@ -300,6 +300,33 @@ fn a_relaxed_answer_lets_the_calls_that_waited_go_with_no_card() {
     world.app_ends(link, call, done());
     assert_eq!(world.came_for(first), [Came::Done { undo: None }]);
     assert_eq!(world.came_for(second), [Came::Done { undo: None }]);
+}
+
+#[test]
+fn the_card_after_thirty_changes_says_first_why_it_is_there_and_offers_no_lasting_yes() {
+    let mut world = World::new("often");
+    let client = world.person_with(5, &[&notes()]);
+    world.call(client, &notes(), PIN, &note("7"));
+    let link = world.app_runs(&notes());
+    world.app_words(link, &words("Pin Plans"));
+    let (card, asks) = world.card();
+    let consent::Asks::Change(first) = asks else { panic!("{asks:?}") };
+    assert!(first.relaxes && first.notes.is_empty() && !first.briefly);
+    world.answer(card, Answer::Relaxed);
+    let heard = world.app_hears(link);
+    let [ToApp::Run { call, .. }] = heard[..] else { panic!("{heard:?}") };
+    world.app_ends(link, call, done());
+    for _ in 0..30 {
+        world.call(client, &notes(), PIN, &note("7"));
+        let call = world.app_runs_call(link);
+        world.app_ends(link, call, done());
+    }
+    world.call(client, &notes(), PIN, &note("7"));
+    world.app_words(link, &words("Pin Plans"));
+    let (_, asks) = world.card();
+    let consent::Asks::Change(often) = asks else { panic!("{asks:?}") };
+    assert_eq!(often.notes.first(), Some(&consent::Note::Often { changes: 30 }));
+    assert!(!often.relaxes);
 }
 
 #[test]
@@ -574,7 +601,8 @@ fn every_item_of_a_card_is_looked_up_also_when_clients_changed_more_than_is_reme
             end: Ended::Gave,
             said: Said::AtEnd,
         };
-        let by = By::Client { name: "A client".into(), owner: program(1).owner };
+        let by =
+            By::Client { name: "A client".into(), owner: program(1).owner, key: String::new() };
         let app = InApp { key: notes().key, name: "Notes".into() };
         world.state.log.write(Record { at: NOW.wall, by, app: Some(app), what }).unwrap();
     };
@@ -637,7 +665,7 @@ fn a_card_the_window_server_forgot_counts_as_one_nobody_answered() {
     world.app_words(link, &words("Pin Plans"));
     let (card, _) = world.card();
     world.calls.shown(&mut world.state, card, world.now);
-    world.wait(7 * MINUTE);
+    world.wait(9 * MINUTE);
     assert_eq!(world.withdrawn(), [card]);
     assert!(world.waits(asker) > 0);
     world.told(asker, Told::NotAnswered);
@@ -887,7 +915,7 @@ fn a_yes_to_a_prompt_whose_app_does_not_come_is_told_so() {
     let (mut world, link, asker) = prompted("prompt-rests");
     let (card, _) = world.card();
     let hello = FromApp::Hello {
-        version: 1,
+        version: VERSION,
         windows: Vec::new(),
         documents: Vec::new(),
         marks: Vec::new(),

@@ -25,7 +25,7 @@ use dukui_tokens::Resolved;
 
 use super::env::{Inherited, Under};
 use super::paint::{PaintWalk, paint_node};
-use crate::layout::Size;
+use crate::layout::{Size, Vector};
 use crate::reconcile::Retained;
 use crate::render::Painter;
 
@@ -36,6 +36,8 @@ pub(crate) struct Drawing(RefCell<Option<Box<Last>>>);
 struct Last {
     drawn: Drawn,
     size: Size,
+    /// Where the node was from the corner of the part of it that was drawn.
+    from: Vector,
     /// What it lay on. What else a node inherits marks it when it changes.
     under: Under,
 }
@@ -84,11 +86,11 @@ impl Stamps {
     }
 }
 
-/// Paints `node` as [`paint_node`] does, or draws again what that drew
-/// before, where nothing in it changed since.
+/// Paints what lies in `part` of the window of `node` as [`paint_node`] does,
+/// or draws again what that drew before, where nothing in it changed since.
 pub(crate) fn paint_or_repeat(
     walk: &PaintWalk<'_>,
-    node: &Retained,
+    (node, part): (&Retained, Rect),
     painter: &mut Painter<'_>,
     around: Inherited<'_>,
 ) {
@@ -96,22 +98,24 @@ pub(crate) fn paint_or_repeat(
         paint_node(walk, node, painter, around);
         return;
     }
-    let corner = node.place.origin;
+    let from = node.place.origin - part.origin;
     let as_it_was = |last: &Last| {
-        last.size == node.place.size && last.under == around.under && !node.dirty.paint
+        let same = last.size == node.place.size && last.from == from;
+        same && last.under == around.under && !node.dirty.paint
     };
     let mut last = node.drawing.0.borrow_mut();
     if let Some(last) = last.as_deref().filter(|last| as_it_was(last))
-        && painter.draw_again(&last.drawn, corner)
+        && painter.draw_again(&last.drawn, part.origin)
     {
+        node.has_cast.set(false);
         walk.passed(node.place);
         return;
     }
     // A layer that the node made is not in what it drew.
     let layers = walk.layers_made();
-    let drawn = painter.keep(node.place, |painter| paint_node(walk, node, painter, around));
+    let drawn = painter.keep(part, |painter| paint_node(walk, node, painter, around));
     *last = (walk.layers_made() == layers)
-        .then(|| Box::new(Last { drawn, size: node.place.size, under: around.under }));
+        .then(|| Box::new(Last { drawn, size: node.place.size, from, under: around.under }));
 }
 
 /// Forgets what `node` and those below it drew where something in it is

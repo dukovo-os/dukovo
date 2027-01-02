@@ -32,6 +32,7 @@ tree = [
 	"userspace/programs/dukui/dukui-text",
 	"userspace/programs/dukui/dukui-tokens",
 	"userspace/programs/consent",
+	"userspace/programs/file-inside",
 	"userspace/programs/file-work",
 	"userspace/programs/font-index",
 	"userspace/programs/keymap",

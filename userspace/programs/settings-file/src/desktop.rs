@@ -561,16 +561,20 @@ impl NamesOf {
 
 /// Whether `id` can be a launcher's ID: `BUNDLE/LAUNCHER`, or a word alone
 /// for one of the system's own. A bundle of one line of versions has that
-/// line in its ID, as `org.python.python@3.13`.
+/// line in its ID, as `org.python.python@3.13`, and what is said of the app of
+/// a later maker of its ID has that maker's number behind it, as
+/// `org.example.chat~2` (ADR 1291).
 #[must_use]
 pub fn names_a_launcher(id: &str) -> bool {
     let word = |part: &str| {
         !part.is_empty()
             && part.bytes().all(|byte| byte.is_ascii_alphanumeric() || b".-_".contains(&byte))
     };
-    let bundle = |full: &str| {
+    let bundle = |said: &str| {
+        let (full, maker) = said.split_once('~').map_or((said, None), |(id, its)| (id, Some(its)));
+        let number = |its: &str| !its.is_empty() && its.bytes().all(|byte| byte.is_ascii_digit());
         let (id, line) = full.split_once('@').map_or((full, None), |(id, line)| (id, Some(line)));
-        word(id) && line.is_none_or(word)
+        word(id) && line.is_none_or(word) && maker.is_none_or(number)
     };
     id.len() <= LAUNCHER_MOST
         && id.split_once('/').map_or_else(|| word(id), |(its, own)| bundle(its) && word(own))
@@ -860,6 +864,9 @@ impl Desktop {
 }
 
 #[cfg(test)]
+mod known;
+
+#[cfg(test)]
 mod tests {
     use std::fs;
 
@@ -1123,8 +1130,12 @@ mod tests {
         let text = serde_json::json!({ "wallpaper": { "screens": screens } }).to_string();
         let (desktop, wrong) = laid("{}", &text);
         assert_eq!((desktop.wallpaper.screens.len(), wrong.len()), (SCREENS_MOST, 1));
-        for wrong in ["", "a b", "a/", "/b", "a/b/c", "a\nb", &"a".repeat(LAUNCHER_MOST + 1)] {
+        let long = "a".repeat(LAUNCHER_MOST + 1);
+        for wrong in ["", "a b", "a/", "/b", "a/b/c", "a\nb", "a~/b", "a~b/c", "a~2", &long] {
             assert!(!names_a_launcher(wrong), "{wrong:?}");
+        }
+        for right in ["help", "own/a", "a.b/c", "a.b@3.13/c", "a.b~2/c", "a.b@3~12/c"] {
+            assert!(names_a_launcher(right), "{right:?}");
         }
     }
 

@@ -363,7 +363,10 @@ nothing is copied. Its _getsockname_ still shows the space's address. The
 gateway is the machine: port 53 goes to its resolver at 127.0.0.53, and any
 other port to its own address, the first card's, so that a service bound to
 every address or to the card answers and one bound to 127.0.0.1 alone does
-not. A segment may have a name server, a space of the segment's person
+not. The machine's own addresses, the resolver aside, are reached only from a
+space made with the local right (*radix-network*(2)), as a session's is; one
+made with the send right alone reaches the internet and not the machine
+(ADR 1311). A segment may have a name server, a space of the segment's person
 that took the gateway's addresses with *serve_names* (ADR 0643): port 53 of
 the gateway, UDP and TCP, then goes to its sockets, which answer from the
 gateway's address and are on the segment at that port alone, and goes to

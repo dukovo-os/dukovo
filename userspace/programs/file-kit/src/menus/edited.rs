@@ -37,7 +37,7 @@ enum Lines {
     /// Two of which a menu has the one or the other. The first gives the
     /// words.
     Either(Does, Does),
-    /// One that opens a menu of its own, whole.
+    /// One that opens a menu of its own, whole, or all that apps add.
     More(&'static str),
 }
 
@@ -60,6 +60,7 @@ pub static EDITED: [Edited; 6] = [
             More("open-with"),
             One(Does::Preview),
             One(Does::Wallpaper),
+            More("from-apps"),
             Either(Does::ShowTarget, Does::PointElsewhere),
             One(Does::CopyPath),
             One(Does::Compress),
@@ -104,6 +105,7 @@ pub static EDITED: [Edited; 6] = [
             More("open-with"),
             One(Does::OpenInTerminal),
             One(Does::Preview),
+            More("from-apps"),
             One(Does::CopyPath),
             One(Does::Compress),
             Either(Does::AddFavorite, Does::RemoveFavorite),
@@ -121,6 +123,7 @@ pub static EDITED: [Edited; 6] = [
             One(Does::Open),
             More("open-with"),
             One(Does::Preview),
+            More("from-apps"),
             One(Does::ExtractHere),
             One(Does::ExtractTo),
             One(Does::Compress),
@@ -193,6 +196,7 @@ impl Lines {
             More("group") => (t!("file-kit-line-group"), None),
             More("new") => (t!("file-kit-line-new"), Some("list-add")),
             More("open-with") => (t!("file-kit-line-open-with"), None),
+            More("from-apps") => (t!("file-kit-line-from-apps"), None),
             More(_) => (t!("file-kit-line-more"), None),
         };
         Choice { ids: self.ids().collect(), words, icon }

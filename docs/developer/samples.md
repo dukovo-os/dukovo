@@ -29,6 +29,9 @@ for each thing that cannot be done, Undo, and tests that press the buttons.
   A file that the person picks, read beside the window.
 - ![Preferences: a day's glasses of water](picture:userspace/programs/sdk/samples/preferences/src/previews.rs#half_of_the_goal) [Preferences](page:samples/preferences)\
   A second window, and settings that every window follows.
+- ![Greenhouse: a chart beside a list of pages](picture:userspace/programs/sdk/samples/greenhouse/src/previews.rs#the_days) [Greenhouse](page:samples/greenhouse)\
+  A tool: a chart, a table, settings and help beside a list of them, and a command of
+  each class for AI clients. `dukovo new --kind tool` begins as this one.
 - ![Clock: a face with its hands and a timer](picture:userspace/programs/sdk/samples/clock/src/previews.rs#a_minute_and_a_half_left) [Clock](page:samples/clock)\
   Timers, and a face that is drawn by hand.
 - ![Comet: a ship under falling comets](picture:userspace/programs/sdk/samples/comet/src/previews.rs#a_game_is_played) [Comet](page:samples/comet)\

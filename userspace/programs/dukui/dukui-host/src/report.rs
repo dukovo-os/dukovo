@@ -54,6 +54,11 @@ pub const TOLD: &str = "dukovo-answer: ";
 /// zones, which an app finds in `/system/resources` there.
 pub const RESOURCES: &str = "DUKUI_RESOURCES";
 
+/// The variable with the program that fetches an app's pictures from the web
+/// on a developer's computer, which `dukovo` answers as with the argument
+/// `web-picture`.
+pub const WEB_PICTURE: &str = "DUKUI_WEB_PICTURE";
+
 /// The variable with the project's folder, whose words and pictures the app
 /// shows. Without it, it is the one Cargo names to a test it runs.
 pub const PROJECT: &str = "DUKUI_PREVIEW_PROJECT";

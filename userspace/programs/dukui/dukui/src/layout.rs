@@ -52,8 +52,8 @@ pub(crate) use like::high_as;
 #[cfg(feature = "preview")]
 pub(crate) use scroll::PageTurn;
 pub(crate) use scroll::{
-    Bar, Coasting, Follow, ScrollOptions, ScrollWidget, Stride, TRACK, Told, edge_speed, next_page,
-    paint_bar, pixels, record, rows, thumb_layer,
+    Bar, Coasting, Follow, MOVING_EVERY, ScrollOptions, ScrollWidget, Stride, TRACK, Told,
+    edge_speed, next_page, paint_bar, paint_thumb, pixels, record, rows, thumb_layer,
 };
 pub use scroll::{Edge, Scroll, ScrollPosition, Snap, scroll};
 pub(crate) use space::Sides;
@@ -157,7 +157,12 @@ impl AnyWidget for Arranged {
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
-        cx.paint_children(painter);
+        // The parts of a stack lie on one another, and so do their shadows.
+        if self.kind == Arrangement::Stack {
+            cx.paint_children(painter);
+        } else {
+            cx.paint_side_by_side(painter);
+        }
     }
 
     fn event(&mut self, _cx: &mut EventCx<'_>, _event: &Event) -> Handled {

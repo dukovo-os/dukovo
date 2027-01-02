@@ -1,5 +1,6 @@
 format = 1
 prefix = "buttons"
+uses = ["look"]
 
 [commands.press]
 icon = "edit-copy"
@@ -24,6 +25,22 @@ description = "Counts one press of the main button."
 icon = "edit-delete"
 description = "Shows an unavailable button."
 
+[commands.delete]
+flags = ["destructive"]
+description = "Counts one press of the button that destroys."
+
+[commands.erase]
+description = "Counts one hold of the button that erases."
+
+[commands.halt]
+description = "Counts one press of the button that warns."
+
+[commands.install]
+description = "Starts an install, shown as under way."
+
+[commands.stop]
+description = "Counts one stopping of the install."
+
 [commands.bold]
 description = "Turns the toggle button on or off."
 args = [{ name = "value", type = "bool" }]
@@ -33,3 +50,19 @@ value = "value"
 description = "Shows an unavailable toggle button."
 args = [{ name = "value", type = "bool" }]
 value = "value"
+
+[commands.size]
+description = "Picks a size in the menu."
+args = [{ name = "value", type = "size" }]
+value = "value"
+
+[commands.begin]
+description = "Counts from none again."
+
+[commands.set-count]
+description = "Sets the count, on a slider in the menu."
+args = [{ name = "value", type = "u32" }]
+value = "value"
+
+[types.size]
+variants = ["small", "large"]

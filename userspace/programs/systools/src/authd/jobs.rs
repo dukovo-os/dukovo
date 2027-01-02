@@ -17,6 +17,9 @@
 //! and the count: numbers are never given again (ADR 0220), so a rename
 //! keeps it and nothing else can take it.
 
+#[cfg(test)]
+mod known;
+
 use std::collections::BTreeMap;
 use std::io;
 use std::os::fd::OwnedFd;

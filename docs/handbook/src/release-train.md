@@ -354,6 +354,10 @@ $ ./ob release build --out out/mine
 $ cat out/mine/system.json.sha256
 ```
 
+On a system that is not Ubuntu 24.04 or made from it, as CI's are, the build
+runs in the pinned container, for which Podman or Docker must be there (ADR
+1484).
+
 The job "Compare the builds" prints both builds' values, and
 `system.json.sha256` is in the artifacts `reproducible-first` and
 `reproducible-second`; the three are the same when the builds agree.

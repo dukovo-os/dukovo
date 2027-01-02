@@ -775,6 +775,16 @@ pub(crate) struct DropSpec {
 }
 
 impl DropSpec {
+    /// A target that is told itself of a drop of `kinds`, by the command of
+    /// its own that `make` builds (`controls::own`).
+    pub(crate) fn own<G: Commands>(
+        kinds: &[DataKind],
+        make: impl Fn(DropData) -> G + 'static,
+    ) -> DropSpec {
+        let make: DropMaker = Rc::new(move |data| Rc::new(make(data)));
+        DropSpec { kinds: kinds.to_vec(), make, route: Route::Shower }
+    }
+
     /// The command its `make` builds for `data`, sent from the element.
     pub(crate) fn act(&self, data: DropData) -> Act {
         Act::new((self.make)(data), self.route)

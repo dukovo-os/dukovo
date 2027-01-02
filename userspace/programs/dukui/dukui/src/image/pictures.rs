@@ -18,7 +18,11 @@
 //! screen while the widget holds it; past the budget, the pictures shown
 //! longest ago without a lease are dropped first, then the frames decoded
 //! ahead of animations out of sight, and a picture on screen never is.
-//! Headers are kept for the most recent [`HEADERS`] sources.
+//! A picture from the web, whose size its server chose, is fetched once and
+//! kept whole; past the budget, one that takes more pixels than it shows is
+//! made smaller where it is on screen, so that a page of small pictures takes
+//! no more memory than they show, whoever sent them. Headers are kept for the
+//! most recent [`HEADERS`] sources.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -26,19 +30,20 @@ use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use dukui_platform::Waker;
 
 use super::animation::Redraw;
+use super::web::{self, Web, WebFailure};
 use super::{
     Animation, Drawer, Frames, Header, Image, ImageError, ImageSource, Limits, Source, probe,
 };
 use crate::Priority;
 use crate::log;
-use crate::pool::{self, JobId};
+use crate::pool::{self, BlockingKind, JobId};
 use crate::system;
 
 /// The cache's budget unless the app gives another
@@ -48,6 +53,9 @@ pub(crate) const DEFAULT_BUDGET: usize = 64 << 20;
 /// How long after a frame was due a picture that was not drawn again is
 /// taken to be out of sight.
 const UNSEEN: Duration = Duration::from_millis(250);
+
+/// The least side a picture from the web is made smaller to, in pixels.
+const SMALL: u16 = 256;
 
 /// How many sources' headers are kept; past it, those used longest ago
 /// with nothing cached or pending are forgotten, and read again if asked.
@@ -66,18 +74,24 @@ pub(crate) enum Failure {
     Unreadable,
     /// The file does not decode.
     Image(ImageError),
+    /// A picture from the web did not come.
+    Web(WebFailure),
 }
 
 impl Failure {
     /// Every failure a picture can come to, for the elements `.failed(..)`
     /// describes ahead; any other error reads as a damaged file.
-    pub(crate) const ALL: [Failure; 6] = [
+    pub(crate) const ALL: [Failure; 10] = [
         Failure::Missing,
         Failure::Unreadable,
         Failure::Image(ImageError::Unknown),
         Failure::Image(ImageError::ExtraCodecs),
         Failure::Image(ImageError::Damaged),
         Failure::Image(ImageError::TooLarge),
+        Failure::Web(WebFailure::Address),
+        Failure::Web(WebFailure::Local),
+        Failure::Web(WebFailure::Permission),
+        Failure::Web(WebFailure::Unreachable),
     ];
 
     /// Where this failure is among [`Failure::ALL`].
@@ -137,6 +151,7 @@ enum Key {
     Asset(Arc<str>),
     Loaded(String),
     Drawn(String),
+    Web(Arc<str>),
 }
 
 /// A piece of work: the header alone, the picture within a box, or the
@@ -157,6 +172,11 @@ struct Pending {
     /// Whether the job is queued, running or taken back, which the job and
     /// the UI thread settle between them.
     stage: Arc<AtomicU8>,
+    /// Whether it runs on a blocking thread, as a fetch does, which waits
+    /// for a server.
+    fetched: bool,
+    /// Ends the program that fetches, once no widget waits.
+    stop: Arc<AtomicBool>,
 }
 
 /// A job not yet started, which the UI thread may take back.
@@ -176,6 +196,19 @@ struct Entry {
     lease: Rc<()>,
     /// When it was last shown, by the cache's clock.
     shown: u64,
+    /// The largest box it was asked for since it was decoded, and the widgets
+    /// that asked: what a picture from the web is made smaller for.
+    asked: (u16, u16),
+    by: Vec<u64>,
+}
+
+/// A picture from the web that takes more than it shows, on its way to be
+/// made smaller.
+struct Large {
+    want: Want,
+    header: Header,
+    image: Image,
+    by: Vec<u64>,
 }
 
 /// What a job sends back.
@@ -256,6 +289,8 @@ pub(crate) struct Pictures {
     state: RefCell<State>,
     answers: mpsc::Receiver<(Want, Answer)>,
     sender: mpsc::Sender<(Want, Answer)>,
+    /// Where pictures from the web come from.
+    web: Web,
     /// Wakes the window's loop when a picture arrives.
     waker: RefCell<Option<Waker>>,
     /// For a view that no window shows, which is drawn once: until when a
@@ -286,6 +321,7 @@ impl Pictures {
             state: RefCell::new(state),
             answers,
             sender,
+            web: Web::default(),
             waker: RefCell::new(None),
             at_once: None,
         }
@@ -313,9 +349,36 @@ impl Pictures {
         self.state.borrow().missing.clone()
     }
 
+    /// The same, fetching pictures from the web with the app's own rights.
+    /// Without it nothing reaches a network.
+    pub(crate) fn online(self) -> Pictures {
+        let web = Web::Network { bundle: self.bundle.clone() };
+        Pictures { web, ..self }
+    }
+
+    /// The bytes a test gives for the picture at `address`.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn give(&self, address: &str, bytes: Vec<u8>) {
+        if let Web::Given(given) = &self.web {
+            let mut given = given.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            given.pictures.insert(address.to_owned(), bytes);
+        }
+        // A view may have asked for it already.
+        self.retry(&ImageSource::url(address));
+    }
+
+    /// The addresses on the web asked for since the last call.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn take_asked(&self) -> Vec<String> {
+        let Web::Given(given) = &self.web else { return Vec::new() };
+        let mut given = given.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::mem::take(&mut given.asked)
+    }
+
     /// The same pictures with nothing read yet, whose files are others now.
     pub(crate) fn anew(&self) -> Pictures {
-        let anew = Pictures::new(self.bundle.clone(), self.state.borrow().budget);
+        let mut anew = Pictures::new(self.bundle.clone(), self.state.borrow().budget);
+        anew.web = self.web.clone();
         *anew.waker.borrow_mut() = self.waker();
         anew
     }
@@ -345,11 +408,8 @@ impl Pictures {
             Some((Ok(header), _)) => Some(header.size_within(within.0, within.1)),
             _ => None,
         };
-        state.entries.get(&key).is_some_and(|entries| {
-            entries.iter().any(|entry| {
-                entry.within == within || Some((entry.image.width(), entry.image.height())) == size
-            })
-        })
+        let entries = state.entries.get(&key);
+        entries.is_some_and(|entries| entries.iter().any(|entry| entry.is_for(&key, within, size)))
     }
 
     /// The header of `source`, or `None` while it is read for the widget
@@ -408,15 +468,15 @@ impl Pictures {
             };
             let entries = state.entries.get_mut(&key);
             let exact = entries.as_ref().and_then(|entries| {
-                entries.iter().position(|entry| {
-                    entry.within == within
-                        || Some((entry.image.width(), entry.image.height())) == size
-                })
+                entries.iter().position(|entry| entry.is_for(&key, within, size))
             });
             match (entries, exact) {
                 (Some(entries), Some(place)) => {
                     let entry = &mut entries[place];
                     entry.shown = clock;
+                    if key.is_whole() {
+                        entry.ask(within, serial);
+                    }
                     return Lookup::Ready(shown(entry));
                 }
                 // The largest at another size stands in meanwhile.
@@ -432,7 +492,9 @@ impl Pictures {
                 (None, _) => None,
             }
         };
-        let want = Want { key, within: Some(within), frames: false };
+        // Whatever the box, one from the web is fetched once.
+        let within_box = (!key.is_whole()).then_some(within);
+        let want = Want { key, within: within_box, frames: false };
         if self.request(source, want, serial, nearness) {
             return self.image(source, within, serial, nearness);
         }
@@ -602,7 +664,13 @@ impl Pictures {
                         continue;
                     }
                     match (image, want.within) {
-                        (Some(Ok(image)), Some(within)) => state.insert(want.key, within, image),
+                        (Some(Ok(image)), within) => {
+                            if want.key.is_whole() {
+                                // Whole again, or made smaller.
+                                state.forget_pictures(&want.key);
+                            }
+                            state.insert(want.key, within.unwrap_or_default(), image);
+                        }
                         (Some(Err(failure)), _) => {
                             state.headers.insert(want.key, (Err(failure), arriving));
                         }
@@ -622,6 +690,9 @@ impl Pictures {
         }
         state.evict(arriving);
         state.forget_headers();
+        let large = state.larger_than_shown();
+        drop(state);
+        large.into_iter().for_each(|large| self.make_smaller(large));
         serials.sort_unstable();
         serials.dedup();
         serials
@@ -630,10 +701,12 @@ impl Pictures {
     /// Takes back the queued work of widgets for which `alive` is false,
     /// before it starts: rows scrolled out of reach. Work that started is
     /// kept until it answers, so a widget that comes back waits on it
-    /// rather than starting it again.
+    /// rather than starting it again. A fetch from the web ends at once: it
+    /// takes the network, and tells a server, for a picture nobody sees.
     pub(crate) fn withdraw_unless(&self, alive: impl Fn(u64) -> bool) {
         let mut state = self.state.borrow_mut();
         let mut gone = Vec::new();
+        let mut fetches = Vec::new();
         state.pending.retain(|_, pending| {
             pending.serials.retain(|&serial| alive(serial));
             if !pending.serials.is_empty() {
@@ -643,13 +716,22 @@ impl Pictures {
                 .stage
                 .compare_exchange(QUEUED, WITHDRAWN, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok();
-            if taken {
+            if taken && pending.fetched {
+                fetches.push(pending.job);
+            } else if taken {
                 gone.push(pending.job);
+            }
+            if !taken && pending.fetched {
+                pending.stop.store(true, Ordering::Relaxed);
+                return false;
             }
             !taken
         });
         if !gone.is_empty() {
             pool::pools().cpu.withdraw(&gone);
+        }
+        if !fetches.is_empty() {
+            pool::pools().blocking.withdraw(&fetches);
         }
         state.frames.retain(|_, (_, serials)| serials.iter().any(|&serial| alive(serial)));
         state.watched.retain(|&serial, _| alive(serial));
@@ -723,13 +805,21 @@ impl Pictures {
             if !pending.serials.contains(&serial) {
                 pending.serials.push(serial);
             }
-            if priority < pending.priority && pool::pools().cpu.raise(pending.job, priority, false)
-            {
-                pending.priority = priority;
+            if priority < pending.priority {
+                let pools = pool::pools();
+                let is_raised = if pending.fetched {
+                    pools.blocking.raise(pending.job, priority, false)
+                } else {
+                    pools.cpu.raise(pending.job, priority, false)
+                };
+                if is_raised {
+                    pending.priority = priority;
+                }
             }
             return false;
         }
         let (within, animated) = (want.within, want.frames);
+        let stop = Arc::new(AtomicBool::new(false));
         let read =
             |read: Reader| -> Work { Box::new(move || decode(read, within, animated, known)) };
         let work = match source.source() {
@@ -739,6 +829,11 @@ impl Pictures {
             Source::Drawn(picture) => {
                 let ((width, height), draw) = (picture.size(), picture.drawer());
                 Box::new(move || drawn(Header::still(width, height), within, draw))
+            }
+            Source::Web(address) => {
+                let read = self.web.reader(Arc::clone(address), Arc::clone(&stop));
+                let apart = cfg!(target_os = "radix") && matches!(self.web, Web::Network { .. });
+                Box::new(move || fetched(read, apart))
             }
         };
         if let Some(AtOnce { until }) = self.at_once {
@@ -751,10 +846,41 @@ impl Pictures {
             self.arrived();
             return true;
         }
+        let fetched = matches!(source.source(), Source::Web(_));
+        let pending = self.queue(want.clone(), vec![serial], priority, fetched, stop, work);
+        state.pending.insert(want, pending);
+        false
+    }
+
+    /// Has a picture from the web made smaller on the CPU pool, and the
+    /// widgets that show it laid out again with what comes.
+    fn make_smaller(&self, large: Large) {
+        let Large { want, header, image, by } = large;
+        let Some((width, height)) = want.within else { return };
+        let work: Work = Box::new(move || {
+            let image = image.shrunk_within(width, height);
+            image.prepare();
+            Ok(Reply { header, image: Some(Ok(image)), frames: None })
+        });
+        let stop = Arc::default();
+        let pending = self.queue(want.clone(), by, Priority::Utility, false, stop, work);
+        self.state.borrow_mut().pending.insert(want, pending);
+    }
+
+    /// Queues `work`, whose answer is for `want`: where threads wait for
+    /// servers if it is `fetched`, else on the CPU pool.
+    fn queue(
+        &self,
+        want: Want,
+        serials: Vec<u64>,
+        priority: Priority,
+        fetched: bool,
+        stop: Arc<AtomicBool>,
+        work: Work,
+    ) -> Pending {
         let (sender, waker) = (self.sender.clone(), self.waker.borrow().clone());
-        let answer_for = want.clone();
         let stage = Arc::new(AtomicU8::new(QUEUED));
-        let started = Arc::clone(&stage);
+        let (started, stopped) = (Arc::clone(&stage), Arc::clone(&stop));
         let job = move || {
             let start =
                 started.compare_exchange(QUEUED, RUNNING, Ordering::AcqRel, Ordering::Acquire);
@@ -762,15 +888,48 @@ impl Pictures {
                 return;
             }
             let answer = work();
+            // Nobody shows the box any more: what came of a fetch that was
+            // given up is no failure of the picture.
+            if stopped.load(Ordering::Relaxed) {
+                return;
+            }
             // An app that ended meanwhile has no one to hear it.
-            let _ = sender.send((answer_for, answer));
+            let _ = sender.send((want, answer));
             if let Some(waker) = waker {
                 waker.wake();
             }
         };
-        let job = pool::pools().cpu.push(priority, (), false, Box::new(job));
-        state.pending.insert(want, Pending { job, priority, serials: vec![serial], stage });
-        false
+        let job = if fetched {
+            pool::pools().blocking.push(priority, BlockingKind::Fetch, false, Box::new(job))
+        } else {
+            pool::pools().cpu.push(priority, (), false, Box::new(job))
+        };
+        Pending { job, priority, serials, stage, fetched, stop }
+    }
+}
+
+impl Entry {
+    /// Whether this is the picture for a box of `within`, in which the source
+    /// is `size` large.
+    fn is_for(&self, key: &Key, within: (u16, u16), size: Option<(u16, u16)>) -> bool {
+        let own = (self.image.width(), self.image.height());
+        if key.is_whole() {
+            // One made smaller is fetched again for a box larger than it.
+            return size.is_none_or(|size| own.0 >= size.0 && own.1 >= size.1);
+        }
+        self.within == within || Some(own) == size
+    }
+
+    /// Notes that the widget `serial` shows it in a box of `within`.
+    fn ask(&mut self, within: (u16, u16), serial: u64) {
+        if Rc::strong_count(&self.lease) == 1 {
+            // Nobody shows it any more who did.
+            (self.asked, self.by) = ((0, 0), Vec::new());
+        }
+        self.asked = (self.asked.0.max(within.0), self.asked.1.max(within.1));
+        if !self.by.contains(&serial) {
+            self.by.push(serial);
+        }
     }
 }
 
@@ -804,7 +963,49 @@ impl State {
         }
         self.used += image.bytes();
         let shown = self.clock;
-        entries.push(Entry { within, image, lease: Rc::default(), shown });
+        entries.push(Entry {
+            within,
+            image,
+            lease: Rc::default(),
+            shown,
+            asked: (0, 0),
+            by: Vec::new(),
+        });
+    }
+
+    /// Drops what the cache has of `key`; widgets that show it keep theirs.
+    fn forget_pictures(&mut self, key: &Key) {
+        for entry in self.entries.remove(key).unwrap_or_default() {
+            self.used -= entry.image.bytes();
+        }
+    }
+
+    /// The pictures from the web on screen that take more pixels than they
+    /// show, while the cache is over its budget. Each side of the box doubles
+    /// from [`SMALL`] on, so that a window that is pulled larger has few of
+    /// them fetched again.
+    fn larger_than_shown(&self) -> Vec<Large> {
+        if self.total() <= self.budget {
+            return Vec::new();
+        }
+        let shown = self.entries.iter().filter(|(key, _)| key.is_whole());
+        let large = shown.flat_map(|(key, entries)| entries.iter().map(move |entry| (key, entry)));
+        large
+            .filter_map(|(key, entry)| {
+                let Some((Ok(header), _)) = self.headers.get(key) else { return None };
+                let (width, height) = header.size_within(entry.asked.0, entry.asked.1);
+                let side = width.max(height).max(SMALL).checked_next_power_of_two()?;
+                let is_shown = Rc::strong_count(&entry.lease) > 1 && entry.asked != (0, 0);
+                let want = Want { key: key.clone(), within: Some((side, side)), frames: false };
+                let is_large = entry.image.width().max(entry.image.height()) > side;
+                (is_shown && is_large && !self.pending.contains_key(&want)).then(|| Large {
+                    want,
+                    header: *header,
+                    image: entry.image.clone(),
+                    by: entry.by.clone(),
+                })
+            })
+            .collect()
     }
 
     /// The bytes held: the stills, the frames waiting for their widget,
@@ -886,6 +1087,15 @@ fn key(source: &ImageSource) -> Option<Key> {
         Source::Asset(name) => Some(Key::Asset(Arc::clone(name))),
         Source::Loaded(load) => Some(Key::Loaded(load.key().to_owned())),
         Source::Drawn(draw) => Some(Key::Drawn(draw.key().to_owned())),
+        Source::Web(address) => Some(Key::Web(Arc::clone(address))),
+    }
+}
+
+impl Key {
+    /// Whether the picture is decoded whole and not for a box: one from the
+    /// web, which another size would fetch again.
+    fn is_whole(&self) -> bool {
+        matches!(self, Key::Web(_))
     }
 }
 
@@ -896,7 +1106,28 @@ fn name(source: &ImageSource) -> String {
         Source::Asset(name) => name.to_string(),
         Source::Loaded(load) => load.name(),
         Source::Drawn(draw) => draw.key().to_owned(),
+        Source::Web(address) => address.to_string(),
     }
+}
+
+/// A picture from the web: its header and its pixels, still, at the size
+/// they are kept at. It is decoded `apart`, in a process without rights,
+/// where the system has one.
+fn fetched(read: Reader, apart: bool) -> Answer {
+    let bytes = read()?;
+    if !web::is_a_picture(&bytes) {
+        return Err(Failure::Image(ImageError::Unknown));
+    }
+    let image = if apart {
+        web::decoded_apart(&bytes)?
+    } else {
+        let within = Some((web::SIDE, web::SIDE));
+        let read: Reader = Box::new(move || Ok(bytes));
+        decode(read, within, false, None)?.image.ok_or(Failure::Unreadable)??
+    };
+    image.prepare();
+    let header = Header::still(image.width(), image.height());
+    Ok(Reply { header, image: Some(Ok(image)), frames: None })
 }
 
 fn shown(entry: &Entry) -> Shown {

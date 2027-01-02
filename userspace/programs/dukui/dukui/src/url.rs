@@ -12,9 +12,13 @@ use std::str::FromStr;
 use http::Uri;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-/// A web address with a scheme and a host: `https://example.org/notes`.
-/// It reads back exactly as it was given; two addresses are the same when
-/// their text is. [`origin`](Url::origin) gives the part that section
+/// What begins an address of mail, which has no `//` before its host.
+const MAIL: &str = "mailto:";
+
+/// A web address with a scheme and a host, `https://example.org/notes`, or
+/// one of mail, `mailto:ada@example.org`, whose host is the part after the
+/// `@`. It reads back exactly as it was given; two addresses are the same
+/// when their text is. [`origin`](Url::origin) gives the part that section
 /// 42.2's checks compare.
 #[derive(Clone)]
 pub struct Url {
@@ -41,7 +45,11 @@ impl Url {
     /// If `text` is not an address, or names no scheme or no host: a path
     /// alone, `example.org:80` or `file:///home` is not a web address.
     pub fn parse(text: &str) -> Result<Url, UrlError> {
-        let parts: Uri = text.parse().map_err(|_| UrlError(Problem::Malformed))?;
+        let start = text.get(..MAIL.len()).filter(|start| start.eq_ignore_ascii_case(MAIL));
+        let mail = start.map(|_| &text[MAIL.len()..]).filter(|rest| !rest.starts_with('/'));
+        // One of mail is taken apart as if it had the `//` of the others.
+        let parts = mail.map_or_else(|| text.parse(), |rest| format!("{MAIL}//{rest}").parse());
+        let parts: Uri = parts.map_err(|_| UrlError(Problem::Malformed))?;
         if parts.scheme().is_none() {
             return Err(UrlError(Problem::NoScheme));
         }
@@ -190,6 +198,17 @@ mod tests {
             Url::parse("/notes").unwrap_err().to_string(),
             "it does not begin with https:// or another scheme"
         );
+    }
+
+    #[test]
+    fn an_address_of_mail_has_the_host_after_its_sign() {
+        let url = Url::parse("mailto:ada@Example.org?subject=Hello").unwrap();
+        assert_eq!(url.as_str(), "mailto:ada@Example.org?subject=Hello");
+        assert_eq!((url.scheme(), url.host()), ("mailto", "Example.org"));
+        assert_ne!(url.origin(), Url::parse("https://example.org").unwrap());
+        for text in ["mailto:", "mailto:?subject=Hello", "mailto:/etc", "mailto:a b@c.org"] {
+            assert!(Url::parse(text).is_err(), "{text}");
+        }
     }
 
     #[test]

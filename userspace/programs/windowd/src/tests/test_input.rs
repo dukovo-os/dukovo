@@ -85,6 +85,19 @@ pub(super) fn drive<T: Send + 'static>(
     wait_for(world, &answered)
 }
 
+/// Has the driver ask for what `send` does while the desktop does nothing: it
+/// is there when the desktop turns next, with all that others sent meanwhile.
+pub(super) fn sends_meanwhile(tester: &Tester, send: impl FnOnce(&Driver) + Send + 'static) {
+    let (sent, was_sent) = mpsc::channel();
+    let job = move |driver: &mut Driver| {
+        send(driver);
+        driver.flush().unwrap();
+        sent.send(()).unwrap();
+    };
+    tester.jobs.send(Box::new(job)).unwrap();
+    was_sent.recv_timeout(PATIENCE).unwrap();
+}
+
 /// Has the driver do what `send` asks of the test input, and wait for
 /// the window server to take it: the result of that.
 pub(super) fn send(

@@ -113,9 +113,13 @@ pub(super) fn app_name(entry: &Entry) -> Text {
     if entry.app.is_empty() { t!("a-program") } else { Text::data(&entry.app) }
 }
 
-/// The title of `entry`, with that it does not answer unless it says so.
+/// The title of `entry`, with that it is paused, or does not answer unless
+/// it says so.
 pub(super) fn title(entry: &Entry) -> Text {
     let title = Text::data(&entry.title);
+    if entry.paused {
+        return t!("window-paused-title", title = title);
+    }
     let says_so = entry.title.to_lowercase().contains("not answering");
     if entry.stuck && !says_so { t!("window-stuck-title", title = title) } else { title }
 }
@@ -126,7 +130,11 @@ pub(super) fn spoken(entry: &Entry) -> Text {
     let name = if entry.minimized { t!("window-minimized", name = name) } else { name };
     let name = if entry.private { t!("window-private", name = name) } else { name };
     let name = if entry.edited { t!("window-edited", name = name) } else { name };
-    if entry.stuck { t!("window-stuck", name = name) } else { name }
+    match (entry.paused, entry.stuck) {
+        (true, _) => t!("window-paused", name = name),
+        (_, true) => t!("window-stuck", name = name),
+        _ => name,
+    }
 }
 
 /// How large the icon is that stands in place of a picture.

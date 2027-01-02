@@ -204,17 +204,25 @@ pub(crate) struct Press<C> {
     command: C,
     /// Why it cannot be pressed, if it cannot.
     dimmed: Option<Text>,
+    /// What the screen reader calls it, if that is more than its name.
+    spoken: Option<Text>,
 }
 
 /// Something named `name` that sends `command`.
 pub(crate) fn press<C: Commands>(face: Face, name: Text, command: C) -> Press<C> {
-    Press { face, name, command, dimmed: None }
+    Press { face, name, command, dimmed: None, spoken: None }
 }
 
 impl<C: Commands> Press<C> {
     /// It cannot be pressed, for the reason `why`, if there is one.
     pub(crate) fn dimmed(self, why: Option<Text>) -> Press<C> {
         Press { dimmed: why, ..self }
+    }
+
+    /// The screen reader calls it `name`: one of several with the same words
+    /// says there what it is about.
+    pub(crate) fn spoken(self, name: Text) -> Press<C> {
+        Press { spoken: Some(name), ..self }
     }
 }
 
@@ -307,7 +315,7 @@ impl<C: Commands> Widget<C> for Pressed<C> {
     }
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
-        let mut lay = |width| {
+        let mut lay = |width: f64| {
             let words = cx.words(&self.press.name);
             let style = match self.press.face {
                 Face::Word => TextStyle::body(),
@@ -366,7 +374,7 @@ impl<C: Commands> Widget<C> for Pressed<C> {
     }
 
     fn accessibility(&self, _cx: &AccessCx, node: &mut Node) {
-        node.set_name(self.press.name.clone());
+        node.set_name(self.press.spoken.as_ref().unwrap_or(&self.press.name).clone());
         node.set_role(match self.press.face {
             Face::Orb { .. } | Face::Eject => Role::Button,
             Face::Link | Face::Word => Role::Link,

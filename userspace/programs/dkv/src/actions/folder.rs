@@ -60,12 +60,26 @@ pub(super) struct Group {
     pub events: BTreeMap<String, Event>,
     /// The types the file declares.
     pub types: BTreeMap<String, Shape>,
+    /// The model the group sets the settings of, by its file's name.
+    pub stored: BTreeMap<String, Stored>,
     widgets: IgnoredAny,
-    stored: IgnoredAny,
     #[serde(rename = "c-include")]
     c_include: IgnoredAny,
     #[serde(rename = "cpp-include")]
     cpp_include: IgnoredAny,
+}
+
+/// A model of settings, which the app keeps in a file of its own.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(super) struct Stored {
+    /// The version of the file's form.
+    pub version: Option<u32>,
+    /// Whether the app holds the values to a rule beside their types and
+    /// ranges.
+    pub checked: bool,
+    /// What each setting is until the person changes it, by its key.
+    pub defaults: BTreeMap<String, toml::Value>,
 }
 
 /// What runs a group.

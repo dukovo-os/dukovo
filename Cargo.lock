@@ -394,6 +394,7 @@ version = "1.0.0-alpha.2"
 dependencies = [
  "blake2",
  "ed25519-compact",
+ "font-index",
  "libc",
  "manifest",
  "miniz_oxide 0.9.1",
@@ -557,6 +558,13 @@ dependencies = [
  "slotmap",
  "tinyvec",
  "ttf-parser",
+]
+
+[[package]]
+name = "function-names"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "zstd",
 ]
 
 [[package]]
@@ -746,6 +754,7 @@ dependencies = [
 name = "launchers"
 version = "1.0.0-alpha.2"
 dependencies = [
+ "libc",
  "manifest",
  "serde_json",
  "settings-file",
@@ -1917,6 +1926,7 @@ version = "1.0.0-alpha.2"
 dependencies = [
  "cosmic-text",
  "dukui-tokens",
+ "font-index",
  "radix-fbcon",
  "serde",
  "toml",
@@ -2053,6 +2063,7 @@ dependencies = [
  "display-pattern",
  "dkv",
  "font-index",
+ "function-names",
  "image-webp",
  "launchers",
  "manifest",

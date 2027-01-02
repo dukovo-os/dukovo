@@ -20,6 +20,9 @@ pub(super) enum PathElement {
     Close,
 }
 
+/// How exactly the nearest place on a curve is found, in logical pixels.
+const NEAREST: f64 = 0.01;
+
 mod sealed {
     /// Keeps the shapes to this module's, so the trait can grow without breaking an app.
     pub trait Sealed {}
@@ -30,6 +33,33 @@ mod sealed {
 pub trait Shape: sealed::Sealed {
     /// The shape's outline as a path.
     fn to_path(&self) -> Path;
+
+    /// Whether `point` is in what a fill of the shape covers. An open
+    /// subpath counts as closed by a straight line, as `fill` closes it.
+    fn contains(&self, point: Point) -> bool {
+        use kurbo::Shape as _;
+        let mut closed = kurbo::BezPath::new();
+        for step in self.to_path().to_kurbo() {
+            if matches!(step, kurbo::PathEl::MoveTo(_)) && !closed.elements().is_empty() {
+                closed.close_path();
+            }
+            closed.push(step);
+        }
+        if !closed.elements().is_empty() {
+            closed.close_path();
+        }
+        closed.contains(kurbo::Point::new(point.x, point.y))
+    }
+
+    /// Whether the shape's outline passes within `reach` of `point`, which
+    /// is how a press finds a line: half its width, and as much more as a
+    /// hand needs.
+    fn is_near(&self, point: Point, reach: f64) -> bool {
+        use kurbo::ParamCurveNearest as _;
+        let point = kurbo::Point::new(point.x, point.y);
+        let near = |part: kurbo::PathSeg| part.nearest(point, NEAREST).distance_sq;
+        self.to_path().to_kurbo().segments().any(|part| near(part) <= reach * reach)
+    }
 
     /// What a stroke of `style` along the outline fills, by the even-odd
     /// rule, where the shape knows it from its own measures: the band
@@ -353,6 +383,22 @@ mod tests {
     use super::*;
     use crate::geometry::Size;
     use core::f64::consts::PI;
+
+    #[test]
+    fn a_press_finds_what_a_fill_covers_and_a_line_from_beside_it() {
+        let disk = Circle::new(Point::new(20.0, 20.0), 10.0);
+        assert!(Shape::contains(&disk, Point::new(26.0, 26.0)));
+        assert!(!Shape::contains(&disk, Point::new(28.0, 28.0)), "in its box, outside of it");
+        let mut mark = Path::new();
+        mark.move_to(Point::new(0.0, 0.0));
+        mark.quad_to(Point::new(50.0, 0.0), Point::new(50.0, 50.0));
+        // The curve passes at (37.5, 12.5), its handle does not count.
+        assert!(mark.is_near(Point::new(39.0, 11.0), 3.0));
+        assert!(!mark.is_near(Point::new(50.0, 0.0), 12.0));
+        assert!(!mark.is_near(Point::new(-4.0, 0.0), 3.0), "past its end");
+        assert!(mark.contains(Point::new(30.0, 20.0)), "closed by a straight line");
+        assert!(!Path::new().is_near(Point::default(), 1000.0));
+    }
 
     fn at(cubic: (Point, Point, Point, Point), t: f64) -> Point {
         let (p0, p1, p2, p3) = cubic;

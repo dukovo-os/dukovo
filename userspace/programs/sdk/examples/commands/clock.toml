@@ -1,0 +1,14 @@
+format = 1
+prefix = "clock"
+
+[commands.unlock]
+flags = ["not-scriptable"]
+description = "Has an administrator unlock the page."
+uses = ["system.elevate"]
+
+[commands.lock]
+description = "Locks the page."
+
+[internal.unlocked]
+args = [{ name = "value", type = "native" }]
+value = "value"

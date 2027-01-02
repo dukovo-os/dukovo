@@ -121,6 +121,20 @@ fn a_change_that_nobody_keeps_goes_back_after_fifteen_seconds() {
 }
 
 #[test]
+fn a_person_who_asked_for_more_time_has_three_times_as_long_to_keep_it() {
+    let (mut world, program) = two();
+    set(&mut world, r#"{"look": {"time": "longer"}}"#);
+    let turned_and_longer = r#"{"look": {"time": "longer"},
+        "screens": {"virtio0/0": {"turn": 90}}}"#;
+    changes(&mut world, turned_and_longer);
+    assert_eq!(card(&mut world), says(45));
+    pass(&mut world, 44 * SECOND);
+    assert_eq!(turned(&mut world, &program), QUARTER);
+    pass(&mut world, 2 * SECOND);
+    assert_eq!(turned(&mut world, &program), 0);
+}
+
+#[test]
 fn a_change_of_a_scale_or_of_a_layout_is_not_tried() {
     let (mut world, _program) = two();
     changes(&mut world, r#"{"screens": {"virtio0/0": {"scale": 2}}}"#);

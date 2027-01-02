@@ -306,3 +306,117 @@ fn a_header_read_before_is_not_probed_again() {
     let Ok(reply) = decode(read, Some((10, 10)), false, Some(other)) else { panic!() };
     assert_eq!((reply.header.width(), reply.header.height()), (7, 3));
 }
+
+/// A GIF of one color, `side` pixels wide and tall.
+fn gif(side: u16) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut encoder = gif::Encoder::new(&mut bytes, side, side, &[255, 0, 0, 0, 0, 0]).unwrap();
+    let pixels = vec![0; usize::from(side) * usize::from(side)];
+    let frame = gif::Frame { width: side, height: side, buffer: pixels.into(), ..<_>::default() };
+    encoder.write_frame(&frame).unwrap();
+    drop(encoder);
+    bytes
+}
+
+#[test]
+fn a_picture_from_the_web_is_fetched_once_whatever_the_boxes() {
+    let pictures = Pictures::new(None, DEFAULT_BUDGET);
+    pictures.give("https://a.example/a.gif", gif(300));
+    let source = ImageSource::url("https://a.example/a.gif");
+    assert!(pictures.header(&source, 1).is_none());
+    for (serial, side) in [(1, 40), (2, 90), (3, 2000)] {
+        let lookup = pictures.image(&source, (side, side), serial, Nearness::InView);
+        assert!(matches!(lookup, Lookup::Waiting(None)), "{lookup:?}");
+    }
+    assert_eq!(pictures.pending(), 1);
+    assert_eq!(settle(&pictures), [1, 2, 3]);
+    for side in [40, 90, 2000] {
+        assert!(pictures.ready(&source, (side, side)));
+        let lookup = pictures.image(&source, (side, side), 1, Nearness::InView);
+        assert_eq!(size(&lookup), Some((300, 300)));
+    }
+    assert_eq!(pictures.pending(), 0);
+}
+
+#[test]
+fn a_fetch_ends_with_the_last_box_that_waits_for_it() {
+    let pictures = Pictures::new(None, DEFAULT_BUDGET);
+    let address = "https://a.example/a.gif";
+    pictures.give(address, gif(30));
+    let Web::Given(given) = pictures.web.clone() else { panic!("no stand-in") };
+    // The server answers nothing until this is let go of.
+    let server = given.lock().unwrap();
+    let source = ImageSource::url(address);
+    for serial in [1, 2] {
+        pictures.image(&source, (30, 30), serial, Nearness::InView);
+    }
+    let start = Instant::now();
+    let (stage, stop) = {
+        let state = pictures.state.borrow();
+        let pending = state.pending.values().next().unwrap();
+        (Arc::clone(&pending.stage), Arc::clone(&pending.stop))
+    };
+    while stage.load(Ordering::Acquire) == QUEUED {
+        assert!(start.elapsed() < Duration::from_secs(10), "the fetch never started");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    pictures.withdraw_unless(|serial| serial == 2);
+    assert!(!stop.load(Ordering::Relaxed), "a box still waits for it");
+    pictures.withdraw_unless(|_| false);
+    assert!(stop.load(Ordering::Relaxed), "the fetch goes on for nobody");
+    assert_eq!(pictures.pending(), 0);
+    // A box that comes back asks again, and gets what it asked for.
+    drop(server);
+    pictures.image(&source, (30, 30), 3, Nearness::InView);
+    assert_eq!(settle(&pictures), [3]);
+    assert!(pictures.ready(&source, (30, 30)));
+}
+
+#[test]
+fn pictures_from_the_web_take_no_more_memory_than_they_show() {
+    // Each holds 8 MB once drawn, in a box of a few pixels.
+    let pictures = Pictures::new(None, 10 << 20);
+    let sources: Vec<ImageSource> = (0..4)
+        .map(|n| {
+            let address = format!("https://a.example/{n}.gif");
+            pictures.give(&address, gif(1024));
+            ImageSource::url(&address)
+        })
+        .collect();
+    let show = |serial: u64, source| pictures.image(source, (100, 100), serial, Nearness::InView);
+    let (mut held, mut told) = (Vec::new(), Vec::new());
+    for shown in 1..=sources.len() {
+        // Each that is told of one shows it again, as a widget does.
+        for _ in 0..2 {
+            held =
+                (1..).zip(&sources[..shown]).map(|(serial, source)| show(serial, source)).collect();
+            told.extend(settle(&pictures));
+        }
+    }
+    held.splice(.., (1..).zip(&sources).map(|(serial, source)| show(serial, source)));
+    // The widget of a picture is told that it came, and that it is smaller.
+    assert!(told.iter().filter(|serial| **serial == 1).count() >= 2, "{told:?}");
+    assert!(pictures.used() <= 10 << 20, "{}", pictures.used());
+    let small = pictures.image(&sources[0], (100, 100), 1, Nearness::InView);
+    assert_eq!(size(&small), Some((256, 256)));
+    assert_eq!(pictures.pending(), 0);
+    // The size it says is its own, and it comes again for a larger box, with
+    // the small one in its place until then.
+    let header = pictures.header(&sources[0], 1).unwrap().unwrap();
+    assert_eq!((header.width(), header.height()), (1024, 1024));
+    let lookup = pictures.image(&sources[0], (600, 600), 1, Nearness::InView);
+    assert!(matches!(lookup, Lookup::Waiting(Some(_))), "{lookup:?}");
+    let start = Instant::now();
+    let whole = loop {
+        assert!(start.elapsed() < Duration::from_secs(10), "it never came again");
+        std::thread::sleep(Duration::from_millis(2));
+        pictures.arrived();
+        // Shown in the turn it came in, as a window does, so it is not let go.
+        let lookup = pictures.image(&sources[0], (600, 600), 1, Nearness::InView);
+        if matches!(lookup, Lookup::Ready(_)) {
+            break lookup;
+        }
+    };
+    assert_eq!(size(&whole), Some((1024, 1024)));
+    drop(held);
+}

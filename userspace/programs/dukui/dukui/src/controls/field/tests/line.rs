@@ -9,7 +9,7 @@ use std::time::Duration;
 use super::{Account, Command, account, node, ran, said, showing};
 use crate::access::Role;
 use crate::clipboard::ClipboardData;
-use crate::controls::field::input::{LAID_OUT, with_part};
+use crate::controls::field::input::{LAID_OUT, cover};
 use crate::testing::TestApp;
 use crate::{Component, Cx, Element, IntoElement, text_field};
 use dukui_platform::ContentPurpose;
@@ -680,6 +680,8 @@ fn what_is_selected_has_one_color_whatever_the_text_has_there() {
         (3..8, vec![(0..3, red), (3..8, black), (8..10, blue)]),
         (0..12, vec![(0..12, black)]),
     ] {
-        assert_eq!(with_part(parts(), selected, black), all);
+        let mut colors = parts();
+        cover(&mut colors, selected, black);
+        assert_eq!(colors, all);
     }
 }

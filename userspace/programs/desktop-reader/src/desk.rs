@@ -28,7 +28,7 @@
 //! whether its program sent it or not.
 
 use std::collections::BTreeMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use display::loan::reader::Screen;
 use reading::tree::{Node, Role, Say, State, Tree, Update};
@@ -45,6 +45,16 @@ const DESKTOP: &str = "Desktop";
 
 /// What a window without a title is called.
 const UNTITLED: &str = "Window";
+
+/// How long a window without a title that the keyboard came to has to say
+/// by its tree what it is called, before it is said to be [`UNTITLED`].
+const NAMES_ITSELF_WITHIN: Duration = Duration::from_millis(500);
+
+/// How long after the window server said what was done, as that a picture was
+/// taken, a window that gets the keyboard waits its turn to be named. It often
+/// gets it by the same act, and naming it at once would cut off the line that
+/// says so.
+const TOLD_IS_HEARD: Duration = Duration::from_secs(2);
 
 /// The most bytes of pieces of one update a window keeps while the
 /// update's last piece is yet to come: what a program may send in all.
@@ -89,13 +99,14 @@ impl Default for Window {
 }
 
 impl Window {
-    /// What the window is called: its title, the last part of its
-    /// program's name unless the title has it, and whose it is when it
-    /// is an administrator's. The title has the name when it has its
+    /// What the window is called: its title, or what its tree says it is
+    /// called when it has none, as a panel of the desktop's has; the last
+    /// part of its program's name unless the title has it, and whose it is
+    /// when it is an administrator's. The title has the name when it has its
     /// letters and numbers, however they are set apart: `Screen check`
     /// has `screen-check`.
     fn name(&self) -> String {
-        let title = self.title.trim();
+        let title = self.title();
         let mut parts = vec![if title.is_empty() { UNTITLED } else { title }];
         let program = self.program.rsplit('.').next().unwrap_or_default().trim();
         let letters = |words: &str| -> String {
@@ -109,6 +120,21 @@ impl Window {
             parts.push("Administrator");
         }
         parts.join(", ")
+    }
+
+    /// Its title, or what its tree says it is called.
+    fn title(&self) -> &str {
+        let title = self.title.trim();
+        if !title.is_empty() {
+            return title;
+        }
+        let root = self.tree.root().filter(|root| root.role == Role::Window);
+        root.map_or("", |root| root.name.trim())
+    }
+
+    /// Whether its program may still say what it is called.
+    fn is_unnamed(&self) -> bool {
+        self.title.trim().is_empty() && self.tree.root().is_none()
     }
 }
 
@@ -162,6 +188,11 @@ pub struct Desk {
     /// the front, and the place is to be named when the window server
     /// has said everything that came with it.
     arrived: bool,
+    /// Until when that window may still say by its tree what it is called.
+    names_itself_by: Option<Instant>,
+    /// Until when what the window server said was done is not cut off by the
+    /// name of a window.
+    told_until: Option<Instant>,
     /// Whether the person wants a mark around what is read.
     pub(crate) marks: bool,
     /// What the braille display and the mark were last given.
@@ -180,6 +211,8 @@ impl Default for Desk {
             chosen: None,
             reading: Reading::default(),
             arrived: false,
+            names_itself_by: None,
+            told_until: None,
             marks: true,
             shown: None,
             marked: None,
@@ -372,10 +405,13 @@ impl Desk {
                 self.reading.written(&wrote, named, &sheet, now, out);
             }
         }
-        for Say { text, now } in say {
-            if now {
+        for Say { text, now: at_once } in say {
+            if at_once {
                 out.now(&text);
             } else {
+                if window == OWN {
+                    self.told_until = Some(now + TOLD_IS_HEARD);
+                }
                 out.say(&text);
             }
         }
@@ -451,9 +487,19 @@ impl Desk {
         }
     }
 
+    /// Says `name`, of what got the keyboard, in place of what waits to be
+    /// said, or after it if the window server just said what was done.
+    fn arrives(&self, name: &str, now: Instant, out: &mut impl Out) {
+        if self.told_until.is_some_and(|until| now < until) {
+            out.say(name);
+        } else {
+            out.now(name);
+        }
+    }
+
     /// When [`Desk::settle`] is next to be called though nothing came.
     pub fn due(&self) -> Option<Instant> {
-        self.reading.settle_at()
+        [self.reading.settle_at(), self.names_itself_by].into_iter().flatten().min()
     }
 
     /// Does what follows from everything the window server said so
@@ -461,7 +507,7 @@ impl Desk {
     /// a page that has been quiet still holds unsaid, and gives the
     /// braille display and the mark what the reader is on now.
     pub fn settle(&mut self, now: Instant, out: &mut impl Out) {
-        if !self.front {
+        if !self.front || self.waits_for_its_name(now) {
             return;
         }
         if std::mem::take(&mut self.arrived) {
@@ -471,11 +517,11 @@ impl Desk {
                 // A thing of the window server's own says what it is;
                 // with none, no window has the keyboard.
                 if has.node.is_none() {
-                    out.now(DESKTOP);
+                    self.arrives(DESKTOP, now, out);
                 }
                 self.say_place(true, out);
             } else {
-                out.now(&self.window_name(has.window));
+                self.arrives(&self.window_name(has.window), now, out);
                 self.say_place(false, out);
             }
         }
@@ -495,6 +541,17 @@ impl Desk {
             out.mark(window, marked.map(|(_, at)| at));
             self.marked = marked;
         }
+    }
+
+    /// Whether the keyboard came to a window that has no title and whose
+    /// tree, which will say what it is called, is still to come at `now`.
+    fn waits_for_its_name(&mut self, now: Instant) -> bool {
+        let unnamed = self.arrived
+            && self.own.focus().is_none()
+            && self.windows.get(&self.keyboard).is_some_and(Window::is_unnamed);
+        let by = unnamed.then(|| self.names_itself_by.unwrap_or_else(|| now + NAMES_ITSELF_WITHIN));
+        self.names_itself_by = by.filter(|by| now < *by);
+        self.names_itself_by.is_some()
     }
 
     /// What is said of each notice that shows, the newest first.

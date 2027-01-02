@@ -31,7 +31,7 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
-use accounts::request::{self, Answer, DriveLock, FileWork, Prompted, Request};
+use accounts::request::{self, Answer, DriveLock, PlanWords, Prompted, Request};
 use accounts::{User, shown};
 use file_work::drives::{Ask, Drive, Kind, Refused};
 
@@ -279,16 +279,16 @@ fn locked_words(drive: &Drive) -> String {
 
 /// What an administrator is asked before `drive` is everyone's, or is no
 /// longer.
-fn everyone_words(drive: &Drive, name: &str, everyone: bool) -> FileWork {
+fn everyone_words(drive: &Drive, name: &str, everyone: bool) -> PlanWords {
     let name = quoted(name);
     let what = match &drive.format {
         Some(format) => format!("{}, {}", size(drive.size), clean(format, NAME_MAX)),
         None => size(drive.size),
     };
-    let work = FileWork { files: vec![what], ..FileWork::default() };
+    let work = PlanWords { what: vec![what], ..PlanWords::default() };
     if everyone {
         let warning = "Everyone may then open, change and delete all that is on it.";
-        FileWork {
+        PlanWords {
             heading: format!("Let everyone here use {name}?"),
             warnings: vec![warning.into()],
             ..work
@@ -302,7 +302,7 @@ fn everyone_words(drive: &Drive, name: &str, everyone: bool) -> FileWork {
             let whose = "Everyone can still open all that is on it.";
             (format!("Let only administrators change what is on {name}?"), whose)
         };
-        FileWork { heading, places: vec![whose.into()], ..work }
+        PlanWords { heading, places: vec![whose.into()], ..work }
     }
 }
 
@@ -386,7 +386,7 @@ impl Authd {
             Err(NotYet::Ask { again }) => {
                 let work = everyone_words(&drive, name, everyone);
                 let name = person.name.clone();
-                self.prompting = Some(Prompting::Files { session, name, again, work });
+                self.prompting = Some(Prompting::Plan { session, name, again, work });
                 self.clients[i].shown = Some(drive);
                 // Not given: the request waits for the prompt.
                 return Some((canceled(), now));
@@ -920,7 +920,7 @@ mod tests {
         };
         let words = everyone_words(&stick, "SANDISK", true);
         assert_eq!(words.heading, "Let everyone here use “SANDISK”?");
-        assert_eq!(words.files, ["64 GB, exFAT"]);
+        assert_eq!(words.what, ["64 GB, exFAT"]);
         assert_eq!(
             words.warnings,
             ["Everyone may then open, change and delete all that is on it."]
@@ -933,7 +933,7 @@ mod tests {
         assert!(words.heading.starts_with("Keep “A\"? Yes.\\u{a}"), "{}", words.heading);
         assert!(words.heading.ends_with("y” for whoever plugs it in?"), "{}", words.heading);
         assert!(words.heading.chars().count() < 80);
-        assert_eq!(words.files, ["64 GB"]);
+        assert_eq!(words.what, ["64 GB"]);
         assert!(words.warnings.is_empty());
         stick.format = Some("BitLocker".into());
         assert_eq!(locked_words(&stick), "64 GB, locked with BitLocker.");

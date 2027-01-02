@@ -50,6 +50,14 @@ fn a_file_the_app_is_opened_with_takes_the_place_of_a_new_document() {
 }
 
 #[test]
+fn a_title_shows_a_box_for_a_letter_that_turns_text_around() {
+    let mut app = TestApp::new(app());
+    let _file = app.open_document("Trip\u{202e}gpj.letter", "Dear lake");
+    assert_eq!(titles(&mut app), ["Trip\u{25a1}gpj.letter"]);
+    assert_eq!(app.recent_documents(), ["Trip\u{202e}gpj.letter"]);
+}
+
+#[test]
 fn a_file_that_a_window_shows_opens_no_other() {
     let mut app = TestApp::new(app());
     let trip = app.open_document("Trip.letter", "Dear lake");
@@ -583,6 +591,21 @@ impl Component for Menued {
     }
 }
 
+/// The person writes, the file is saved, and they go back to what it was.
+#[test]
+fn an_earlier_version_is_chosen_in_the_file_menu() {
+    let mut app = TestApp::new(App::new("org.example.letters").documents(Menued));
+    let _trip = app.open_document("Trip.letter", "Dear lake");
+    write(&mut app, ", more");
+    app.advance(PAUSE);
+    app.settle();
+    app.click(Role::MenuItem, "File");
+    app.settle();
+    app.click(Role::MenuItem, "Revert to…");
+    app.settle();
+    app.expect(Role::Button, "Older");
+}
+
 #[test]
 fn the_file_menu_has_what_documents_are_done_with() {
     let mut app = TestApp::new(App::new("org.example.letters").documents(Menued));
@@ -687,6 +710,20 @@ fn a_menu_that_the_reader_opens_beside_the_title_s_sheet_is_about_the_window() {
     app.expect_none(Role::TextField, "Name");
     let items = app.find(Role::Menu, "").items();
     assert_eq!(items.len(), 11, "{items:?}");
+}
+
+#[test]
+fn the_file_menu_opens_the_earlier_versions() {
+    let mut app = TestApp::new(App::new("org.example.letters").documents(Menued));
+    let _trip = app.open_document("Trip.letter", "Dear lake");
+    app.click(Role::TextField, "Letter");
+    write(&mut app, "!");
+    app.advance(PAUSE);
+    app.click(Role::MenuItem, "File");
+    app.settle();
+    app.click(Role::MenuItem, "Revert to…");
+    app.settle();
+    button(&mut app, "Older");
 }
 
 #[test]

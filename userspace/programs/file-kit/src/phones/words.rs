@@ -3,10 +3,9 @@
 
 //! What a notice, a row and a window say of a phone or a camera.
 
+use dukui::format;
 use dukui::{Text, t};
 use file_work::phones::{Kind, Phone};
-
-use crate::names;
 
 /// What a person can do with a phone from its notice, its row and its menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,7 +73,7 @@ pub fn icon(kind: Kind) -> &'static str {
 /// The name of `phone`, as it may be shown.
 #[must_use]
 pub fn name(phone: &Phone) -> String {
-    names::shown(&phone.name).into_owned()
+    format::file_name(&phone.name).into_owned()
 }
 
 /// The notice for `phone`, whose photos were `counted` or are not yet.

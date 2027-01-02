@@ -1,0 +1,54 @@
+format = 1
+prefix = "monitor"
+owner = "component"
+
+[commands.pause]
+description = "Pauses a program of the person's own: it stands still and keeps all it has, until it goes on."
+args = [{ name = "program", type = "program-id" }]
+
+[commands.go-on]
+description = "Has a paused program go on."
+args = [{ name = "program", type = "program-id" }]
+
+[commands.show]
+flags = ["not-scriptable"]
+description = "Shows the window of a program."
+args = [{ name = "program", type = "program-id" }]
+
+[internal.choose]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.look]
+
+[internal.looked]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.window]
+args = [{ name = "0", type = "program-id" }, { name = "1", type = "u64" }, { name = "2", type = "bool" }]
+
+[internal.done]
+args = [{ name = "0", type = "program-id" }, { name = "1", type = "native" }]
+
+[queries.summary]
+flags = ["local"]
+description = "What slows this computer, in a sentence, and what its processor, memory, disk, network and sensors do now. It names no program."
+returns = "summary"
+
+[queries.programs]
+flags = ["sensitive", "local"]
+description = "The ten programs that use most, the first the most, with the number that pauses each. Programs of other people are one."
+returns = { type = "list", of = "told" }
+
+[types.program-id]
+type = "u32"
+
+[types.summary]
+fields = [{ name = "sentence", type = "string" }, { name = "more", type = "string" }, { name = "parts", type = "list", of = "told-part" }]
+
+[types.told]
+fields = [{ name = "program", type = "u32" }, { name = "name", type = "quoted" }, { name = "is-the-cause", type = "bool" }, { name = "uses", type = "string" }, { name = "processor", type = "string" }, { name = "memory", type = "string" }, { name = "paused", type = "bool" }, { name = "can-be-paused", type = "bool" }]
+
+[types.told-part]
+fields = [{ name = "part", type = "string" }, { name = "value", type = "string" }, { name = "more", type = "string" }]

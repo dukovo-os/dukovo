@@ -33,8 +33,8 @@ const GET_ATTRIBUTES: u32 = 0x5401;
 /// Sets the settings from a Termios at `buffer`, at once. From a `size`
 /// of at least LINUX_TERMIOS_SIZE but less than a Termios's, the first
 /// LINUX_TERMIOS_SIZE bytes are read, as Linux's TCSETS reads them: the
-/// special characters past the 19th stay, and both speeds become the one
-/// `cflag` names.
+/// special characters past the 19th stay, and the speeds become those
+/// `cflag` names, or stay where it names none (BOTHER).
 const SET_ATTRIBUTES: u32 = 0x5402;
 /// As SET_ATTRIBUTES, once what was written has been sent (as DRAIN
 /// waits).
@@ -42,6 +42,23 @@ const SET_ATTRIBUTES_DRAIN: u32 = 0x5403;
 /// As SET_ATTRIBUTES, once what was written has been sent, dropping the
 /// input not read yet.
 const SET_ATTRIBUTES_FLUSH: u32 = 0x5404;
+/// Reads the settings as Linux's TCGETS2 does, which newer C libraries
+/// for Linux ask a terminal with (radix-linux(7)): LINUX_TERMIOS2_SIZE
+/// bytes at `buffer`, Linux's kernel `struct termios2`. They are the
+/// LINUX_TERMIOS_SIZE bytes GET_ATTRIBUTES gives, then the input and the
+/// output speed as 32-bit numbers of bits per second.
+const GET_LINUX_ATTRIBUTES: u32 = 0x802c542a;
+/// Sets the settings from the record GET_LINUX_ATTRIBUTES gives, at once,
+/// as Linux's TCSETS2 does: the special characters past the 19th stay. A
+/// speed is the one `cflag` names, and the record's number where `cflag`
+/// names none (BOTHER), so that a line takes any speed.
+const SET_LINUX_ATTRIBUTES: u32 = 0x402c542b;
+/// As SET_LINUX_ATTRIBUTES, once what was written has been sent (as DRAIN
+/// waits): Linux's TCSETSW2.
+const SET_LINUX_ATTRIBUTES_DRAIN: u32 = 0x402c542c;
+/// As SET_LINUX_ATTRIBUTES, once what was written has been sent, dropping
+/// the input not read yet: Linux's TCSETSF2.
+const SET_LINUX_ATTRIBUTES_FLUSH: u32 = 0x402c542d;
 /// Waits until what was written has been sent: POSIX's `tcdrain`, and
 /// Linux's TCSBRK, whose break it does not send; `argument` is ignored.
 /// On a serial line, until its driver has handed all of it to the port,
@@ -94,6 +111,9 @@ const LINE_NAME_SIZE: u32 = 16;
 /// The bytes of Linux's kernel `struct termios`, which a Linux program's
 /// TCGETS and TCSETS move: a Termios up to its 19th special character.
 const LINUX_TERMIOS_SIZE: u32 = 36;
+/// The bytes of Linux's kernel `struct termios2`, which TCGETS2 and
+/// TCSETS2 move: its `struct termios`, then the input and output speed.
+const LINUX_TERMIOS2_SIZE: u32 = 44;
 
 /// The number of `c_cc` entries.
 const NCCS: u32 = 32;
@@ -192,9 +212,10 @@ struct Termios {
     /// Zero.
     pad: [u8; 3];
     /// The input speed (Linux's B38400 by default; a pseudo-terminal has
-    /// none of its own).
+    /// none of its own): a code as `cflag` holds it, or bits per second
+    /// where `cflag` says BOTHER.
     ispeed: u32;
-    /// The output speed.
+    /// The output speed, in the same form.
     ospeed: u32;
 }
 

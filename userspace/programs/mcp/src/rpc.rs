@@ -43,6 +43,8 @@ pub const MISSING_CAPABILITY: i64 = -32021;
 pub const UNSUPPORTED_VERSION: i64 = -32022;
 /// There is no such resource, as the revisions before 2026-07-28 say it.
 pub const NO_RESOURCE: i64 = -32002;
+/// The server answers nothing, for a reason of its own, which the words say.
+pub const REFUSED: i64 = -32000;
 
 /// The ID a client gave a request, which its answer carries back.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -206,6 +208,11 @@ impl Error {
                 400,
             )
         }
+    }
+
+    /// The server answers nothing, whatever is asked: `why` says it.
+    pub fn refused(why: impl Into<String>) -> Error {
+        Error::new(REFUSED, why, 403)
     }
 
     /// The same error, answered with `status`.

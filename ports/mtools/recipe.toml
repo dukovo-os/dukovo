@@ -1,0 +1,62 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# mtools (ADR 1440), which reads and writes the files of MS-DOS disks,
+# FAT filesystems, without mounting them: in an image file, named with
+# -i, or on a disk. ob fills the EFI partition of an image with it. A
+# bundle of the Dukovo catalog, not of the image (ADR 0370), of one
+# program, mtools, which is each of its commands by the name it is run
+# by: mcopy, mdir, mformat and the rest are aliases of it.
+# The release archive holds the configure script and the manual pages,
+# so that neither Autoconf nor Texinfo is needed to build it. floppyd,
+# which serves a floppy drive to another computer, and the scripts that
+# unpack archives onto a disk are left out.
+# Its commands run with the access of whoever runs them, as command-line
+# tools do.
+name = "mtools"
+version = "4.0.51"
+summary = "mtools, which reads and writes files on MS-DOS disks"
+license = "GPL-3.0-or-later"
+homepage = "https://www.gnu.org/software/mtools/"
+depends = ["mlibc"]
+notices = ["COPYING"]
+
+[source]
+url = "https://ftp.gnu.org/gnu/mtools/mtools-4.0.51.tar.gz"
+sha256 = "368d0b601724513f14feed232c4deba0cf24167fdab58dd5eb3f5938e42fb817"
+mirrors = ["https://mirrors.kernel.org/gnu/mtools/mtools-4.0.51.tar.gz"]
+
+[upstream]
+none = "mtools is developed in no public repository"
+
+[bundle]
+id = "org.gnu.mtools"
+name = "mtools"
+commands = ["mtools"]
+links = ["mlibc"]
+
+[bundle.aliases]
+mattrib = "mtools"
+mbadblocks = "mtools"
+mcat = "mtools"
+mcd = "mtools"
+mcopy = "mtools"
+mdel = "mtools"
+mdeltree = "mtools"
+mdir = "mtools"
+mdoctorfat = "mtools"
+mdu = "mtools"
+mformat = "mtools"
+minfo = "mtools"
+mlabel = "mtools"
+mmd = "mtools"
+mmount = "mtools"
+mmove = "mtools"
+mpartition = "mtools"
+mrd = "mtools"
+mren = "mtools"
+mshortname = "mtools"
+mshowfat = "mtools"
+mtoolstest = "mtools"
+mtype = "mtools"
+mzip = "mtools"

@@ -85,6 +85,10 @@ const SHARDS: usize = 16;
 /// a context of its own.
 const RASTER: u16 = 256;
 
+/// How far the letters of a slanted font lean to the right for each pixel
+/// they are high: 12 degrees, as the italics of the interface's font do.
+const LEAN: f64 = 0.2126;
+
 /// FreeType's default LCD filter: a five-tap filter over the stripes,
 /// summing to 256, which keeps color fringes faint.
 const LCD_FILTER: [u32; 5] = [8, 77, 86, 77, 8];
@@ -105,6 +109,8 @@ struct FontInner {
     bounds: [i16; 4],
     /// Whether the face has a `COLR` table, so that a glyph may paint in color.
     has_colr: bool,
+    /// Whether its letters lean, which the face has not drawn so.
+    slanted: bool,
     /// What each glyph asked about so far paints as: the paint graph is
     /// walked once for a glyph, not at every placement.
     paints: RwLock<HashMap<u32, Paint>>,
@@ -178,11 +184,36 @@ impl Font {
                 units_per_em,
                 bounds,
                 has_colr,
+                slanted: false,
                 paints: RwLock::default(),
                 #[cfg(test)]
                 walks: AtomicU64::new(0),
             }),
         })
+    }
+
+    /// The same face with its letters leaning to the right, which stand for
+    /// the italics of a family that has none. It is a font of its own.
+    ///
+    /// # Panics
+    ///
+    /// Never: the face was read once.
+    #[must_use]
+    pub fn slanted(&self) -> Font {
+        let mut font = Font::new(Arc::clone(&self.inner.data), self.inner.index)
+            .expect("the face was read when the upright font was made");
+        if let Some(inner) = Arc::get_mut(&mut font.inner) {
+            inner.slanted = true;
+        }
+        font
+    }
+
+    /// `outline`, with y down, as the font draws it.
+    fn leaned(&self, mut outline: BezPath) -> BezPath {
+        if self.inner.slanted {
+            outline.apply_affine(Affine::new([1.0, 0.0, -LEAN, 1.0, 0.0, 0.0]));
+        }
+        outline
     }
 
     /// The file it is in, and which face of it, for a page that holds the
@@ -196,6 +227,12 @@ impl Font {
     #[must_use]
     pub fn number(&self) -> u64 {
         self.inner.id
+    }
+
+    /// Whether it has a glyph for `character`.
+    #[must_use]
+    pub fn has(&self, character: char) -> bool {
+        self.face().charmap().map(character).is_some_and(|glyph| glyph != GlyphId::NOTDEF)
     }
 
     /// Whether `glyph` is painted in colors of its own.
@@ -852,7 +889,7 @@ impl GlyphCache {
                 )
             }
         };
-        drawn.ok().map(|_| pen.0)
+        drawn.ok().map(|_| font.leaned(pen.0))
     }
 
     /// A reset context and its resources for drawing `width` by `height`
@@ -1077,7 +1114,7 @@ pub(crate) fn outline_path(font: &Font, glyph: u32, size: f32, coords: &[i16]) -
     outline
         .draw(DrawSettings::unhinted(Size::new(size), LocationRef::new(&location)), &mut pen)
         .ok()?;
-    Some(pen.0)
+    Some(font.leaned(pen.0))
 }
 
 #[cfg(test)]

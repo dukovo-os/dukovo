@@ -184,8 +184,11 @@ Real-time signals queue with their values, up to 1,024 per process
 (what *RLIMIT_SIGPENDING* says), and are taken lowest number first and
 in order within a number. *kill* may signal the caller, its descendants and the
 processes that act for the same user and share its session or its resource
-domain, which a service's processes do, as do the processes of the
-sign-ins authd starts (EPERM otherwise, ADR 0526);
+domain, which a service's processes do, as do the processes of a
+person's sign-ins (EPERM otherwise, ADR 0526). An app's processes signal
+only those of the same run of it, and a person's other programs may signal
+them; to an app every other call that takes a process's number, such as
+*getpgid* and *getpriority*, answers ESRCH for the others (ADR 1481);
 *kill(-1, ...)* signals all of those but the caller and process 1.
 Tracing (*rtrace*(1)) reaches only the caller's descendants, as Linux's
 Yama has it at level 1 (ADR 0214).
@@ -807,7 +810,8 @@ appends reads the end of the file just before it writes (ADR 0497).
 
 *prlimit* reads and sets the limits of any process the caller may
 signal, which is what *kill* needs (EPERM otherwise, and ESRCH for a
-process that is not there). Another process's *RLIMIT_NOFILE* can be
+process that is not there, or for an app one that is not of the same run
+of it). Another process's *RLIMIT_NOFILE* can be
 read and not set (EPERM): the C library keeps that limit in the process
 itself. *sched_getaffinity* and *sched_setaffinity* of a negative
 number are ESRCH.

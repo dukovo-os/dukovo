@@ -80,10 +80,15 @@ pub fn stage(stage: &Stage<'_>, folder: &Path, say: &dyn Fn(&Finding)) -> Result
     if let Some(program) = stage.program {
         let installed = folder.join("bin").join(project.program());
         copy(program, &installed)?;
-        make_program(&installed)?;
+        set_mode(&installed, 0o755)?;
     }
     for (to, from) in &files {
         copy(&project.folder.join(from), &folder.join(to))?;
+        // Files from Windows and from many archives are marked as programs,
+        // which nothing in a bundle of fonts may be.
+        if project.bundle.fonts.is_some() {
+            set_mode(&folder.join(to), 0o644)?;
+        }
     }
     if let Some(text) = stage.licenses {
         write(&folder.join(LICENSES), text)?;
@@ -487,10 +492,20 @@ pub fn own_files(project: &Project) -> Result<BTreeMap<String, PathBuf>, Wrong> 
         }
         tree(&project.folder, name, &mut files)?;
     }
+    if let Some(name) = &bundle.fonts {
+        if !is_there(&project.folder, Path::new(name), std::fs::Metadata::is_dir)? {
+            let wrong = Wrong::new(FILE, format!("the project has no folder `{name}`"));
+            return Err(wrong.at(bundle.at("fonts.folder")));
+        }
+        tree(&project.folder, name, &mut files)?;
+        // The signing makes it of the fonts there are.
+        files.remove(&format!("{name}/{}", dkv::fonts::INDEX));
+    }
     let holds = |folder: &str| {
         files.keys().any(|path| path.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/')))
     };
     if bundle.kind == Kind::Files
+        && bundle.fonts.is_none()
         && !holds(SKILLS)
         && !bundle.folders.iter().any(|folder| holds(folder))
     {
@@ -503,6 +518,30 @@ pub fn own_files(project: &Project) -> Result<BTreeMap<String, PathBuf>, Wrong> 
         files.insert(ROLLOVER.to_string(), PathBuf::from(ROLLOVER));
     }
     Ok(files)
+}
+
+/// All that is wrong with the fonts of `project`, whose bundle has `manifest`
+/// and takes `files` ([`own_files`]) from it: what keeps it from being signed,
+/// by the project's own files. A bundle that brings none has nothing wrong.
+#[must_use]
+pub fn wrong_fonts(
+    project: &Project,
+    manifest: &Manifest,
+    files: &BTreeMap<String, PathBuf>,
+) -> Vec<Wrong> {
+    let size =
+        |from: &PathBuf| std::fs::metadata(project.folder.join(from)).map_or(0, |file| file.len());
+    // No mode is looked at, since the bundle's copies are given theirs.
+    let listed: Vec<_> = files.iter().map(|(to, from)| (to.clone(), size(from), false)).collect();
+    let read = |to: &str| {
+        std::fs::read(project.folder.join(&files[to])).map_err(|why| format!("not read: {why}"))
+    };
+    let flaws = dkv::fonts::index_of(manifest, &listed, &read).err().unwrap_or_default();
+    let of = |flaw: dkv::fonts::Flaw| {
+        let file = files.get(&flaw.file).cloned().unwrap_or_else(|| flaw.file.into());
+        Wrong::new(file, flaw.why)
+    };
+    flaws.into_iter().map(of).collect()
 }
 
 /// Whether `path`, below the folder `root`, is there and `is` what it should
@@ -552,16 +591,16 @@ fn copy(from: &Path, to: &Path) -> Result<()> {
         .context(|| format!("copying {} to {}", from.display(), to.display()))
 }
 
-/// Gives the program at `path` the mode of one, where files have modes.
-fn make_program(path: &Path) -> Result<()> {
+/// Gives the file at `path` the mode `mode`, where files have modes.
+fn set_mode(path: &Path, mode: u32) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
             .context(|| format!("writing {}", path.display()))?;
     }
     #[cfg(not(unix))]
-    let _ = path;
+    let _ = (path, mode);
     Ok(())
 }
 
@@ -771,6 +810,64 @@ mod tests {
         std::fs::create_dir_all(folder.0.join("skills/tally")).unwrap();
         std::fs::write(folder.0.join("skills/tally/SKILL.md"), "1").unwrap();
         assert!(own_files(&write("")).is_ok());
+    }
+
+    /// A project in `folder` that brings the test font for every program.
+    fn fonts(folder: &Path) -> Project {
+        let bundle = "id = \"org.example.fonts\"\nname = \"Fonts\"\nkind = \"files\"\n\
+                      sdk = \"1.1\"\nversion = \"1.0.0\"\nlicense = \"OFL-1.1\"\n\
+                      [fonts]\nfolder = \"fonts\"\n";
+        std::fs::write(folder.join(FILE), bundle).unwrap();
+        std::fs::create_dir_all(folder.join("fonts")).unwrap();
+        let font = include_bytes!("../../../dukui/dukui-render/testdata/NotoSans-Ascii.ttf");
+        std::fs::write(folder.join("fonts/Sans.ttf"), font).unwrap();
+        std::fs::write(folder.join("fonts/OFL.txt"), "SIL OPEN FONT LICENSE\n").unwrap();
+        Project::read(folder).unwrap()
+    }
+
+    #[test]
+    fn a_bundle_of_fonts_is_made_of_its_folder_and_signed_with_an_index() {
+        let folder = scratch("fonts");
+        let project = fonts(&folder.0);
+        std::fs::write(folder.0.join("fonts/index"), "an old one").unwrap();
+        set_mode(&folder.0.join("fonts/Sans.ttf"), 0o755).unwrap();
+        let made = Stage {
+            project: &project,
+            program: None,
+            icons: &folder.0,
+            defaults: &defaults(),
+            licenses: None,
+        };
+        let out = folder.0.join("out");
+        let manifest = stage(&made, &out, &|_| {}).unwrap();
+        let manifest = dkv::signed::parse_manifest(manifest.as_bytes()).unwrap();
+        assert_eq!(manifest.fonts(), Some("fonts"));
+        assert!(!out.join("fonts/index").exists());
+        assert_eq!(wrong_fonts(&project, &manifest, &own_files(&project).unwrap()), []);
+        let mut random = [3; 40];
+        random[0] = 4;
+        let key = dkv::minisign::SecretKey::generate(&random).unwrap();
+        dkv::signed::sign_folder(&out, &key, 0, "2026-12-28T00:00:00Z").unwrap();
+        let mut file = Vec::new();
+        dkv::signed::pack_by_content(&out, &mut file).unwrap();
+        dkv::signed::check_archive(&file[..]).unwrap();
+    }
+
+    #[test]
+    fn what_is_wrong_with_fonts_is_told_by_the_file_of_the_project() {
+        let folder = scratch("fonts-wrong");
+        let project = fonts(&folder.0);
+        std::fs::write(folder.0.join("fonts/Web.woff2"), "wOF2").unwrap();
+        std::fs::write(folder.0.join("fonts/Cut.otf"), "OTTO").unwrap();
+        let manifest = manifest(&project, &defaults(), None, &|_| {}).unwrap();
+        let manifest = dkv::signed::parse_manifest(manifest.as_bytes()).unwrap();
+        let wrongs = wrong_fonts(&project, &manifest, &own_files(&project).unwrap());
+        let mut named: Vec<_> = wrongs.iter().map(|wrong| wrong.file.to_str().unwrap()).collect();
+        named.sort_unstable();
+        assert_eq!(named, ["fonts/Cut.otf", "fonts/Web.woff2"], "{wrongs:?}");
+        std::fs::remove_dir_all(folder.0.join("fonts")).unwrap();
+        let wrong = own_files(&project).unwrap_err();
+        assert_eq!(wrong.at, Some(project.bundle.at("fonts.folder")), "{wrong:?}");
     }
 
     #[test]

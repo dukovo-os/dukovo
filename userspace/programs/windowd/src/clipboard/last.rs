@@ -6,9 +6,10 @@
 //! ends and has the person's history of copies, so what it is never to have
 //! is held back here, and not left to it.
 //!
-//! Two kinds of copies are hidden from it, down to what they could be read
-//! as: an elevated program's, and one that its program marked as a secret,
-//! as password managers do ([`SECRET_HINT`]).
+//! Three kinds of copies are hidden from it, down to what they could be read
+//! as: an elevated program's, one that its program marked as a secret, as
+//! password managers do ([`SECRET_HINT`]), and a text that an AI client put
+//! there, which would lose the mark that says so.
 //!
 //! Of the other copies it is told the kinds of data that any program is
 //! told ([`super::kinds`]): it offers what it keeps in its own name, so what
@@ -83,7 +84,8 @@ pub enum Last {
 impl Copied {
     /// Whether desktopd is told no more of it than that it is there.
     fn hidden(&self) -> bool {
-        self.by.elevated() || self.source.secret()
+        let of_client = matches!(self.source, Source::OfClient { .. });
+        self.by.elevated() || self.source.secret() || of_client
     }
 
     /// The kinds of data it has that desktopd is told of.

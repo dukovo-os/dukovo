@@ -327,6 +327,32 @@ impl Shell {
         Ok(status)
     }
 
+    /// The list of `list &`, in its child. What a loop or a group that is
+    /// all of it is redirected to stays so, as in bash: a copy kept to put
+    /// back would hold open what the child was started with, such as the pipe
+    /// of a `$( ... )` around it.
+    fn run_async_list(&mut self, list: &AndOr) -> Res {
+        if !list.rest.is_empty() {
+            return self.run_and_or(list);
+        }
+        let first = &list.first;
+        if !first.bang
+            && first.time.is_none()
+            && let [Command::Compound(compound, redirects)] = first.commands.as_slice()
+            && !redirects.is_empty()
+        {
+            self.lineno = self.report_line;
+            if let Err(error) = self.redirect(redirects, Scope::Child) {
+                return error.map_or(Ok(1), Err);
+            }
+            return match &**compound {
+                CompoundCommand::Subshell(program, _) => self.run_program_last(program),
+                _ => self.run_compound(compound),
+            };
+        }
+        self.run_pipeline_last(first)
+    }
+
     /// `list &`: in a child, which the shell does not wait for.
     fn run_async(&mut self, list: &AndOr) -> Res {
         let monitor = self.opts.monitor;
@@ -344,11 +370,7 @@ impl Shell {
                     sys::close(null);
                 }
             }
-            let result = if list.rest.is_empty() {
-                self.run_pipeline_last(&list.first)
-            } else {
-                self.run_and_or(list)
-            };
+            let result = self.run_async_list(list);
             self.exit_child(result);
         }
         self.last_bg = Some(pid);

@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The desktop as AI clients know it (actionsd(8), ADR 1271). The window server
+# starts it with the session and hands it their calls, so nothing lists it or
+# starts it by name.
+id = "desktop"
+name = "The desktop"
+summary = "Windows, desktops, apps, quick settings and notifications"
+program = "/system/commands/desktopd"
+icon = "icons/desktop.svg"
+listed = false
+starts = false
+app = "org.dukovo.desktop"

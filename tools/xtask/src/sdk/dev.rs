@@ -18,7 +18,14 @@ use crate::{Context, Ctx, Error, Result, developer, image, licenses, ports, user
 
 /// The ports whose fonts the desktop's look needs, each in the folder of
 /// its name below the system's fonts.
-const FONTS: [&str; 2] = ["jetbrains-mono", "noto-sans"];
+const FONTS: [&str; 6] = [
+    "jetbrains-mono",
+    "noto-color-emoji",
+    "noto-sans",
+    "noto-sans-math",
+    "noto-sans-symbols",
+    "noto-sans-symbols-2",
+];
 
 /// The port of the time zones.
 const ZONES: &str = "tzdata";

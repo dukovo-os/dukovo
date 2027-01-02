@@ -891,7 +891,7 @@ static void settings_pages(void) {
 	// Between a page's name and its title is as much room as the longest name takes.
 	CONTAINS("\nsuper-menu  ", "/bin/settings", "--list");
 	CONTAINS("  Super menu\n", "/bin/settings", "--list");
-	RUN_WITH(2, "", "", 0, "/bin/settings", "no-such-page");
+	RUN_WITH(2, "", "", 0, "/bin/settings", "No Page");
 }
 
 int main(void) {

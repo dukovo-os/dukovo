@@ -596,7 +596,7 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
                 step("Packing the catalog's bundles, for the lab's service bundle tests");
                 // Without the Python applications', which are built on the
                 // wheels (ADR 0936): those `./ob ports` packed are used.
-                crate::ports::build_and_pack(ctx, &[], crate::ports::PythonApps::LeftOut)
+                crate::ports::build_and_pack(ctx, &[], crate::ports::PortSet::BASE)
                     .map(|_| crate::bundles::dir(ctx))
                     .map_err(|e| e.to_string())
             };

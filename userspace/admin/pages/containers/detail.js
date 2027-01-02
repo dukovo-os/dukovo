@@ -209,7 +209,7 @@ export async function show(view, { owner, name }) {
         content.hidden = true;
         follower?.stop();
         followed = null;
-        fill(podman, podmanWords(error, view.session));
+        fill(podman, podmanWords(error, view, owner.key));
       } else if (!failed) {
         // What is drawn stays while the server does not answer.
         failed = true;

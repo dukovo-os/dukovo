@@ -250,9 +250,11 @@ fn between(stage: &Stage, at: Instant) -> Result<(Reading, Passed), String> {
 }
 
 /// Whether nothing of the apps, the window server and the desktop ran in
-/// `passed`.
+/// `passed`, but for a thread that ended for want of work: a pool lets one go
+/// that had none for a while. One that did some would have been started, or
+/// woken, by a thread that is still there.
 fn still(passed: &Passed) -> Result<(), String> {
-    if passed.wakes == 0 && passed.window.is_zero() {
+    if passed.wakes == 0 && passed.threads.is_empty() {
         return Ok(());
     }
     let names: Vec<&str> = passed.threads.iter().map(|ran| ran.name.as_str()).collect();
@@ -381,6 +383,14 @@ mod tests {
         };
         assert!(still(&ran).unwrap_err().starts_with("render woke 2 times 35s after"));
         assert!(still(&Passed { wakes: 1, ..Passed::default() }).is_err());
+    }
+
+    #[test]
+    fn a_pools_thread_that_ends_for_want_of_work_is_no_row_that_still_runs() {
+        let (all, left) =
+            ([(1, "speed-notes", 5, 8), (2, "blocking", 9, 3)], [(1, "speed-notes", 5, 8)]);
+        let (near, end) = (reading(20, 0, 14, 11, &all), reading(21, 0, 15, 8, &left));
+        assert_eq!(still(&end.since(&near)), Ok(()));
     }
 
     #[test]

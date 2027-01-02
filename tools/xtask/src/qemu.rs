@@ -449,6 +449,7 @@ pub fn run_command(ctx: &Ctx, args: &mut Args) -> Result<()> {
         cmdline: args.value("--cmdline")?,
         microcode: args.value("--microcode")?,
         disk_check: None,
+        tests: true,
         account: None,
         lab: None,
         release: None,

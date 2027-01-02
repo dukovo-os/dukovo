@@ -526,6 +526,24 @@ fn seeds(actions: &[&'static dyn Registered]) -> Vec<Seed> {
         Seed::new("unlock options", "POST", "/api/1/unlock/passkey/options", Some(json!({}))),
         Seed::new("extend", "POST", "/api/1/unlock/extend", Some(json!({}))),
         Seed::new(
+            "permission question",
+            "POST",
+            "/api/1/permissions/question",
+            Some(super::permission_of("mine", "org.example.app")),
+        ),
+        Seed::new(
+            "permission answer",
+            "POST",
+            "/api/1/permissions/answer",
+            Some(super::yes("machine", json!({ "kind": "code", "code": "123456" }))),
+        ),
+        Seed::new(
+            "permission options",
+            "POST",
+            "/api/1/permissions/passkey/options",
+            Some(super::yes("mine", json!({ "kind": "password", "password": "right" }))),
+        ),
+        Seed::new(
             "app begin",
             "POST",
             "/api/1/account/second-step/app/begin",
@@ -1304,16 +1322,24 @@ fn known_id(id: &str, actions: &[&'static dyn Registered]) -> bool {
 
 /// Whether `answer` is a response of JSON-RPC 2.0 as MCP has it: the
 /// request's ID, and a result or an error with its code and its words,
-/// never both. Only what no request could be read from is answered without
-/// an ID, which JSON-RPC alone would have null.
-fn is_rpc_answer(answer: &Value) -> bool {
+/// never both. Only what no request could be read from, and a notification
+/// (`told`), which has none, are answered without an ID, which JSON-RPC
+/// alone would have null.
+fn is_rpc_answer(answer: &Value, told: bool) -> bool {
     let error = &answer["error"];
     let said = error["code"].is_i64() && error["message"].as_str().is_some_and(|m| !m.is_empty());
     let unread = matches!(error["code"].as_i64(), Some(-32700 | -32600));
     answer["jsonrpc"] == "2.0"
-        && answer.get("id").map_or(unread, |id| !id.is_null())
+        && answer.get("id").map_or(unread || told, |id| !id.is_null())
         && answer["result"].is_object() != error.is_object()
         && (said || !error.is_object())
+}
+
+/// Whether `body` is one notification: a message with no ID, which wants
+/// no answer but may be refused.
+fn is_notification(body: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(body)
+        .is_ok_and(|message| message["method"].is_string() && message.get("id").is_none())
 }
 
 /// The commands the messages of `body` may have the worker run for an MCP
@@ -1393,11 +1419,11 @@ fn mcp_broken(
     }
     match (got.status, json) {
         (200, Some(Value::Array(batch)))
-            if !batch.is_empty() && batch.iter().all(is_rpc_answer) =>
+            if !batch.is_empty() && batch.iter().all(|one| is_rpc_answer(one, false)) =>
         {
             None
         }
-        (200, Some(one)) if is_rpc_answer(one) => None,
+        (200, Some(one)) if is_rpc_answer(one, false) => None,
         (200, _) => Some("200 from the MCP server is no answer of JSON-RPC".into()),
         (202, _) if !got.body.is_empty() => Some("202 from the MCP server has a body".into()),
         _ => None,
@@ -1431,8 +1457,10 @@ fn broken(
         if head {
             None
         } else if mcp && json.as_ref().is_some_and(|json| json.get("jsonrpc").is_some()) {
-            let refused =
-                json.as_ref().is_some_and(|json| is_rpc_answer(json) && json["error"].is_object());
+            let told = is_notification(&sent.body);
+            let refused = json
+                .as_ref()
+                .is_some_and(|json| is_rpc_answer(json, told) && json["error"].is_object());
             if !refused {
                 return Some(format!("{} is no error of JSON-RPC: {body}", got.status));
             }

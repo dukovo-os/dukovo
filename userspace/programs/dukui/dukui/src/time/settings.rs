@@ -106,6 +106,8 @@ pub struct TimeSettings {
     zone: TimeZone,
     measurement: Measurement,
     temperature: Temperature,
+    /// Whether sizes of data count in steps of 1,024.
+    binary_sizes: bool,
 }
 
 impl TimeSettings {
@@ -144,6 +146,19 @@ impl TimeSettings {
     pub fn temperature(self) -> Temperature {
         self.temperature
     }
+
+    /// Whether the person counts sizes of data in steps of 1,024, as in
+    /// "1 MiB", and not of 1,000, as `format::bytes` and `format::file_size`
+    /// then do.
+    #[must_use]
+    pub fn binary_sizes(self) -> bool {
+        self.binary_sizes
+    }
+
+    /// How many of one unit of data make the next.
+    pub(crate) fn size_step(self) -> f64 {
+        if self.binary_sizes { 1024.0 } else { 1000.0 }
+    }
 }
 
 impl Default for TimeSettings {
@@ -164,6 +179,7 @@ const UNREPORTED: TimeSettings = TimeSettings {
     zone: TimeZone::UTC,
     measurement: Measurement::Metric,
     temperature: Temperature::Celsius,
+    binary_sizes: false,
 };
 
 /// What was last reported, for every thread of the process: a task off the
@@ -202,10 +218,10 @@ pub(crate) fn locale_and_extensions(formats: &str) -> (&str, &str) {
     (formats, "")
 }
 
-/// What the extensions of `formats` say of the clock, the week and the
-/// date: `hc` and `fw` of the locale extension `u`, and the order of a date
-/// for private use, after `x`, which has no key of its own there
-/// (dukovo-look(7)). What they leave out, or say in words not known here,
+/// What the extensions of `formats` say of the clock, the week, the date and
+/// sizes: `hc` and `fw` of the locale extension `u`, and for private use,
+/// after `x`, the order of a date and `kib` for sizes in steps of 1,024,
+/// which have no key of their own there (dukovo-look(7)). What they leave out, or say in words not known here,
 /// is as nothing is reported of it, but for a week: elsewhere than in the
 /// United States it is that of ISO 8601, which starts on Monday.
 fn extended(formats: &str) -> TimeSettings {
@@ -225,6 +241,7 @@ fn extended(formats: &str) -> TimeSettings {
             ("x", _, "mdy") => settings.date_order = Some(DateOrder::Month),
             ("x", _, "dmy") => settings.date_order = Some(DateOrder::Day),
             ("x", _, "ymd") => settings.date_order = Some(DateOrder::Year),
+            ("x", _, "kib") => settings.binary_sizes = true,
             ("u", _, part) if part.len() == 2 => part.clone_into(&mut key),
             ("u", "hc", "h11" | "h12") => settings.hour_cycle = HourCycle::H12,
             ("u", "hc", "h23" | "h24") => settings.hour_cycle = HourCycle::H23,
@@ -343,6 +360,8 @@ pub fn time_settings() -> TimeSettings {
 struct ForTest {
     zone: Option<TimeZone>,
     hour_cycle: Option<HourCycle>,
+    units: Option<(Measurement, Temperature)>,
+    binary_sizes: Option<bool>,
     #[cfg(test)]
     first_day: Option<Weekday>,
 }
@@ -350,7 +369,12 @@ struct ForTest {
 #[cfg(any(test, feature = "testing"))]
 impl ForTest {
     fn over(self, settings: TimeSettings) -> TimeSettings {
+        let own = (settings.measurement, settings.temperature);
+        let (measurement, temperature) = self.units.unwrap_or(own);
         TimeSettings {
+            measurement,
+            temperature,
+            binary_sizes: self.binary_sizes.unwrap_or(settings.binary_sizes),
             zone: self.zone.unwrap_or(settings.zone),
             hour_cycle: self.hour_cycle.unwrap_or(settings.hour_cycle),
             #[cfg(test)]
@@ -466,6 +490,19 @@ pub(crate) fn set_hour_cycle_for_test(hour_cycle: HourCycle) {
     FOR_TEST.set(ForTest { hour_cycle: Some(hour_cycle), ..FOR_TEST.get() });
 }
 
+/// Sets the units of measurement and of temperature a test sees on this
+/// thread.
+#[cfg(any(test, feature = "testing"))]
+pub(crate) fn set_units_for_test(measurement: Measurement, temperature: Temperature) {
+    FOR_TEST.set(ForTest { units: Some((measurement, temperature)), ..FOR_TEST.get() });
+}
+
+/// Sets whether a test sees sizes in steps of 1,024 on this thread.
+#[cfg(any(test, feature = "testing"))]
+pub(crate) fn set_binary_sizes_for_test(binary: bool) {
+    FOR_TEST.set(ForTest { binary_sizes: Some(binary), ..FOR_TEST.get() });
+}
+
 crate::recording::kept::own_variants!(HourCycle { H12, H23 });
 crate::recording::kept::own_variants!(Measurement { Metric, Us, Uk });
 crate::recording::kept::own_variants!(Temperature { Celsius, Fahrenheit });
@@ -485,5 +522,6 @@ crate::recording::kept::own_record!(TimeSettings {
     date_order,
     zone,
     measurement,
-    temperature
+    temperature,
+    binary_sizes
 });

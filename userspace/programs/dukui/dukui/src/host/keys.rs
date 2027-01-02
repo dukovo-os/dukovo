@@ -59,7 +59,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
-use dukui_platform::{Key, KeyEvent as PlatformKey, Named, Platform, WindowId};
+use dukui_platform::{Key, KeyEvent as PlatformKey, Named, Platform, TabAct, WindowId};
 
 use super::input::Lent;
 use super::windows::AppAsk;
@@ -159,6 +159,7 @@ pub(super) enum Own {
     Redo,
     Palette,
     ShowShortcuts,
+    Help,
     Quit,
     NewWindow,
     Preferences,
@@ -167,14 +168,20 @@ pub(super) enum Own {
     FullScreen,
     /// Offered once a newer version is installed.
     Restart,
+    NewTab,
+    ShowNextTab,
+    ShowPreviousTab,
+    MoveTab,
+    MergeWindows,
 }
 
 impl Own {
-    const ALL: [(Own, &'static str); 11] = [
+    const ALL: [(Own, &'static str); 17] = [
         (Own::Undo, "edit.undo"),
         (Own::Redo, "edit.redo"),
         (Own::Palette, keymap::PALETTE),
         (Own::ShowShortcuts, "app.show-shortcuts"),
+        (Own::Help, "app.help"),
         (Own::Quit, "app.quit"),
         (Own::NewWindow, "app.new-window"),
         (Own::Preferences, "app.preferences"),
@@ -182,6 +189,11 @@ impl Own {
         (Own::Close, "app.close"),
         (Own::FullScreen, "view.full-screen"),
         (Own::Restart, "app.restart"),
+        (Own::NewTab, "window.new-tab"),
+        (Own::ShowNextTab, "window.show-next-tab"),
+        (Own::ShowPreviousTab, "window.show-previous-tab"),
+        (Own::MoveTab, "window.move-tab-to-new-window"),
+        (Own::MergeWindows, "window.merge-all-windows"),
     ];
 
     /// The ID of the command in the keymap.
@@ -193,6 +205,8 @@ impl Own {
 /// A command a key may reach, with every sequence that reaches it.
 pub(super) struct Reachable {
     pub(super) keys: Vec<Vec<Shortcut>>,
+    /// Whether the person chose the keys.
+    pub(super) given: bool,
     pub(super) reached: Reached,
 }
 
@@ -307,6 +321,7 @@ impl WindowHost {
         let begins = key.pressed && !is_modifier(&key.key);
         if begins {
             self.tip_typed(app);
+            self.let_lists_go(self.tree.focus().map(<[usize]>::to_vec).as_deref());
         }
         let plain = !(key.modifiers.control || key.modifiers.alt || key.modifiers.logo);
         if key.pressed
@@ -699,7 +714,13 @@ impl WindowHost {
     /// a sequence's first chord. Returns whether the key was taken.
     fn shortcut<P: Platform>(&mut self, app: &mut Common<P>, key: &PlatformKey) -> bool {
         let Some(view) = self.view.clone() else { return false };
-        let reachable = self.reachable(app, &view);
+        let mut reachable = self.reachable(app, &view);
+        // A key that the person gave a command is that one's, however near
+        // another is that the app gave the same. What is typed into keeps the
+        // keys that edit it.
+        let first =
+            |found: &Reachable| found.given || matches!(found.reached, Reached::Standard(..));
+        reachable.sort_by_key(|found| !first(found));
         let Some(begun) = self.keys.pending.take() else {
             // The Paste key is every key that pastes, whatever the person
             // bound to that.
@@ -830,6 +851,7 @@ impl WindowHost {
             .into_iter()
             .map(|(standard, state)| Reachable {
                 keys: keymap.style_keys(standard.id()),
+                given: keymap.is_given(standard.id(), None),
                 reached: Reached::Standard(standard, state),
             })
             .collect();
@@ -859,6 +881,7 @@ impl WindowHost {
         }
         reachable.extend(held.iter().map(|(path, act)| Reachable {
             keys: command_keys(keymap, &*act.command, act.command.attributes().shortcuts),
+            given: is_given(keymap, &*act.command),
             reached: Reached::Act(path.clone(), act.clone()),
         }));
         // In a surface that holds the keys, the components and models
@@ -871,13 +894,15 @@ impl WindowHost {
         for (to, keyed) in keyed {
             let reached = match keyed.make {
                 ErasedMake::Whole(command) => {
-                    let keys = if keyed.keys == command.attributes().shortcuts {
-                        command_keys(keymap, &*command, keyed.keys)
+                    let (keys, given) = if keyed.keys == command.attributes().shortcuts {
+                        let keys = command_keys(keymap, &*command, keyed.keys);
+                        (keys, is_given(keymap, &*command))
                     } else {
-                        written(keyed.keys)
+                        (written(keyed.keys), false)
                     };
                     reachable.push(Reachable {
                         keys,
+                        given,
                         reached: Reached::Keyed(to, command.clone_command()),
                     });
                     continue;
@@ -890,7 +915,7 @@ impl WindowHost {
                 }
             };
             if let Some(reached) = reached {
-                reachable.push(Reachable { keys: written(keyed.keys), reached });
+                reachable.push(Reachable { keys: written(keyed.keys), given: false, reached });
             }
         }
         let dialog = scope.is_some_and(|scope| self.surfaces.is_dialog(scope));
@@ -907,16 +932,21 @@ impl WindowHost {
                 Own::Undo | Own::Redo | Own::Close if self.panel.is_some() => scope.is_none(),
                 _ if self.panel.is_some() => false,
                 Own::Palette | Own::ShowShortcuts => scope.is_none() || dialog,
+                Own::Help => (scope.is_none() || dialog) && self.help_page().is_some(),
                 Own::NewWindow => scope.is_none() && app.new_window,
                 Own::Preferences => scope.is_none() && app.preferences,
                 Own::Restart => scope.is_none() && app.notices.installed(),
+                Own::NewTab => scope.is_none() && self.tabs.makes(),
+                Own::ShowNextTab | Own::ShowPreviousTab | Own::MoveTab | Own::MergeWindows => {
+                    scope.is_none() && self.tabs.may_share(app.new_window)
+                }
                 Own::Undo | Own::Redo | Own::Quit | Own::About | Own::Close | Own::FullScreen => {
                     scope.is_none()
                 }
             };
             if reaches {
-                reachable
-                    .push(Reachable { keys: keymap.style_keys(id), reached: Reached::Own(own) });
+                let (keys, given) = (keymap.style_keys(id), keymap.is_given(id, None));
+                reachable.push(Reachable { keys, given, reached: Reached::Own(own) });
             }
         }
         reachable
@@ -955,10 +985,12 @@ impl WindowHost {
                     self.send_to(app, to, command);
                 }
             }
+            Reached::Own(own) if self.refused(&self.tabs.state_of(own)) => {}
             Reached::Own(Own::Undo) => self.replay(app, false),
             Reached::Own(Own::Redo) => self.replay(app, true),
             Reached::Own(Own::Palette) => self.open_palette(app),
             Reached::Own(Own::ShowShortcuts) => self.show_shortcuts(app),
+            Reached::Own(Own::Help) => self.open_help(app),
             Reached::Own(Own::Quit) => app.asks.push(AppAsk::Quit),
             Reached::Own(Own::NewWindow) => app.asks.push(AppAsk::NewWindow),
             Reached::Own(Own::Preferences) => app.asks.push(AppAsk::Preferences),
@@ -966,6 +998,11 @@ impl WindowHost {
             Reached::Own(Own::Close) => self.ask_close(app),
             Reached::Own(Own::FullScreen) => self.toggle_full_screen(app),
             Reached::Own(Own::Restart) => app.asks.push(AppAsk::Restart),
+            Reached::Own(Own::NewTab) => app.asks.push(AppAsk::NewTab(self.public)),
+            Reached::Own(Own::ShowNextTab) => self.act_on_tabs(app, TabAct::ShowNext),
+            Reached::Own(Own::ShowPreviousTab) => self.act_on_tabs(app, TabAct::ShowPrevious),
+            Reached::Own(Own::MoveTab) => self.act_on_tabs(app, TabAct::MoveOut),
+            Reached::Own(Own::MergeWindows) => self.act_on_tabs(app, TabAct::MergeAll),
         }
     }
 
@@ -1014,6 +1051,15 @@ impl WindowHost {
             .into_iter()
             .map(|step| env.text(&Text::message(id).arg("step", step_name(env, step))))
             .collect()
+    }
+
+    /// Whether Undo can run, or Redo when `redo`: while there is a step.
+    pub(crate) fn undo_state<P: Platform>(&self, app: &Common<P>, redo: bool) -> CommandState {
+        if app.runtime.steps(Some(self.root), redo).is_empty() {
+            CommandState::unavailable(crate::text::nothing_to_undo(redo))
+        } else {
+            CommandState::available()
+        }
     }
 
     /// What the Undo item reads, or the Redo item when `redo`: the next
@@ -1074,6 +1120,9 @@ impl WindowHost {
     pub(super) fn focus_step(&self, key: &PlatformKey) -> Option<Step> {
         let shift = key.modifiers.shift;
         match &key.key {
+            Key::Named(Named::F(6)) if self.tree.focus_keeps_tab() => {
+                Some(if shift { Step::Previous } else { Step::Next })
+            }
             Key::Named(Named::Tab) => Some(if shift { Step::Previous } else { Step::Next }),
             Key::Named(_) if shift => None,
             Key::Named(Named::Right) => self.tree.arrow_step(true, true),
@@ -1150,6 +1199,13 @@ fn keyed_state<P: Platform>(
 pub(super) fn step_name(env: &crate::window_tree::env::Env, step: StepName<'_>) -> String {
     let StepName { lead, edit, by } = step;
     let name = match edit {
+        // What an editor of code does to whole lines is a command's, whose
+        // name says it.
+        Some(EditKind::Format(standard))
+            if lead.attributes().internal && names_its_edit(standard) =>
+        {
+            env.label(&standard)
+        }
         Some(kind) if lead.attributes().internal => {
             env.text(&Text::message(format!("dukui-undo-edit-{}", edit_key(kind))))
         }
@@ -1161,6 +1217,20 @@ pub(super) fn step_name(env: &crate::window_tree::env::Env, step: StepName<'_>) 
         }
         None => name,
     }
+}
+
+/// Whether the edit `standard` makes is named after it.
+fn names_its_edit(standard: Standard) -> bool {
+    matches!(
+        standard,
+        Standard::Duplicate
+            | Standard::Indent
+            | Standard::Outdent
+            | Standard::MoveLineUp
+            | Standard::MoveLineDown
+            | Standard::DeleteLine
+            | Standard::ToggleComment
+    )
 }
 
 /// The name a step of `kind` has among the `dukui-undo-edit-*` messages:
@@ -1214,6 +1284,11 @@ pub(crate) fn is_modifier(key: &Key) -> bool {
     )
 }
 
+/// Whether the person chose the keys of `command`.
+fn is_given(keymap: &Keymap, command: &dyn AnyCommand) -> bool {
+    keymap.is_given(command.id(), command.attributes().standard)
+}
+
 /// The keys that reach `command`, whose own shortcuts are `own`.
 pub(super) fn command_keys(
     keymap: &Keymap,
@@ -1243,7 +1318,7 @@ pub(super) fn held_by(node: &Node, path: &[usize], into: &mut Vec<(Vec<usize>, A
 
 /// The components and the models that answer to keys from the elements
 /// on the focus path `focus` within the root's child `scope` of `view`.
-fn answering_within(view: &Node, focus: &[usize], scope: usize) -> Vec<Address> {
+pub(super) fn answering_within(view: &Node, focus: &[usize], scope: usize) -> Vec<Address> {
     let mut found = Vec::new();
     if focus.first() != Some(&scope) {
         return found;

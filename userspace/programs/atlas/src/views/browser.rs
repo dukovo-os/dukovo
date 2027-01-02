@@ -56,7 +56,8 @@ fn files(atlas: &Atlas, pane: &Pane, list: &Listed) -> Element<AtlasCommand> {
             move |atlas: &Atlas, key: &Name| cell(atlas, id, key),
         );
         let rows = rows!(rows, atlas, list).inset(Gap::from(4.0)).empty(nothing(folder));
-        named(atlas, pane, list, grouped!(rows, list))
+        let (name, _) = parts::name_at(list.place(), atlas.common.get().places(), atlas.now);
+        named(atlas, pane, list, grouped!(rows, list).into_element().accessible_name(name))
     });
     let across = [false, true].map(|onward| says(id, OnList::Across(onward)));
     column(content, (!is_own).then(|| says(id, OnList::Turned)), across)

@@ -68,6 +68,13 @@ fn first_root(env: &Env, outside: &Outside) -> Result<Vec<u8>> {
             "This build of dukovo has no index of its own; set DUKOVO_SDK_MIRROR and \
              DUKOVO_SDK_ROOT",
         )
+        .hint(
+            "A program of the system itself, in the tree this dukovo was built from, needs no \
+             SDK: copy userspace/programs/sdk/samples/preferences for a tool, or counter for an \
+             app, to userspace/programs/NAME, write its Cargo.toml as \
+             userspace/programs/help/Cargo.toml is, and name it in the members of \
+             userspace/programs/Cargo.toml.",
+        )
     };
     let Some(path) = &outside.root_file else {
         return outside.first_root.map(|root| root.as_bytes().to_vec()).ok_or_else(none);

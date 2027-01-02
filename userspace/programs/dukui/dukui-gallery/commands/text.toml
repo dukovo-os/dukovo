@@ -1,5 +1,6 @@
 format = 1
 prefix = "text"
+uses = ["look"]
 
 [commands.follow]
 description = "Counts one following of the link."

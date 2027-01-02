@@ -6,8 +6,9 @@
 //! inspector lists what breaks them, and `TestApp::check_accessibility`
 //! fails.
 //!
-//! Seven rules run: every control has a name, every image and icon the
-//! reader reads has a description (a decorative one is not read at all),
+//! Seven rules run: every control, list, grid and table has a name, every
+//! image and icon the reader reads has a description (a decorative one is
+//! not read at all),
 //! and a finger has at least 24 by 24 logical pixels for every control
 //! (section 16.3), however small it is drawn; a control's name holds the
 //! label it shows; names tell controls apart, unless a named group around
@@ -165,6 +166,10 @@ impl Finding {
     }
 }
 
+/// The collections a person goes into: each needs a name that says what it
+/// holds, since the screen reader reads "list, 12 items" for any other.
+const COLLECTIONS: [Reader; 3] = [Reader::List, Reader::Grid, Reader::Table];
+
 /// What a developer calls an element of `role`.
 pub(crate) fn called(role: Reader) -> &'static str {
     match role {
@@ -189,6 +194,9 @@ pub(crate) fn called(role: Reader) -> &'static str {
         Reader::Cell | Reader::GridCell => "cell",
         Reader::ColumnHeader | Reader::RowHeader => "header",
         Reader::Terminal => "terminal",
+        Reader::List => "list",
+        Reader::Grid => "grid",
+        Reader::Table => "table",
         Reader::Image => "picture",
         Reader::Heading => "heading",
         Reader::Label => "text",
@@ -203,6 +211,11 @@ fn failures_of(tree: &Tree, node: &Node) -> Vec<Finding> {
     if control && as_read(&node.name).trim().is_empty() {
         let wrong = ("has no name", "has no name");
         failures.push(Finding::of(tree, node, Rule::Nameless, wrong));
+    }
+    if COLLECTIONS.contains(&node.role) && as_read(&node.name).trim().is_empty() {
+        let sentence = "has no name: a few words for what it holds, such as \"Files\", tell it \
+                        from the other parts of the window";
+        failures.push(Finding::of(tree, node, Rule::Nameless, (sentence, "has no name")));
     }
     if node.role == Reader::Image
         && as_read(&node.name).trim().is_empty()
@@ -230,11 +243,17 @@ fn unsaid(tree: &Tree, undescribed: &[u32]) -> Vec<Finding> {
 /// takes the focus. Another control, such as a part that a canvas draws,
 /// has the place it is drawn in, which the reader's tree holds in points at
 /// `text_size`. One of `reachable` with no room is out of view.
-fn crowded(tree: &Tree, rooms: &[(u32, Size)], reachable: &[u32], text_size: f64) -> Vec<Finding> {
+/// The parts `in_lines` of a text are as tall as its lines.
+fn crowded(
+    tree: &Tree,
+    rooms: &[(u32, Size)],
+    (reachable, in_lines): (&[u32], &[u32]),
+    text_size: f64,
+) -> Vec<Finding> {
     let mut failures = Vec::new();
     for id in tree.order() {
         let Some(node) = tree.node(id).filter(|node| is_control(node)) else { continue };
-        if ROWS.contains(&node.role) || node.is(State::Disabled) {
+        if ROWS.contains(&node.role) || node.is(State::Disabled) || in_lines.contains(&id) {
             continue;
         }
         let (room, spare) = match rooms.iter().find(|(number, _)| *number == id) {
@@ -458,6 +477,8 @@ pub(crate) struct Window<'a> {
     /// The numbers of the parts that the widgets which take the focus
     /// draw: the keys go to the widget, which knows its parts.
     pub(crate) parts: &'a [u32],
+    /// The numbers of the parts that stand in a line of a text.
+    pub(crate) in_lines: &'a [u32],
     /// For each control that takes the focus, its node's number, and the
     /// width and height of the place where a touch is for it.
     pub(crate) rooms: &'a [(u32, Size)],
@@ -484,7 +505,17 @@ pub(crate) struct Window<'a> {
 /// Every rule `window` breaks, each naming the element and the rule.
 pub(crate) fn check(window: Window<'_>) -> Vec<Finding> {
     let Window {
-        tree, text_size, reachable, parts, rooms, given, alike, rows, undescribed, ..
+        tree,
+        text_size,
+        reachable,
+        parts,
+        in_lines,
+        rooms,
+        given,
+        alike,
+        rows,
+        undescribed,
+        ..
     } = window;
     let mut failures = Vec::new();
     for id in tree.order() {
@@ -493,7 +524,7 @@ pub(crate) fn check(window: Window<'_>) -> Vec<Finding> {
         }
     }
     failures.extend(unsaid(tree, undescribed));
-    failures.extend(crowded(tree, rooms, reachable, text_size));
+    failures.extend(crowded(tree, rooms, (reachable, in_lines), text_size));
     failures.extend(lost_labels(tree, given));
     failures.extend(confusable(tree, rows, alike));
     failures.extend(out_of_reach(tree, reachable, parts));
@@ -559,6 +590,16 @@ mod tests {
     }
 
     #[test]
+    fn a_list_a_grid_and_a_table_without_a_name_fail() {
+        for role in [Reader::List, Reader::Grid, Reader::Table] {
+            let found = failures(vec![node(3, role, "", [0, 0, 200, 100], &[])]);
+            assert_eq!(found.len(), 1, "{role:?}: {found:?}");
+            assert!(found[0].contains("has no name"), "{found:?}");
+            assert!(failures(vec![node(3, role, "Files", [0, 0, 200, 100], &[])]).is_empty());
+        }
+    }
+
+    #[test]
     fn a_finding_names_its_rule_its_element_and_what_is_wrong_in_a_few_words() {
         let tree = window_of(vec![node(3, Reader::Button, "", [8, 4, 32, 32], &[])]);
         let found = failures_of(&tree, tree.node(3).unwrap());
@@ -587,28 +628,32 @@ mod tests {
         ]);
         let rooms = |mute| [(2, mute), (3, Size::new(40.0, 40.0))];
         assert_eq!(
-            said(crowded(&tree, &rooms(Size::new(40.0, 19.6)), &[], 1.0)),
+            said(crowded(&tree, &rooms(Size::new(40.0, 19.6)), (&[], &[]), 1.0)),
             ["Role::CheckBox \"Mute\" at 100,100 leaves a finger 40 by 20 logical pixels between \
               the controls around it, less than the 24 by 24 of a touch target"]
         );
-        assert!(crowded(&tree, &rooms(Size::new(24.0, 24.0)), &[], 1.0).is_empty());
+        assert!(crowded(&tree, &rooms(Size::new(24.0, 24.0)), (&[], &[]), 1.0).is_empty());
     }
 
     #[test]
     fn a_control_that_takes_no_focus_has_the_room_it_is_drawn_in() {
         let part = |side| window_of(vec![node(2, Reader::Button, "Peak", [0, 0, 40, side], &[])]);
-        assert_eq!(crowded(&part(10), &[], &[], 1.0).len(), 1);
-        assert!(crowded(&part(24), &[], &[], 1.0).is_empty());
+        assert_eq!(crowded(&part(10), &[], (&[], &[]), 1.0).len(), 1);
+        assert!(crowded(&part(10), &[], (&[], &[2]), 1.0).is_empty(), "in a line of text");
+        assert!(crowded(&part(24), &[], (&[], &[]), 1.0).is_empty());
         // 24 pixels at 110 percent are 26.4 points, which the tree rounds.
-        assert!(crowded(&part(26), &[], &[], 1.1).is_empty());
-        assert_eq!(crowded(&part(40), &[], &[], 2.0).len(), 1, "20 pixels at 200 percent");
+        assert!(crowded(&part(26), &[], (&[], &[]), 1.1).is_empty());
+        assert_eq!(crowded(&part(40), &[], (&[], &[]), 2.0).len(), 1, "20 pixels at 200 percent");
     }
 
     #[test]
     fn a_control_out_of_view_is_not_asked_for_room() {
         let tree = window_of(vec![node(2, Reader::Link, "Home", [0, 900, 57, 17], &[])]);
-        assert!(crowded(&tree, &[], &[2], 1.0).is_empty(), "it takes the focus, and has no room");
-        assert_eq!(crowded(&tree, &[], &[], 1.0).len(), 1, "a part that a canvas draws");
+        assert!(
+            crowded(&tree, &[], (&[2], &[]), 1.0).is_empty(),
+            "it takes the focus, and has no room"
+        );
+        assert_eq!(crowded(&tree, &[], (&[], &[]), 1.0).len(), 1, "a part that a canvas draws");
     }
 
     #[test]
@@ -616,7 +661,7 @@ mod tests {
         let rows = [Reader::Item, Reader::TreeItem, Reader::MenuItem, Reader::CheckMenuItem];
         let rows = (3..).zip(rows).map(|(id, role)| node(id, role, "Row", [0, 0, 200, 17], &[]));
         let tree = window_of(rows.collect());
-        assert!(crowded(&tree, &[], &[], 1.0).is_empty());
+        assert!(crowded(&tree, &[], (&[], &[]), 1.0).is_empty());
         assert!(out_of_reach(&tree, &[], &[]).is_empty(), "the arrows reach them");
     }
 

@@ -29,7 +29,6 @@ use accounts::request::Answer;
 use accounts::screens::ScreenEvent;
 use accounts::{User, rescue};
 use file_work::allow::{self, Asked, END_SECONDS, Refused, Running, Socket, Told};
-use file_work::lines;
 use radix_abi::process::LoginKind;
 
 use super::{Authd, Files, Peer, ai_store, everyone, guest, runs, screens};
@@ -37,10 +36,14 @@ use crate::proc::{self, Process};
 use crate::{signin, util};
 
 mod check;
+mod lines;
 pub(super) mod words;
 mod work;
+mod write;
 
-pub(super) use work::{CHECK_OPTION, Work, canceled, check_and_run, too_late};
+pub(super) use words::{FOR_EVERYONE, NAME_MAX, clean, quoted};
+pub(super) use work::{CHECK_OPTION, check_and_run};
+pub(super) use write::{WRITE_OPTION, check_and_write};
 
 /// The folder of the folders with the sockets, [`allow::folder`].
 pub(super) const FOLDER: &str = "/system/live/authd/files";
@@ -123,7 +126,7 @@ impl Docd {
             return;
         }
         self.ends = Some(now + Duration::from_secs(END_SECONDS));
-        let told = self.link.as_mut().map(|link| lines::write(link, &Told::End));
+        let told = self.link.as_mut().map(|link| file_work::lines::write(link, &Told::End));
         if !matches!(told, Some(Ok(()))) {
             self.kill();
         }
@@ -547,7 +550,10 @@ impl Authd {
                 Some((Answer::Done(String::new()), now))
             }
             Ok(Asked::Allow { program }) => {
-                self.allow(i, files, (asked, program), password, peer, now)
+                self.allow(i, files, (asked, program, None), password, peer, now)
+            }
+            Ok(Asked::Write { program, write }) => {
+                self.allow(i, files, (asked, program, Some(*write)), password, peer, now)
             }
             Ok(Asked::Bundled) => match runs::to_bundled_for(peer.user) {
                 Ok(connection) => {

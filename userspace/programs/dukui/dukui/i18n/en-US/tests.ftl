@@ -78,6 +78,12 @@ write-prefs-wrap-lines = Wrap lines
 write-prefs-font-size = Font size
 write-prefs-wide-page = Wide page
 write-prefs-preview = Preview
+
+page-prefs-ground = Ground
+page-prefs-wide = Wide
+page-prefs-columns = Columns
+ground-paper = Paper
+ground-sand = Sand
 write-window-another = Another
 
 # A command whose words say which lid it is about.
@@ -90,3 +96,52 @@ office-tidy = Tidy
 office-lock = Lock
 drawer-pull = Pull
 casket-lift = Lift
+
+# The flow of steps of the tests of pages.
+flow-go-to = Go to
+flow-name = Name
+flow-next = Next
+flow-create = Create
+flow-discard = Discard
+    .confirm = Discard what you have entered?
+
+# The copy of the tests of jobs.
+copy-pause = Pause
+copy-go-on = Go on
+copy-stop = Stop
+copy-show = Show
+copy-step = Step
+copy-back = Back
+copy-fail = Fail
+copy-first = Do this first
+copy-ask-to-stop = Stop?
+copy-more = More
+
+# The recording of the tests of a ruler of time.
+recording-go = Go
+recording-keep = Keep
+desk-clear = Clear
+desk-open = Open
+desk-page = Page
+desk-burn = Burn
+desk-find = Find
+desk-join = Join
+desk-forget = Forget
+desk-visit = Visit
+desk-sync = Sync
+desk-move = Move
+desk-query-places =
+    .card = read where you have been
+
+account-sign-in = Sign in
+account-take = Take
+
+topic-start = Start
+topic-network = Network
+topic-backups = Backups
+topic-commands = Commands
+tool-show = Go to
+tool-path = Go to
+tool-search = Search
+tool-back = Back
+tool-forward = Forward

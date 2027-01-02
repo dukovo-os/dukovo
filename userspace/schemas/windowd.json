@@ -1,0 +1,984 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "windowd.json",
+  "description": "The desktop's settings, of the system or of one person: windowd.json(5).",
+  "type": "object",
+  "properties": {
+    "screens": {
+      "title": "Screens",
+      "description": "An entry for a screen, by its name (virtio0/1) or its monitor's maker and model.",
+      "type": "object",
+      "propertyNames": {"minLength": 1},
+      "additionalProperties": {
+        "title": "A screen",
+        "description": "What is set of one screen, named by its name or its monitor's maker and model.",
+        "type": "object",
+        "properties": {
+          "mode": {
+            "title": "Mode",
+            "description": "Width and height in pixels, such as \"1920x1080\", with the frames a second after an @.",
+            "type": "string",
+            "pattern": "^0*[1-9][0-9]{0,8}x0*[1-9][0-9]{0,8}(@0*[1-9][0-9]{0,8})?$"
+          },
+          "scale": {
+            "title": "Scale",
+            "description": "How many of the screen's pixels a point of the desktop is across, from 1 to 4 in quarters.",
+            "type": "number",
+            "minimum": 1,
+            "maximum": 4,
+            "multipleOf": 0.25
+          },
+          "turn": {
+            "title": "Turn",
+            "description": "How far the picture is turned clockwise, in degrees, for a monitor that stands turned.",
+            "type": "integer",
+            "enum": [0, 90, 180, 270]
+          },
+          "use": {
+            "title": "In use",
+            "description": "false leaves the screen dark, with no desktop on it.",
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "layouts": {
+      "title": "Layouts",
+      "description": "A list of layouts, each for one set of screens: where each is on the desktop.",
+      "type": "array",
+      "items": {
+        "title": "A layout",
+        "description": "Where the screens of one set are on the desktop.",
+        "type": "object",
+        "properties": {
+          "screens": {
+            "title": "Places",
+            "description": "For each screen, the column and the row of the desktop its top left corner is at, in points.",
+            "type": "object",
+            "minProperties": 1,
+            "propertyNames": {"minLength": 1},
+            "additionalProperties": {
+              "title": "Place",
+              "description": "The column and the row of the screen's top left corner, in points.",
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 2,
+              "items": {"type": "integer", "minimum": -2147483648, "maximum": 2147483647}
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": ["screens"]
+      }
+    },
+    "title_bars": {
+      "title": "Title bars",
+      "description": "Which applications may draw a part of their windows' title bar themselves.",
+      "type": "object",
+      "properties": {
+        "apps": {
+          "title": "Other applications",
+          "description": "\"decide\": an application draws a part of the bar if it asks to. \"full\": every window has the whole bar.",
+          "type": "string",
+          "enum": ["decide", "full"]
+        },
+        "full": {
+          "title": "Full bar",
+          "description": "Applications whose windows have the desktop's whole bar whatever they ask.",
+          "type": "array",
+          "items": {"type": "string", "minLength": 1}
+        },
+        "shared": {
+          "title": "Shared bar",
+          "description": "Applications that decide, whatever title_bars.apps says.",
+          "type": "array",
+          "items": {"type": "string", "minLength": 1}
+        }
+      },
+      "additionalProperties": false
+    },
+    "windows": {
+      "title": "Windows",
+      "description": "How windows are snapped, grouped, shaken and kept.",
+      "type": "object",
+      "properties": {
+        "snap_bar": {
+          "title": "Snap bar",
+          "description": "Whether a window dragged to the top of a screen brings down the layouts to snap into.",
+          "type": "boolean"
+        },
+        "picker": {
+          "title": "Layout picker",
+          "description": "Whether the pointer resting on a window's maximize button opens the layouts to snap into.",
+          "type": "boolean"
+        },
+        "assist": {
+          "title": "Snap assist",
+          "description": "Whether the free parts of a layout show the other windows once one is snapped.",
+          "type": "boolean"
+        },
+        "groups": {
+          "title": "Snap groups",
+          "description": "Whether windows snapped side by side are a group, which shows and hides as one.",
+          "type": "boolean"
+        },
+        "shake": {
+          "title": "Shake to minimize",
+          "description": "Whether shaking a window by its title bar minimizes the other windows of its screen.",
+          "type": "boolean"
+        },
+        "corner": {
+          "title": "Hot corner",
+          "description": "What the pointer pushed into a top corner does: nothing, every window, every desktop, or clear the desktop.",
+          "type": "string",
+          "enum": ["off", "spread", "overview", "desktop"]
+        },
+        "desktops_together": {
+          "title": "Desktops together",
+          "description": "Whether every screen switches desktop when one of them does.",
+          "type": "boolean"
+        },
+        "keep_desktops": {
+          "title": "Keep desktops",
+          "description": "Whether the desktops of each screen and the windows' places are kept when you sign out.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "previews": {
+      "title": "Previews",
+      "description": "What pictures of windows show, as the taskbar's.",
+      "type": "object",
+      "properties": {
+        "hidden": {
+          "title": "Hidden applications",
+          "description": "Applications whose windows show no contents in pictures of windows: true hides them.",
+          "type": "object",
+          "additionalProperties": {
+            "title": "Hidden",
+            "description": "true hides the application's windows, false shows them.",
+            "type": "boolean"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "capture": {
+      "title": "Recordings and sharing",
+      "description": "What apps have of the screen when they record or share it.",
+      "type": "object",
+      "properties": {
+        "kept_out": {
+          "title": "Applications kept out",
+          "description": "Applications whose windows are in nothing that an app records or shares: true keeps them out.",
+          "type": "object",
+          "additionalProperties": {
+            "title": "Kept out",
+            "description": "true keeps the application's windows out, false shows them.",
+            "type": "boolean"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "look": {
+      "title": "Look",
+      "description": "How the desktop draws frames, menus, notifications and tips.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "title": "Theme",
+          "description": "The theme by its name: small letters, digits and hyphens. \"dukovo\" is built in.",
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "maxLength": 64
+        },
+        "theme": {
+          "title": "Scheme",
+          "description": "dark, light, high-contrast, or by-time: light in the hours below and dark in the others.",
+          "type": "string",
+          "enum": ["dark", "light", "high-contrast", "by-time"]
+        },
+        "light_from": {
+          "title": "Light from",
+          "description": "When the theme by-time becomes light, as HH:MM on the 24-hour clock.",
+          "type": "string",
+          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+        },
+        "dark_from": {
+          "title": "Dark from",
+          "description": "When the theme by-time becomes dark, as HH:MM on the 24-hour clock.",
+          "type": "string",
+          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+        },
+        "color": {
+          "title": "Window color",
+          "description": "One of the theme's color names, or any color as #RRGGBB.",
+          "type": "string",
+          "minLength": 1
+        },
+        "intensity": {
+          "title": "Color intensity",
+          "description": "How strong the window color is in a frame, from 15 to 85.",
+          "type": "integer",
+          "minimum": 15,
+          "maximum": 85
+        },
+        "frame": {
+          "title": "Frame",
+          "description": "basic: a fill that covers what is under it. glass: a tint the desktop shows through, blurred.",
+          "type": "string",
+          "enum": ["basic", "glass"]
+        },
+        "size": {
+          "title": "Size",
+          "description": "How large the desktop draws what is its own: normal, a third larger, or two thirds larger.",
+          "type": "string",
+          "enum": ["normal", "larger", "largest"]
+        },
+        "motion": {
+          "title": "Motion",
+          "description": "full: windows are seen to move. reduced: every window is in its place at once.",
+          "type": "string",
+          "enum": ["full", "reduced"]
+        },
+        "transparency": {
+          "title": "Transparency",
+          "description": "reduced draws frames basic and tells programs not to show what is behind them.",
+          "type": "string",
+          "enum": ["full", "reduced"]
+        },
+        "time": {
+          "title": "Time to read",
+          "description": "longer keeps what goes away by itself three times as long.",
+          "type": "string",
+          "enum": ["usual", "longer"]
+        },
+        "cursor": {
+          "title": "Text cursor",
+          "description": "logical moves Left and Right through the order of mixed-direction text.",
+          "type": "string",
+          "enum": ["visual", "logical"]
+        },
+        "style": {
+          "title": "Style",
+          "description": "The desktop's style, told to every program.",
+          "type": "string",
+          "enum": ["horizon", "zenith", "quadrant", "meridian"]
+        }
+      },
+      "additionalProperties": false
+    },
+    "locale": {
+      "title": "Language and units",
+      "description": "What every program is told of your language, formats and units.",
+      "type": "object",
+      "properties": {
+        "languages": {
+          "title": "Languages",
+          "description": "BCP 47 tags of your languages, the first one first.",
+          "type": "array",
+          "items": {
+            "title": "Language",
+            "description": "A BCP 47 tag, such as en-US.",
+            "type": "string",
+            "pattern": "^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$",
+            "maxLength": 35
+          }
+        },
+        "formats": {
+          "title": "Formats",
+          "description": "The BCP 47 tag whose dates, times and numbers you have, if region.formats does not say.",
+          "type": "string",
+          "pattern": "^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$",
+          "maxLength": 35
+        },
+        "measurement": {
+          "title": "Measurement",
+          "description": "The system of measurement.",
+          "type": "string",
+          "enum": ["metric", "us", "uk"]
+        },
+        "temperature": {
+          "title": "Temperature",
+          "description": "The temperature scale.",
+          "type": "string",
+          "enum": ["celsius", "fahrenheit"]
+        },
+        "apps": {
+          "title": "Languages of apps",
+          "description": "The language you chose for an app, by the app's ID.",
+          "type": "object",
+          "additionalProperties": {
+            "title": "Language",
+            "description": "The BCP 47 tag of the first language the app is told.",
+            "type": "string",
+            "pattern": "^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$",
+            "maxLength": 35
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "region": {
+      "title": "Time and dates",
+      "description": "How you write a time and a date.",
+      "type": "object",
+      "properties": {
+        "formats": {
+          "title": "Formats",
+          "description": "The locale whose formats you have, as a BCP 47 tag such as en-US.",
+          "type": "string",
+          "pattern": "^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$",
+          "maxLength": 35
+        },
+        "hours": {
+          "title": "Clock",
+          "description": "12 for a clock with AM and PM, or 24.",
+          "type": "string",
+          "enum": ["12", "24"]
+        },
+        "date": {
+          "title": "Date order",
+          "description": "The order of a date in digits.",
+          "type": "string",
+          "enum": ["month-first", "day-first", "year-first"]
+        },
+        "first_day": {
+          "title": "First day of the week",
+          "description": "The day a week begins on.",
+          "type": "string",
+          "enum": ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+        }
+      },
+      "additionalProperties": false
+    },
+    "pointer": {
+      "title": "Pointer",
+      "description": "The mouse and the pointer.",
+      "type": "object",
+      "properties": {
+        "speed": {
+          "title": "Speed",
+          "description": "From -1 to 1: every motion of a mouse is 2 to this power times as far as built.",
+          "type": "number",
+          "minimum": -1,
+          "maximum": 1
+        },
+        "main_button": {
+          "title": "Main button",
+          "description": "The button that chooses and drags; right is for a mouse in the left hand.",
+          "type": "string",
+          "enum": ["left", "right"]
+        },
+        "double_click_ms": {
+          "title": "Double click",
+          "description": "The longest time between two presses of a double click, in milliseconds.",
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 2000
+        },
+        "set": {
+          "title": "Pointer set",
+          "description": "The set of pointers, by the name of its folder: small letters, digits and hyphens.",
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "maxLength": 64
+        },
+        "size": {
+          "title": "Pointer size",
+          "description": "How wide and high the pointer is, from 24 to 64.",
+          "type": "integer",
+          "minimum": 24,
+          "maximum": 64
+        },
+        "color": {
+          "title": "Pointer color",
+          "description": "white with a black edge, black with a white edge, or yellow with a black edge.",
+          "type": "string",
+          "enum": ["white", "black", "yellow"]
+        },
+        "middle_click_paste": {
+          "title": "Middle click pastes",
+          "description": "Whether a middle click pastes what was selected last.",
+          "type": "boolean"
+        },
+        "locate": {
+          "title": "Find the pointer",
+          "description": "Whether pressing Ctrl alone shows where the pointer is.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "touchpad": {
+      "title": "Touchpad",
+      "description": "The touchpads of a laptop.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "title": "Enabled",
+          "description": "off-with-mouse leaves the touchpads off while a USB or Bluetooth mouse is plugged in.",
+          "type": "string",
+          "enum": ["on", "off", "off-with-mouse"]
+        },
+        "speed": {
+          "title": "Speed",
+          "description": "From -1 to 1: every motion is 2 to this power times as far as built.",
+          "type": "number",
+          "minimum": -1,
+          "maximum": 1
+        },
+        "tap": {
+          "title": "Tap to click",
+          "description": "Whether a quick touch is a click.",
+          "type": "boolean"
+        },
+        "three_finger_tap": {
+          "title": "Three finger tap",
+          "description": "A middle click, or nothing.",
+          "type": "string",
+          "enum": ["middle", "off"]
+        },
+        "tap_drag_lock": {
+          "title": "Tap drag lock",
+          "description": "true holds the button after a tap and a moving touch until the next tap.",
+          "type": "boolean"
+        },
+        "click": {
+          "title": "Click",
+          "description": "What presses a touchpad that is one button: the number of fingers, the area, or both.",
+          "type": "string",
+          "enum": ["fingers", "areas", "both"]
+        },
+        "scroll_speed": {
+          "title": "Scroll speed",
+          "description": "From -1 to 1: two fingers scroll 2 to this power times as far as built.",
+          "type": "number",
+          "minimum": -1,
+          "maximum": 1
+        },
+        "natural_scroll": {
+          "title": "Natural scrolling",
+          "description": "Whether the page follows the fingers, as on a phone.",
+          "type": "boolean"
+        },
+        "palm": {
+          "title": "Palm rejection",
+          "description": "off ignores only palms; normal also edges, typing and thumbs; strict is wider.",
+          "type": "string",
+          "enum": ["off", "normal", "strict"]
+        },
+        "gestures": {
+          "title": "Gestures",
+          "description": "Whether three and four fingers swipe.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "trackpoint": {
+      "title": "Pointing stick",
+      "description": "The pointing stick of a laptop.",
+      "type": "object",
+      "properties": {
+        "speed": {
+          "title": "Speed",
+          "description": "From -1 to 1: the pointer moves 2 to this power times as far as built.",
+          "type": "number",
+          "minimum": -1,
+          "maximum": 1
+        },
+        "middle_scroll": {
+          "title": "Middle button scrolls",
+          "description": "Whether the middle button held while the stick is pushed scrolls.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "keyboard": {
+      "title": "Keyboard",
+      "description": "Key repeat, sticky, slow and mouse keys.",
+      "type": "object",
+      "properties": {
+        "repeat_delay_ms": {
+          "title": "Repeat delay",
+          "description": "How long a key is held before it repeats, in milliseconds.",
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 2000
+        },
+        "repeat_rate": {
+          "title": "Repeat rate",
+          "description": "How many times a second a held key repeats.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "sticky_keys": {
+          "title": "Sticky keys",
+          "description": "Whether Shift, Ctrl, Alt and Super pressed alone hold for the next key.",
+          "type": "boolean"
+        },
+        "slow_keys": {
+          "title": "Slow keys",
+          "description": "Whether a key counts only once it has been held for slow_keys_delay_ms.",
+          "type": "boolean"
+        },
+        "slow_keys_delay_ms": {
+          "title": "Slow keys delay",
+          "description": "How long a key is held before it counts, in milliseconds.",
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 2000
+        },
+        "mouse_keys": {
+          "title": "Mouse keys",
+          "description": "Whether the number pad moves the pointer and presses its buttons.",
+          "type": "boolean"
+        },
+        "mouse_keys_speed": {
+          "title": "Mouse keys speed",
+          "description": "The speed the pointer reaches, in points a second.",
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 4000
+        },
+        "mouse_keys_ramp_ms": {
+          "title": "Mouse keys ramp",
+          "description": "How long the pointer takes to reach that speed, in milliseconds.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 5000
+        }
+      },
+      "additionalProperties": false
+    },
+    "notifications": {
+      "title": "Notifications",
+      "description": "How notifications show while the desktop's shell does not.",
+      "type": "object",
+      "properties": {
+        "position": {
+          "title": "Position",
+          "description": "The corner of a screen the banners stack from.",
+          "type": "string",
+          "enum": ["top-right", "top-left", "bottom-right", "bottom-left"]
+        },
+        "timeout_seconds": {
+          "title": "Time shown",
+          "description": "How many seconds a notification shows whose sender did not say.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60
+        }
+      },
+      "additionalProperties": false
+    },
+    "reader": {
+      "title": "Screen reader",
+      "description": "What the desktop draws for its screen reader.",
+      "type": "object",
+      "properties": {
+        "mark": {
+          "title": "Mark",
+          "description": "Whether a mark is drawn around the thing the screen reader is on.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "colors": {
+      "title": "Color filter",
+      "description": "A filter over the colors of everything the desktop shows.",
+      "type": "object",
+      "properties": {
+        "filter": {
+          "title": "Filter",
+          "description": "none, inverted, grayscale, or one that moves apart colors told apart poorly.",
+          "type": "string",
+          "enum": [
+            "none",
+            "inverted",
+            "grayscale",
+            "inverted-grayscale",
+            "red-green",
+            "red-green-weak-red",
+            "blue-yellow"
+          ]
+        },
+        "strength": {
+          "title": "Strength",
+          "description": "How much of the filter shows, from 0 to 100.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "on": {"title": "On", "description": "Whether the chosen filter is on.", "type": "boolean"}
+      },
+      "additionalProperties": false
+    },
+    "tint": {
+      "title": "Night tint",
+      "description": "Makes the white of everything the desktop shows warmer.",
+      "type": "object",
+      "properties": {
+        "on": {"title": "On", "description": "Whether the tint is on.", "type": "boolean"},
+        "warmth": {
+          "title": "Warmth",
+          "description": "How warm the white is: 0 changes nothing, 100 is the light of a candle.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "from": {
+          "title": "From",
+          "description": "When the tint starts to show, as HH:MM. Set both from and to, or neither.",
+          "type": "string",
+          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+        },
+        "to": {
+          "title": "To",
+          "description": "When the tint stops showing, as HH:MM. Set both from and to, or neither.",
+          "type": "string",
+          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "magnifier": {
+      "title": "Magnifier",
+      "description": "Shows a part of a screen larger.",
+      "type": "object",
+      "properties": {
+        "on": {"title": "On", "description": "Whether the magnifier is on.", "type": "boolean"},
+        "percent": {
+          "title": "Size",
+          "description": "How large it shows the screen, in percent.",
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 1600
+        },
+        "step": {
+          "title": "Step",
+          "description": "By how many percent the keys and the wheel change the size.",
+          "type": "integer",
+          "enum": [25, 50, 100]
+        },
+        "shape": {
+          "title": "Shape",
+          "description": "screen shows a part of the screen over all of it; lens a box around the pointer.",
+          "type": "string",
+          "enum": ["screen", "lens"]
+        },
+        "lens": {
+          "title": "Lens size",
+          "description": "The lens's width and height in points, 160 by 100 at the least.",
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "prefixItems": [
+            {"type": "integer", "minimum": 160, "maximum": 16384},
+            {"type": "integer", "minimum": 100, "maximum": 16384}
+          ]
+        },
+        "follow": {
+          "title": "Follows",
+          "description": "What the whole screen's view goes to.",
+          "type": "array",
+          "items": {
+            "title": "Followed",
+            "description": "The pointer, the keyboard's focus, the text cursor or the screen reader.",
+            "type": "string",
+            "enum": ["pointer", "focus", "caret", "reader"]
+          }
+        },
+        "pointer": {
+          "title": "Pointer",
+          "description": "edge moves the view when the pointer comes near its edge; centered keeps the pointer in the middle.",
+          "type": "string",
+          "enum": ["edge", "centered"]
+        },
+        "smooth": {
+          "title": "Smooth",
+          "description": "Whether what is enlarged is smoothed.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "session": {
+      "title": "Session",
+      "description": "The graphical session opened at the sign-in screen.",
+      "type": "object",
+      "properties": {
+        "lock_after": {
+          "title": "Lock after",
+          "description": "Seconds without input before the session locks. 0 is never.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 86400
+        },
+        "lock_on_lid": {
+          "title": "Lock on lid",
+          "description": "Whether the session locks when the lid closes or the machine sleeps.",
+          "type": "boolean"
+        },
+        "shell": {
+          "title": "Shell",
+          "description": "Whether the desktop has its shell: the taskbar, the Super menu and the wallpaper.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "keys": {
+      "title": "Desktop's keys",
+      "description": "Other keys for what the desktop does, and keys of your own.",
+      "type": "object",
+      "properties": {
+        "changed": {
+          "title": "Changed keys",
+          "description": "The keys that do something instead, by the ID of what a key does.",
+          "type": "object",
+          "additionalProperties": {
+            "title": "Keys",
+            "description": "Keys written as Ctrl, Alt, Shift and Super, then a key, with + between them, or \"\" for none.",
+            "type": "string"
+          }
+        },
+        "apps": {
+          "title": "Keys of apps' commands",
+          "description": "Other keys for what an app can do, by the app's bundle ID and then the command's ID.",
+          "type": "object",
+          "additionalProperties": {
+            "title": "An app's commands",
+            "description": "The keys of each command ID.",
+            "type": "object",
+            "additionalProperties": {
+              "title": "Keys",
+              "description": "Every key the command is reached by, or an empty list for none. A key the desktop has is passed over.",
+              "type": "array",
+              "maxItems": 4,
+              "items": {
+                "type": "string",
+                "maxLength": 64
+              }
+            }
+          }
+        },
+        "own": {
+          "title": "Keys of your own",
+          "description": "At most 64 keys that open an app.",
+          "type": "array",
+          "items": {
+            "title": "A key of your own",
+            "description": "Keys that open an app.",
+            "type": "object",
+            "properties": {
+              "keys": {
+                "title": "Keys",
+                "description": "Keys written as Ctrl, Alt, Shift and Super, then a key, with + between them, or \"\" for none.",
+                "type": "string"
+              },
+              "launcher": {
+                "title": "Launcher",
+                "description": "The ID of the launcher the keys start.",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "pattern": "^([A-Za-z0-9._-]+|[A-Za-z0-9._-]+(@[A-Za-z0-9._-]+)?/[A-Za-z0-9._-]+)$"
+              },
+              "task": {
+                "title": "Task",
+                "description": "The ID of the launcher's task the keys start.",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f]*$"
+              }
+            },
+            "additionalProperties": false,
+            "required": ["keys", "launcher"]
+          },
+          "maxItems": 64
+        }
+      },
+      "additionalProperties": false
+    },
+    "global_shortcuts": {
+      "title": "Global shortcuts",
+      "description": "The keys you allowed for an app's commands, by the app's bundle ID.",
+      "type": "object",
+      "additionalProperties": {
+        "title": "An app's shortcuts",
+        "description": "The key for each command ID.",
+        "type": "object",
+        "additionalProperties": {
+          "title": "Key",
+          "description": "One chord such as Ctrl+Alt+M, or \"\" for no shortcut.",
+          "type": "string"
+        }
+      }
+    },
+    "picture_folder": {
+      "title": "Picture folder",
+      "description": "The folder a picture of the screen is saved in: from / or from ~/.",
+      "type": "string",
+      "pattern": "^(/|~/)[^\\x00-\\x1f\\x7f-\\x9f]*$",
+      "maxLength": 4095
+    },
+    "picture_pointer": {
+      "title": "Pointer in pictures",
+      "description": "Whether a picture of the screen has the pointer in it.",
+      "type": "boolean"
+    },
+    "picture_shadow": {
+      "title": "Shadow in pictures",
+      "description": "Whether the picture of a window has its shadow in it.",
+      "type": "boolean"
+    },
+    "picture_stays": {
+      "title": "Frame stays",
+      "description": "Whether the frame around a part of the screen stays until Enter once it is drawn.",
+      "type": "boolean"
+    },
+    "picture_as_last": {
+      "title": "Same as last time",
+      "description": "Whether the bar opens with what the last picture was of, and not with an area.",
+      "type": "boolean"
+    },
+    "at_sign_in": {
+      "title": "At sign-in",
+      "description": "The command your desktop starts with when you sign in, as a list of words. It counts in your own file alone.",
+      "type": "array",
+      "items": {"type": "string"},
+      "prefixItems": [{"type": "string", "minLength": 1}]
+    },
+    "fixed": {
+      "title": "Fixed keys",
+      "description": "Keys that your own file does not change, such as look.theme, or a group. It counts in the system's file alone.",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "screens",
+          "layouts",
+          "title_bars",
+          "title_bars.apps",
+          "title_bars.full",
+          "title_bars.shared",
+          "windows",
+          "windows.snap_bar",
+          "windows.picker",
+          "windows.assist",
+          "windows.groups",
+          "windows.shake",
+          "windows.corner",
+          "windows.desktops_together",
+          "windows.keep_desktops",
+          "previews",
+          "previews.hidden",
+          "capture",
+          "capture.kept_out",
+          "look",
+          "look.name",
+          "look.theme",
+          "look.light_from",
+          "look.dark_from",
+          "look.color",
+          "look.intensity",
+          "look.frame",
+          "look.size",
+          "look.motion",
+          "look.transparency",
+          "look.style",
+          "locale",
+          "locale.languages",
+          "locale.formats",
+          "locale.measurement",
+          "locale.temperature",
+          "locale.apps",
+          "region",
+          "region.formats",
+          "region.hours",
+          "region.date",
+          "region.first_day",
+          "pointer",
+          "pointer.speed",
+          "pointer.main_button",
+          "pointer.double_click_ms",
+          "pointer.set",
+          "pointer.size",
+          "pointer.color",
+          "pointer.middle_click_paste",
+          "pointer.locate",
+          "touchpad",
+          "touchpad.enabled",
+          "touchpad.speed",
+          "touchpad.tap",
+          "touchpad.three_finger_tap",
+          "touchpad.tap_drag_lock",
+          "touchpad.click",
+          "touchpad.scroll_speed",
+          "touchpad.natural_scroll",
+          "touchpad.palm",
+          "touchpad.gestures",
+          "trackpoint",
+          "trackpoint.speed",
+          "trackpoint.middle_scroll",
+          "keyboard",
+          "keyboard.repeat_delay_ms",
+          "keyboard.repeat_rate",
+          "keyboard.sticky_keys",
+          "keyboard.slow_keys",
+          "keyboard.slow_keys_delay_ms",
+          "keyboard.mouse_keys",
+          "keyboard.mouse_keys_speed",
+          "keyboard.mouse_keys_ramp_ms",
+          "notifications",
+          "notifications.position",
+          "notifications.timeout_seconds",
+          "reader",
+          "reader.mark",
+          "colors",
+          "colors.filter",
+          "colors.strength",
+          "colors.on",
+          "tint",
+          "tint.on",
+          "tint.warmth",
+          "tint.from",
+          "tint.to",
+          "magnifier",
+          "magnifier.on",
+          "magnifier.percent",
+          "magnifier.step",
+          "magnifier.shape",
+          "magnifier.lens",
+          "magnifier.follow",
+          "magnifier.pointer",
+          "magnifier.smooth",
+          "session",
+          "session.lock_after",
+          "session.lock_on_lid",
+          "session.shell",
+          "keys",
+          "keys.changed",
+          "keys.own",
+          "keys.apps",
+          "global_shortcuts",
+          "picture_folder",
+          "picture_pointer",
+          "picture_shadow",
+          "picture_stays",
+          "picture_as_last"
+        ]
+      }
+    }
+  },
+  "additionalProperties": false
+}

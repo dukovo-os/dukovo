@@ -17,6 +17,7 @@ use std::fmt;
 use std::future::Future;
 use std::hash::Hash;
 use std::marker::PhantomData;
+use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -27,11 +28,12 @@ use futures_core::Stream;
 use serde::Serialize;
 
 use crate::bar::{BASE, BarAsk};
+use crate::capture::CaptureAsk;
 use crate::chain::{Chain, DialogKind};
 use crate::clipboard::{self, Calls, ClipboardData, DataKind, PasteError};
 use crate::command::{AnyCommand, Returns};
 use crate::context;
-use crate::document::ToOpen;
+use crate::document::{Document, ToOpen};
 use crate::drag::DropData;
 use crate::emoji::Pick;
 use crate::feedback::{Feedback, Haptic, Sound};
@@ -50,11 +52,12 @@ use crate::part::Part;
 use crate::permission::PermissionCall;
 use crate::print::PrintOutcome;
 use crate::rng::Rng;
-use crate::runtime::{Ask, PrintAsk};
+use crate::runtime::{Ask, By, PrintAsk};
 use crate::sign_in::SignInCall;
 use crate::stored::{self, StoredFile, Turn};
 use crate::task::{Handing, Inbox, MadeIn, Progress, Sender, Spawning, TaskRecord};
 use crate::time::{Date, settings::time_settings};
+use crate::verify::{Verified, VerifyAsk, VerifyRequest};
 use crate::window::{IntoWindow, MakeRoot, UniqueKey, WindowCall, WindowId};
 use crate::{
     Commands, Component, DateTime, FileError, NewId, Origin, Priority, Reason, Report, Text, Url,
@@ -106,8 +109,13 @@ pub(crate) struct CxCore {
     pub(crate) shell_asks: Vec<ShellRequest>,
     /// What was asked about the windows of other programs.
     pub(crate) window_asks: Vec<WindowAsk>,
+    /// What docd is to ask an administrator or a program of the system.
+    pub(crate) administrator_asks: Vec<crate::runtime::administrator::Asks>,
     /// What was asked of the permissions and of Settings.
     pub(crate) permission_calls: Vec<PermissionCall>,
+    /// Why something that a client or a page asked for does not come: it is
+    /// the person's alone to ask for.
+    pub(crate) unopened: Option<Text>,
     /// The kinds of permission asked for, those answered at once included,
     /// for a test to read.
     #[cfg(feature = "testing")]
@@ -130,6 +138,18 @@ pub(crate) struct TaskSeam {
 }
 
 impl CxCore {
+    /// Records `inverse` in the step, unless it carries a secret.
+    fn undo_with(&mut self, inverse: Box<dyn AnyCommand>) {
+        if inverse.attributes().secret {
+            return crate::log::bug(format_args!(
+                "{} carries a secret, so no undo step takes it. Undo with a command that carries \
+                 none, and ask the person again for what they typed.",
+                inverse.id()
+            ));
+        }
+        self.undo.push(inverse);
+    }
+
     pub(crate) fn new(
         me: Address,
         chain: Arc<Chain>,
@@ -168,13 +188,23 @@ impl CxCore {
             links: Vec::new(),
             shell_asks: Vec::new(),
             window_asks: Vec::new(),
+            administrator_asks: Vec::new(),
             permission_calls: Vec::new(),
+            unopened: None,
             #[cfg(feature = "testing")]
             permissions_asked: Vec::new(),
             notices: Vec::new(),
             sign_ins: Vec::new(),
             handing: OnceCell::new(),
         }
+    }
+
+    /// The command asked for what only the person may, in a chain that a
+    /// client or a page began. The log that the actions service keeps calls
+    /// it `dialog`, and the client is answered with the message `why`.
+    pub(crate) fn for_the_person(&mut self, dialog: &str, why: &'static str) {
+        self.chain.note_unopened(dialog);
+        self.unopened.get_or_insert_with(|| Text::message(why));
     }
 
     fn spawn<C: Commands>(&mut self, task: TaskRecord) -> Spawning<'_, C> {
@@ -283,10 +313,14 @@ pub(crate) enum UiCall {
     Picture(ElementKey, picture::Take),
     Announce(Text),
     PickEmoji(Pick),
-    Choose(Box<Ask>),
+    Verify(Box<VerifyAsk>),
+    Capture(Box<CaptureAsk>),
+    Choose(Box<Ask>, By),
     Chosen(Vec<FileRef>, Option<PathBuf>),
     Print(Box<PrintAsk>),
     PrintDone(PrintOutcome),
+    /// Atlas shows this file in the folder around it.
+    ShowInFolder(FileRef),
     Bar(BarAsk),
     Window(WindowCall),
 }
@@ -303,11 +337,14 @@ impl UiCall {
             | UiCall::ShowMenu(name, _)
             | UiCall::Picture(name, _) => Some(name),
             UiCall::Announce(_)
-            | UiCall::Choose(_)
+            | UiCall::Choose(..)
             | UiCall::Chosen(..)
             | UiCall::Print(_)
             | UiCall::PrintDone(_)
+            | UiCall::ShowInFolder(_)
             | UiCall::PickEmoji(_)
+            | UiCall::Verify(_)
+            | UiCall::Capture(_)
             | UiCall::Bar(_)
             | UiCall::Window(_) => None,
         }
@@ -440,8 +477,15 @@ macro_rules! shared_calls {
             /// Records `inverse`, the command that undoes this one's
             /// change. Everything one command and the commands it sends
             /// record is one undo step; a command that fails records none.
+            ///
+            /// # Panics
+            ///
+            /// In a debug build, if `inverse` carries a
+            /// [`Secret`](crate::Secret), which the window's history would
+            /// hold long after it was used. A release build logs it and
+            /// records nothing.
             pub fn undo(&mut self, inverse: T::Command) {
-                self.core.undo.push(Box::new(inverse));
+                self.core.undo_with(Box::new(inverse));
             }
 
             /// Answers whoever sent this command, which is marked
@@ -634,6 +678,27 @@ macro_rules! shared_calls {
                 self.core.chain.call()?.client.app.as_ref()
             }
 
+            /// What tells the AI client whose call this command belongs to
+            /// from every other for good, for notes of who changed what: the
+            /// name in [`origin`](Self::origin) may be another client's too.
+            /// None for what no client's call set going, and for a
+            /// call from an older system, which has no such word.
+            #[must_use]
+            pub fn client_key(&self) -> Option<&str> {
+                let call = self.core.chain.call()?;
+                Some(call.client.key.as_str()).filter(|key| !key.is_empty())
+            }
+
+            /// The serial under which the window server does what the
+            /// command said the desktop is to do
+            /// ([`ActsOn::act`](crate::ActsOn::act)), once. The desktop's own
+            /// app has one for a client's call that it said acts for, and
+            /// nothing else has any.
+            #[must_use]
+            pub fn may_act(&self) -> Option<NonZeroU32> {
+                self.core.chain.call().and_then(|call| call.may_act)
+            }
+
             /// Runs `future` on DukUI's async runtime, after the frame
             /// that shows this command's change (at once in `start`), and
             /// sends its output back here as the command `make` builds
@@ -796,9 +861,10 @@ macro_rules! shared_calls {
             }
 
             /// Has the app's stored models take what another program wrote in
-            /// their files. DukUI looks by itself before it writes one and
-            /// when the person comes back to the app, so this is for a time
-            /// that only the app knows of: it took a
+            /// their files. DukUI looks by itself as soon as the system says
+            /// that one changed, before it writes one and when the person
+            /// comes back to the app, so this is for a time that only the app
+            /// knows of: it took a
             /// [`Turn`](crate::stored::Turn).
             pub fn read_stored_again(&mut self) {
                 context::look_at_stored();
@@ -975,6 +1041,13 @@ impl CxCore {
         self.open_made(MadeWindow::of(window.into_window()))
     }
 
+    /// Opens a window with a new document that holds `value`.
+    fn open_new<D: Document>(&mut self, value: D) {
+        let window = context::desk().and_then(|desk| desk.window_with(Box::new(value), self.now));
+        let window = window.expect("the app has documents of this type: `App::documents` in main");
+        self.open_made(window);
+    }
+
     /// Opens a window whose component's type is not known, as
     /// [`Core::open_window`] does.
     fn open_made(&mut self, MadeWindow { component, make, spec }: MadeWindow) -> WindowId {
@@ -990,7 +1063,7 @@ impl CxCore {
         // What a client's command makes a window of is the client's.
         let marks = self.chain.leaves(self.what(), self.now);
         let make: MakeRoot = Box::new(move |runtime| runtime.made_with(marks, make));
-        self.ui.push(UiCall::Window(WindowCall::Open { id, make, spec, origin }));
+        self.ui.push(UiCall::Window(WindowCall::Open { id, make, spec: Box::new(spec), origin }));
         id
     }
 }
@@ -1024,6 +1097,17 @@ impl<T: Component> Cx<T> {
     pub fn new_document(&mut self) {
         let desk = context::desk().expect("the app has documents: `App::documents` in main");
         self.core.open_made(desk.window_of_new());
+    }
+
+    /// Opens a window with a new document that holds `value`, which no file
+    /// has yet: what the app made of another document, say.
+    ///
+    /// # Panics
+    ///
+    /// In an app whose [`App::documents`](crate::App::documents) are of
+    /// another type.
+    pub fn new_document_with<D: Document>(&mut self, value: D) {
+        self.core.open_new(value);
     }
 
     /// Brings the window `id` forward, if it is open.
@@ -1088,6 +1172,17 @@ impl<T: Component> Cx<T> {
     /// does.
     pub(crate) fn undo_in_window(&mut self) {
         self.core.ui.push(UiCall::Window(WindowCall::Undo));
+    }
+
+    /// Runs `standard` where the keyboard is in the window this component
+    /// is in, as its key does: for a button that opens the find bar of the
+    /// editor that `cx.focus` names. Nothing happens where nothing takes it.
+    /// It is the person's to ask for, so a command no person began asks for
+    /// nothing.
+    pub fn run_standard(&mut self, standard: crate::Standard) {
+        if self.core.chain.origin().is_person() {
+            self.core.ui.push(UiCall::Window(WindowCall::Standard(standard)));
+        }
     }
 
     /// Closes the window this component is in, once the batch is done and
@@ -1200,9 +1295,31 @@ impl<T: Component> Cx<T> {
         self.core.ui.push(UiCall::PickEmoji(pick));
     }
 
+    /// Has the system confirm that the person at the machine is the one
+    /// signed in, on its own screen, and sends the command `make` builds
+    /// from what came of it. The app never sees what they typed.
+    ///
+    /// The prompt shows only for a command of the person's own, sent from
+    /// a window that has the keyboard just after a key or a button they
+    /// pressed. In a chain begun by a client, a web page or the app itself
+    /// it never shows and `make(Verified::Canceled)` runs at once.
+    pub fn verify_person(
+        &mut self,
+        request: VerifyRequest,
+        make: impl FnOnce(Verified) -> T::Command + 'static,
+    ) {
+        let ask = VerifyAsk::new(self.core.me, Arc::clone(&self.core.chain), request, make);
+        self.core.ui.push(UiCall::Verify(Box::new(ask)));
+    }
+
     /// Scrolls the list named `list` to the row of `key`, in the rebuilt
     /// view, once it is laid out: the list may be one a deferred view
     /// builds for the room that layout gives it.
+    ///
+    /// A text to read ([`rich_text`](crate::rich_text)) that has this name
+    /// scrolls so that the block of the [`BlockId`](crate::rich::BlockId)
+    /// `key` is at the top, as when the person picks a heading in a list of
+    /// them.
     pub fn reveal<N, K>(&mut self, list: N, key: K)
     where
         N: Hash + Eq + fmt::Debug + 'static,
@@ -1285,6 +1402,17 @@ impl<T: Model> ModelCx<T> {
         self.core.open_window(window)
     }
 
+    /// Opens a window with a new document that holds `value`, as
+    /// [`Cx::new_document_with`] does: for a command that a client sends.
+    ///
+    /// # Panics
+    ///
+    /// In an app whose [`App::documents`](crate::App::documents) are of
+    /// another type.
+    pub fn new_document_with<D: Document>(&mut self, value: D) {
+        self.core.open_new(value);
+    }
+
     /// Says this command changed the item of `key`, for `changed_keys`
     /// subscribers and for a client's mark (section 18.2).
     pub fn touched<K>(&mut self, key: K)
@@ -1325,9 +1453,11 @@ impl<T: Model> ModelCx<T> {
     }
 }
 
+mod administrator;
 mod chooser;
 pub(crate) mod picture;
 mod print;
+mod showing;
 #[cfg(test)]
 mod tests;
 

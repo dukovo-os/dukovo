@@ -57,6 +57,9 @@ pub(crate) struct Work {
     /// Why a command it set going was refused or failed, with nobody in the
     /// app to hear it.
     pub(crate) fell: Option<Fell>,
+    /// Why something it asked for did not come, which only the person may ask
+    /// for. What the app itself says of the call goes before it.
+    pub(crate) unopened: Option<Text>,
     /// The app stopped a task of it, and why, if it said.
     pub(crate) stopped: Option<Option<Text>>,
     /// The newest report of its progress, which is taken as it is told.
@@ -108,6 +111,7 @@ impl Work {
             first: None,
             returns: None,
             fell: None,
+            unopened: None,
             stopped: None,
             told: None,
             touched: Vec::new(),
@@ -201,6 +205,13 @@ impl Called {
         }
     }
 
+    /// What `chain` asked for is the person's alone to ask for, for `why`.
+    pub(super) fn unopened(&mut self, chain: &Arc<Chain>, why: Text) {
+        if let Some(work) = self.of(chain) {
+            work.unopened.get_or_insert(why);
+        }
+    }
+
     /// Takes what became of the tasks of calls.
     pub(super) fn tasks(&mut self, outcome: &mut Outcome) {
         for (chain, why) in outcome.stopped.drain(..) {
@@ -251,6 +262,7 @@ impl Runtime {
             window,
             history: history.filter(|_| window.is_none()),
             joins: Some(step),
+            is_done: chain.call().is_some_and(|call| call.administered.is_some()),
             ..Queued::new(to, command, Arc::clone(chain))
         }]);
         let by = chain.call().map(|call| call.client.name.clone());
@@ -308,6 +320,12 @@ impl Runtime {
     pub(crate) fn end_call(&mut self, chain: &Arc<Chain>) -> Option<Work> {
         let at = self.called.works.iter().position(|work| Arc::ptr_eq(&work.chain, chain))?;
         Some(self.called.works.swap_remove(at))
+    }
+
+    /// The person stopped the client of the call of `chain`: its tasks are
+    /// told so before they end.
+    pub(crate) fn hold_call(&self, chain: &Arc<Chain>) {
+        self.tasks.hold(chain);
     }
 
     /// The client gave up the call of `chain`: its tasks end, and what has

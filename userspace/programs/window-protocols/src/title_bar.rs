@@ -7,7 +7,8 @@
 //! version 3 it says what the window server is to keep of its window
 //! (ADR 1055). From version 4 it says how far below the bar the frame
 //! goes on under its header (ADR 1238), and from version 5 that its title
-//! opens something (ADR 1250).
+//! opens something (ADR 1250). From version 6 it is told what the keyboard
+//! on the screen lies over.
 
 use wayland_backend::protocol::{AllowNull, ArgumentType, Interface, MessageDesc};
 
@@ -17,7 +18,7 @@ use crate::XDG_TOPLEVEL;
 /// title bar objects.
 pub static MANAGER: Interface = Interface {
     name: "dukovo_title_bar_manager_v1",
-    version: 5,
+    version: 6,
     requests: &[
         MessageDesc {
             name: "destroy",
@@ -44,7 +45,7 @@ pub static MANAGER: Interface = Interface {
 /// window's program.
 pub static TITLE_BAR: Interface = Interface {
     name: "dukovo_title_bar_v1",
-    version: 5,
+    version: 6,
     requests: &[
         MessageDesc {
             name: "destroy",
@@ -150,6 +151,14 @@ pub static TITLE_BAR: Interface = Interface {
             child_interface: None,
             arg_interfaces: &[],
         },
+        MessageDesc {
+            name: "covered",
+            signature: &[ArgumentType::Int; 4],
+            since: bar::COVERED_SINCE,
+            is_destructor: false,
+            child_interface: None,
+            arg_interfaces: &[],
+        },
     ],
     c_ptr: None,
 };
@@ -212,6 +221,10 @@ pub mod bar {
     pub const TONE: u16 = 1;
     /// The event `title_pressed`: serial, x, y, width, height.
     pub const TITLE_PRESSED: u16 = 3;
+    /// The event `covered`, and the version that has it.
+    pub const COVERED: u16 = 4;
+    /// The first version whose objects are told what covers their windows.
+    pub const COVERED_SINCE: u32 = 6;
     /// The version the event `tone` came with.
     pub const TONE_SINCE: u32 = 2;
 }

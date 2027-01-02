@@ -15,3 +15,5 @@ value = "value"
 [internal.changed]
 args = [{ name = "value", type = "native" }]
 value = "value"
+
+[internal.stands]

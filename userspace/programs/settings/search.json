@@ -1,152 +1,1671 @@
 [
   {
+    "group": "Settings",
+    "id": "home",
+    "rows": [],
+    "title": "Home",
+    "words": [
+      "overview history recent changes undo put back computer name version free room"
+    ]
+  },
+  {
     "group": "System",
     "id": "display",
+    "rows": [
+      {
+        "id": "screens",
+        "title": "Your screens",
+        "words": [
+          "resolution size of everything scale turn rotate main screen arrange",
+          "identify number"
+        ]
+      },
+      {
+        "id": "brightness",
+        "title": "Brightness",
+        "words": [
+          "Comfort"
+        ]
+      },
+      {
+        "id": "night-light",
+        "title": "Night light",
+        "words": [
+          "warm blue light evening tint",
+          "Warmer colors from",
+          "Warmer colors begin",
+          "Warmer colors end"
+        ]
+      },
+      {
+        "id": "tint-warmth",
+        "title": "Warmth",
+        "words": [
+          "blue light, orange screen"
+        ]
+      }
+    ],
     "title": "Display",
-    "words": "monitor screen resolution scale zoom rotate brightness night light Your screens Your screens resolution size of everything scale turn rotate main screen arrange identify number Comfort Brightness Night light warm blue light evening tint Warmth"
+    "words": [
+      "monitor screen resolution scale zoom rotate brightness night light"
+    ]
   },
   {
     "group": "System",
     "id": "notifications",
+    "rows": [
+      {
+        "id": "notifications",
+        "title": "Do not disturb",
+        "words": [
+          "On a schedule",
+          "While a window fills the screen",
+          "Keep notifications",
+          "Apps",
+          "Quick settings",
+          "Do not disturb, in the quick settings",
+          "Night light",
+          "Dark theme",
+          "Accessibility"
+        ]
+      }
+    ],
     "title": "Notifications",
-    "words": "banner alert bell quiet focus do not disturb quick settings tiles Do not disturb On a schedule While a window fills the screen Keep notifications Apps Quick settings"
+    "words": [
+      "banner alert bell quiet focus do not disturb quick settings tiles"
+    ]
   },
   {
     "group": "System",
     "id": "clipboard",
+    "rows": [
+      {
+        "id": "clipboard-history",
+        "title": "History: Keep what you copy, to paste it again with Super+V",
+        "words": [
+          "clipboard history, paste what was copied before",
+          "What was copied"
+        ]
+      },
+      {
+        "id": "clipboard-hours",
+        "title": "Hours a copy stays",
+        "words": []
+      }
+    ],
     "title": "Clipboard",
-    "words": "copy paste history copied What was copied History Keep what you copy, to paste it again with Super+V Hours a copy stays What never gets into it"
+    "words": [
+      "copy paste history copied",
+      "What never gets into it"
+    ]
   },
   {
     "group": "System",
     "id": "power",
+    "rows": [
+      {
+        "id": "power",
+        "title": "Lock the screen",
+        "words": [
+          "Lock whenever it sleeps",
+          "Power mode",
+          "What uses power...",
+          "turn the screen off sleep lid power button battery"
+        ]
+      },
+      {
+        "id": "session-lock-on-lid",
+        "title": "Lock whenever it sleeps",
+        "words": []
+      },
+      {
+        "id": "power-screen-off",
+        "title": "Turn the screen off, plugged in",
+        "words": []
+      },
+      {
+        "id": "power-screen-off-on-battery",
+        "title": "Turn the screen off, on battery",
+        "words": []
+      },
+      {
+        "id": "power-sleep",
+        "title": "Sleep, plugged in",
+        "words": []
+      },
+      {
+        "id": "power-sleep-on-battery",
+        "title": "Sleep, on battery",
+        "words": []
+      },
+      {
+        "id": "power-lid-close",
+        "title": "When the lid closes, plugged in",
+        "words": []
+      },
+      {
+        "id": "power-lid-close-on-battery",
+        "title": "When the lid closes, on battery",
+        "words": []
+      },
+      {
+        "id": "power-power-button",
+        "title": "The power button",
+        "words": []
+      },
+      {
+        "id": "power-battery-critical-does",
+        "title": "When the battery is almost empty",
+        "words": []
+      }
+    ],
     "title": "Power and lock",
-    "words": "sleep suspend screen off blank battery lid password Lock the screen Power mode What uses power... turn the screen off sleep lid power button battery"
+    "words": [
+      "sleep suspend screen off blank battery lid password"
+    ]
   },
   {
     "group": "System",
     "id": "storage",
+    "rows": [
+      {
+        "id": "storage",
+        "title": "See what uses space",
+        "words": [
+          "What Atlas keeps",
+          "Empty the Trash",
+          "thumbnails cache small pictures index what search knows clear free space"
+        ]
+      },
+      {
+        "id": "trash-days",
+        "title": "Delete for good after",
+        "words": [
+          "7 days",
+          "30 days",
+          "90 days",
+          "Never",
+          "recycle bin empty by itself automatically days",
+          "Trash"
+        ]
+      },
+      {
+        "id": "copies",
+        "title": "Copies of earlier versions",
+        "words": [
+          "previous versions file history backup snapshots restore"
+        ]
+      },
+      {
+        "id": "copies-daily",
+        "title": "Copies of files kept from each day",
+        "words": []
+      },
+      {
+        "id": "copies-weekly",
+        "title": "Copies of files kept from each week",
+        "words": []
+      }
+    ],
     "title": "Storage",
-    "words": "disk drive space room free full capacity usb stick eject recycle bin clean up See what uses space What Atlas keeps Empty the Trash thumbnails cache small pictures index what search knows clear free space Trash Delete for good after ⁨7⁩ days ⁨30⁩ days ⁨90⁩ days Never recycle bin empty by itself automatically days Copies of earlier versions previous versions file history backup snapshots restore"
+    "words": [
+      "disk drive space room free full capacity usb stick eject recycle bin clean up"
+    ]
   },
   {
     "group": "System",
     "id": "developers",
+    "rows": [
+      {
+        "id": "developers",
+        "title": "Developing apps here",
+        "words": [
+          "Your developer key"
+        ]
+      }
+    ],
     "title": "For developers",
-    "words": "developer mode sideload unsigned sdk signing key own apps folder Developing apps here Your developer key"
+    "words": [
+      "developer mode sideload unsigned sdk signing key own apps folder"
+    ]
   },
   {
     "group": "Personalize",
     "id": "wallpaper",
+    "rows": [
+      {
+        "id": "pictures",
+        "title": "Picture",
+        "words": [
+          "photo color image"
+        ]
+      },
+      {
+        "id": "wallpaper-fit",
+        "title": "How it fits",
+        "words": [
+          "Fill the screen",
+          "Show all of it",
+          "Stretch",
+          "Center",
+          "Tile"
+        ]
+      },
+      {
+        "id": "wallpaper-match-theme",
+        "title": "Follow the light and the dark theme",
+        "words": []
+      },
+      {
+        "id": "screens",
+        "title": "One picture across all screens",
+        "words": [
+          "monitor every screen"
+        ]
+      },
+      {
+        "id": "slides",
+        "title": "Slide show",
+        "words": [
+          "change rotate folder",
+          "Change the picture"
+        ]
+      }
+    ],
     "title": "Wallpaper",
-    "words": "background picture desktop Picture Picture photo color image How it fits Fill the screen Show all of it Stretch Center Tile Follow the light and the dark theme monitor every screen Slide show Slide show change rotate folder"
+    "words": [
+      "background picture desktop"
+    ]
   },
   {
     "group": "Personalize",
     "id": "colors",
+    "rows": [
+      {
+        "id": "look-theme",
+        "title": "Theme",
+        "words": [
+          "Dark",
+          "Light",
+          "High contrast",
+          "By the time of day",
+          "night mode, dark mode, black background",
+          "Colors"
+        ]
+      },
+      {
+        "id": "theme-hours",
+        "title": "Light from",
+        "words": [
+          "Dark from"
+        ]
+      },
+      {
+        "id": "look-dark-from",
+        "title": "Dark from",
+        "words": []
+      },
+      {
+        "id": "look-color",
+        "title": "Window color",
+        "words": [
+          "Sky",
+          "Twilight",
+          "Steel",
+          "Lagoon",
+          "Fern",
+          "Duke",
+          "Orchid",
+          "Graphite",
+          "Windows"
+        ]
+      },
+      {
+        "id": "look-intensity",
+        "title": "Strength",
+        "words": []
+      },
+      {
+        "id": "look-transparency",
+        "title": "Transparency",
+        "words": [
+          "Full",
+          "Less",
+          "see-through, glass"
+        ]
+      },
+      {
+        "id": "look-size",
+        "title": "Bars and words",
+        "words": [
+          "Normal",
+          "Larger",
+          "Largest",
+          "letters bigger, text size, font size, zoom",
+          "Size and motion"
+        ]
+      },
+      {
+        "id": "look-motion",
+        "title": "Motion",
+        "words": [
+          "Full",
+          "Less",
+          "animations, moving things"
+        ]
+      }
+    ],
     "title": "Colors and theme",
-    "words": "dark light mode accent appearance Colors Theme Dark Light High contrast By the time of day Light from Dark from Windows Window color Sky Twilight Steel Lagoon Fern Duke Orchid Graphite Strength Transparency Full Less Size and motion Bars and words Normal Larger Largest Motion Full Less"
+    "words": [
+      "dark light mode accent appearance"
+    ]
   },
   {
     "group": "Personalize",
     "id": "desktop",
+    "rows": [
+      {
+        "id": "icons-show",
+        "title": "Show icons on the desktop",
+        "words": [
+          "Icons"
+        ]
+      },
+      {
+        "id": "icons-files",
+        "title": "Show: What is in the Desktop folder",
+        "words": [
+          "files shortcuts usb stick drive"
+        ]
+      },
+      {
+        "id": "icons-drives",
+        "title": "Show: Drives plugged in",
+        "words": [
+          "files shortcuts usb stick drive"
+        ]
+      },
+      {
+        "id": "desktop-shown",
+        "title": "Which icons the desktop has",
+        "words": [
+          "this pc my computer home recycle bin trash settings help terminal icon"
+        ]
+      },
+      {
+        "id": "icons-computer",
+        "title": "Show: Computer",
+        "words": []
+      },
+      {
+        "id": "icons-home",
+        "title": "Show: Home",
+        "words": []
+      },
+      {
+        "id": "icons-trash",
+        "title": "Show: Trash",
+        "words": []
+      },
+      {
+        "id": "icons-size",
+        "title": "Size",
+        "words": []
+      },
+      {
+        "id": "desktop-order",
+        "title": "Order",
+        "words": []
+      },
+      {
+        "id": "icons-grid",
+        "title": "Line up on a grid",
+        "words": []
+      },
+      {
+        "id": "icons-arrange",
+        "title": "Arrange by itself",
+        "words": []
+      },
+      {
+        "id": "icons-one-press",
+        "title": "Open with one press, here and in Atlas",
+        "words": []
+      },
+      {
+        "id": "icons-screens",
+        "title": "On",
+        "words": [
+          "The main screen",
+          "Every screen"
+        ]
+      },
+      {
+        "id": "windows-desktops-together",
+        "title": "Switch all screens together",
+        "words": [
+          "Desktops"
+        ]
+      },
+      {
+        "id": "windows-keep-desktops",
+        "title": "Keep my desktops when I sign out",
+        "words": []
+      },
+      {
+        "id": "windows-corner",
+        "title": "Top left corner",
+        "words": [
+          "Does nothing",
+          "Shows every window side by side",
+          "Shows every desktop",
+          "Shows the desktop"
+        ]
+      },
+      {
+        "id": "taskbar-show-desktop",
+        "title": "The end of the taskbar shows the desktop",
+        "words": [
+          "Showing the desktop"
+        ]
+      },
+      {
+        "id": "taskbar-look-through",
+        "title": "Look through the windows by resting there",
+        "words": []
+      }
+    ],
     "title": "Desktop",
-    "words": "icons shortcuts virtual desktops workspaces corner show desktop Icons Show icons on the desktop Show What is in the Desktop folder Drives plugged in files shortcuts usb stick drive this pc my computer home recycle bin trash settings help terminal icon Size Order Order Line up on a grid Arrange by itself Open with one press, here and in Atlas On The main screen Every screen Desktops Switch all screens together Keep my desktops when I sign out Top left corner Does nothing Shows every window side by side Shows every desktop Shows the desktop Showing the desktop The end of the taskbar shows the desktop Look through the windows by resting there"
+    "words": [
+      "icons shortcuts virtual desktops workspaces corner show desktop"
+    ]
   },
   {
     "group": "Personalize",
     "id": "taskbar",
+    "rows": [
+      {
+        "id": "taskbar-edge",
+        "title": "Screen edge",
+        "words": [
+          "Bottom",
+          "Left",
+          "Right",
+          "Top",
+          "Place and look"
+        ]
+      },
+      {
+        "id": "taskbar-size",
+        "title": "Size",
+        "words": []
+      },
+      {
+        "id": "taskbar-transparency",
+        "title": "Transparency",
+        "words": []
+      },
+      {
+        "id": "taskbar-locked",
+        "title": "Lock the taskbar",
+        "words": []
+      },
+      {
+        "id": "taskbar-hide",
+        "title": "Hide it until I need it",
+        "words": []
+      },
+      {
+        "id": "taskbar-screens",
+        "title": "Show it on",
+        "words": [
+          "Every screen",
+          "The main screen"
+        ]
+      },
+      {
+        "id": "taskbar-windows",
+        "title": "On other screens",
+        "words": [
+          "That screen's windows",
+          "Every screen's windows"
+        ]
+      },
+      {
+        "id": "taskbar-labels",
+        "title": "Titles",
+        "words": [
+          "Never, one button for each app",
+          "While there is room",
+          "Always",
+          "Buttons"
+        ]
+      },
+      {
+        "id": "taskbar-desktops-button",
+        "title": "Desktops button",
+        "words": [
+          "Once there are two desktops",
+          "Always",
+          "Never"
+        ]
+      },
+      {
+        "id": "previews-show",
+        "title": "Show the windows of an app when I rest on its button",
+        "words": [
+          "Previews"
+        ]
+      },
+      {
+        "id": "previews-size",
+        "title": "Size of previews",
+        "words": [
+          "Size",
+          "Small",
+          "Medium",
+          "Large"
+        ]
+      },
+      {
+        "id": "previews-wait-ms",
+        "title": "Wait",
+        "words": []
+      },
+      {
+        "id": "previews-peek",
+        "title": "Show a window in its place when I rest on its preview",
+        "words": []
+      },
+      {
+        "id": "icons",
+        "title": "Icons",
+        "words": [
+          "tray hide show network volume battery hidden arrow",
+          "Notification area"
+        ]
+      },
+      {
+        "id": "taskbar-date",
+        "title": "Clock: Show the date",
+        "words": []
+      },
+      {
+        "id": "taskbar-seconds",
+        "title": "Clock: Show seconds",
+        "words": []
+      },
+      {
+        "id": "taskbar-battery-percent",
+        "title": "Battery: Show how full it is",
+        "words": []
+      }
+    ],
     "title": "Taskbar",
-    "words": "panel dock bar bottom of the screen Place and look Screen edge Bottom Left Right Top Size Transparency Lock the taskbar Hide it until I need it Show it on Every screen The main screen On other screens That screen's windows Every screen's windows Buttons Titles Never, one button for each app While there is room Always Desktops button Once there are two desktops Always Never Previews Show the windows of an app when I rest on its button Size Small Medium Large Wait Show a window in its place when I rest on its preview Notification area Icons tray hide show network volume battery hidden arrow Clock Show the date Show seconds Battery Show how full it is"
+    "words": [
+      "panel dock bar bottom of the screen"
+    ]
   },
   {
     "group": "Personalize",
     "id": "super-menu",
+    "rows": [
+      {
+        "id": "super-menu-show-pinned",
+        "title": "Show: Pinned",
+        "words": [
+          "Layout"
+        ]
+      },
+      {
+        "id": "super-menu-show-recent",
+        "title": "Show: Recent",
+        "words": []
+      },
+      {
+        "id": "super-menu-show-all",
+        "title": "Show: All apps",
+        "words": []
+      },
+      {
+        "id": "super-menu-show-person",
+        "title": "Show: My name and picture",
+        "words": []
+      },
+      {
+        "id": "super-menu-power-button",
+        "title": "Power button",
+        "words": [
+          "Shut down",
+          "Restart",
+          "Sleep",
+          "Sign out",
+          "Lock"
+        ]
+      },
+      {
+        "id": "places",
+        "title": "Places",
+        "words": [
+          "folders shortcuts home documents pictures music downloads computer"
+        ]
+      }
+    ],
     "title": "Super menu",
-    "words": "start menu launcher apps Layout Show Pinned Recent All apps My name and picture Power button Shut down Restart Sleep Sign out Lock Places Places folders shortcuts home documents pictures music downloads computer"
+    "words": [
+      "start menu launcher apps"
+    ]
   },
   {
     "group": "Personalize",
     "id": "layouts",
+    "rows": [
+      {
+        "id": "windows-snap-bar",
+        "title": "Show the layouts at the top while I drag a window",
+        "words": [
+          "Snapping"
+        ]
+      },
+      {
+        "id": "windows-picker",
+        "title": "Show the layouts when I rest on the maximize button",
+        "words": []
+      },
+      {
+        "id": "windows-assist",
+        "title": "Offer my other windows for the free places",
+        "words": []
+      },
+      {
+        "id": "windows-groups",
+        "title": "Keep windows that lie side by side together",
+        "words": []
+      },
+      {
+        "id": "windows-shake",
+        "title": "Shake a window to minimize the others",
+        "words": []
+      },
+      {
+        "id": "switcher-desktops",
+        "title": "Windows of",
+        "words": [
+          "This desktop",
+          "Every desktop",
+          "Switching windows"
+        ]
+      },
+      {
+        "id": "switcher-screens",
+        "title": "On",
+        "words": [
+          "Every screen",
+          "The screen I am on"
+        ]
+      },
+      {
+        "id": "switcher-minimized",
+        "title": "Show minimized windows too",
+        "words": []
+      },
+      {
+        "id": "spread-minimized",
+        "title": "Show minimized windows too, side by side",
+        "words": [
+          "Show minimized windows too",
+          "Every window side by side"
+        ]
+      },
+      {
+        "id": "spread-titles",
+        "title": "Show their titles",
+        "words": []
+      }
+    ],
     "title": "Window layouts",
-    "words": "snap tile arrange windows alt tab switcher overview side by side Snapping Show the layouts at the top while I drag a window Show the layouts when I rest on the maximize button Offer my other windows for the free places Keep windows that lie side by side together Shake a window to minimize the others Switching windows Windows of This desktop Every desktop On Every screen The screen I am on Show minimized windows too Every window side by side Show minimized windows too Show their titles"
+    "words": [
+      "snap tile arrange windows alt tab switcher overview side by side"
+    ]
   },
   {
     "group": "Devices",
     "id": "mouse",
+    "rows": [
+      {
+        "id": "pointer-speed",
+        "title": "Speed",
+        "words": [
+          "mouse speed, cursor speed",
+          "Pointer"
+        ]
+      },
+      {
+        "id": "pointer-double-click-ms",
+        "title": "Double press",
+        "words": [
+          "double-click speed"
+        ]
+      },
+      {
+        "id": "pointer-size",
+        "title": "Size",
+        "words": [
+          "bigger mouse pointer, cursor size"
+        ]
+      },
+      {
+        "id": "pointer-color",
+        "title": "Color",
+        "words": [
+          "White",
+          "Black",
+          "Yellow"
+        ]
+      },
+      {
+        "id": "pointer-main-button",
+        "title": "Main button",
+        "words": [
+          "Left",
+          "Right"
+        ]
+      },
+      {
+        "id": "pointer-locate",
+        "title": "Show where it is when I tap Ctrl",
+        "words": []
+      },
+      {
+        "id": "pointer-middle-click-paste",
+        "title": "Middle press pastes what I selected",
+        "words": []
+      },
+      {
+        "id": "touchpad-enabled",
+        "title": "Use it",
+        "words": [
+          "Always",
+          "Not while a mouse is plugged in",
+          "Never",
+          "Touchpad"
+        ]
+      },
+      {
+        "id": "touchpad-speed",
+        "title": "Touchpad speed",
+        "words": [
+          "Speed"
+        ]
+      },
+      {
+        "id": "touchpad-scroll-speed",
+        "title": "Scrolling",
+        "words": []
+      },
+      {
+        "id": "touchpad-tap",
+        "title": "Tap to press",
+        "words": []
+      },
+      {
+        "id": "touchpad-natural-scroll",
+        "title": "Pages follow my fingers",
+        "words": []
+      },
+      {
+        "id": "touchpad-gestures",
+        "title": "Swipe with three or four fingers",
+        "words": []
+      },
+      {
+        "id": "touchpad-palm",
+        "title": "Ignore my palm",
+        "words": [
+          "Normal",
+          "Strictly",
+          "Not at all"
+        ]
+      },
+      {
+        "id": "touchpad-click",
+        "title": "Pressing it",
+        "words": [
+          "By fingers and by side",
+          "By fingers",
+          "By side"
+        ]
+      },
+      {
+        "id": "trackpoint-speed",
+        "title": "Pointing stick speed",
+        "words": [
+          "Speed",
+          "Pointing stick"
+        ]
+      },
+      {
+        "id": "trackpoint-middle-scroll",
+        "title": "Scroll while the middle button is held",
+        "words": []
+      }
+    ],
     "title": "Mouse and touchpad",
-    "words": "pointer cursor trackpad trackpoint click Pointer Speed Double press Size Color White Black Yellow Main button Left Right Show where it is when I tap Ctrl Middle press pastes what I selected Touchpad Use it Always Not while a mouse is plugged in Never Speed Scrolling Tap to press Pages follow my fingers Swipe with three or four fingers Ignore my palm Normal Strictly Not at all Pressing it By fingers and by side By fingers By side Pointing stick Speed Scroll while the middle button is held"
+    "words": [
+      "pointer cursor trackpad trackpoint click"
+    ]
   },
   {
     "group": "Devices",
     "id": "keyboard",
+    "rows": [
+      {
+        "id": "layout",
+        "title": "Layout",
+        "words": [
+          "language keymap",
+          "Typing"
+        ]
+      },
+      {
+        "id": "keyboard-layout",
+        "title": "Keyboard layout",
+        "words": []
+      },
+      {
+        "id": "keyboard-repeat-delay-ms",
+        "title": "Wait before repeating",
+        "words": []
+      },
+      {
+        "id": "keyboard-repeat-rate",
+        "title": "Repeat",
+        "words": []
+      },
+      {
+        "id": "try",
+        "title": "Try it here",
+        "words": []
+      },
+      {
+        "id": "keys",
+        "title": "Keys worth knowing",
+        "words": []
+      }
+    ],
     "title": "Keyboard",
-    "words": "keys typing language repeat Typing Layout language keymap Wait before repeating Repeat Try it here Keys worth knowing Keys worth knowing If keys are hard to press"
+    "words": [
+      "keys typing language repeat",
+      "If keys are hard to press"
+    ]
   },
   {
     "group": "Devices",
     "id": "shortcuts",
+    "rows": [],
     "title": "Shortcuts",
-    "words": "keys hotkeys keyboard bindings chords change Shortcuts Switch windows Switch windows, the other way Switch the windows of this app Switch the windows of this app, the other way See every window See the windows of this app See the desktop through the windows, while held Close the window The window's menu Snap the window into a layout Window to the left half Window to the right half Window up, then maximized Window down, then minimized Window to the screen before Window to the screen after Show the desktop, and the windows again Every desktop with its windows New desktop Close this desktop The desktop before The desktop after Window to the desktop before Window to the desktop after Super menu Search in the Super menu The Super button's menu Run a command Your files Settings Clipboard history An app of the taskbar, by its place A new window of that app To the taskbar's buttons To the notification area The notifications Close the notifications that show To the question that waits, and back Terminal Lock the screen Sleep End the desktop at once The computer's own menu and passwords The consoles Picture of what you mark Picture of the window Picture of the screen Magnify the screen, and more Magnify it less Turn the magnifier off The screens as they were before a change Magnify in a lens, or the whole screen The color filter Everything larger Everything smaller Move the pointer with the number pad Screen reader on or off Touchpad on or off Brighter screen Darker screen The next brightness The least brightness Louder Quieter Sound off or on"
+    "words": [
+      "keys hotkeys keyboard bindings chords change",
+      "Switch windows",
+      "Switch windows, the other way",
+      "Switch the windows of this app",
+      "Switch the windows of this app, the other way",
+      "See every window",
+      "See the windows of this app",
+      "See the desktop through the windows, while held",
+      "Close the window",
+      "The window's menu",
+      "Snap the window into a layout",
+      "Window to the left half",
+      "Window to the right half",
+      "Window up, then maximized",
+      "Window down, then minimized",
+      "Window to the screen before",
+      "Window to the screen after",
+      "Show the desktop, and the windows again",
+      "Every desktop with its windows",
+      "New desktop",
+      "Close this desktop",
+      "The desktop before",
+      "The desktop after",
+      "Window to the desktop before",
+      "Window to the desktop after",
+      "Super menu",
+      "Search in the Super menu",
+      "The Super button's menu",
+      "Run a command",
+      "Your files",
+      "Settings",
+      "Clipboard history",
+      "An app of the taskbar, by its place",
+      "A new window of that app",
+      "To the taskbar's buttons",
+      "To the notification area",
+      "The notifications",
+      "Close the notifications that show",
+      "To the question that waits, and back",
+      "Stop all AI clients",
+      "Terminal",
+      "Lock the screen",
+      "Sleep",
+      "End the desktop at once",
+      "The computer's own menu and passwords",
+      "The consoles",
+      "Picture of what you mark",
+      "Picture of the window",
+      "Picture of the screen",
+      "Magnify the screen, and more",
+      "Magnify it less",
+      "Turn the magnifier off",
+      "The screens as they were before a change",
+      "Magnify in a lens, or the whole screen",
+      "The color filter",
+      "Everything larger",
+      "Everything smaller",
+      "Move the pointer with the number pad",
+      "Screen reader on or off",
+      "Touchpad on or off",
+      "Brighter screen",
+      "Darker screen",
+      "The next brightness",
+      "The least brightness",
+      "Louder",
+      "Quieter",
+      "Sound off or on"
+    ]
   },
   {
     "group": "Devices",
     "id": "drives",
+    "rows": [
+      {
+        "id": "drives-stick",
+        "title": "Sticks and drives",
+        "words": [
+          "Show the notice",
+          "Open it in Atlas",
+          "Do nothing",
+          "When I plug something in"
+        ]
+      },
+      {
+        "id": "drives-phone",
+        "title": "Phones and cameras",
+        "words": [
+          "Show the notice",
+          "Open it in Atlas",
+          "Bring in its photos",
+          "Do nothing"
+        ]
+      },
+      {
+        "id": "drives-disc",
+        "title": "Discs",
+        "words": [
+          "Show the notice",
+          "Open it in Atlas",
+          "Do nothing"
+        ]
+      },
+      {
+        "id": "drives",
+        "title": "Drives for everyone here",
+        "words": [
+          "Nothing on a drive or phone ever runs by itself. This cannot be turned off."
+        ]
+      }
+    ],
     "title": "Drives and phones",
-    "words": "usb stick disk card reader camera phone photos disc dvd cd autoplay automount removable media eject everyone When I plug something in Sticks and drives Show the notice Open it in Atlas Do nothing Phones and cameras Show the notice Open it in Atlas Bring in its photos Do nothing Discs Show the notice Open it in Atlas Do nothing Nothing on a drive or phone ever runs by itself. This cannot be turned off. Drives for everyone here"
+    "words": [
+      "usb stick disk card reader camera phone photos disc dvd cd autoplay automount removable media eject everyone"
+    ]
   },
   {
     "group": "Network",
     "id": "shared-folders",
+    "rows": [
+      {
+        "id": "shared",
+        "title": "Shared from this computer",
+        "words": [
+          "Places on other computers",
+          "Set your sharing password..."
+        ]
+      }
+    ],
     "title": "Shared folders",
-    "words": "network share smb samba nfs sftp ssh windows mac connect server nas map drive people family Shared from this computer Places on other computers Set your sharing password..."
+    "words": [
+      "network share smb samba nfs sftp ssh windows mac connect server nas map drive people family"
+    ]
   },
   {
     "group": "Apps",
     "id": "atlas",
+    "rows": [
+      {
+        "id": "open-at",
+        "title": "A new window shows",
+        "words": [
+          "start home this pc",
+          "Opening"
+        ]
+      },
+      {
+        "id": "new-in",
+        "title": "Folders from other programs",
+        "words": [
+          "In a new tab",
+          "In a new window",
+          "open links in a tab or a window"
+        ]
+      },
+      {
+        "id": "icons-one-press",
+        "title": "Open things with",
+        "words": [
+          "Two presses",
+          "One press",
+          "single click double click"
+        ]
+      },
+      {
+        "id": "tab-row",
+        "title": "Show the row of tabs with one tab too",
+        "words": [
+          "recycle bin delete confirm tab bar"
+        ]
+      },
+      {
+        "id": "ask-trash",
+        "title": "Ask before moving to the Trash",
+        "words": [
+          "recycle bin delete confirm tab bar"
+        ]
+      },
+      {
+        "id": "view-default",
+        "title": "Start in",
+        "words": [
+          "Extra large icons",
+          "Large icons",
+          "Medium icons",
+          "Small icons",
+          "List",
+          "Details",
+          "Tiles",
+          "Content",
+          "Columns",
+          "default view icons list details tiles columns",
+          "Folders"
+        ]
+      },
+      {
+        "id": "view-same",
+        "title": "Use one view for every folder",
+        "words": [
+          "file name extensions file types dot files"
+        ]
+      },
+      {
+        "id": "folders-first",
+        "title": "Folders first",
+        "words": [
+          "file name extensions file types dot files"
+        ]
+      },
+      {
+        "id": "endings",
+        "title": "Show endings of names",
+        "words": [
+          "file name extensions file types dot files"
+        ]
+      },
+      {
+        "id": "hidden",
+        "title": "Show hidden files",
+        "words": [
+          "file name extensions file types dot files"
+        ]
+      },
+      {
+        "id": "folder-sizes",
+        "title": "Sizes of folders",
+        "words": [
+          "On this computer's drives",
+          "Always",
+          "Never"
+        ]
+      },
+      {
+        "id": "pictures",
+        "title": "Show small pictures",
+        "words": [
+          "On this computer's drives",
+          "Always",
+          "Never",
+          "thumbnails preview photos icons network"
+        ]
+      },
+      {
+        "id": "check-boxes",
+        "title": "Boxes to tick on items",
+        "words": [
+          "With a touch screen",
+          "Always",
+          "Never",
+          "item check boxes select"
+        ]
+      },
+      {
+        "id": "units",
+        "title": "Sizes count in",
+        "words": [
+          "1,000s (MB)",
+          "1,024s (MiB)",
+          "kilobytes megabytes gigabytes binary decimal"
+        ]
+      },
+      {
+        "id": "views",
+        "title": "Forget every folder's own view",
+        "words": [
+          "reset folders templates new file"
+        ]
+      },
+      {
+        "id": "lists",
+        "title": "Sidebar and menus",
+        "words": [
+          "favorites quick access navigation pane right click context menu",
+          "New folders of Home join the sidebar",
+          "Menu of"
+        ]
+      }
+    ],
     "title": "Atlas",
-    "words": "file manager file explorer finder files folders nautilus dolphin Opening A new window shows start home this pc Folders from other programs In a new tab In a new window open links in a tab or a window Open things with Two presses One press single click double click Show the row of tabs with one tab too Ask before moving to the Trash recycle bin delete confirm tab bar Folders Start in Extra large icons Large icons Medium icons Small icons List Details Tiles Content Columns default view icons list details tiles columns Use one view for every folder Folders first Show endings of names Show hidden files file name extensions file types dot files Sizes of folders On this computer's drives Always Never Show small pictures On this computer's drives Always Never thumbnails preview photos icons network Boxes to tick on items With a touch screen Always Never item check boxes select Sizes count in 1,000s (MB) 1,024s (MiB) kilobytes megabytes gigabytes binary decimal Forget every folder's own view reset folders templates new file Sidebar and menus Sidebar and menus favorites quick access navigation pane right click context menu"
+    "words": [
+      "file manager file explorer finder files folders nautilus dolphin"
+    ]
+  },
+  {
+    "group": "Apps",
+    "id": "installed-apps",
+    "rows": [],
+    "title": "Installed apps",
+    "words": [
+      "programs applications software app settings preferences options"
+    ]
   },
   {
     "group": "Apps",
     "id": "default-apps",
+    "rows": [
+      {
+        "id": "default-apps",
+        "title": "By kind of file",
+        "words": [
+          "By app",
+          "Web pages",
+          "Mail",
+          "Pictures",
+          "Music",
+          "Videos",
+          "Text",
+          "Archives"
+        ]
+      }
+    ],
     "title": "Default apps",
-    "words": "open with file associations file types always browser viewer editor By kind of file By app Web pages Mail Pictures Music Videos Text Archives"
+    "words": [
+      "open with file associations file types always browser viewer editor"
+    ]
   },
   {
     "group": "Apps",
     "id": "documents",
+    "rows": [
+      {
+        "id": "saving-how",
+        "title": "Documents save",
+        "words": [
+          "By themselves",
+          "When I press Save",
+          "Saving"
+        ]
+      },
+      {
+        "id": "saving-when-leaving",
+        "title": "Also when I go to another window",
+        "words": []
+      },
+      {
+        "id": "versions-keep",
+        "title": "Keep earlier versions",
+        "words": [
+          "Keep them",
+          "Fewer as they get older",
+          "No new ones",
+          "Earlier versions"
+        ]
+      },
+      {
+        "id": "versions-percent",
+        "title": "Room, at the most",
+        "words": []
+      },
+      {
+        "id": "documents-kept",
+        "title": "Earlier versions",
+        "words": [
+          "Now",
+          "Never saved"
+        ]
+      },
+      {
+        "id": "paper",
+        "title": "Paper size",
+        "words": [
+          "Size",
+          "Letter",
+          "A4",
+          "Paper"
+        ]
+      }
+    ],
     "title": "Documents",
-    "words": "save autosave versions history backup draft paper letter a4 print Saving Documents save By themselves When I press Save Also when I go to another window Earlier versions Keep them Fewer as they get older No new ones Room, at the most Now Never saved Paper Size Letter A4 Paper size"
+    "words": [
+      "save autosave versions history backup draft paper letter a4 print"
+    ]
   },
   {
     "group": "Apps",
     "id": "startup-apps",
+    "rows": [
+      {
+        "id": "session-open-again",
+        "title": "At sign-in: Open my apps again",
+        "words": []
+      }
+    ],
     "title": "Startup apps",
-    "words": "autostart sign in log on boot launch open again Startup apps autostart sign in log on boot launch open again At sign-in Open my apps again"
+    "words": [
+      "autostart sign in log on boot launch open again"
+    ]
   },
   {
     "group": "Apps",
     "id": "added-by-you",
+    "rows": [],
     "title": "Added by you",
-    "words": "own programs scripts commands launchers custom own programs scripts commands launchers custom"
+    "words": [
+      "own programs scripts commands launchers custom"
+    ]
+  },
+  {
+    "group": "Apps",
+    "id": "screen-capture",
+    "rows": [
+      {
+        "id": "picture-folder",
+        "title": "Pictures go to",
+        "words": [
+          "folder save location where screenshots"
+        ]
+      },
+      {
+        "id": "picture-as-last",
+        "title": "The bar begins with",
+        "words": [
+          "An area",
+          "What I took last"
+        ]
+      },
+      {
+        "id": "picture-stays",
+        "title": "An area: The frame stays until I press Enter",
+        "words": []
+      },
+      {
+        "id": "picture-shadow",
+        "title": "A window: Its shadow is in the picture",
+        "words": []
+      },
+      {
+        "id": "picture-pointer",
+        "title": "The pointer: It is in the picture",
+        "words": []
+      }
+    ],
+    "title": "Screen capture",
+    "words": [
+      "screenshot screenshots print screen picture of the screen snip frame bar"
+    ]
   },
   {
     "group": "Settings",
     "id": "search",
+    "rows": [
+      {
+        "id": "search-files",
+        "title": "Find files as well as apps",
+        "words": [
+          "super menu index",
+          "Files"
+        ]
+      },
+      {
+        "id": "search-inside",
+        "title": "Look at what is inside files",
+        "words": [
+          "history privacy recent searches battery power"
+        ]
+      },
+      {
+        "id": "search-remember",
+        "title": "Remember my searches",
+        "words": [
+          "history privacy recent searches battery power"
+        ]
+      },
+      {
+        "id": "search-battery",
+        "title": "Work on battery too",
+        "words": [
+          "history privacy recent searches battery power"
+        ]
+      },
+      {
+        "id": "index",
+        "title": "Where it looks",
+        "words": [
+          "What it leaves out",
+          "Build it again",
+          "exclude include add folder rebuild"
+        ]
+      }
+    ],
     "title": "Search",
-    "words": "find files index folders content inside spotlight locate windows search Files Find files as well as apps super menu index Look at what is inside files Remember my searches Work on battery too history privacy recent searches battery power Where it looks What it leaves out Build it again exclude include add folder rebuild"
+    "words": [
+      "find files index folders content inside spotlight locate windows search"
+    ]
   },
   {
     "group": "Settings",
     "id": "date-and-time",
+    "rows": [
+      {
+        "id": "time-zone",
+        "title": "Time zone",
+        "words": [
+          "city country region",
+          "Set the clock over the network",
+          "Date and time by hand",
+          "Set the clock",
+          "Hours",
+          "12 hours, 9:41 PM",
+          "24 hours, 21:41",
+          "Dates",
+          "The week starts on",
+          "dates week first day format"
+        ]
+      },
+      {
+        "id": "region-hours",
+        "title": "Hours",
+        "words": []
+      },
+      {
+        "id": "region-date",
+        "title": "Dates",
+        "words": []
+      },
+      {
+        "id": "region-first-day",
+        "title": "The week starts on",
+        "words": []
+      },
+      {
+        "id": "time-automatic",
+        "title": "Set the clock over the network",
+        "words": []
+      },
+      {
+        "id": "taskbar-date",
+        "title": "On the taskbar: Show the date",
+        "words": []
+      },
+      {
+        "id": "taskbar-seconds",
+        "title": "On the taskbar: Show seconds",
+        "words": []
+      }
+    ],
     "title": "Date and time",
-    "words": "clock calendar time zone 12 24 hour Time zone city country region Hours dates week first day format On the taskbar Show the date Show seconds"
+    "words": [
+      "clock calendar time zone 12 24 hour"
+    ]
+  },
+  {
+    "group": "Privacy and security",
+    "id": "overview",
+    "rows": [
+      {
+        "id": "promises",
+        "title": "Nothing about you is sent",
+        "words": [
+          "What you search here stays here",
+          "No account with anybody is needed",
+          "No AI is on unless you connected one"
+        ]
+      },
+      {
+        "id": "open-points",
+        "title": "Security check",
+        "words": []
+      },
+      {
+        "id": "remembers",
+        "title": "What this computer remembers",
+        "words": [
+          "Files you opened",
+          "What you copied",
+          "What you looked for in Atlas"
+        ]
+      }
+    ],
+    "title": "Overview",
+    "words": [
+      "privacy kept promises internet tracking telemetry sent spying account ai remembers history clear"
+    ]
+  },
+  {
+    "group": "Privacy and security",
+    "id": "permissions",
+    "rows": [],
+    "title": "Permissions",
+    "words": [
+      "privacy apps allowed access rights camera screen files internet network take back revoke"
+    ]
+  },
+  {
+    "group": "Privacy and security",
+    "id": "ai-assistants",
+    "rows": [],
+    "title": "AI assistants",
+    "words": [
+      "ai clients agents chatbot stop take back allow box log model context protocol mcp what was done"
+    ]
+  },
+  {
+    "group": "Privacy and security",
+    "id": "security-check",
+    "rows": [
+      {
+        "id": "points",
+        "title": "All points",
+        "words": []
+      }
+    ],
+    "title": "Security check",
+    "words": [
+      "safe safety firewall updates password virus hacked points check fix ssh accounts clock snapshots alerts"
+    ]
   },
   {
     "group": "Settings",
     "id": "accessibility",
+    "rows": [
+      {
+        "id": "look-size",
+        "title": "Bars and words",
+        "words": [
+          "Normal",
+          "Larger",
+          "Largest",
+          "letters bigger, text size, font size, zoom",
+          "Seeing"
+        ]
+      },
+      {
+        "id": "look-theme",
+        "title": "High contrast",
+        "words": []
+      },
+      {
+        "id": "look-transparency",
+        "title": "Less transparency",
+        "words": []
+      },
+      {
+        "id": "look-motion",
+        "title": "Less motion",
+        "words": []
+      },
+      {
+        "id": "look-time",
+        "title": "More time to read messages that go away",
+        "words": []
+      },
+      {
+        "id": "look-cursor",
+        "title": "Arrow keys follow the order of mixed-direction text",
+        "words": []
+      },
+      {
+        "id": "colors-filter",
+        "title": "Colors I tell apart poorly",
+        "words": [
+          "None",
+          "Red and green, weak green",
+          "Red and green, weak red",
+          "Blue and yellow",
+          "Gray only",
+          "Inverted",
+          "Inverted gray",
+          "color blindness, color blind, invert"
+        ]
+      },
+      {
+        "id": "colors-strength",
+        "title": "Filter strength",
+        "words": []
+      },
+      {
+        "id": "magnifier-on",
+        "title": "Magnifier: Magnify the screen",
+        "words": [
+          "magnifying glass, zoom in, enlarge the screen"
+        ]
+      },
+      {
+        "id": "magnifier",
+        "title": "Magnifier: Follows",
+        "words": [
+          "The keyboard's place",
+          "The text cursor"
+        ]
+      },
+      {
+        "id": "magnifier-percent",
+        "title": "Size in percent",
+        "words": []
+      },
+      {
+        "id": "magnifier-shape",
+        "title": "Shape",
+        "words": [
+          "Whole screen",
+          "Lens"
+        ]
+      },
+      {
+        "id": "magnifier-pointer",
+        "title": "With the pointer",
+        "words": [
+          "Moves at the edge",
+          "Keeps it centered"
+        ]
+      },
+      {
+        "id": "reader",
+        "title": "Read the screen aloud",
+        "words": [
+          "Mark what is being read",
+          "speech voice speak narrator",
+          "Screen reader"
+        ]
+      },
+      {
+        "id": "reader-mark",
+        "title": "Mark what is being read",
+        "words": []
+      },
+      {
+        "id": "reader-voice",
+        "title": "The screen reader's voice",
+        "words": []
+      },
+      {
+        "id": "reader-rate",
+        "title": "Words a minute that the screen reader reads",
+        "words": []
+      },
+      {
+        "id": "keyboard-sticky-keys",
+        "title": "Sticky keys: press one at a time",
+        "words": [
+          "Keys"
+        ]
+      },
+      {
+        "id": "keyboard-slow-keys",
+        "title": "Slow keys: ignore quick presses",
+        "words": []
+      },
+      {
+        "id": "keyboard-slow-keys-delay-ms",
+        "title": "Slow keys wait",
+        "words": []
+      },
+      {
+        "id": "keyboard-mouse-keys",
+        "title": "Move the pointer with the number pad",
+        "words": []
+      },
+      {
+        "id": "keyboard-mouse-keys-speed",
+        "title": "Pointer speed",
+        "words": []
+      },
+      {
+        "id": "keyboard-mouse-keys-ramp-ms",
+        "title": "Time to full speed",
+        "words": []
+      }
+    ],
     "title": "Accessibility",
-    "words": "a11y vision hearing disability ease of access Seeing Bars and words Normal Larger Largest High contrast Less transparency Less motion Colors I tell apart poorly None Red and green, weak green Red and green, weak red Blue and yellow Gray only Inverted Inverted gray Filter strength Magnifier Magnify the screen Magnifier Size in percent Shape Whole screen Lens With the pointer Moves at the edge Keeps it centered Screen reader Read the screen aloud Mark what is being read speech voice speak narrator Keys Sticky keys: press one at a time Slow keys: ignore quick presses Slow keys wait Move the pointer with the number pad Move the pointer with the number pad Pointer speed Time to full speed"
+    "words": [
+      "a11y vision hearing disability ease of access"
+    ]
   }
 ]

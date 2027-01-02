@@ -55,6 +55,7 @@ mod follow;
 #[cfg(feature = "lab")]
 mod lab;
 mod mcp;
+mod permission;
 mod picture;
 mod reports;
 mod session;
@@ -297,6 +298,9 @@ pub(super) enum Route {
     UnlockPasskeyOptions,
     UnlockExtend,
     Lock,
+    PermissionQuestion,
+    PermissionAnswer,
+    PermissionPasskeyOptions,
     Events,
     Follow,
     ContainersFollow,
@@ -403,6 +407,16 @@ pub(super) const TABLE: &[Entry] = &[
     entry(Verb::Post, "/api/1/unlock/passkey/options", Route::UnlockPasskeyOptions, Access::Full),
     entry(Verb::Post, "/api/1/unlock/extend", Route::UnlockExtend, Access::Full),
     entry(Verb::Post, "/api/1/lock", Route::Lock, Access::Full),
+    // An app's permission, which a person allows with a proof of their own
+    // and no token or AI client can (ADR 1430).
+    entry(Verb::Post, "/api/1/permissions/question", Route::PermissionQuestion, Access::Full),
+    entry(Verb::Post, "/api/1/permissions/answer", Route::PermissionAnswer, Access::Full),
+    entry(
+        Verb::Post,
+        "/api/1/permissions/passkey/options",
+        Route::PermissionPasskeyOptions,
+        Access::Full,
+    ),
     entry(Verb::Get, "/api/1/account/second-step", Route::Steps, Access::Limited),
     entry(Verb::Post, "/api/1/account/second-step/app/begin", Route::AppBegin, Access::Limited),
     entry(Verb::Post, "/api/1/account/second-step/app/confirm", Route::AppConfirm, Access::Limited),
@@ -1067,6 +1081,9 @@ async fn dispatch(
         (Route::UnlockPasskeyOptions, Some(live)) => session::unlock_options(cx, &live).await,
         (Route::UnlockExtend, Some(live)) => session::extend(cx, &live).await,
         (Route::Lock, Some(live)) => session::lock(cx, &live).await,
+        (Route::PermissionQuestion, Some(live)) => permission::question(cx, &live).await,
+        (Route::PermissionAnswer, Some(live)) => permission::answer(cx, &live).await,
+        (Route::PermissionPasskeyOptions, Some(live)) => permission::options(cx, &live).await,
         (Route::Steps, Some(live)) => account::steps(&live).await,
         (Route::AppBegin, Some(live)) => account::app_begin(cx, &live).await,
         (Route::AppConfirm, Some(live)) => account::app_confirm(cx, &live).await,

@@ -19,6 +19,9 @@ use crate::windows::{Framed, elevated};
 /// over its pictures.
 pub const LAYOUTS: &str = "Put it in a layout";
 
+/// What the line says that keeps a window out of captures.
+const KEEP_OUT: &str = "Keep out of recordings and sharing";
+
 /// What the line that opens the menu of desktops says, and that menu to
 /// the screen reader. The menu of screens has its own.
 pub(super) const DESKTOPS: &str = "Move to desktop";
@@ -45,12 +48,20 @@ pub enum Does {
     /// Hides the contents of its application's windows in previews, or no
     /// longer.
     Hide(bool),
+    /// Keeps its application's windows out of what apps record and share, or
+    /// no longer.
+    KeepOut(bool),
     /// Has its application share the title bar, or not.
     SharesBar(bool),
     /// Takes a picture of it, with its contents.
     Picture,
-    /// Closes it.
+    /// Closes it, with every tab of its frame.
     Close,
+    /// Has it, a tab, have a frame of its own.
+    MoveOut,
+    /// Closes it alone, or every other tab of its frame.
+    CloseTab,
+    CloseOthers,
     /// Moves it to the desktop at this place of its screen.
     ToDesk(usize),
     /// Makes a desktop behind the last of its screen and moves it there.
@@ -180,6 +191,13 @@ pub(super) fn lines(shell: &Shell, framed: &Framed) -> Lines {
         // A program that hides its window itself is not overruled.
         turns("Hide contents in previews", hides || own, Does::Hide, own || app.is_none()),
     ]);
+    // An elevated window is in no picture, and what hides its contents is in
+    // none of others' whatever the person says here.
+    if !elevated(window) {
+        let never = shell.windows.private(window);
+        let kept = app.as_deref().is_some_and(|app| shell.windows.kept_out.contains(app));
+        lines.push(turns(KEEP_OUT, kept || never, Does::KeepOut, never || app.is_none()));
+    }
     // Only a program that asks to share the title bar has one to be taken
     // from it, and an elevated program's is never shared.
     if let Some(app) = app.filter(|_| TitleBar::of(window).asked() && !elevated(window)) {
@@ -187,8 +205,7 @@ pub(super) fn lines(shell: &Shell, framed: &Framed) -> Lines {
         let shares = |full: bool| Does::SharesBar(!full);
         lines.push(turns("Full title bar for this app", full, shares, false));
     }
-    // An elevated window is in no picture, and one that hides its contents
-    // is taken from here alone.
+    // One that hides its contents is taken from here alone.
     if !elevated(window) {
         let its = (!hides && !own).then(|| keys("picture_window", "Alt+Print")).flatten();
         let picture = line("Take a picture of it", Does::Picture, false);
@@ -196,6 +213,21 @@ pub(super) fn lines(shell: &Shell, framed: &Framed) -> Lines {
     }
     let close = with_icon(line("Close", Does::Close, false), Icon::Close);
     lines.extend([gap(), with_keys(close, keys("close", "Alt+F4"))]);
+    lines
+}
+
+/// The lines of the menu of the tab of `window`.
+pub(super) fn tab_lines(shell: &Shell, window: &Window) -> Lines {
+    let alone = shell.windows.tabs_of(window).len() < 2;
+    let only = alone.then(|| "This is the only tab".to_owned());
+    let mut lines = vec![
+        with_keys(line("Move to a new window", Does::MoveOut, alone), only),
+        gap(),
+        with_icon(line("Close", Does::CloseTab, false), Icon::Close),
+    ];
+    if !alone {
+        lines.push(line("Close the others", Does::CloseOthers, false));
+    }
     lines
 }
 

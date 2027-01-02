@@ -7,17 +7,24 @@ use dukui::image;
 use dukui::prelude::*;
 use dukui::style::{Border, NamedColor};
 
+use crate::code::LookCommand;
+
 use super::{beside, gradient, shown};
 
 #[derive(Default)]
 pub struct Display {
     opened: u32,
+    /// The stars the rating holds.
+    stars: f32,
 }
 
 #[derive(Commands)]
+#[commands(uses(LookCommand))]
 pub enum DisplayCommand {
     /// Counts one opening.
     Open,
+    /// Gives stars.
+    Rate(f32),
     /// Shows an unavailable card.
     Locked,
 }
@@ -41,8 +48,12 @@ impl Component for Display {
                 ]
             ),
             beside(
-                t!("display-opened", count = self.opened),
-                card(text(t!("display-card"))).on_activate(DisplayCommand::Open),
+                t!("caption-cards-pressed"),
+                card(col![
+                    text(t!("display-card")),
+                    text(t!("display-opened", count = self.opened)).caption(),
+                ])
+                .on_activate(DisplayCommand::Open),
                 card(text(t!("display-card"))).on_activate(DisplayCommand::Locked),
             ),
             shown(
@@ -66,6 +77,13 @@ impl Component for Display {
                 ]
             ),
             shown(
+                t!("caption-stars"),
+                wrap![
+                    rating(self.stars, DisplayCommand::Rate).halves().clearable(),
+                    rating_shown(4.5)
+                ]
+            ),
+            shown(
                 t!("caption-placeholder"),
                 text(t!("display-placeholder")).placeholder_while(true)
             ),
@@ -84,6 +102,7 @@ impl Component for Display {
     fn run(&mut self, command: DisplayCommand, _cx: &mut Cx<Display>) {
         match command {
             DisplayCommand::Open => self.opened += 1,
+            DisplayCommand::Rate(stars) => self.stars = stars,
             DisplayCommand::Locked => {}
         }
     }

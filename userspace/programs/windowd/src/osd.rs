@@ -38,9 +38,9 @@ pub struct OnScreen {
 }
 
 impl OnScreen {
-    /// `level` from `now_ns` on, near the bottom of the screen whose
-    /// area of the desktop and zoom `on` are, drawn for its pixels.
-    pub fn new(dress: &Dress, level: Level, on: On, now_ns: u64) -> OnScreen {
+    /// `level` until `until`, near the bottom of the screen whose area of the
+    /// desktop and zoom `on` are, drawn for its pixels.
+    pub fn new(dress: &Dress, level: Level, on: On, until: u64) -> OnScreen {
         let (screen, zoom) = on;
         let (theme, letters) = (&dress.theme, &*dress.letters);
         let size = level::size(theme, letters);
@@ -52,7 +52,7 @@ impl OnScreen {
         OnScreen {
             #[cfg(test)]
             level,
-            until: now_ns.saturating_add(SHOWS_FOR),
+            until,
             at,
             picture,
         }

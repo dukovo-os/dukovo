@@ -13,6 +13,7 @@ use serde_json::json;
 
 use super::display::half_hours;
 use super::{Group, Page};
+use crate::ai::{Ai, Can};
 use crate::key::Key::{self, Windows};
 use crate::rows::{Row, choice, heading, named_swatches, own, slider};
 use crate::store::{Changes, Store, StoreCommand};
@@ -71,24 +72,33 @@ fn rows() -> Vec<Row> {
                 ("by-time", t!("theme-by-time")),
             ],
         )
-        .across(),
+        .across()
+        .also(t!("also-theme"))
+        .ai(Ai::Change),
         own("theme-hours", [LIGHT_FROM, DARK_FROM], Hours::new)
             .words(t!("light-from"))
             .words(t!("dark-from"))
-            .only_with(by_time),
+            .only_with(by_time)
+            .ai(Ai::Read)
+            .lets(LIGHT_FROM, t!("light-from"), Can::Time(MORNING), Ai::Change)
+            .lets(DARK_FROM, t!("dark-from"), Can::Time(EVENING), Ai::Change),
         heading(t!("windows-heading")),
         named_swatches(Windows("look.color"), t!("window-color"), window_colors(), "twilight")
-            .dimmed(in_contrast),
+            .dimmed(in_contrast)
+            .ai(Ai::Change),
         slider(Windows("look.intensity"), t!("strength"))
             .ends(t!("faint"), t!("strong"))
-            .dimmed(in_contrast),
+            .dimmed(in_contrast)
+            .ai(Ai::Change),
         choice(
             Windows("look.transparency"),
             t!("transparency"),
             [("full", t!("transparency-full")), ("reduced", t!("transparency-reduced"))],
         )
         .across()
-        .dimmed(in_contrast),
+        .dimmed(in_contrast)
+        .also(t!("also-transparency"))
+        .ai(Ai::Change),
         heading(t!("size-and-motion")),
         choice(
             Windows("look.size"),
@@ -99,13 +109,17 @@ fn rows() -> Vec<Row> {
                 ("largest", t!("size-largest")),
             ],
         )
-        .across(),
+        .across()
+        .also(t!("also-text-size"))
+        .ai(Ai::Change),
         choice(
             Windows("look.motion"),
             t!("motion"),
             [("full", t!("motion-full")), ("reduced", t!("motion-reduced"))],
         )
-        .across(),
+        .across()
+        .also(t!("also-motion"))
+        .ai(Ai::Change),
     ]
 }
 

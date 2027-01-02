@@ -282,6 +282,16 @@ pub fn shape(era: Era, server: &(impl Server + ?Sized), reply: &Reply) -> Value 
     result
 }
 
+/// The result in `era` of a tool's call that failed for `why`, from a server
+/// that says no more of itself.
+pub(crate) fn failed_call(era: Era, why: &str) -> Value {
+    let mut result = ToolResult::error(why).json();
+    if era == Era::Stateless {
+        result["resultType"] = "complete".into();
+    }
+    result
+}
+
 /// Names the server in `result`'s `_meta`, when it signs every result.
 pub(crate) fn sign(result: &mut Value, server: &(impl Server + ?Sized)) {
     if server.signs_every_result() {

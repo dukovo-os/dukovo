@@ -13,7 +13,7 @@ pub(crate) mod calls;
 pub(crate) mod link;
 #[cfg(test)]
 pub(crate) mod memos_app;
-mod queries;
+pub(crate) mod queries;
 pub(crate) mod windows;
 mod words;
 

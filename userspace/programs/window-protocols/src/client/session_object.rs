@@ -34,6 +34,15 @@ pub enum Told {
         /// The new version.
         version: String,
     },
+    /// The answer to [`Session::verify_person`] `id`.
+    Verified {
+        /// The program's number for the request.
+        id: u32,
+        /// One of `dukovo_session_v1`'s results.
+        result: u32,
+        /// Why nobody could be asked, or nothing.
+        reason: String,
+    },
 }
 
 /// What the object heard since the program last looked.
@@ -56,6 +65,10 @@ impl ObjectData for Hears {
             (object::UPDATED, [Argument::Str(Some(version))]) => {
                 Some(Told::Updated { version: string(version) })
             }
+            (
+                object::VERIFIED,
+                [Argument::Uint(id), Argument::Uint(result), Argument::Str(Some(reason))],
+            ) => Some(Told::Verified { id: *id, result: *result, reason: string(reason) }),
             _ => None,
         };
         self.0.lock().unwrap_or_else(PoisonError::into_inner).extend(told);
@@ -102,6 +115,30 @@ impl Session {
     /// order it was told.
     pub fn told(&self) -> Vec<Told> {
         std::mem::take(&mut *self.hears.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Asks the session to confirm the person for the toplevel of
+    /// `surface`, under the program's number `id`, saying `reason`; a yes
+    /// at most `within_ms` old counts.
+    ///
+    /// # Errors
+    ///
+    /// When the object or the surface is gone, or `reason` holds a NUL.
+    pub fn verify_person(
+        &self,
+        id: u32,
+        surface: &ObjectId,
+        reason: &str,
+        within_ms: u32,
+    ) -> Result<(), NotSent> {
+        let reason = std::ffi::CString::new(reason).map_err(|_| NotSent::Gone)?;
+        let args = [
+            Argument::Uint(id),
+            Argument::Object(surface.clone()),
+            Argument::Str(Some(Box::new(reason))),
+            Argument::Uint(within_ms),
+        ];
+        request(&self.backend, &self.object, object::VERIFY_PERSON, args, None, None).map(|_| ())
     }
 
     /// Says that the toplevel of `surface` holds the sign-out of

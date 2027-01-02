@@ -116,8 +116,8 @@ fn sign(kind: Kind) -> &'static str {
 
 fn row_of(quick: &Quick, volume: &Drive) -> Element<ListCommand> {
     let name = volume.called().to_owned();
-    let title =
-        text(Text::data(&name)).style(TextStyle::body().weight(Weight::Semibold)).max_lines(1);
+    let shown = Text::data(&format::file_name(&name));
+    let title = text(shown.clone()).style(TextStyle::body().weight(Weight::Semibold)).max_lines(1);
     let room = quick.room(&name).map(|(free, all)| {
         let words = t!("volume-room", free = format::bytes(free), all = format::bytes(all));
         let used = 1.0 - free as f64 / all.max(1) as f64;
@@ -128,11 +128,11 @@ fn row_of(quick: &Quick, volume: &Drive) -> Element<ListCommand> {
     let about = col![title, room].spacing(4.0).width(Length::Fill);
     let open = button(ListCommand::Open(name.clone()))
         .into_element()
-        .accessible_name(t!("open-volume", name = Text::data(&name)));
+        .accessible_name(t!("open-volume", name = shown.clone()));
     let eject = button(ListCommand::Eject(name.clone()))
         .primary()
         .into_element()
-        .accessible_name(t!("eject-volume", name = Text::data(&name)));
+        .accessible_name(t!("eject-volume", name = shown));
     let (side, wide) = (Length::Fixed(28.0), Length::Fixed(72.0));
     row![
         icon::decorative(sign(volume.kind)).width(side).height(side),
@@ -163,6 +163,7 @@ impl Component for Volumes {
         let sheet = ground(Ground::Sheet, rows).width(Length::Fill);
         ground(Ground::Frame, dukui::col![sheet].padding(EDGE).width(Length::Fill))
             .width(Length::Fill)
+            .window_title(t!("volumes"))
     }
 
     fn run(&mut self, command: ListCommand, cx: &mut Cx<Volumes>) {

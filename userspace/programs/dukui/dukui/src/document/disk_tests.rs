@@ -7,7 +7,7 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::TextDocument;
@@ -19,7 +19,7 @@ use super::package::PackageWriter;
 use super::streams::{DocumentReader, DocumentWriter};
 use crate::stored::store::OWN;
 use crate::testing::TestApp;
-use crate::{App, FileKind, FileRef};
+use crate::{App, FileKind, FileRef, Text};
 
 const PLAIN: FileKind = FileKind::named("application/x-test-plain").ending("plain");
 const BOOK: FileKind = FileKind::named("application/x-test-book").ending("book").package();
@@ -110,6 +110,7 @@ fn target(file: &FileRef, kind: FileKind, turns: &Turns) -> Target {
         must_keep: false,
         by_person: false,
         may_not_last: false,
+        spares: None,
     }
 }
 
@@ -135,6 +136,25 @@ fn a_format_that_takes_over_what_did_not_change_reads_its_own_file_alone() {
     let to = Target { stamp: None, ..to };
     assert!(matches!(write(to, &turns, None), Done::InFile { .. }));
     assert_eq!(one.bytes(), b"new");
+}
+
+#[test]
+fn a_part_of_a_file_is_not_written_over_the_file_by_any_of_its_names() {
+    let app = TestApp::new(App::new("org.example.disk"));
+    let folder = app.test_folder();
+    let (one, turns) = (folder.file("one.plain", "one"), Turns::default());
+    let link = folder.path().join("link.plain");
+    std::os::unix::fs::symlink(one.path(), &link).unwrap();
+    let file = FileRef::at(one.path());
+    let over = |name: &Path| {
+        let why = Text::verbatim("This is a part.");
+        let to = target(&FileRef::at(name), PLAIN, &turns);
+        write(Target { spares: Some((file.clone(), why)), ..to }, &turns, None)
+    };
+    assert!(matches!(over(one.path()), Done::NotInFile { .. }));
+    assert!(matches!(over(&link), Done::NotInFile { .. }));
+    assert_eq!(one.bytes(), b"one");
+    assert!(matches!(over(folder.file("two.plain", "two").path()), Done::InFile { .. }));
 }
 
 #[test]

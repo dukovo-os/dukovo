@@ -18,11 +18,14 @@ use std::sync::Arc;
 use dukui::{Text, t};
 use serde_json::Value;
 
+use crate::ai::Setting;
 use crate::key::{Files, Key};
 use crate::rows::Row;
+use crate::store::Store;
 
 pub(crate) mod accessibility;
 mod added;
+pub(crate) mod ai_assistants;
 mod atlas;
 mod clipboard;
 mod colors;
@@ -34,12 +37,20 @@ mod display;
 mod documents;
 mod drives;
 mod folders;
+pub(crate) mod home;
+pub(crate) mod installed;
 mod keyboard;
 mod layouts;
+mod lock;
 mod mouse;
 mod notifications;
+mod overview;
+mod permissions;
 mod power;
+mod screen_capture;
 mod search;
+mod security_check;
+pub(crate) mod services;
 mod shared;
 mod shortcuts;
 mod startup;
@@ -50,6 +61,7 @@ mod wallpaper;
 
 /// Every page, in the order of the tree: those of a group together.
 pub const PAGES: &[Page] = &[
+    home::PAGE,
     display::PAGE,
     notifications::PAGE,
     clipboard::PAGE,
@@ -68,18 +80,26 @@ pub const PAGES: &[Page] = &[
     drives::PAGE,
     shared::PAGE,
     atlas::PAGE,
+    installed::PAGE,
     defaults::PAGE,
     documents::PAGE,
     startup::PAGE,
     added::PAGE,
+    screen_capture::PAGE,
     search::PAGE,
     date_time::PAGE,
+    overview::PAGE,
+    permissions::PAGE,
+    ai_assistants::PAGE,
+    security_check::PAGE,
     accessibility::PAGE,
 ];
 
 /// What the pages are grouped by in the tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Group {
+    /// What needs the person and what was changed, a page of its own.
+    Home,
     /// The screens, what the system says, and when it rests.
     System,
     /// What the desktop looks like.
@@ -94,6 +114,8 @@ pub enum Group {
     Search,
     /// The clock and the calendar, a page of its own.
     DateAndTime,
+    /// What may see and do what.
+    Privacy,
     /// Seeing, hearing and moving with less, a page of its own.
     Accessibility,
 }
@@ -101,7 +123,8 @@ pub enum Group {
 impl Group {
     /// The groups, in the order of the tree. One without a page does not
     /// show.
-    pub const ALL: [Group; 8] = [
+    pub const ALL: [Group; 10] = [
+        Group::Home,
         Group::System,
         Group::Personalize,
         Group::Devices,
@@ -109,6 +132,7 @@ impl Group {
         Group::Apps,
         Group::Search,
         Group::DateAndTime,
+        Group::Privacy,
         Group::Accessibility,
     ];
 
@@ -116,6 +140,7 @@ impl Group {
     #[must_use]
     pub fn title(self) -> Text {
         match self {
+            Group::Home => t!("page-home"),
             Group::System => t!("group-system"),
             Group::Personalize => t!("group-personalize"),
             Group::Devices => t!("group-devices"),
@@ -123,6 +148,7 @@ impl Group {
             Group::Apps => t!("group-apps"),
             Group::Search => t!("group-search"),
             Group::DateAndTime => t!("group-date-and-time"),
+            Group::Privacy => t!("group-privacy"),
             Group::Accessibility => t!("group-accessibility"),
         }
     }
@@ -131,6 +157,7 @@ impl Group {
     #[must_use]
     pub fn icon(self) -> &'static str {
         match self {
+            Group::Home => "go-home",
             Group::System => "computer",
             Group::Personalize => "image-x-generic",
             Group::Devices => "input-mouse",
@@ -138,6 +165,7 @@ impl Group {
             Group::Apps => "software-store",
             Group::Search => "edit-find",
             Group::DateAndTime => "clock",
+            Group::Privacy => "shield",
             Group::Accessibility => "accessibility",
         }
     }
@@ -145,7 +173,7 @@ impl Group {
     /// Whether it is one page, which stands in the tree by itself.
     #[must_use]
     pub fn is_page(self) -> bool {
-        matches!(self, Group::Search | Group::DateAndTime | Group::Accessibility)
+        matches!(self, Group::Home | Group::Search | Group::DateAndTime | Group::Accessibility)
     }
 }
 
@@ -178,6 +206,16 @@ pub struct Page {
     /// What of the page no settings file holds, which putting it back puts
     /// back too.
     pub elsewhere: Option<Elsewhere>,
+    /// Which place of its own some words name, as the window goes back to it:
+    /// an app of Installed apps. None for words that name none.
+    pub spot: fn(&str) -> Option<String>,
+    /// What the steps to one of these places are called, below the page.
+    pub steps: fn(&Store, &str) -> Vec<Text>,
+    /// Whether its first row is the whole page, from edge to edge, with its
+    /// title and what scrolls in it.
+    pub whole: bool,
+    /// Whether a line under it says that changes show at once.
+    pub footed: bool,
 }
 
 /// What undoes what another program put back, and why it did not do all.
@@ -239,6 +277,10 @@ impl Page {
         pins: &[],
         stays: |_, _, _, _| None,
         elsewhere: None,
+        spot: |_| None,
+        steps: |_, _| Vec::new(),
+        whole: false,
+        footed: true,
     };
 
     /// The page that `settings id` opens.
@@ -254,6 +296,18 @@ impl Page {
         let before = PAGES.iter().take_while(|page| page.id != self.id);
         let theirs: Vec<Key> = before.flat_map(Page::keys).collect();
         self.keys().into_iter().filter(|key| !theirs.contains(key)).collect()
+    }
+
+    /// The settings of its rows, each with the heading over it.
+    #[must_use]
+    pub fn settings(&self) -> Vec<Setting> {
+        let (mut heading, mut all) = (None, Vec::new());
+        for row in (self.rows)() {
+            heading = row.heading().cloned().or(heading);
+            let its = row.settings(self.id).into_iter();
+            all.extend(its.map(|its| Setting { heading: heading.clone(), ..its }));
+        }
+        all
     }
 
     /// The keys that its rows change.

@@ -5,7 +5,9 @@
 //! the window server last said it. It is plain data, so a program that
 //! speaks to no window server has it too.
 
-use super::{CopyState, Layout, Progress, ScreenId, state};
+use std::sync::Arc;
+
+use super::{CopyState, Layout, Progress, SHOT_DELAYS, ScreenId, Shot, area, shots, state};
 
 /// How the session is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -22,6 +24,84 @@ pub struct Session {
     pub signing_out: bool,
 }
 
+/// What the person has chosen for a picture of the screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShotChoices {
+    /// What it is of.
+    pub of: Shot,
+    /// The seconds until it is taken, one of [`SHOT_DELAYS`].
+    pub delay: u32,
+    /// Whether the pointer is in it.
+    pub pointer: bool,
+    /// Whether a window has its shadow in it.
+    pub shadow: bool,
+    /// Whether a part stays until Enter once it is drawn, which the person has
+    /// set and the bar does not change.
+    pub stays: bool,
+}
+
+impl Default for ShotChoices {
+    /// A part of the screen at once, without the pointer and without a shadow.
+    fn default() -> ShotChoices {
+        ShotChoices { of: Shot::Part, delay: 0, pointer: false, shadow: false, stays: false }
+    }
+}
+
+/// A picture of the screen that was taken, whose file is written later.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShotTaken {
+    /// What tells it from the others.
+    pub number: u32,
+    /// The screen it shows on.
+    pub screen: ScreenId,
+    /// Its width and height in pixels.
+    pub size: (u32, u32),
+    /// A small one of it, as the bytes of a PNG.
+    pub small: Arc<Vec<u8>>,
+    /// The bytes that its file will hold, a PNG.
+    pub png: Arc<Vec<u8>>,
+    /// Where the file will be.
+    pub path: String,
+}
+
+/// One of those choices, as the person makes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShotChoice {
+    /// What the picture is of.
+    Of(Shot),
+    /// The seconds until it is taken.
+    Delay(u32),
+    /// Whether the pointer is in it.
+    Pointer(bool),
+    /// Whether a window has its shadow in it.
+    Shadow(bool),
+}
+
+impl ShotChoice {
+    /// The choice of the number `choice` with `value`, if there is such a
+    /// one.
+    pub fn read(choice: u32, value: u32) -> Option<ShotChoice> {
+        let on = || (value <= 1).then_some(value == 1);
+        match choice {
+            shots::CHOICE_OF => Shot::of(value).map(ShotChoice::Of),
+            shots::CHOICE_DELAY => SHOT_DELAYS.contains(&value).then_some(ShotChoice::Delay(value)),
+            shots::CHOICE_POINTER => on().map(ShotChoice::Pointer),
+            shots::CHOICE_SHADOW => on().map(ShotChoice::Shadow),
+            _ => None,
+        }
+    }
+
+    /// Its number, and that of its value.
+    pub fn written(self) -> (u32, u32) {
+        match self {
+            ShotChoice::Of(of) => (shots::CHOICE_OF, of as u32),
+            ShotChoice::Delay(seconds) => (shots::CHOICE_DELAY, seconds),
+            ShotChoice::Pointer(on) => (shots::CHOICE_POINTER, on.into()),
+            ShotChoice::Shadow(on) => (shots::CHOICE_SHADOW, on.into()),
+        }
+    }
+}
+
 /// What a program copied last, as the desktop is told of it: never what
 /// is in it, and of a secret not even what it could be read as.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -34,6 +114,57 @@ pub struct Copy {
     pub app: String,
     /// What it can be read as, the bits of [`copied`](super::copied).
     pub kinds: u32,
+}
+
+/// An app that streams what is on the screen (ADR 1274).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Capturing {
+    /// The ID of the app, which a request to stop it names it by.
+    pub app: String,
+    /// Its name.
+    pub name: String,
+    /// What it sees.
+    pub sees: Sees,
+}
+
+/// What an app that captures sees. The words for the person are whose who
+/// shows them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Sees {
+    /// The window of this title, which is empty where it has none.
+    Window(String),
+    /// The only screen there is.
+    WholeScreen,
+    /// One of several screens, by its place among them from 1 on.
+    Screen(u32),
+    /// So many windows and screens.
+    Things(u32),
+}
+
+impl Sees {
+    /// Its kind and its number in the event `capture`, and its title.
+    #[must_use]
+    pub fn told(&self) -> (u32, u32, &str) {
+        match self {
+            Sees::Window(title) => (area::SEES_WINDOW, 0, title),
+            Sees::WholeScreen => (area::SEES_SCREEN, 0, ""),
+            Sees::Screen(place) => (area::SEES_SCREEN, *place, ""),
+            Sees::Things(count) => (area::SEES_THINGS, *count, ""),
+        }
+    }
+
+    /// What [`Sees::told`] says of, or none for a kind that the protocol does
+    /// not name.
+    #[must_use]
+    pub fn of(kind: u32, number: u32, title: String) -> Option<Sees> {
+        match (kind, number) {
+            (area::SEES_WINDOW, _) => Some(Sees::Window(title)),
+            (area::SEES_SCREEN, 0) => Some(Sees::WholeScreen),
+            (area::SEES_SCREEN, place) => Some(Sees::Screen(place)),
+            (area::SEES_THINGS, count) => Some(Sees::Things(count)),
+            _ => None,
+        }
+    }
 }
 
 /// The place of the text cursor on a screen.
@@ -63,6 +194,9 @@ pub struct Lies {
 pub struct Window {
     /// Its number, which no other window has while the list lasts.
     pub id: u64,
+    /// The number the window server knows it by, by which an AI client names
+    /// it: no other window of the session has it, before or after.
+    pub number: u64,
     /// The app it belongs to: a launcher's ID, or none for a program with
     /// no launcher.
     pub launcher: Option<String>,

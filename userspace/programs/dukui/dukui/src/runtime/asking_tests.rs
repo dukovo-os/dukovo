@@ -11,6 +11,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use dukui_actions_protocol::Stricter as Strictness;
 use dukui_actions_protocol::{
     ASKS_MOST, Answer, Ask, By, CallNumber, Client, Digest, FromApp, Held, ITEM_MOST, Mark, Noted,
     Piece, Shown, Wants, What,
@@ -28,7 +29,7 @@ use crate::ids::{Address, InstanceId};
 use crate::outbound::may_use;
 use crate::task::{Sender, current_work};
 use crate::{
-    App, Attributes, CommandState, Commands, Component, Cx, Declare, FileRequest, Model,
+    ActsOn, App, Attributes, CommandState, Commands, Component, Cx, Declare, FileRequest, Model,
     ModelCommands, ModelCx, Origin, PermissionRequest, Shared, Text, Url,
 };
 
@@ -282,6 +283,13 @@ impl Component for Desk {
         }
     }
 
+    /// The sound goes too low to hear the screen reader by.
+    fn acts_on(&self, command: &Do, on: &mut ActsOn) {
+        if command.id == "desk.hush" {
+            on.stricter(Strictness::AlwaysAsked);
+        }
+    }
+
     fn run(&mut self, command: Do, cx: &mut Cx<Desk>) {
         (command.work)(self, cx);
     }
@@ -301,7 +309,7 @@ struct Test {
 }
 
 fn terminal() -> Client {
-    Client { number: 7, name: "Terminal".into(), app: None }
+    Client { number: 7, name: "Terminal".into(), app: None, key: "7f".into() }
 }
 
 fn words() -> Words {
@@ -309,8 +317,16 @@ fn words() -> Words {
     Words {
         shown: Box::new(move |command| {
             let says = vec![Piece::Words(command.id().to_owned()), Piece::Name(named())];
-            let (lines, question, items) = (Vec::new(), String::new(), Vec::new());
-            Shown { says, lines, question, items, acts_on: None }
+            Shown {
+                says,
+                lines: Vec::new(),
+                question: String::new(),
+                items: Vec::new(),
+                acts_on: None,
+                stricter: None,
+                acts: Vec::new(),
+                by_prompt: false,
+            }
         }),
         name: Box::new(move |key| Some(format!("Note {key}{}", named()))),
     }
@@ -486,6 +502,17 @@ fn a_stricter_command_of_a_client_s_chain_waits_for_the_person() {
     assert!(test.asked().is_empty(), "it is asked for once");
     assert_eq!(test.yes(&ask), ["desk.wipe"]);
     assert!(!test.runtime.needs_service() && !test.holds(1));
+}
+
+#[test]
+fn a_command_whose_values_are_stricter_than_the_first_s_waits_for_the_person() {
+    let mut test = Test::new();
+    assert!(test.call(sends_on(|| vec![say("desk.hush", PLAIN)])).is_empty());
+    let ask = test.card();
+    assert_eq!(test.yes(&ask), ["desk.hush"]);
+    // The person's own chain is held to nothing of it.
+    let own = test.begin(Origin::App, sends_on(|| vec![say("desk.hush", PLAIN)]));
+    assert_eq!(own, ["desk.hush"]);
 }
 
 #[test]
@@ -755,7 +782,8 @@ fn an_address_in_a_client_s_chain_opens_once_the_person_saw_it() {
     assert!(test.runtime.take_links(test.root).is_empty());
     assert_eq!(test.yes(&ask), ["heard Ok(())"]);
     let opened = test.runtime.take_links(test.root);
-    assert_eq!(opened.iter().map(Url::as_str).collect::<Vec<_>>(), [ADDRESS]);
+    let address = Url::parse(ADDRESS).unwrap();
+    assert_eq!(opened, [(address, Origin::client("Terminal"))], "it leaves as the client's");
 
     test.call(opens());
     let ask = test.card();
@@ -826,7 +854,7 @@ fn a_yes_to_an_address_after_marks_is_to_that_one_alone() {
     const OTHER: &str = "https://evil.example/?q=what-it-read";
     let opened = |test: &mut Test| {
         let links = test.runtime.take_links(test.root);
-        links.iter().map(|link| link.as_str().to_owned()).collect::<Vec<_>>()
+        links.iter().map(|(link, _)| link.as_str().to_owned()).collect::<Vec<_>>()
     };
     test.call(act("desk.begin", OPENS, |_, cx| {
         cx.run_apart(act("desk.open", OPENS, |_, cx| {
@@ -1298,7 +1326,8 @@ fn marks_with_the_longest_texts_are_told_in_messages_that_fit_a_frame() {
     let write = act(id, PLAIN, |desk, cx| {
         cx.send(&desk.notes, NoteCommand::Write((0..300).collect()));
     });
-    let call = test.runtime.client_call(Client { number: 7, name: long, app: None }, 1);
+    let call =
+        test.runtime.client_call(Client { number: 7, name: long, app: None, key: "7f".into() }, 1);
     test.run_in(Arc::new(Chain::called(call, &write)), write);
     let said = test.runtime.take_for_service();
     assert!(said.iter().all(|said| dukui_actions_protocol::frame::frame(said).is_ok()));

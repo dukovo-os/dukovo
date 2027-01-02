@@ -4487,6 +4487,30 @@ compares = true
 tests = { checks = "admind::actions::apps::tests", route = "admin-updates", same_as_command = "admin-updates", browser = "web-console/add-app", ansible = "web-console/ansible" }
 
 [[action]]
+id = "apps.revoke"
+title = "Take a permission away"
+area = "apps"
+changes = true
+method = "POST"
+path = "/api/1/apps/{id}/revoke"
+runs = "in-session"
+long = false
+compares = true
+tests = { checks = "admind::actions::apps::tests", route = "admin-permission", same_as_command = "admin-permission", browser = "web-console/apps", ansible = "web-console/ansible" }
+
+[[action]]
+id = "apps.revoke-machine"
+title = "Take the machine's permission away"
+area = "apps"
+changes = true
+method = "POST"
+path = "/api/1/apps/{id}/revoke-machine"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::apps::tests", route = "admin-permission", same_as_command = "admin-permission", browser = "web-console/apps", ansible = "web-console/ansible" }
+
+[[action]]
 id = "databases.list"
 title = "List the databases"
 area = "databases"

@@ -34,11 +34,13 @@ mod flatten;
 mod input;
 mod row;
 mod source;
+mod steady;
 
 #[cfg(all(test, feature = "testing"))]
 mod tests;
 
-pub(crate) use branches::Branches;
+pub(crate) use branches::{Branches, Expansion, Place};
+pub(super) use builder::{Around, tree_of};
 pub use builder::{Tree, tree};
 pub use children::{ChildrenMethod, IntoTreeChildren, TreeAnswer, TreeChildren};
 pub(super) use row::{narrowed, paint_arrow};

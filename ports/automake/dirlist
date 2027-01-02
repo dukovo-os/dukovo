@@ -1,0 +1,5 @@
+# The folders aclocal looks for macros in beside Automake's own: those of
+# the other bundles, in a person's own applications folder and for
+# everyone (aclocal(1)).
+~/applications/*/share/aclocal
+/applications/*/share/aclocal

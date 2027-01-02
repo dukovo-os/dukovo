@@ -356,6 +356,6 @@ mod tests {
         let found = Weight::of_bundle(&folder);
         let _ = std::fs::remove_dir_all(&folder);
         assert_eq!(found.unwrap(), parts(&[("i18n", 5), ("manifest.json", 2)]));
-        assert_eq!(in_words(&parts(&[("a", 5), ("b", 1000)])), "b 1 kB, a 5 B");
+        assert_eq!(in_words(&parts(&[("a", 5), ("b", 1000)])), "b 1 KB, a 5 B");
     }
 }
