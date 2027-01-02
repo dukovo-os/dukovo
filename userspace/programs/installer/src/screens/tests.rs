@@ -1486,7 +1486,7 @@ fn encryption_is_off_until_it_is_chosen() {
     assert!(!shown.contains("Repeat passphrase"), "{shown}");
     // Enter goes on with the box left as it is.
     let shown = encrypted_review(&mut app);
-    assert!(shown.contains("Encrypted: no"), "{shown}");
+    assert!(shown.contains("Encrypt   no"), "{shown}");
     assert!(app.answers().unwrap().encryption.is_none());
 }
 
@@ -1517,7 +1517,7 @@ fn the_passphrase_is_typed_twice_and_a_weak_one_is_said_not_refused() {
     assert!(!screen(&app).contains("TPM"));
     let shown = encrypted_review(&mut app);
     for needle in
-        ["Encrypted: yes, the passphrase at each start", "an encrypted disk does not start by BIOS"]
+        ["Encrypt   yes, the passphrase at each start", "an encrypted disk does not start by BIOS"]
     {
         assert!(shown.contains(needle), "{needle}:\n{shown}");
     }
@@ -1544,11 +1544,11 @@ fn with_a_tpm_it_can_open_the_disk_with_or_without_a_pin() {
         type_text(&mut app, "13");
     }
     let shown = encrypted_review(&mut app);
-    assert!(shown.contains("Encrypted: yes, opened by the TPM with a PIN"), "{shown}");
+    assert!(shown.contains("Encrypt   yes, opened by the TPM with a PIN"), "{shown}");
     let wanted = app.answers().unwrap().encryption.unwrap();
     assert_eq!((wanted.tpm, wanted.pin.as_deref()), (true, Some("246813")));
     app.pin.clear();
-    assert!(screen(&app).contains("Encrypted: yes, opened by the TPM\u{20}"));
+    assert!(screen(&app).contains("Encrypt   yes, opened by the TPM\u{20}"));
 }
 
 #[test]
