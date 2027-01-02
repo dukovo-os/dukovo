@@ -25,26 +25,30 @@ fn job_in(client_in: Option<u64>) -> (Job, UnixStream) {
 }
 
 /// What came of the plan where the person says `words` before its second
-/// part, and all but the first of which come once it waits. authd goes with
-/// the last word, unless it `stays`.
+/// part. The last of several comes once the job waits. The others are there
+/// before it looks, as a job that reads "go on" alone does its next part.
+/// authd goes with the last word, unless it `stays`.
 fn came(words: &'static [ClientsWork], stays: bool) -> Came {
     let mut plans = Plans::default();
     let (job, mut link) = job_in(Some(4));
     plans.jobs.push(job);
     let mut plans = Some(plans);
     let mut says = None;
+    let (at_once, later) = words.split_at((words.len() - 1).max(1));
     let came = job::parts(
         &plan(),
         || goes_on(&mut link, true),
         |_| {
             let Some(mut plans) = plans.take() else { return Ok(()) };
-            plans.hears(4, words[0]);
-            if words.len() == 1 && !stays {
+            for word in at_once {
+                plans.hears(4, *word);
+            }
+            if later.is_empty() && !stays {
                 return Ok(());
             }
             says = Some(std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(30));
-                for word in &words[1..] {
+                for word in later {
                     plans.hears(4, *word);
                 }
                 stays.then_some(plans)
