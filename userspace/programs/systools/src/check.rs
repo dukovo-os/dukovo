@@ -47,7 +47,8 @@ use context::Context;
 use line::{Area, Counts, Line, Outcome, Verdict};
 use saved::Saved;
 
-const USAGE: &str = "usage: dukovo-check [--json]\n       dukovo-check --last [--json]";
+const USAGE: &str =
+    "usage: dukovo-check [--json] [--exit-zero]\n       dukovo-check --last [--json] [--exit-zero]";
 
 /// One check: where it is in the report, its name, and what it does.
 struct Check {
@@ -85,13 +86,26 @@ struct Options {
     json: bool,
     /// Print the kept result without checking again.
     last: bool,
+    /// End with status 0 whatever the checks found, as the service asks:
+    /// Spark reads any other status as a service that failed.
+    exit_zero: bool,
+}
+
+impl Options {
+    /// The status to end with, when what was found makes it `found`. That
+    /// no check could run (3) is a failed run, which `--exit-zero` still
+    /// says.
+    fn status(&self, found: i32) -> i32 {
+        if self.exit_zero && found != 3 { 0 } else { found }
+    }
 }
 
 /// dukovo-check(8). A run that could not start ends with status 3: 1 is a
 /// check that failed.
 pub fn main(args: &mut Args) -> Result<i32, Fail> {
     let ended = parse(args).and_then(|options| {
-        if options.last { last_command(&options) } else { check_command(&options) }
+        let found = if options.last { last_command(&options) } else { check_command(&options) };
+        found.map(|status| options.status(status))
     });
     ended.map_err(|fail| Fail { code: 3, ..fail })
 }
@@ -103,6 +117,7 @@ fn parse(args: &mut Args) -> Result<Options, Fail> {
         match arg {
             Arg::Long(name) if name == "json" => options.json = true,
             Arg::Long(name) if name == "last" => options.last = true,
+            Arg::Long(name) if name == "exit-zero" => options.exit_zero = true,
             Arg::Long(name) if name == "help" => return Err(usage(USAGE.into())),
             other => return Err(args.unknown(&other)),
         }
@@ -227,9 +242,21 @@ mod tests {
     #[test]
     fn the_options_are_read() {
         assert_eq!(options(&[]).unwrap(), Options::default());
-        assert_eq!(options(&["--json"]).unwrap(), Options { json: true, last: false });
-        assert_eq!(options(&["--last"]).unwrap(), Options { json: false, last: true });
-        assert_eq!(options(&["--last", "--json"]).unwrap(), Options { json: true, last: true });
+        let none = Options::default;
+        assert_eq!(options(&["--json"]).unwrap(), Options { json: true, ..none() });
+        assert_eq!(options(&["--last"]).unwrap(), Options { last: true, ..none() });
+        assert_eq!(options(&["--exit-zero"]).unwrap(), Options { exit_zero: true, ..none() });
+        assert_eq!(
+            options(&["--last", "--json"]).unwrap(),
+            Options { json: true, last: true, ..none() }
+        );
+    }
+
+    #[test]
+    fn exit_zero_hides_what_was_found_and_not_that_no_check_could_run() {
+        let ends = |items: &[&str]| [0, 1, 2, 3].map(|found| options(items).unwrap().status(found));
+        assert_eq!(ends(&[]), [0, 1, 2, 3]);
+        assert_eq!(ends(&["--exit-zero"]), [0, 0, 0, 3]);
     }
 
     #[test]

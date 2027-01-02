@@ -56,6 +56,12 @@ pub const FIELD_MAX: usize = 512;
 /// The most items a report's list may hold.
 pub const LIST_MAX: usize = 32;
 
+/// The service that runs dukovo-check each day. What the checks find is
+/// in a report's `check`, and its service alone is no reason against a
+/// canary: in 1.0.0-alpha.3 and earlier it counts as failed after a day
+/// with warnings and no failure.
+const CHECK_SERVICE: &str = "dukovo-check";
+
 /// Whether `name` may name a canary: 1 to 32 of `a-z`, `0-9` and `-`,
 /// not starting with `-`. It names the report's file, so nothing else
 /// is allowed.
@@ -667,8 +673,14 @@ fn judge(name: &str, canary: &Canary, kept: &Kept, offered: &[Offer], now: i64) 
         }
         Some(_) => {}
     }
-    if !report.services_failed.is_empty() {
-        reasons.push(format!("failed services: {}", report.services_failed.join(", ")));
+    let services: Vec<&str> = report
+        .services_failed
+        .iter()
+        .map(String::as_str)
+        .filter(|&service| service != CHECK_SERVICE || report.check.is_none())
+        .collect();
+    if !services.is_empty() {
+        reasons.push(format!("failed services: {}", services.join(", ")));
     }
     if let Some(offer) = offered.iter().find(|offer| offer.channel == report.channel)
         && older(&report.running, &offer.version)
@@ -908,6 +920,25 @@ mod tests {
         let mut services = healthy("ref-box", NOW);
         services.services_failed = vec!["nginx".into(), "sshd".into()];
         assert_eq!(reasons(&services, &[]), vec!["failed services: nginx, sshd"]);
+    }
+
+    #[test]
+    fn a_canary_whose_daily_check_only_warned_is_green() {
+        let reasons = |report: &Report| standing(Some(report), &[], None).reasons;
+        let mut warned = healthy("ref-box", NOW);
+        warned.check = Some(Check { failures: 0, warnings: 2, failed: Vec::new() });
+        warned.services_failed = vec![CHECK_SERVICE.into()];
+        assert!(standing(Some(&warned), &[], None).green);
+        // Another service beside it is still a reason, and is named alone.
+        warned.services_failed.push("sshd".into());
+        assert_eq!(reasons(&warned), vec!["failed services: sshd"]);
+        // No check says what it found: then its service is all there is.
+        warned.services_failed = vec![CHECK_SERVICE.into()];
+        warned.check = None;
+        assert_eq!(
+            reasons(&warned),
+            vec!["dukovo-check did not run", "failed services: dukovo-check"]
+        );
     }
 
     #[test]

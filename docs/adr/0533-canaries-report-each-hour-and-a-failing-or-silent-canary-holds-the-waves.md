@@ -80,8 +80,9 @@ need holes in the firewall.
   - its newest report is more than 2 hours old
   - its last health check failed
   - its last update fell back
-  - dukovo-check found failures
-  - a service has failed
+  - dukovo-check found failures; a warning is no reason
+  - a service has failed, other than dukovo-check's own, whose findings
+    the line above judges
   - its channel has offered a newer release for more than 6 hours and
     it still runs the old one
 

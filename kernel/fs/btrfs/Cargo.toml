@@ -31,6 +31,7 @@ radix-vfs = { path = "../vfs" }
 
 [dev-dependencies]
 radix-block = { path = "../block", features = ["host"] }
+radix-sync = { path = "../../lib/sync", features = ["testing"] }
 radix-vfs = { path = "../vfs", features = ["host"] }
 
 [lints]

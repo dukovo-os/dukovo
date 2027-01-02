@@ -80,6 +80,9 @@ changes, and need setting up before they do anything.
    fix, and the counts. The console's health score counts warnings and
    failures from it; its weights are the console's, and the file says
    nothing about a score. `dukovo-check` changes nothing but this file.
+   The service runs it with `--exit-zero`, which ends with 0 whatever the
+   checks found: Spark takes any other status for a service that failed,
+   which would raise an alert about the service for each warning.
 6. **authd counts failed sign-ins by address, across names and services.**
    One failure is counted for the client's address for each of: a wrong
    password over SSH, a wrong sharing password (smbd passes the PC's
