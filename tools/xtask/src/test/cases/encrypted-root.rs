@@ -26,6 +26,7 @@ use disk::{Scheme, types};
 
 use super::super::*;
 use super::install_uefi::{PASSWORD, live_shell, wait_for_screen};
+use super::update_stage::HEALTH_CHECK_ENDED;
 
 pub const CASE: Case = Case {
     name: "encrypted-root",
@@ -237,12 +238,14 @@ fn updated(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     // disk can write: the TPM gives no key.
     as_root(
         vm,
-        "mkdir -p /tmp/esp && mount -t fat sda2 /tmp/esp && U=$(grep \"^start_root=\" \
-         /tmp/esp/boot/grub/start.env) && umount /tmp/esp && boot-setup settings --root \
-         \"${U#start_root=}\" --cmdline \"console=ttyS0 nokaslr\" --timeout 0 sda2 && echo \
-         \"flags: $((6 * 7))\"",
+        &format!(
+            "{HEALTH_CHECK_ENDED}; mkdir -p /tmp/esp && mount -t fat sda2 /tmp/esp && \
+             U=$(grep \"^start_root=\" /tmp/esp/boot/grub/start.env) && umount /tmp/esp && \
+             boot-setup settings --root \"${{U#start_root=}}\" --cmdline \"console=ttyS0 \
+             nokaslr\" --timeout 0 sda2 && echo \"flags: $((6 * 7))\""
+        ),
         &["flags: 42"],
-        60,
+        LONG_SECONDS,
     )?;
     restart(vm)?;
     vm.expect("does not unlock by itself")?;

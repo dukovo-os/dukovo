@@ -13,7 +13,7 @@
 //! the chip once its words are typed.
 
 use super::super::*;
-use super::update_stage::{power_off, restart, run, seen_through, started};
+use super::update_stage::{HEALTH_CHECK_ENDED, power_off, restart, run, seen_through, started};
 
 /// The test.
 pub const CASE: Case = Case {
@@ -96,10 +96,11 @@ fn tpm(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     run(
         vm,
         &format!(
-            "mkdir -p /tmp/esp && mount -t fat {ESP} /tmp/esp && U=$(grep '^start_root=' \
-             /tmp/esp/boot/grub/start.env) && umount /tmp/esp && boot-setup settings --root \
-             \"${{U#start_root=}}\" --cmdline 'console-sign-in=off nokaslr' --timeout 0 {ESP} && \
-             echo \"flags: $((6 * 7))\""
+            "{HEALTH_CHECK_ENDED}; mkdir -p /tmp/esp && mount -t fat {ESP} /tmp/esp && \
+             U=$(grep '^start_root=' /tmp/esp/boot/grub/start.env) && umount /tmp/esp && \
+             boot-setup settings --root \"${{U#start_root=}}\" --cmdline \
+             'console-sign-in=off nokaslr' --timeout 0 {ESP} && echo \
+             \"flags: $((6 * 7))\""
         ),
         &["flags: 42"],
     )?;
