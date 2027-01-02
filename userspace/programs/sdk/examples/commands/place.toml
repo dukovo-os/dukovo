@@ -1,0 +1,8 @@
+format = 1
+prefix = "place"
+
+[commands.before]
+description = "Goes to the place before."
+
+[commands.after]
+description = "Goes to the next place."
