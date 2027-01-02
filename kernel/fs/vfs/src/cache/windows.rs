@@ -39,7 +39,7 @@ use radix_sync::{Mutex, MutexGuard};
 use self::list::List;
 pub use self::list::Place;
 use super::{Backing, FileCache, PAGE, READ_RUN, Slot, State, load, load_run, page_len};
-use crate::{Error, KArc, Result};
+use crate::{Error, Holding, KArc, Result};
 
 pub(crate) mod list;
 
@@ -269,7 +269,7 @@ impl FileCache {
             return Ok(false);
         }
         let mut most = READ_RUN;
-        load_run(&mut state, index, index, &mut most, backing)?;
+        load_run(self, &mut state, index, index, &mut most, backing)?;
         Ok(true)
     }
 
@@ -284,15 +284,16 @@ impl FileCache {
     ) -> Mapped {
         let held = if ask.wait { Some(self.state.lock()) } else { self.state.try_lock() };
         let Some(mut state) = held else { return Mapped::Later };
+        let _holding = Holding::note();
         if ask.index >= state.size.div_ceil(PAGE) {
             return Mapped::Past;
         }
         if state.pages.get(ask.index).is_none() {
             let made = if !backing.persistent() {
-                make(&mut state, ask.index, backing)
+                make(self, &mut state, ask.index, backing)
             } else if ask.wait {
                 let mut most = READ_RUN;
-                load_run(&mut state, ask.index, ask.index, &mut most, backing).map(|_| ())
+                load_run(self, &mut state, ask.index, ask.index, &mut most, backing).map(|_| ())
             } else {
                 return Mapped::Later;
             };
@@ -314,9 +315,9 @@ impl FileCache {
 /// zeros. Such a file's pages all count as dirty, and as having had their
 /// room made, whoever makes them: a cut gives the room of the dirty ones
 /// back.
-fn make(state: &mut State, index: u64, backing: &dyn Backing) -> Result<()> {
+fn make(cache: &FileCache, state: &mut State, index: u64, backing: &dyn Backing) -> Result<()> {
     backing.reserve_pages(1)?;
-    match load(state, index, backing, true, true) {
+    match load(cache, state, index, backing, true, true) {
         Ok(Some(slot)) => slot.dirty = true,
         other => {
             backing.release_pages(1);
@@ -422,6 +423,19 @@ impl State {
         }
     }
 
+    /// Drops up to `pages` clean pages, those that programs have mapped
+    /// last and those in use only if there are no others, as a reclaim
+    /// would that finds this cache alone: for its holder.
+    pub(super) fn give_back(&mut self, pages: usize, windows: &Windows) {
+        let mut wanted = Wanted::new(pages);
+        loop {
+            shrink(self, windows, &mut wanted);
+            if !wanted.reach_further() {
+                break;
+            }
+        }
+    }
+
     /// Drops up to `most` clean pages that `reach` takes, and returns how
     /// many went, and whether some were left because a program has them
     /// mapped.
@@ -510,7 +524,7 @@ pub(super) fn hold_still(pages: &mut PageMap<Slot>, run: Range<u64>, size: u64, 
 
 /// Drops clean pages of `state`, as many as are `wanted` and as `wanted`
 /// reaches. Windows that somebody holds are passed over, as a cache is.
-pub(super) fn shrink(mut state: MutexGuard<'_, State>, windows: &Windows, wanted: &mut Wanted) {
+pub(super) fn shrink(state: &mut State, windows: &Windows, wanted: &mut Wanted) {
     if let Some(list) = wanted.hold(&windows.0) {
         let (dropped, mapped_left) = state.shrink(wanted.left(), wanted.reach(), &list);
         wanted.count(dropped);

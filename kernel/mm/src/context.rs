@@ -11,7 +11,8 @@
 //! - [`Context`]: whether the caller may sleep. `Atomic` callers (interrupt
 //!   handlers, code holding a spin lock) never wait, never make other CPUs
 //!   give back cached memory, and may dig into the small reserve each zone
-//!   keeps for them. `MaySleep` callers leave the reserve alone, and before
+//!   keeps for them. `MaySleep` callers leave the reserve alone, but for
+//!   those that hold up reclaim (`Frames::set_reserve_user`), and before
 //!   failing the allocator asks every CPU to return its cached objects and
 //!   tries again; for a small block it then has the out-of-memory policy
 //!   stop a domain and tries again (`frames`, radix-scheduling(7)).
@@ -37,7 +38,9 @@ pub enum Context {
     /// zones' reserves.
     Atomic,
     /// The caller may sleep. The allocator keeps the reserves for atomic
-    /// callers and drains per-CPU caches before giving up.
+    /// callers and drains per-CPU caches before giving up. Only a caller
+    /// that holds up reclaim may have half of a reserve
+    /// (`Frames::set_reserve_user`).
     MaySleep,
 }
 

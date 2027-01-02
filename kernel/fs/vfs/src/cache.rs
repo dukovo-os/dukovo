@@ -26,8 +26,12 @@
 //! leaves no gap, so it costs nothing.
 //!
 //! One lock guards a file's pages and size. It is held while the disk
-//! works, so a file's I/O is one request at a time (enough for Phase 7);
-//! the lock order is a file's cache, then its filesystem's own locks,
+//! works, so a file's I/O is one request at a time (enough for Phase 7).
+//! Reclaim passes over a cache that is held, and leaves word of how many
+//! pages it came for ([`FileCache::shrink`]): whoever holds the cache
+//! drops them before the next request to the disk.
+//!
+//! The lock order is a file's cache, then its filesystem's own locks,
 //! which the backing takes. A page fault on a program's mapping of a file
 //! holds the address space's lock and reads the file, taking this one,
 //! so a copy to or from a program's memory under this lock never waits
@@ -57,7 +61,7 @@ use radix_sync::{Mutex, MutexGuard};
 pub use self::windows::{
     AROUND, Ask, Entries, FrameOf, MapFile, MapNode, Mapped, Place, Room, Window, Windows,
 };
-use crate::{APPEND, Error, In, Out, Result, mem};
+use crate::{APPEND, Error, Holding, In, Out, Result, mem};
 
 const PAGE: u64 = PAGE_SIZE as u64;
 
@@ -109,6 +113,10 @@ pub fn set_read_ahead(pages: usize) {
 
 /// The most pages one read that misses asks its backing for: 1 MiB.
 pub const READ_RUN: usize = 256;
+
+/// The clean pages that whoever holds a cache has go from it at once when
+/// no page is free: 1 MiB.
+const GIVE_BACK: usize = 256;
 
 /// The most of a program's memory made at once when a copy finds a page
 /// missing: the pages it will copy next, so a large read into new memory
@@ -277,6 +285,79 @@ impl State {
         self.dirty -= pages;
         uncount(&mut self.counted, pages);
     }
+
+    /// Writes back the first dirty pages from page `from` on, up to `most`
+    /// next to each other; returns the page after them, and how that went.
+    /// `None` if none is dirty.
+    fn write_run(
+        &mut self,
+        from: u64,
+        most: usize,
+        backing: &dyn Backing,
+        windows: &Windows,
+    ) -> Option<(u64, Result<()>)> {
+        if self.dirty == 0 {
+            return None;
+        }
+        let State { pages, size, .. } = self;
+        let mut found = from;
+        let first = loop {
+            let (index, slot) = pages.next(found)?;
+            found = index;
+            if slot.dirty {
+                break slot;
+            }
+            found += 1;
+        };
+        let mut n = 1;
+        let mut writable = first.writable;
+        while n < most
+            && let Some(slot) = pages.get(found + n as u64).filter(|slot| slot.dirty)
+        {
+            writable |= slot.writable;
+            n += 1;
+        }
+        // A run longer than the stack holds is listed on the heap, or cut
+        // to what the stack holds where that would wait for memory.
+        let mut long = None;
+        if n > WRITE_RUN {
+            long = mem::spare_vec(n).ok();
+            if long.is_none() {
+                n = WRITE_RUN;
+            }
+        }
+        let run = found..found + n as u64;
+        if writable {
+            windows::hold_still(pages, run.clone(), *size, windows);
+        }
+        let Some(first) = pages.get(found) else { return Some((run.end, Ok(()))) };
+        let page = |at: u64| pages.get(at).map_or(&*first.page, |slot| &*slot.page);
+        let len = page_len(run.end - 1, *size);
+        let written = match &mut long {
+            Some(list) => run
+                .clone()
+                .try_for_each(|at| mem::push(list, page(at)).map_err(Error::from))
+                .and_then(|()| backing.write_pages(found, list, len)),
+            None => {
+                let mut list = [&*first.page; WRITE_RUN];
+                for (slot, at) in list.iter_mut().zip(run.clone()) {
+                    *slot = page(at);
+                }
+                backing.write_pages(found, &list[..n], len)
+            }
+        };
+        drop(long);
+        if written.is_ok() {
+            for at in run.clone() {
+                if let Some(slot) = pages.get_mut(at) {
+                    slot.dirty = false;
+                }
+            }
+            self.cleaned(n);
+            backing.release_pages(n);
+        }
+        Some((run.end, written))
+    }
 }
 
 /// Takes up to `pages` of a file's `counted` pages out of
@@ -297,6 +378,9 @@ pub struct FileCache {
     writing: Mutex<()>,
     /// Where programs see its pages. Locked after `state`.
     windows: Windows,
+    /// The pages that reclaim came for while `state` was held
+    /// ([`FileCache::give_wanted`]).
+    wanted: AtomicUsize,
 }
 
 impl Drop for FileCache {
@@ -337,6 +421,7 @@ impl FileCache {
             }),
             writing: Mutex::new(()),
             windows: Windows::new(),
+            wanted: AtomicUsize::new(0),
         }
     }
 
@@ -461,7 +546,7 @@ impl FileCache {
                 }
                 *may_wait = true;
                 let last = (offset + len as u64 - 1) / PAGE;
-                match load_run(&mut state, index, last, &mut most, backing)? {
+                match load_run(self, &mut state, index, last, &mut most, backing)? {
                     Some(slot) => out.put_now(*done, &slot.page.bytes()[within..within + n])?,
                     // A hole.
                     None => zero_now(out, *done, n)?,
@@ -536,6 +621,7 @@ impl FileCache {
         dirtied: &mut u64,
     ) -> (usize, Result<Copied>) {
         let mut state = self.state.lock();
+        let _holding = Holding::note();
         if *offset == APPEND {
             *offset = state.size;
         }
@@ -558,7 +644,7 @@ impl FileCache {
             }
             if start > state.size {
                 let size = state.size;
-                if let Err(err) = zero_gap(&mut state, size, start, backing) {
+                if let Err(err) = zero_gap(self, &mut state, size, start, backing) {
                     // The room just reserved goes back with the write.
                     let _ = backing.truncate(size);
                     return (0, Err(err));
@@ -579,7 +665,7 @@ impl FileCache {
             // a disk a missing page is a hole, which a page of zeros left
             // in its place would fill with memory the file was not charged.
             let made = (whole || !backing.persistent()) && state.pages.get(index).is_none();
-            let slot = match load(&mut state, index, backing, true, !whole) {
+            let slot = match load(self, &mut state, index, backing, true, !whole) {
                 Ok(Some(slot)) => slot,
                 Ok(None) => unreachable!("loading to write always makes a page"),
                 Err(err) => {
@@ -649,13 +735,14 @@ impl FileCache {
     pub fn set_size(&self, size: u64, backing: &dyn Backing) -> Result<()> {
         let _writing = self.writing.lock();
         let mut state = self.state.lock();
+        let _holding = Holding::note();
         if size > backing.max_size() {
             return Err(Error::TooBig);
         }
         let old = state.size;
         if size > old {
             backing.reserve(size)?;
-            zero_gap(&mut state, old, size, backing)?;
+            zero_gap(self, &mut state, old, size, backing)?;
             state.size = size;
         } else if size < old {
             // Pages wholly past the end go, dirty or not; the part of the
@@ -701,13 +788,14 @@ impl FileCache {
     /// [holds](FileCache::hold) it.
     pub fn grow_held(&self, size: u64, backing: &dyn Backing) -> Result<()> {
         let mut state = self.state.lock();
+        let _holding = Holding::note();
         let old = state.size;
         if size > old {
             if size > backing.max_size() {
                 return Err(Error::TooBig);
             }
             backing.reserve(size)?;
-            zero_gap(&mut state, old, size, backing)?;
+            zero_gap(self, &mut state, old, size, backing)?;
             state.size = size;
         }
         Ok(())
@@ -742,80 +830,55 @@ impl FileCache {
     /// next to each other in the file, or as many as the backing asks for
     /// ([`Backing::write_run_pages`]) when there is memory to list them.
     /// Pages whose write failed stay dirty.
+    ///
+    /// The cache is held until the last run is on the disk, many seconds
+    /// for a large file on a slow one. So that its clean pages are not out
+    /// of reach all that time, reclaim is given those it came for between
+    /// two runs.
     pub fn sync(&self, backing: &dyn Backing) -> Result<()> {
         if !backing.persistent() {
             return Ok(());
         }
         let most = backing.write_run_pages().clamp(1, WRITE_RUN_MAX);
         let mut state = self.state.lock();
-        let State { pages, size, dirty, counted, .. } = &mut *state;
+        let _holding = Holding::note();
         let mut failed = None;
+        let mut may_retry = true;
         let mut index = 0;
-        while *dirty > 0
-            && let Some((found, first)) = pages.next(index)
-        {
-            if !first.dirty {
-                index = found + 1;
-                continue;
-            }
-            let mut n = 1;
-            let mut writable = first.writable;
-            while n < most
-                && let Some(slot) = pages.get(found + n as u64).filter(|slot| slot.dirty)
-            {
-                writable |= slot.writable;
-                n += 1;
-            }
-            // A run longer than the stack holds is listed on the heap, or
-            // cut to what the stack holds.
-            let mut long = None;
-            if n > WRITE_RUN {
-                long = mem::vec_with_capacity(n).ok();
-                if long.is_none() {
-                    n = WRITE_RUN;
-                }
-            }
-            let last = found + n as u64 - 1;
-            index = last + 1;
-            if writable {
-                windows::hold_still(pages, found..index, *size, &self.windows);
-            }
-            let Some(first) = pages.get(found) else { continue };
-            let page = |at: u64| pages.get(at).map_or(&*first.page, |slot| &*slot.page);
-            let len = page_len(last, *size);
-            let written = match &mut long {
-                Some(run) => {
-                    for at in found..=last {
-                        mem::push(run, page(at))?;
-                    }
-                    backing.write_pages(found, run, len)
-                }
-                None => {
-                    let mut run = [&*first.page; WRITE_RUN];
-                    for (slot, at) in run.iter_mut().zip(found..=last) {
-                        *slot = page(at);
-                    }
-                    backing.write_pages(found, &run[..n], len)
-                }
+        loop {
+            self.give_wanted(&mut state);
+            let Some((next, written)) = state.write_run(index, most, backing, &self.windows) else {
+                break;
             };
-            drop(long);
             match written {
                 Ok(()) => {
-                    for at in found..=last {
-                        if let Some(slot) = pages.get_mut(at) {
-                            slot.dirty = false;
-                        }
-                    }
-                    *dirty -= n;
-                    uncount(counted, n);
-                    backing.release_pages(n);
+                    index = next;
+                    may_retry = true;
                 }
-                Err(err) => failed = Some(err),
+                // Memory may be what the run lacked, whatever the error
+                // says: a disk's driver that has none says that the disk
+                // failed.
+                Err(_) if may_retry && crate::is_memory_short() => {
+                    may_retry = false;
+                    state.give_back(GIVE_BACK, &self.windows);
+                }
+                Err(err) => {
+                    failed = Some(err);
+                    index = next;
+                }
             }
         }
-        match failed {
-            Some(err) => Err(err),
-            None => Ok(()),
+        failed.map_or(Ok(()), Err)
+    }
+
+    /// Drops the clean pages that reclaim came for while the cache was held
+    /// ([`FileCache::shrink`]), if memory is short still. Whoever holds the
+    /// cache calls it before each request to the disk, which may take long,
+    /// and may itself need the memory.
+    fn give_wanted(&self, state: &mut State) {
+        if self.wanted.load(Ordering::Relaxed) > 0 && crate::is_memory_short() {
+            let pages = self.wanted.swap(0, Ordering::Relaxed);
+            state.give_back(pages, &self.windows);
         }
     }
 
@@ -823,12 +886,17 @@ impl FileCache {
     /// those that programs have mapped as far as it [reaches](Wanted::reach).
     /// Pages of a file without a disk are never dropped. A cache whose lock
     /// is held is passed over, as while it is written back or a writer that
-    /// holds it waits for memory.
+    /// holds it waits for memory; its holder is left word of how many pages
+    /// are wanted.
     pub fn shrink(&self, wanted: &mut Wanted, backing: &dyn Backing) {
-        if backing.persistent()
-            && let Some(state) = wanted.hold(&self.state)
-        {
-            windows::shrink(state, &self.windows, wanted);
+        if !backing.persistent() || wanted.left() == 0 {
+            return;
+        }
+        let held = wanted.hold(&self.state);
+        let left = if held.is_some() { 0 } else { wanted.left() };
+        self.wanted.store(left, Ordering::Relaxed);
+        if let Some(mut state) = held {
+            windows::shrink(&mut state, &self.windows, wanted);
         }
     }
 
@@ -842,11 +910,35 @@ impl FileCache {
     }
 }
 
+/// A zeroed page for `cache`, which the caller holds as `state`. When none
+/// is free, clean pages of this very cache go first, which reclaim cannot
+/// have while it is held: they may be all that could go, as of a file
+/// larger than memory. Only then is memory waited for.
+fn new_page(
+    cache: &FileCache,
+    state: &mut State,
+    backing: &dyn Backing,
+) -> core::result::Result<CachePage, mem::NoMemory> {
+    if backing.persistent() {
+        cache.give_wanted(state);
+    }
+    if let Ok(page) = CachePage::new_if_free() {
+        return Ok(page);
+    }
+    if backing.persistent() {
+        state.give_back(GIVE_BACK, &cache.windows);
+    }
+    // A page for the cache is not worth the reserve.
+    let _lifted = Holding::lift();
+    CachePage::new()
+}
+
 /// Page `index`, read from the backing if it is not in memory (unless
 /// `fill` is false: the caller overwrites all of it). Without a disk, a
 /// missing page is a hole: `None`, unless the caller is writing (`make`),
 /// when a zeroed page is made.
 fn load<'s>(
+    cache: &FileCache,
     state: &'s mut State,
     index: u64,
     backing: &dyn Backing,
@@ -857,7 +949,8 @@ fn load<'s>(
         if !backing.persistent() && !make {
             return Ok(None);
         }
-        let mut page = CachePage::new()?;
+        let _holding = Holding::note();
+        let mut page = new_page(cache, state, backing)?;
         let len = page_len(index, state.size);
         if backing.persistent() && fill && len > 0 {
             let (pages, size) = (&mut state.pages, state.size);
@@ -884,6 +977,7 @@ fn load<'s>(
 /// so to the rest of the read: a disk may take seconds to give up on a bad
 /// place, and is asked for it as few times as finding it takes.
 fn load_run<'s>(
+    cache: &FileCache,
     state: &'s mut State,
     index: u64,
     last: u64,
@@ -892,7 +986,7 @@ fn load_run<'s>(
 ) -> Result<Option<&'s mut Slot>> {
     let most = backing.run_pages().min(*most_at_once) as u64;
     if !backing.persistent() || most <= 1 || state.size <= index * PAGE {
-        return load(state, index, backing, false, true);
+        return load(cache, state, index, backing, false, true);
     }
     // A read from the start reads ahead three times what it asks for, and
     // one that goes on from cached pages as many as it goes on from: the
@@ -907,18 +1001,19 @@ fn load_run<'s>(
     };
     let end_page = state.size.div_ceil(PAGE);
     let end = (last + 1).saturating_add(ahead).min(index + most).min(end_page);
-    // Short of memory, a shorter run.
+    let _holding = Holding::note();
+    // Only the page asked for is waited for: short of memory, the run is
+    // shorter, and the read comes back for the rest of what it wants.
+    let first = new_page(cache, state, backing)?;
     let mut pages =
-        mem::vec_with_capacity((end - index) as usize).or_else(|_| mem::vec_with_capacity(1))?;
-    for at in index..end {
-        if pages.len() == pages.capacity() || at != index && state.pages.get(at).is_some() {
+        mem::spare_vec((end - index) as usize).or_else(|_| mem::vec_with_capacity(1))?;
+    mem::push(&mut pages, first)?;
+    for at in index + 1..end {
+        if pages.len() == pages.capacity() || state.pages.get(at).is_some() {
             break;
         }
-        match CachePage::new() {
-            Ok(page) => mem::push(&mut pages, page)?,
-            Err(e) if at == index => return Err(e.into()),
-            Err(_) => break,
-        }
+        let Ok(page) = CachePage::new_if_free() else { break };
+        mem::push(&mut pages, page)?;
     }
     // Pages of the run are the backing's to fill, not to offer.
     let run = index..index + pages.len() as u64;
@@ -954,7 +1049,7 @@ fn keep(pages: &mut PageMap<Slot>, size: u64, index: u64, at: u64, bytes: &[u8])
     if at == index || len == 0 || pages.get(at).is_some() {
         return true;
     }
-    let Ok(mut page) = CachePage::new() else { return false };
+    let Ok(mut page) = CachePage::new_if_free() else { return false };
     let n = len.min(bytes.len());
     page.bytes_mut()[..n].copy_from_slice(&bytes[..n]);
     pages.insert(at, Slot::clean(page)).is_ok()
@@ -1033,7 +1128,13 @@ fn zero_now(out: &mut dyn Out, at: usize, len: usize) -> Result<bool> {
 /// Makes the bytes from `from` to `to` read as zeros, as a file grows
 /// over them: the part in the page of `from` is zeroed in the cache, and
 /// whole pages after it on the disk (or, cached, in the cache).
-fn zero_gap(state: &mut State, from: u64, to: u64, backing: &dyn Backing) -> Result<()> {
+fn zero_gap(
+    cache: &FileCache,
+    state: &mut State,
+    from: u64,
+    to: u64,
+    backing: &dyn Backing,
+) -> Result<()> {
     if to <= from {
         return Ok(());
     }
@@ -1049,7 +1150,7 @@ fn zero_gap(state: &mut State, from: u64, to: u64, backing: &dyn Backing) -> Res
             slot.page.zero(within..PAGE_SIZE);
         }
     } else if within != 0
-        && let Some(slot) = load(state, index, backing, true, true)?
+        && let Some(slot) = load(cache, state, index, backing, true, true)?
     {
         // Those bytes are past the end, so zeroing them changes no byte of
         // the file even if there is no room to write it.

@@ -6,11 +6,11 @@
 //! boot archive.
 
 mod mapped;
+mod room;
 mod windows;
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::rc::Rc;
 use std::string::String;
 use std::sync::Mutex as StdMutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -2349,88 +2349,6 @@ fn read_runs(cache: &FileCache, disk: &RunDisk, offset: u64, len: usize) -> Vec<
         assert_eq!(*byte, (at / 4096) as u8, "byte {at}");
     }
     core::mem::take(&mut *disk.runs.lock().unwrap())
-}
-
-/// A file whose reader finds memory short, for [`crate::set_room`], which
-/// the tests of one process share: each test's thread has its own.
-struct Crowded {
-    cache: FileCache,
-    /// The pages read since room was last made.
-    read: Cell<usize>,
-    /// How many of them memory takes.
-    most: usize,
-    /// How many times room was made.
-    made: Cell<usize>,
-}
-
-std::thread_local! {
-    static CROWDED: RefCell<Option<Rc<Crowded>>> = const { RefCell::new(None) };
-}
-
-impl Crowded {
-    /// A file of `pages` pages, page `i` of which holds the byte `i`
-    /// throughout, read on this thread while memory takes `most` of them.
-    fn new(pages: u64, most: usize) -> Rc<Crowded> {
-        crate::set_room(crate::Room {
-            due: || {
-                CROWDED.with_borrow(|it| it.as_ref().is_some_and(|it| it.read.get() >= it.most))
-            },
-            make: || {
-                let it = CROWDED.with_borrow(Clone::clone).unwrap();
-                it.made.set(it.made.get() + 1);
-                let mut wanted = Wanted::new(usize::MAX);
-                it.cache.shrink(&mut wanted, &*it);
-                assert!(!wanted.passed_over(), "the reader holds its cache as it waits");
-                assert_eq!(wanted.dropped(), it.read.take());
-            },
-        });
-        let cache = FileCache::new(pages * 4096, 0);
-        let it = Rc::new(Crowded { cache, read: Cell::new(0), most, made: Cell::new(0) });
-        CROWDED.set(Some(it.clone()));
-        it
-    }
-
-    /// Reads the whole file with one call, and checks it.
-    fn read_all(&self) {
-        let mut out = std::vec![0xaau8; self.cache.size() as usize];
-        assert_eq!(self.cache.read(0, &mut SliceMut(&mut out[..]), self), Ok(out.len()));
-        assert!(out.iter().enumerate().all(|(at, &byte)| byte == (at / 4096) as u8));
-    }
-}
-
-impl Backing for Crowded {
-    fn persistent(&self) -> bool {
-        true
-    }
-
-    fn read_page(&self, index: u64, page: &mut radix_block::Page, len: usize) -> Result<()> {
-        self.read.set(self.read.get() + 1);
-        page.bytes_mut()[..len].fill(index as u8);
-        Ok(())
-    }
-
-    fn reserve(&self, _: u64) -> Result<()> {
-        Ok(())
-    }
-
-    fn truncate(&self, _: u64) -> Result<()> {
-        Ok(())
-    }
-}
-
-#[test]
-fn a_read_of_a_file_larger_than_memory_lets_the_files_own_pages_go() {
-    let file = Crowded::new(64, 8);
-    file.read_all();
-    assert_eq!(file.made.get(), 7, "each 8 pages but the last made room for the next");
-    assert_eq!(file.cache.pages(), 8);
-}
-
-#[test]
-fn a_read_goes_on_a_page_at_a_time_when_no_room_is_to_be_had() {
-    let file = Crowded::new(16, 0);
-    file.read_all();
-    assert_eq!(file.made.get(), 16);
 }
 
 #[test]

@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::vec::Vec;
 
 use proptest::prelude::*;
+use radix_block::mem::SHORT;
 use radix_hw::{fake_memory, fake_memory_write};
 
 use super::FakeDisk;
@@ -389,6 +390,29 @@ fn reclaim_takes_pages_that_programs_use_last() {
 }
 
 #[test]
+fn a_fault_that_finds_no_page_free_has_the_files_own_go() {
+    let file = File::new(true, &std::vec![1; 12 * 4096]);
+    let program = file.map(0..12);
+    for index in 0..6 {
+        program.load(file.mapped(), index * PAGE, 1).unwrap();
+    }
+    program.store(file.mapped(), 5 * PAGE, b"dirty").unwrap();
+    program.tables().tlb.clear();
+    SHORT.set(true);
+    // The program used all of them, and they go as there are no others; the
+    // disk does not have the dirty one yet.
+    assert_eq!(program.load(file.mapped(), 11 * PAGE, 1), Ok(std::vec![1]));
+    assert!((0..12).all(|index| program.has(index) == [5, 11].contains(&index)));
+    assert_eq!(file.cache.pages(), 2);
+    program.store(file.mapped(), 7 * PAGE, b"stored").unwrap();
+    assert!((0..12).all(|index| program.has(index) == [5, 7].contains(&index)));
+    file.check();
+    SHORT.set(false);
+    assert_eq!(file.read(5 * PAGE, 6), b"dirty\x01");
+    assert_eq!(file.read(7 * PAGE, 7), b"stored\x01");
+}
+
+#[test]
 fn a_pass_reaches_further_only_for_pages_that_were_left() {
     let mut wanted = Wanted::new(10);
     assert_eq!(wanted.reach(), Reach::Unmapped);
@@ -585,6 +609,8 @@ fn stores_while_the_kernel_syncs_reclaims_and_reads_are_all_kept() {
                 let program = file.map(0..PAGES);
                 let file = &file;
                 scope.spawn(move || {
+                    // One of them takes its pages from the file's own.
+                    SHORT.set(n == 0);
                     for round in 1..=ROUNDS {
                         for index in 0..PAGES {
                             let at = index * PAGE + n * 4;
@@ -626,6 +652,8 @@ enum Op {
     Sync(bool),
     Reclaim(usize),
     Forget,
+    /// Whether memory is short from then on.
+    Short(bool),
 }
 
 proptest! {
@@ -644,7 +672,9 @@ proptest! {
         2 => any::<bool>().prop_map(Op::Sync),
         2 => (1..12usize).prop_map(Op::Reclaim),
         1 => Just(Op::Forget),
+        1 => any::<bool>().prop_map(Op::Short),
     ], 1..60)) {
+        SHORT.set(false);
         let file = File::new(persistent, &[]);
         let programs = [file.map(0..12), file.map(2..9)];
         let mut model: Vec<u8> = Vec::new();
@@ -707,6 +737,7 @@ proptest! {
                     file.reclaim(pages);
                 }
                 Op::Forget => file.cache.forget(&file.disk),
+                Op::Short(short) => SHORT.set(short),
             }
             file.check();
         }

@@ -1042,6 +1042,8 @@ pub fn init() {
     radix_vfs::set_room(radix_vfs::Room {
         due: writeback::is_look_due,
         make: writeback::keep_memory_free,
+        is_short: writeback::is_short,
+        set_holding: |holds| crate::sched::running().is_some_and(|me| me.set_holding(holds)),
     });
     radix_vfs::set_random(radix_random::fill);
     radix_vfs::owners::set_bad_record(|node| {

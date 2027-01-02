@@ -83,6 +83,35 @@ for a time it works out from each disk's measured speed.
   Caches that shrank ask for a look as well as ones that grew: measured by
   growth alone, those an unmount emptied would go unseen until they were
   back at their old size.
+- **Who holds a cache gives reclaim its pages.** A write-back holds its
+  file's cache until the last dirty page is on the disk, many seconds for a
+  large file on a slow one, and two threads that go through a mapping of a
+  file larger than memory hold its cache nearly all the time. Where that
+  file was most of what could go, the policy's second passed and a program
+  was stopped, or the write-back itself failed for want of memory, with
+  plenty of it clean. So reclaim, when it passes over a cache, leaves word
+  of how many pages it came for. The holder looks for it before each
+  request to the disk, and drops that many clean pages if memory is short
+  still, those that programs have mapped last. A read, a write or a fault
+  that finds no page free drops a megabyte of its own file's clean pages in
+  the same way before it asks the policy, even those in use, whatever
+  colder pages other files have: the policy could not have them. A run of
+  pages that fails to be written while memory is short is tried once more.
+  If that fails too, the disk is taken for what is at fault, and no later
+  run is tried twice until one was written.
+- **Who holds what reclaim needs may use half of the reserve.** To write a
+  run of pages or read one, a filesystem takes memory of its own, as Btrfs
+  does for the blocks of its trees. Asked of the policy with the cache held,
+  that memory could not come: the cache's pages were to be given back after
+  the request, which waited for them. So a thread is noted
+  (`radix_vfs::Holding`) while it reads into, writes or writes back a file's
+  cache, and while it holds the transaction of a Btrfs, which the holder of
+  a cache may wait for, and so is a helper that does half of its work. An
+  allocation of such a thread that finds nothing free takes it from the
+  reserve that each zone keeps for interrupt handlers, down to half of it,
+  as Linux lets the threads that reclaim memory do (`PF_MEMALLOC`), and asks
+  the policy only once that is used up. New pages for the cache itself are
+  not taken from there.
 - **What can be seen.** `/processes/meminfo` gives `dirty`, as Linux's
   `Dirty`, and kdb's `mem` the dirty pages and how many writers waited and
   gave up.

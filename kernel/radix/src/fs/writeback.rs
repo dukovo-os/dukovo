@@ -20,7 +20,9 @@
 //! disk, and the out-of-memory policy waits a second at most for a reclaim.
 //! It waits for no cache that somebody uses, who may be the thread that
 //! waits for the memory: it passes over it and says so
-//! ([`Reclaimed::Held`]), and the policy asks again.
+//! ([`Reclaimed::Held`]), and the policy asks again. Who holds the cache is
+//! left word, and has the pages go before the next request to the disk
+//! (`FileCache::shrink`).
 //!
 //! Unwritten changes cannot fill memory either, as they did when a program
 //! wrote a file, or made new ones, faster than the disk took them: once
@@ -178,7 +180,7 @@ pub fn start() {
 
 /// Whether memory is short: less than a [`SHORT_SHARE`] of what the
 /// kernel manages is free. Takes the frame allocator's locks.
-fn short() -> bool {
+pub fn is_short() -> bool {
     (FRAMES.free_pages() as usize) < MANAGED.load(Ordering::Relaxed) / SHORT_SHARE
 }
 
@@ -235,7 +237,7 @@ fn run_reclaim(_: usize) {
             ASKED.load(Ordering::Acquire) != DONE.load(Ordering::Acquire)
         });
         let asked = ASKED.load(Ordering::Acquire);
-        if asked != DONE.load(Ordering::Acquire) || short() {
+        if asked != DONE.load(Ordering::Acquire) || is_short() {
             // No files, for now or for good: an ask is answered with
             // nothing dropped.
             let cached = radix_block::mem::pages() as usize;
@@ -254,7 +256,7 @@ fn run_reclaim(_: usize) {
             wait::wake_all(done_key());
         }
         // After those who asked were answered: they wait for pages.
-        super::inet::look_at_long_buffers(short());
+        super::inet::look_at_long_buffers(is_short());
     }
 }
 
@@ -337,7 +339,7 @@ fn grown_pages() -> usize {
 /// [`throttle`]'s look at free memory once the caches have changed enough.
 #[cold]
 fn look_at_memory() {
-    if short() {
+    if is_short() {
         reclaim(WRITER_RECLAIM_NS);
     }
     LOOKED_AT.store(grown_pages(), Ordering::Relaxed);

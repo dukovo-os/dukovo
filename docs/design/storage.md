@@ -865,7 +865,14 @@ whose clean pages the reclaim thread then cannot take. A read does the same
 between two pages that it takes from the disk, with its file's cache let go
 (`radix_vfs::set_room`): a file larger than free memory is its own cache, and
 a fast disk fills memory with it well within the second between two looks of
-the reclaim thread.
+the reclaim thread. Where the reclaim thread passes over a cache, it leaves
+word there of how many pages it came for, and whoever holds the cache drops
+them before the next request to the disk (`FileCache::give_wanted`): the
+write-back of a large file takes a slow disk many seconds. Who holds a cache
+and finds no page free for it drops clean pages of that cache before it asks
+the policy, which could not have them. What the filesystem needs of memory
+meanwhile may come from half of the allocator's reserve
+(`radix_vfs::Holding`).
 
 Programs' anonymous memory is not cached data: with a swap area on, the swap thread writes it out, after the
 page cache has given back what it can (ADR 0152).

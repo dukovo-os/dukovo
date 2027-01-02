@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::{vec, vec::Vec};
 
@@ -148,14 +147,14 @@ fn writes_go_on_with_memory_short() {
     let plain = noise(4096 * (2 * RESERVE + 3), 3);
     let source = pages(&plain);
     let parts = segments(&source, plain.len());
-    SHORT.store(true, Ordering::Relaxed);
+    SHORT.set(true);
     let wrote = device.write_through(8, &parts);
     let (first, rest) = parts.split_at(2);
     let all = device.write_all(&[
         Write { sector: 1000, segments: first, through: false },
         Write { sector: 2000, segments: rest, through: true },
     ]);
-    SHORT.store(false, Ordering::Relaxed);
+    SHORT.set(false);
     assert_eq!((wrote, all), (Ok(()), Ok(())));
     assert!(read(&device, 8, plain.len()) == plain);
     assert!(read(&device, 1000, 8192) == plain[..8192]);
@@ -192,11 +191,11 @@ fn lent_memory_goes_out_and_comes_back() {
     let device = device.with_lent(LENT);
     for (short, sector) in [(false, 8), (true, 1001)] {
         *MEMORY.lock().unwrap() = plain.clone();
-        SHORT.store(short, Ordering::Relaxed);
+        SHORT.set(short);
         let wrote = device.write_frames(sector, &frames);
         MEMORY.lock().unwrap().fill(0);
         let came = device.read_frames(sector, &frames);
-        SHORT.store(false, Ordering::Relaxed);
+        SHORT.set(false);
         assert_eq!((wrote, came), (Ok(()), Ok(())), "{short}");
         let memory = MEMORY.lock().unwrap().clone();
         assert!(memory[..sent] == plain[..sent] && memory[last.clone()] == plain[last.clone()]);
@@ -223,9 +222,9 @@ fn lent_memory_and_a_device_that_is_only_read() {
         read: |_, _| unreachable!("nothing is written"),
         write: |to, bytes| assert!(to == 4096 && bytes == noise(4096, 6)),
     });
-    SHORT.store(true, Ordering::Relaxed);
+    SHORT.set(true);
     let came = device.read_frames(8, &[(4096, 4096)]);
-    SHORT.store(false, Ordering::Relaxed);
+    SHORT.set(false);
     assert_eq!(came, Ok(()));
     assert_eq!(device.write_frames(8, &[(4096, 4096)]), Err(Error::ReadOnly));
 }

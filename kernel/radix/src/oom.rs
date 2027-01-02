@@ -86,9 +86,12 @@ fn restart_key() -> usize {
     &raw const RESTARTS as usize
 }
 
-/// Registers the policy with the frame allocator.
+/// Registers the policy with the frame allocator, and which threads may use
+/// its reserve rather than wait for the policy: those that hold what
+/// reclaim needs.
 pub fn init() {
     FRAMES.set_oom(on_out_of_memory);
+    FRAMES.set_reserve_user(|| sched::running().is_some_and(|me| me.is_holding()));
 }
 
 /// Starts the thread that restarts supervised domains.

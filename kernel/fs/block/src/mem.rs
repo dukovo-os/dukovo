@@ -164,10 +164,12 @@ pub fn set_page_source(source: Source, spare: Source) {
     let _ = PAGE_SOURCE.set([source, spare]);
 }
 
-/// Whether memory is short, for the tests of who can do without: set,
-/// [`CachePage::spare`] finds no page.
 #[cfg(any(test, feature = "host"))]
-pub static SHORT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+std::thread_local! {
+    /// Whether memory is short for what this thread does, for the tests of
+    /// who can do without: set, [`CachePage::spare`] finds no page.
+    pub static SHORT: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
 
 /// A page a cache holds: counted while it lives.
 pub struct CachePage(Page);
@@ -187,10 +189,19 @@ impl CachePage {
     /// not wait for it. Whoever asks can do without.
     pub fn spare() -> Result<CachePage, NoMemory> {
         #[cfg(any(test, feature = "host"))]
-        let page = if SHORT.load(Ordering::Relaxed) { None } else { Some(Page::fake()) };
+        let page = if SHORT.get() { None } else { Some(Page::fake()) };
         #[cfg(not(any(test, feature = "host")))]
         let page = PAGE_SOURCE.get().and_then(|[_, spare]| spare());
         CachePage::counted(page)
+    }
+
+    /// A zeroed page, if one is free right now: for who has pages to give
+    /// back that the wait for memory in [`CachePage::new`] would not get,
+    /// or can do without.
+    pub fn new_if_free() -> Result<CachePage, NoMemory> {
+        let mut page = CachePage::spare()?;
+        page.bytes_mut().fill(0);
+        Ok(page)
     }
 
     fn counted(page: Option<Page>) -> Result<CachePage, NoMemory> {

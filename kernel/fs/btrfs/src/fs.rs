@@ -41,6 +41,7 @@
 //! writer that holds one may be making memory.
 
 use core::fmt;
+use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use radix_block::{DeviceRef, PAGE_SIZE};
@@ -49,7 +50,7 @@ use radix_vfs::mem::{self, KArc, KBox, KVec};
 use radix_vfs::nodes::Nodes;
 use radix_vfs::unwritten::Held;
 use radix_vfs::{
-    Error, FileSystem, FsInfo, FsKind, Kind, Node, NodeRef, Result, SocketBinding, Wanted,
+    Error, FileSystem, FsInfo, FsKind, Holding, Kind, Node, NodeRef, Result, SocketBinding, Wanted,
 };
 
 use crate::chunk::{Profiles, kind};
@@ -83,6 +84,34 @@ pub(crate) struct Txn {
     pub(crate) writer: Writer,
     /// The next inode number of each subvolume written so far.
     next_ino: KVec<(u64, u64)>,
+}
+
+/// The running transaction, held. Whoever reads or writes a file back may
+/// wait for it with the file's cache held, so its holder does not wait for
+/// memory that only that cache could give ([`Holding`]).
+pub(crate) struct HeldTxn<'a> {
+    txn: MutexGuard<'a, Txn>,
+    _holding: Holding,
+}
+
+impl HeldTxn<'_> {
+    fn lock(txn: &Mutex<Txn>) -> HeldTxn<'_> {
+        HeldTxn { txn: txn.lock(), _holding: Holding::note() }
+    }
+}
+
+impl Deref for HeldTxn<'_> {
+    type Target = Txn;
+
+    fn deref(&self) -> &Txn {
+        &self.txn
+    }
+}
+
+impl DerefMut for HeldTxn<'_> {
+    fn deref_mut(&mut self) -> &mut Txn {
+        &mut self.txn
+    }
 }
 
 impl Txn {
@@ -308,7 +337,7 @@ impl BtrfsFs {
 
     /// Holds the transaction, as a change in progress does.
     #[cfg(test)]
-    pub(crate) fn hold_transaction(&self) -> Option<MutexGuard<'_, Txn>> {
+    pub(crate) fn hold_transaction(&self) -> Option<HeldTxn<'_>> {
         self.inner.reading()
     }
 
@@ -503,8 +532,8 @@ impl Inner {
 
     /// Holds the transaction, on a writable mount, while the trees are
     /// read: a change edits its blocks in place.
-    pub(crate) fn reading(&self) -> Option<MutexGuard<'_, Txn>> {
-        self.tx.as_ref().map(Mutex::lock)
+    pub(crate) fn reading(&self) -> Option<HeldTxn<'_>> {
+        self.tx.as_ref().map(HeldTxn::lock)
     }
 
     /// Runs the change `f` in the running transaction, once metadata has
@@ -537,7 +566,7 @@ impl Inner {
 
     fn change_with<R>(&self, wants: Wants, f: impl FnOnce(&mut Txn) -> Result<R>) -> Result<R> {
         let tx = self.tx.as_ref().ok_or(Error::ReadOnly)?;
-        let mut txn = tx.lock();
+        let mut txn = HeldTxn::lock(tx);
         self.make_room(&mut txn, wants)?;
         self.touch();
         let result = f(&mut txn);
@@ -555,7 +584,7 @@ impl Inner {
         f: impl FnOnce(&mut Txn) -> Result<R>,
     ) -> Result<R> {
         let tx = self.tx.as_ref().ok_or(Error::ReadOnly)?;
-        let mut txn = tx.lock();
+        let mut txn = HeldTxn::lock(tx);
         self.commit_locked(&mut txn)?;
         self.make_room(&mut txn, if freeing { Wants::Free } else { Wants::Change })?;
         self.touch();
@@ -594,7 +623,7 @@ impl Inner {
             return;
         }
         {
-            let mut txn = tx.lock();
+            let mut txn = HeldTxn::lock(tx);
             let waits = self.data_reserved.load(Ordering::Acquire).min(AHEAD_MAX);
             // Without a chunk the count says so.
             let _ = self.make_room(&mut txn, Wants::Wait(2 * waits));
@@ -630,7 +659,7 @@ impl Inner {
         // The room counted may be old: count it again, once data and
         // metadata have the chunks that they may lack.
         let made = {
-            let mut txn = tx.lock();
+            let mut txn = HeldTxn::lock(tx);
             // What was written back meanwhile waits no more, and chunks are
             // made only for what does.
             let waits = total.min(self.data_reserved.load(Ordering::SeqCst));
@@ -903,7 +932,7 @@ impl Inner {
         })?;
         // Nothing may have changed.
         if let Some(tx) = &self.tx
-            && !tx.lock().writer.is_dirty()
+            && !HeldTxn::lock(tx).writer.is_dirty()
         {
             self.since.store(0, Ordering::Release);
         }
@@ -938,7 +967,7 @@ impl Inner {
         drop(held);
         let reap = core::mem::replace(&mut *self.reap.lock(), mem::vec());
         {
-            let mut txn = tx.lock();
+            let mut txn = HeldTxn::lock(tx);
             for &(subvol, ino) in &reap {
                 txn.files(&self.volume, subvol).whole(|f| f.free_inode(ino, true))?;
             }
@@ -961,7 +990,7 @@ impl Inner {
     /// fsyncs when it can, with a commit otherwise (ADR 0154).
     pub(crate) fn sync_file(&self, subvol: u64, ino: u64) -> Result<()> {
         let Some(tx) = &self.tx else { return Ok(()) };
-        let mut txn = tx.lock();
+        let mut txn = HeldTxn::lock(tx);
         match txn.writer.log_file(&self.volume, subvol, ino) {
             Ok(true) => Ok(()),
             Ok(false) | Err(Error::NoSpace | Error::NoMemory) => self.commit_locked(&mut txn),
@@ -972,7 +1001,7 @@ impl Inner {
     /// Commits the running transaction.
     pub(crate) fn commit(&self) -> Result<()> {
         let Some(tx) = &self.tx else { return Ok(()) };
-        self.commit_locked(&mut tx.lock())
+        self.commit_locked(&mut HeldTxn::lock(tx))
     }
 
     pub(crate) fn commit_locked(&self, txn: &mut Txn) -> Result<()> {
@@ -1145,7 +1174,7 @@ impl FileSystem for BtrfsFs {
             // What a file may still take, as Linux's `df` counts what is
             // available: data's room, less what dirty pages will take.
             Some(tx) => {
-                let mut tx = tx.lock();
+                let mut tx = HeldTxn::lock(tx);
                 let room = tx.writer.free_for_data(volume).unwrap_or(0);
                 let free = room.saturating_sub(self.inner.data_reserved.load(Ordering::Acquire));
                 (Some(free), tx.writer.space.flags_for(kind::DATA))

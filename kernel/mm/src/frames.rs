@@ -20,9 +20,11 @@
 //!
 //! Two floors protect zones from running dry:
 //!
-//! - every zone keeps a *reserve*, between 64 KiB and 4 MiB, that only
-//!   `Atomic` allocations may take, so interrupt handlers can still
-//!   allocate when sleeping callers have used everything else;
+//! - every zone keeps a *reserve*, between 64 KiB and 4 MiB, so that
+//!   `Atomic` allocations, those of interrupt handlers, still find memory
+//!   when sleeping callers have used everything else. Half of it is also
+//!   for a sleeping caller that holds up the very reclaim it would wait
+//!   for ([`Frames::set_reserve_user`]);
 //! - when a machine has memory above 4 GiB, allocations that could use it
 //!   leave 1/16 of each `Dma32` zone (at most 64 MiB) for the devices that
 //!   need it.
@@ -194,7 +196,8 @@ pub struct ZoneStats {
 
 struct Zone {
     buddy: SpinLock<Buddy<'static>>,
-    /// Frames only atomic allocations may take.
+    /// Frames that allocations which may sleep leave free, but for half of
+    /// them ([`Frames::set_reserve_user`]).
     reserve: AtomicU64,
     /// Frames kept for `Dma32` allocations (in `Dma32` zones only).
     protect: AtomicU64,
@@ -318,6 +321,9 @@ pub struct Frames {
     /// The nodes a user page may come from, a bit each
     /// ([`Frames::set_user_nodes`]).
     user_nodes: Once<fn() -> u8>,
+    /// Whether the caller may use half of the reserves
+    /// ([`Frames::set_reserve_user`]).
+    reserve_user: Once<fn() -> bool>,
     oom_calls: AtomicU64,
     /// Whether any `Normal` zone has memory.
     has_normal: AtomicBool,
@@ -351,6 +357,7 @@ impl Frames {
             reclaim: Once::new(),
             oom: Once::new(),
             user_nodes: Once::new(),
+            reserve_user: Once::new(),
             oom_calls: AtomicU64::new(0),
             has_normal: AtomicBool::new(false),
             cpus: [const { CpuFrames::new() }; MAX_CPUS],
@@ -519,6 +526,15 @@ impl Frames {
         let _ = self.oom.set(oom);
     }
 
+    /// Registers the function that says whether the caller of a `MaySleep`
+    /// allocation, which found nothing free, may take it from the zones'
+    /// reserves, down to half of each: one that holds what reclaim needs,
+    /// so that the memory it would wait for cannot come free before it is
+    /// done. It must not allocate, sleep or take a lock.
+    pub fn set_reserve_user(&self, is_one: fn() -> bool) {
+        let _ = self.reserve_user.set(is_one);
+    }
+
     /// Registers the function that gives, as a mask, the nodes a user page
     /// ([`Owner::Anon`] or [`Owner::PageCache`]) allocated for the caller
     /// may come from when the flags ask for the local node: such an
@@ -623,11 +639,12 @@ impl Frames {
             },
         };
         let origin = || wanted.unwrap_or_else(local);
-        // Empty the CPUs' caches once, reclaim once, then the out-of-memory
-        // hook up to OOM_ATTEMPTS times, each followed by another try: a
-        // hook that freed memory is never asked again before that memory
-        // has been tried.
-        let (mut drained, mut reclaimed, mut oom_calls) = (false, false, 0);
+        // Empty the CPUs' caches once, reclaim once, open the reserve to a
+        // caller that may use it, then the out-of-memory hook up to
+        // OOM_ATTEMPTS times, each followed by another try: a hook that
+        // freed memory is never asked again before that memory has been
+        // tried.
+        let (mut drained, mut reclaimed, mut lent, mut oom_calls) = (false, false, false, 0);
         loop {
             let cached = match platform {
                 Some(platform) if order == 0 && flags.zone == ZoneLimit::Any => sequential
@@ -636,7 +653,8 @@ impl Frames {
                     .or_else(|| self.take_cached(platform, wanted, owner, tag)),
                 _ => None,
             };
-            if let Some(pfn) = cached.or_else(|| self.try_zones(origin(), order, flags, owner, tag))
+            if let Some(pfn) =
+                cached.or_else(|| self.try_zones(origin(), order, flags, lent, owner, tag))
             {
                 self.owner_pages[owner as usize].fetch_add(1 << order, Ordering::Relaxed);
                 let phys = pfn << PAGE_SHIFT;
@@ -663,6 +681,13 @@ impl Frames {
             if !reclaimed && let Some(hook) = self.reclaim.get() {
                 reclaimed = true;
                 hook();
+                continue;
+            }
+            if !lent
+                && order <= OOM_MAX_ORDER
+                && self.reserve_user.get().is_some_and(|is_one| is_one())
+            {
+                lent = true;
                 continue;
             }
             match self.oom.get() {
@@ -702,12 +727,14 @@ impl Frames {
             .find(|&node| mask & (1 << node) != 0)
     }
 
-    /// Tries each zone in fallback order.
+    /// Tries each zone in fallback order; down to half of its reserve if
+    /// that is `lent`.
     fn try_zones(
         &self,
         origin: usize,
         order: u32,
         flags: Flags,
+        lent: bool,
         owner: Owner,
         tag: u8,
     ) -> Option<u64> {
@@ -729,7 +756,7 @@ impl Frames {
                 let zone = &self.zones[node * KINDS + kind.index()];
                 let mut floor = match flags.context {
                     Context::Atomic => 0,
-                    Context::MaySleep => zone.reserve.load(Ordering::Relaxed),
+                    Context::MaySleep => zone.reserve.load(Ordering::Relaxed) >> u32::from(lent),
                 };
                 if flags.zone == ZoneLimit::Any {
                     floor += zone.protect.load(Ordering::Relaxed);
@@ -1575,6 +1602,43 @@ mod tests {
             frames.free(phys, 0, Owner::Kernel).unwrap();
         }
         assert_eq!(frames.free_pages(), 2048);
+    }
+
+    #[test]
+    fn half_of_the_reserve_is_for_who_holds_up_reclaim() {
+        use std::cell::Cell;
+        std::thread_local! {
+            static HOLDS: Cell<bool> = const { Cell::new(false) };
+        }
+        static OOM: AtomicU64 = AtomicU64::new(0);
+        let frames = frames_with(&[(0, 256, 8192)]);
+        frames.set_reserve_user(|| HOLDS.get());
+        frames.set_oom(|_| {
+            OOM.fetch_add(1, Ordering::Relaxed);
+            false
+        });
+        let mut taken = Vec::new();
+        let mut take_all = |order| {
+            while let Ok(phys) = frames.alloc(order, Flags::MAY_SLEEP, Owner::Kernel) {
+                taken.push((phys, order));
+            }
+            frames.free_pages()
+        };
+        assert_eq!(take_all(0), 64);
+        assert_eq!(OOM.load(Ordering::Relaxed), 1);
+        HOLDS.set(true);
+        // Nobody waits for memory to come free for a block this large, or
+        // for one that is wanted only if it is free now.
+        assert!(frames.alloc(OOM_MAX_ORDER + 1, Flags::MAY_SLEEP, Owner::Kernel).is_err());
+        assert!(frames.alloc_spare(0, Owner::Kernel).is_err());
+        assert_eq!(take_all(1), 32);
+        // Then it asks the policy as others do.
+        assert_eq!(OOM.load(Ordering::Relaxed), 2);
+        HOLDS.set(false);
+        for (phys, order) in taken {
+            frames.free(phys, order, Owner::Kernel).unwrap();
+        }
+        frames.check().unwrap();
     }
 
     #[test]

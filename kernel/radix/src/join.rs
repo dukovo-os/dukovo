@@ -65,6 +65,16 @@ static HELPERS: [Helper; MAX_CPUS] = [const { Helper::new() }; MAX_CPUS];
 /// The half a caller hands over.
 struct Half<'a> {
     run: &'a mut (dyn FnMut() + Send),
+    /// Whether the caller holds what reclaim needs, and so its helper too
+    /// ([`sched::Thread::set_holding_cache`]).
+    holding: bool,
+}
+
+/// Notes whether the running thread holds what reclaim needs.
+fn set_holding(holds: bool) {
+    if let Some(me) = sched::running() {
+        me.set_holding(holds);
+    }
 }
 
 /// Starts a helper on every CPU that runs threads, and gives the
@@ -104,8 +114,10 @@ fn helper_main(cpu: usize) {
         // the `Half` and what it borrows in place, until the store of
         // `DONE` below.
         unsafe {
+            set_holding((*half).holding);
             ((*half).run)();
         }
+        set_holding(false);
         me.state.store(DONE, Ordering::Release);
         wait::wake_all(me.done_key());
     }
@@ -135,7 +147,8 @@ fn join(own: &mut dyn FnMut(), other: &mut (dyn FnMut() + Send)) {
         other();
         return;
     };
-    let mut half = Half { run: other };
+    let holding = sched::running().is_some_and(|me| me.is_holding());
+    let mut half = Half { run: other, holding };
     helper.half.store(&raw mut half as usize, Ordering::Relaxed);
     helper.state.store(POSTED, Ordering::Release);
     wait::wake_all(helper.posted_key());

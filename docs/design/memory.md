@@ -86,7 +86,7 @@ An allocation takes `Flags` (`context.rs`, spec 3.4):
 
 | Field | Values | Effect |
 | --- | --- | --- |
-| `Context` | `Atomic`, `MaySleep` | `Atomic` may take a zone's reserve and never reclaims; `MaySleep` leaves the reserve alone and runs reclaim before failing |
+| `Context` | `Atomic`, `MaySleep` | `Atomic` may take a zone's reserve and never reclaims; `MaySleep` leaves the reserve alone, but for a caller that holds up reclaim, and runs reclaim before failing |
 | `ZoneLimit` | any, `Dma32` | `Dma32` takes only memory below 4 GiB |
 | `NodePolicy` | local, prefer _n_, only _n_ | which node first, and whether others may be used |
 | zeroed | yes or no | zero the memory before returning it |
@@ -98,8 +98,11 @@ between 64 KiB and 4 MiB, for `Atomic` callers; and on machines with memory
 above 4 GiB, allocations that could use it leave 1/16 of each `Dma32`
 zone, at most 64 MiB, for devices that need it. A `MaySleep` allocation
 that finds nothing calls the reclaim hook (`Heap::drain`, which empties
-every CPU's magazines and frees empty slabs) and tries once more. Failure
-is `AllocError`, never a panic.
+every CPU's magazines and frees empty slabs) and tries once more. A caller
+that holds up the reclaim it would wait for, as a thread does that reads
+into a file's cache, then tries once more with half of each reserve open to
+it (`Frames::set_reserve_user`, ADR 0547). Failure is
+`AllocError`, never a panic.
 
 Each CPU keeps a cache of free single frames, as Linux keeps per-CPU page
 lists, from the first zone a local allocation tries: its node's `Normal`

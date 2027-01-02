@@ -1669,8 +1669,8 @@ pub fn dirtied(pages: u64) {
     }
 }
 
-/// How a read of a file sees to it that there is memory for the pages it
-/// takes ([`set_room`]).
+/// How files see to it that there is memory for the pages they take
+/// ([`set_room`]).
 #[derive(Clone, Copy, Debug)]
 pub struct Room {
     /// Whether it is time to look at free memory. It is asked at each page
@@ -1680,13 +1680,20 @@ pub struct Room {
     /// Looks at free memory and, if it is short, waits a while for clean
     /// pages to go. No lock of the file's cache is held.
     pub make: fn(),
+    /// Whether memory is short now. It may be asked with the lock of a
+    /// file's cache held, and does not wait.
+    pub is_short: fn() -> bool,
+    /// Notes whether the running thread holds what reclaim needs, and
+    /// returns what was noted before ([`Holding`]).
+    pub set_holding: fn(bool) -> bool,
 }
 
 static ROOM: radix_sync::Once<Room> = radix_sync::Once::new();
 
-/// Registers how a read makes room for what it reads. A page cannot go
-/// while somebody holds its file's cache, as a read does, so a file larger
-/// than memory would fill it with pages that only its reader keeps there.
+/// Registers how files see to it that there is memory. A page cannot go
+/// while somebody holds its file's cache, as a read or a write-back does,
+/// so a file larger than memory would fill it with pages that only the
+/// thread which wants more of them keeps there.
 pub fn set_room(room: Room) {
     let _ = ROOM.set(room);
 }
@@ -1694,6 +1701,49 @@ pub fn set_room(room: Room) {
 /// Whether a read is to [`make_room`] before it takes more pages.
 fn wants_room() -> bool {
     ROOM.get().is_some_and(|room| (room.due)())
+}
+
+/// Whether memory is short, so that whoever holds a file's cache is to have
+/// pages of it go.
+fn is_memory_short() -> bool {
+    ROOM.get().is_some_and(|room| (room.is_short)())
+}
+
+/// The note that the running thread holds what reclaim needs, until this
+/// goes: a file's cache, whose pages reclaim cannot have meanwhile, or a
+/// filesystem's lock that the holder of a cache may wait for. Memory that
+/// such a thread waited for might be what only it can free, so what it
+/// needs comes from the allocator's reserve when nothing else is free
+/// ([`Room::set_holding`]).
+#[must_use]
+#[derive(Debug)]
+pub struct Holding {
+    before: bool,
+}
+
+impl Holding {
+    /// Notes that the running thread holds what reclaim needs.
+    pub fn note() -> Holding {
+        Holding::set(true)
+    }
+
+    /// Takes the note back for a while, for an allocation that is to leave
+    /// the reserve alone.
+    fn lift() -> Holding {
+        Holding::set(false)
+    }
+
+    fn set(holds: bool) -> Holding {
+        Holding { before: ROOM.get().is_some_and(|room| (room.set_holding)(holds)) }
+    }
+}
+
+impl Drop for Holding {
+    fn drop(&mut self) {
+        if let Some(room) = ROOM.get() {
+            (room.set_holding)(self.before);
+        }
+    }
 }
 
 /// Has room made for the pages of a read, which holds no lock.

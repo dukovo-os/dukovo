@@ -365,6 +365,8 @@ pub struct Thread {
     pub(super) blocked_on: AtomicUsize,
     /// Set once it no longer counts among its domain's threads.
     left: AtomicBool,
+    /// Whether it holds what reclaim needs ([`Thread::set_holding`]).
+    holding: AtomicBool,
     /// Where it may run.
     allowed: [AtomicU64; WORDS],
     /// The CPUs it asked for (`set_affinity`, or its maker's), all at
@@ -433,6 +435,7 @@ impl Thread {
             blocked_on: AtomicUsize::new(0),
             reaped: AtomicBool::new(false),
             left: AtomicBool::new(false),
+            holding: AtomicBool::new(false),
             stats: Stats::default(),
             split: SpinLock::new(Split::new()),
             user: Once::new(),
@@ -636,6 +639,22 @@ impl Thread {
         } else {
             self.flags.fetch_and(!PARKED, Ordering::AcqRel);
         }
+    }
+
+    /// Notes whether it holds what reclaim needs, as a file's cache, and
+    /// returns what was noted: only the thread itself. What it then needs
+    /// of memory may come from the reserve (`radix_vfs::Holding`,
+    /// `radix_mm::Frames::set_reserve_user`).
+    pub fn set_holding(&self, holds: bool) -> bool {
+        let before = self.is_holding();
+        self.holding.store(holds, Ordering::Relaxed);
+        before
+    }
+
+    /// Whether it is noted to hold what reclaim needs
+    /// ([`Thread::set_holding`]).
+    pub fn is_holding(&self) -> bool {
+        self.holding.load(Ordering::Relaxed)
     }
 
     /// Whether it is marked as parked ([`Thread::set_parked`]).
