@@ -406,6 +406,7 @@ swap 93
 timers 240
 tlb 30
 tls 29
+tpm 131
 tpm-secrets 95
 troubleshoot 146
 tune 73
