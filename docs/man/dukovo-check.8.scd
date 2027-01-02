@@ -10,9 +10,9 @@ it finds
 
 # SYNOPSIS
 
-*dukovo-check* [*--json*]
+*dukovo-check* [*--json*] [*--exit-zero*]
 
-*dukovo-check --last* [*--json*]
+*dukovo-check --last* [*--json*] [*--exit-zero*]
 
 # DESCRIPTION
 
@@ -159,6 +159,11 @@ whose advisories were not read, the line warns as if nothing were put off.
 	account in _admins_ may read it, which the file's mode allows. With
 	*--json*, it prints the file.
 
+*--exit-zero*
+	End with status 0 whatever the checks found, and with 3 still when
+	it could not run. The service runs it so, since Spark takes any
+	other status for a service that failed.
+
 # RESULT
 
 Each run under *elevate*, and each run of the service, keeps its result
@@ -300,7 +305,7 @@ ID: *MET-101* to *MET-104* for the early warnings of *metricsd*(8), and
 	check could be made (every one was skipped).
 
 *dukovo-check --last* gives the status of the result that is kept, or 3
-when none is.
+when none is. With *--exit-zero*, 1 and 2 are 0.
 
 # FILES
 

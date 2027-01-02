@@ -271,6 +271,23 @@ fn dukovo_check(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     )?;
     vm.expect_screen(&["logged"])?;
 
+    // The service keeps the same result, and ends well for all it found:
+    // a warning makes no failed service of it.
+    answer_prompt(
+        vm,
+        "$",
+        &format!(
+            "clear; {}; {}; for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do \
+             dukovo-check --last > /tmp/daily.txt 2>&1; [ $? = 3 ] || break; sleep 1; done; \
+             sleep 2; service list --failed > /tmp/failed.txt; {}; {}",
+            as_root(&format!("rm {RESULT}")),
+            as_root("service dukovo-check start"),
+            count("daily-summary", "^[0-9]+ passed, 2 warnings, ", "/tmp/daily.txt"),
+            count("daily-failed", "dukovo-check", "/tmp/failed.txt"),
+        ),
+    )?;
+    vm.expect_screen(&["daily-summary 1", "daily-failed 0"])?;
+
     // --json prints what the file holds, whole, and --last --json reads
     // the same back, as alice.
     answer_prompt(
