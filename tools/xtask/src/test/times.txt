@@ -404,6 +404,7 @@ swap 93
 timers 240
 tlb 30
 tls 29
+tpm 131
 troubleshoot 146
 tune 73
 tune-battery 160
