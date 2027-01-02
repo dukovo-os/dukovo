@@ -52,6 +52,7 @@ mod wanted;
 mod tests;
 
 use core::fmt;
+use core::ops::Range;
 
 pub use radix_hw::{PAGE_SIZE, Page};
 
@@ -252,6 +253,34 @@ pub trait BlockDevice: Send + Sync {
         Err(Error::Unsupported)
     }
 
+    /// Writes `frames` as [`BlockDevice::write_frames`] does, from memory
+    /// that is filled only as it goes out: `fill` is told which of them to
+    /// fill next, a part as `cut` has them at a time, in order, each once.
+    /// A disk driver sends a part while `fill` fills the next, so that the
+    /// disk does not wait for all of them; it has requests in flight
+    /// meanwhile, so `fill` must wait for no disk and no memory. Once a part
+    /// fails, no more are filled. The default fills and writes one part
+    /// after another.
+    fn write_filled(
+        &self,
+        sector: u64,
+        frames: &[(u64, u32)],
+        cut: Cut,
+        fill: &mut dyn FnMut(Range<usize>),
+    ) -> Result<(), Error> {
+        let mut at = sector;
+        let parts = frames.chunks(cut.at_once).scan(0, |start, part| {
+            *start += part.len();
+            Some((*start - part.len()..*start, part))
+        });
+        for (range, part) in parts {
+            fill(range);
+            self.write_frames(at, part)?;
+            at += part.iter().map(|&(_, len)| u64::from(len)).sum::<u64>() / SECTOR;
+        }
+        Ok(())
+    }
+
     /// Tells the device that the `count` sectors from `sector` hold
     /// nothing worth keeping (ATA's TRIM, NVMe's deallocate): it may free
     /// them, and what they read afterwards is the device's choice. Fails
@@ -406,6 +435,26 @@ pub struct SelfTestState {
     /// How long the disk says each test takes, in minutes: the short and
     /// the extended; 0 where it does not say.
     pub minutes: (u16, u16),
+}
+
+/// How a write that is filled as it goes out is cut into parts
+/// ([`BlockDevice::write_filled`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cut {
+    /// How many frames are filled and sent together, a power of two: fewer
+    /// on a device whose requests take fewer, and at the write's end.
+    pub at_once: usize,
+    /// The most parts on their way at a time, at least one: once this many
+    /// are, the device is done with the oldest before the next is filled.
+    pub turns: usize,
+}
+
+impl Cut {
+    /// After how many frames a write may name their memory again: the
+    /// device is done with what it held by the time it is filled anew.
+    pub const fn frames(self) -> usize {
+        self.at_once * self.turns
+    }
 }
 
 /// A block device, shared.
@@ -630,6 +679,18 @@ impl BlockDevice for Slice {
         self.live()?;
         check_frames(self.sectors(), self.unit, sector, frames)?;
         self.device.write_frames(self.first + sector, frames)
+    }
+
+    fn write_filled(
+        &self,
+        sector: u64,
+        frames: &[(u64, u32)],
+        cut: Cut,
+        fill: &mut dyn FnMut(Range<usize>),
+    ) -> Result<(), Error> {
+        self.live()?;
+        check_frames(self.sectors(), self.unit, sector, frames)?;
+        self.device.write_filled(self.first + sector, frames, cut, fill)
     }
 
     fn discard(&self, sector: u64, count: u64) -> Result<(), Error> {

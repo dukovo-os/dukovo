@@ -36,6 +36,13 @@ back and swapped out.
   that are free right then: nothing is given back, swapped out or ended for
   them. With none free it goes through sixteen pages the device keeps, one
   writer at a time.
+- **A large write goes out as it is encrypted,** when a program makes it
+  straight from its memory: 128 KiB at a time, and while the disk writes
+  one part the next is encrypted. At most four are on their way, and a part
+  takes the pages of the one four before it, so a mebibyte needs half of
+  one. The disk's driver keeps count of them: only it knows when the disk
+  is done with a page, also when it fails or sends one again
+  (`BlockDevice::write_filled`).
 - **Reads are decrypted in place.**
 - **Discards pass only if the volume says so,** as they show which sectors
   are free to whoever holds the disk.
@@ -62,6 +69,9 @@ back and swapped out.
 - **Reading through the kernel's pages too,** so that no page of a program
   ever holds what is encrypted. Reading and writing a mebibyte so was 13 to
   15 percent slower than on Linux, as each was copied once more.
+- **Encrypting a write whole before the disk gets any of it.** The disk
+  waited for that, and a mebibyte took up to 30 percent longer than on
+  Linux, which encrypts a write's parts on several processors.
 - **Encrypting in place and decrypting again after the write.** The page
   would read as noise meanwhile to a program that has it mapped.
 - **Waiting for memory, and ending a program when there is none.** The

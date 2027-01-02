@@ -12,17 +12,19 @@
 //!
 //! Swapping, and a program's own transfers to and from its memory, name
 //! their pages by physical addresses ([`BlockDevice::write_frames`]), which
-//! the functions of [`Lent`] reach. They go the same two ways. A program
-//! may find its memory encrypted until its read is done, and after one that
-//! failed. What it puts there meanwhile is decrypted as if the disk had held
-//! it, so two reads into the same memory at once may leave noise.
+//! the functions of [`Lent`] reach. They go the same two ways, but for a
+//! large write, whose parts are encrypted while the disk writes those
+//! before ([`BlockDevice::write_filled`]). A program may find its memory
+//! encrypted until its read is done, and after one that failed. What it puts
+//! there meanwhile is decrypted as if the disk had held it, so two reads
+//! into the same memory at once may leave noise.
 
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use radix_block::mem::{self, CachePage, KVec};
 use radix_block::{
-    BlockDevice, DeviceRef, Error, Health, Info, MAX_LOGICAL_BLOCK, Page, SECTOR, Segment,
+    BlockDevice, Cut, DeviceRef, Error, Health, Info, MAX_LOGICAL_BLOCK, Page, SECTOR, Segment,
     SegmentMut, SelfTest, SelfTestState, Write, check, check_discard, check_frames,
 };
 use radix_sync::Mutex;
@@ -31,6 +33,12 @@ use crate::xts::{KeyError, Piece, Units, Xts};
 
 /// The pages a device keeps for when memory is short.
 pub const RESERVE: usize = 16;
+
+/// How a transfer from lent memory goes out: 128 KiB at a time, as Linux's
+/// dm-crypt cuts up a write, and up to four of them on their way. That keeps
+/// a disk busy while the next part is encrypted, in pages that the
+/// processor's cache holds.
+const CUT: Cut = Cut { at_once: 32, turns: 4 };
 
 /// Which part of a device is encrypted, and how.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -274,6 +282,30 @@ impl Encrypted {
         self.send(sector, &encrypted, through)
     }
 
+    /// Writes the lent `frames` at `sector`, encrypted: a part at a time,
+    /// so that the disk writes the first while the next are encrypted, as
+    /// Linux's dm-crypt has them. The request was checked.
+    fn put_lent(&self, sector: u64, frames: &[(u64, u32)], lent: Lent) -> Result<(), Error> {
+        let kept = frames.len().min(CUT.frames());
+        let pages = spare_pages(kept);
+        let places = mem::spare_vec(frames.len());
+        let (Ok(mut pages), Ok(mut places)) = (pages, places) else {
+            return self.put_short(sector, Plain::Lent(frames, lent), false);
+        };
+        for (&(_, len), page) in frames.iter().zip((0..kept).cycle()) {
+            // Room was made above.
+            let _ = places.push_within_capacity((pages[page].phys(), len));
+        }
+        let mut at = sector;
+        let mut fill = |part: Range<usize>| {
+            let pages = &mut pages[part.start % kept..];
+            let plain = Plain::Lent(&frames[part], lent);
+            self.encrypt_into(at, plain, pages);
+            at += plain.sectors();
+        };
+        self.device.write_filled(self.spec.start + sector, &places, CUT, &mut fill)
+    }
+
     /// As [`Encrypted::put`], with memory short: through the pages kept for
     /// it, as many parts at a time.
     #[cold]
@@ -355,13 +387,17 @@ impl Encrypted {
 /// `count` pages and room for a list of as many segments, if they are free
 /// right now.
 fn spare<'a>(count: usize) -> Result<(KVec<CachePage>, KVec<Segment<'a>>), mem::NoMemory> {
-    let list = mem::spare_vec(count)?;
+    Ok((spare_pages(count)?, mem::spare_vec(count)?))
+}
+
+/// `count` pages, if they are free right now.
+fn spare_pages(count: usize) -> Result<KVec<CachePage>, mem::NoMemory> {
     let mut pages = mem::spare_vec(count)?;
     for _ in 0..count {
         // Room was made above.
         let _ = pages.push_within_capacity(CachePage::spare()?);
     }
-    Ok((pages, list))
+    Ok(pages)
 }
 
 /// Adds the places of `plain` in `pages` to `list`, which has room.
@@ -415,7 +451,7 @@ impl BlockDevice for Encrypted {
         if self.info.read_only {
             return Err(Error::ReadOnly);
         }
-        self.put(sector, Plain::Lent(frames, lent), false)
+        self.put_lent(sector, frames, lent)
     }
 
     fn write_all(&self, writes: &[Write<'_>]) -> Result<(), Error> {

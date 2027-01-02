@@ -1945,6 +1945,8 @@ encrypted-root userspace/programs/unlock-root/ userspace/programs/root-encryptio
 encrypted-root userspace/programs/systools/src/encrypt.rs userspace/programs/systools/src/encrypt/
 encrypted-root userspace/programs/installer/ userspace/spark/src/encrypted.rs userspace/programs/tpm2/
 encrypted-root userspace/programs/systools/src/sysupdate.rs userspace/programs/systools/src/sysupdate/
+encrypted-writers kernel/fs/block/ kernel/fs/crypt/ kernel/radix/src/fs/disk/queue.rs
+encrypted-writers kernel/radix/src/fs/disk/unlocked.rs userspace/posix/diskwrite.c
 encrypt-in-place userspace/programs/unlock-root/ userspace/programs/root-encryption/ userspace/programs/luks/
 encrypt-in-place userspace/programs/systools/src/encrypt.rs userspace/programs/systools/src/encrypt/
 encrypt-in-place kernel/fs/crypt/ userspace/spark/src/encrypted.rs

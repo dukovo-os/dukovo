@@ -1,13 +1,15 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
+use core::ops::Range;
+use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{vec, vec::Vec};
 
 use radix_block::mem::{CachePage, SHORT};
 use radix_block::ram::RamDisk;
-use radix_block::{BlockDevice, DeviceRef, Error, Info, Segment, SegmentMut, Write};
+use radix_block::{BlockDevice, Cut, DeviceRef, Error, Info, Segment, SegmentMut, Write};
 
 use crate::device::{Encrypted, Lent, OpenError, RESERVE, Spec};
 use crate::xts::{KeyError, Piece, Units, Xts};
@@ -183,7 +185,8 @@ fn writes_go_on_with_memory_short() {
 /// How the devices of the tests reach lent memory: pages of the tests.
 const LENT: Lent = Lent { from: Piece::fake_into, in_place: Piece::fake_in_place };
 
-/// A disk that reads into lent memory, as the kernel's do.
+/// A disk that reaches lent memory, as the kernel's do, but takes each part
+/// of a write before the next is filled.
 struct Reaching(Arc<RamDisk>);
 
 impl BlockDevice for Reaching {
@@ -212,6 +215,22 @@ impl BlockDevice for Reaching {
             at += u64::from(len);
         }
         Ok(())
+    }
+
+    fn write_frames(&self, sector: u64, frames: &[(u64, u32)]) -> Result<(), Error> {
+        take(&self.0, sector, frames);
+        Ok(())
+    }
+}
+
+/// Writes `frames` to `disk` from `sector`, from memory as it is now.
+fn take(disk: &RamDisk, sector: u64, frames: &[(u64, u32)]) {
+    let mut at = sector * 512;
+    for &(phys, len) in frames {
+        let mut bytes = vec![0; len as usize];
+        radix_hw::fake_memory(phys, &mut bytes);
+        disk.load(at, &bytes).unwrap();
+        at += u64::from(len);
     }
 }
 
@@ -260,6 +279,106 @@ fn lent_memory_goes_out_and_comes_back() {
         assert_eq!(device.write_frames(8, &frames), Err(Error::Io));
         assert_eq!(device.read_frames(8, &frames), Err(Error::Io));
     }
+}
+
+/// A disk that looks at a write's memory as late as its driver lets it: at
+/// a part only once its place is needed for the next, or all are filled.
+struct Late {
+    disk: Arc<RamDisk>,
+    /// The most frames it takes in one part.
+    most: usize,
+    /// The part whose write fails, and how many were filled.
+    failing: usize,
+    filled: AtomicUsize,
+}
+
+impl BlockDevice for Late {
+    fn info(&self) -> Info {
+        self.disk.info()
+    }
+
+    fn read(&self, sector: u64, segments: &mut [SegmentMut<'_>]) -> Result<(), Error> {
+        self.disk.read(sector, segments)
+    }
+
+    /// What another test that makes memory short sends here.
+    fn write(&self, sector: u64, segments: &[Segment<'_>]) -> Result<(), Error> {
+        self.disk.write(sector, segments)
+    }
+
+    fn flush(&self) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn write_filled(
+        &self,
+        sector: u64,
+        frames: &[(u64, u32)],
+        cut: Cut,
+        fill: &mut dyn FnMut(Range<usize>),
+    ) -> Result<(), Error> {
+        let (mut next, mut at) = (0, sector);
+        let mut waiting = VecDeque::new();
+        while next < frames.len() {
+            if waiting.len() == cut.turns {
+                let (sector, part) = waiting.pop_front().unwrap();
+                take(&self.disk, sector, part);
+            }
+            if self.filled.load(Ordering::Relaxed) == self.failing {
+                return Err(Error::Io);
+            }
+            let end = (next + cut.at_once.min(self.most)).min(frames.len());
+            fill(next..end);
+            self.filled.fetch_add(1, Ordering::Relaxed);
+            waiting.push_back((at, &frames[next..end]));
+            at += frames[next..end].iter().map(|f| u64::from(f.1)).sum::<u64>() / 512;
+            next = end;
+        }
+        for (sector, part) in waiting {
+            take(&self.disk, sector, part);
+        }
+        Ok(())
+    }
+}
+
+/// A large transfer goes out in parts, encrypted while the disk is at work
+/// on those before: every byte arrives in its place, whatever the size of
+/// the parts that the disk takes and of the first and last piece, and the
+/// program's memory stays as it is, also when the disk fails on the way.
+#[test]
+fn large_writes_go_out_as_they_are_encrypted() {
+    let spec = Spec { unit: 512, ..SPEC };
+    let plain = noise(4096 * 256, 8);
+    let memory = pages(&plain);
+    let write = |device: DeviceRef, count: usize| {
+        let device = Encrypted::open(device, spec, &key(64)).unwrap().with_lent(LENT);
+        // From the middle of a page to an eighth of another.
+        let mut frames: Vec<_> = memory[..count].iter().map(|page| (page.phys(), 4096)).collect();
+        frames[0] = (memory[0].phys() + 2048, 2048);
+        frames[count - 1].1 = 512;
+        let wrote = device.write_frames(9, &frames);
+        assert!(memory.iter().zip(plain.chunks(4096)).all(|(page, was)| page.bytes() == was));
+        wrote.map(|()| {
+            let sent = &plain[2048..4096 * (count - 1) + 512];
+            let places = (0..).step_by(4096 / 512);
+            places
+                .zip(sent.chunks(4096))
+                .all(|(at, part)| read(&device, 9 + at, part.len()) == part)
+        })
+    };
+    for (count, most) in [(256, 64), (256, 8), (200, 1), (129, 32), (128, 32), (3, 32)] {
+        let disk = || Arc::new(RamDisk::new(4096, false));
+        let filled = AtomicUsize::new(0);
+        let late = Late { disk: disk(), most, failing: usize::MAX, filled };
+        assert_eq!(write(Arc::new(late), count), Ok(true), "{count} {most}");
+        assert_eq!(write(Arc::new(Reaching(disk())), count), Ok(true), "{count}");
+    }
+    let disk = Arc::new(RamDisk::new(4096, false));
+    let late = Arc::new(Late { disk, most: 32, failing: 5, filled: AtomicUsize::new(0) });
+    let wrote = write(late.clone(), 256);
+    // All of it goes out another way when another test makes memory short.
+    let failed = late.filled.load(Ordering::Relaxed) == 5;
+    assert_eq!(wrote, if failed { Err(Error::Io) } else { Ok(true) });
 }
 
 /// A device that is only read reads into lent memory, and writes nothing
