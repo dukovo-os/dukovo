@@ -496,7 +496,7 @@ const BITLOCKER: u8 = 15;
 
 /// [`Disk::fat`] for a disk that is a LUKS1 volume QEMU's tools made of a
 /// FAT holding a file, as the `luks` test makes it (ADR 0975).
-const LUKS: u8 = 86;
+const LUKS: u8 = 94;
 
 /// [`Disk::fat`] for a disk of [`raw_bytes`] that Dukovo's mkfs-btrfs
 /// makes a Btrfs on, which the host then checks with `btrfs check`
