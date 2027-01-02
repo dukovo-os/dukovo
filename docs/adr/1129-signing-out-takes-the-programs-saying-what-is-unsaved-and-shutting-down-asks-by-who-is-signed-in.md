@@ -44,7 +44,9 @@ lock screen could end someone else's day.
 - **A sign-out nobody may hold** is forced: `session end N`, and every
   session when the machine shuts down or restarts. windowd sends
   `signing_out` with `forced`, shows no sheet, and says `sign-out ready`
-  once every window is closed, or after 5 seconds whatever is open.
+  once every program said `done`, which here says that what is unsaved is
+  kept, or after 5 seconds. A window that such a program leaves open is
+  not waited for, as DukUI's apps leave theirs for the next sign-in.
   sessiond sends authd `end-screen-session` after `sign-out ready`, or at
   once for a session with no window server to ask or whose programs are
   paused, and ends one whose window server does not answer after 6

@@ -2262,7 +2262,8 @@ serial, and what a program says of an old serial is ignored.
 A sign-out that nothing may hold (*sign-out forced*, from *session end*
 or a shutdown) is told to the programs with *forced* set, and no sheet
 shows. windowd says *sign-out ready* once every session object has said
-*done* and no toplevel is open, or after 5 seconds whatever is open.
+*done* and no toplevel of a program without one is open, or after 5
+seconds whatever is open.
 
 # THE SESSION OBJECT
 

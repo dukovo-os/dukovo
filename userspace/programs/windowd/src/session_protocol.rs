@@ -21,7 +21,8 @@
 //! ready`; otherwise the person is shown the sign-out sheet
 //! ([`crate::sign_out`]) and chooses. Nothing holds a forced
 //! sign-out, and no sheet shows for it: windowd says `sign-out ready`
-//! once every window is closed, or when the time is over.
+//! once every object said `done` and no window of a program that has
+//! none is left, or when the time is over.
 //!
 //! **A newer version.** sessiond says `updated` with a bundle's ID, and
 //! the session objects of the programs that the runner of an app named
@@ -492,18 +493,20 @@ impl Sessions {
     /// Settles a sign-out at `now_ns`, once every object said `done` and
     /// no toplevel of `open` is left but those that hold it and the
     /// others of their programs, or when the time is over. It is settled
-    /// once. Nothing holds a forced one: what is open then is not shown.
+    /// once. Nothing holds a forced one: it waits for no window of a
+    /// program that said `done`, and what is open then is not shown.
     pub fn progress(&mut self, now_ns: u64, open: &[Open]) -> Option<Step> {
         let signing = self.signing.as_mut().filter(|signing| !signing.decided)?;
         let holds = |window: &Open| signing.held.iter().any(|(_, held)| *held == window.surface);
         let (held, mut others): (Vec<&Open>, Vec<&Open>) =
             open.iter().partition(|open| holds(open));
         let done = |object: &Object| object.done == signing.serial;
-        // These have nothing to save: their program said so with `done`.
+        // Nothing more comes of a window whose program said `done`, where
+        // nothing holds the sign-out or the program holds it with another.
         others.retain(|window| {
-            let of_its_program = |object: &&Object| object.client == window.client;
-            !(held.iter().any(|held| held.client == window.client)
-                && self.objects.iter().filter(of_its_program).all(done))
+            let mut its = self.objects.iter().filter(|object| object.client == window.client);
+            let may_stay = signing.forced || held.iter().any(|held| held.client == window.client);
+            !(may_stay && its.clone().next().is_some() && its.all(done))
         });
         let all_done = self.objects.iter().all(done);
         if !(all_done && others.is_empty()) && now_ns < signing.until {
@@ -1086,20 +1089,23 @@ mod tests {
         rig.sessions.sign_out(0, true, &[]);
         rig.flush();
         assert_eq!(program.heard(), [Heard::SigningOut(1, 1)]);
+        // A program that cannot be told was asked to close its window.
+        let plain = rig.program();
+        let untold = rig.surface(&plain);
+        let windows = [open(&surface, "Letter"), open(&untold, "Plain")];
         rig.sessions.unsaved(&object, 1, surface.clone());
+        assert!(rig.sessions.progress(SECOND, &windows[..1]).is_none());
         rig.sessions.done(&object, 1);
-        // Its window may still close, and no sheet shows if it does not.
-        let windows = [open(&surface, "Letter")];
         assert!(rig.sessions.progress(SECOND, &windows).is_none());
         assert_eq!(rig.sessions.due(), Some(SIGN_OUT_WAIT_NS));
         assert!(rig.sessions.take_says().is_empty());
         assert!(matches!(rig.sessions.progress(SIGN_OUT_WAIT_NS, &windows), Some(Step::Ready)));
         assert_eq!(rig.sessions.take_says(), [Says::SignOutReady]);
-        // With every window closed it waits for nothing.
+        // A window that its program leaves open, as it has kept what is
+        // unsaved, is not waited for.
         rig.sessions.sign_out(10 * SECOND, true, &[]);
-        assert!(rig.sessions.progress(11 * SECOND, &[]).is_none());
         rig.sessions.done(&object, 2);
-        assert!(matches!(rig.sessions.progress(11 * SECOND, &[]), Some(Step::Ready)));
+        assert!(matches!(rig.sessions.progress(11 * SECOND, &windows[..1]), Some(Step::Ready)));
         assert_eq!(rig.sessions.take_says(), [Says::SignOutReady]);
     }
 

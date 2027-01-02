@@ -177,8 +177,9 @@ impl<P: Platform> AppHost<P> {
                         }
                     }
                 }
-                self.app.platform.signed_out(serial);
+                // The session may end as soon as it is said.
                 self.end_run();
+                self.app.platform.signed_out(serial);
                 if let Some(closing) = &mut self.session.closing {
                     closing.said = true;
                 }

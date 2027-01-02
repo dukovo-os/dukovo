@@ -258,10 +258,10 @@ server show its sign-out sheet, say *sign-out held*, and wait for the person
 (ADR 1129).
 
 *session end* _N_ sends *sign-out forced*, which nothing can hold: the
-programs are told, windowd answers *sign-out ready* once their windows are
-closed or after 5 seconds, and a session whose window server does not answer
-is ended after 6. A session whose person is past their hours ends at once,
-as its programs are paused.
+programs are told, windowd answers *sign-out ready* once each has said that
+it kept what is unsaved, or after 5 seconds, and a session whose window
+server does not answer is ended after 6. A session whose person is past
+their hours ends at once, as its programs are paused.
 
 The same happens to every session when the machine shuts down or restarts,
 whoever asked for it: *spark*(8) says so before it stops the first service,
