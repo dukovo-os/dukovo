@@ -1074,6 +1074,8 @@ impl<C: Controller> Disk<C> {
     /// Takes room for `request` in `lane` and starts it, in slot `held`
     /// (a request that goes again) or a free one; returns the slot. With
     /// `more`, another request follows at once ([`Controller::submit`]).
+    /// One that goes again had its turn: it waits for no more urgent one,
+    /// which may be waiting for the very slot it holds.
     fn issue(
         &self,
         lane: usize,
@@ -1125,7 +1127,8 @@ impl<C: Controller> Disk<C> {
                 self.attend(false);
                 continue;
             }
-            if self.may_go(rank) && (lone.is_some() || !self.held_back(rank)) {
+            let first = self.may_go(rank) && (lone.is_some() || !self.held_back(rank));
+            if held.is_some() || first {
                 let mut queue = this.queue.lock_irq();
                 if let Some(controller) = queue.as_mut()
                     && !controller.stopped()
