@@ -50,7 +50,7 @@ pub fn set_lender(lender: Lender) {
 /// it ran: it does not on an architecture that lends none.
 ///
 /// The thread stays on its CPU and no other thread runs there until `work`
-/// returns, so it does no more at a time than takes some twenty
+/// returns, so it does no more at a time than takes some thirty
 /// microseconds, it does not sleep, and it does not lend them again.
 pub fn lend(work: &mut dyn FnMut(&Vectors)) -> bool {
     match lender() {

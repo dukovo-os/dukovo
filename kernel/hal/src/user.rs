@@ -795,7 +795,8 @@ pub trait UserMode: crate::Threads {
 
     /// As much RAM from `phys` as `to` has room for, to be encrypted or
     /// decrypted into `to` ([`Piece`]). Its owner lends it, and may be
-    /// changing it.
+    /// changing it. It is a program's memory or a page of its own, so no part
+    /// of `to` is in it.
     fn frames_into(phys: u64, to: &mut [u8]) -> Piece<'_>;
 
     /// `len` bytes of RAM from `phys`, to be encrypted or decrypted where

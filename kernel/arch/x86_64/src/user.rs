@@ -1626,8 +1626,8 @@ pub fn read_frames(phys: u64, dst: &mut [u8]) {
 pub fn frames_into(phys: u64, to: &mut [u8]) -> Piece<'_> {
     let (from, len) = (lent(phys, to.len()), to.len());
     // SAFETY: `lent` made sure that it is RAM, which the direct map has for
-    // good, and `to` is other memory, as its borrow says: no slice of what
-    // somebody lends is made.
+    // good, and the caller's `to` is no part of it. No slice of what somebody
+    // lends is made.
     unsafe { Piece::new(from, to.as_mut_ptr(), len) }
 }
 

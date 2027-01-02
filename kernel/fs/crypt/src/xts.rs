@@ -15,7 +15,7 @@ use crate::soft::{self, Aes, BATCH};
 
 /// The most pieces encrypted with the vector registers lent once: sixteen
 /// pages, 64 KiB, keep other threads off the CPU for some ten microseconds,
-/// and twenty on the slowest processors.
+/// and some thirty where nothing of them is in the processor's cache yet.
 const PIECES: usize = 16;
 
 /// Why a key was not taken.

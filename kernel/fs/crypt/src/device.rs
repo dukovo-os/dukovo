@@ -13,9 +13,9 @@
 //! Swapping, and a program's own transfers to and from its memory, name
 //! their pages by physical addresses ([`BlockDevice::write_frames`]), which
 //! the functions of [`Lent`] reach. They go the same two ways. A program
-//! that looks at its memory before its read is done may find it encrypted
-//! there, and one that changes it meanwhile gets noise: its own, and no more
-//! than it could write to the disk.
+//! may find its memory encrypted until its read is done, and after one that
+//! failed. What it puts there meanwhile is decrypted as if the disk had held
+//! it, so two reads into the same memory at once may leave noise.
 
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, Ordering};

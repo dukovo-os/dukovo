@@ -45,11 +45,14 @@ back and swapped out.
 ## Consequences
 
 - An encrypted swap area works when memory is at its end, slowly.
-- An open volume holds 64 KiB for good.
+- An open volume that can be written to holds 64 KiB for good.
 - What swapping and programs read straight into their own pages is
-  decrypted there, as Linux's dm-crypt does it. A program that looks at its
-  memory before its read is done may find it encrypted, and one that changes
-  it meanwhile gets noise. Neither learns more than the disk itself says.
+  decrypted there, as Linux's dm-crypt does it. So the program may find it
+  encrypted until its read is done, and after one that failed. If it changes
+  that memory meanwhile, or reads into it twice at once, what it finds there
+  is anything: what it put there is decrypted as if the disk had held it. To
+  get at old data so, it would need the disk's old blocks, which only
+  somebody who has read the bare disk has.
 - What they write straight from their own pages is encrypted into the
   kernel's, in one pass that reads each byte once. So a program that changes
   its memory meanwhile changes only what is written.

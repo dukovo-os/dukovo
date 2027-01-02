@@ -35,7 +35,8 @@ registers. Linux lends them to kernel code between `kernel_fpu_begin` and
   assembly in `radix-hw`, which the host's tests run too, against the
   published vectors and against the same cipher in software.
 - **Short.** At most 64 KiB are encrypted with the registers lent once,
-  some ten microseconds, before another thread may run. Interrupts go on
+  some ten microseconds, and some thirty where nothing of them is in the
+  processor's cache yet, before another thread may run. Interrupts go on
   coming, and their handlers do not borrow the registers.
 - **AES-XTS is the one user so far**: with AES-NI, eight blocks at a time,
   and with VAES and VPCLMULQDQ where the processor and the kernel's XCR0
