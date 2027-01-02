@@ -10,11 +10,12 @@ use std::io::{self, Read, Write};
 
 use super::package::{Package, PackageWriter};
 use super::streams::{DocumentReader, DocumentWriter};
+use super::system_file::SystemFile;
 use crate::command::AnyCommand;
 use crate::component::Declare;
 use crate::file::READ_MOST;
 use crate::print::PrintJob;
-use crate::{Commands, FileError, FileErrorKind, FileKind, Reason, Text};
+use crate::{Commands, FileError, FileErrorKind, FileKind, FileRef, Reason, Text};
 
 /// An app's document: what its windows open, edit and save. An app says in
 /// `main` which window shows one ([`App::documents`](crate::App::documents)),
@@ -117,6 +118,43 @@ pub trait Document: Clone + Default + Send + 'static {
         true
     }
 
+    /// The document is in `file` from now on: it was read from it or saved as
+    /// it, or the file has another name or another place. For a document that
+    /// goes by where it is, such as one that keeps no versions of a file with
+    /// a password. It must not change what the document holds, and must not
+    /// wait for the disk.
+    fn placed_in(&mut self, file: &FileRef) {
+        let _ = file;
+    }
+
+    /// What is known of its file as one that a program of the system reads.
+    /// Nothing unless this says otherwise. It must not wait for the disk.
+    fn system_file(&self) -> Option<SystemFile> {
+        None
+    }
+
+    /// The document as it is saved when the person presses Save, if that is
+    /// another one than it is now: with no spaces at the ends of its lines,
+    /// say. It takes the document's place first, as a step that the person
+    /// can undo. What DukUI saves by itself it does not touch.
+    fn finished(&self) -> Option<Self> {
+        None
+    }
+
+    /// Whether a file that is not there yet is begun as a new document, which
+    /// makes the file as it is saved: for an app that is told on the command
+    /// line which file to write.
+    fn begins_files() -> bool {
+        false
+    }
+
+    /// Whether it has lines, one of which another program can lead to: the
+    /// app takes `--line N` then, and the document's window hears of it as
+    /// [`DocChange::ToLine`](crate::DocChange::ToLine).
+    fn has_lines() -> bool {
+        false
+    }
+
     /// What Print and Save as PDF print of it: usually a ready-made job of
     /// [`print`](crate::print). With none, the window has no Print.
     fn print_job(&self) -> Option<Box<dyn PrintJob>> {
@@ -175,6 +213,34 @@ pub trait Document: Clone + Default + Send + 'static {
     ) -> Result<(), DocumentError> {
         let _ = previous;
         Ok(writer.write_all(&self.write(kind)?)?)
+    }
+
+    /// Writes what a draft keeps of the document, for one that has more to
+    /// it than a file of its kind says, such as the encoding that the person
+    /// chose, or that no such file can hold for now. It is what a file would
+    /// hold unless this says otherwise, and
+    /// [`read_draft`](Document::read_draft) is to read it. It is called in a
+    /// task, on a thread that may wait.
+    ///
+    /// # Errors
+    ///
+    /// As [`write`](Document::write). The work is in no draft then.
+    fn write_draft(
+        &self,
+        writer: &mut DocumentWriter<'_>,
+        kind: &FileKind,
+    ) -> Result<(), DocumentError> {
+        self.write_to(writer, kind, None)
+    }
+
+    /// Reads what [`write_draft`](Document::write_draft) wrote. It is called
+    /// in a task, on a thread that may wait.
+    ///
+    /// # Errors
+    ///
+    /// As [`read`](Document::read).
+    fn read_draft(reader: &mut DocumentReader, kind: &FileKind) -> Result<Self, DocumentError> {
+        Ok(Self::read_from(reader, kind)?.document)
     }
 
     /// Reads a document that is a folder of files, whose kind is a
@@ -236,13 +302,23 @@ pub struct Loaded<T> {
     pub(super) document: T,
     /// Why not, if it is not.
     pub(super) lossy: Option<Text>,
+    /// Why the file is not to be written, if it is not.
+    pub(super) only_read: Option<Text>,
 }
 
 impl<T> Loaded<T> {
     /// All of the file.
     #[must_use]
     pub fn new(document: T) -> Loaded<T> {
-        Loaded { document, lossy: None }
+        Loaded { document, lossy: None, only_read: None }
+    }
+
+    /// Has the document be one that is not saved over its file, for this
+    /// reason, such as "Only the end of this file is open". The window says
+    /// so, and Save asks for another file, which cannot be the same one.
+    #[must_use]
+    pub fn only_to_read(self, reason: impl Reason) -> Loaded<T> {
+        Loaded { only_read: Some(reason.reason()), ..self }
     }
 
     /// Whether some of the file could not be read. The window says so, and
@@ -265,8 +341,8 @@ impl<T> Loaded<T> {
 /// system's.
 pub struct DocumentError {
     reason: Text,
-    /// The app's command that puts it right.
-    pub(super) fix: Option<Box<dyn AnyCommand>>,
+    /// The app's commands that help, the best first.
+    pub(super) fixes: Vec<Box<dyn AnyCommand>>,
     /// Why the file itself failed, if it was that.
     pub(super) file: Option<FileError>,
 }
@@ -275,7 +351,7 @@ impl DocumentError {
     /// `reason`, in the app's words.
     #[must_use]
     pub fn new(reason: impl Reason) -> DocumentError {
-        DocumentError { reason: reason.reason(), fix: None, file: None }
+        DocumentError { reason: reason.reason(), fixes: Vec::new(), file: None }
     }
 
     /// "The file is damaged."
@@ -291,10 +367,12 @@ impl DocumentError {
     }
 
     /// Has the bar that says it offer `command`, a command of the window
-    /// that shows the document, such as one that changes the encoding.
+    /// that shows the document, such as one that changes the encoding. Said
+    /// again, it offers another beside the ones before.
     #[must_use]
-    pub fn fix<C: Commands>(self, command: C) -> DocumentError {
-        DocumentError { fix: Some(Box::new(command)), ..self }
+    pub fn fix<C: Commands>(mut self, command: C) -> DocumentError {
+        self.fixes.push(Box::new(command));
+        self
     }
 
     /// The file itself failed.
@@ -322,7 +400,7 @@ impl Clone for DocumentError {
     fn clone(&self) -> DocumentError {
         DocumentError {
             reason: self.reason.clone(),
-            fix: self.fix.as_ref().map(|fix| fix.clone_command()),
+            fixes: self.fixes.iter().map(|fix| fix.clone_command()).collect(),
             file: self.file.clone(),
         }
     }
@@ -344,7 +422,7 @@ impl fmt::Debug for DocumentError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DocumentError")
             .field("reason", &self.reason)
-            .field("fix", &self.fix.as_ref().map(|fix| fix.id()))
+            .field("fixes", &self.fixes.iter().map(|fix| fix.id()).collect::<Vec<_>>())
             .finish_non_exhaustive()
     }
 }

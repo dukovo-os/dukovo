@@ -15,7 +15,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use dukui_platform::{Area, CursorShape, Role as Shell};
+use dukui_platform::{Area, CursorShape, Role as Shell, Size as Points, WindowId};
 use dukui_render::geometry::{Point, Rect, Size};
 
 use crate::access::{self, Role};
@@ -457,7 +457,17 @@ fn the_render_thread_draws_the_popup_on_its_own_surface_at_its_size() {
         let soon = std::time::Instant::now() + std::time::Duration::from_millis(10);
         app.engine_mut().host.wait(soon).expect("the test's loop waits");
     };
-    assert_eq!((shown.width, shown.height), (place.width, place.height));
+    let drawn = with_its_shadow(&app, popup, place);
+    assert_eq!((shown.width, shown.height), (drawn.width, drawn.height));
+}
+
+/// The size in points of the surface of the popup at `place`: the popup and
+/// the room its shadow falls in.
+fn with_its_shadow(app: &TestApp, popup: WindowId, place: Area) -> Points {
+    let Some(Shell::Popup { placement, .. }) = app.engine().host.platform().role(popup) else {
+        panic!("no popup")
+    };
+    placement.around.of(Points { width: place.width, height: place.height })
 }
 
 #[test]
@@ -529,9 +539,10 @@ fn a_popup_draws_only_what_changed_in_it_and_nothing_when_only_the_window_change
         let kept = app.engine_mut().host.shown_mut().kept_frames();
         kept.into_iter().filter(|(window, _)| *window == popup).map(|(_, frame)| frame).collect()
     };
-    let mut rig = Rig::sized(place.width, place.height);
+    let surface = with_its_shadow(&app, popup, place);
+    let mut rig = Rig::sized(surface.width, surface.height);
     let mut now = 0;
-    let whole = u64::from(place.width) * u64::from(place.height);
+    let whole = u64::from(surface.width) * u64::from(surface.height);
     let opened = drawn(&mut rig, of_popup(&mut app), &mut now);
     assert_eq!(opened.first(), Some(&whole), "its first frame draws all of it: {opened:?}");
     // It fades in, and then shows its button.

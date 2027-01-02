@@ -1,5 +1,6 @@
 format = 1
 prefix = "containers"
+uses = ["look"]
 
 [commands.tab]
 description = "Shows one tab."
@@ -24,6 +25,31 @@ value = "value"
 [commands.place]
 description = "Goes to a page of the pane of groups."
 args = [{ name = "value", type = "side" }]
+value = "value"
+
+[commands.picture]
+flags = ["view"]
+description = "Turns the pager."
+args = [{ name = "value", type = "u32" }]
+value = "value"
+
+[commands.large]
+flags = ["view"]
+description = "Shows the picture large."
+
+[commands.small]
+flags = ["view"]
+description = "Goes back from the large picture."
+
+[commands.zoom]
+flags = ["view"]
+description = "Zooms the large picture."
+args = [{ name = "value", type = "transform" }]
+value = "value"
+
+[commands.share]
+description = "Shares the folder."
+args = [{ name = "value", type = "bool" }]
 value = "value"
 
 [commands.locked-open]

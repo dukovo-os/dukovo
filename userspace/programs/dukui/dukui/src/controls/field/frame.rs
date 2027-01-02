@@ -19,7 +19,7 @@ use crate::widget::{LayoutCx, PaintCx};
 use crate::window_tree::env::Direction;
 
 /// Room between the box's edge and its text, across.
-pub(super) const PAD_X: f64 = 6.0;
+pub(crate) const PAD_X: f64 = 6.0;
 
 /// Room between the box's edge and its text, down, in a box of several
 /// lines.
@@ -68,7 +68,7 @@ pub(crate) fn paint_box(
 
 /// What a note under a field says, and what it is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum NoteKind {
+pub(crate) enum NoteKind {
     /// The value is refused.
     Error,
     /// A warning that the value may not be what the person means.
@@ -86,13 +86,13 @@ impl NoteKind {
 
 /// The notes under a field, laid out for its width.
 #[derive(Default)]
-pub(super) struct Notes {
+pub(crate) struct Notes {
     lines: Vec<(Arc<Laid>, NoteKind)>,
 }
 
 impl Notes {
     /// Lays out `notes`, each on as many lines as the width of a field asks.
-    pub(super) fn lay_out(cx: &LayoutCx<'_>, notes: &[(String, NoteKind)], width: f64) -> Notes {
+    pub(crate) fn lay_out(cx: &LayoutCx<'_>, notes: &[(String, NoteKind)], width: f64) -> Notes {
         let style = TextStyle::body();
         let lines =
             notes.iter().map(|(words, kind)| (cx.lines(words, &style, width), *kind)).collect();
@@ -101,7 +101,7 @@ impl Notes {
 
     /// How tall the notes are with the gap above them; nothing without
     /// notes.
-    pub(super) fn height(&self) -> f64 {
+    pub(crate) fn height(&self) -> f64 {
         if self.lines.is_empty() {
             return 0.0;
         }
@@ -109,7 +109,7 @@ impl Notes {
     }
 
     /// Draws the notes from `top`, at the start edge of `bounds`.
-    pub(super) fn paint(
+    pub(crate) fn paint(
         &self,
         cx: &PaintCx<'_>,
         painter: &mut Painter<'_>,

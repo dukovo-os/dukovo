@@ -59,12 +59,13 @@ fn command<S: AsRef<OsStr>>(
 /// Why `terminal` could not be started: not on the PATH, or the system
 /// has no room for another process or thread.
 pub fn start(socket: &Path) -> io::Result<()> {
-    start_program(&[PROGRAM], None, socket).map(|_| ())
+    start_program(&[PROGRAM], None, socket, None).map(|_| ())
 }
 
 /// Starts `words`, a program and its arguments, as a terminal is started, in
-/// the desktop that listens at `socket`, and in `folder` if one is named.
-/// Returns its process.
+/// the desktop that listens at `socket`, and in `folder` if one is named. Its
+/// window comes forward by the token `activation`, if it is given one. Returns
+/// its process.
 ///
 /// # Errors
 ///
@@ -73,6 +74,7 @@ pub fn start_program<S: AsRef<OsStr>>(
     words: &[S],
     folder: Option<&Path>,
     socket: &Path,
+    activation: Option<&str>,
 ) -> io::Result<u32> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR");
     let Some(mut command) = command(words, socket, runtime.as_deref()) else {
@@ -80,6 +82,9 @@ pub fn start_program<S: AsRef<OsStr>>(
     };
     if let Some(folder) = folder {
         command.current_dir(folder);
+    }
+    if let Some(activation) = activation {
+        command.env("XDG_ACTIVATION_TOKEN", activation);
     }
     let mut child = command.spawn()?;
     let process = child.id();
@@ -163,9 +168,9 @@ mod tests {
         assert_eq!(command.get_program(), words[0]);
         assert_eq!(command.get_args().collect::<Vec<_>>(), words[1..]);
         assert!(super::command::<&str>(&[], socket, None).is_none());
-        assert!(start_program(&["/bin/true"], Some(Path::new("/")), socket).unwrap() > 0);
-        assert!(start_program(&["/no/such/program"], None, socket).is_err());
+        assert!(start_program(&["/bin/true"], Some(Path::new("/")), socket, None).unwrap() > 0);
+        assert!(start_program(&["/no/such/program"], None, socket, None).is_err());
         let nowhere = Path::new("/no/such/folder");
-        assert!(start_program(&["/bin/true"], Some(nowhere), socket).is_err());
+        assert!(start_program(&["/bin/true"], Some(nowhere), socket, None).is_err());
     }
 }

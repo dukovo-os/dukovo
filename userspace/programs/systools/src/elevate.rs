@@ -637,6 +637,10 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         words.remove(0);
         return started(&words);
     }
+    // No request reaches authd from a box, and this says so at once.
+    if crate::bundles::boxed::inside().is_some() {
+        return Err(fail(crate::bundles::boxed::OUTSIDE.into()));
+    }
     let mut args = Args::new(args.tool, words);
     let action = options(&mut args)?;
     if util::own_user() == 0 {
@@ -923,6 +927,11 @@ impl Raw {
         }
         let mut raw = settings;
         terminal::make_raw(&mut raw);
+        // An output that goes elsewhere may come to the terminal through
+        // another program, as with `| tee`, whose lines need their ends.
+        if !Standard::Output.fd().is_terminal() {
+            raw.c_oflag = settings.c_oflag;
+        }
         let _ = terminal::set_attributes(Standard::Input.fd(), When::Drained, &raw);
     }
 

@@ -15,6 +15,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use dukui::clipboard::ClipboardData;
+use dukui::format;
 use dukui::prelude::*;
 use file_kit::menus::Does;
 use file_work::plan::{May, Whom};
@@ -321,7 +322,7 @@ impl Atlas {
             OnSharing::Found(Some(found), on_network) => self.offer_to_share(*found, on_network),
             OnSharing::Found(None, _) => drop(cx.show_note(t!("atlas-share-no-folder"))),
             OnSharing::CopyAddress(address) => cx.copy(ClipboardData::text(address)),
-            OnSharing::Password => self.open_settings_at(PAGE),
+            OnSharing::Password => cx.open_settings(PAGE),
             OnSharing::Go { .. } => self.share_it(cx),
             OnSharing::Leave => {
                 let Some(Sheet::Share(sheet)) = &self.sheet else { return };
@@ -395,7 +396,7 @@ impl Atlas {
         let Sharing { found, wanted, .. } = sheet;
         let work = found.work(&wanted);
         if work.is_none() {
-            let folder = file_kit::names::shown(&wanted.network.name).into_owned();
+            let folder = format::file_name(&wanted.network.name).into_owned();
             cx.show_note(if wanted.on {
                 t!("atlas-share-done", folder = folder)
             } else {

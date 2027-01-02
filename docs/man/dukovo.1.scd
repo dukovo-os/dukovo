@@ -39,12 +39,14 @@ app's name, version and SDK.
 	Writes a project that builds, runs and passes its test, in the new folder
 	_name_, and makes a Git repository of it, unless there is no Git or the
 	folder is in a repository already. _kind_ is *app* (a window, the
-	default), *game* (a small game in a window, with its rules and tests),
+	default), *tool* (a window with pages beside a list: a chart, a table,
+	settings, help and commands for AI clients, on made-up rows), *game* (a
+	small game in a window, with its rules and tests),
 	*command* (a program for the terminal), *service* (a network service) or
 	*files* (fonts, pictures and other files, with no program).
 	*--from* copies a sample instead: *counter*, *notes*, *tasks*,
-	*preferences*, *clock*, *pictures*, *markdown*, *wordcount*, *comet* or
-	*hello-http*. *new --list* says what each kind and each sample is, and
+	*preferences*, *clock*, *pictures*, *markdown*, *wordcount*, *comet*,
+	*greenhouse* or *hello-http*. *new --list* says what each kind and each sample is, and
 	writes nothing.
 	*--editor* adds tasks to run and test the app for *code* or *zed*,
 	*--github* the files with which GitHub tests, packs and publishes it,
@@ -59,7 +61,7 @@ app's name, version and SDK.
 	Makes an app of the project in this folder: writes _bundle.toml_ and
 	_rust-toolchain.toml_, shows what it would add to _Cargo.toml_, and
 	changes no file without a yes. The options are those of *new*, but
-	there is no _kind_ *game*.
+	there is no _kind_ *tool* or *game*, which are whole programs.
 
 *preview* [_name_] [*--png* _folder_]
 	Opens a window with the app's previews: the functions marked
@@ -73,6 +75,19 @@ app's name, version and SDK.
 	With *--png* no window opens: each preview, or the one named _name_, is
 	written into _folder_ as a picture for each theme, language and size,
 	such as _editor-long_titles-dark.png_.
+
+	With *--page* no window opens: the app's page as the Store shows it is
+	written to _target/dukovo/store.html_ and opened in the browser, each
+	language in light and in dark. It comes from the folder _page/_ beside
+	_bundle.toml_: _page.toml_, with _categories_ (one or two of internet,
+	office, media, games, developer and tools) and _words_ to find the app
+	by; _en/about.md_ and _en/new.md_, what the app is and what is new, with
+	the same in the folder of each other language, such as _de/_; and
+	_pictures/NAME-light.png_ with _NAME-dark.png_, at most 8 pairs, each
+	side from 400 to 4096 pixels and each file 2 MiB at most. The texts are
+	Markdown without pictures, HTML or characters that nobody sees, and
+	their links are _https_ addresses. A language without a _new.md_ shows
+	the English one. *check* says what is missing or too large.
 
 *run* [*--watch*] [*--text*] [*--on* _machine_] [*--here*] [*--fresh*] [*--open* _file_]... [*--release-id*] [*--headless*] [*--name* _name_] [*--memory* _mb_] [*--cpus* _n_] [_file_.dkv] [*--* _words_]
 	Builds the app and runs it from its folder on the test machine, which
@@ -268,9 +283,20 @@ app's name, version and SDK.
 	signed _.dkv_. If the code offers scripts and AI clients something else
 	than the _commands_ folder says, it writes the folder first, or refuses
 	where the *CI* variable is set. A command that the folder has and the
-	program to be packed lacks, or the other way around, is an error. For an app that is published with a
-	page, the pictures of its previews marked *#[dukui::preview(page)]* are
-	beside it, in _target/dukovo/page/_.
+	program to be packed lacks, or the other way around, is an error.
+
+	Beside the _.dkv_ it writes two files of the same name. _NAME.label_ is
+	the package without its files: the manifest, the list of files with
+	their hashes, your signature, and where each file lies in the _.dkv_. A
+	store reads it to show what the app asks for before it fetches the rest.
+	_NAME.symbols_ holds the names of the program's functions and the lines
+	of its code, by which an address in a crash report is read. The program
+	in the package has no lines and no symbol table, and only the names of
+	its functions, packed; with *strip = true* in the project's
+	*[profile.release]* it has none of them either. Keep the symbols of each
+	version you hand out. Neither file is part of the _.dkv_. For an app that is
+	published with a page, the pictures of its previews marked
+	*#[dukui::preview(page)]* are beside it, in _target/dukovo/page/_.
 
 	The same project gives the same bytes on Linux and Windows. With
 	*--reproducible* it gives the same on macOS too, where the compiler
@@ -460,6 +486,14 @@ app's name, version and SDK.
 	each for the computer, the key and the app. An app published from here
 	is named in the last week before its feed ends. With *--json* each row is
 	an object.
+
+*gallery* [_page_]
+	Opens the window of *preview* with DukUI's gallery: every control on a
+	page, each with the code that makes it, and a field that finds one by
+	its caption or by its name in code. _page_ is the page it begins with,
+	such as *sliders*. The gallery is built the first time, which takes some
+	minutes, in a folder of the SDK's data for each release; that of another
+	release goes. On a Dukovo, *dukui-gallery*(1) opens it without the SDK.
 
 *docs* [_words_]... [*--open*]
 	Shows the developer pages, those of developer.dukovo.org, which come

@@ -268,6 +268,7 @@ pub(super) fn on(screen: ScreenId) -> Window<Desktop> {
         backdrop: Backdrop::None,
         dismiss: false,
         lent: false,
+        unshared: false,
     })
 }
 
@@ -381,6 +382,7 @@ impl Component for Desktop {
             .drop_unmarked()
             .context_menu(Desktop::ground_menu)
             .id(Part::Ground)
+            .window_title(t!("desktop"))
     }
 
     fn start(&self, cx: &mut Cx<Desktop>) {

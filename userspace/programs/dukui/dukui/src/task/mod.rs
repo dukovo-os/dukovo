@@ -32,7 +32,7 @@ use futures_core::Stream;
 pub(crate) use making::Making;
 pub(crate) use shared::{
     CurrentWork, Event, Handing, Inbox, MadeIn, Sent, TaskId, TaskShared, current_inbox,
-    current_work,
+    current_work, listens,
 };
 pub(crate) use tasks::TaskLook;
 
@@ -151,6 +151,16 @@ impl Progress {
     #[must_use]
     pub fn is_canceled(&self) -> bool {
         self.task.is_canceled()
+    }
+
+    /// Whether the task was canceled because the person stopped every AI
+    /// client, this one's among them. Work that another program goes on
+    /// with, such as copying files, is then paused and not ended, so that
+    /// the person says whether it goes on. Any other ends as it does for
+    /// [`Progress::is_canceled`], which is true too.
+    #[must_use]
+    pub fn is_held(&self) -> bool {
+        self.task.is_held()
     }
 }
 

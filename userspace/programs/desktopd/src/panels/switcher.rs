@@ -375,6 +375,7 @@ impl Component for SwitcherPanel {
             .initial_focus()
             .offer(SwitcherCommand::Cancel)
             .panel_place(place(&self.shown, &self.desk.get()))
+            .window_title(t!("windows"))
     }
 
     fn run(&mut self, command: SwitcherCommand, cx: &mut Cx<SwitcherPanel>) {

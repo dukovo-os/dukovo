@@ -22,6 +22,8 @@ mod command_golden;
 mod command_tests;
 #[cfg(test)]
 mod golden;
+#[cfg(all(test, feature = "testing"))]
+mod standard_tests;
 #[cfg(test)]
 mod tests;
 

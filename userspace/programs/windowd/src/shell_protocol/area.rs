@@ -2,15 +2,18 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! What desktopd shows for the system in its notification area
-//! (`dukovo_shell_area_v1`): the notifications, and the mark that says
-//! which AI clients act for the person.
+//! (`dukovo_shell_area_v1`): the notifications, the mark that says which AI
+//! clients act for the person, and the one that says which apps see the
+//! screen.
 //!
-//! Both are windowd's to show while desktopd does not
+//! The first two are windowd's to show while desktopd does not
 //! ([`crate::banners`], [`crate::consent`]), and it is taken to do so only
 //! while it has its object and runs. One that owes an answer for
 //! [`HANGS_NS`] shows neither, until it answers. It is asked for one after
 //! each notification that comes and each change of who acts, so that a
-//! desktopd that hangs keeps neither from the person.
+//! desktopd that hangs keeps neither from the person. The sign of who sees
+//! the screen is windowd's own always ([`crate::capture::sign`]), and
+//! desktopd's mark stands beside it.
 //!
 //! The connection to notifyd(8) comes from the session: it speaks for the
 //! person's account, which desktopd could not say of itself. windowd
@@ -22,9 +25,12 @@ use std::sync::Arc;
 
 use smithay::reexports::wayland_server::backend::protocol::{Argument, Message};
 use smithay::reexports::wayland_server::backend::{ClientId, Handle, ObjectData, ObjectId};
-use window_protocols::shell::{ACTING_MOST, NAME_MOST, area, manager};
+use window_protocols::shell::{
+    ACTING_MOST, CAPTURING_MOST, ID_MOST, NAME_MOST, TITLE_MOST, area, manager,
+};
 
 use super::{Desktopd, Fault, HANGS_NS, cleaned, send, text_of};
+use crate::capture::sign::Shares;
 use crate::consent::Consents;
 use crate::shell::Shell;
 use crate::shell_protocol::serials::Use;
@@ -47,6 +53,8 @@ pub struct Area {
     clients: bool,
     /// Who it was told acts, and how many more.
     told: Option<(String, u32)>,
+    /// What it was told of the apps that capture.
+    shares: Vec<Shares>,
     /// Whether it is to be asked if it runs, since what it was told is to
     /// show.
     is_to_answer: bool,
@@ -145,6 +153,37 @@ impl Desktopd {
         self.area.told = Some(told);
     }
 
+    /// Whether desktopd was told last that an app captures.
+    pub fn knows_captures(&self) -> bool {
+        !self.area.shares.is_empty()
+    }
+
+    /// Tells desktopd what each of `shares` sees, if that changed.
+    pub fn tell_captures(&mut self, shares: &[Shares]) {
+        let Some(object) = &self.area.object else { return };
+        if self.area.shares == shares {
+            return;
+        }
+        for Shares { bundle, name, sees, .. } in shares.iter().take(CAPTURING_MOST) {
+            // It has no control character, and so no NUL.
+            let text = |text: &str, most| {
+                let text = CString::new(&*cleaned(text, most)).unwrap_or_default();
+                Argument::Str(Some(Box::new(text)))
+            };
+            let (kind, number, title) = sees.told();
+            let args = [
+                text(bundle, ID_MOST),
+                text(name, ID_MOST),
+                Argument::Uint(kind),
+                Argument::Uint(number),
+                text(title, TITLE_MOST),
+            ];
+            send(&self.display, object, area::CAPTURE, args);
+        }
+        send(&self.display, object, area::CAPTURES, []);
+        self.area.shares = shares.to_vec();
+    }
+
     /// Whether the person asked desktopd for the list of what the AI
     /// clients do, since this was last asked.
     pub fn take_clients_asked(&mut self) -> bool {
@@ -207,7 +246,8 @@ impl ObjectData<Shell> for OfArea {
         if shell.desktopd.area.object.as_ref() != Some(&sender) {
             return None;
         }
-        match (opcode, args.into_iter().next()) {
+        let mut args = args.into_iter();
+        match (opcode, args.next()) {
             (area::GET_NOTIFICATIONS, _) => {
                 // The connection it had is of no more use to it.
                 (shell.desktopd.area.asks, shell.desktopd.area.given) = (true, false);
@@ -223,6 +263,15 @@ impl ObjectData<Shell> for OfArea {
             (area::SHOW_CLIENTS, Some(Argument::Uint(serial))) => {
                 let asked = shell.person_has(serial, Use::Request, "list the AI clients");
                 shell.desktopd.area.clients |= asked;
+            }
+            (area::STOP_CAPTURE, Some(Argument::Str(Some(app)))) => {
+                let Some(Argument::Uint(serial)) = args.next() else { return None };
+                // An ID that no app has stops none.
+                if shell.person_has(serial, Use::Request, "stop a capture")
+                    && let Ok(app) = text_of(&app, ID_MOST)
+                {
+                    shell.captures.stop(app);
+                }
             }
             // `destroy` is told of in `destroyed`.
             _ => {}

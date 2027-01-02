@@ -1,0 +1,8 @@
+format = 1
+prefix = "stops"
+
+[commands.show]
+flags = ["view"]
+description = "Shows a stop on the map."
+args = [{ name = "value", type = "u32" }]
+value = "value"

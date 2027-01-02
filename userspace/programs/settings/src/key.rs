@@ -29,6 +29,17 @@ pub enum File {
 impl File {
     /// Every one.
     pub const ALL: [File; 4] = [File::Desktop, File::Windows, File::Files, File::Documents];
+
+    /// Its name, one of [`FILES`](settings_file::lately::FILES).
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            File::Desktop => "desktop.json",
+            File::Windows => "windowd.json",
+            File::Files => "files.json",
+            File::Documents => "documents.json",
+        }
+    }
 }
 
 /// The name of a setting, as `GROUP.KEY`, or a word for a group that is

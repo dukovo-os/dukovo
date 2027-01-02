@@ -32,6 +32,12 @@ const ROWS: &[Row<'static>] = &[
     Row { icon: None, name: "None of these", says: "" },
 ];
 
+/// Two windows side by side.
+const HALVES: &[(Place, &str)] = &[
+    (Place { left: 0, top: 0, right: WHOLE / 2, bottom: WHOLE }, "Groceries"),
+    (Place { left: WHOLE / 2, top: 0, right: WHOLE, bottom: WHOLE }, "Letter"),
+];
+
 /// A card with a part of every kind.
 const EVERY: &[Part<'static>] = &[
     Part::Who {
@@ -48,6 +54,8 @@ const EVERY: &[Part<'static>] = &[
     Part::Flag { warns: true, words: &[words("Renamed 2 days ago.")] },
     Part::Address { before: "https://", host: "example.com", after: "/session?token=8f2c41d09e" },
     Part::Pick { rows: ROWS, picked: 0 },
+    Part::Laid { places: HALVES, lines: &[] },
+    Part::Picture { size: (2, 1), pixels: &[0, 0, 255, 255, 255, 0, 0, 255] },
     Part::Tick { words: "Don't ask again for this action from this client", on: true },
     Part::Details { open: true, lines: &[("Command line", "node agent.js --watch")] },
 ];
@@ -435,6 +443,38 @@ fn the_buttons_stay_where_they_are_as_other_cards_come_and_go() {
 }
 
 #[test]
+fn tiles_stand_in_rows_and_a_yes_waits_for_what_is_above_them_alone() {
+    let tile = Tile { name: "Holiday pictures", says: "org.dukovo.atlas", off: false };
+    let tiles = [tile; 20];
+    let parts =
+        [Part::Text(&[words("It sees what you pick.")]), Part::Tiles { tiles: &tiles, picked: 20 }];
+    let theme = Theme::basic();
+    let laid = lay(&theme, &Fixed::new(), &card(&parts, &BUTTONS[..2]), (WIDE, 600));
+    let placed = &laid.placed;
+    let place = |at: usize| placed.inside[at].1;
+    assert_eq!(placed.inside.len(), 20);
+    assert_eq!((place(0).y, place(0).w), (place(2).y, place(2).w));
+    assert!(place(3).y > place(0).bottom() && place(3).x == place(0).x);
+    // The words are read long before the last of the tiles.
+    assert!(
+        placed.most_scrolled() > 0 && placed.read < placed.view.h && placed.read < placed.whole
+    );
+    // Each picture lies in its tile, and what shows of it ends at the fade.
+    for scrolled in [0, 100, placed.most_scrolled()] {
+        let above = if scrolled > 0 { placed.fade } else { 0 };
+        for (at, (picture, shows)) in placed.pictures_at(scrolled).enumerate() {
+            let tile = place(at).moved(0, -scrolled);
+            assert_eq!(tile.shared(&picture), picture);
+            assert!(shows.is_empty() || shows.y >= placed.view.y + above);
+            assert!(shows.is_empty() || shows.bottom() <= placed.view.bottom());
+        }
+    }
+    // A screen with few columns has fewer side by side.
+    let narrow = lay(&theme, &Fixed::new(), &card(&parts, &BUTTONS[..2]), (300, 600)).placed;
+    assert!(narrow.inside[1].1.y > narrow.inside[0].1.y);
+}
+
+#[test]
 fn a_button_that_is_off_by_itself_looks_held_and_leaves_the_others() {
     let theme = Theme::basic();
     let some = [Button { words: "Allow", off: true }, on("Cancel")];
@@ -560,9 +600,39 @@ fn shaping_fonts() -> Fonts {
     fs::write(folder.join("latin.ttf"), latin).unwrap();
     fs::write(folder.join("arabic.ttf"), arabic).unwrap();
     let named = theme::Fonts { family: "Noto Sans".into(), fallback: Vec::new() };
-    let fonts = Fonts::load(&folder, &named);
+    let fonts = Fonts::load(std::slice::from_ref(&folder), &named);
     fs::remove_dir_all(&folder).unwrap();
     fonts.unwrap()
+}
+
+#[test]
+fn windows_that_are_laid_out_lie_apart_on_their_screen_with_the_lines_beside_or_below() {
+    let theme = Theme::basic();
+    let letters = Fixed::new();
+    let set = Set { theme: &theme, letters: &letters };
+    let lines = [vec![words("Left: "), name("Groceries")], vec![words("Right: "), name("Letter")]];
+    let part = Part::Laid { places: HALVES, lines: &lines };
+    for (width, beside) in [(set.em(3000), true), (set.em(2000), false), (set.em(900), false)] {
+        let column = Column::of(set, width, &[part]);
+        let boxes: Vec<Rect> = column
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Box { rect, .. } => Some(*rect),
+                _ => None,
+            })
+            .collect();
+        let [screen, left, right] = boxes[..] else { panic!("{boxes:?}") };
+        assert!(screen.right() <= width && left.right() < right.x, "{boxes:?}");
+        assert_eq!([left, right].map(|window| window.shared(&screen)), [left, right]);
+        let line = column.items.iter().find_map(|item| match item {
+            Item::Text { at, text, .. } if text.starts_with("Left") => Some(*at),
+            _ => None,
+        });
+        let (x, y) = line.unwrap();
+        assert_eq!((x > screen.right(), y >= screen.bottom()), (beside, !beside), "{width}");
+        assert!(column.height() >= screen.bottom());
+    }
 }
 
 #[test]
@@ -609,4 +679,32 @@ fn an_apps_own_icon_is_made_the_size_of_its_box_and_a_wrong_one_is_left_out() {
     };
     assert!(shown(2, &red).as_chunks::<PIXEL>().0.iter().all(|pixel| *pixel == [0, 0, 255, 255]));
     assert!(shown(3, &red).iter().all(|&byte| byte == 0));
+}
+
+#[test]
+fn a_picture_shows_whole_and_no_larger_than_it_is_and_one_that_is_cut_short_not_at_all() {
+    let theme = Theme::basic();
+    let letters = Fixed::new();
+    let set = Set { theme: &theme, letters: &letters };
+    let line = set.frame(1);
+    let shown = |size: (i32, i32), pixels: &[u8]| {
+        let column = Column::of(set, 100 + 2 * line, &[Part::Picture { size, pixels }]);
+        column.items.into_iter().find_map(|item| match item {
+            Item::Shown { rect, pixels } => Some(((rect.w, rect.h), pixels)),
+            _ => None,
+        })
+    };
+    // Its left half is black and its right half white.
+    let halves = |(wide, high): (i32, i32)| {
+        let row = |x: i32| if x < wide / 2 { [0, 0, 0, 255] } else { [255; PIXEL] };
+        (0..high).flat_map(|_| (0..wide).flat_map(row)).collect::<Vec<u8>>()
+    };
+    let as_is = shown((40, 20), &halves((40, 20))).unwrap();
+    assert_eq!(as_is, ((40, 20), halves((40, 20))));
+    assert_eq!(shown((400, 200), &halves((400, 200))).unwrap(), ((100, 50), halves((100, 50))));
+    assert_eq!(shown((100, 400), &halves((100, 400))).unwrap().0, (18, 75), "it is not cut");
+    let thin = shown((300, 3), &[[0, 0, 0, 255], [255; 4], [0, 0, 0, 255]].concat().repeat(300));
+    assert_eq!(&thin.unwrap().1[..PIXEL], [85, 85, 85, 255], "a thin line stays to be seen");
+    assert!(shown((40, 20), &halves((40, 19))).is_none());
+    assert!(shown((0, 0), &[]).is_none());
 }

@@ -202,7 +202,7 @@ impl Asked {
                 host.open_quietly(windows);
                 return Ok(());
             }
-            return host.open_first(windows, request);
+            return host.open_first(windows, request).map(drop);
         };
         let rehearsed = host.play(windows, recording);
         if self.stands {

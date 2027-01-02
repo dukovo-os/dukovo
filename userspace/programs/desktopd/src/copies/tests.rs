@@ -334,6 +334,16 @@ fn a_copy_is_read_in_every_way_that_is_worth_keeping() {
 }
 
 #[test]
+fn a_copied_file_is_named_as_every_app_names_it() {
+    let files = b"file:///home/dana/Trip%E2%80%AEgpj.exe\r\n".to_vec();
+    let contents = written(&[(copied::FILES, files)]).unwrap();
+    assert_eq!(
+        Taken::new(contents, true).shown,
+        Shown::Files(vec!["Trip\u{25a1}gpj.exe".into()], 1)
+    );
+}
+
+#[test]
 fn a_part_that_is_not_what_it_is_called_is_left_out() {
     let contents = written(&[
         (copied::TEXT, vec![0xff, 0xfe]),

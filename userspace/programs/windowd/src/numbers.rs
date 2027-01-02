@@ -57,7 +57,7 @@ impl OnScreen {
         (screen, number): (String, u32),
         (area, zoom): On,
         mirrored: bool,
-        now_ns: u64,
+        until: u64,
     ) -> OnScreen {
         let (theme, letters) = (&dress.theme, &*dress.letters);
         let size = number::size(theme, letters, number);
@@ -67,7 +67,7 @@ impl OnScreen {
         let all = number::bounds(&theme, letters, number);
         let picture =
             Picture::of(zoom, all, |canvas| number::draw(&theme, letters, number, canvas));
-        OnScreen { screen, until: now_ns.saturating_add(SHOWS_FOR), at, picture }
+        OnScreen { screen, until, at, picture }
     }
 }
 
@@ -97,9 +97,9 @@ impl Numbers {
 
     /// Draws what was asked for on the screens of `windows`, from
     /// `now_ns` on, and takes away the numbers whose time is over. The
-    /// corner is the right one where the desktop is `mirrored`. Returns
-    /// whether what shows changed.
-    pub fn step(&mut self, windows: &Windows, mirrored: bool, now_ns: u64) -> bool {
+    /// corner is the right one where the desktop is `mirrored`. A number that
+    /// comes to show stays `until` then. Returns whether what shows changed.
+    pub fn step(&mut self, windows: &Windows, mirrored: bool, (now_ns, until): (u64, u64)) -> bool {
         let before = self.shown.len();
         self.shown.retain(|shown| shown.until > now_ns);
         let mut changed = self.shown.len() != before;
@@ -110,7 +110,7 @@ impl Numbers {
             };
             let on = windows.on_at(area.loc.to_f64());
             self.shown.retain(|shown| shown.screen != screen);
-            let shown = OnScreen::new(windows.dress(), (screen, number), on, mirrored, now_ns);
+            let shown = OnScreen::new(windows.dress(), (screen, number), on, mirrored, until);
             self.shown.push(shown);
             changed = true;
         }

@@ -166,6 +166,10 @@ so its dependencies must have permissive licenses. To add one:
    `./ob run --cmdline "-- /system/tests/yourprogram one two"`, or as the
    first program itself with `init=/system/tests/yourprogram`.
 
+What is in `/system/tests` is there for `ob run`, the boot tests and the lab.
+The images that people get have that folder empty (ADR 1361), so a program
+that people run belongs elsewhere.
+
 `tar tvf out/sysroot/boot/bootfs` lists what the archive holds. How
 processes are built, loaded and ended is in `radix-processes(7)` and
 `docs/design/processes.md`.
@@ -215,6 +219,15 @@ against the C library's headers after every build. To add one, make a
 crate in that workspace, add it to `STD_ARCHIVE` in
 `tools/xtask/src/userspace.rs` with its place in the boot archive, and
 build; `std-test` is the example.
+
+A program of the system that shows windows shares DukUI with the others:
+they load `/system/libraries/libdukui_shared.so`, the crate `dukui-shared`,
+instead of each having DukUI in it (ADR 1360). Such a program depends on
+`dukui-shared` for Radix and on `dukui` as any app does, has
+`use dukui_shared as _;` in its `main.rs`, and is one of `PROGRAMS` in
+`tools/xtask/src/shared_dukui.rs`; a test there names what is missing. The
+library serves the programs that were built with it and no others, so an app
+that is made with the SDK has DukUI in itself.
 
 ### POSIX tests
 

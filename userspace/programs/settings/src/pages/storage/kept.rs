@@ -5,10 +5,10 @@
 //! how large they are, and how much of that is on a drive that can be taken
 //! out.
 
+use dukui::format;
 use dukui::{Text, t};
 use file_kit::drives::{Drive, Drives};
 use file_kit::list::Folder;
-use file_kit::names::{self, Units};
 
 /// The Trash in short.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -54,8 +54,8 @@ impl Kept {
     }
 
     /// The size, or how much of it is known.
-    pub(super) fn size(&self, units: Units) -> Option<Text> {
-        let size = names::size(self.bytes, units);
+    pub(super) fn size(&self) -> Option<Text> {
+        let size = format::file_size(self.bytes);
         match self {
             Kept { count: 0, .. } => None,
             Kept { is_whole: true, .. } => Some(size),
@@ -64,7 +64,7 @@ impl Kept {
     }
 
     /// "5 items, 1.2 GB of it on SANDISK".
-    pub(super) fn line(&self, drives: &Drives, units: Units) -> Text {
+    pub(super) fn line(&self, drives: &Drives) -> Text {
         let items = t!("trash-holds", count = self.count);
         let words = |place: &str| {
             let drive = drives.all().iter().find(|drive| drive.path() == Some(place));
@@ -75,11 +75,11 @@ impl Kept {
             _ if !self.is_whole => t!("trash-counting", items = items),
             [] => items,
             [(place, bytes)] => {
-                let size = names::size(*bytes, units);
+                let size = format::file_size(*bytes);
                 t!("trash-holds-on", items = items, size = size, drive = words(place))
             }
             several => {
-                let size = names::size(several.iter().map(|(_, bytes)| bytes).sum(), units);
+                let size = format::file_size(several.iter().map(|(_, bytes)| bytes).sum());
                 t!("trash-holds-on-some", items = items, size = size, count = several.len())
             }
         }

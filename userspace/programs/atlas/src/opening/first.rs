@@ -9,10 +9,11 @@ use std::fs::File;
 use std::io;
 use std::os::unix::fs::OpenOptionsExt;
 
+use dukui::format;
 use dukui::prelude::*;
 use file_kit::kinds::{self, Kind};
 use file_kit::list::What;
-use file_kit::names::{self, Name};
+use file_kit::names::Name;
 use file_types::marks::Origin;
 use file_types::{Acts, Look, Opening, TEXT, system};
 use file_work::split;
@@ -91,7 +92,7 @@ impl First {
     /// Its kind, its size and where it came from, as sentences.
     #[must_use]
     pub fn says(&self, common: &Common) -> Text {
-        let size = names::size(self.size, common.units());
+        let size = format::file_size(self.size);
         let is = t!("atlas-first-is", kind = self.kind.words(), size = size);
         match &self.origin {
             Some(origin) => {

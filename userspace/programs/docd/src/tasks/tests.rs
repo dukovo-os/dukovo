@@ -18,13 +18,16 @@ use file_work::wire::{BESIDE_MAX, Reader};
 use launchers::openers::{self, Opener, Openers, Step};
 
 use super::*;
+use crate::authd::Authd;
 use crate::bundled::Bundled;
+use crate::checks::Checks;
 use crate::documents::{Common, tidy};
 use crate::drafts::Drafts;
 use crate::hands::{Entry, Hands};
 use crate::kept::Changed;
 use crate::kept::tests::Folder;
 use crate::recent::Recents;
+use crate::saving::Saves;
 use crate::versions;
 use crate::who::App;
 
@@ -73,6 +76,10 @@ fn play_bundled(stream: UnixStream) {
         let kinds = match line.split('\t').collect::<Vec<_>>()[..] {
             ["openers", "desktop", kind, ..] => vec![known(kind)],
             ["openers", "desktop"] => ["video/mp4", "image/png", "text/plain"].map(known).into(),
+            [openers::LINES] => vec![Openers {
+                apps: [opener("org.view/main@file-count", false, None)].into(),
+                ..known("text/plain")
+            }],
             _ => panic!("{line:?}"),
         };
         to.write_all(&openers::write(&kinds)).unwrap();
@@ -103,7 +110,10 @@ impl World {
             Ok(ours)
         });
         let versions = versions::Versions::new(versions::tests::given(&root));
-        let handing = Handing { common, bundled: Arc::new(bundled), versions };
+        let authd = Authd::at(&folder.0.join("authd"));
+        let saves = Saves::new(authd, &common.home);
+        let checks = Checks::default();
+        let handing = Handing { common, bundled: Arc::new(bundled), saves, checks, versions };
         World { folder, handing, _changed: Mutex::new(hears) }
     }
 
@@ -197,9 +207,9 @@ impl World {
 
     fn opens(&self, who: &Who, files: &[&str], with: Option<&str>) -> Opens {
         let files = files.iter().map(|file| Named { named: (*file).into(), file: self.file(file) });
-        let with = with.map(|app| With { app: app.into(), launcher: None });
-        let task =
-            Task::Open { files: files.collect(), with, read_only: false, desktop: false, by: None };
+        let with = with.map(With::of);
+        let files = files.collect();
+        let task = Task::Open { files, with, read_only: false, desktop: None, by: None };
         let (_, mut answers, _) = self.does(who, task, Vec::new());
         match answers.remove(0) {
             Answer::Opens(opens) => opens,
@@ -400,7 +410,7 @@ fn each_file_goes_to_the_app_that_opens_it() {
     let opens =
         world.opens(&PERSON, &["a.png", "c.txt", "b.png", "d.sh", "gone.png", "film"], None);
     let [start] = &opens.starts[..] else { panic!("{opens:?}") };
-    assert_eq!(start.with, With { app: "org.view".into(), launcher: Some("main".into()) });
+    assert_eq!(start.with, With::of("org.view/main"));
     assert_eq!(start.files, ["/documents/1/a.png", "/documents/2/b.png"]);
     let left = |file: &str, why| NotOpened { file: file.into(), why };
     let known = [
@@ -421,12 +431,48 @@ fn each_file_goes_to_the_app_that_opens_it() {
     assert_eq!(opens.starts[0].files, ["/documents/3/c.txt", "/documents/4/film"]);
     let task = Task::Open {
         files: vec![Named { named: "c".into(), file: world.file("c.txt") }],
-        with: Some(With { app: "org.none".into(), launcher: None }),
+        with: Some(With::of("org.none")),
         read_only: false,
-        desktop: false,
+        desktop: None,
         by: None,
     };
     assert_eq!(world.does(&PERSON, task, Vec::new()).1, [Answer::Refused(Refused::NoApp)]);
+}
+
+#[test]
+fn a_line_of_the_menu_of_files_gets_the_files_that_it_is_for_and_no_others() {
+    let world = World::new("lines");
+    world.write("a.txt", "one two");
+    world.write("a.png", b"\x89PNG\r\n\x1a\n");
+    let count = "org.view/main@file-count";
+    let opens = world.opens(&PERSON, &["a.txt", "a.png", "film"], Some(count));
+    let [start] = &opens.starts[..] else { panic!("{opens:?}") };
+    assert_eq!(start.with, With::of(count));
+    assert_eq!(start.files, ["/documents/1/a.txt"]);
+    let left = |file: &str, kind: &str| NotOpened {
+        file: file.into(),
+        why: NotOpenedWhy::NoApp(kind.into()),
+    };
+    assert_eq!(opens.left, [left("a.png", "image/png"), left("film", "inode/directory")]);
+    // Only what the app's manifest has is a line of it, and only the person
+    // chooses one.
+    let draw = app("org.draw");
+    for (who, asked) in [
+        (&PERSON, "org.view/main@file-other"),
+        (&PERSON, "org.none/main@file-count"),
+        (&PERSON, "org.view/main@sign-in"),
+        (&draw, count),
+    ] {
+        let task = Task::Open {
+            files: vec![Named { named: "a".into(), file: world.file("a.txt") }],
+            with: Some(With::of(asked)),
+            read_only: false,
+            desktop: None,
+            by: None,
+        };
+        let answers = world.does(who, task, Vec::new()).1;
+        assert_eq!(answers, [Answer::Refused(Refused::NoApp)], "{asked}");
+    }
 }
 
 #[test]
@@ -437,7 +483,7 @@ fn an_app_may_change_a_file_it_opens_if_it_edits_it_and_the_person_lets_it() {
     let changes = |read_only: bool, change: bool, name: &str| {
         let file = tickets::File { change, ..world.file(name) };
         let files = vec![Named { named: "x".into(), file }];
-        let task = Task::Open { files, with: None, read_only, desktop: false, by: None };
+        let task = Task::Open { files, with: None, read_only, desktop: None, by: None };
         let (_, answers, _) = world.does(&PERSON, task, Vec::new());
         let [Answer::Opens(opens)] = &answers[..] else { panic!("{answers:?}") };
         let path = &opens.starts[0].files[0];
@@ -520,9 +566,9 @@ fn what_a_program_opens_for_an_app_is_held_to_what_the_app_has() {
     let key = |id: &str| AppKey { id: id.into(), key: "0a".into() };
     let opens = |by: &str, name: &str, with: Option<&str>| {
         let files = vec![Named { named: name.into(), file: world.file(name) }];
-        let with = with.map(|app| With { app: app.into(), launcher: None });
+        let with = with.map(|app| With { app: app.into(), launcher: None, way: None });
         let by = Some(key(by));
-        let task = Task::Open { files, with, read_only: false, desktop: false, by };
+        let task = Task::Open { files, with, read_only: false, desktop: None, by };
         let (_, mut answers, _) = world.does(&PERSON, task, Vec::new());
         let Answer::Opens(opens) = answers.remove(0) else { panic!() };
         opens

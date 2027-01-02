@@ -7,6 +7,8 @@ use dukui::layout::{Point, Rect};
 use dukui::prelude::*;
 use dukui::render::StrokeStyle;
 
+use crate::code::LookCommand;
+
 use super::{beside, shown};
 
 pub struct Choices {
@@ -23,6 +25,7 @@ impl Default for Choices {
 }
 
 #[derive(Commands)]
+#[commands(uses(LookCommand))]
 pub enum ChoicesCommand {
     /// Ticks or clears the check box.
     Check(bool),
@@ -36,6 +39,8 @@ pub enum ChoicesCommand {
     Drop(Size),
     /// Picks a size by its drawing.
     Draw(Size),
+    /// Picks a size in the box of lines.
+    List(Size),
     /// Picks any of the days.
     Days(Vec<Day>),
     /// Shows an unavailable toggle.
@@ -46,8 +51,9 @@ pub enum ChoicesCommand {
     LockedDays(Vec<Day>),
 }
 
-#[derive(CommandArg, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(CommandArg, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Size {
+    #[default]
     Small,
     Large,
 }
@@ -69,6 +75,20 @@ impl Component for Choices {
                 toggle(true, ChoicesCommand::Locked),
             ),
             beside(
+                t!("caption-bare"),
+                toggle(self.checked, ChoicesCommand::Check)
+                    .bare()
+                    .accessible_name(t!("choices-bare")),
+                toggle(true, ChoicesCommand::Locked).bare(),
+            ),
+            beside(
+                t!("caption-wrapped"),
+                toggle(self.checked, ChoicesCommand::Check)
+                    .accessible_name(t!("choices-wrapped"))
+                    .width(Length::Fixed(120.0)),
+                toggle(true, ChoicesCommand::Locked).width(Length::Fixed(120.0)),
+            ),
+            beside(
                 t!("caption-switch"),
                 toggle(self.on, ChoicesCommand::Switch).switch(),
                 toggle(true, ChoicesCommand::Locked).switch(),
@@ -80,7 +100,10 @@ impl Component for Choices {
             ),
             beside(
                 t!("caption-segmented"),
-                choice(self.size, ChoicesCommand::Segment).segmented(),
+                // The narrow one's list has the same names, and a group
+                // tells these from them.
+                col![choice(self.size, ChoicesCommand::Segment).segmented()]
+                    .accessible_name(t!("choices-segment")),
                 choice(self.size, ChoicesCommand::LockedSize).segmented(),
             ),
             shown(
@@ -98,6 +121,11 @@ impl Component for Choices {
                 drawn(self.size, ChoicesCommand::LockedSize),
             ),
             beside(
+                t!("caption-listed"),
+                listed(self.size, ChoicesCommand::List),
+                listed(self.size, ChoicesCommand::LockedSize),
+            ),
+            beside(
                 t!("caption-several"),
                 choices(self.days.clone(), ChoicesCommand::Days),
                 choices(self.days.clone(), ChoicesCommand::LockedDays),
@@ -112,7 +140,8 @@ impl Component for Choices {
             ChoicesCommand::Pick(size)
             | ChoicesCommand::Segment(size)
             | ChoicesCommand::Drop(size)
-            | ChoicesCommand::Draw(size) => self.size = size,
+            | ChoicesCommand::Draw(size)
+            | ChoicesCommand::List(size) => self.size = size,
             ChoicesCommand::Days(days) => self.days = days,
             ChoicesCommand::Locked(_)
             | ChoicesCommand::LockedSize(_)
@@ -128,6 +157,25 @@ impl Component for Choices {
             _ => CommandState::available(),
         }
     }
+}
+
+/// A choice whose items are lines in a box, each with an icon and how many
+/// notes there are of the size.
+fn listed(
+    size: Size,
+    make: fn(Size) -> ChoicesCommand,
+) -> impl IntoElement<ChoicesCommand> + use<> {
+    choice(size, make)
+        .listed()
+        .icon(|size| match size {
+            Size::Small => "text-x-generic",
+            Size::Large => "folder",
+        })
+        .trailing(|size| match size {
+            Size::Small => t!("choices-notes", count = 6),
+            Size::Large => t!("choices-notes", count = 0),
+        })
+        .width(Length::Fixed(190.0))
 }
 
 /// A choice whose items the app draws: a square of each size, with a frame

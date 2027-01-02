@@ -72,7 +72,9 @@ use crate::link::Card;
 use crate::log;
 use crate::look::Places;
 use crate::notices::{News, Notice, Notices};
+use crate::permissions::link::Link;
 use crate::pointer::Pointers;
+use crate::presses;
 use crate::reader::child::Child;
 use crate::screen_link::{Said, Says, ScreenLink, Step, VolumeKey};
 use crate::screen_picture::saving::Saver;
@@ -149,6 +151,9 @@ struct Woke {
     settings: bool,
     /// bundled wrote.
     app_list: bool,
+    /// bundled wrote of what apps may.
+    permissions: bool,
+    presses: bool,
     /// The clock was set.
     clock: bool,
     inputd: bool,
@@ -195,6 +200,10 @@ pub struct Session {
     pub desktopd: Option<Program>,
     /// The launchers of the person's bundles, once desktopd was started.
     pub app_list: Option<AppList>,
+    /// The link to bundled for what apps may, in a screen session.
+    pub permissions: Option<Link>,
+    /// The link to authd for what the person did, in a screen session.
+    pub presses: Option<presses::Link>,
     /// The word to sessiond that the desktop is up, until it is said.
     pub up: Option<Up>,
     /// The pipe to the `desktop` that keeps this window server, until
@@ -403,6 +412,7 @@ impl Session {
             }
             self.start_apps();
             self.end_programs(now);
+            self.go_on_programs(now);
             self.pass_on(now);
             if self.desktop.due(now).is_some_and(|due| due <= now) {
                 self.desktop.draw(now).map_err(|err| err.to_string())?;
@@ -416,6 +426,15 @@ impl Session {
             }
             self.say_up(now);
             self.bring_notifications();
+            if let Some(link) = &mut self.permissions {
+                link.tick(now, self.desktop.permissions());
+            }
+            let (ended, work) = (self.desktop.take_ended(), self.desktop.take_clients_work());
+            if let Some(link) = &mut self.presses {
+                link.tell(now, &ended);
+                link.tick(now);
+                link.tell_work(&work);
+            }
             if let Some(service) = &mut self.service {
                 service.look_after();
             }
@@ -428,6 +447,8 @@ impl Session {
                 self.service.as_ref().and_then(Service::due),
                 self.desktopd_due(),
                 self.app_list.as_ref().and_then(AppList::due),
+                self.permissions.as_ref().and_then(Link::due),
+                self.presses.as_ref().and_then(presses::Link::due),
                 self.up.as_ref().and_then(Up::due),
                 self.screen.as_ref().and_then(Screen::due),
                 self.desktop.sign_out_due(),
@@ -491,6 +512,11 @@ impl Session {
             }
             if !self.saver.as_mut().is_some_and(|saver| saver.save(taken)) {
                 self.desktop.pictures_wait();
+            }
+        }
+        for number in self.desktop.take_pictures_to_write() {
+            if let Some(saver) = &mut self.saver {
+                saver.write(number);
             }
         }
     }
@@ -671,6 +697,24 @@ impl Session {
         }
     }
 
+    /// Has the paused programs go on that the person chose so, as
+    /// [`Self::end_programs`] ends them.
+    fn go_on_programs(&mut self, now_ns: u64) {
+        for program in self.desktop.take_go_ons() {
+            let told = match &mut self.screen {
+                Some(screen) if !screen.link.is_gone() => {
+                    screen.link.say(&Says::GoOnProgram(program.process));
+                    Ok(())
+                }
+                Some(_) => Err("the session's service does not answer".to_owned()),
+                None => stuck::go_on(program),
+            };
+            if let Err(why) = told {
+                self.desktop.not_gone_on(now_ns, program.process, &why);
+            }
+        }
+    }
+
     /// Starts the program of the system's that `start` asks for in this
     /// desktop. Returns its process, or why there is none, in words for the
     /// person.
@@ -700,7 +744,8 @@ impl Session {
         let socket = self.listening.listener.local_addr().ok();
         let path = socket.as_ref().and_then(|socket| socket.as_pathname());
         let path = path.ok_or("The desktop's socket has no path.")?;
-        let started = terminal::start_program(&command, folder.as_deref(), path);
+        let activation = start.activation.as_deref();
+        let started = terminal::start_program(&command, folder.as_deref(), path, activation);
         started.map(u64::from).map_err(|why| format!("The app could not be started: {why}"))
     }
 
@@ -825,6 +870,11 @@ impl Session {
             // The next turn of the loop settles what was written.
             PollFd::optional(self.files.writer_waited_on(), heard),
             PollFd::optional(self.saver.as_ref().map(Saver::waited_on), heard),
+            PollFd::optional(self.permissions.as_ref().and_then(Link::waited_on), heard),
+            PollFd::optional(self.presses.as_ref().and_then(presses::Link::waited_on), heard),
+            // The next turn of the loop settles what was found.
+            PollFd::optional(self.desktop.after_waited_on(), heard),
+            PollFd::optional(self.desktop.picture_waited_on(), heard),
         ];
         let fixed = fds.len();
         fds.extend(self.devices.waited_on().map(|fd| PollFd::new(fd, heard)));
@@ -854,6 +904,8 @@ impl Session {
             client_waits: spoke(&fds[7]),
             settings: spoke(&fds[8]),
             app_list: spoke(&fds[9]),
+            permissions: spoke(&fds[13]),
+            presses: spoke(&fds[14]),
             clock: spoke(&fds[10]),
             pictured: spoke(&fds[12]),
             devices: places(&fds[fixed..fixed + devices]),
@@ -959,6 +1011,9 @@ impl Session {
                 }
                 Said::NotEnded { process, why } => {
                     self.desktop.not_ended(time::monotonic_ns(), process, &why);
+                }
+                Said::NotGoneOn { process, why } => {
+                    self.desktop.not_gone_on(time::monotonic_ns(), process, &why);
                 }
                 Said::AiActions { serial, rule } => self.desktop.ai_rule(serial, rule),
                 Said::WhoAsks { serial, app } => self.desktop.who_asks(serial, &app),
@@ -1072,6 +1127,19 @@ impl Session {
         if woke.app_list {
             self.hear_launchers(time::monotonic_ns());
         }
+        if let Some(link) = self.permissions.as_mut().filter(|_| woke.permissions) {
+            let now = time::monotonic_ns();
+            link.hear(now, self.desktop.permissions());
+            self.desktop.hear_makers(now);
+            self.desktop.press_buttons(now);
+        }
+        if let Some(link) = self.presses.as_mut().filter(|_| woke.presses) {
+            let now = time::monotonic_ns();
+            link.hear(now, |asked| self.desktop.person_did(asked, now));
+            if let Some(jobs) = link.take_waits() {
+                self.desktop.work_waits(jobs);
+            }
+        }
         if woke.client_waits {
             self.ask_for_service();
         }
@@ -1091,9 +1159,12 @@ impl Session {
             }
         }
         if woke.pictured
-            && let Some(png) = self.saver.as_mut().and_then(Saver::copies)
+            && let Some(saver) = &mut self.saver
         {
-            self.desktop.copy_picture(png);
+            let now = time::monotonic_ns();
+            for heard in saver.heard() {
+                self.desktop.picture_heard(now, heard);
+            }
         }
         self.hear_apps(woke.apps);
         self.devices.devices_wrote(woke.devices, &mut self.desktop);

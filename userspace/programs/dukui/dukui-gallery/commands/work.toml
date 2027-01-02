@@ -1,0 +1,33 @@
+format = 1
+prefix = "work"
+uses = ["look"]
+
+[commands.path]
+description = "Moves between the steps."
+args = [{ name = "value", type = "list", of = "u32" }]
+value = "value"
+
+[commands.next]
+description = "Goes to the next step."
+
+[commands.finish]
+description = "Begins the steps again."
+
+[commands.pause]
+description = "Pauses the job."
+
+[commands.go-on]
+description = "Has the job go on."
+
+[commands.open]
+description = "Shows what the job made."
+
+[commands.seek]
+description = "Shows the recording at a time."
+args = [{ name = "value", type = "date-time" }]
+value = "value"
+
+[commands.keep]
+description = "Sets the part to keep."
+args = [{ name = "value", type = "tuple", of = ["date-time", "date-time"] }]
+value = "value"

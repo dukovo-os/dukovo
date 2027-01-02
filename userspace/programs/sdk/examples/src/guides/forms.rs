@@ -39,9 +39,10 @@ enum BookingCommand {
     SetSeating(Seating),
     /// Asks for a reminder.
     SetRemind(bool),
+    // ANCHOR: secret
     /// Takes the code of the invitation as it is typed.
-    #[command(internal)]
     SetCode(Secret),
+    // ANCHOR_END: secret
     /// Books the table.
     Book,
 }
@@ -64,8 +65,7 @@ impl Component for Booking {
                 t!("booking-form-wishes"),
                 choice(self.seating, BookingCommand::SetSeating),
                 toggle(self.remind, BookingCommand::SetRemind),
-                password_field(&self.code, BookingCommand::SetCode)
-                    .accessible_name(t!("booking-form-code")),
+                password_field(&self.code, BookingCommand::SetCode),
             ),
             button(BookingCommand::Book).primary(),
         ]

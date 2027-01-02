@@ -1,0 +1,44 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# CMake (ADR 1440), which writes the build files of a project, for Ninja
+# or Make, from a description of it, with CTest, which runs a project's
+# tests, CPack, which packs what it installs, and ccmake, which shows a
+# build's settings in a terminal. A bundle of the Dukovo catalog, not of
+# the image (ADR 0370).
+# It links the libraries the image's own programs do: libarchive with
+# its compressors, curl on rustls (ADR 0292), for file(DOWNLOAD) and
+# CTest's reports, libuv, and ncurses for ccmake. Expat, JsonCpp,
+# LibRHash, cppdap, rapidhash and KWIML are the copies in CMake's own
+# source. Patch 0001 makes Radix a platform of CMake, and has it find its
+# modules in the bundle's folder.
+# Its commands run with the access of whoever runs them, as command-line
+# tools do.
+name = "cmake"
+version = "4.5.2"
+summary = "CMake, a generator of build systems, with CTest and CPack"
+license = "BSD-3-Clause AND MIT AND Apache-2.0 AND 0BSD"
+homepage = "https://cmake.org/"
+depends = ["mlibc", "llvm-runtimes", "zlib", "bzip2", "xz", "lz4", "zstd", "libarchive", "rustls-ffi", "curl", "libuv", "ncurses"]
+notices = [
+	"LICENSE.rst",
+	"Source/kwsys/Copyright.txt",
+	"Utilities/KWIML/Copyright.txt",
+	"Utilities/cmexpat/COPYING",
+	"Utilities/cmjsoncpp/LICENSE",
+	"Utilities/cmlibrhash/COPYING",
+	"Utilities/cmrapidhash/LICENSE",
+	"Utilities/cmcppdap/LICENSE",
+	"Utilities/cmcppdap/NOTICE",
+]
+
+[source]
+git = "https://github.com/Kitware/CMake.git"
+commit = "0bca5ed0ddac81c0201c8ff9979e495cf16c7ca0"
+tag = "v4.5.2"
+
+[bundle]
+id = "org.cmake.cmake"
+name = "CMake"
+commands = ["cmake", "ctest", "cpack", "ccmake"]
+links = ["mlibc", "llvm-runtimes", "zlib", "bzip2", "xz", "lz4", "zstd", "libarchive", "rustls-ffi", "curl", "libuv", "ncurses"]

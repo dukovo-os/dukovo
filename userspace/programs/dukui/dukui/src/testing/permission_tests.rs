@@ -9,7 +9,6 @@ use std::cell::RefCell;
 use super::TestApp;
 use crate::access::Role;
 use crate::element::{Element, IntoElement};
-use crate::permission::{NoService, Permissions};
 use crate::url::Url;
 use crate::{
     App, Attributes, Commands, Component, Cx, Declare, Model, ModelCommands, ModelCx, Origin,
@@ -88,6 +87,8 @@ enum Scan {
     /// Sends the item's photo, asking for the camera on the way.
     SendItem(u32),
     Settings,
+    /// Opens a page of Settings and one of the manual.
+    Pages,
     Answered(PermissionState),
     Listened(PermissionState),
 }
@@ -99,6 +100,7 @@ impl Commands for Scan {
             Scan::Listen => "scan.listen",
             Scan::SendItem(_) => "scan.send-item",
             Scan::Settings => "scan.settings",
+            Scan::Pages => "scan.pages",
             Scan::Answered(_) => "scan.answered",
             Scan::Listened(_) => "scan.listened",
         }
@@ -143,6 +145,12 @@ impl Component for Scanner {
                 cx.request_permission(camera(), Scan::Answered);
             }
             Scan::Settings => cx.open_settings(SettingsPage::Permissions),
+            Scan::Pages => {
+                cx.open_settings("apps/documents");
+                cx.open_manual("service.toml(5)");
+                cx.open_help("backups");
+                cx.open_tool("monitor");
+            }
             Scan::Answered(state) => note("camera", state, &cx.origin().clone()),
             Scan::Listened(state) => note("microphone", state, &cx.origin().clone()),
         }
@@ -253,7 +261,7 @@ fn a_client_and_a_page_are_answered_at_once_and_nothing_is_asked() {
 }
 
 #[test]
-fn a_chain_of_the_apps_own_that_met_a_clients_mark_is_not_asked_for() {
+fn a_chain_of_the_apps_own_asks_nothing_whether_or_not_it_met_a_clients_mark() {
     let mut test = scanner();
     test.send_as(Pin::Add(5), Origin::client("Terminal"));
     test.send_as(Scan::SendItem(5), Origin::App);
@@ -261,15 +269,11 @@ fn a_chain_of_the_apps_own_that_met_a_clients_mark_is_not_asked_for() {
     assert_eq!(test.permission_question(), None);
     assert_eq!(answered(), [("camera", PermissionState::NotAsked, Origin::App)]);
 
+    // No client touched this item, and still nobody pressed anything.
     test.send_as(Scan::SendItem(6), Origin::App);
     test.settle();
-    assert_eq!(test.permission_question(), camera_question(), "an item no client touched");
-    test.answer_permission(PermissionState::Granted);
-    assert_eq!(
-        answered(),
-        [("camera", PermissionState::Granted, Origin::App)],
-        "the answer goes on in the chain that asked"
-    );
+    assert_eq!(test.permission_question(), None);
+    assert_eq!(answered(), [("camera", PermissionState::NotAsked, Origin::App)]);
 }
 
 #[test]
@@ -289,6 +293,28 @@ fn settings_is_asked_for_at_the_page_named() {
     assert!(test.opened_settings().is_empty());
     test.click(Role::Button, "scan.settings");
     assert_eq!(test.opened_settings(), [SettingsPage::Permissions]);
+    let opened = test.opened_links();
+    let opened: Vec<_> = opened.iter().map(|link| link.url().as_str()).collect();
+    assert_eq!(opened, ["settings://permissions"]);
+}
+
+#[test]
+fn a_page_of_settings_one_of_the_manual_and_a_tool_open_as_links_do_but_not_for_a_client() {
+    let mut test = scanner();
+    test.run(Scan::Pages);
+    let pages = |test: &mut TestApp| -> Vec<String> {
+        test.opened_links().iter().map(|link| link.url().as_str().to_owned()).collect()
+    };
+    let all = [
+        "settings://apps/documents",
+        "manual://5/service.toml",
+        "manual://help/backups",
+        "tool://monitor",
+    ];
+    assert_eq!(pages(&mut test), all);
+    test.send_as(Scan::Pages, Origin::client("Terminal"));
+    test.settle();
+    assert_eq!(pages(&mut test), all, "a client opens none");
 }
 
 #[test]
@@ -298,14 +324,39 @@ fn answering_when_nothing_is_asked_fails_the_test() {
 }
 
 #[test]
-fn with_no_service_that_asks_notifications_are_granted_and_the_rest_answer_not_asked() {
-    let mut test = scanner();
-    test.engine_mut().host.runtime_mut().permissions = Permissions::new(Box::new(NoService));
-    assert_eq!(system::permission(PermissionKind::Notifications), PermissionState::Granted);
-    for kind in [PermissionKind::Camera, PermissionKind::Fonts] {
-        assert_eq!(system::permission(kind), PermissionState::NotAsked);
+fn a_line_says_what_the_person_answers_and_what_they_were_asked_is_read_back() {
+    let answers = [
+        PermissionState::Granted,
+        PermissionState::GrantedOnce,
+        PermissionState::Denied,
+        PermissionState::NotAsked,
+    ];
+    for state in answers {
+        let mut test = scanner();
+        test.when_asked(PermissionKind::Camera, state);
+        assert!(test.permissions_asked().is_empty(), "the app has not asked");
+        test.click(Role::Button, "scan.start");
+        assert_eq!(test.permission_question(), None, "{state:?}");
+        assert_eq!(answered(), [("camera", state, Origin::Person)]);
+        test.find(Role::Label, &format!("Camera {state:?}"));
+        assert_eq!(test.permissions_asked(), Vec::from_iter(camera_question()));
+        // Asked again only where the person did not answer.
+        test.click(Role::Button, "scan.start");
+        let times = if state == PermissionState::NotAsked { 2 } else { 1 };
+        assert_eq!(test.permissions_asked().len(), times, "{state:?}");
     }
+}
+
+#[test]
+fn an_answer_said_before_is_for_its_kind_and_the_next_question_follows_it() {
+    let mut test = scanner();
+    test.when_asked(PermissionKind::Microphone, PermissionState::Denied);
     test.click(Role::Button, "scan.start");
-    assert_eq!(answered(), [("camera", PermissionState::NotAsked, Origin::Person)]);
-    assert_eq!(test.permission_question(), None);
+    test.click(Role::Button, "scan.listen");
+    assert_eq!(test.permission_question(), camera_question());
+    test.answer_permission(PermissionState::Granted);
+    let camera = ("camera", PermissionState::Granted, Origin::Person);
+    assert_eq!(answered(), [camera, ("microphone", PermissionState::Denied, Origin::Person)]);
+    test.set_permission(PermissionKind::Camera, PermissionState::Denied);
+    test.find(Role::Label, "Camera Denied");
 }

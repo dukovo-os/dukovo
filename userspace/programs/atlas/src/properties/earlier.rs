@@ -6,13 +6,13 @@
 
 use std::sync::Arc;
 
+use dukui::format;
 use dukui::prelude::*;
 use dukui::style::Token;
 use dukui::{FileRef, FolderRequest, SelectionChange, icon};
 use file_kit::earlier::{self, Back, Past, Version, Was};
 use file_kit::kinds::Kind;
 use file_kit::list::{self, Item};
-use file_kit::names;
 use file_kit::paste::path_of;
 use file_kit::work::words;
 use file_work::ask::Doing;
@@ -24,7 +24,6 @@ use super::work::After;
 use super::{Properties, PropertiesCommand, PropertiesPage};
 use crate::look::sized;
 use crate::preview::Preview;
-use crate::programs;
 
 /// How high a row is, how large its icon and how far it is from both ends,
 /// in points.
@@ -165,7 +164,7 @@ impl Properties {
     fn version_line(&self, path: &str) -> Element<PropertiesCommand> {
         let Some((when, size)) = self.version_at(path) else { return Element::empty() };
         let kind = self.one().map_or("text-x-generic", |thing| thing.kind.icon());
-        let size = names::size(size, self.common.get().units());
+        let size = format::file_size(size);
         let line = row![
             sized(icon::decorative(kind), ICON),
             text(when).single_line().width(Length::Fill),
@@ -259,10 +258,5 @@ impl Properties {
         let items = vec![Planned::going(path, to)];
         let after = After::Said(Doing::of(&Act::Copy, &items));
         self.ask(Act::Copy, items, after, cx);
-    }
-
-    /// Opens the settings that say what is copied, and how often.
-    pub(super) fn storage_settings(&mut self) {
-        self.trouble = programs::settings(programs::STORAGE_PAGE).err();
     }
 }

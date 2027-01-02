@@ -1,0 +1,66 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# Rust that runs on Dukovo (ADR 1442): the compiler, Cargo, rustdoc,
+# rustfmt, Clippy and rust-analyzer. They are the pinned toolchain's
+# (rust-toolchain.toml), built from the same source as the nightly that
+# Dukovo is built with, so that both are one version of Rust and their
+# libraries and crates are the same on either system. It changes with the
+# toolchain, as ports/llvm does, whose LLVM it links.
+#
+# It builds programs for Dukovo, for UEFI and for bare 64-bit Arm with
+# the standard libraries the bundle carries, and links them with LLVM's LLD,
+# so that Rust alone needs the LLVM bundle beside it. Its library's source
+# is there for rust-analyzer and for other targets (-Z build-std).
+#
+# Patch 0001 makes Dukovo a target the compiler knows and links for
+# without a C compiler, 0002 lets Rust's build make everything for another
+# system with a compiler of the same version, 0003 moves the locks to the
+# versions of libc, mio and rustix that know Radix, and 0004 has the
+# inventory crate, which rust-analyzer uses, know it too. Those crates and the
+# library are the ones every program in Rust for Dukovo is built with,
+# patched by ports/rust-crates and ports/rust-std, and build.sh puts them in
+# place of the source's own. The commands run with the access of whoever runs
+# them, as command-line tools do. Building it takes hours, so only
+# `./ob ports --compilers` does.
+name = "rust"
+version = "1.101.0-nightly.20261015"
+summary = "the Rust compiler with Cargo, rustfmt, Clippy and rust-analyzer"
+license = "(Apache-2.0 OR MIT) AND GPL-2.0-only WITH GCC-exception-2.0 AND LGPL-2.1-or-later AND BSD-3-Clause WITH PCRE2-exception AND BSD-3-Clause AND BSD-2-Clause AND MIT AND CC0-1.0 AND ISC AND curl AND Zlib AND blessing"
+homepage = "https://www.rust-lang.org/"
+depends = ["llvm", "llvm-runtimes", "mlibc", "openssl", "rust-crates", "rust-std", "zlib", "zstd"]
+compiler = true
+# Cargo holds libgit2 with what it is built on, libssh2, curl, nghttp2,
+# SQLite and zlib, in the versions its crates of them bring.
+notices = [
+	"COPYRIGHT",
+	"LICENSE-APACHE",
+	"LICENSE-MIT",
+	"vendor/curl-sys-0.4.90+curl-8.21.0/curl/COPYING",
+	"vendor/libgit2-sys-0.18.7+1.9.6/libgit2/COPYING",
+	"vendor/libnghttp2-sys-0.1.13+1.68.1/nghttp2/COPYING",
+	"vendor/libssh2-sys-0.3.2/libssh2/COPYING",
+	"vendor/libz-sys-1.1.29/src/zlib/LICENSE",
+]
+
+[source]
+url = "https://static.rust-lang.org/dist/2026-10-15/rustc-nightly-src.tar.xz"
+sha256 = "68547afdf702ae3ac869f21b2cbceab680245ec9545ec0881f98cfaeb0f7d7a1"
+
+[upstream]
+none = "a nightly release, which moves with the pinned Rust toolchain"
+
+[bundle]
+id = "org.rust-lang.rust"
+name = "Rust"
+commands = [
+	"rustc",
+	"rustdoc",
+	"cargo",
+	"rustfmt",
+	"cargo-fmt",
+	"clippy-driver",
+	"cargo-clippy",
+	"rust-analyzer",
+]
+links = ["llvm", "llvm-runtimes", "mlibc", "openssl", "rust-crates", "rust-std", "zlib", "zstd"]

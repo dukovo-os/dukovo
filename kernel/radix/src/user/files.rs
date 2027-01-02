@@ -44,6 +44,7 @@ use radix_klog::info;
 use radix_linux::notify::{IN_ACCESS, IN_ATTRIB, IN_MODIFY};
 use radix_mm::{Flags, HEAP};
 use radix_net::ports::Ranges;
+use radix_net::subnet::RESOLVER_PORT;
 use radix_vfs::attributes;
 use radix_vfs::mount::{Location, Mount, OpenFlags as VfsOpen};
 use radix_vfs::view::AttachFlags;
@@ -1016,6 +1017,16 @@ pub(super) fn allocate_of(user: &UserRef, found: &Found, end: u64, keep_size: bo
     Ok(())
 }
 
+/// The socket's name that `path` beneath `dir` leads to, for `who` to connect
+/// or send to, which needs write permission on it, as unix(7) has it. Fails
+/// with denied where no socket is reached by its name (ADR 1482).
+fn socket_at(who: &Who, dir: &FileObject, path: &Path) -> Result<NodeRef> {
+    let named = vfs()?.resolve(who, &dir.at, path.as_str()?).map_err(fs::status)?;
+    named.reaches_sockets().map_err(fs::status)?;
+    who.check(&*named.node, want::WRITE).map_err(fs::status)?;
+    Ok(named.node)
+}
+
 /// `send_datagram`: sends `data` as one datagram from the Unix socket in
 /// the caller's slot `socket_slot` to the socket `path` names beneath the
 /// directory `found` designates, with the files `files` gives. The bytes
@@ -1037,13 +1048,7 @@ fn send_datagram_of(
     let non_blocking = flags.contains(SocketFlags::DONT_WAIT) || file.description().non_blocking;
     let who = who(&me, found.cap.rights(), dir)?;
     // Looked up once the datagram is known to be able to go, as on Linux.
-    let mut find = || {
-        let named = vfs()?.resolve(&who, &dir.at, path.as_str()?).map_err(fs::status)?;
-        // As unix(7) has it, sending needs write permission on the
-        // socket's name, as connecting does.
-        who.check(&*named.node, want::WRITE).map_err(fs::status)?;
-        Ok(named.node)
-    };
+    let mut find = || socket_at(&who, dir, path);
     let sender = socket::Peer::of(&user.process);
     let count = socket::send_datagram(socket, data, files, sender, non_blocking, &mut find)? as u64;
     user.process.note_written(count);
@@ -1746,6 +1751,7 @@ fn answer_directory(
         directory::SERVE_FUSE => serve_fuse_method(user, found, label, args),
         directory::MEMORY_FILESYSTEM => memory_filesystem_method(user, found, label, args),
         directory::MAP_OWNERS => map_owners_method(user, found, label, args),
+        directory::WITHOUT_SOCKETS => without_sockets_method(user, found, label, args),
         directory::UNMOUNT => {
             let a = directory::UnmountArgs::decode(args)?;
             let dir = directory_of(found, Rights::CONTROL)?;
@@ -1800,12 +1806,9 @@ fn answer_directory(
             let mut path = Path::Empty;
             let path = path.take(a.path, paths)?;
             let who = who(&me, found.cap.rights(), dir)?;
-            let named = vfs()?.resolve(&who, &dir.at, path.as_str()?).map_err(fs::status)?;
-            // As unix(7) has it, connecting needs write permission on the
-            // socket's name.
-            who.check(&*named.node, want::WRITE).map_err(fs::status)?;
+            let named = socket_at(&who, dir, path)?;
             let non_blocking = file.description().non_blocking;
-            socket::connect(socket, &named.node, &user.process, non_blocking)?;
+            socket::connect(socket, &named, &user.process, non_blocking)?;
             answer(label, 0, [0; 8])
         }
         directory::SEND_DATAGRAM => {
@@ -2587,6 +2590,24 @@ fn map_owners_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8])
     let to = SlotRef::new(user.cspace, a.to);
     let rights = usable_rights(&found.cap, dir).difference(Rights::BYPASS);
     install_file(user, to, ObjectKind::Directory, rights, object, false)?;
+    answer(label, 0, [0; 8])
+}
+
+/// `without_sockets`: a capability to the directory `found` designates, in
+/// the caller's slot `to`, with its rights, through which no socket is
+/// reached by its name (ADR 1482).
+#[inline(never)]
+fn without_sockets_method(
+    user: &UserRef,
+    found: &Found,
+    label: u32,
+    args: &[u64; 8],
+) -> Result<Answer> {
+    let a = directory::WithoutSocketsArgs::decode(args)?;
+    let dir = directory_of(found, Rights::NONE)?;
+    let object = FileObject::without_sockets(dir).ok_or(error(Kernel::NoMemory))?;
+    let to = SlotRef::new(user.cspace, a.to);
+    install_file(user, to, ObjectKind::Directory, usable_rights(&found.cap, dir), object, false)?;
     answer(label, 0, [0; 8])
 }
 
@@ -4292,9 +4313,11 @@ fn description_owner(
 /// machine itself.
 ///
 /// A network space's capability reaches the space's own addresses and its
-/// segments' with the send right, and the machine and what lies beyond it,
-/// through a gateway or out, as the rights of the capability the space
-/// was made from do (ADRs 0638, 0943).
+/// segments' with the send right, and what lies beyond the machine, through
+/// a gateway or out, as the rights of the capability the space was made
+/// from do (ADRs 0638, 0943). To a space the machine is one more computer
+/// beside it, so its own addresses need the local right too (ADR 1311): but
+/// for port 53 of a gateway, which is the machine's resolver.
 fn network_to(
     user: &UserRef,
     slot: u32,
@@ -4320,9 +4343,18 @@ fn network_to(
                 | Routed::Lan(_)
                 | Routed::Gateway(_, None)
                 | Routed::Unreachable => return Ok(authority),
+                Routed::Gateway(_, Some(_)) if to.port() == RESOLVER_PORT => {
+                    (space.authority().rights, Reach::Own)
+                }
                 // The gateway carries it to the machine itself.
-                Routed::Gateway(_, Some(_)) => (space.authority().rights, Reach::Own),
-                Routed::Outside(_) => (space.authority().rights, net::reach(to.ip())),
+                Routed::Gateway(_, Some(_)) => (space.authority().rights, Reach::Local),
+                Routed::Outside(_) => {
+                    let reach = match net::reach(to.ip()) {
+                        Reach::Own => Reach::Local,
+                        reach => reach,
+                    };
+                    (space.authority().rights, reach)
+                }
             }
         }
     };

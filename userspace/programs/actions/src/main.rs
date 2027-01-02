@@ -8,12 +8,14 @@
 //! kernel's report of the connection (ADR 1045), so what a request may do
 //! is decided there. `actions mcp` passes bytes both ways without reading
 //! them ([`relay`]), `actions call` makes one call ([`call`]), `actions data`
-//! asks for a run of bundle(1)'s ([`data`]), and the rest are the person's
-//! own requests ([`person`]).
+//! asks for a run of bundle(1)'s ([`data`]), `actions box` makes a box and
+//! hands it to bundle(1), which builds it ([`boxed`]), and the rest are the
+//! person's own requests ([`person`]).
 
 #![forbid(unsafe_code)]
 
 mod args;
+mod boxed;
 mod call;
 mod data;
 mod desktop;
@@ -67,6 +69,7 @@ fn run(asked: Asked) -> Result<ExitCode, String> {
             let stream = greeted(&Greeting::Data(run)).map_err(|_| actions::NO_CARD)?;
             data::answer(stream, io::stdin()).map(|()| ExitCode::SUCCESS)
         }
+        Asked::Box(asked) => boxed::run(asked),
         Asked::Person { request, json, wait } => {
             let asked = greeted(&Greeting::Manage).and_then(|stream| {
                 let out = io::stdout();

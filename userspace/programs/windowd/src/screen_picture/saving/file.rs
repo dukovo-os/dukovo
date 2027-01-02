@@ -64,6 +64,15 @@ fn is_roots(folder: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// The file that [`write()`] makes for a picture of the time `seconds` in
+/// `folder`, if no other takes its name before.
+pub fn free(folder: &Path, seconds: i64) -> PathBuf {
+    let Ok(at) = time::local(seconds) else { return folder.to_owned() };
+    let mut paths = (1..=SAME_SECOND_MOST).map(|number| folder.join(name(&at, number)));
+    let free = paths.find(|path| fs::symlink_metadata(path).is_err());
+    free.unwrap_or_else(|| folder.to_owned())
+}
+
 /// Writes `bytes` as the picture of the time `seconds`, in seconds since
 /// 1970, into `folder`, which is made if it is missing. The file and the
 /// folder are the person's alone. It is written with another name and moved
@@ -72,14 +81,16 @@ fn is_roots(folder: &Path) -> io::Result<()> {
 ///
 /// # Errors
 ///
-/// What the file system fails with, and
+/// What the file system fails with, [`io::ErrorKind::NotFound`] for a folder
+/// that is not there and is not the person's to make, and
 /// [`io::ErrorKind::PermissionDenied`] for root in a folder that is not
 /// root's alone.
 pub fn write(folder: &Path, seconds: i64, bytes: &[u8], as_root: bool) -> io::Result<Written> {
     if as_root {
         is_roots(folder)?;
     }
-    DirBuilder::new().recursive(true).mode(0o700).create(folder)?;
+    let made = DirBuilder::new().recursive(true).mode(0o700).create(folder);
+    made.map_err(|why| not_made(folder, why))?;
     let at = time::local(seconds)?;
     let part = folder.join(format!("{PART}-{}", std::process::id()));
     // One left behind by a window server that ended in the middle.
@@ -94,6 +105,17 @@ pub fn write(folder: &Path, seconds: i64, bytes: &[u8], as_root: bool) -> io::Re
         let _ = fs::remove_file(&part);
     }
     written
+}
+
+/// Why `folder` could not be made, which failed with `why`. One on a drive that
+/// was taken out is made beside the other drives, where root alone makes any:
+/// that it is not there says more than that it is not the person's.
+fn not_made(folder: &Path, why: io::Error) -> io::Error {
+    let is_there = fs::symlink_metadata(folder).is_ok();
+    if why.kind() == io::ErrorKind::PermissionDenied && !is_there {
+        return io::ErrorKind::NotFound.into();
+    }
+    why
 }
 
 /// Writes `bytes` into a new file at `part`.
@@ -129,6 +151,11 @@ fn identity(found: &fs::Metadata) -> (u64, u64, u64) {
 }
 
 impl Written {
+    /// Where the file is.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// The file's name.
     pub fn name(&self) -> String {
         self.path.file_name().unwrap_or(OsStr::new("")).to_string_lossy().into_owned()
@@ -191,6 +218,17 @@ mod tests {
             entries.map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
         names.sort();
         names
+    }
+
+    #[test]
+    fn of_a_folder_on_a_drive_that_was_taken_out_it_is_said_that_it_is_gone() {
+        let folder = empty("gone");
+        let refused = || io::Error::from(io::ErrorKind::PermissionDenied);
+        assert_eq!(not_made(&folder.join("stick"), refused()).kind(), io::ErrorKind::NotFound);
+        assert_eq!(not_made(&folder, refused()).kind(), io::ErrorKind::PermissionDenied);
+        let full = not_made(&folder.join("stick"), io::ErrorKind::StorageFull.into());
+        assert_eq!(full.kind(), io::ErrorKind::StorageFull);
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

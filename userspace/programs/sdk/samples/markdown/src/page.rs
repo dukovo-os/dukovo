@@ -4,10 +4,10 @@
 use dukui::document::{Encoding, LineEnding};
 use dukui::prelude::*;
 use dukui::print::{self, Paper, PrintJob};
+use dukui::rich::RichText;
 use dukui::{Document, DocumentError, Loaded, TextDocument};
 
 use crate::MarkdownCommand;
-use crate::look;
 
 /// The text of a file, with how the file spells it, which saving keeps.
 #[derive(Clone, Default)]
@@ -18,6 +18,12 @@ pub struct Page {
 }
 
 impl Page {
+    /// The page as it reads. A long page takes a while: read it beside the
+    /// window.
+    pub fn read(&self) -> RichText {
+        RichText::from_markdown(&self.text.to_string())
+    }
+
     /// How many words it has. A long page takes a while: count beside the
     /// window.
     pub fn words(&self) -> u64 {
@@ -77,10 +83,9 @@ impl Document for Page {
     }
 
     fn print_job(&self) -> Option<Box<dyn PrintJob>> {
-        let text = self.text.clone();
-        Some(Box::new(print::View::new(move |_paper: &Paper| {
-            // Headings are black on paper, as the words are.
-            col(look::blocks(text.lines()).map(|block| block.shown(Token::Text)))
+        let read = self.read();
+        Some(Box::new(print::View::new(move |_: &Paper| {
+            rich_text(&read)
         })))
     }
 }

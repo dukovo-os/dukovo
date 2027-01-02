@@ -46,7 +46,9 @@ impl Component for Board {
         let newest = self.notes.last().map(|note| {
             row![
                 self.pinned.then(|| icon("pin", t!("pinned-mark"))),
-                text(Text::data(note)).description(t!("pinned-newest")),
+                // ANCHOR: live
+                text(Text::data(note)).description(t!("pinned-newest")).live(Politeness::Polite),
+                // ANCHOR_END: live
             ]
         });
         // ANCHOR_END: names

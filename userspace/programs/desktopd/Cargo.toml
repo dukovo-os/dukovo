@@ -55,10 +55,15 @@ settings-file = { path = "../settings-file" }
 supplies = { path = "../supplies" }
 # The descriptor of an icon, which comes over bundled's socket.
 sysapi = { path = "../sysapi" }
+# What each program has cost, for the list of what uses the battery.
+processes = { path = "../processes" }
 # What bundled says of an app, and the question before one is removed.
 uninstall = { path = "../uninstall" }
 # The window server's list of the windows and how a program is started.
 window-protocols = { path = "../window-protocols" }
+
+[target.'cfg(target_os = "radix")'.dependencies]
+dukui-shared = { path = "../dukui/dukui-shared" }
 
 [dev-dependencies]
 # Apps driven without a window server, with golden pictures of the panels.

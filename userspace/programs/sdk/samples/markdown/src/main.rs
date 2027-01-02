@@ -5,7 +5,6 @@
 
 #![forbid(unsafe_code)]
 
-mod look;
 mod page;
 #[cfg(test)]
 mod previews;
@@ -15,13 +14,10 @@ mod tests;
 use dukui::document::Encoding;
 use dukui::menu::{self, MenuBar};
 use dukui::prelude::*;
+use dukui::rich::RichText;
 use dukui::{Doc, DocChange, Edit, doc_changes, menu_bar};
 
 use page::Page;
-
-/// The most headings, items and paragraphs that the window shows of the page
-/// as it reads. A longer one is whole in the text, and on paper.
-const MOST_BLOCKS: usize = 1_000;
 
 /// What a person can do in the window.
 #[derive(Commands)]
@@ -37,14 +33,16 @@ enum MarkdownCommand {
     /// Something else than this window changed the page.
     #[command(internal)]
     Replaced(DocChange),
-    /// The page's words were counted.
+    /// The page was read, and its words counted.
     #[command(internal)]
-    Counted(u64),
+    Read { read: RichText, words: u64 },
 }
 
 /// The window of one page.
 struct Editor {
     page: Doc<Page>,
+    /// The page as it reads, a moment behind its text.
+    read: RichText,
     /// How many words it has, once they were counted.
     words: Option<u64>,
     /// Whether the page as it reads shows beside its text.
@@ -55,6 +53,7 @@ impl Editor {
     fn new(page: Doc<Page>) -> Editor {
         Editor {
             page,
+            read: RichText::default(),
             words: None,
             shows_page: true,
         }
@@ -69,27 +68,13 @@ impl Editor {
         ]
     }
 
-    /// The page as it reads.
-    fn read(&self) -> Element<MarkdownCommand> {
-        let page = self.page.get();
-        let mut blocks = look::blocks(page.text.lines());
-        let shown: Vec<_> = blocks
-            .by_ref()
-            .take(MOST_BLOCKS)
-            .map(|block| block.shown(Token::Instruction))
-            .collect();
-        let more = blocks.next().map(|_| text(t!("markdown-more")).caption());
-        scroll(col![col(shown), more].padding(Space::Margin))
-            .accessible_name(t!("markdown-page"))
-            .height(Length::Fill)
-    }
-
-    /// Counts the words beside the window, which a long page does not hold
-    /// up so. A copy of the page shares its text, and costs nothing.
-    fn count(&self, cx: &mut Cx<Editor>) {
+    /// Reads the page beside the window, which a long one does not hold up so.
+    /// A copy of the page shares its text, and costs nothing.
+    fn read(&self, cx: &mut Cx<Editor>) {
         let page = self.page.get().clone();
-        cx.spawn_blocking(move || page.words(), MarkdownCommand::Counted)
-            .latest("words");
+        let work = move || (page.read(), page.words());
+        cx.spawn_blocking(work, |(read, words)| MarkdownCommand::Read { read, words })
+            .latest("read");
     }
 }
 
@@ -106,7 +91,11 @@ impl Component for Editor {
                     .accessible_name(t!("markdown-text"))
                     .width(Length::Fill)
                     .height(Length::Fill),
-                self.shows_page.then(|| self.read()),
+                self.shows_page.then(|| {
+                    rich_text(&self.read)
+                        .accessible_name(t!("markdown-page"))
+                        .padding(Space::Margin)
+                }),
             ]
             .height(Length::Fill),
             status_bar![
@@ -125,18 +114,20 @@ impl Component for Editor {
                 let undo = self.page.edit().text.apply(edit);
                 if let Ok(undo) = undo {
                     cx.undo(MarkdownCommand::Write(undo));
-                    self.count(cx);
+                    self.read(cx);
                 }
             }
             MarkdownCommand::UseUtf8 => self.page.edit().encoding = Encoding::Utf8,
             MarkdownCommand::ShowPage(shows) => self.shows_page = shows,
-            MarkdownCommand::Replaced(_) => self.count(cx),
-            MarkdownCommand::Counted(words) => self.words = Some(words),
+            MarkdownCommand::Replaced(_) => self.read(cx),
+            MarkdownCommand::Read { read, words } => {
+                (self.read, self.words) = (read, Some(words));
+            }
         }
     }
 
     fn start(&self, cx: &mut Cx<Editor>) {
-        self.count(cx);
+        self.read(cx);
     }
 
     fn subscriptions(&self) -> Subscriptions<MarkdownCommand> {
@@ -163,6 +154,7 @@ fn trip() -> Editor {
         ..Page::default()
     };
     Editor {
+        read: page.read(),
         words: Some(page.words()),
         ..Editor::new(Doc::new(page))
     }

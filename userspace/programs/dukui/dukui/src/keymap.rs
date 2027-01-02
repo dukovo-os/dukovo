@@ -88,10 +88,22 @@ impl Keymap {
     /// screen reader say: the person's, those of the standard command it
     /// handles, its own, or those that `bind` gives the value it has.
     pub(crate) fn first(&self, command: &dyn AnyCommand) -> Option<Vec<Shortcut>> {
-        let attributes = command.attributes();
-        let keys = self.keys(command.id(), attributes.standard, attributes.shortcuts);
+        let (id, attributes) = (command.id(), command.attributes());
+        let mut keys = self.keys(id, attributes.standard, attributes.shortcuts);
+        // A key of the app's own that the person gave another command is that
+        // one's.
+        if attributes.standard.is_none() && !self.is_given(id, None) {
+            keys.retain(|key| !self.bindings.values().any(|given| given.contains(key)));
+        }
         let bound = || written::parse_sequence(command.bound().first()?).ok();
         keys.into_iter().next().or_else(bound)
+    }
+
+    /// Whether the person chose the keys of the command `id`, which handles
+    /// the standard command `standard` if it names one.
+    pub(crate) fn is_given(&self, id: &str, standard: Option<&str>) -> bool {
+        self.bindings.contains_key(id)
+            || standard.is_some_and(|standard| self.bindings.contains_key(standard))
     }
 
     /// The keys of one of the style's own entries, such as the palette's.

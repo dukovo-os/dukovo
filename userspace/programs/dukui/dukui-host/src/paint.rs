@@ -80,11 +80,11 @@ impl Painter {
     #[must_use]
     pub fn new(desk: &Desk, kit: &Kit) -> Painter {
         let named = theme::Source::built_in().fonts();
-        let letters: Box<dyn Letters> = match kit.fonts().map(|folder| Fonts::load(&folder, &named))
-        {
-            Some(Ok(fonts)) => Box::new(fonts),
-            Some(Err(_)) | None => Box::new(Fixed::new()),
-        };
+        let letters: Box<dyn Letters> =
+            match kit.fonts().map(|folder| Fonts::load(&[folder], &named)) {
+                Some(Ok(fonts)) => Box::new(fonts),
+                Some(Err(_)) | None => Box::new(Fixed::new()),
+            };
         Painter {
             desk: desk.clone(),
             letters,

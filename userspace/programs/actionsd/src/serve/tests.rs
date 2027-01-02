@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::io;
 
 use dukui_actions_protocol::{Document, Message, Target, Window};
+use manifest::bundle::actions::pattern;
 use serde_json::{Value, json};
 use window_protocols::consent::{Answer, Rule};
 
@@ -69,6 +70,12 @@ fn notes() -> App {
         "required": ["document"], "additionalProperties": false,
         "$defs": {"document-id": {"type": "string"}},
     });
+    // Two that no client is offered: one takes what only the person gives.
+    let locks = json!({"passphrase": {"not": {}}});
+    let mut lock = action("note.lock", "command", "change", &locks);
+    lock["scriptable"] = false.into();
+    let mut shred = action("note.shred", "command", "change", &json!({}));
+    shred["scriptable"] = false.into();
     let mut summarize = action("note.summarize", "prompt", "read", &note());
     summarize["input_schema"]["required"] = json!(["note"]);
     app(
@@ -84,6 +91,8 @@ fn notes() -> App {
             export,
             select,
             source,
+            lock,
+            shred,
             summarize,
         ],
     )
@@ -131,6 +140,40 @@ fn letters() -> App {
     app("letters", "Letters", false, &[list])
 }
 
+/// The desktop's query of the open windows, whose apps' names are quoted, and
+/// its other actions, as `for_clients.rs` of desktopd(8) has them.
+fn desktop() -> App {
+    let mut windows = action("desktop.windows", "query", "read", &json!({}));
+    windows["name"] = "windows".into();
+    windows["output_wrapped"] = true.into();
+    // A number of 64 bits goes as its digits, a smaller one as a number.
+    let digits = |pattern: &str| json!({"type": "string", "pattern": pattern});
+    let yes_or_no = json!({"type": "boolean"});
+    windows["output_schema"] = json!({
+        "type": "object",
+        "properties": {"value": {"type": "array", "items": {"$ref": "#/$defs/client-window"}}},
+        "required": ["value"], "additionalProperties": false,
+        "$defs": {"client-window": {
+            "type": "object",
+            "properties": {
+                "window": digits(pattern::U64),
+                "app": {"type": "string", "x-dukovo-quoted": true},
+                "screen": {"type": "string"},
+                "desktop": {"type": "integer"},
+                "place": {"type": "array", "items": digits(pattern::I64)},
+                "minimized": yes_or_no,
+                "in-front": yes_or_no,
+            },
+            "required":
+                ["window", "app", "screen", "desktop", "place", "minimized", "in-front"],
+            "additionalProperties": false,
+        }},
+    });
+    let mut quick = action("desktop.quick-settings", "query", "read", &json!({}));
+    quick["name"] = "quick_settings".into();
+    app("desktop", "The desktop", false, &[windows, quick])
+}
+
 struct Client {
     state: State,
     open: Open,
@@ -169,7 +212,7 @@ impl Client {
             let app = self.state.catalog.app(&key(name)).unwrap().clone();
             let matches = [&app];
             let asks = Asks::Access { words: name, folded: name, matches: &matches };
-            let request = Request { who: &named, own: None, asks };
+            let request = Request { who: &named, own: None, asks, number: 0 };
             while let Before::Card(needs) = self.state.grants.before(&request, self.now) {
                 self.state.grants.answered(&request, &needs, Answer::Allowed, 0, self.now).unwrap();
             }
@@ -402,6 +445,27 @@ fn a_call_takes_a_tools_name_or_an_id_until_the_client_has_listed_the_tool() {
 }
 
 #[test]
+fn a_command_that_takes_a_secret_is_listed_nowhere_and_told_to_be_the_persons() {
+    let mut client = Client::new("secret");
+    let persons = Told::OnlyThePerson.to_string();
+    for given in [json!({}), json!({"passphrase": "hunter2"})] {
+        let call = json!({"app": "notes", "action": "note.lock", "arguments": given});
+        assert_eq!(client.refused("call", call), persons);
+    }
+    let none = Told::NoSuchAction.to_string();
+    for (app, action) in [("notes", "note.shred"), ("notes", "note.none"), ("other", "note.lock")] {
+        assert_eq!(client.refused("call", json!({"app": app, "action": action})), none);
+    }
+    let list = client.answered("tools/list", json!({}));
+    let names = names(&list["result"], "tools");
+    assert!(!names.iter().any(|name| name.contains("lock") || name.contains("shred")), "{names:?}");
+    client.ask("tools/call", json!({"name": "apps", "arguments": {"app": "notes"}}));
+    let offered = client.line();
+    let text = offered["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("note.set-pinned") && !text.contains("note.lock"), "{text}");
+}
+
+#[test]
 fn arguments_that_do_not_fit_are_told_and_nothing_is_wanted() {
     let mut client = Client::new("arguments");
     let why = client.refused("notes_note_set_pinned", json!({"note": "four"}));
@@ -432,6 +496,19 @@ fn an_answer_is_structured_as_the_manifest_wraps_it_and_an_error_is_not() {
     assert_eq!(result["isError"], true);
     assert!(result.get("structuredContent").is_none());
     assert_eq!(result["_meta"]["org.dukovo/canceled"], true);
+}
+
+#[test]
+fn a_picture_that_the_person_sent_stands_beside_the_answer_as_an_image() {
+    let mut client = Client::new("picture");
+    let (number, _) = client.tool_call("notes_note_new", json!({}));
+    client.came(number, Came::Pictured(json!("9"), vec![1, 2, 3].into()));
+    let result = client.line()["result"].clone();
+    assert_eq!(result["structuredContent"], json!({"value": "9"}));
+    let images =
+        result["content"].as_array().unwrap().iter().filter(|block| block["type"] == "image");
+    let image = json!({"type": "image", "mimeType": "image/png", "data": "AQID"});
+    assert_eq!(images.collect::<Vec<_>>(), [&image]);
 }
 
 #[test]
@@ -845,6 +922,60 @@ fn what_somebody_else_wrote_stands_apart_from_the_answer() {
     let (number, _) = client.tool_call("letters_letter_list", json!({}));
     client.came(number, Came::Value(json!([{"number": 1, "subject": 5, "label": ""}])));
     assert_eq!(client.line()["result"]["isError"], true);
+}
+
+/// The answers that the script of the boot test ai-desktop is given on the
+/// host, one in a line: three windows; the same in quarters; those left
+/// without Settings; a command that ran; the quick settings; and two refusals.
+/// To write them anew: `RECORD=1`.
+const TO_A_SCRIPT: &str = include_str!("recorded/desktop.jsonl");
+
+#[test]
+fn the_answers_that_the_boot_test_s_script_is_tried_with_are_the_service_s_own() {
+    let mut client = Client::new("recorded");
+    client.state.catalog = Catalog::of(vec![desktop()]);
+    client.grant(&["desktop"]);
+    // An app writes a number of 64 bits as its digits in quotes.
+    let window = |number: u64, app: &str, place: [i64; 4]| {
+        json!({
+            "window": number.to_string(), "app": app, "screen": "Virtual-1", "desktop": 1,
+            "place": place.map(|edge| edge.to_string()),
+            "minimized": false, "in-front": number == 9,
+        })
+    };
+    let quarter = |x, y| [x, y, 640, 376];
+    let (terminal, atlas) =
+        (window(3, "Terminal", quarter(0, 0)), window(9, "Atlas", quarter(0, 376)));
+    let before = json!([
+        window(3, "Terminal", [40, 40, 800, 480]),
+        window(12, "Settings", [80, 60, 960, 640]),
+        window(9, "Atlas", [120, 80, 960, 640]),
+    ]);
+    let quick = json!({
+        "volume": 40, "muted": false, "brightness": null, "power-mode": null, "dark": true,
+        "do-not-disturb": false, "desktops": 1, "layouts": ["halves", "quarters"],
+    });
+    let came = [
+        ("windows", Came::Value(before)),
+        ("windows", Came::Value(json!([terminal, window(12, "Settings", quarter(640, 0)), atlas]))),
+        ("windows", Came::Value(json!([terminal, atlas]))),
+        ("windows", Came::Done { undo: None }),
+        ("quick_settings", Came::Value(quick)),
+        ("windows", Came::Told(Told::App("The screen is locked.".into()))),
+        ("windows", Came::Told(Told::StoppedByThePerson)),
+    ];
+    let mut lines = String::new();
+    for (tool, came) in came {
+        let (number, _) = client.tool_call(&format!("desktop_{tool}"), json!({}));
+        client.came(number, came);
+        lines += client.desk.next_line().unwrap().trim_end();
+        lines.push('\n');
+    }
+    if std::env::var_os("RECORD").is_some() {
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/src/serve/recorded/desktop.jsonl");
+        return std::fs::write(file, lines).unwrap();
+    }
+    assert_eq!(lines, TO_A_SCRIPT);
 }
 
 #[test]

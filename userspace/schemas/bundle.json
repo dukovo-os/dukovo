@@ -1,0 +1,2314 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "bundle.toml",
+  "description": "What a developer writes about an app by hand: bundle.toml(5).",
+  "type": "object",
+  "properties": {
+    "id": {
+      "title": "ID",
+      "description": "The bundle's ID, a domain its publisher holds, reversed, and the app's name, such as org.example.notes.",
+      "type": "string",
+      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$",
+      "maxLength": 255
+    },
+    "name": {"title": "Name", "description": "What people call the app.", "type": "string"},
+    "icon": {
+      "title": "Icon",
+      "description": "The name of an icon of the system's set, or an SVG or PNG file of the project.",
+      "anyOf": [
+        {"type": "string", "pattern": "^[a-z0-9-]*$"},
+        {"type": "string", "pattern": "^[^/\\\\][^\\\\]*\\.([Ss][Vv][Gg]|[Pp][Nn][Gg])$"}
+      ]
+    },
+    "sdk": {
+      "title": "SDK",
+      "description": "The SDK the app is built with, which is a release of Dukovo, such as 1.1.",
+      "type": "string",
+      "pattern": "^([0-9]{1,4}\\.[0-9]{1,4})?$"
+    },
+    "kind": {
+      "title": "Kind",
+      "description": "app has windows; command is a program of the terminal; service runs in the background; files has no program.",
+      "type": "string",
+      "enum": ["app", "command", "service", "files"]
+    },
+    "app": {
+      "title": "App",
+      "description": "What an app with windows says of them.",
+      "type": "object",
+      "properties": {
+        "keywords": {
+          "title": "Keywords",
+          "description": "Other words that find the app in Search: what a person may type who does not know its name.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "terminal": {
+          "title": "Terminal",
+          "description": "Whether the app can also be used in a terminal, in letters.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "short_name": {
+      "title": "Short name",
+      "description": "What the names of the app's actions start with for AI clients.",
+      "type": "string"
+    },
+    "summary": {"title": "Summary", "description": "What the app is, in one line.", "type": "string"},
+    "description": {
+      "title": "Description",
+      "description": "What the app is, at more length.",
+      "type": "string"
+    },
+    "version": {
+      "title": "Version",
+      "description": "The bundle's version, for a bundle without a Cargo.toml.",
+      "type": "string"
+    },
+    "publisher": {"title": "Publisher", "description": "Who publishes the app.", "type": "string"},
+    "publisher_url": {
+      "title": "Publisher's address",
+      "description": "The publisher's web address.",
+      "type": "string"
+    },
+    "homepage": {"title": "Web page", "description": "The app's web page.", "type": "string"},
+    "source": {"title": "Source", "description": "Where the app's source is.", "type": "string"},
+    "support": {"title": "Support", "description": "Where people ask for help.", "type": "string"},
+    "license": {
+      "title": "License",
+      "description": "The app's license, as an SPDX expression.",
+      "type": "string"
+    },
+    "permissions": {
+      "title": "Permissions",
+      "description": "What the app asks for, each under the system's name for it, with the reason people read.",
+      "type": "object",
+      "properties": {
+        "files": {
+          "title": "files",
+          "description": "The permissions whose names start with files.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "folder": {
+              "title": "files.folder",
+              "description": "Use these folders of yours.",
+              "anyOf": [
+                {"type": "string", "pattern": "\\S"},
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["why"],
+                  "properties": {
+                    "why": {
+                      "title": "Why",
+                      "description": "The reason people read when they are asked.",
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "need": {
+                      "title": "Need",
+                      "description": "required, the default, or optional.",
+                      "type": "string"
+                    },
+                    "folders": {"title": "Folders", "description": "The folders it takes."},
+                    "ports": {"title": "Ports", "description": "The ports it takes."},
+                    "apps": {"title": "Apps", "description": "The apps it takes."}
+                  }
+                }
+              ]
+            },
+            "volumes": {
+              "title": "files.volumes",
+              "description": "Use drives you plug in.",
+              "anyOf": [
+                {"type": "string", "pattern": "\\S"},
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["why"],
+                  "properties": {
+                    "why": {
+                      "title": "Why",
+                      "description": "The reason people read when they are asked.",
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "need": {
+                      "title": "Need",
+                      "description": "required, the default, or optional.",
+                      "type": "string"
+                    },
+                    "folders": {"title": "Folders", "description": "The folders it takes."},
+                    "ports": {"title": "Ports", "description": "The ports it takes."},
+                    "apps": {"title": "Apps", "description": "The apps it takes."}
+                  }
+                }
+              ]
+            },
+            "shared": {
+              "title": "files.shared",
+              "description": "Use these folders of /shared.",
+              "anyOf": [
+                {"type": "string", "pattern": "\\S"},
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["why"],
+                  "properties": {
+                    "why": {
+                      "title": "Why",
+                      "description": "The reason people read when they are asked.",
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "need": {
+                      "title": "Need",
+                      "description": "required, the default, or optional.",
+                      "type": "string"
+                    },
+                    "folders": {"title": "Folders", "description": "The folders it takes."},
+                    "ports": {"title": "Ports", "description": "The ports it takes."},
+                    "apps": {"title": "Apps", "description": "The apps it takes."}
+                  }
+                }
+              ]
+            },
+            "home": {
+              "title": "files.home",
+              "description": "Use all of your files, and can change what starts with your terminal.",
+              "anyOf": [
+                {"type": "string", "pattern": "\\S"},
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["why"],
+                  "properties": {
+                    "why": {
+                      "title": "Why",
+                      "description": "The reason people read when they are asked.",
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "need": {
+                      "title": "Need",
+                      "description": "required, the default, or optional.",
+                      "type": "string"
+                    },
+                    "folders": {"title": "Folders", "description": "The folders it takes."},
+                    "ports": {"title": "Ports", "description": "The ports it takes."},
+                    "apps": {"title": "Apps", "description": "The apps it takes."}
+                  }
+                }
+              ]
+            },
+            "app-data": {
+              "title": "files.app-data",
+              "description": "Read these other apps' private data.",
+              "anyOf": [
+                {"type": "string", "pattern": "\\S"},
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["why"],
+                  "properties": {
+                    "why": {
+                      "title": "Why",
+                      "description": "The reason people read when they are asked.",
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "need": {
+                      "title": "Need",
+                      "description": "required, the default, or optional.",
+                      "type": "string"
+                    },
+                    "folders": {"title": "Folders", "description": "The folders it takes."},
+                    "ports": {"title": "Ports", "description": "The ports it takes."},
+                    "apps": {"title": "Apps", "description": "The apps it takes."}
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "keyring": {
+          "title": "keyring",
+          "description": "The permissions whose names start with keyring.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "shared": {
+              "title": "keyring.shared",
+              "description": "Use every secret in your keyring, other apps' too.",
+              "anyOf": [
+                {"type": "string", "pattern": "\\S"},
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["why"],
+                  "properties": {
+                    "why": {
+                      "title": "Why",
+                      "description": "The reason people read when they are asked.",
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "need": {
+                      "title": "Need",
+                      "description": "required, the default, or optional.",
+                      "type": "string"
+                    },
+                    "folders": {"title": "Folders", "description": "The folders it takes."},
+                    "ports": {"title": "Ports", "description": "The ports it takes."},
+                    "apps": {"title": "Apps", "description": "The apps it takes."}
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "network": {
+          "title": "network",
+          "description": "The permissions whose names start with network.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "outbound": {
+              "title": "network.outbound",
+              "description": "Connect to the internet and to services on this computer.",
+              "anyOf": [
+                {"type": "string", "pattern": "\\S"},
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["why"],
+                  "properties": {
+                    "why": {
+                      "title": "Why",
+                      "description": "The reason people read when they are asked.",
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "need": {
+                      "title": "Need",
+                      "description": "required, the default, or optional.",
+                      "type": "string"
+                    },
+                    "folders": {"title": "Folders", "description": "The folders it takes."},
+                    "ports": {"title": "Ports", "description": "The ports it takes."},
+                    "apps": {"title": "Apps", "description": "The apps it takes."}
+                  }
+                }
+              ]
+            },
+            "listen": {
+              "title": "network.listen",
+              "description": "Accept connections on these ports.",
+              "anyOf": [
+                {"type": "string", "pattern": "\\S"},
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["why"],
+                  "properties": {
+                    "why": {
+                      "title": "Why",
+                      "description": "The reason people read when they are asked.",
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "need": {
+                      "title": "Need",
+                      "description": "required, the default, or optional.",
+                      "type": "string"
+                    },
+                    "folders": {"title": "Folders", "description": "The folders it takes."},
+                    "ports": {"title": "Ports", "description": "The ports it takes."},
+                    "apps": {"title": "Apps", "description": "The apps it takes."}
+                  }
+                }
+              ]
+            },
+            "local": {
+              "title": "network.local",
+              "description": "Reach devices on your local network and see what discovery finds.",
+              "anyOf": [
+                {"type": "string", "pattern": "\\S"},
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["why"],
+                  "properties": {
+                    "why": {
+                      "title": "Why",
+                      "description": "The reason people read when they are asked.",
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "need": {
+                      "title": "Need",
+                      "description": "required, the default, or optional.",
+                      "type": "string"
+                    },
+                    "folders": {"title": "Folders", "description": "The folders it takes."},
+                    "ports": {"title": "Ports", "description": "The ports it takes."},
+                    "apps": {"title": "Apps", "description": "The apps it takes."}
+                  }
+                }
+              ]
+            },
+            "raw": {
+              "title": "network.raw",
+              "description": "Send raw packets and capture network traffic.",
+              "anyOf": [
+                {"type": "string", "pattern": "\\S"},
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["why"],
+                  "properties": {
+                    "why": {
+                      "title": "Why",
+                      "description": "The reason people read when they are asked.",
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "need": {
+                      "title": "Need",
+                      "description": "required, the default, or optional.",
+                      "type": "string"
+                    },
+                    "folders": {"title": "Folders", "description": "The folders it takes."},
+                    "ports": {"title": "Ports", "description": "The ports it takes."},
+                    "apps": {"title": "Apps", "description": "The apps it takes."}
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "devices": {
+          "title": "devices",
+          "description": "The permissions whose names start with devices.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "serial": {
+              "title": "devices.serial",
+              "description": "Use a serial port or USB serial device.",
+              "anyOf": [
+                {"type": "string", "pattern": "\\S"},
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["why"],
+                  "properties": {
+                    "why": {
+                      "title": "Why",
+                      "description": "The reason people read when they are asked.",
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "need": {
+                      "title": "Need",
+                      "description": "required, the default, or optional.",
+                      "type": "string"
+                    },
+                    "folders": {"title": "Folders", "description": "The folders it takes."},
+                    "ports": {"title": "Ports", "description": "The ports it takes."},
+                    "apps": {"title": "Apps", "description": "The apps it takes."}
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "memory": {
+          "title": "memory",
+          "description": "The permissions whose names start with memory.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "jit": {
+              "title": "memory.jit",
+              "description": "Make machine code as it runs, as JavaScript engines do.",
+              "anyOf": [
+                {"type": "string", "pattern": "\\S"},
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["why"],
+                  "properties": {
+                    "why": {
+                      "title": "Why",
+                      "description": "The reason people read when they are asked.",
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "need": {
+                      "title": "Need",
+                      "description": "required, the default, or optional.",
+                      "type": "string"
+                    },
+                    "folders": {"title": "Folders", "description": "The folders it takes."},
+                    "ports": {"title": "Ports", "description": "The ports it takes."},
+                    "apps": {"title": "Apps", "description": "The apps it takes."}
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "start-at-login": {
+          "title": "start-at-login",
+          "description": "Start when you sign in.",
+          "anyOf": [
+            {"type": "string", "pattern": "\\S"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["why"],
+              "properties": {
+                "why": {
+                  "title": "Why",
+                  "description": "The reason people read when they are asked.",
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "need": {
+                  "title": "Need",
+                  "description": "required, the default, or optional.",
+                  "type": "string"
+                },
+                "folders": {"title": "Folders", "description": "The folders it takes."},
+                "ports": {"title": "Ports", "description": "The ports it takes."},
+                "apps": {"title": "Apps", "description": "The apps it takes."}
+              }
+            }
+          ]
+        },
+        "notifications": {
+          "title": "notifications",
+          "description": "Show notifications.",
+          "anyOf": [
+            {"type": "string", "pattern": "\\S"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["why"],
+              "properties": {
+                "why": {
+                  "title": "Why",
+                  "description": "The reason people read when they are asked.",
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "need": {
+                  "title": "Need",
+                  "description": "required, the default, or optional.",
+                  "type": "string"
+                },
+                "folders": {"title": "Folders", "description": "The folders it takes."},
+                "ports": {"title": "Ports", "description": "The ports it takes."},
+                "apps": {"title": "Apps", "description": "The apps it takes."}
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "critical": {
+                  "title": "notifications.critical",
+                  "description": "Show urgent notifications that come through do not disturb.",
+                  "anyOf": [
+                    {"type": "string", "pattern": "\\S"},
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["why"],
+                      "properties": {
+                        "why": {
+                          "title": "Why",
+                          "description": "The reason people read when they are asked.",
+                          "type": "string",
+                          "pattern": "\\S"
+                        },
+                        "need": {
+                          "title": "Need",
+                          "description": "required, the default, or optional.",
+                          "type": "string"
+                        },
+                        "folders": {"title": "Folders", "description": "The folders it takes."},
+                        "ports": {"title": "Ports", "description": "The ports it takes."},
+                        "apps": {"title": "Apps", "description": "The apps it takes."}
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "display": {
+          "title": "display",
+          "description": "Show windows.",
+          "anyOf": [
+            {"type": "string", "pattern": "\\S"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [],
+              "properties": {
+                "why": {
+                  "title": "Why",
+                  "description": "The reason people read when they are asked.",
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "need": {
+                  "title": "Need",
+                  "description": "required, the default, or optional.",
+                  "type": "string"
+                },
+                "folders": {"title": "Folders", "description": "The folders it takes."},
+                "ports": {"title": "Ports", "description": "The ports it takes."},
+                "apps": {"title": "Apps", "description": "The apps it takes."}
+              }
+            }
+          ]
+        },
+        "clipboard": {
+          "title": "clipboard",
+          "description": "The permissions whose names start with clipboard.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "read": {
+              "title": "clipboard.read",
+              "description": "Read the clipboard while not in front.",
+              "anyOf": [
+                {"type": "string", "pattern": "\\S"},
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["why"],
+                  "properties": {
+                    "why": {
+                      "title": "Why",
+                      "description": "The reason people read when they are asked.",
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "need": {
+                      "title": "Need",
+                      "description": "required, the default, or optional.",
+                      "type": "string"
+                    },
+                    "folders": {"title": "Folders", "description": "The folders it takes."},
+                    "ports": {"title": "Ports", "description": "The ports it takes."},
+                    "apps": {"title": "Apps", "description": "The apps it takes."}
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "screen": {
+          "title": "screen",
+          "description": "The permissions whose names start with screen.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "capture": {
+              "title": "screen.capture",
+              "description": "Ask you to share a window or the screen, which you pick each time.",
+              "anyOf": [
+                {"type": "string", "pattern": "\\S"},
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["why"],
+                  "properties": {
+                    "why": {
+                      "title": "Why",
+                      "description": "The reason people read when they are asked.",
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "need": {
+                      "title": "Need",
+                      "description": "required, the default, or optional.",
+                      "type": "string"
+                    },
+                    "folders": {"title": "Folders", "description": "The folders it takes."},
+                    "ports": {"title": "Ports", "description": "The ports it takes."},
+                    "apps": {"title": "Apps", "description": "The apps it takes."}
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "input": {
+          "title": "input",
+          "description": "The permissions whose names start with input.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "control": {
+              "title": "input.control",
+              "description": "Ask to use your mouse and keys, each time anew.",
+              "anyOf": [
+                {"type": "string", "pattern": "\\S"},
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["why"],
+                  "properties": {
+                    "why": {
+                      "title": "Why",
+                      "description": "The reason people read when they are asked.",
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "need": {
+                      "title": "Need",
+                      "description": "required, the default, or optional.",
+                      "type": "string"
+                    },
+                    "folders": {"title": "Folders", "description": "The folders it takes."},
+                    "ports": {"title": "Ports", "description": "The ports it takes."},
+                    "apps": {"title": "Apps", "description": "The apps it takes."}
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "processes": {
+          "title": "processes",
+          "description": "The permissions whose names start with processes.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "debug": {
+              "title": "processes.debug",
+              "description": "Trace or debug your other programs.",
+              "anyOf": [
+                {"type": "string", "pattern": "\\S"},
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["why"],
+                  "properties": {
+                    "why": {
+                      "title": "Why",
+                      "description": "The reason people read when they are asked.",
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "need": {
+                      "title": "Need",
+                      "description": "required, the default, or optional.",
+                      "type": "string"
+                    },
+                    "folders": {"title": "Folders", "description": "The folders it takes."},
+                    "ports": {"title": "Ports", "description": "The ports it takes."},
+                    "apps": {"title": "Apps", "description": "The apps it takes."}
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "runs-with-your-access": {
+          "title": "runs-with-your-access",
+          "description": "Run with everything you can reach, without a sandbox.",
+          "anyOf": [
+            {"type": "string", "pattern": "\\S"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["why"],
+              "properties": {
+                "why": {
+                  "title": "Why",
+                  "description": "The reason people read when they are asked.",
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "need": {
+                  "title": "Need",
+                  "description": "required, the default, or optional.",
+                  "type": "string"
+                },
+                "folders": {"title": "Folders", "description": "The folders it takes."},
+                "ports": {"title": "Ports", "description": "The ports it takes."},
+                "apps": {"title": "Apps", "description": "The apps it takes."}
+              }
+            }
+          ]
+        },
+        "admin": {
+          "title": "admin",
+          "description": "The permissions whose names start with admin.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "users": {
+              "title": "admin.users",
+              "description": "Administer accounts.",
+              "anyOf": [
+                {"type": "string", "pattern": "\\S"},
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["why"],
+                  "properties": {
+                    "why": {
+                      "title": "Why",
+                      "description": "The reason people read when they are asked.",
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "need": {
+                      "title": "Need",
+                      "description": "required, the default, or optional.",
+                      "type": "string"
+                    },
+                    "folders": {"title": "Folders", "description": "The folders it takes."},
+                    "ports": {"title": "Ports", "description": "The ports it takes."},
+                    "apps": {"title": "Apps", "description": "The apps it takes."}
+                  }
+                }
+              ]
+            },
+            "services": {
+              "title": "admin.services",
+              "description": "Administer services.",
+              "anyOf": [
+                {"type": "string", "pattern": "\\S"},
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["why"],
+                  "properties": {
+                    "why": {
+                      "title": "Why",
+                      "description": "The reason people read when they are asked.",
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "need": {
+                      "title": "Need",
+                      "description": "required, the default, or optional.",
+                      "type": "string"
+                    },
+                    "folders": {"title": "Folders", "description": "The folders it takes."},
+                    "ports": {"title": "Ports", "description": "The ports it takes."},
+                    "apps": {"title": "Apps", "description": "The apps it takes."}
+                  }
+                }
+              ]
+            },
+            "network": {
+              "title": "admin.network",
+              "description": "Administer the network.",
+              "anyOf": [
+                {"type": "string", "pattern": "\\S"},
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["why"],
+                  "properties": {
+                    "why": {
+                      "title": "Why",
+                      "description": "The reason people read when they are asked.",
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "need": {
+                      "title": "Need",
+                      "description": "required, the default, or optional.",
+                      "type": "string"
+                    },
+                    "folders": {"title": "Folders", "description": "The folders it takes."},
+                    "ports": {"title": "Ports", "description": "The ports it takes."},
+                    "apps": {"title": "Apps", "description": "The apps it takes."}
+                  }
+                }
+              ]
+            },
+            "firewall": {
+              "title": "admin.firewall",
+              "description": "Administer the firewall.",
+              "anyOf": [
+                {"type": "string", "pattern": "\\S"},
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["why"],
+                  "properties": {
+                    "why": {
+                      "title": "Why",
+                      "description": "The reason people read when they are asked.",
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "need": {
+                      "title": "Need",
+                      "description": "required, the default, or optional.",
+                      "type": "string"
+                    },
+                    "folders": {"title": "Folders", "description": "The folders it takes."},
+                    "ports": {"title": "Ports", "description": "The ports it takes."},
+                    "apps": {"title": "Apps", "description": "The apps it takes."}
+                  }
+                }
+              ]
+            },
+            "storage": {
+              "title": "admin.storage",
+              "description": "Administer disks and volumes.",
+              "anyOf": [
+                {"type": "string", "pattern": "\\S"},
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["why"],
+                  "properties": {
+                    "why": {
+                      "title": "Why",
+                      "description": "The reason people read when they are asked.",
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "need": {
+                      "title": "Need",
+                      "description": "required, the default, or optional.",
+                      "type": "string"
+                    },
+                    "folders": {"title": "Folders", "description": "The folders it takes."},
+                    "ports": {"title": "Ports", "description": "The ports it takes."},
+                    "apps": {"title": "Apps", "description": "The apps it takes."}
+                  }
+                }
+              ]
+            },
+            "updates": {
+              "title": "admin.updates",
+              "description": "Administer updates.",
+              "anyOf": [
+                {"type": "string", "pattern": "\\S"},
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["why"],
+                  "properties": {
+                    "why": {
+                      "title": "Why",
+                      "description": "The reason people read when they are asked.",
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "need": {
+                      "title": "Need",
+                      "description": "required, the default, or optional.",
+                      "type": "string"
+                    },
+                    "folders": {"title": "Folders", "description": "The folders it takes."},
+                    "ports": {"title": "Ports", "description": "The ports it takes."},
+                    "apps": {"title": "Apps", "description": "The apps it takes."}
+                  }
+                }
+              ]
+            },
+            "apps": {
+              "title": "admin.apps",
+              "description": "Administer apps for everyone.",
+              "anyOf": [
+                {"type": "string", "pattern": "\\S"},
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["why"],
+                  "properties": {
+                    "why": {
+                      "title": "Why",
+                      "description": "The reason people read when they are asked.",
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "need": {
+                      "title": "Need",
+                      "description": "required, the default, or optional.",
+                      "type": "string"
+                    },
+                    "folders": {"title": "Folders", "description": "The folders it takes."},
+                    "ports": {"title": "Ports", "description": "The ports it takes."},
+                    "apps": {"title": "Apps", "description": "The apps it takes."}
+                  }
+                }
+              ]
+            },
+            "logs": {
+              "title": "admin.logs",
+              "description": "Read the logs.",
+              "anyOf": [
+                {"type": "string", "pattern": "\\S"},
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["why"],
+                  "properties": {
+                    "why": {
+                      "title": "Why",
+                      "description": "The reason people read when they are asked.",
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "need": {
+                      "title": "Need",
+                      "description": "required, the default, or optional.",
+                      "type": "string"
+                    },
+                    "folders": {"title": "Folders", "description": "The folders it takes."},
+                    "ports": {"title": "Ports", "description": "The ports it takes."},
+                    "apps": {"title": "Apps", "description": "The apps it takes."}
+                  }
+                }
+              ]
+            },
+            "settings": {
+              "title": "admin.settings",
+              "description": "Change the system's settings.",
+              "anyOf": [
+                {"type": "string", "pattern": "\\S"},
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["why"],
+                  "properties": {
+                    "why": {
+                      "title": "Why",
+                      "description": "The reason people read when they are asked.",
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "need": {
+                      "title": "Need",
+                      "description": "required, the default, or optional.",
+                      "type": "string"
+                    },
+                    "folders": {"title": "Folders", "description": "The folders it takes."},
+                    "ports": {"title": "Ports", "description": "The ports it takes."},
+                    "apps": {"title": "Apps", "description": "The apps it takes."}
+                  }
+                }
+              ]
+            },
+            "power": {
+              "title": "admin.power",
+              "description": "Shut down and restart the computer.",
+              "anyOf": [
+                {"type": "string", "pattern": "\\S"},
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["why"],
+                  "properties": {
+                    "why": {
+                      "title": "Why",
+                      "description": "The reason people read when they are asked.",
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "need": {
+                      "title": "Need",
+                      "description": "required, the default, or optional.",
+                      "type": "string"
+                    },
+                    "folders": {"title": "Folders", "description": "The folders it takes."},
+                    "ports": {"title": "Ports", "description": "The ports it takes."},
+                    "apps": {"title": "Apps", "description": "The apps it takes."}
+                  }
+                }
+              ]
+            },
+            "printers": {
+              "title": "admin.printers",
+              "description": "Administer printers.",
+              "anyOf": [
+                {"type": "string", "pattern": "\\S"},
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["why"],
+                  "properties": {
+                    "why": {
+                      "title": "Why",
+                      "description": "The reason people read when they are asked.",
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "need": {
+                      "title": "Need",
+                      "description": "required, the default, or optional.",
+                      "type": "string"
+                    },
+                    "folders": {"title": "Folders", "description": "The folders it takes."},
+                    "ports": {"title": "Ports", "description": "The ports it takes."},
+                    "apps": {"title": "Apps", "description": "The apps it takes."}
+                  }
+                }
+              ]
+            },
+            "hardware": {
+              "title": "admin.hardware",
+              "description": "Drive the computer's fans, LEDs and lights.",
+              "anyOf": [
+                {"type": "string", "pattern": "\\S"},
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["why"],
+                  "properties": {
+                    "why": {
+                      "title": "Why",
+                      "description": "The reason people read when they are asked.",
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "need": {
+                      "title": "Need",
+                      "description": "required, the default, or optional.",
+                      "type": "string"
+                    },
+                    "folders": {"title": "Folders", "description": "The folders it takes."},
+                    "ports": {"title": "Ports", "description": "The ports it takes."},
+                    "apps": {"title": "Apps", "description": "The apps it takes."}
+                  }
+                }
+              ]
+            },
+            "time": {
+              "title": "admin.time",
+              "description": "Set the computer's clock.",
+              "anyOf": [
+                {"type": "string", "pattern": "\\S"},
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["why"],
+                  "properties": {
+                    "why": {
+                      "title": "Why",
+                      "description": "The reason people read when they are asked.",
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "need": {
+                      "title": "Need",
+                      "description": "required, the default, or optional.",
+                      "type": "string"
+                    },
+                    "folders": {"title": "Folders", "description": "The folders it takes."},
+                    "ports": {"title": "Ports", "description": "The ports it takes."},
+                    "apps": {"title": "Apps", "description": "The apps it takes."}
+                  }
+                }
+              ]
+            },
+            "users-files": {
+              "title": "admin.users-files",
+              "description": "Reach every person's files.",
+              "anyOf": [
+                {"type": "string", "pattern": "\\S"},
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["why"],
+                  "properties": {
+                    "why": {
+                      "title": "Why",
+                      "description": "The reason people read when they are asked.",
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "need": {
+                      "title": "Need",
+                      "description": "required, the default, or optional.",
+                      "type": "string"
+                    },
+                    "folders": {"title": "Folders", "description": "The folders it takes."},
+                    "ports": {"title": "Ports", "description": "The ports it takes."},
+                    "apps": {"title": "Apps", "description": "The apps it takes."}
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "files.folder": {
+          "title": "files.folder",
+          "description": "Use these folders of yours.",
+          "anyOf": [
+            {"type": "string", "pattern": "\\S"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["why"],
+              "properties": {
+                "why": {
+                  "title": "Why",
+                  "description": "The reason people read when they are asked.",
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "need": {
+                  "title": "Need",
+                  "description": "required, the default, or optional.",
+                  "type": "string"
+                },
+                "folders": {"title": "Folders", "description": "The folders it takes."},
+                "ports": {"title": "Ports", "description": "The ports it takes."},
+                "apps": {"title": "Apps", "description": "The apps it takes."}
+              }
+            }
+          ]
+        },
+        "files.volumes": {
+          "title": "files.volumes",
+          "description": "Use drives you plug in.",
+          "anyOf": [
+            {"type": "string", "pattern": "\\S"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["why"],
+              "properties": {
+                "why": {
+                  "title": "Why",
+                  "description": "The reason people read when they are asked.",
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "need": {
+                  "title": "Need",
+                  "description": "required, the default, or optional.",
+                  "type": "string"
+                },
+                "folders": {"title": "Folders", "description": "The folders it takes."},
+                "ports": {"title": "Ports", "description": "The ports it takes."},
+                "apps": {"title": "Apps", "description": "The apps it takes."}
+              }
+            }
+          ]
+        },
+        "files.shared": {
+          "title": "files.shared",
+          "description": "Use these folders of /shared.",
+          "anyOf": [
+            {"type": "string", "pattern": "\\S"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["why"],
+              "properties": {
+                "why": {
+                  "title": "Why",
+                  "description": "The reason people read when they are asked.",
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "need": {
+                  "title": "Need",
+                  "description": "required, the default, or optional.",
+                  "type": "string"
+                },
+                "folders": {"title": "Folders", "description": "The folders it takes."},
+                "ports": {"title": "Ports", "description": "The ports it takes."},
+                "apps": {"title": "Apps", "description": "The apps it takes."}
+              }
+            }
+          ]
+        },
+        "files.home": {
+          "title": "files.home",
+          "description": "Use all of your files, and can change what starts with your terminal.",
+          "anyOf": [
+            {"type": "string", "pattern": "\\S"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["why"],
+              "properties": {
+                "why": {
+                  "title": "Why",
+                  "description": "The reason people read when they are asked.",
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "need": {
+                  "title": "Need",
+                  "description": "required, the default, or optional.",
+                  "type": "string"
+                },
+                "folders": {"title": "Folders", "description": "The folders it takes."},
+                "ports": {"title": "Ports", "description": "The ports it takes."},
+                "apps": {"title": "Apps", "description": "The apps it takes."}
+              }
+            }
+          ]
+        },
+        "files.app-data": {
+          "title": "files.app-data",
+          "description": "Read these other apps' private data.",
+          "anyOf": [
+            {"type": "string", "pattern": "\\S"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["why"],
+              "properties": {
+                "why": {
+                  "title": "Why",
+                  "description": "The reason people read when they are asked.",
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "need": {
+                  "title": "Need",
+                  "description": "required, the default, or optional.",
+                  "type": "string"
+                },
+                "folders": {"title": "Folders", "description": "The folders it takes."},
+                "ports": {"title": "Ports", "description": "The ports it takes."},
+                "apps": {"title": "Apps", "description": "The apps it takes."}
+              }
+            }
+          ]
+        },
+        "keyring.shared": {
+          "title": "keyring.shared",
+          "description": "Use every secret in your keyring, other apps' too.",
+          "anyOf": [
+            {"type": "string", "pattern": "\\S"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["why"],
+              "properties": {
+                "why": {
+                  "title": "Why",
+                  "description": "The reason people read when they are asked.",
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "need": {
+                  "title": "Need",
+                  "description": "required, the default, or optional.",
+                  "type": "string"
+                },
+                "folders": {"title": "Folders", "description": "The folders it takes."},
+                "ports": {"title": "Ports", "description": "The ports it takes."},
+                "apps": {"title": "Apps", "description": "The apps it takes."}
+              }
+            }
+          ]
+        },
+        "network.outbound": {
+          "title": "network.outbound",
+          "description": "Connect to the internet and to services on this computer.",
+          "anyOf": [
+            {"type": "string", "pattern": "\\S"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["why"],
+              "properties": {
+                "why": {
+                  "title": "Why",
+                  "description": "The reason people read when they are asked.",
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "need": {
+                  "title": "Need",
+                  "description": "required, the default, or optional.",
+                  "type": "string"
+                },
+                "folders": {"title": "Folders", "description": "The folders it takes."},
+                "ports": {"title": "Ports", "description": "The ports it takes."},
+                "apps": {"title": "Apps", "description": "The apps it takes."}
+              }
+            }
+          ]
+        },
+        "network.listen": {
+          "title": "network.listen",
+          "description": "Accept connections on these ports.",
+          "anyOf": [
+            {"type": "string", "pattern": "\\S"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["why"],
+              "properties": {
+                "why": {
+                  "title": "Why",
+                  "description": "The reason people read when they are asked.",
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "need": {
+                  "title": "Need",
+                  "description": "required, the default, or optional.",
+                  "type": "string"
+                },
+                "folders": {"title": "Folders", "description": "The folders it takes."},
+                "ports": {"title": "Ports", "description": "The ports it takes."},
+                "apps": {"title": "Apps", "description": "The apps it takes."}
+              }
+            }
+          ]
+        },
+        "network.local": {
+          "title": "network.local",
+          "description": "Reach devices on your local network and see what discovery finds.",
+          "anyOf": [
+            {"type": "string", "pattern": "\\S"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["why"],
+              "properties": {
+                "why": {
+                  "title": "Why",
+                  "description": "The reason people read when they are asked.",
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "need": {
+                  "title": "Need",
+                  "description": "required, the default, or optional.",
+                  "type": "string"
+                },
+                "folders": {"title": "Folders", "description": "The folders it takes."},
+                "ports": {"title": "Ports", "description": "The ports it takes."},
+                "apps": {"title": "Apps", "description": "The apps it takes."}
+              }
+            }
+          ]
+        },
+        "network.raw": {
+          "title": "network.raw",
+          "description": "Send raw packets and capture network traffic.",
+          "anyOf": [
+            {"type": "string", "pattern": "\\S"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["why"],
+              "properties": {
+                "why": {
+                  "title": "Why",
+                  "description": "The reason people read when they are asked.",
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "need": {
+                  "title": "Need",
+                  "description": "required, the default, or optional.",
+                  "type": "string"
+                },
+                "folders": {"title": "Folders", "description": "The folders it takes."},
+                "ports": {"title": "Ports", "description": "The ports it takes."},
+                "apps": {"title": "Apps", "description": "The apps it takes."}
+              }
+            }
+          ]
+        },
+        "devices.serial": {
+          "title": "devices.serial",
+          "description": "Use a serial port or USB serial device.",
+          "anyOf": [
+            {"type": "string", "pattern": "\\S"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["why"],
+              "properties": {
+                "why": {
+                  "title": "Why",
+                  "description": "The reason people read when they are asked.",
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "need": {
+                  "title": "Need",
+                  "description": "required, the default, or optional.",
+                  "type": "string"
+                },
+                "folders": {"title": "Folders", "description": "The folders it takes."},
+                "ports": {"title": "Ports", "description": "The ports it takes."},
+                "apps": {"title": "Apps", "description": "The apps it takes."}
+              }
+            }
+          ]
+        },
+        "memory.jit": {
+          "title": "memory.jit",
+          "description": "Make machine code as it runs, as JavaScript engines do.",
+          "anyOf": [
+            {"type": "string", "pattern": "\\S"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["why"],
+              "properties": {
+                "why": {
+                  "title": "Why",
+                  "description": "The reason people read when they are asked.",
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "need": {
+                  "title": "Need",
+                  "description": "required, the default, or optional.",
+                  "type": "string"
+                },
+                "folders": {"title": "Folders", "description": "The folders it takes."},
+                "ports": {"title": "Ports", "description": "The ports it takes."},
+                "apps": {"title": "Apps", "description": "The apps it takes."}
+              }
+            }
+          ]
+        },
+        "notifications.critical": {
+          "title": "notifications.critical",
+          "description": "Show urgent notifications that come through do not disturb.",
+          "anyOf": [
+            {"type": "string", "pattern": "\\S"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["why"],
+              "properties": {
+                "why": {
+                  "title": "Why",
+                  "description": "The reason people read when they are asked.",
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "need": {
+                  "title": "Need",
+                  "description": "required, the default, or optional.",
+                  "type": "string"
+                },
+                "folders": {"title": "Folders", "description": "The folders it takes."},
+                "ports": {"title": "Ports", "description": "The ports it takes."},
+                "apps": {"title": "Apps", "description": "The apps it takes."}
+              }
+            }
+          ]
+        },
+        "clipboard.read": {
+          "title": "clipboard.read",
+          "description": "Read the clipboard while not in front.",
+          "anyOf": [
+            {"type": "string", "pattern": "\\S"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["why"],
+              "properties": {
+                "why": {
+                  "title": "Why",
+                  "description": "The reason people read when they are asked.",
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "need": {
+                  "title": "Need",
+                  "description": "required, the default, or optional.",
+                  "type": "string"
+                },
+                "folders": {"title": "Folders", "description": "The folders it takes."},
+                "ports": {"title": "Ports", "description": "The ports it takes."},
+                "apps": {"title": "Apps", "description": "The apps it takes."}
+              }
+            }
+          ]
+        },
+        "screen.capture": {
+          "title": "screen.capture",
+          "description": "Ask you to share a window or the screen, which you pick each time.",
+          "anyOf": [
+            {"type": "string", "pattern": "\\S"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["why"],
+              "properties": {
+                "why": {
+                  "title": "Why",
+                  "description": "The reason people read when they are asked.",
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "need": {
+                  "title": "Need",
+                  "description": "required, the default, or optional.",
+                  "type": "string"
+                },
+                "folders": {"title": "Folders", "description": "The folders it takes."},
+                "ports": {"title": "Ports", "description": "The ports it takes."},
+                "apps": {"title": "Apps", "description": "The apps it takes."}
+              }
+            }
+          ]
+        },
+        "input.control": {
+          "title": "input.control",
+          "description": "Ask to use your mouse and keys, each time anew.",
+          "anyOf": [
+            {"type": "string", "pattern": "\\S"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["why"],
+              "properties": {
+                "why": {
+                  "title": "Why",
+                  "description": "The reason people read when they are asked.",
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "need": {
+                  "title": "Need",
+                  "description": "required, the default, or optional.",
+                  "type": "string"
+                },
+                "folders": {"title": "Folders", "description": "The folders it takes."},
+                "ports": {"title": "Ports", "description": "The ports it takes."},
+                "apps": {"title": "Apps", "description": "The apps it takes."}
+              }
+            }
+          ]
+        },
+        "processes.debug": {
+          "title": "processes.debug",
+          "description": "Trace or debug your other programs.",
+          "anyOf": [
+            {"type": "string", "pattern": "\\S"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["why"],
+              "properties": {
+                "why": {
+                  "title": "Why",
+                  "description": "The reason people read when they are asked.",
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "need": {
+                  "title": "Need",
+                  "description": "required, the default, or optional.",
+                  "type": "string"
+                },
+                "folders": {"title": "Folders", "description": "The folders it takes."},
+                "ports": {"title": "Ports", "description": "The ports it takes."},
+                "apps": {"title": "Apps", "description": "The apps it takes."}
+              }
+            }
+          ]
+        },
+        "admin.users": {
+          "title": "admin.users",
+          "description": "Administer accounts.",
+          "anyOf": [
+            {"type": "string", "pattern": "\\S"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["why"],
+              "properties": {
+                "why": {
+                  "title": "Why",
+                  "description": "The reason people read when they are asked.",
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "need": {
+                  "title": "Need",
+                  "description": "required, the default, or optional.",
+                  "type": "string"
+                },
+                "folders": {"title": "Folders", "description": "The folders it takes."},
+                "ports": {"title": "Ports", "description": "The ports it takes."},
+                "apps": {"title": "Apps", "description": "The apps it takes."}
+              }
+            }
+          ]
+        },
+        "admin.services": {
+          "title": "admin.services",
+          "description": "Administer services.",
+          "anyOf": [
+            {"type": "string", "pattern": "\\S"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["why"],
+              "properties": {
+                "why": {
+                  "title": "Why",
+                  "description": "The reason people read when they are asked.",
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "need": {
+                  "title": "Need",
+                  "description": "required, the default, or optional.",
+                  "type": "string"
+                },
+                "folders": {"title": "Folders", "description": "The folders it takes."},
+                "ports": {"title": "Ports", "description": "The ports it takes."},
+                "apps": {"title": "Apps", "description": "The apps it takes."}
+              }
+            }
+          ]
+        },
+        "admin.network": {
+          "title": "admin.network",
+          "description": "Administer the network.",
+          "anyOf": [
+            {"type": "string", "pattern": "\\S"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["why"],
+              "properties": {
+                "why": {
+                  "title": "Why",
+                  "description": "The reason people read when they are asked.",
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "need": {
+                  "title": "Need",
+                  "description": "required, the default, or optional.",
+                  "type": "string"
+                },
+                "folders": {"title": "Folders", "description": "The folders it takes."},
+                "ports": {"title": "Ports", "description": "The ports it takes."},
+                "apps": {"title": "Apps", "description": "The apps it takes."}
+              }
+            }
+          ]
+        },
+        "admin.firewall": {
+          "title": "admin.firewall",
+          "description": "Administer the firewall.",
+          "anyOf": [
+            {"type": "string", "pattern": "\\S"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["why"],
+              "properties": {
+                "why": {
+                  "title": "Why",
+                  "description": "The reason people read when they are asked.",
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "need": {
+                  "title": "Need",
+                  "description": "required, the default, or optional.",
+                  "type": "string"
+                },
+                "folders": {"title": "Folders", "description": "The folders it takes."},
+                "ports": {"title": "Ports", "description": "The ports it takes."},
+                "apps": {"title": "Apps", "description": "The apps it takes."}
+              }
+            }
+          ]
+        },
+        "admin.storage": {
+          "title": "admin.storage",
+          "description": "Administer disks and volumes.",
+          "anyOf": [
+            {"type": "string", "pattern": "\\S"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["why"],
+              "properties": {
+                "why": {
+                  "title": "Why",
+                  "description": "The reason people read when they are asked.",
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "need": {
+                  "title": "Need",
+                  "description": "required, the default, or optional.",
+                  "type": "string"
+                },
+                "folders": {"title": "Folders", "description": "The folders it takes."},
+                "ports": {"title": "Ports", "description": "The ports it takes."},
+                "apps": {"title": "Apps", "description": "The apps it takes."}
+              }
+            }
+          ]
+        },
+        "admin.updates": {
+          "title": "admin.updates",
+          "description": "Administer updates.",
+          "anyOf": [
+            {"type": "string", "pattern": "\\S"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["why"],
+              "properties": {
+                "why": {
+                  "title": "Why",
+                  "description": "The reason people read when they are asked.",
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "need": {
+                  "title": "Need",
+                  "description": "required, the default, or optional.",
+                  "type": "string"
+                },
+                "folders": {"title": "Folders", "description": "The folders it takes."},
+                "ports": {"title": "Ports", "description": "The ports it takes."},
+                "apps": {"title": "Apps", "description": "The apps it takes."}
+              }
+            }
+          ]
+        },
+        "admin.apps": {
+          "title": "admin.apps",
+          "description": "Administer apps for everyone.",
+          "anyOf": [
+            {"type": "string", "pattern": "\\S"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["why"],
+              "properties": {
+                "why": {
+                  "title": "Why",
+                  "description": "The reason people read when they are asked.",
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "need": {
+                  "title": "Need",
+                  "description": "required, the default, or optional.",
+                  "type": "string"
+                },
+                "folders": {"title": "Folders", "description": "The folders it takes."},
+                "ports": {"title": "Ports", "description": "The ports it takes."},
+                "apps": {"title": "Apps", "description": "The apps it takes."}
+              }
+            }
+          ]
+        },
+        "admin.logs": {
+          "title": "admin.logs",
+          "description": "Read the logs.",
+          "anyOf": [
+            {"type": "string", "pattern": "\\S"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["why"],
+              "properties": {
+                "why": {
+                  "title": "Why",
+                  "description": "The reason people read when they are asked.",
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "need": {
+                  "title": "Need",
+                  "description": "required, the default, or optional.",
+                  "type": "string"
+                },
+                "folders": {"title": "Folders", "description": "The folders it takes."},
+                "ports": {"title": "Ports", "description": "The ports it takes."},
+                "apps": {"title": "Apps", "description": "The apps it takes."}
+              }
+            }
+          ]
+        },
+        "admin.settings": {
+          "title": "admin.settings",
+          "description": "Change the system's settings.",
+          "anyOf": [
+            {"type": "string", "pattern": "\\S"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["why"],
+              "properties": {
+                "why": {
+                  "title": "Why",
+                  "description": "The reason people read when they are asked.",
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "need": {
+                  "title": "Need",
+                  "description": "required, the default, or optional.",
+                  "type": "string"
+                },
+                "folders": {"title": "Folders", "description": "The folders it takes."},
+                "ports": {"title": "Ports", "description": "The ports it takes."},
+                "apps": {"title": "Apps", "description": "The apps it takes."}
+              }
+            }
+          ]
+        },
+        "admin.power": {
+          "title": "admin.power",
+          "description": "Shut down and restart the computer.",
+          "anyOf": [
+            {"type": "string", "pattern": "\\S"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["why"],
+              "properties": {
+                "why": {
+                  "title": "Why",
+                  "description": "The reason people read when they are asked.",
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "need": {
+                  "title": "Need",
+                  "description": "required, the default, or optional.",
+                  "type": "string"
+                },
+                "folders": {"title": "Folders", "description": "The folders it takes."},
+                "ports": {"title": "Ports", "description": "The ports it takes."},
+                "apps": {"title": "Apps", "description": "The apps it takes."}
+              }
+            }
+          ]
+        },
+        "admin.printers": {
+          "title": "admin.printers",
+          "description": "Administer printers.",
+          "anyOf": [
+            {"type": "string", "pattern": "\\S"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["why"],
+              "properties": {
+                "why": {
+                  "title": "Why",
+                  "description": "The reason people read when they are asked.",
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "need": {
+                  "title": "Need",
+                  "description": "required, the default, or optional.",
+                  "type": "string"
+                },
+                "folders": {"title": "Folders", "description": "The folders it takes."},
+                "ports": {"title": "Ports", "description": "The ports it takes."},
+                "apps": {"title": "Apps", "description": "The apps it takes."}
+              }
+            }
+          ]
+        },
+        "admin.hardware": {
+          "title": "admin.hardware",
+          "description": "Drive the computer's fans, LEDs and lights.",
+          "anyOf": [
+            {"type": "string", "pattern": "\\S"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["why"],
+              "properties": {
+                "why": {
+                  "title": "Why",
+                  "description": "The reason people read when they are asked.",
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "need": {
+                  "title": "Need",
+                  "description": "required, the default, or optional.",
+                  "type": "string"
+                },
+                "folders": {"title": "Folders", "description": "The folders it takes."},
+                "ports": {"title": "Ports", "description": "The ports it takes."},
+                "apps": {"title": "Apps", "description": "The apps it takes."}
+              }
+            }
+          ]
+        },
+        "admin.time": {
+          "title": "admin.time",
+          "description": "Set the computer's clock.",
+          "anyOf": [
+            {"type": "string", "pattern": "\\S"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["why"],
+              "properties": {
+                "why": {
+                  "title": "Why",
+                  "description": "The reason people read when they are asked.",
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "need": {
+                  "title": "Need",
+                  "description": "required, the default, or optional.",
+                  "type": "string"
+                },
+                "folders": {"title": "Folders", "description": "The folders it takes."},
+                "ports": {"title": "Ports", "description": "The ports it takes."},
+                "apps": {"title": "Apps", "description": "The apps it takes."}
+              }
+            }
+          ]
+        },
+        "admin.users-files": {
+          "title": "admin.users-files",
+          "description": "Reach every person's files.",
+          "anyOf": [
+            {"type": "string", "pattern": "\\S"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["why"],
+              "properties": {
+                "why": {
+                  "title": "Why",
+                  "description": "The reason people read when they are asked.",
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "need": {
+                  "title": "Need",
+                  "description": "required, the default, or optional.",
+                  "type": "string"
+                },
+                "folders": {"title": "Folders", "description": "The folders it takes."},
+                "ports": {"title": "Ports", "description": "The ports it takes."},
+                "apps": {"title": "Apps", "description": "The apps it takes."}
+              }
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "data": {
+      "title": "Data",
+      "description": "What the app keeps.",
+      "type": "object",
+      "properties": {
+        "settings": {
+          "title": "Settings",
+          "description": "Whether the app keeps settings.",
+          "type": "boolean"
+        },
+        "data": {"title": "Data", "description": "Whether it keeps data.", "type": "boolean"},
+        "cache": {"title": "Cache", "description": "Whether it keeps a cache.", "type": "boolean"},
+        "skip_in_backup": {
+          "title": "Skip in backup",
+          "description": "Folders of its data that can be made again.",
+          "type": "array",
+          "items": {"type": "string"}
+        }
+      },
+      "additionalProperties": false
+    },
+    "arguments_reach_data": {
+      "title": "Arguments reach data",
+      "description": "Whether what the app is run with can run code or reach its data.",
+      "type": "boolean"
+    },
+    "commands": {
+      "title": "Commands",
+      "description": "The commands a command adds, each with how it runs.",
+      "type": "object",
+      "additionalProperties": {
+        "title": "How it runs",
+        "description": "sandbox or your-access, or a table with runs_with.",
+        "anyOf": [
+          {"type": "string"},
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "runs_with": {"title": "Runs with", "description": "sandbox or your-access.", "type": "string"}
+            }
+          }
+        ]
+      }
+    },
+    "service": {
+      "title": "Service",
+      "description": "How a service runs: the settings manifest.json(5) gives a service.",
+      "type": "object",
+      "properties": {
+        "name": {"title": "Name", "description": "The service's name. The bundle's program without it."},
+        "arguments": {
+          "title": "Arguments",
+          "description": "The arguments the service's program is run with."
+        },
+        "environment": {
+          "title": "Environment",
+          "description": "More of its environment, a variable a line, such as TZ = \"UTC\"."
+        },
+        "account": {
+          "title": "Account",
+          "description": "The account it runs as, not root's; root's when left out."
+        },
+        "restart": {
+          "title": "Restart",
+          "description": "When it is started again after it ends: always (the default), only after a failure, or never."
+        },
+        "limits": {"title": "Limits", "description": "What the service's resource domain may use."},
+        "secrets": {
+          "title": "Secrets",
+          "description": "The names of its secrets, such as a password, set with service secret set."
+        },
+        "start": {
+          "title": "Start",
+          "description": "When Spark starts it: at boot (the default), or at the first connection to one of its sockets."
+        },
+        "sockets": {
+          "title": "Sockets",
+          "description": "The sockets Spark makes and holds for it, at most 16."
+        },
+        "stop": {"title": "Stop", "description": "How it is asked to stop. Needs service_version 2."},
+        "backup": {
+          "title": "Around backups",
+          "description": "What it runs as the snapshots for backups are made."
+        },
+        "needs": {
+          "title": "Needs",
+          "description": "The interfaces that must be up before it starts, such as interface/1."
+        },
+        "requires": {
+          "title": "Requires",
+          "description": "Services started first, which must be ready for this one to start. Needs service_version 2."
+        },
+        "wants": {
+          "title": "Wants",
+          "description": "Services started first, waited for until ready or stopped. Needs service_version 2."
+        },
+        "after": {
+          "title": "Starts after",
+          "description": "Services this one starts after when they start too. Needs service_version 2."
+        },
+        "give_up_after": {
+          "title": "Give up after",
+          "description": "Failed starts in a row after which it is marked failed; 0, the default, for never. Needs service_version 2."
+        },
+        "ready": {
+          "title": "Ready",
+          "description": "When it is ready for the services that wait for it. Needs service_version 2."
+        },
+        "health": {
+          "title": "Health check",
+          "description": "A command run every so often while it runs, which passes by exiting with 0. Needs service_version 2."
+        },
+        "timer": {
+          "title": "Timer",
+          "description": "Times at which the service is started. Needs \"at\" or \"every\"."
+        },
+        "logs": {
+          "title": "Log files",
+          "description": "Files it writes that are turned over, so that they do not grow for good."
+        }
+      },
+      "additionalProperties": false
+    },
+    "files": {
+      "title": "Files",
+      "description": "What goes into the bundle besides the program.",
+      "type": "object",
+      "properties": {
+        "folders": {
+          "title": "Folders",
+          "description": "Folders of the project that go into the bundle as they are, such as sounds.",
+          "type": "array",
+          "items": {"type": "string", "minLength": 1, "pattern": "^[^/\\\\][^\\\\]*$"}
+        }
+      },
+      "additionalProperties": false
+    },
+    "fonts": {
+      "title": "Fonts",
+      "description": "Fonts that every program on the computer can set text in, for a bundle of the kind files that holds nothing else.",
+      "type": "object",
+      "required": ["folder"],
+      "properties": {
+        "folder": {
+          "title": "Folder",
+          "description": "The project's folder with the .ttf, .otf and .ttc files and their licenses as .txt files.",
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[^/\\\\][^\\\\]*$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "opens": {"title": "Opens", "description": "The kinds of files and links the app opens."},
+    "types": {
+      "title": "Types",
+      "description": "The kinds of files the app brings that the system does not know."
+    },
+    "settings": {
+      "title": "Settings",
+      "description": "The app's own pages in Settings.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "title"],
+        "properties": {
+          "id": {"title": "ID", "description": "The page's ID, one word.", "type": "string"},
+          "title": {"title": "Title", "description": "The page's title, in English.", "type": "string"},
+          "icon": {"title": "Icon", "description": "The name of an icon of the system's set.", "type": "string"},
+          "model": {
+            "title": "Model",
+            "description": "The name of the file of the settings the page shows, which an app with one need not say.",
+            "type": "string"
+          },
+          "keys": {
+            "title": "Keys",
+            "description": "The page's rows in order: a setting's key, a heading after #, or the ID of a command that a button opens the app at.",
+            "type": "array",
+            "items": {"type": "string"}
+          },
+          "steps": {
+            "title": "Steps",
+            "description": "What one press changes a number by, where that is not 1.",
+            "type": "object",
+            "additionalProperties": {"type": "number"}
+          },
+          "search": {
+            "title": "Search",
+            "description": "Other words the page is found by.",
+            "type": "array",
+            "items": {"type": "string"}
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "file_actions": {"title": "File actions", "description": "Lines the app adds to the menu of files."},
+    "start": {"title": "Start", "description": "That the app can start when the person signs in."},
+    "search": {"title": "Search", "description": "That the app answers in the search."},
+    "notices": {"title": "Notices", "description": "The app's kinds of notices."},
+    "shortcuts": {"title": "Shortcuts", "description": "The keys the app asks to have everywhere."},
+    "actions": {
+      "title": "Actions",
+      "description": "What the app offers AI clients that no command says.",
+      "type": "object",
+      "properties": {
+        "description": {
+          "title": "Description",
+          "description": "What the app offers, for the card that grants it.",
+          "type": "string"
+        },
+        "kinds": {
+          "title": "Kinds",
+          "description": "The kinds of app it is.",
+          "type": "array",
+          "items": {"type": "string"}
+        },
+        "client": {
+          "title": "Clients",
+          "description": "The programs of the bundle that act as AI clients.",
+          "type": "array",
+          "items": {"type": "string"}
+        }
+      },
+      "additionalProperties": false
+    },
+    "provides": {"title": "Provides", "description": "The interfaces the app offers other bundles."},
+    "uses": {"title": "Uses", "description": "The interfaces of other bundles that the app uses."},
+    "update": {"title": "Update", "description": "Where the app's own update feed is."},
+    "publish": {
+      "title": "Publish",
+      "description": "Where dukovo publish puts the app. The app updates from there, so update has no place beside it.",
+      "type": "object",
+      "properties": {
+        "to": {
+          "title": "To",
+          "description": "github, for the releases and the site of the project's repository there, or the path of a folder that a web server serves, such as ../site/notes.",
+          "type": "string",
+          "pattern": "^github$|[/\\\\]"
+        },
+        "address": {
+          "title": "Address",
+          "description": "Where people find the app: its page, the file they install and the feed their computers update from.",
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "key": {
+          "title": "Key",
+          "description": "The public half of the key that signs the app and every version after.",
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "page": {
+          "title": "Page",
+          "description": "Whether a page of the app is made. False for a site that has one.",
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false,
+      "required": ["to", "address", "key"]
+    }
+  },
+  "additionalProperties": false,
+  "required": ["id", "name"],
+  "allOf": [
+    {
+      "if": {"not": {"required": ["kind"], "properties": {"kind": {"const": "files"}}}},
+      "then": {"required": ["icon"]}
+    },
+    {"not": {"required": ["update", "publish"]}},
+    {
+      "if": {"required": ["kind"], "not": {"properties": {"kind": {"const": "app"}}}},
+      "then": {"not": {"required": ["app"]}}
+    },
+    {
+      "if": {"not": {"required": ["kind"], "properties": {"kind": {"const": "command"}}}},
+      "then": {"not": {"required": ["commands"]}}
+    },
+    {
+      "if": {"not": {"required": ["kind"], "properties": {"kind": {"const": "service"}}}},
+      "then": {"not": {"required": ["service"]}}
+    }
+  ]
+}

@@ -30,19 +30,23 @@
 //! render thread takes them), `access` (its tree for the screen reader),
 //! `seat` (the keyboard), `pointer`, `pointer_lock` (the pointer held for a
 //! game), `clipboard`, `primary` (the
-//! primary selection beside it), `text_input` (the input method) and `desk`
+//! primary selection beside it), `text_input` (the input method), `person`
+//! (what the person did last, and what is asked of them) and `desk`
 //! (the desktop's panels, screens and windows, for desktopd alone). When
 //! a window shows nothing or the wrong thing, look at the protocol
 //! messages first: `WAYLAND_DEBUG=1` prints them.
 
 mod access;
 mod activation;
+mod capture;
 mod clipboard;
+mod color;
 mod desk;
 mod drag;
 mod every_key;
 mod find_window;
 mod foreign;
+mod person;
 mod pointer;
 mod pointer_lock;
 mod popup;
@@ -59,6 +63,7 @@ use std::mem;
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use wayland_client::backend::{ReadEventsGuard, WaylandError};
@@ -81,12 +86,14 @@ use wayland_protocols::xdg::dialog::v1::client::{xdg_dialog_v1, xdg_wm_dialog_v1
 use wayland_protocols::xdg::foreign::zv2::client::{zxdg_exporter_v2, zxdg_importer_v2};
 use wayland_protocols::xdg::shell::client::{xdg_positioner, xdg_wm_base};
 use window_protocols::client::{
-    AppActions, Drag as Hands, FindWindow, Global, GlobalShortcuts, Look as LookObject, NotSent,
-    Power as PowerObject, PowerTold, Session as SessionObject, SessionTold, ShortcutTold, Taskbar,
+    AppActions, Captures, Drag as Hands, FindWindow, Global, GlobalShortcuts, Look as LookObject,
+    NotSent, Permissions, Power as PowerObject, PowerTold, Session as SessionObject, SessionTold,
+    ShortcutTold, Taskbar,
 };
 use window_protocols::frame_clock::clock;
 use window_protocols::global_shortcuts::Reason;
 use window_protocols::look::{self, reduce};
+use window_protocols::session::object as session;
 
 use self::pointer::Pointer;
 use self::present::{Doors, Offered, WaylandPresenter};
@@ -96,8 +103,8 @@ use crate::shell::{PanelManner, PanelPlace, Pictured, ShellRequest};
 use crate::{
     Claim, Clipboard, CursorShape, DragOut, DropEffect, Event, Frame, FrameAct, FrameTiming, Hints,
     Interest, Limits, Look, OverFrame, Placement, Platform, PlatformError, Presenter, Scheme,
-    Shortcut, Size, Spots, Subpixel, TextInputState, Wait, Why, WindowAnswer, WindowColor,
-    WindowId, WindowOptions, look_among,
+    Shortcut, Size, Spots, Subpixel, TabAct, TextInputState, VerifyResult, Wait, Why, WindowAnswer,
+    WindowColor, WindowId, WindowOptions, look_among,
 };
 
 /// What `CLOCK_MONOTONIC` is called in `wp_presentation.clock_id`.
@@ -183,6 +190,7 @@ struct Told {
     frame_clocks: Option<Global>,
     accessibility: Option<Global>,
     title_bars: Option<Global>,
+    tab_bars: Option<Global>,
     /// The number of the global that knows windows again by their names.
     sessions: Option<u32>,
     /// What tells of the person's session, from a window server that
@@ -194,6 +202,17 @@ struct Told {
     looked: u32,
     /// The global shortcuts, bound when the window server offered them.
     shortcuts: Option<GlobalShortcuts>,
+    /// The permissions the app asks for while it runs, bound when the window
+    /// server offered them.
+    permissions: Option<Permissions>,
+    /// What the app asks for captures of the screen through, bound when the
+    /// window server offered it, and the captures that go on.
+    captures: Option<Captures>,
+    captured: Vec<(u32, Arc<capture::Link>)>,
+    /// The colors that the person was asked to point at.
+    colors: Vec<(u32, Arc<color::Link>)>,
+    /// What the person did last that was no event of the app's windows.
+    did: person::Did,
     /// The machine's power, bound when the window server offered it.
     power: Option<PowerObject>,
     /// What says what the app's taskbar button shows, bound when the window
@@ -451,7 +470,10 @@ impl Link {
             let said = object.said();
             told.looked = said.batches;
             let tokens = tokens_or_built_in(object.tokens());
-            told.events.push_back(Event::Look(look_of(&said, tokens)));
+            let mut look = look_of(&said, tokens);
+            // A file that does not read leaves the app its own keys.
+            look.app_keys = keys_of(&object.app_keys().ok().flatten().unwrap_or_default());
+            told.events.push_back(Event::Look(look));
         }
         if let Some(session) = &told.session {
             told.events.extend(session.told().into_iter().map(session_event));
@@ -484,12 +506,26 @@ impl Link {
             }
         }
         if let Some(object) = &told.shortcuts {
-            told.events.extend(object.told().into_iter().map(shortcut_of).map(Event::Shortcut));
+            let heard = object.told();
+            // The key went to no window of the app's.
+            let pressed = |told: &ShortcutTold| {
+                matches!(told, ShortcutTold::Pressed(_) | ShortcutTold::Run(_))
+            };
+            let pressed = heard.iter().any(pressed);
+            told.events.extend(heard.into_iter().map(shortcut_of).map(Event::Shortcut));
+            if pressed {
+                told.person_acted();
+            }
         }
+        told.hear_permissions();
+        told.hear_captures();
+        told.hear_colors();
         if let Some(object) = &told.power {
             told.events.extend(object.told().into_iter().map(power_event));
         }
         told.hear_above();
+        told.hear_covered();
+        told.hear_tabs();
         told.hear_title_presses();
         told.hear_readers();
         told.hear_desk();
@@ -582,6 +618,7 @@ fn shortcut_of(told: ShortcutTold) -> Shortcut {
         }
         ShortcutTold::Pressed(command) => Shortcut::Pressed(command),
         ShortcutTold::Released(command) => Shortcut::Released(command),
+        ShortcutTold::Run(command) => Shortcut::Run(command),
     }
 }
 
@@ -591,6 +628,14 @@ fn session_event(told: SessionTold) -> Event {
         SessionTold::SigningOut { serial, forced } => Event::SigningOut { serial, forced },
         SessionTold::SignOutCanceled { serial } => Event::SignOutCanceled { serial },
         SessionTold::Updated { version } => Event::Updated { version },
+        SessionTold::Verified { id, result, reason } => Event::Verified {
+            id,
+            result: match result {
+                session::YES => VerifyResult::Yes,
+                session::CANCELED => VerifyResult::Canceled,
+                _ => VerifyResult::Unavailable(reason),
+            },
+        },
     }
 }
 
@@ -605,6 +650,18 @@ fn power_event(told: PowerTold) -> Event {
         // The app's own clocks say how long it was.
         PowerTold::Wake(_) => Event::Wake,
     }
+}
+
+/// The keys of the file `bytes`: a line for each command, its ID and each of
+/// its keys after a tab (dukovo-look(7)).
+fn keys_of(bytes: &[u8]) -> Vec<(String, Vec<String>)> {
+    let Ok(text) = std::str::from_utf8(bytes) else { return Vec::new() };
+    let line = |line: &str| {
+        let mut parts = line.split('\t');
+        let command = parts.next().filter(|command| !command.is_empty())?;
+        Some((command.to_owned(), parts.map(str::to_owned).collect()))
+    };
+    text.lines().filter_map(line).collect()
 }
 
 /// The look as the app has it, with the table of tokens that came with
@@ -626,6 +683,8 @@ fn look_of(said: &window_protocols::client::LookSaid, tokens: Vec<u8>) -> Look {
         text_size: said.text_size,
         reduce_motion: said.reduce & reduce::MOTION != 0,
         reduce_transparency: said.reduce & reduce::TRANSPARENCY != 0,
+        reading_time: said.reading_time,
+        logical_cursor: said.logical_cursor,
         languages: said.languages.clone(),
         formats: said.formats.clone(),
         measurement: said.measurement,
@@ -635,6 +694,7 @@ fn look_of(said: &window_protocols::client::LookSaid, tokens: Vec<u8>) -> Look {
             .iter()
             .map(|(output, order)| (output.protocol_id(), subpixel_of(*order)))
             .collect(),
+        app_keys: Vec::new(),
     }
 }
 
@@ -727,6 +787,56 @@ impl Platform for Wayland {
             }
             Ok(())
         });
+    }
+
+    fn verify_person(
+        &mut self,
+        window: WindowId,
+        id: u32,
+        reason: &str,
+        within_ms: u32,
+    ) -> Result<(), PlatformError> {
+        self.ask(|link| {
+            let surface = link.told.windows.get(&window).map(|shown| shown.surface.id());
+            let Some((session, surface)) = link.told.session.as_ref().zip(surface) else {
+                return Err(PlatformError::Gone);
+            };
+            session.verify_person(id, &surface, reason, within_ms).map_err(access::not_sent)?;
+            link.flush().map(drop)
+        })
+    }
+
+    fn person_serial(&mut self) -> u32 {
+        self.link.as_ref().map_or(0, |link| link.told.person_serial())
+    }
+
+    fn ask_permission(&mut self, permission: &str, reason: &str) -> Result<(), PlatformError> {
+        self.ask(|link| link.told.ask_permission(permission, reason))
+    }
+
+    fn capture(
+        &mut self,
+        id: u32,
+        wants: &crate::capture::Wants,
+    ) -> Result<Arc<dyn crate::capture::Link>, PlatformError> {
+        let link = self.link.as_mut().filter(|link| link.is_ready()).ok_or(PlatformError::Gone)?;
+        let backend = link.connection.backend();
+        link.told.capture(id, wants, backend)
+    }
+
+    fn picks_colors(&self) -> bool {
+        self.link.as_ref().is_some_and(|link| link.told.captures.is_some())
+    }
+
+    fn pick_color(
+        &mut self,
+        id: u32,
+        window: WindowId,
+        reason: &str,
+    ) -> Result<Arc<dyn crate::capture::Link>, PlatformError> {
+        let link = self.link.as_mut().filter(|link| link.is_ready()).ok_or(PlatformError::Gone)?;
+        let backend = link.connection.backend();
+        link.told.pick_color(id, window, reason, backend)
     }
 
     fn signed_out(&mut self, serial: u32) {
@@ -842,6 +952,10 @@ impl Platform for Wayland {
         self.ask(|link| link.told.hint(window, hints))
     }
 
+    fn act_on_tabs(&mut self, window: WindowId, act: TabAct) -> Result<(), PlatformError> {
+        self.ask(|link| link.told.ask_of_tabs(window, act))
+    }
+
     fn share_title_bar(&mut self, window: WindowId, share: bool) -> Result<(), PlatformError> {
         self.ask(|link| link.told.share_bar(window, share))
     }
@@ -868,6 +982,15 @@ impl Platform for Wayland {
 
     fn set_full_screen(&mut self, window: WindowId, full: bool) -> Result<(), PlatformError> {
         self.ask(|link| link.told.fill(window, full))
+    }
+
+    fn press_token(&mut self) -> Option<Receiver<String>> {
+        let mut given = None;
+        let asked = self.ask(|link| {
+            given = link.told.press_token(&link.queue.handle());
+            Ok(())
+        });
+        asked.ok().and(given)
     }
 
     fn activate(&mut self, window: WindowId, claim: Claim) -> Result<(), PlatformError> {
@@ -1115,6 +1238,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
                     SessionObject::bind(&connection.backend(), &registry.id(), global).ok();
             }
             "dukovo_title_bar_manager_v1" => told.title_bars = Some((name, version)),
+            "dukovo_tabs_manager_v1" => told.tab_bars = Some((name, version)),
             "dukovo_taskbar_v1" => {
                 let global = (name, version);
                 told.taskbar = Taskbar::bind(&connection.backend(), &registry.id(), global).ok();
@@ -1126,6 +1250,15 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
                 let global = (name, version);
                 told.shortcuts =
                     GlobalShortcuts::bind(&connection.backend(), &registry.id(), global).ok();
+            }
+            "dukovo_permissions_v1" => {
+                let global = (name, version);
+                told.permissions =
+                    Permissions::bind(&connection.backend(), &registry.id(), global).ok();
+            }
+            "dukovo_capture_v1" => {
+                let global = (name, version);
+                told.captures = Captures::bind(&connection.backend(), &registry.id(), global).ok();
             }
             "dukovo_power_v1" => {
                 let global = (name, version);

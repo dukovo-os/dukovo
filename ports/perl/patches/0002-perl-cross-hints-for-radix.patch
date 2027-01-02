@@ -1,0 +1,37 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Artistic-1.0-Perl OR GPL-1.0-or-later
+
+perl-cross's hints for Radix, the kernel of Dukovo: what it cannot find
+out by compiling and linking. They are its hints for Linux, without
+/proc/self/exe and the libraries Dukovo does not have.
+
+--- /dev/null
++++ b/perl-cross/cnf/hints/radix
+@@ -0,0 +1,27 @@
++# Radix, the kernel of Dukovo. What its C library, mlibc, has, which a
++# build for another system cannot ask it.
++d_voidsig='define'
++d_nanosleep='define'
++d_clock_gettime='define'
++d_clock_getres='define'
++d_clock_nanosleep='define'
++d_clock='define'
++
++usemallocwrap='define'
++
++# No library beside the C library: it has libm's and libcrypt's
++# functions itself, and Dukovo has no dbm.
++libswanted='m'
++
++# There is no /proc.
++d_procselfexe='undef'
++procselfexe='"undef"'
++
++st_ino_sign=1
++st_ino_size=8
++
++d_fcntl_can_lock='define'
++
++# select reads and writes whole 64-bit words of its sets, as Linux's;
++# perl-cross takes 32 bits where it is not told.
++selectminbits=64

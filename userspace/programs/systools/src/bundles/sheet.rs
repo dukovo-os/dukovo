@@ -13,10 +13,13 @@
 
 use std::fmt::Write as _;
 
+use manifest::bundle::adds::{FileAction, Shortcut};
+use manifest::bundle::launchers::Entries;
 use manifest::bundle::permissions;
 use manifest::bundle::{Manifest, Need, RunsWith};
 
 use dkv::flaws::List;
+pub use dkv::size;
 use serde::Serialize;
 
 use super::documents::{InFolder, Withdrawn};
@@ -24,7 +27,9 @@ use super::grants::Grant;
 use super::minisign::PublicKey;
 use super::protocol::{DevelopedIn, WithdrawnBy};
 use super::registry::{Place, Trust};
+use super::run::asks_a_person;
 use super::sizes::DataSize;
+use crate::reach::unprintable;
 use crate::{json, util};
 
 /// What [`Facts::replaces`] names when a version runs a service the one
@@ -54,30 +59,15 @@ pub struct Facts<'a> {
 /// The most flaws the sheet names; `bundle info` names them all.
 const FLAWS_SHOWN: usize = 5;
 
-/// `text` as the bundle wrote it, on one line, without control
-/// characters, at most `max` characters.
+/// `text` as the bundle wrote it, on one line, without control characters
+/// and those that turn its direction, at most `max` characters.
 pub fn shown(text: &str, max: usize) -> String {
     let mut out: String =
-        text.chars().map(|c| if c.is_control() { ' ' } else { c }).take(max + 1).collect();
+        text.chars().map(|c| if unprintable(c) { ' ' } else { c }).take(max + 1).collect();
     if out.chars().count() > max {
         out = out.chars().take(max.saturating_sub(3)).collect::<String>() + "...";
     }
     out
-}
-
-/// A size as people read it: bytes, kB, MB or GB, by thousands.
-pub fn size(bytes: u64) -> String {
-    const UNITS: [&str; 3] = ["kB", "MB", "GB"];
-    if bytes < 1000 {
-        return format!("{bytes} bytes");
-    }
-    let mut value = bytes as f64 / 1000.0;
-    let mut unit = 0;
-    while value >= 1000.0 && unit < UNITS.len() - 1 {
-        value /= 1000.0;
-        unit += 1;
-    }
-    format!("{value:.1} {}", UNITS[unit])
 }
 
 fn day(seconds: u64) -> String {
@@ -222,6 +212,9 @@ pub fn write(facts: &Facts<'_>) -> String {
         }
     }
     let _ = writeln!(o, "  {} files, {}", facts.files, size(facts.bytes));
+    if m.fonts().is_some() {
+        let _ = writeln!(o, "  It brings fonts, which every program on this computer can use.");
+    }
     if let Some(support) = &m.support {
         let _ = writeln!(o, "  Its publisher takes problem reports at {}", shown(&support.0, 100));
     }
@@ -288,7 +281,121 @@ pub fn write(facts: &Facts<'_>) -> String {
             let _ = writeln!(o, "  New in this version: a service.");
         }
     }
+    let added = added_lines(m);
+    if !added.is_empty() {
+        let _ = writeln!(o, "  What it adds:");
+        for line in added {
+            let _ = writeln!(o, "    {line}");
+        }
+    }
     o
+}
+
+/// What `m` adds to the system that a person learns before installing it
+/// (ADR 1291), a line each. The manifest's reader has bounded the counts
+/// and refused what does not show in each text.
+fn added_lines(m: &Manifest) -> Vec<String> {
+    let Some(entries) = &m.entries else { return Vec::new() };
+    let mut lines: Vec<String> = entries
+        .file_actions
+        .iter()
+        .map(|action| {
+            let types: Vec<&str> = action.types.iter().map(|t| t.0.as_str()).collect();
+            let types = shown(&types.join(", "), 100);
+            format!("A line in the menu of files ({types}): \"{}\"", action.name)
+        })
+        .collect();
+    let schemes = schemes(entries);
+    if !schemes.is_empty() {
+        lines.push(format!("Can open links of: {}", shown(&schemes.join(", "), 200)));
+    }
+    if entries.start.is_some() {
+        lines.push("Can start when you sign in, if you allow it".into());
+    }
+    if let Some(search) = &entries.search {
+        lines.push(format!("Can answer in search, after the word \"{}\"", search.word));
+    }
+    let keys: Vec<&str> = entries.shortcuts.iter().map(|s| s.keys.0.as_str()).collect();
+    if !keys.is_empty() {
+        lines.push(format!("Keys that work everywhere, if you allow them: {}", keys.join(", ")));
+    }
+    let names = |names: Vec<&str>| shown(&names.join(", "), 200);
+    let notices: Vec<&str> = entries.notices.iter().map(|n| n.name.0.as_str()).collect();
+    if !notices.is_empty() {
+        let kinds = names(notices);
+        lines.push(format!("Kinds of notices, each of which you can turn off: {kinds}"));
+    }
+    let pages: Vec<&str> = entries.settings.iter().map(|page| page.title.0.as_str()).collect();
+    if !pages.is_empty() {
+        lines.push(format!("Pages of its own in Settings: {}", names(pages)));
+    }
+    lines
+}
+
+/// The schemes of the links that `entries` open, each once.
+fn schemes(entries: &Entries) -> Vec<&str> {
+    let mut schemes: Vec<&str> = Vec::new();
+    for scheme in entries.opens.iter().flat_map(|opens| &opens.schemes) {
+        if !schemes.contains(&scheme.0.as_str()) {
+            schemes.push(&scheme.0);
+        }
+    }
+    schemes
+}
+
+/// What a bundle adds to the system (ADR 1291), with the names that its
+/// manifest has in English.
+#[derive(Serialize)]
+struct AddsDetails {
+    /// The titles of its pages in Settings.
+    settings: Vec<String>,
+    file_actions: Vec<FileActionDetails>,
+    /// The schemes of the links it opens.
+    links: Vec<String>,
+    /// Whether it can start at sign-in.
+    start: bool,
+    /// The word after which it answers in the search.
+    search: Option<String>,
+    /// The names of its kinds of notices.
+    notices: Vec<String>,
+    shortcuts: Vec<ShortcutDetails>,
+}
+
+/// A line in the menu of files, and the types of the files that have it.
+#[derive(Serialize)]
+struct FileActionDetails {
+    name: String,
+    types: Vec<String>,
+}
+
+/// Keys that work everywhere, and what they do.
+#[derive(Serialize)]
+struct ShortcutDetails {
+    name: String,
+    keys: String,
+}
+
+/// What `m` adds to the system.
+fn adds_details(m: &Manifest) -> AddsDetails {
+    let none = Entries::default();
+    let entries = m.entries.as_ref().unwrap_or(&none);
+    let action = |action: &FileAction| FileActionDetails {
+        name: action.name.0.clone(),
+        types: action.types.iter().map(|its| its.0.clone()).collect(),
+    };
+    let shortcut = |shortcut: &Shortcut| ShortcutDetails {
+        name: shortcut.name.0.clone(),
+        keys: shortcut.keys.0.clone(),
+    };
+    AddsDetails {
+        settings: entries.settings.iter().map(|page| page.title.0.clone()).collect(),
+        file_actions: entries.file_actions.iter().map(action).collect(),
+        links: schemes(entries).into_iter().map(str::to_owned).collect(),
+        start: entries.start.is_some(),
+        search: entries.search.as_ref().map(|search| search.word.0.clone()),
+        notices: entries.notices.iter().map(|notice| notice.name.0.clone()).collect(),
+        shortcuts: entries.shortcuts.iter().map(shortcut).collect(),
+    }
 }
 
 /// Where an installed bundle is and what is known of how it got there,
@@ -408,6 +515,7 @@ pub struct Details {
     service_list: Vec<ServiceDetails>,
     provides: Vec<Offered>,
     uses: Vec<Offered>,
+    adds: AddsDetails,
     used_by: Vec<Dependent>,
     developed: Option<InFolder>,
 }
@@ -470,6 +578,8 @@ struct PermissionDetails {
     name: String,
     lets: String,
     tier: String,
+    /// Whether a person who runs the app is asked for it.
+    asked: bool,
     need: String,
     folders: Vec<FolderDetails>,
     ports: Vec<String>,
@@ -564,6 +674,7 @@ fn permission_details(manifest: &Manifest) -> Vec<PermissionDetails> {
                 name: name.to_string(),
                 lets: lets(manifest, permission, request.need),
                 tier: permission.tier.words().to_string(),
+                asked: asks_a_person(manifest, name),
                 need: request.need.word().to_string(),
                 folders: request
                     .folders
@@ -665,6 +776,7 @@ pub fn details(facts: &Facts<'_>, grants: &[Grant], installation: &Installation<
             .collect(),
         provides: provides_of(m),
         uses: uses_of(m),
+        adds: adds_details(m),
         used_by: installation.used_by.to_vec(),
         developed: installation.developed.clone().map(InFolder::of),
     }
@@ -695,6 +807,7 @@ pub struct Offer {
     service_list: Vec<ServiceDetails>,
     provides: Vec<Offered>,
     uses: Vec<Offered>,
+    adds: AddsDetails,
     /// The catalog it comes from.
     catalog: String,
     /// The SHA-256 of the file, in lowercase hex, which an install may
@@ -763,6 +876,7 @@ pub fn offer(facts: &Facts<'_>, download: &Download<'_>) -> Offer {
             .collect(),
         provides: provides_of(m),
         uses: uses_of(m),
+        adds: adds_details(m),
         catalog: download.catalog.to_string(),
         sha256: download.sha256.to_string(),
         download_bytes: download.bytes,
@@ -786,6 +900,47 @@ mod tests {
     use dkv::flaws::Severity;
 
     #[test]
+    fn what_an_app_adds_to_the_system_is_said_before_the_install() {
+        let text = manifest::bundle::template("org.example.wc", "Words", "Example", "MIT");
+        let mut manifest = manifest::bundle::from_json(&text).unwrap();
+        assert!(added_lines(&manifest).is_empty());
+        let entries = "\"permissions\": {\"display\": {\"need\": \"required\"}},\n  \"entries\": {\
+            \"file_actions\": [{\"id\": \"count\", \"name\": \"Count words\", \"types\": [\"text/*\"]}],\
+            \"start\": {}, \"search\": {\"word\": \"wc\", \"query\": \"text.count\"},\
+            \"opens\": [{\"schemes\": [\"words\", \"mailto\"]}],\
+            \"notices\": [{\"id\": \"done\", \"name\": \"A count is done\"},\
+            {\"id\": \"new\", \"name\": \"A new list\"}],\
+            \"settings\": [{\"id\": \"general\", \"title\": \"General\", \"model\": \"day\", \"rows\":\
+            [{\"kind\": \"heading\", \"id\": \"day\", \"title\": \"Each day\"}]}],\
+            \"shortcuts\": [{\"command\": \"text.count\", \"name\": \"Count\", \"keys\": \"Ctrl+Alt+C\"}]}";
+        let text = text.replace("\"permissions\": {}", entries);
+        manifest = manifest::bundle::from_json(&text).unwrap();
+        assert_eq!(
+            added_lines(&manifest),
+            [
+                "A line in the menu of files (text/*): \"Count words\"",
+                "Can open links of: words, mailto",
+                "Can start when you sign in, if you allow it",
+                "Can answer in search, after the word \"wc\"",
+                "Keys that work everywhere, if you allow them: Ctrl+Alt+C",
+                "Kinds of notices, each of which you can turn off: A count is done, A new list",
+                "Pages of its own in Settings: General",
+            ]
+        );
+        let said = serde_json::to_value(adds_details(&manifest)).unwrap();
+        let expected = serde_json::json!({
+            "settings": ["General"],
+            "file_actions": [{"name": "Count words", "types": ["text/*"]}],
+            "links": ["words", "mailto"],
+            "start": true,
+            "search": "wc",
+            "notices": ["A count is done", "A new list"],
+            "shortcuts": [{"name": "Count", "keys": "Ctrl+Alt+C"}],
+        });
+        assert_eq!(said, expected);
+    }
+
+    #[test]
     fn a_terminal_app_is_said_to_work_without_windows() {
         let text = manifest::bundle::template("org.example.notes", "Notes", "Example", "MIT");
         let text = text.replace(
@@ -804,6 +959,34 @@ mod tests {
         let mut manifest = manifest::bundle::from_json(&required).unwrap();
         manifest.terminal = true;
         assert_eq!(said(&manifest), "Show windows");
+    }
+
+    #[test]
+    fn the_sheet_says_that_a_bundle_brings_fonts_for_every_program() {
+        let manifest = manifest::bundle::from_json(
+            r#"{"manifest_version": 2, "id": "org.example.fonts", "name": "Fonts",
+                "summary": "Letters", "version": "1.0.0", "publisher": {"name": "Example"},
+                "license": "OFL-1.1", "requires_os": "1.0", "architectures": ["x86_64"],
+                "programs": {}, "commands": [], "permissions": {},
+                "entries": {"fonts": {"folder": "fonts"}}}"#,
+        )
+        .unwrap();
+        let mut random = [3u8; 40];
+        random[0] = 4;
+        let sheet = write(&Facts {
+            manifest: &manifest,
+            key: &SecretKey::generate(&random).unwrap().public(),
+            trust: &Trust::Unknown,
+            place: Place::Everyone,
+            files: 3,
+            bytes: 12_345,
+            replaces: None,
+            flaws: None,
+            all_flaws: false,
+        });
+        let line = "\n  It brings fonts, which every program on this computer can use.\n";
+        assert!(sheet.contains(line), "{sheet}");
+        assert!(!sheet.contains("Commands:"), "{sheet}");
     }
 
     #[test]
@@ -845,7 +1028,7 @@ mod tests {
             "  org.example.notes, by Example, Inc.\n",
             &format!("  Signed by key {}\n", key.encoded()),
             "  Warning: this computer does not know this key.",
-            "  3 files, 12.3 kB\n",
+            "  3 files, 12.3 KB\n",
             "    Connect to the internet and to services on this computer (at install)\n",
             "      In its words: \"To sync.\"\n",
             "    Accept connections on these ports: 8080 (at install, optional)\n",
@@ -1245,12 +1428,9 @@ mod tests {
     }
 
     #[test]
-    fn sizes_and_shown_text() {
-        assert_eq!(size(999), "999 bytes");
-        assert_eq!(size(1000), "1.0 kB");
-        assert_eq!(size(2_500_000), "2.5 MB");
-        assert_eq!(size(7_000_000_000_000), "7000.0 GB");
+    fn a_text_is_shown_on_one_line_as_far_as_it_fits() {
         assert_eq!(shown("a\tb\u{7}c", 10), "a b c");
+        assert_eq!(shown("a\u{202e}b\u{200b}c", 10), "a b c");
         assert_eq!(shown("abcdefghijk", 8), "abcde...");
         assert_eq!(shown("abcdefgh", 8), "abcdefgh");
     }

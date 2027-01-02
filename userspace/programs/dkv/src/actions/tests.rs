@@ -696,3 +696,59 @@ fn the_trees_own_apps_are_clean() {
     let app = App::of(&[("commands/counter.toml", counter)]).tested("counter.increment", "");
     assert_eq!(app.said(), Vec::<String>::new());
 }
+
+/// A group of settings as DukUI writes one, with `stored` after it.
+fn settings(stored: &str) -> String {
+    format!(
+        "format = 1\nprefix = \"prefs\"\nowner = \"model\"\n\n\
+         [commands.wrap-lines]\nargs = [{{ name = \"value\", type = \"bool\" }}]\n\n\
+         [commands.size]\nargs = [{{ name = \"value\", type = \"points\" }}]\nrange = \"8..=72\"\n\n\
+         [commands.zoom]\nargs = [{{ name = \"value\", type = \"f32\" }}]\nrange = \"0.25..=4.0\"\n\n\
+         [commands.sorted]\nid = \"sorted\"\nmessage = \"prefs-order\"\n\
+         args = [{{ name = \"value\", type = \"note-order\" }}]\n\n\
+         [commands.seen]\nargs = [{{ name = \"value\", type = \"u64\" }}]\n\n\
+         [commands.sign-in]\nglobal-shortcut = \"Ctrl+Alt+S\"\n\n\
+         [types.points]\ntype = \"u16\"\n\n\
+         [types.note-order]\nvariants = [\"changed\", \"title\"]\n\n{stored}"
+    )
+}
+
+const STORED: &str = "[stored.look]\nversion = 2\n\
+     defaults = { order = \"title\", seen = \"7\", size = 12, wrap-lines = true, zoom = 1.0 }\n";
+
+#[test]
+fn the_folder_says_what_each_setting_can_be_and_is_at_first() {
+    let app = App::of(&[("commands/prefs.toml", &settings(STORED))]);
+    let kept = kept::kept(&app.dir).unwrap();
+    let model = &kept.models["look"];
+    assert_eq!((model.version, model.checked), (2, false));
+    let value = |key: &str| model.settings[key].value.clone();
+    assert_eq!(value("wrap-lines"), Ok(kept::KeptValue::Switch(true)));
+    let size = kept::KeptValue::Number { ends: (8.0, 72.0), default: 12.0, whole: true };
+    assert_eq!(value("size"), Ok(size));
+    let zoom = kept::KeptValue::Number { ends: (0.25, 4.0), default: 1.0, whole: false };
+    assert_eq!(value("zoom"), Ok(zoom));
+    let choices = [("changed", "note-order-changed"), ("title", "note-order-title")]
+        .map(|(id, message)| (id.to_owned(), message.to_owned()));
+    let order = kept::KeptValue::Choice { choices: choices.into(), default: "title".into() };
+    assert_eq!(value("order"), Ok(order), "a command with an ID of its own sets it");
+    assert!(value("seen").unwrap_err().contains("64 bits"));
+    assert_eq!(model.settings["order"].message, "prefs-order");
+    assert_eq!(kept.everywhere, [("prefs.sign-in".to_owned(), "Ctrl+Alt+S".to_owned())]);
+    assert!(kept.commands["prefs.size"].has_arguments);
+    assert!(!kept.commands["prefs.sign-in"].has_arguments);
+    // The rest of the build reads the folder as it did.
+    assert!(!app.section().is_refused());
+}
+
+#[test]
+fn a_range_of_names_and_a_folder_that_does_not_read_are_said() {
+    let named = settings(STORED).replace("8..=72", "8..=LARGEST");
+    let app = App::of(&[("commands/prefs.toml", &named)]);
+    let kept = kept::kept(&app.dir).unwrap();
+    let why = kept.models["look"].settings["size"].value.clone().unwrap_err();
+    assert!(why.contains("LARGEST"), "{why}");
+
+    app.write("commands/prefs.toml", "prefix = ");
+    assert!(kept::kept(&app.dir).unwrap_err().contains("commands/prefs.toml does not read"));
+}

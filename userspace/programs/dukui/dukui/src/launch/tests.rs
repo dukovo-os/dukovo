@@ -9,17 +9,20 @@ use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use dukui_platform::Claim;
+use file_work::apps::Sender;
 use sysapi::net::FDS_MAX;
 
 use super::single::{self, HandedOver, Joined, Service, Serving, Whose};
-use super::{Request, is_for_client, opened};
-use crate::FileRef;
+use super::{Request, is_for_client, line_of, opened};
 use crate::file::service::stand_in::StandIn;
 use crate::opened::Opened;
+use crate::{FileRef, Origin};
 
 const APP: &str = "org.example.notes";
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -116,6 +119,7 @@ fn a_second_launch_hands_over_its_request_and_the_files_it_could_read() {
                 .into_iter(),
         ),
         token: Some("a1".into()),
+        line: Some(12),
         ..Request::default()
     };
     let launch = folder.launch(request.clone());
@@ -359,4 +363,103 @@ fn a_folder_that_others_write_in_is_refused() {
     let link = folder.0.join("link");
     std::os::unix::fs::symlink(&folder.0, &link).unwrap();
     assert!(single::own_folder(&link).is_err());
+}
+
+#[test]
+fn a_line_is_a_number_after_its_word_and_no_file() {
+    let read = |arguments: &[&str]| {
+        let mut arguments: Vec<OsString> = arguments.iter().map(OsString::from).collect();
+        let line = line_of(&mut arguments);
+        (line, arguments.join(" ".as_ref()).into_string().unwrap())
+    };
+    assert_eq!(read(&["--line", "12", "a.txt"]), (Some(12), "a.txt".into()));
+    assert_eq!(read(&["a.txt", "--line", "12"]), (Some(12), "a.txt".into()));
+    assert_eq!(read(&["--line", "x", "a.txt"]), (None, "a.txt".into()));
+    assert_eq!(read(&["--", "--line", "12"]), (None, "-- --line 12".into()));
+    assert_eq!(read(&["--line"]), (None, String::new()));
+}
+
+#[test]
+fn a_launch_that_waits_ends_with_the_windows_it_opened() {
+    let folder = Folder::new();
+    let app = folder.app();
+    let request = Request { waits: true, ..Request::default() };
+    let path = folder.0.clone();
+    let launch = thread::spawn(move || {
+        single::join_and_wait(&path, APP, &request, PATIENCE, || panic!("the app runs"))
+    });
+    let handed = next(&app);
+    assert!(handed.request.waits);
+    let waiting = handed.taken_and_waits();
+    thread::sleep(Duration::from_millis(50));
+    assert!(!launch.is_finished());
+    drop(waiting);
+    launch.join().unwrap().unwrap();
+}
+
+#[test]
+fn a_launch_that_waits_starts_the_app_where_it_does_not_run() {
+    let folder = Folder::new();
+    let request = Request { waits: true, ..Request::default() };
+    let (path, started) = (folder.0.clone(), Arc::new(AtomicU32::new(0)));
+    let starts = Arc::clone(&started);
+    let launch = thread::spawn(move || {
+        single::join_and_wait(&path, APP, &request, PATIENCE, || {
+            starts.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        })
+    });
+    while started.load(Ordering::Relaxed) == 0 {
+        thread::sleep(Duration::from_millis(5));
+    }
+    let app = folder.app();
+    drop(next(&app).taken_and_waits());
+    launch.join().unwrap().unwrap();
+}
+
+#[test]
+fn a_link_that_no_app_is_given_is_neither_a_link_nor_a_file() {
+    let long = format!("mailto:{}", "a".repeat(1 << 20));
+    let refused = ["javascript://a/%0Aalert(1)", "https://example.org/\u{202e}", long.as_str()];
+    assert_eq!(read(&refused), (Vec::new(), Vec::new()));
+}
+
+#[test]
+fn a_link_is_the_persons_only_where_a_press_of_theirs_led_to_it() {
+    let sent = |app: Option<&str>, client: Option<&str>, pressed| {
+        let sender = Sender { app: app.map(Into::into), client: client.map(Into::into), pressed };
+        let request = Request { token: Some("a1".into()), ..Request::default() };
+        let request = request.sent_by(Some(sender));
+        let claim = request.claim();
+        (request.by, request.opened.sender, claim)
+    };
+    let mail = || Some("org.example.mail".to_owned());
+    let token = || Some(Claim::Token("a1".into()));
+    let nobody = || Some(Claim::Nobody);
+    assert_eq!(sent(mail().as_deref(), None, true), (Origin::Person, mail(), token()));
+    assert_eq!(sent(mail().as_deref(), None, false), (Origin::App, mail(), nobody()));
+    assert_eq!(sent(None, None, false), (Origin::App, None, nobody()));
+    let client = Origin::client("Terminal");
+    assert_eq!(sent(mail().as_deref(), Some("Terminal"), false), (client, mail(), nobody()));
+}
+
+#[test]
+fn a_link_whose_sender_docd_does_not_know_is_not_the_persons() {
+    let request = Request { sent: Some("made up".into()), ..Request::default() };
+    let told = request.told();
+    assert_eq!((told.by, told.opened.sender, told.sent), (Origin::App, None, None));
+    // One that came with no number was started by a program of the person's.
+    assert_eq!(Request::default().told().by, Origin::Person);
+}
+
+#[test]
+fn a_second_launch_with_a_link_says_that_another_sent_it() {
+    let folder = Folder::new();
+    let app = folder.app();
+    let opened = opened(["notes://today/".into()].into_iter());
+    let launch = folder.launch(Request { opened, sent: Some("0f".into()), ..Request::default() });
+    let handed = next(&app);
+    assert_eq!(handed.request.by, Origin::App, "the app that runs asks docd, which knows of none");
+    handed.taken();
+    launch.join().unwrap().unwrap();
 }

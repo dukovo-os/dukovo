@@ -78,6 +78,11 @@
 //! each locked when the copy is made by a caller in another user map than
 //! the view's owner.
 //!
+//! A UNIX socket is a way to whoever listens on it, whatever the rights to
+//! the file its name is. A program that is given a folder for its files
+//! gets it through `without_sockets`, and connects to no socket in it
+//! (ADR 1482).
+//!
 //! System V IPC (Phase 16, ADR 0490). A memory filesystem (`shm`, which
 //! Spark mounts on `/devices/shm`) holds memory files that programs map
 //! shared, and System V's shared memory segments and semaphore sets: the
@@ -630,7 +635,7 @@ struct ScrubProgress {
 }
 
 /// A directory.
-interface directory = 0x000b version 24 {
+interface directory = 0x000b version 25 {
     kind = directory;
     /// Opens the file or directory at `path` (`.` for this one) and puts
     /// a capability to it with `rights` in slot `to`. Returns what it is.
@@ -1632,4 +1637,16 @@ interface directory = 0x000b version 24 {
                 bad_address, not_found, exists, not_directory, read_only, no_space, quota_exceeded,
                 name_too_long, bad_name, outside, cross_mount, in_use, io, corrupt,
                 too_many_links, denied, not_permitted, not_supported];
+    /// Puts in slot `to` a capability to this directory, with this one's
+    /// rights, through which no socket is reached by its name:
+    /// `connect_socket` and `send_datagram` of one in it or beneath it fail
+    /// with denied. What is opened through the capability, derived from it or
+    /// attached by it to a view reaches none either, whatever else is
+    /// attached beneath it. And no `link` or `rename` takes a socket's name,
+    /// nor a `rename` a directory, from there to a place that reaches
+    /// sockets: cross_mount, as between two of Linux's bind mounts. A socket
+    /// may be bound there, for who reaches it another way. (Since version
+    /// 25, ADR 1482.)
+    method without_sockets = 71 (to: slot) -> ()
+        raises [no_such_slot, empty_slot, occupied, no_memory];
 }

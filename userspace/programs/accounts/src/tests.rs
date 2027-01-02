@@ -6,11 +6,11 @@ use super::item::{self, About};
 use super::lifecycle::{Day, Expiry, LifecycleChange};
 use super::managed::{AiActions, Allows, Installs, Places, RulesChange, Window};
 use super::request::{
-    Answer, BlockedEntry, CONTINUE, Choice, DriveLock, FILE_WORK_FILES, FILE_WORK_MAX, FileWork,
-    HelpEnded, HelpEvent, HelpKept, HelpProof, HelpStarted, INSTALL_FIELD_MAX, InstallCheck,
-    JOB_TEXT_MAX, KeepRunning, Kind, Launched, Mode, Opens, PROMPT_SHOWN_MAX, Prompt, Prompted,
-    Question, REQUEST_MAX, Relay, Request, SSH_COMMAND_MAX, SshProof, SshRun, StartedFor, ended,
-    ended_status, signal, stopped, stopped_signal,
+    Answer, BlockedEntry, CONTINUE, Choice, ClientsWork, DriveLock, HelpEnded, HelpEvent, HelpKept,
+    HelpProof, HelpStarted, INSTALL_FIELD_MAX, InstallCheck, JOB_TEXT_MAX, KeepRunning, Kind,
+    Launched, Mode, Opens, PLAN_WHAT_MOST, PLAN_WORDS_MAX, PROMPT_SHOWN_MAX, PlanWords, PressAsked,
+    Prompt, Prompted, Question, REQUEST_MAX, Relay, Request, SSH_COMMAND_MAX, SshProof, SshRun,
+    StartedFor, TerminalShows, WorkWaits, ended, ended_status, signal, stopped, stopped_signal,
 };
 use super::*;
 
@@ -470,6 +470,16 @@ fn requests_go_and_come_back() {
             language: Vec::new(),
             command: Vec::new(),
         },
+        Request::Administrator { asked: r#""look""#.into(), password: None },
+        Request::Presses,
+        Request::Pressed { id: 7, window: Some(0) },
+        Request::Pressed { id: 7, window: Some(u64::MAX) },
+        Request::Pressed { id: u64::MAX, window: None },
+        Request::Left { window: Some(3) },
+        Request::Left { window: None },
+        Request::ClientsWork(ClientsWork::Waits),
+        Request::ClientsWork(ClientsWork::GoesOn),
+        Request::ClientsWork(ClientsWork::Ends),
         Request::Files { asked: r#"{"allow":{"program":412}}"#.into(), password: None },
         Request::Drives { asked: r#"{"eject":{"name":"A\nB c"}}"#.into(), typed: None },
         Request::Unlock { password: Some(b"s3cret".to_vec()), ask: false },
@@ -1398,32 +1408,32 @@ fn prompt_lines() {
             text: "Give Notes".into(),
         })
     );
-    let files = Prompt::ScreenFiles {
+    let files = Prompt::ScreenPlan {
         id: 14,
         session: 412,
         name: "ana".into(),
         again: false,
-        work: FileWork {
+        work: PlanWords {
             heading: "Delete 5 files for good?".into(),
-            files: vec!["a\tb\n!c, 3 KB".into(), "and 4 more".into()],
+            what: vec!["a\tb\n!c, 3 KB".into(), "and 4 more".into()],
             places: vec!["in /shared/plans".into()],
             warnings: vec!["Think.".into()],
         },
     };
-    let line = "screen-files 14 412 ana first ?Delete 5 files for good?\t-a?b?!c, 3 KB\t-and 4 more\
+    let line = "screen-plan 14 412 ana first ?Delete 5 files for good?\t-a?b?!c, 3 KB\t-and 4 more\
                 \t/in /shared/plans\t!Think.\n";
     assert_eq!(files.encode(), line);
     assert_eq!(Prompt::decode(line).unwrap().encode(), line);
-    let long = FileWork {
-        heading: "a".repeat(FILE_WORK_MAX + 1),
-        files: vec!["b".into(); FILE_WORK_FILES + 1],
-        ..FileWork::default()
+    let long = PlanWords {
+        heading: "a".repeat(PLAN_WORDS_MAX + 1),
+        what: vec!["b".into(); PLAN_WHAT_MOST + 1],
+        ..PlanWords::default()
     };
     let name = "ana".to_owned();
-    let long = Prompt::ScreenFiles { id: 15, session: 412, name, again: true, work: long };
-    assert!(long.encode().starts_with("screen-files 15 412 ana again ?a"));
-    let Some(Prompt::ScreenFiles { work, .. }) = Prompt::decode(&long.encode()) else { panic!() };
-    assert_eq!((work.heading.len(), work.files.len()), (FILE_WORK_MAX, FILE_WORK_FILES));
+    let long = Prompt::ScreenPlan { id: 15, session: 412, name, again: true, work: long };
+    assert!(long.encode().starts_with("screen-plan 15 412 ana again ?a"));
+    let Some(Prompt::ScreenPlan { work, .. }) = Prompt::decode(&long.encode()) else { panic!() };
+    assert_eq!((work.heading.len(), work.what.len()), (PLAN_WORDS_MAX, PLAN_WHAT_MOST));
     let drive = Prompt::ScreenDrive {
         id: 16,
         session: 412,
@@ -1443,13 +1453,13 @@ fn prompt_lines() {
         "screen-drive 16 412 ana again either keeps \t465 GB",
         "screen-drive 16 412 ana again either yes Old\t465 GB",
         "screen-drive 16 412 ana again any - Old\t465 GB",
-        "screen-files 1 4 ana",
-        "screen-files 1 4 ana ?a",
-        "screen-files 1 4 ana first ?",
-        "screen-files 1 4 ana first -a",
-        "screen-files 1 4 ana first ?a\tb",
-        "screen-files 1 4 ana first ?a\t",
-        "screen-files 1 4 ana first ?a\t-1\t-2\t-3\t-4\t-5",
+        "screen-plan 1 4 ana",
+        "screen-plan 1 4 ana ?a",
+        "screen-plan 1 4 ana first ?",
+        "screen-plan 1 4 ana first -a",
+        "screen-plan 1 4 ana first ?a\tb",
+        "screen-plan 1 4 ana first ?a\t",
+        "screen-plan 1 4 ana first ?a\t-1\t-2\t-3\t-4\t-5",
         "ask",
         "ask 1 pts/1",
         "ask x pts/1 a b",
@@ -1901,10 +1911,20 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
             Request::ScreenReady { number: 412, terminal: true },
             b"screen-ready\x00412\0terminal\0".to_vec(),
         ),
-        (Request::ScreenTerminal { number: 412, log: false }, b"screen-terminal\x00412\0".to_vec()),
         (
-            Request::ScreenTerminal { number: 412, log: true },
+            Request::ScreenTerminal { number: 412, shows: TerminalShows::Shell },
+            b"screen-terminal\x00412\0".to_vec(),
+        ),
+        (
+            Request::ScreenTerminal { number: 412, shows: TerminalShows::Log },
             b"screen-terminal\x00412\0log\0".to_vec(),
+        ),
+        (
+            Request::ScreenTerminal {
+                number: 412,
+                shows: TerminalShows::LogOf("Terminal's client".into()),
+            },
+            b"screen-terminal\x00412\0log\0Terminal's client\0".to_vec(),
         ),
         (Request::ScreenAiService { number: 412 }, b"screen-ai-service\x00412\0".to_vec()),
         (Request::ScreenNotifications { number: 412 }, b"screen-notifications\x00412\0".to_vec()),
@@ -1914,6 +1934,7 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
                 id: "org.example.notes".into(),
                 opens: Opens::Behind,
                 launched: None,
+                activation: None,
             },
             b"screen-app\x00412\0org.example.notes\0quiet\0".to_vec(),
         ),
@@ -1923,6 +1944,7 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
                 id: "org.nodejs.node@24".into(),
                 opens: Opens::InFront,
                 launched: None,
+                activation: None,
             },
             b"screen-app\x00412\0org.nodejs.node@24\0shown\0".to_vec(),
         ),
@@ -1932,6 +1954,7 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
                 id: "org.example.notes".into(),
                 opens: Opens::Nothing,
                 launched: None,
+                activation: None,
             },
             b"screen-app\x00412\0org.example.notes\0windowless\0".to_vec(),
         ),
@@ -1941,6 +1964,7 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
                 id: "org.example.notes".into(),
                 opens: Opens::InTerminal,
                 launched: Some(Launched { launcher: "list".into(), task: None }),
+                activation: None,
             },
             b"screen-app\x00412\0org.example.notes\0terminal\0list\0".to_vec(),
         ),
@@ -1950,8 +1974,19 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
                 id: "org.example.notes".into(),
                 opens: Opens::InFront,
                 launched: Some(Launched { launcher: "main".into(), task: Some("today".into()) }),
+                activation: None,
             },
             b"screen-app\x00412\0org.example.notes\0shown\0main\0today\0".to_vec(),
+        ),
+        (
+            Request::ScreenApp {
+                number: 412,
+                id: "org.example.notes".into(),
+                opens: Opens::InFront,
+                launched: Some(Launched { launcher: "main".into(), task: None }),
+                activation: Some("a1pw".into()),
+            },
+            b"screen-app\x00412\0org.example.notes\0shown\0main\0\0a1pw\0".to_vec(),
         ),
         (
             Request::ScreenProgram {
@@ -1960,6 +1995,7 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
                 task: None,
                 folder: None,
                 whom: StartedFor::Administrator,
+                activation: None,
             },
             b"screen-program\x00412\0administrator\0terminal\0".to_vec(),
         ),
@@ -1970,6 +2006,7 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
                 task: None,
                 folder: Some("/volumes/My stick".into()),
                 whom: StartedFor::Person,
+                activation: None,
             },
             b"screen-program\x00412\0person\0terminal\0\0/volumes/My stick\0".to_vec(),
         ),
@@ -1980,8 +2017,9 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
                 task: Some("boot".into()),
                 folder: Some("/home/ana".into()),
                 whom: StartedFor::Person,
+                activation: Some("a1pw".into()),
             },
-            b"screen-program\x00412\0person\0logs\0boot\0/home/ana\0".to_vec(),
+            b"screen-program\x00412\0person\0logs\0boot\0/home/ana\0a1pw\0".to_vec(),
         ),
         (
             Request::ScreenProgram {
@@ -1990,6 +2028,7 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
                 task: Some("boot".into()),
                 folder: None,
                 whom: StartedFor::Person,
+                activation: None,
             },
             b"screen-program\x00412\0person\0logs\0boot\0".to_vec(),
         ),
@@ -2000,6 +2039,7 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
                 task: None,
                 folder: None,
                 whom: StartedFor::Client,
+                activation: None,
             },
             b"screen-program\x00412\0client\0atlas\0".to_vec(),
         ),
@@ -2009,10 +2049,12 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
                 shown: true,
                 terminal: false,
                 administrator: false,
+                activation: Some("a1pw".into()),
                 folder: String::new(),
                 words: vec!["./backup photos.sh".into(), String::new(), "--password=pw".into()],
             },
-            b"screen-run\x00412\0shown\0window\0person\0\0./backup photos.sh\0\0--password=pw\0".to_vec(),
+            b"screen-run\x00412\0shown\0window\0person\0a1pw\0\0./backup photos.sh\0\0--password=pw\0"
+                .to_vec(),
         ),
         (
             Request::ScreenRun {
@@ -2020,10 +2062,11 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
                 shown: false,
                 terminal: true,
                 administrator: true,
+                activation: None,
                 folder: "/users/ana/scripts".into(),
                 words: vec!["network".into(), "show".into()],
             },
-            b"screen-run\x00412\0quiet\0terminal\0administrator\0/users/ana/scripts\0network\0show\0"
+            b"screen-run\x00412\0quiet\0terminal\0administrator\0\0/users/ana/scripts\0network\0show\0"
                 .to_vec(),
         ),
         (
@@ -2055,6 +2098,10 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
             Request::EndProgram { number: 412, process: 803 },
             b"end-program\x00412\x00803\0".to_vec(),
         ),
+        (
+            Request::GoOnProgram { number: 412, process: 803 },
+            b"go-on-program\x00412\x00803\0".to_vec(),
+        ),
         (Request::ScreenEvents, b"screen-events\0".to_vec()),
         (
             Request::ScreenSessions { numbers: vec![412, 530] },
@@ -2072,8 +2119,11 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
     for malformed in [
         b"screen-new-password\0\0new pw\0".as_slice(),
         b"screen-ready\0-1\0",
-        b"screen-run\x00412\0shown\0window\0person\0",
-        b"screen-run\x00412\0shown\0window\0root\0\0vi\0",
+        b"screen-app\x00412\0org.example.notes\0shown\0\0today\0",
+        b"screen-app\x00412\0org.example.notes\0shown\0main\0today\0a1\0more\0",
+        b"screen-program\x00412\0person\0logs\0boot\0/home/ana\0a1\0more\0",
+        b"screen-run\x00412\0shown\0window\0person\0\0",
+        b"screen-run\x00412\0shown\0window\0root\0\0\0vi\0",
         b"end-screen-session\x00412\0maybe\0",
         b"end-program\x00412\0",
         b"end-program\x00412\0-803\0",
@@ -2181,4 +2231,30 @@ fn a_password_typed_at_a_prompt_goes_with_its_request() {
         panic!("{prompted:?}");
     };
     assert!(password.is_empty());
+}
+
+#[test]
+fn a_question_about_a_press_is_read_only_as_it_is_written() {
+    let asked = crate::request::PressAsked { id: 7, process: 640, serial: 31 };
+    let line = asked.encode();
+    assert_eq!(line, "press 7 640 31\n");
+    assert!(line.len() <= crate::request::PressAsked::LINE_MAX);
+    assert_eq!(crate::request::PressAsked::decode(line.trim_end()), Some(asked));
+    for wrong in ["", "press", "press 7 640", "press 7 640 31 1", "press 7 640 -1", "ok"] {
+        assert_eq!(crate::request::PressAsked::decode(wrong), None, "{wrong}");
+    }
+    for wrong in [&b"pressed\x007\0maybe\0"[..], b"pressed\0x\0yes\0", b"presses\0now\0"] {
+        assert!(Request::decode(wrong).is_err(), "{wrong:?}");
+    }
+}
+
+#[test]
+fn a_window_server_tells_the_two_lines_of_authds_apart() {
+    let (waits, press) = (WorkWaits(3), PressAsked { id: 3, process: 640, serial: 31 });
+    assert_eq!((waits.encode(), press.encode()), ("waits 3\n".into(), "press 3 640 31\n".into()));
+    assert_eq!(WorkWaits::decode("waits 3"), Some(waits));
+    assert_eq!(PressAsked::decode("waits 3"), None);
+    for line in ["press 3 640 31", "waits", "waits 3 4", "waits -1", "waits x"] {
+        assert_eq!(WorkWaits::decode(line), None, "{line}");
+    }
 }

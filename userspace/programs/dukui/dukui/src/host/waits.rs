@@ -55,6 +55,32 @@ impl WindowHost {
         answered
     }
 
+    /// Calls the component's method for each editor that asks what the app
+    /// says of a place in its text, and gives the answer to the editor.
+    /// Returns whether any asked, after which the window is laid out again.
+    pub(super) fn answer_about<P: Platform>(&mut self, app: &mut Common<P>) -> bool {
+        let asks = self.tree.about_asks();
+        let answered = !asks.is_empty();
+        for (path, ask) in asks {
+            let owner = self.view.as_ref().map(|view| owner_at(view, self.root, &path));
+            let built = owner.and_then(|owner| {
+                app.runtime.with_component(owner, |component| ask.source.build(component, ask.at))
+            });
+            if matches!(built, Some(None)) {
+                log::bug(format_args!(
+                    "what an editor says of a word is a method of {}, but the editor is in the \
+                     view of another component",
+                    ask.source.owner_type()
+                ));
+            }
+            for said in self.tree.about_give(&path, built.flatten().flatten()) {
+                let words = self.tree.env().text(&said);
+                self.tree.say(words, Politeness::Polite);
+            }
+        }
+        answered
+    }
+
     /// What the methods of `ask` give for the field at `path`: its
     /// suggestions for the text it asked about, and how its tokens look.
     /// Each is none when it was not asked for. When no method can answer
@@ -104,6 +130,8 @@ impl WindowHost {
         }
         self.ticked = now;
         let changed = self.tree.tick_widgets(now);
+        let fired = self.tree.take_fired();
+        self.send(app, &fired);
         if changed {
             self.lay_out(app);
         }

@@ -44,6 +44,8 @@ pub enum DataKind {
     Text,
     /// Marked-up text, as HTML.
     Rich,
+    /// Marked-up text, as Markdown.
+    Markdown,
     /// A picture, as PNG.
     Image,
     /// Files, as a list of their paths.
@@ -80,9 +82,10 @@ impl DataKind {
     }
 
     /// Every kind the clipboard holds.
-    pub(crate) const ALL: [DataKind; 6] = [
+    pub(crate) const ALL: [DataKind; 7] = [
         DataKind::Text,
         DataKind::Rich,
+        DataKind::Markdown,
         DataKind::Image,
         DataKind::Files,
         DataKind::Cut,
@@ -96,6 +99,7 @@ impl DataKind {
         match self {
             DataKind::Text => &["text/plain;charset=utf-8", "text/plain", "UTF8_STRING"],
             DataKind::Rich => &["text/html"],
+            DataKind::Markdown => &["text/markdown;charset=utf-8", "text/markdown"],
             DataKind::Image => &["image/png"],
             DataKind::Files => &[URIS],
             DataKind::Cut => &[CUT_KIND],
@@ -115,7 +119,7 @@ impl DataKind {
 
     /// Whether the data of this kind is text that must be valid UTF-8.
     fn is_text(self) -> bool {
-        matches!(self, DataKind::Text | DataKind::Rich | DataKind::Files)
+        matches!(self, DataKind::Text | DataKind::Rich | DataKind::Markdown | DataKind::Files)
     }
 }
 
@@ -196,6 +200,13 @@ impl ClipboardData {
     #[must_use]
     pub fn rich(html: impl Into<String>, plain: impl Into<String>) -> ClipboardData {
         ClipboardData::of(DataKind::Rich, html.into().into_bytes()).and(ClipboardData::text(plain))
+    }
+
+    /// Marked-up text as `markdown`, which goes beside the HTML and the
+    /// plain text for the programs that write Markdown.
+    #[must_use]
+    pub fn markdown(markdown: impl Into<String>) -> ClipboardData {
+        ClipboardData::of(DataKind::Markdown, markdown.into().into_bytes())
     }
 
     /// A picture, as the bytes of a PNG file.
@@ -330,6 +341,12 @@ impl ClipboardData {
     #[must_use]
     pub fn as_rich(&self) -> Option<&str> {
         self.words_of(DataKind::Rich)
+    }
+
+    /// The marked-up text, as Markdown, if it holds some.
+    #[must_use]
+    pub fn as_markdown(&self) -> Option<&str> {
+        self.words_of(DataKind::Markdown)
     }
 
     /// The bytes of the PNG, if it holds a picture.

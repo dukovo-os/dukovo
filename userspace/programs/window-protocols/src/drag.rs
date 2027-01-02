@@ -28,6 +28,11 @@ pub const CUT_KIND: &str = "application/x-dukovo-cut";
 /// within which a drag moves them.
 pub const MAIN_DISK_KIND: &str = "application/x-dukovo-main-disk";
 
+/// The mark beside a text on the clipboard that an AI client had put there,
+/// which is the client's name. It is the window server's alone to give: no
+/// program is told of another's.
+pub const CLIENT_KIND: &str = "application/x-dukovo-ai-client";
+
 /// `dukovo_drag_v1`: the global that programs bind.
 pub static DRAG: Interface = Interface {
     name: "dukovo_drag_v1",

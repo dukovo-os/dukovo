@@ -164,17 +164,12 @@ fn caps_lock_is_noted_once_when_it_goes_on() {
 }
 
 #[test]
-fn typing_is_undone_as_a_step_named_for_the_command() {
+fn typing_is_no_undo_step_that_would_keep_the_secret() {
     let mut app = account();
     typed(&mut app, "abc");
-    app.click(Role::TextField, "Name");
-    app.click(Role::PasswordField, "Password");
-    app.type_text("d");
-    assert_eq!(app.undo_label(), "Undo Password");
+    assert_eq!(app.undo_names(), [] as [&str; 0]);
     app.press("Ctrl+z");
     assert_eq!(last_sent().expose_secret(), "abc");
-    app.press("Ctrl+z");
-    assert_eq!(last_sent().expose_secret(), "");
 }
 
 #[test]

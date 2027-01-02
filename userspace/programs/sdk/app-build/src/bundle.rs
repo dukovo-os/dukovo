@@ -51,8 +51,15 @@ pub const KEYS: &[&str] = &[
     "commands",
     "service",
     "files",
+    "fonts",
     "opens",
     "types",
+    "settings",
+    "file_actions",
+    "start",
+    "search",
+    "notices",
+    "shortcuts",
     "actions",
     "provides",
     "uses",
@@ -64,7 +71,7 @@ pub const KEYS: &[&str] = &[
 pub const PERMISSION_KEYS: &[&str] = &["why", "need", "folders", "ports", "apps"];
 
 /// The keys of `[data]`.
-pub const DATA_KEYS: &[&str] = &["settings", "data", "cache"];
+pub const DATA_KEYS: &[&str] = &["settings", "data", "cache", "skip_in_backup"];
 
 /// The keys of `[publish]`.
 pub const PUBLISH_KEYS: &[&str] = &["to", "address", "key", "page"];
@@ -75,6 +82,16 @@ pub const GITHUB: &str = "github";
 
 /// The keys of `[files]`.
 pub const FILES_KEYS: &[&str] = &["folders"];
+
+/// The keys of a page of `[[settings]]`.
+pub const PAGE_KEYS: &[&str] = &["id", "title", "icon", "model", "keys", "steps", "search"];
+
+/// The keys that go into the manifest's `entries` as they are written
+/// (ADR 1291).
+pub const ADDS: &[&str] = &["file_actions", "start", "search", "notices", "shortcuts"];
+
+/// The keys of `[fonts]`.
+pub const FONTS_KEYS: &[&str] = &["folder"];
 
 /// The keys of `[app]`.
 pub const APP_KEYS: &[&str] = &["keywords", "terminal"];
@@ -108,7 +125,7 @@ pub const SERVICE_KEYS: &[&str] = &[
 ];
 
 /// What of a bundle `dukovo` and the signing make themselves, which `[files]`
-/// may not name, and `target`, where the bundle is made.
+/// and `[fonts]` may not name, and `target`, where the bundle is made.
 const OWN_FOLDERS: &[&str] = &[
     "bin",
     "resources",
@@ -166,6 +183,28 @@ pub struct Permission {
     pub takes: BTreeMap<String, Json>,
 }
 
+/// A page of the app's own in Settings (ADR 1273): which settings stand on
+/// it. The rest of it comes from the code ([`crate::settings`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Page {
+    /// Its ID, one word.
+    pub id: String,
+    /// Its title, in English.
+    pub title: String,
+    /// The name of an icon of the system's set.
+    pub icon: Option<String>,
+    /// The name of the file of the settings it shows, which an app with one
+    /// need not say.
+    pub model: Option<String>,
+    /// Its rows, in order: a setting by its key, a heading after `#`, or a
+    /// button by the ID of the command it opens the app at.
+    pub keys: Vec<String>,
+    /// What one press changes a number by, where that is not 1.
+    pub steps: BTreeMap<String, f64>,
+    /// Other words it is found by.
+    pub search: Vec<String>,
+}
+
 /// Where `dukovo publish` puts the app (ADR 1248). Its update feed is there
 /// too, so the manifest's `update` is made from it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -181,7 +220,7 @@ pub struct Publish {
 }
 
 /// What `bundle.toml` says.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Bundle {
     /// The bundle's ID, such as `org.example.notes`.
     pub id: String,
@@ -226,7 +265,7 @@ pub struct Bundle {
     /// What it asks people for, by the permission's name.
     pub permissions: BTreeMap<String, Permission>,
     /// The folders it keeps data in, as `manifest.json` has `data`.
-    pub data: Option<BTreeMap<String, bool>>,
+    pub data: Option<BTreeMap<String, Json>>,
     /// Whether the arguments it is run with can run code or reach its data.
     pub arguments_reach_data: bool,
     /// The commands of a `command`, each with how it runs.
@@ -235,11 +274,19 @@ pub struct Bundle {
     pub service: Option<serde_json::Map<String, Json>>,
     /// The folders of the project to carry along.
     pub folders: Vec<String>,
+    /// The folder of the project with the fonts that a bundle of files
+    /// brings for every program, `folder` of `[fonts]` (ADR 1313).
+    pub fonts: Option<String>,
     /// The files and links it opens, as `manifest.json` has them in
     /// `entries`.
     pub opens: Option<Json>,
     /// The kinds of files it brings, as `manifest.json` has them there.
     pub types: Option<Json>,
+    /// Its pages in Settings.
+    pub settings: Vec<Page>,
+    /// What it adds to the system beside these, the keys of [`ADDS`] that
+    /// it has, each as `manifest.json` has it in `entries`.
+    pub adds: Vec<(&'static str, Json)>,
     /// What the app is to AI clients.
     pub actions: Declared,
     /// The interfaces and sockets it offers, as `manifest.json` has them.
@@ -583,8 +630,14 @@ impl Reader<'_> {
             commands,
             service,
             folders: self.folders(table)?,
+            fonts: self.fonts(table, kind)?,
             opens: json("opens")?,
             types: json("types")?,
+            settings: self.pages(table)?,
+            adds: ADDS
+                .iter()
+                .filter_map(|&key| json(key).transpose().map(|value| value.map(|v| (key, v))))
+                .collect::<Result<_, _>>()?,
             actions,
             provides: json("provides")?,
             uses: json("uses")?,
@@ -756,14 +809,21 @@ impl Reader<'_> {
         Ok(permission)
     }
 
-    fn data(&self, table: &toml::Table) -> Result<Option<BTreeMap<String, bool>>, Problem> {
+    fn data(&self, table: &toml::Table) -> Result<Option<BTreeMap<String, Json>>, Problem> {
         let Some(data) = self.table(table, "data")? else { return Ok(None) };
         self.only("data", data, DATA_KEYS)?;
         let mut kept = BTreeMap::new();
         for (key, value) in data {
-            let value = value.as_bool().ok_or_else(|| {
-                self.wrong(&format!("data.{key}"), format!("`{key}` is true or false"))
-            })?;
+            let path = format!("data.{key}");
+            let value = if key == "skip_in_backup" {
+                // The manifest's reader holds each folder to its rules.
+                self.json(&path, value)?
+            } else {
+                let kept = value.as_bool();
+                Json::from(
+                    kept.ok_or_else(|| self.wrong(&path, format!("`{key}` is true or false")))?,
+                )
+            };
             kept.insert(key.clone(), value);
         }
         Ok(Some(kept))
@@ -894,19 +954,114 @@ impl Reader<'_> {
         let folders = folders
             .ok_or_else(|| self.wrong("files.folders", "`folders` is a list of folder names"))?;
         for (i, folder) in folders.iter().enumerate() {
-            let path = format!("files.folders.{i}");
-            check_bundle_path(folder).map_err(|why| self.wrong(&path, why))?;
-            let top = folder.split('/').next().unwrap_or_default();
-            // Two names that differ in case alone are one folder on macOS and
-            // Windows.
-            if OWN_FOLDERS.iter().any(|own| own.eq_ignore_ascii_case(top)) {
-                return Err(self.wrong(
-                    &path,
-                    format!("`dukovo` makes `{top}` itself, so it is none to carry along"),
-                ));
-            }
+            self.carried(&format!("files.folders.{i}"), folder)?;
         }
         Ok(folders)
+    }
+
+    /// The pages of `[[settings]]`.
+    fn pages(&self, table: &toml::Table) -> Result<Vec<Page>, Problem> {
+        let Some(value) = table.get("settings") else { return Ok(Vec::new()) };
+        let tables: Option<Vec<&toml::Table>> =
+            value.as_array().and_then(|pages| pages.iter().map(toml::Value::as_table).collect());
+        let tables =
+            tables.ok_or_else(|| self.wrong("settings", "each page is a table [[settings]]"))?;
+        let mut pages = Vec::new();
+        for (i, page) in tables.into_iter().enumerate() {
+            let path = format!("settings.{i}");
+            self.only(&path, page, PAGE_KEYS)?;
+            let wrong = |key: &str, why: &str| self.wrong(&format!("{path}.{key}"), why);
+            let text = |key: &str| match page.get(key) {
+                None => Ok(None),
+                Some(toml::Value::String(text)) => Ok(Some(text.clone())),
+                Some(_) => Err(wrong(key, &format!("`{key}` is text in double quotes"))),
+            };
+            let needed = |key: &str| {
+                let none = || self.wrong(&path, format!("a page of settings has its `{key}`"));
+                text(key)?.ok_or_else(none)
+            };
+            let texts = |key: &str| {
+                let Some(value) = page.get(key) else { return Ok(Vec::new()) };
+                let texts: Option<Vec<String>> = value.as_array().and_then(|items| {
+                    items.iter().map(|item| item.as_str().map(str::to_owned)).collect()
+                });
+                texts.ok_or_else(|| wrong(key, &format!("`{key}` is a list of texts")))
+            };
+            let number = |value: &toml::Value| match value {
+                toml::Value::Integer(number) => Some(*number as f64),
+                toml::Value::Float(number) => number.is_finite().then_some(*number),
+                _ => None,
+            };
+            let steps: Option<BTreeMap<String, f64>> = match page.get("steps") {
+                None => Some(BTreeMap::new()),
+                Some(steps) => steps.as_table().and_then(|steps| {
+                    steps.iter().map(|(key, step)| Some((key.clone(), number(step)?))).collect()
+                }),
+            };
+            pages.push(Page {
+                id: needed("id")?,
+                title: needed("title")?,
+                icon: text("icon")?,
+                model: text("model")?,
+                keys: texts("keys")?,
+                steps: steps.ok_or_else(|| {
+                    wrong("steps", "`steps` has a number for each key, such as { zoom = 0.25 }")
+                })?,
+                search: texts("search")?,
+            });
+        }
+        Ok(pages)
+    }
+
+    /// The folder of `[fonts]`, which only a bundle without a program has:
+    /// what every program reads comes with nothing beside it.
+    fn fonts(&self, table: &toml::Table, kind: Kind) -> Result<Option<String>, Problem> {
+        let Some(fonts) = self.table(table, "fonts")? else { return Ok(None) };
+        self.only("fonts", fonts, FONTS_KEYS)?;
+        if kind != Kind::Files {
+            return Err(self.wrong(
+                "fonts",
+                "`[fonts]` brings fonts for every program, which a bundle of its own does, of \
+                 kind = \"files\"; fonts for this app alone go into `[files]`",
+            ));
+        }
+        if table.contains_key("files") {
+            return Err(self.wrong(
+                "files",
+                "a bundle that brings fonts holds nothing else: put the folders of `[files]` \
+                 into a bundle of their own",
+            ));
+        }
+        let folder = match fonts.get("folder") {
+            Some(toml::Value::String(folder)) => folder,
+            Some(_) => {
+                return Err(self.wrong("fonts.folder", "`folder` is text in double quotes"));
+            }
+            None => {
+                return Err(self.wrong(
+                    "fonts",
+                    "`[fonts]` names the project's folder of fonts: folder = \"fonts\"",
+                ));
+            }
+        };
+        self.carried("fonts.folder", folder)?;
+        Ok(Some(folder.clone()))
+    }
+
+    /// Holds that `folder`, the value of the key `path`, is one of the project
+    /// that can go into the bundle as it is.
+    fn carried(&self, path: &str, folder: &str) -> Result<(), Problem> {
+        check_bundle_path(folder).map_err(|why| self.wrong(path, why))?;
+        let top = folder.split('/').next().unwrap_or_default();
+        // Two names that differ in case alone are one folder on macOS and
+        // Windows.
+        if OWN_FOLDERS.iter().any(|own| own.eq_ignore_ascii_case(top)) {
+            return Err(self.wrong(
+                path,
+                format!("`dukovo` makes `{top}` itself, so it is none to carry along"),
+            ));
+        }
+        Ok(())
     }
 
     /// `value` as JSON, which has no dates.
@@ -939,6 +1094,9 @@ impl Reader<'_> {
 }
 
 #[cfg(test)]
+mod known;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -965,6 +1123,7 @@ mod tests {
             DATA_KEYS,
             PUBLISH_KEYS,
             FILES_KEYS,
+            FONTS_KEYS,
             COMMAND_KEYS,
             SERVICE_KEYS,
         ];
@@ -1039,6 +1198,32 @@ mod tests {
     }
 
     #[test]
+    fn only_a_bundle_of_files_alone_brings_fonts_and_it_brings_nothing_beside() {
+        let fonts = |more: &str| {
+            Bundle::parse(&format!(
+                "id = \"org.example.fonts\"\nname = \"Fonts\"\nkind = \"files\"\n{more}"
+            ))
+        };
+        let good = fonts("[fonts]\nfolder = \"share/fonts\"\n").unwrap();
+        assert_eq!(good.fonts.as_deref(), Some("share/fonts"));
+        assert_eq!(fonts("").unwrap().fonts, None);
+        for (more, line, words) in [
+            ("[fonts]\n", 4, "folder = "),
+            ("[fonts]\nfolder = 1\n", 5, "double quotes"),
+            ("[fonts]\nfolder = \"../fonts\"\n", 5, "not a path"),
+            ("[fonts]\nfolder = \"licenses\"\n", 5, "none to carry along"),
+            ("[fonts]\nfolders = [\"fonts\"]\n", 5, "not a key"),
+            ("[files]\nfolders = [\"a\"]\n[fonts]\nfolder = \"b\"\n", 4, "nothing else"),
+        ] {
+            let problem = fonts(more).unwrap_err();
+            assert_eq!(problem.at.line, line, "{more}: {}", problem.message);
+            assert!(problem.message.contains(words), "{more}: {}", problem.message);
+        }
+        let app = wrong("[fonts]\nfolder = \"fonts\"\n");
+        assert!(app.message.contains("kind = \"files\""), "{}", app.message);
+    }
+
+    #[test]
     fn an_app_says_that_it_works_in_a_terminal_and_what_it_is_found_by() {
         assert!(!with("").unwrap().terminal);
         assert!(!with("[app]\n").unwrap().terminal);
@@ -1099,6 +1284,20 @@ mod tests {
         let opens = with(include_str!("bundle/opens.toml")).unwrap().opens.unwrap();
         let types = serde_json::json!(["text/markdown", "text/plain"]);
         assert_eq!(opens, serde_json::json!([{"types": types, "role": "edit"}]));
+    }
+
+    #[test]
+    fn the_handbooks_app_adds_a_line_for_files_and_a_page_to_settings() {
+        let adds = with(include_str!("bundle/file_actions.toml")).unwrap().adds;
+        let count = serde_json::json!([{
+            "id": "count",
+            "name": "Count words",
+            "types": ["text/*"],
+            "arguments": ["--count"],
+        }]);
+        assert_eq!(adds, [("file_actions", count)]);
+        let pages = with(include_str!("bundle/settings.toml")).unwrap().settings;
+        assert_eq!(pages.len(), 1);
     }
 
     #[test]

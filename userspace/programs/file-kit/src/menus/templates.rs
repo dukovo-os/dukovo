@@ -7,10 +7,10 @@
 use std::io;
 use std::path::Path;
 
+use dukui::format;
 use dukui::{Text, t};
 
 use crate::language::Language;
-use crate::names;
 use crate::places::Places;
 
 /// The system's templates.
@@ -47,7 +47,7 @@ impl Template {
             _ => {
                 let stem = self.name.rsplit_once('.').map_or(&*self.name, |(stem, _)| stem);
                 Text::from(
-                    names::shown(if stem.is_empty() { &self.name } else { stem }).into_owned(),
+                    format::file_name(if stem.is_empty() { &self.name } else { stem }).into_owned(),
                 )
             }
         }

@@ -21,13 +21,14 @@ mod make;
 mod opener;
 mod panel;
 mod rolls;
+mod slide;
 mod spec;
 mod widget;
 
 pub use make::{
     Collector, ContextMenu, Entry, IntoEntries, Menu, MenuBar, MenuCommand, Specs, StandardMenu,
     check_item, heading, icon_row, item, radio_item, radio_items, radio_items_of, separator,
-    submenu, submenu_of,
+    slider_item, submenu, submenu_of,
 };
 pub use opener::{IntoMenuSource, PopupButton, menu_button, split_button};
 // The standard menus are written with their module, `menu::file![]`:
@@ -56,3 +57,5 @@ mod icon_row_tests;
 mod reader_tests;
 #[cfg(all(test, feature = "testing"))]
 mod roll_tests;
+#[cfg(all(test, feature = "testing"))]
+mod slider_tests;

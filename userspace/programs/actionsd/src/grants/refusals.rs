@@ -149,7 +149,9 @@ impl Refusals {
 fn counted_owner(who: &Named) -> Option<&Owner> {
     match who.identity {
         Identity::Process { .. } | Identity::Plugin { .. } => Some(&who.owner),
-        Identity::App(_) | Identity::Typed { .. } => None,
+        // One in a box gains nothing by a new process, which is the same
+        // client, and the person's other programs answer for none in it.
+        Identity::App(_) | Identity::Boxed(_) | Identity::Typed { .. } => None,
     }
 }
 

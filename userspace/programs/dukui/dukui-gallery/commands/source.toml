@@ -1,0 +1,31 @@
+format = 1
+prefix = "source"
+uses = ["look"]
+
+[commands.numbers]
+flags = ["view"]
+description = "Shows or hides the line numbers."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[commands.wrap]
+flags = ["view"]
+description = "Wraps the lines at the editor's width."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[commands.spaces]
+flags = ["view"]
+description = "Shows or hides the spaces and tabs."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[commands.correct]
+description = "Writes the name that was meant."
+
+[commands.stop]
+description = "Has the program stop at the loop, or not."
+
+[internal.edit]
+args = [{ name = "value", type = "native" }]
+value = "value"

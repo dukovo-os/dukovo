@@ -607,7 +607,7 @@ fn time() -> Outcome {
 /// `status` is timed's status file, `last` the time it last synced, in
 /// seconds since 1970, and `now` the clock's.
 fn time_outcome(status: Option<&str>, last: Option<u64>, now: u64) -> Outcome {
-    let synced = status.is_some_and(|text| text.starts_with("Synchronized: yes"));
+    let synced = status.is_some_and(timed::is_synchronized);
     let age = last.map(|last| now.saturating_sub(last));
     let what = match (synced, age) {
         (false, _) => "timed has not set the clock from a time server since the start".to_string(),

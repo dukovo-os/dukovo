@@ -34,6 +34,7 @@ use super::source::{
     Activate, IntoItems, IntoSections, Items, ItemsMethod, ListSource, SectionsMethod,
     SectionsSource, Snapshot, Source,
 };
+use super::steady::Pictures;
 use super::visible::Visible;
 use super::widget::{EntryKey, ListWidget};
 
@@ -42,7 +43,7 @@ use super::widget::{EntryKey, ListWidget};
 /// `.key_by` says otherwise) and `S` its sections' keys.
 pub struct List<T: Component, I, K = I, S = ()> {
     pub(super) source: Source<T, T::Command, I, K, S>,
-    scrolling: ScrollOptions,
+    pub(super) scrolling: ScrollOptions,
     pub(super) look: Look,
     /// Where the app's code made it.
     pub(super) made: MadeAt,
@@ -90,6 +91,8 @@ where
         spring_back: None,
         on_zoom: None,
         drag: Dragger::default(),
+        steady: false,
+        order: Rc::default(),
     };
     List {
         source,
@@ -145,6 +148,8 @@ impl<T: Component, I, K, S> List<T, I, K, S> {
             aids,
             row_state,
             on_zoom,
+            steady,
+            order,
             ..
         } = self.source;
         if self.source.selection.is_some()
@@ -187,6 +192,8 @@ impl<T: Component, I, K, S> List<T, I, K, S> {
             spring_back: None,
             on_zoom,
             drag: Dragger::default(),
+            steady,
+            order,
         };
         List { source, scrolling: self.scrolling, look: self.look, made: self.made }
     }
@@ -445,6 +452,8 @@ where
             spring_back: self.source.spring_back,
             on_zoom: self.source.on_zoom,
             drag,
+            steady: self.source.steady,
+            order: self.source.order,
         };
         List { source, scrolling: self.scrolling, look: self.look, made: self.made }
     }
@@ -599,6 +608,37 @@ where
         self
     }
 
+    /// Says what came at the end the list is kept at by [`List::anchor`],
+    /// which is the last row unless that names another edge: a log's
+    /// `.tells_new(|lines| t!("log-new", count = lines))`.
+    ///
+    /// While the person is at that end the rows follow it, and a screen
+    /// reader says `words` of what came, at most every ten seconds. Once
+    /// the person scrolled away the rows stay where they are, and a button
+    /// over them shows `words` of how many wait. A press on it goes to the
+    /// end, as the End key does.
+    #[must_use]
+    pub fn tells_new(mut self, words: impl Fn(usize) -> Text + 'static) -> Self {
+        self.scrolling.anchor.get_or_insert(Edge::Bottom);
+        self.scrolling.tells_new = Some(Rc::new(words));
+        self
+    }
+
+    /// Keeps the rows in their places while the person is busy with them,
+    /// for a list whose order changes by itself, as one of programs by what
+    /// they use does: while the pointer is over the rows, for a few seconds
+    /// after a key moved the chosen row or a finger was on one, while a menu
+    /// of a row is open or a drag runs. In a window without the keyboard a
+    /// pointer that lies still holds them for a few seconds as well. What the
+    /// rows show goes on changing; the row of an item that is gone stays,
+    /// faint, and takes nothing; and items that came wait. Then the rows
+    /// glide to the places that the app's order gives them.
+    #[must_use]
+    pub fn steady(mut self) -> Self {
+        self.source.steady = true;
+        self
+    }
+
     /// Brings a coasting list to rest with a row's start at its top, or a
     /// page at a time.
     #[must_use]
@@ -678,6 +718,8 @@ pub(crate) struct Filled {
     pub(crate) activations: Vec<(usize, Act)>,
     /// Which of the items among the entries are busy.
     pub(crate) busy: HashSet<usize>,
+    /// The rows as they were described, in a list whose rows hold still.
+    pub(crate) pictures: Rc<Pictures>,
     /// Where each entry's first text is, from its row's wrapper down, in a
     /// list that renames its rows (`.edit_row`): a click there after a
     /// pause renames the row.

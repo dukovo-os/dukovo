@@ -47,6 +47,11 @@ impl AnyWidget for Layers {
         let size = room.grow(largest);
         for (index, (own, align)) in sizes.into_iter().zip(aligns).enumerate() {
             match align {
+                // What a view leaves out takes no press from what is under
+                // it.
+                _ if cx.is_nothing(index) => {
+                    cx.place(index, Point::new(0.0, 0.0), Size::default());
+                }
                 Align::Stretch => cx.place(index, Point::new(0.0, 0.0), size),
                 other => {
                     let origin = Point::new(

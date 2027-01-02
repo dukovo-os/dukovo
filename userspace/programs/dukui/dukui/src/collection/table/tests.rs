@@ -6,6 +6,7 @@
 //! header's edge, the app's own column layout, and what the screen reader
 //! hears of it.
 
+mod branches;
 mod keyboard;
 mod moving;
 
@@ -635,4 +636,13 @@ fn a_table_that_is_given_the_focus_has_it_in_its_rows_and_not_on_a_header() {
         app.press("End");
         assert!(app.find(Role::Row, "c.txt").is_selected(), "starts: {starts}");
     }
+}
+
+#[test]
+fn a_row_far_from_view_is_brought_into_sight_by_its_name() {
+    let mut app = showing(Options { many: true, ..Options::default() });
+    app.click(Role::RowHeader, "f250");
+    app.expect(Role::Row, "f250");
+    app.expect_none(Role::Row, "f001");
+    app.expect(Role::Row, "f001");
 }

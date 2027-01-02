@@ -4,12 +4,12 @@
 //! One folder of the window, or one of two side by side: its name with
 //! what is in it, and its files as the view shows them.
 
+use dukui::format;
 use dukui::menu;
 use dukui::prelude::*;
 use dukui::style::Token;
 use file_kit::list::{Count, Folder};
 use file_kit::menus::Part;
-use file_kit::names;
 use file_kit::places::{Places, Where, drive_of, network_of};
 use file_kit::search::Search;
 use file_work::places::EVERYONE;
@@ -144,7 +144,6 @@ fn line(atlas: &Atlas, pane: &Pane) -> Text {
         return words::none();
     }
     let count = rows.count();
-    let units = common.units();
     let chosen = pane.chosen().len();
     if *pane.place() == Where::Recent && chosen == 0 {
         return t!("atlas-line-recent");
@@ -154,7 +153,7 @@ fn line(atlas: &Atlas, pane: &Pane) -> Text {
     }
     if chosen > 0 {
         let of = rows.count_of(pane.chosen().keys().iter());
-        let size = of.whole.then(|| names::size(of.bytes, units));
+        let size = of.whole.then(|| format::file_size(of.bytes));
         return match size {
             Some(size) => {
                 t!("atlas-line-chosen-size", count = all(&count), chosen = chosen, size = size)
@@ -163,8 +162,8 @@ fn line(atlas: &Atlas, pane: &Pane) -> Text {
         };
     }
     let room = pane.path().and_then(|path| match common.top_of_drive(path) {
-        Some(drive) => Some(drive.line(units)),
-        None => Some(common.room_on(path)?.words(units)),
+        Some(drive) => Some(drive.line()),
+        None => Some(common.room_on(path)?.words()),
     });
     if let Some(room) = room {
         return t!("atlas-line-room", count = all(&count), room = room);
@@ -172,12 +171,12 @@ fn line(atlas: &Atlas, pane: &Pane) -> Text {
     let on = pane.path().and_then(|path| on(path, rows.is_far(), common.places()));
     match (count.whole, on) {
         (true, Some(on)) => {
-            let size = names::size(count.bytes, units);
+            let size = format::file_size(count.bytes);
             t!("atlas-line-size-on", count = all(&count), size = size, on = on)
         }
         (false, Some(on)) => t!("atlas-line-on", count = all(&count), on = on),
         (true, None) => {
-            t!("atlas-line-size", count = all(&count), size = names::size(count.bytes, units))
+            t!("atlas-line-size", count = all(&count), size = format::file_size(count.bytes))
         }
         (false, None) => t!("atlas-line", count = all(&count)),
     }

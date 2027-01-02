@@ -33,14 +33,16 @@
 //! changes its components subscribe to are held, merged for each origin,
 //! and delivered before it shows or before any command reaches it.
 
+mod asked;
 mod asking;
 pub(crate) mod called;
+mod capture;
 mod chooser;
 mod flows;
 pub(crate) mod frames;
 mod marks;
 
-pub(crate) use chooser::{Ask, Chosen, Mode};
+pub(crate) use chooser::{Ask, By, Chosen, Mode};
 use marks::{Changes, Ended, ModelMarks};
 pub(crate) use noting::Asking;
 use noting::Sending;
@@ -70,6 +72,7 @@ use crate::document::EditKind;
 use crate::element::{Act, Kind, Memos, ModelRoute, Node, RunMark};
 use crate::emoji::{Pick, Remembered};
 use crate::feedback::Feedback;
+use crate::file::FileRef;
 use crate::file::service::Service;
 use crate::find_window::WindowAsk;
 use crate::global_shortcuts::Shortcuts;
@@ -83,7 +86,7 @@ use crate::log;
 use crate::model::{AnyModel, Model, Shared};
 use crate::network::{self, Connectivity, Network};
 use crate::part::{OnCommand, PartNode, Reach};
-use crate::permission::{NoService, Permissions};
+use crate::permission::{Permissions, SystemService};
 use crate::power::{self, Power};
 use crate::reconcile::{Retained, reconcile};
 use crate::recording::past::Holder;
@@ -171,6 +174,10 @@ pub(crate) struct Runtime {
     /// The `cx.pick_emoji` calls, by the root of the window they are for,
     /// which its host takes after the views show.
     emoji_asks: Vec<(InstanceId, Pick)>,
+    /// The requests to confirm the person.
+    verifying: verify::Verifying,
+    /// The captures of the screen the app asked for.
+    capturing: capture::Capturing,
     /// What the models and the windows' components asked of the app's
     /// windows, each with the root of the window it came from, which the app
     /// host takes after the batch. A model's came from none.
@@ -231,13 +238,33 @@ pub(crate) struct Runtime {
     /// The permissions, and the requests that wait for the person.
     pub(crate) permissions: Permissions,
     /// The addresses to open outside the app, each with the window that
-    /// tells the person when nothing opens it, if one was open.
-    links: Vec<(Option<InstanceId>, Url)>,
+    /// tells the person when nothing opens it, if one was open, and who began
+    /// the chain that opens it.
+    links: Vec<(Option<InstanceId>, (Url, Origin))>,
+    /// The files to show in their folders, each with the window that tells
+    /// the person when one cannot be.
+    folder_asks: Vec<(InstanceId, FileRef)>,
     /// What the desktop asks of the window server, and whether it is for
     /// the person.
     shell_asks: Vec<(ShellRequest, bool)>,
     /// What the app asks about the windows of other programs.
     window_asks: Vec<WindowAsk>,
+    /// The plans to have done as an administrator, until the window sends
+    /// them after the person's last act.
+    plans_asked: Vec<administrator::Asks>,
+    /// What a test has not yet answered of what docd would be asked, where
+    /// the app runs in one.
+    #[cfg(feature = "testing")]
+    pub(crate) asks_for_test: Option<Vec<administrator::Asks>>,
+    /// What the files that a test's administrator let be saved held before.
+    #[cfg(feature = "testing")]
+    pub(crate) saved_for_test: crate::testing::Before,
+    /// The administrator's work that a test says there is.
+    #[cfg(feature = "testing")]
+    pub(crate) work_for_test: Vec<crate::AdministratorsWork>,
+    /// The page that the test unlocked.
+    #[cfg(feature = "testing")]
+    pub(crate) unlocked_for_test: Option<crate::administrator::Lives>,
     /// The notifications the app has posted.
     pub(crate) notifications: notifications::Notifications,
     /// The sign-in that waits for its answer.
@@ -257,6 +284,9 @@ pub(crate) struct Runtime {
     /// Every address opened outside the app, for a test.
     #[cfg(feature = "testing")]
     opened_links: Vec<OpenedLink>,
+    /// Every file that was to be shown in its folder, for the tests.
+    #[cfg(feature = "testing")]
+    shown_in_folders: Vec<FileRef>,
     /// What each `cx.focus` that found nothing named, for a test.
     #[cfg(feature = "testing")]
     lost_focus: Vec<String>,
@@ -419,6 +449,10 @@ pub(crate) struct Queued {
     /// On the first command of an undo or a redo: what its inverses
     /// record.
     replay: Option<Replay>,
+    /// Whether what it asks for is done: a client's command whose plan an
+    /// administrator allowed first. Its state and what it acts on were asked
+    /// before that, and would say by now that nothing is left to do.
+    is_done: bool,
     /// The person's yes, for a command that waited for one.
     yes: Option<asking::Yes>,
     /// On the first command of a group that was held: how many times the
@@ -566,6 +600,7 @@ impl Queued {
             inverse: false,
             edit_by: None,
             replay: None,
+            is_done: false,
             yes: None,
             releases: 0,
             landing: None,
@@ -763,6 +798,8 @@ impl Runtime {
             bars: Vec::new(),
             recorded: Vec::new(),
             emoji_asks: Vec::new(),
+            verifying: verify::Verifying::default(),
+            capturing: capture::Capturing::default(),
             window_calls: Vec::new(),
             emoji: Remembered::default(),
             choosers: chooser::Choosers::default(),
@@ -791,10 +828,20 @@ impl Runtime {
             making: Vec::new(),
             ended: Ended::default(),
             batch_age: age_now(),
-            permissions: Permissions::new(Box::new(NoService)),
+            permissions: Permissions::new(Box::new(SystemService)),
             links: Vec::new(),
+            folder_asks: Vec::new(),
             shell_asks: Vec::new(),
             window_asks: Vec::new(),
+            plans_asked: Vec::new(),
+            #[cfg(feature = "testing")]
+            asks_for_test: None,
+            #[cfg(feature = "testing")]
+            saved_for_test: Vec::new(),
+            #[cfg(feature = "testing")]
+            work_for_test: Vec::new(),
+            #[cfg(feature = "testing")]
+            unlocked_for_test: None,
             notifications: notifications::Notifications::default(),
             signing_in: None,
             recorder: None,
@@ -805,6 +852,8 @@ impl Runtime {
             chains: Vec::new(),
             #[cfg(feature = "testing")]
             opened_links: Vec::new(),
+            #[cfg(feature = "testing")]
+            shown_in_folders: Vec::new(),
             #[cfg(feature = "testing")]
             lost_focus: Vec::new(),
         }
@@ -1023,7 +1072,7 @@ impl Runtime {
             let said = self.announcements.iter_mut().filter(|(window, _)| *window == root);
             said.for_each(|(window, _)| *window = there);
         }
-        drop(self.take_chooser(root));
+        self.close_chooser(root);
         self.close_print(root);
         // Ending its components purges their inverses first, so a step
         // that changed a model and a component keeps the model's part.
@@ -1217,8 +1266,10 @@ impl Runtime {
     /// What `command_state` answers now for `act`, held by the element at
     /// `path` of `view`, the window view of `root`: asked of where
     /// [`Runtime::send_act`] would send it, unless a value it carries is out
-    /// of range. A command nothing receives any more, and an internal one,
-    /// which `command_state` is never asked of, can run.
+    /// of range. A command nothing receives any more can run. An internal one
+    /// is asked about too: an editor's edits and a game's keys are internal,
+    /// as no client can send them, and the control that sends them may be
+    /// locked as any other.
     pub(crate) fn act_state(
         &mut self,
         root: InstanceId,
@@ -1228,9 +1279,6 @@ impl Runtime {
     ) -> CommandState {
         if !act.command.in_range() {
             return CommandState::unavailable(out_of_range());
-        }
-        if act.command.attributes().internal {
-            return CommandState::available();
         }
         self.act_address(root, view, path, act)
             .and_then(|to| self.state_at(to, &*act.command))
@@ -1592,13 +1640,20 @@ impl Runtime {
 
     /// The addresses to open outside the app that the window whose root is
     /// `root` answers for, or with none those no window does, in the order
-    /// asked.
-    pub(crate) fn take_links(&mut self, root: impl Into<Option<InstanceId>>) -> Vec<Url> {
+    /// asked, each with who began the chain that opens it.
+    pub(crate) fn take_links(&mut self, root: impl Into<Option<InstanceId>>) -> Vec<(Url, Origin)> {
         let root = root.into();
         let (asked, kept) =
             std::mem::take(&mut self.links).into_iter().partition(|(window, _)| *window == root);
         self.links = kept;
-        asked.into_iter().map(|(_, url)| url).collect()
+        asked.into_iter().map(|(_, link)| link).collect()
+    }
+
+    /// The files to show in their folders that the window whose root is
+    /// `root` answers for, in the order asked.
+    pub(crate) fn take_folder_asks(&mut self, root: InstanceId) -> Vec<FileRef> {
+        let asks = self.folder_asks.extract_if(.., |(window, _)| *window == root);
+        asks.map(|(_, file)| file).collect()
     }
 
     /// Keeps what a `run` in `chain` asked of the window server.
@@ -1660,11 +1715,23 @@ impl Runtime {
     /// Opens an address that may go.
     fn opens(&mut self, link: asking::Link) {
         let asking::Link { to, chain, url, .. } = link;
+        let origin = chain.origin().clone();
         #[cfg(feature = "testing")]
-        self.opened_links.push(OpenedLink { url: url.clone(), origin: chain.origin().clone() });
-        #[cfg(not(feature = "testing"))]
-        let _ = chain;
-        self.links.push((self.window_of(to).or(self.used.last().copied()), url));
+        self.opened_links.push(OpenedLink { url: url.clone(), origin: origin.clone() });
+        self.links.push((self.window_of(to).or(self.used.last().copied()), (url, origin)));
+    }
+
+    /// Opens `url` outside the app, as the person asked who followed a link
+    /// that a control shows.
+    pub(crate) fn open_for_control(&mut self, url: Url) {
+        #[cfg(feature = "testing")]
+        self.opened_links.push(OpenedLink { url: url.clone(), origin: Origin::Person });
+        self.links.push((self.last_used(), (url, Origin::Person)));
+    }
+
+    /// The root of the window that the person used last.
+    pub(crate) fn last_used(&self) -> Option<InstanceId> {
+        self.used.last().copied()
     }
 
     /// The sounds and haptics asked for since the last call, in order.
@@ -1733,25 +1800,39 @@ impl Runtime {
         view: &Node,
         path: &[usize],
     ) -> Vec<(Address, ErasedKeyed)> {
+        let mut found = Vec::new();
+        for owner in self.answering_along(root, view, path) {
+            let keyed = match owner {
+                Address::Instance(instance) => {
+                    reach(&mut self.roots, &self.instances, instance, |component| component.keyed())
+                }
+                Address::Model(model) => self.model(model).map(|model| model.keyed()),
+            };
+            found.extend(keyed.into_iter().flatten().map(|keyed| (owner, keyed)));
+        }
+        found
+    }
+
+    /// The components along `path`, the nearest first, then the models
+    /// `.model(&handle)` names around it, then the app's own models.
+    pub(crate) fn answering_along(
+        &mut self,
+        root: InstanceId,
+        view: &Node,
+        path: &[usize],
+    ) -> Vec<Address> {
         let (holders, _) = Holders::along(root, view, path);
         let mut models = Vec::new();
         let mut found = Vec::new();
         for (owner, routes) in holders.outward() {
             models.extend(routes.iter().rev().map(|route| route.id));
-            let keyed =
-                reach(&mut self.roots, &self.instances, owner, |component| component.keyed());
-            found
-                .extend(keyed.into_iter().flatten().map(|keyed| (Address::Instance(owner), keyed)));
+            found.push(Address::Instance(owner));
         }
         let app = self.app_models.iter().map(|model| model.id());
-        let mut seen = Vec::new();
         for id in models.into_iter().chain(app.collect::<Vec<_>>()) {
-            if seen.contains(&id) {
-                continue;
-            }
-            seen.push(id);
-            if let Some(model) = self.model(id) {
-                found.extend(model.keyed().into_iter().map(|keyed| (Address::Model(id), keyed)));
+            let model = Address::Model(id);
+            if !found.contains(&model) {
+                found.push(model);
             }
         }
         found
@@ -2055,7 +2136,7 @@ impl Runtime {
         // What `record` compares the step with; an undo or what goes on in a
         // step that was held open for it records no step of its own.
         let lead = (!undo && (joins.is_none() || releases == 0))
-            .then(|| (first.to, first.command.clone_command()));
+            .then(|| (first.to, context::name_of(&*first.command)));
         // A held change runs in the middle of the group of the command that
         // reaches its window, whose step goes on after it.
         let around = std::mem::replace(&mut self.step, joins.unwrap_or_else(StepId::new));
@@ -2119,6 +2200,9 @@ impl Runtime {
         }
         for step in outcome.released {
             self.release_step(step);
+        }
+        if outcome.touched {
+            self.store.look();
         }
         if !outcome.stored.is_empty() {
             for (file, written) in outcome.stored {
@@ -2640,8 +2724,17 @@ impl Runtime {
         // The command's own target is state the chain is about to change,
         // so its marks are met before the command runs.
         item.chain.note_target(item.to);
+        let asked_for = context::Calling::by(item.chain.call().map(|call| &call.client));
         let attributes = item.command.attributes();
-        let terms = Terms::of(&*item.command);
+        let mut terms = Terms::of(&*item.command);
+        // What the values say counts where somebody else's chain is held to
+        // what the person allowed. Of a command whose plan is done they said
+        // it before, and the chain begins with it.
+        if item.is_done {
+            terms = item.chain.terms().clone();
+        } else if item.chain.is_outside() {
+            terms = terms.raised(self.strictness_of(item.to, &*item.command));
+        }
         item.chain.note_reached(id, &terms);
         let refusal = item.chain.refusal(&terms);
         if let Some(refusal) = refusal
@@ -2659,7 +2752,7 @@ impl Runtime {
         // A test's record says which commands name nothing they act on, for
         // the bundle build to warn about.
         #[cfg(feature = "testing")]
-        {
+        if !item.is_done {
             let mut acts = ActsOn::new();
             self.acts_on_of(item.to, &*item.command, &mut acts);
             if acts.is_empty() {
@@ -2672,7 +2765,7 @@ impl Runtime {
         }
         if !attributes.internal {
             match self.command_state(&item) {
-                Some(state) if state.is_available() => {}
+                Some(state) if state.is_available() || item.is_done => {}
                 Some(state) => {
                     let reason = state.reason().cloned().unwrap_or_else(crate::text::no_answer);
                     self.refuse(item, reason, !state.is_gone(), queue);
@@ -2687,6 +2780,7 @@ impl Runtime {
                 }
             }
         }
+        drop(asked_for);
         // The person is asked last, and only about what can run.
         match self.cleared(item, refusal, attributes.uses) {
             asking::Cleared::Runs(item) => self.run(item, id, queue, step),
@@ -2838,7 +2932,9 @@ impl Runtime {
             links,
             shell_asks,
             window_asks,
+            administrator_asks,
             permission_calls,
+            unopened,
             notices,
             sign_ins,
             handing,
@@ -2855,6 +2951,7 @@ impl Runtime {
         self.shortcuts.propose(proposals);
         self.take_shell_asks(&chain, shell_asks);
         self.take_window_asks(&chain, window_asks);
+        self.take_administrator_asks(&chain, work, administrator_asks);
         chain.note_reads(&reads);
         chain.note_target(to);
         self.hand_on(&chain, handing);
@@ -2889,6 +2986,9 @@ impl Runtime {
         };
         let step_number = counted.and_then(|counted| self.step_ended(counted, &ran, &inverses));
         self.called.ran(&chain, &ran);
+        if let Some(why) = unopened {
+            self.called.unopened(&chain, why);
+        }
         match &failed {
             None if view && !inverses.is_empty() => log::debug(format_args!(
                 "{id} is a view command, which records no undo; its inverses are dropped"
@@ -3280,6 +3380,14 @@ impl Runtime {
         self.start_model(model);
     }
 
+    /// The app has `model`, which a test may have made before it ran.
+    #[cfg(feature = "testing")]
+    pub(crate) fn has_model(&mut self, model: &Rc<dyn AnyModel>) {
+        if !self.models.contains_key(&model.id()) {
+            self.register_model(model);
+        }
+    }
+
     fn list_model(&mut self, model: &Rc<dyn AnyModel>) {
         let id = model.id();
         self.note_model(id, model.type_name());
@@ -3351,6 +3459,7 @@ impl Runtime {
             links,
             shell_asks,
             window_asks,
+            administrator_asks,
             permission_calls,
             notices,
             sign_ins,
@@ -3365,6 +3474,7 @@ impl Runtime {
         self.shortcuts.propose(shortcuts);
         self.take_shell_asks(&chain, shell_asks);
         self.take_window_asks(&chain, window_asks);
+        self.take_administrator_asks(&chain, WorkOf::start(), administrator_asks);
         self.feedback.extend(feedback);
         for link in links {
             self.open_link(me, &chain, WorkOf::start(), link);
@@ -3693,6 +3803,8 @@ impl Runtime {
     ) -> Option<Address> {
         match act.route {
             Route::Own => Some(Address::Instance(id)),
+            // The host hands it to the control: no component has it.
+            Route::Shower => None,
             Route::Model { model, name } => {
                 if let Some(app_model) = self.app_model_ids.get(&model) {
                     return Some(Address::Model(*app_model));
@@ -3835,9 +3947,19 @@ impl Runtime {
                 self.take_pick(window, pick);
                 continue;
             }
-            if let UiCall::Choose(ask) = call {
+            if let UiCall::Verify(ask) = call {
                 let window = found.window;
-                self.open_chooser(window, *ask);
+                self.take_verify(window, *ask);
+                continue;
+            }
+            if let UiCall::Capture(ask) = call {
+                let window = found.window;
+                self.take_capture(window, *ask);
+                continue;
+            }
+            if let UiCall::Choose(ask, by) = call {
+                let window = found.window;
+                self.open_chooser(window, *ask, by);
                 continue;
             }
             if let UiCall::Chosen(files, folder) = call {
@@ -3851,6 +3973,12 @@ impl Runtime {
             }
             if let UiCall::PrintDone(outcome) = call {
                 self.print_answered(instance, outcome);
+                continue;
+            }
+            if let UiCall::ShowInFolder(file) = call {
+                #[cfg(feature = "testing")]
+                self.shown_in_folders.push(file.clone());
+                self.folder_asks.push((found.window, file));
                 continue;
             }
             let Some(name) = call.name() else { continue };
@@ -3879,11 +4007,14 @@ impl Runtime {
                         self.picture_asks.push((found.window, instance, name, take));
                     }
                     UiCall::Announce(_)
-                    | UiCall::Choose(_)
+                    | UiCall::Choose(..)
                     | UiCall::Chosen(..)
                     | UiCall::Print(_)
                     | UiCall::PrintDone(_)
+                    | UiCall::ShowInFolder(_)
                     | UiCall::PickEmoji(_)
+                    | UiCall::Verify(_)
+                    | UiCall::Capture(_)
                     | UiCall::Bar(_)
                     | UiCall::Window(_) => {}
                 }
@@ -3903,11 +4034,14 @@ impl Runtime {
                 UiCall::ShowMenu(name, _) => format!("show_menu({name:?})"),
                 UiCall::Picture(name, _) => format!("picture_of({name:?})"),
                 UiCall::Announce(_)
-                | UiCall::Choose(_)
+                | UiCall::Choose(..)
                 | UiCall::Chosen(..)
                 | UiCall::Print(_)
                 | UiCall::PrintDone(_)
+                | UiCall::ShowInFolder(_)
                 | UiCall::PickEmoji(_)
+                | UiCall::Verify(_)
+                | UiCall::Capture(_)
                 | UiCall::Bar(_)
                 | UiCall::Window(_) => {
                     continue;
@@ -4204,6 +4338,12 @@ impl Runtime {
         &self.opened_links
     }
 
+    /// Every file that was to be shown in its folder.
+    #[cfg(feature = "testing")]
+    pub(crate) fn shown_in_folders(&self) -> &[FileRef] {
+        &self.shown_in_folders
+    }
+
     /// The app's one model of the type `kind`.
     pub(crate) fn app_model_of(&self, kind: TypeId) -> Option<ModelId> {
         self.app_model_ids.get(&kind).copied()
@@ -4215,6 +4355,7 @@ impl Runtime {
     }
 }
 
+pub(crate) mod administrator;
 #[cfg(test)]
 mod asking_tests;
 #[cfg(test)]
@@ -4234,6 +4375,7 @@ use recording::keep_reason;
 mod sign_in;
 mod stored;
 mod under_bar;
+mod verify;
 
 use under_bar::{under_bar, without_bar};
 mod subscriptions;

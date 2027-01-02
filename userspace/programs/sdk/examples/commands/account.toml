@@ -1,13 +1,15 @@
 format = 1
 prefix = "account"
 
+[commands.password]
+flags = ["not-scriptable"]
+description = "Types the password."
+args = [{ name = "value", type = "secret" }]
+value = "value"
+
 [commands.sign-in]
 description = "Signs in on the service's own page."
 uses = ["network.outbound"]
-
-[internal.password]
-args = [{ name = "value", type = "native" }]
-value = "value"
 
 [internal.answered]
 args = [{ name = "value", type = "result", of = "string" }]

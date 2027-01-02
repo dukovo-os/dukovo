@@ -79,9 +79,11 @@
 //! screen-ready\0412\0
 //! screen-terminal\0412\0
 //! screen-terminal\0412\0log\0
+//! screen-terminal\0412\0log\0Assistant\0
 //! screen-unlock\0412\0secret\0
 //! end-screen-session\0412\0asked\0
 //! end-program\0412\0803\0
+//! go-on-program\0412\0803\0
 //! screen-events\0
 //! screen-sessions\0412,530\0
 //! app-desktop\0
@@ -253,6 +255,17 @@ impl Opens {
         let all = [Opens::InFront, Opens::Behind, Opens::Nothing, Opens::InTerminal];
         all.into_iter().find(|how| how.word() == word)
     }
+}
+
+/// What a terminal that authd starts in a screen session shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TerminalShows {
+    /// The person's shell.
+    Shell,
+    /// The log of what AI clients did.
+    Log,
+    /// What the clients of this name did.
+    LogOf(String),
 }
 
 /// Whom a program of the system's is started for on a desktop.
@@ -588,6 +601,40 @@ pub enum Request {
     /// `ok`, with one descriptor, a connection to bundled for another run of
     /// that app.
     AppAgain,
+    /// A program of the system asks for an administrator's work: that a plan
+    /// be done once an administrator allowed it on the trusted prompt, or
+    /// what became of those it had done (ADR 1272).
+    Administrator {
+        /// What it asks, a line of JSON whose words are file-work's
+        /// (`administrator::Ask`).
+        asked: String,
+        /// The person's password, once the trusted prompt has it, as in
+        /// [`Request::Files`].
+        password: Option<Vec<u8>>,
+    },
+    /// The window server of a screen session is there to say whether the
+    /// person did what an [`Request::Administrator`] names: the connection
+    /// stays open, and authd writes a [`PressAsked`] a line on it.
+    Presses,
+    /// That window server's answer to one of them.
+    Pressed {
+        /// The number of the question.
+        id: u64,
+        /// The window that they did it in, by a number that the window server
+        /// gives no other window, or 0 where it was in none that it can name;
+        /// none if they did not do it.
+        window: Option<u64>,
+    },
+    /// The window server of a screen session says that something ended the
+    /// leases of a window that it numbered in a [`Request::Pressed`], or, with
+    /// none, those of them all (ADR 1272).
+    Left {
+        /// The window.
+        window: Option<u64>,
+    },
+    /// The window server of a screen session says what the person has become
+    /// of the administrator's work that their AI clients began (ADR 1271).
+    ClientsWork(ClientsWork),
     /// The file service of a person, docd(8), which authd started, asks for
     /// what it cannot do as them (ADR 1222).
     Files {
@@ -1062,19 +1109,19 @@ pub enum Request {
     },
     /// The person in screen session `number` pressed Ctrl+Alt+T: authd
     /// starts a terminal in it, as their own program in their own
-    /// domain, as it starts their first (sessiond's to ask). With `log`
+    /// domain, as it starts their first (sessiond's to ask). For the log
     /// its first program is `actions log --wait` in place of the shell:
     /// the person chose Open the actions log.
     ScreenTerminal {
         /// The session.
         number: u64,
-        /// Whether it shows the actions log.
-        log: bool,
+        /// What it shows.
+        shows: TerminalShows,
     },
     /// The desktop of screen session `number` starts the app `id` in it,
     /// as it starts a terminal: with no program of the person's between
     /// (ADR 1098). One started for a call an AI client made does not open
-    /// in front.
+    /// in front, and has no `activation`.
     ScreenApp {
         /// The session.
         number: u64,
@@ -1085,6 +1132,9 @@ pub enum Request {
         /// What of it starts: a launcher the person chose, or with none its
         /// first command.
         launched: Option<Launched>,
+        /// The activation token of the window server's, by which its window
+        /// comes forward, also one of the app that runs already.
+        activation: Option<String>,
     },
     /// The person in screen session `number` chose a launcher of the
     /// system's own (launchers(5)): authd starts its program as it starts a
@@ -1102,6 +1152,9 @@ pub enum Request {
         folder: Option<String>,
         /// Whom it is started for.
         whom: StartedFor,
+        /// As that of [`Request::ScreenApp`]. The system's terminal is given
+        /// none, as all that is typed in it would have it.
+        activation: Option<String>,
     },
     /// The person in screen session `number` chose a command of their own on
     /// the desktop (launchers(5)): authd starts it as them, in no shell.
@@ -1118,6 +1171,8 @@ pub enum Request {
         /// Whether it runs as the administrator, through elevate(8) in the
         /// terminal.
         administrator: bool,
+        /// As that of [`Request::ScreenApp`], for one with windows of its own.
+        activation: Option<String>,
         /// The folder it starts in: a whole path, or empty for the person's
         /// home.
         folder: String,
@@ -1164,6 +1219,15 @@ pub enum Request {
         /// The session.
         number: u64,
         /// The process whose window does not answer.
+        process: u64,
+    },
+    /// Has the program that `process` is of in screen session `number`,
+    /// which the person paused, go on: all of its processes. Answered `ok`
+    /// and how many they were. sessiond's to ask, for the session's person.
+    GoOnProgram {
+        /// The session.
+        number: u64,
+        /// The process whose window is paused.
         process: u64,
     },
     /// The screen sessions' events: the connection stays open, and authd
@@ -1933,6 +1997,12 @@ pub fn keyring_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= KEYRING_NAME_MAX && !name.chars().any(char::is_control)
 }
 
+/// What the names of the entries begin with that the app `id` keeps in its
+/// person's keyring (ADR 0396).
+pub fn keyring_of_app(id: &str) -> String {
+    format!("app {id} ")
+}
+
 /// How a person signed in over SSH, which authd checks again for each
 /// session (ADRs 0347 and 0348).
 #[derive(Clone, PartialEq, Eq)]
@@ -2144,6 +2214,24 @@ fn password_fields(password: &Option<Vec<u8>>, ask: bool) -> [&[u8]; 2] {
     }
 }
 
+/// `texts` as the last fields of a request, no more of them than up to the
+/// last that is there. One before that which is not there is an empty field.
+fn up_to_the_last(texts: [Option<&String>; 3]) -> impl Iterator<Item = &[u8]> {
+    let there = texts.iter().rposition(Option::is_some).map_or(0, |last| last + 1);
+    texts.into_iter().take(there).map(|text| text.map_or(&[][..], |text| text.as_bytes()))
+}
+
+/// The texts that [`up_to_the_last`] made `fields` of; none if they are no
+/// such.
+fn those_there(fields: &[&[u8]]) -> Option<[Option<String>; 3]> {
+    let mut texts = [None, None, None];
+    for (at, field) in fields.iter().enumerate() {
+        let text = std::str::from_utf8(field).ok()?;
+        *texts.get_mut(at)? = Some(text.to_owned()).filter(|text| !text.is_empty());
+    }
+    Some(texts)
+}
+
 /// Whether `name` is an AI client's as a manager reads it: a text there
 /// is, of at most [`INSTALL_FIELD_MAX`] bytes, with no control character.
 fn is_client_name(name: &str) -> bool {
@@ -2180,6 +2268,22 @@ fn lifecycle_of(pairs: &[&[u8]]) -> Option<LifecycleChange> {
 impl Request {
     /// What is sent.
     pub fn encode(&self) -> Vec<u8> {
+        match self {
+            Request::Pressed { id, window: Some(window) } => {
+                return format!("pressed\0{id}\0yes\0{window}\0").into_bytes();
+            }
+            Request::Pressed { id, window: None } => {
+                return format!("pressed\0{id}\0no\0").into_bytes();
+            }
+            Request::Left { window: Some(window) } => {
+                return format!("left\0{window}\0").into_bytes();
+            }
+            Request::Left { window: None } => return b"left\0all\0".to_vec(),
+            Request::ClientsWork(work) => {
+                return format!("clients-work\0{}\0", work.word()).into_bytes();
+            }
+            _ => {}
+        }
         if let Request::Console(console) = self {
             let mut fields = console.fields();
             let mut bytes = b"console\0".to_vec();
@@ -2346,6 +2450,10 @@ impl Request {
             Request::RunData { id } => vec![b"run-data", id.as_bytes()],
             Request::AppDesktop => vec![b"app-desktop"],
             Request::AppAgain => vec![b"app-again"],
+            Request::Administrator { asked, .. } => vec![b"administrator", asked.as_bytes()],
+            Request::Presses => vec![b"presses"],
+            // Encoded above.
+            Request::Pressed { .. } | Request::Left { .. } | Request::ClientsWork(_) => Vec::new(),
             Request::Files { asked, .. } => vec![b"files", asked.as_bytes()],
             Request::Drives { asked, .. } => vec![b"drives", asked.as_bytes()],
             Request::Unlock { password, ask } => {
@@ -2586,10 +2694,14 @@ impl Request {
                 fields.extend(terminal.then_some(&b"terminal"[..]));
                 fields
             }
-            Request::ScreenTerminal { number: session, log } => {
+            Request::ScreenTerminal { number: session, shows } => {
                 number = session.to_string();
                 let mut fields: Vec<&[u8]> = vec![b"screen-terminal", number.as_bytes()];
-                fields.extend(log.then_some(&b"log"[..]));
+                match shows {
+                    TerminalShows::Shell => {}
+                    TerminalShows::Log => fields.push(b"log"),
+                    TerminalShows::LogOf(client) => fields.extend([b"log", client.as_bytes()]),
+                }
                 fields
             }
             Request::ScreenAiService { number: session } => {
@@ -2600,24 +2712,21 @@ impl Request {
                 number = session.to_string();
                 vec![b"screen-notifications", number.as_bytes()]
             }
-            Request::ScreenApp { number: session, id, opens, launched } => {
+            Request::ScreenApp { number: session, id, opens, launched, activation } => {
                 number = session.to_string();
                 let mut fields =
                     vec![b"screen-app", number.as_bytes(), id.as_bytes(), opens.word()];
-                if let Some(Launched { launcher, task }) = launched {
-                    fields.push(launcher.as_bytes());
-                    fields.extend(task.as_ref().map(String::as_bytes));
-                }
+                let launcher = launched.as_ref().map(|launched| &launched.launcher);
+                let task = launched.as_ref().and_then(|launched| launched.task.as_ref());
+                fields.extend(up_to_the_last([launcher, task, activation.as_ref()]));
                 fields
             }
-            Request::ScreenProgram { number: session, name, task, folder, whom } => {
+            Request::ScreenProgram { number: session, name, task, folder, whom, activation } => {
                 number = session.to_string();
                 let mut fields =
                     vec![b"screen-program", number.as_bytes(), whom.word(), name.as_bytes()];
-                // An empty task before a folder is none: no ID is empty.
-                let task = task.as_deref().or(folder.as_ref().map(|_| ""));
-                fields.extend(task.map(str::as_bytes));
-                fields.extend(folder.as_ref().map(String::as_bytes));
+                let more = [task.as_ref(), folder.as_ref(), activation.as_ref()];
+                fields.extend(up_to_the_last(more));
                 fields
             }
             Request::ScreenRun {
@@ -2625,6 +2734,7 @@ impl Request {
                 shown,
                 terminal,
                 administrator,
+                activation,
                 folder,
                 words,
             } => {
@@ -2633,6 +2743,7 @@ impl Request {
                 let place: &[u8] = if *terminal { b"terminal" } else { b"window" };
                 let whose: &[u8] = if *administrator { b"administrator" } else { b"person" };
                 let mut fields = vec![b"screen-run", number.as_bytes(), opens, place, whose];
+                fields.push(activation.as_deref().unwrap_or_default().as_bytes());
                 fields.push(folder.as_bytes());
                 fields.extend(words.iter().map(String::as_bytes));
                 fields
@@ -2650,6 +2761,11 @@ impl Request {
                 number = session.to_string();
                 joined = process.to_string();
                 vec![b"end-program", number.as_bytes(), joined.as_bytes()]
+            }
+            Request::GoOnProgram { number: session, process } => {
+                number = session.to_string();
+                joined = process.to_string();
+                vec![b"go-on-program", number.as_bytes(), joined.as_bytes()]
             }
             Request::ScreenEvents => vec![b"screen-events"],
             Request::ScreenSessions { numbers } => {
@@ -2905,6 +3021,26 @@ impl Request {
             }
             [b"app-desktop"] => Ok(Request::AppDesktop),
             [b"app-again"] => Ok(Request::AppAgain),
+            [b"administrator", asked] => {
+                Ok(Request::Administrator { asked: text(asked)?, password: None })
+            }
+            [b"presses"] => Ok(Request::Presses),
+            [b"pressed", id, b"no"] => Ok(Request::Pressed {
+                id: text(id)?.parse().map_err(|_| malformed())?,
+                window: None,
+            }),
+            [b"pressed", id, b"yes", window] => Ok(Request::Pressed {
+                id: text(id)?.parse().map_err(|_| malformed())?,
+                window: Some(text(window)?.parse().map_err(|_| malformed())?),
+            }),
+            [b"left", b"all"] => Ok(Request::Left { window: None }),
+            [b"left", window] => {
+                Ok(Request::Left { window: Some(text(window)?.parse().map_err(|_| malformed())?) })
+            }
+            [b"clients-work", word] => {
+                let work = ClientsWork::of(&text(word)?).ok_or_else(malformed)?;
+                Ok(Request::ClientsWork(work))
+            }
             [b"files", asked] => Ok(Request::Files { asked: text(asked)?, password: None }),
             [b"drives", asked] => Ok(Request::Drives { asked: text(asked)?, typed: None }),
             [b"run-app", id, display] => {
@@ -3208,13 +3344,20 @@ impl Request {
                 number: text(number)?.parse().map_err(|_| malformed())?,
                 terminal: true,
             }),
-            [b"screen-terminal", number] => Ok(Request::ScreenTerminal {
+            [b"screen-terminal", number, ref shows @ ..] => Ok(Request::ScreenTerminal {
                 number: text(number)?.parse().map_err(|_| malformed())?,
-                log: false,
-            }),
-            [b"screen-terminal", number, b"log"] => Ok(Request::ScreenTerminal {
-                number: text(number)?.parse().map_err(|_| malformed())?,
-                log: true,
+                shows: match shows {
+                    [] => TerminalShows::Shell,
+                    [b"log"] => TerminalShows::Log,
+                    [b"log", client] => {
+                        let client = text(client)?;
+                        if !is_client_name(&client) {
+                            return Err(malformed());
+                        }
+                        TerminalShows::LogOf(client)
+                    }
+                    _ => return Err(malformed()),
+                },
             }),
             [b"screen-ai-service", number] => Ok(Request::ScreenAiService {
                 number: text(number)?.parse().map_err(|_| malformed())?,
@@ -3222,33 +3365,28 @@ impl Request {
             [b"screen-notifications", number] => Ok(Request::ScreenNotifications {
                 number: text(number)?.parse().map_err(|_| malformed())?,
             }),
-            [b"screen-app", number, id, how, ref launched @ ..] => Ok(Request::ScreenApp {
-                number: text(number)?.parse().map_err(|_| malformed())?,
-                id: text(id)?,
-                opens: Opens::of(how).ok_or_else(malformed)?,
-                launched: match launched {
-                    [] => None,
-                    [launcher] => Some(Launched { launcher: text(launcher)?, task: None }),
-                    [launcher, task] => {
-                        Some(Launched { launcher: text(launcher)?, task: Some(text(task)?) })
-                    }
-                    _ => return Err(malformed()),
-                },
-            }),
+            [b"screen-app", number, id, how, ref more @ ..] => {
+                let [launcher, task, activation] = those_there(more).ok_or_else(malformed)?;
+                if launcher.is_none() && task.is_some() {
+                    return Err(malformed());
+                }
+                Ok(Request::ScreenApp {
+                    number: text(number)?.parse().map_err(|_| malformed())?,
+                    id: text(id)?,
+                    opens: Opens::of(how).ok_or_else(malformed)?,
+                    launched: launcher.map(|launcher| Launched { launcher, task }),
+                    activation,
+                })
+            }
             [b"screen-program", number, whom, name, ref more @ ..] => {
-                let (task, folder) = match more {
-                    [] => (None, None),
-                    [task] => (Some(text(task)?), None),
-                    [b"", folder] => (None, Some(text(folder)?)),
-                    [task, folder] => (Some(text(task)?), Some(text(folder)?)),
-                    _ => return Err(malformed()),
-                };
+                let [task, folder, activation] = those_there(more).ok_or_else(malformed)?;
                 Ok(Request::ScreenProgram {
                     number: text(number)?.parse().map_err(|_| malformed())?,
                     name: text(name)?,
                     task,
                     folder,
                     whom: StartedFor::of(whom).ok_or_else(malformed)?,
+                    activation,
                 })
             }
             [
@@ -3257,6 +3395,7 @@ impl Request {
                 opens @ (b"shown" | b"quiet"),
                 place @ (b"terminal" | b"window"),
                 whose @ (b"person" | b"administrator"),
+                activation,
                 folder,
                 ref words @ ..,
             ] => Ok(Request::ScreenRun {
@@ -3264,6 +3403,7 @@ impl Request {
                 shown: opens == b"shown",
                 terminal: place == b"terminal",
                 administrator: whose == b"administrator",
+                activation: Some(text(activation)?).filter(|text| !text.is_empty()),
                 folder: text(folder)?,
                 words: words.iter().map(|word| text(word)).collect::<Result<_, _>>()?,
             }),
@@ -3278,6 +3418,10 @@ impl Request {
                 })
             }
             [b"end-program", number, process] => Ok(Request::EndProgram {
+                number: text(number)?.parse().map_err(|_| malformed())?,
+                process: text(process)?.parse().map_err(|_| malformed())?,
+            }),
+            [b"go-on-program", number, process] => Ok(Request::GoOnProgram {
                 number: text(number)?.parse().map_err(|_| malformed())?,
                 process: text(process)?.parse().map_err(|_| malformed())?,
             }),
@@ -3367,6 +3511,7 @@ impl Request {
                 wipe(new);
             }
             Request::Elevate { password, .. }
+            | Request::Administrator { password, .. }
             | Request::Files { password, .. }
             | Request::Unlock { password, .. }
             | Request::Rules { password, .. }
@@ -3465,6 +3610,11 @@ impl Request {
             | Request::AppAgain
             | Request::EndScreenSession { .. }
             | Request::EndProgram { .. }
+            | Request::GoOnProgram { .. }
+            | Request::Presses
+            | Request::Pressed { .. }
+            | Request::Left { .. }
+            | Request::ClientsWork(_)
             | Request::ScreenEvents
             | Request::ScreenSessions { .. }
             | Request::PowerMode { .. }
@@ -3689,8 +3839,8 @@ impl std::fmt::Debug for Request {
             Request::ScreenReady { number, terminal } => {
                 write!(f, "ScreenReady {{ number: {number}, terminal: {terminal} }}")
             }
-            Request::ScreenTerminal { number, log } => {
-                write!(f, "ScreenTerminal {{ number: {number}, log: {log} }}")
+            Request::ScreenTerminal { number, shows } => {
+                write!(f, "ScreenTerminal {{ number: {number}, shows: {shows:?} }}")
             }
             Request::ScreenAiService { number } => {
                 write!(f, "ScreenAiService {{ number: {number} }}")
@@ -3698,26 +3848,43 @@ impl std::fmt::Debug for Request {
             Request::ScreenNotifications { number } => {
                 write!(f, "ScreenNotifications {{ number: {number} }}")
             }
-            Request::ScreenApp { number, id, opens, launched } => write!(
+            // Whoever reads a token first has the window come forward by it,
+            // so only that there is one shows.
+            Request::ScreenApp { number, id, opens, launched, activation } => write!(
                 f,
                 "ScreenApp {{ number: {number}, id: {id:?}, opens: {opens:?}, launched: \
-                 {launched:?} }}"
+                 {launched:?}, activation: {} }}",
+                activation.is_some()
             ),
-            Request::ScreenProgram { number, name, task, folder, whom } => write!(
+            Request::ScreenProgram { number, name, task, folder, whom, activation } => write!(
                 f,
                 "ScreenProgram {{ number: {number}, name: {name:?}, task: {task:?}, \
-                 folder: {folder:?}, whom: {whom:?} }}"
+                 folder: {folder:?}, whom: {whom:?}, activation: {} }}",
+                activation.is_some()
             ),
             // The arguments may hold a secret, so only their number shows.
-            Request::ScreenRun { number, shown, terminal, administrator, folder, words } => write!(
+            Request::ScreenRun {
+                number,
+                shown,
+                terminal,
+                administrator,
+                activation,
+                folder,
+                words,
+            } => write!(
                 f,
                 "ScreenRun {{ number: {number}, shown: {shown}, terminal: {terminal}, \
-                 administrator: {administrator}, folder: {folder:?}, program: {:?}, words: {} }}",
+                 administrator: {administrator}, activation: {}, folder: {folder:?}, \
+                 program: {:?}, words: {} }}",
+                activation.is_some(),
                 words.first(),
                 words.len()
             ),
             Request::AppDesktop => f.write_str("AppDesktop"),
             Request::AppAgain => f.write_str("AppAgain"),
+            Request::Administrator { asked, password } => {
+                write!(f, "Administrator {{ asked: {asked:?}, password: {} }}", password.is_some())
+            }
             Request::Files { asked, password } => {
                 write!(f, "Files {{ asked: {asked:?}, password: {} }}", password.is_some())
             }
@@ -3738,7 +3905,16 @@ impl std::fmt::Debug for Request {
             Request::EndProgram { number, process } => {
                 write!(f, "EndProgram {{ number: {number}, process: {process} }}")
             }
+            Request::GoOnProgram { number, process } => {
+                write!(f, "GoOnProgram {{ number: {number}, process: {process} }}")
+            }
             Request::ScreenEvents => write!(f, "ScreenEvents"),
+            Request::Presses => write!(f, "Presses"),
+            Request::Pressed { id, window } => {
+                write!(f, "Pressed {{ id: {id}, window: {window:?} }}")
+            }
+            Request::Left { window } => write!(f, "Left {{ window: {window:?} }}"),
+            Request::ClientsWork(work) => write!(f, "ClientsWork({work:?})"),
             Request::ScreenSessions { numbers } => {
                 write!(f, "ScreenSessions {{ numbers: {numbers:?} }}")
             }
@@ -3849,60 +4025,146 @@ impl Relay {
 /// The longest command line a [`Prompt::Ask`] shows, in characters.
 pub const PROMPT_SHOWN_MAX: usize = 256;
 
-/// The most characters of [`FileWork::heading`] and of each other text of
-/// a [`FileWork`].
-pub const FILE_WORK_MAX: usize = 160;
+/// authd's question to the window server of a screen session, on its
+/// connection of [`Request::Presses`]: whether the person did in a window of
+/// a program, a moment ago, what the program names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PressAsked {
+    /// The number of the question, for [`Request::Pressed`].
+    pub id: u64,
+    /// The program's process.
+    pub process: u64,
+    /// The serial of the event it was told of the act by, 0 for an act that
+    /// reaches a program as no event.
+    pub serial: u32,
+}
 
-/// The most files a [`FileWork`] lists.
-pub const FILE_WORK_FILES: usize = 4;
+impl PressAsked {
+    /// The longest line, with room.
+    pub const LINE_MAX: usize = 128;
 
-/// The most lines [`FileWork::places`] and [`FileWork::warnings`] have.
-pub const FILE_WORK_LINES: usize = 4;
+    /// Its line.
+    #[must_use]
+    pub fn encode(&self) -> String {
+        format!("press {} {} {}\n", self.id, self.process, self.serial)
+    }
 
-/// What an administrator is asked to allow a job to do with files (ADR
-/// 1222), in authd's own words. Only names and places in it are anyone
-/// else's.
+    /// The question in `line`, which has its end no more.
+    #[must_use]
+    pub fn decode(line: &str) -> Option<PressAsked> {
+        let mut words = line.strip_prefix("press ")?.split(' ');
+        let asked = PressAsked {
+            id: words.next()?.parse().ok()?,
+            process: words.next()?.parse().ok()?,
+            serial: words.next()?.parse().ok()?,
+        };
+        words.next().is_none().then_some(asked)
+    }
+}
+
+/// What becomes of the administrator's work that an AI client began, once the
+/// person stopped every client ([`Request::ClientsWork`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClientsWork {
+    /// It waits, once the part that is being done is over.
+    Waits,
+    /// It goes on.
+    GoesOn,
+    /// It ends there. The parts that were done stay done.
+    Ends,
+}
+
+impl ClientsWork {
+    fn word(self) -> &'static str {
+        match self {
+            ClientsWork::Waits => "waits",
+            ClientsWork::GoesOn => "goes-on",
+            ClientsWork::Ends => "ends",
+        }
+    }
+
+    fn of(word: &str) -> Option<ClientsWork> {
+        [ClientsWork::Waits, ClientsWork::GoesOn, ClientsWork::Ends]
+            .into_iter()
+            .find(|work| work.word() == word)
+    }
+}
+
+/// authd's word to the window server of a screen session, on the connection
+/// of [`Request::Presses`]: how many pieces of work that AI clients of the
+/// person began wait there to go on or to end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorkWaits(pub usize);
+
+impl WorkWaits {
+    /// Its line.
+    #[must_use]
+    pub fn encode(self) -> String {
+        format!("waits {}\n", self.0)
+    }
+
+    /// What `line`, which has its end no more, says.
+    #[must_use]
+    pub fn decode(line: &str) -> Option<WorkWaits> {
+        line.strip_prefix("waits ")?.parse().ok().map(WorkWaits)
+    }
+}
+
+/// The most characters of [`PlanWords::heading`] and of each other text of
+/// a [`PlanWords`].
+pub const PLAN_WORDS_MAX: usize = 160;
+
+/// The most lines [`PlanWords::what`] has.
+pub const PLAN_WHAT_MOST: usize = 4;
+
+/// The most lines [`PlanWords::places`] and [`PlanWords::warnings`] have.
+pub const PLAN_LINES_MOST: usize = 4;
+
+/// What an administrator is asked to allow, whatever kind of plan it is
+/// (ADRs 1222 and 1272), in authd's own words. Only names, places and
+/// values in it are anyone else's.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct FileWork {
+pub struct PlanWords {
     /// What it does, as a question.
     pub heading: String,
-    /// The files, or the first of them and how many more.
-    pub files: Vec<String>,
-    /// Where they are and where they go.
+    /// What it is about, a line each: the files, or the first of them and
+    /// how many more, or each setting with what it becomes.
+    pub what: Vec<String>,
+    /// Where that is and where it goes, how it came about and who asks.
     pub places: Vec<String>,
     /// What else it means, to be thought about before the yes.
     pub warnings: Vec<String>,
 }
 
-impl FileWork {
+impl PlanWords {
     /// Its text in a prompt's line: each of its texts after a mark, with a
     /// tab between two, which none of them can hold.
     #[must_use]
     pub fn encode(&self) -> String {
         let marked = |mark: char, texts: &[String], most: usize| -> Vec<String> {
-            let cut = |text: &String| text.chars().map(plain).take(FILE_WORK_MAX).collect();
+            let cut = |text: &String| text.chars().map(plain).take(PLAN_WORDS_MAX).collect();
             let texts = texts.iter().take(most).map(cut);
             texts.map(|text: String| format!("{mark}{text}")).collect()
         };
         let mut texts = marked('?', std::slice::from_ref(&self.heading), 1);
-        texts.extend(marked('-', &self.files, FILE_WORK_FILES));
-        texts.extend(marked('/', &self.places, FILE_WORK_LINES));
-        texts.extend(marked('!', &self.warnings, FILE_WORK_LINES));
+        texts.extend(marked('-', &self.what, PLAN_WHAT_MOST));
+        texts.extend(marked('/', &self.places, PLAN_LINES_MOST));
+        texts.extend(marked('!', &self.warnings, PLAN_LINES_MOST));
         texts.join("\t")
     }
 
-    /// The work that [`FileWork::encode`] gave `text`.
+    /// The words that [`PlanWords::encode`] gave `text`.
     #[must_use]
-    pub fn decode(text: &str) -> Option<FileWork> {
-        let mut work = FileWork::default();
+    pub fn decode(text: &str) -> Option<PlanWords> {
+        let mut work = PlanWords::default();
         let mut texts = text.split('\t');
         work.heading = texts.next()?.strip_prefix('?').filter(|text| !text.is_empty())?.into();
         for text in texts {
             let mut rest = text.chars();
             let (list, most) = match rest.next()? {
-                '-' => (&mut work.files, FILE_WORK_FILES),
-                '/' => (&mut work.places, FILE_WORK_LINES),
-                '!' => (&mut work.warnings, FILE_WORK_LINES),
+                '-' => (&mut work.what, PLAN_WHAT_MOST),
+                '/' => (&mut work.places, PLAN_LINES_MOST),
+                '!' => (&mut work.warnings, PLAN_LINES_MOST),
                 _ => return None,
             };
             if list.len() == most {
@@ -3966,7 +4228,7 @@ fn is_again(word: &str) -> Option<bool> {
 
 /// A line authd writes on a `prompts` connection: [`Prompt::Ask`] and
 /// [`Prompt::Choose`] on consoled's, [`Prompt::ScreenAsk`],
-/// [`Prompt::ScreenFiles`], [`Prompt::ScreenDrive`] and
+/// [`Prompt::ScreenPlan`], [`Prompt::ScreenDrive`] and
 /// [`Prompt::ScreenChoose`] on sessiond's, [`Prompt::Done`] on both.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Prompt {
@@ -4024,7 +4286,7 @@ pub enum Prompt {
     },
     /// Ask `name` for their password on the secure screen of screen session
     /// `session`, to have `work` done as root (ADR 1222).
-    ScreenFiles {
+    ScreenPlan {
         /// The prompt's number, for the answer.
         id: u64,
         /// The screen session's number.
@@ -4034,7 +4296,7 @@ pub enum Prompt {
         /// Whether the one they typed before was wrong.
         again: bool,
         /// What is to be done.
-        work: FileWork,
+        work: PlanWords,
     },
     /// Ask `name` for what opens a locked drive on the secure screen of
     /// screen session `session` (ADR 1223).
@@ -4105,9 +4367,9 @@ impl Prompt {
                 let bundle = if is_one { bundle.as_str() } else { "-" };
                 format!("screen-ask {id} {session} {name} {asker} {app} {bundle} {shown}\n")
             }
-            Prompt::ScreenFiles { id, session, name, again, work } => {
+            Prompt::ScreenPlan { id, session, name, again, work } => {
                 let (name, again) = (word(name), again_word(*again));
-                format!("screen-files {id} {session} {name} {again} {}\n", work.encode())
+                format!("screen-plan {id} {session} {name} {again} {}\n", work.encode())
             }
             Prompt::ScreenDrive { id, session, name, again, lock, keeps, drive, about } => {
                 let (name, again, lock) = (word(name), again_word(*again), lock.word());
@@ -4164,14 +4426,14 @@ impl Prompt {
                 let shown = fields.next()?.to_string();
                 Some(Prompt::ScreenAsk { id, session, name, asker, app, bundle, shown })
             }
-            "screen-files" => {
+            "screen-plan" => {
                 let mut fields = rest.splitn(5, ' ');
                 let id = fields.next()?.parse().ok()?;
                 let session = fields.next()?.parse().ok()?;
                 let name = fields.next().filter(|n| !n.is_empty())?.to_string();
                 let again = is_again(fields.next()?)?;
-                let work = FileWork::decode(fields.next()?)?;
-                Some(Prompt::ScreenFiles { id, session, name, again, work })
+                let work = PlanWords::decode(fields.next()?)?;
+                Some(Prompt::ScreenPlan { id, session, name, again, work })
             }
             "screen-drive" => {
                 let mut fields = rest.splitn(7, ' ');

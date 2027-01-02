@@ -6,7 +6,9 @@
 //! is viewed and sent commands as any component is, and its view stands in
 //! the dialog the host shows (`chooser_node`). Its answer goes to the
 //! component that asked: in the chain that asked, or in a new one of the
-//! person's when their own chain did.
+//! person's when their own chain did. Where a control asked, as a
+//! `file_field` does when it is pressed, the host hands it what was chosen
+//! (`host/chooser.rs`), and it sends the app its command as for any value.
 //!
 //! Where docd(8) is there, the desktop's own chooser opens in its place, in
 //! a window of another program over the app's (`desktop.rs`).
@@ -41,7 +43,8 @@ pub(crate) use desktop::Chosen;
 /// Builds the asking component's command from the files chosen.
 type Reply = Box<dyn FnOnce(Vec<FileRef>) -> Box<dyn AnyCommand>>;
 
-/// A chooser a component asked for.
+/// What a chooser is asked for.
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Ask {
     mode: Mode,
     title: Option<Text>,
@@ -49,19 +52,20 @@ pub(crate) struct Ask {
     name: String,
     /// The file whose folder it begins in.
     beside: Option<FileRef>,
-    by: Option<By>,
 }
 
-/// Who asked, in which chain, and what becomes of the answer.
-pub(super) struct By {
-    pub(super) asker: Address,
-    pub(super) chain: Arc<Chain>,
-    reply: Reply,
+/// Who asked, and what becomes of the answer.
+pub(crate) enum By {
+    /// A component, in `chain`, which is sent the command `reply` builds.
+    Component { asker: Address, chain: Arc<Chain>, reply: Reply },
+    /// The control with this serial, as the person used it. It hears of
+    /// what they chose, and of a cancel nothing.
+    Control(u64),
 }
 
 impl Ask {
     pub(crate) fn new(mode: Mode, title: Option<Text>, kinds: Vec<FileKind>, name: String) -> Ask {
-        Ask { mode, title, kinds, name, beside: None, by: None }
+        Ask { mode, title, kinds, name, beside: None }
     }
 
     /// The ask for a chooser that begins in the folder of `file`, if there is
@@ -71,26 +75,29 @@ impl Ask {
         self
     }
 
-    /// The ask as `asker` made it in `chain`.
-    pub(crate) fn from<C: Commands>(
-        mut self,
-        asker: Address,
-        chain: Arc<Chain>,
-        make: impl FnOnce(Vec<FileRef>) -> C + 'static,
-    ) -> Ask {
-        let reply: Reply = Box::new(move |files| Box::new(make(files)));
-        self.by = Some(By { asker, chain, reply });
-        self
-    }
-
     pub(crate) fn dialog_kind(&self) -> DialogKind {
         dialog_kind(self.mode)
     }
 }
 
-impl fmt::Debug for Ask {
+impl By {
+    /// The component `asker`, which asked in `chain`.
+    pub(crate) fn component<C: Commands>(
+        asker: Address,
+        chain: Arc<Chain>,
+        make: impl FnOnce(Vec<FileRef>) -> C + 'static,
+    ) -> By {
+        let reply: Reply = Box::new(move |files| Box::new(make(files)));
+        By::Component { asker, chain, reply }
+    }
+}
+
+impl fmt::Debug for By {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Ask").field("mode", &self.mode).finish_non_exhaustive()
+        match self {
+            By::Component { asker, .. } => f.debug_tuple("Component").field(asker).finish(),
+            By::Control(serial) => f.debug_tuple("Control").field(serial).finish(),
+        }
     }
 }
 
@@ -112,6 +119,9 @@ pub(super) struct Choosers {
     away: HashMap<InstanceId, desktop::Away>,
     /// How many of the desktop's were asked for.
     asked: u64,
+    /// What was chosen for controls that have not been handed it: the root
+    /// of the window, the control's serial and the file.
+    for_controls: Vec<(InstanceId, u64, FileRef)>,
     /// The folder the person last chose from.
     last_folder: Option<PathBuf>,
     /// The person's home, when a test or a preview gives one.
@@ -172,16 +182,15 @@ impl Choosers {
 
 impl Runtime {
     /// Opens the chooser `ask` asks for over the window `window`, unless
-    /// its chain is the app's own and met a mark of a client or a page, or
-    /// the window has one: then it is answered with nothing at once, in the
-    /// same chain.
-    pub(super) fn open_chooser(&mut self, window: InstanceId, mut ask: Ask) {
-        let Some(by) = ask.by.take() else { return };
-        let outside = self.is_from_outside(&by.chain);
+    /// `by` asked in a chain that is the app's own and met a mark of a
+    /// client or a page, or the window has one: then a component is answered
+    /// with nothing at once, in the same chain.
+    pub(super) fn open_chooser(&mut self, window: InstanceId, ask: Ask, by: By) {
+        let outside = match &by {
+            By::Component { chain, .. } => self.is_from_outside(chain),
+            By::Control(_) => false,
+        };
         if outside || self.choosers.is_open(window) {
-            if outside {
-                by.chain.note_canceled(ask.dialog_kind());
-            }
             log::info(format_args!(
                 "a chooser asked for {} does not open; it is answered with None",
                 if outside {
@@ -190,8 +199,12 @@ impl Runtime {
                     "while the window has one"
                 }
             ));
-            let command = by.chain.making(|| (by.reply)(Vec::new()));
-            self.send_in(by.asker, command, by.chain);
+            let By::Component { asker, chain, reply } = by else { return };
+            if outside {
+                chain.note_canceled(ask.dialog_kind());
+            }
+            let command = chain.making(|| reply(Vec::new()));
+            self.send_in(asker, command, chain);
             return;
         }
         if self.is_app_s_window(window) && self.clipboard.service().is_some() {
@@ -199,6 +212,20 @@ impl Runtime {
         } else {
             self.open_own_chooser(window, ask, by);
         }
+    }
+
+    /// Opens the chooser `ask` asks for over the window `window`, for the
+    /// control with the `serial`, which the person used.
+    pub(crate) fn choose_for_control(&mut self, window: InstanceId, serial: u64, ask: Ask) {
+        self.open_chooser(window, ask, By::Control(serial));
+    }
+
+    /// What was chosen for controls of the window `window` since this was
+    /// last asked, each with its serial.
+    pub(crate) fn take_chosen(&mut self, window: InstanceId) -> Vec<(u64, FileRef)> {
+        let waiting = &mut self.choosers.for_controls;
+        let chosen = waiting.extract_if(.., |(of, ..)| *of == window);
+        chosen.map(|(_, serial, file)| (serial, file)).collect()
     }
 
     /// Opens DukUI's own chooser for what `ask` asks for over the window
@@ -258,13 +285,33 @@ impl Runtime {
         } else if folder.is_some() {
             self.choosers.developers.clone_from(&folder);
         }
-        if let Some(By { asker, chain, reply }) = self.end_chooser(window) {
-            let command = chain.making(|| reply(files));
-            self.note_answer(Asking::Files { window, folder }, asker, &*command);
-            self.send_answer(asker, command, chain);
+        if let Some(by) = self.end_chooser(window) {
+            self.answer_with(window, by, files, folder);
         }
         if let Some(root) = self.roots.get_mut(&window) {
             root.viewed = true;
+        }
+    }
+
+    /// Answers `by`, who waited for the chooser over `window`, with `files`,
+    /// which the person chose from `folder`, where that is known.
+    fn answer_with(
+        &mut self,
+        window: InstanceId,
+        by: By,
+        files: Vec<FileRef>,
+        folder: Option<PathBuf>,
+    ) {
+        match by {
+            By::Component { asker, chain, reply } => {
+                let command = chain.making(|| reply(files));
+                self.note_answer(Asking::Files { window, folder }, asker, &*command);
+                self.send_answer(asker, command, chain);
+            }
+            By::Control(serial) => {
+                let chosen = files.into_iter().next().map(|file| (window, serial, file));
+                self.choosers.for_controls.extend(chosen);
+            }
         }
     }
 
@@ -277,6 +324,12 @@ impl Runtime {
     /// desktop's, and gives back who waits for it, if there is one.
     pub(super) fn take_chooser(&mut self, window: InstanceId) -> Option<By> {
         self.end_chooser(window).or_else(|| self.choosers.end_away(window))
+    }
+
+    /// Ends what the choosers have of `window`, which closes.
+    pub(super) fn close_chooser(&mut self, window: InstanceId) {
+        drop(self.take_chooser(window));
+        self.choosers.for_controls.retain(|(of, ..)| *of != window);
     }
 
     /// Ends DukUI's own chooser over `window`, if there is one, and gives

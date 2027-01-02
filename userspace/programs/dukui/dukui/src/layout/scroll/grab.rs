@@ -9,7 +9,6 @@
 use super::{Bar, ScrollWidget};
 use crate::layout::{Point, Rect};
 use crate::widget::{EventCx, Handled, PointerButton, PointerEvent, PointerPhase};
-use crate::window_tree::env::Direction;
 
 /// The thumb that a press holds.
 #[derive(Clone, Copy)]
@@ -18,16 +17,6 @@ pub(super) struct Grab {
     down: bool,
     /// How far along the thumb the pointer has it.
     inside: f64,
-}
-
-/// How far along `bar`, whose track is `track`, the point `at` is, from the
-/// end where the thumb is while nothing is scrolled.
-fn along(bar: &Bar, track: Rect, at: Point, direction: Direction) -> f64 {
-    match direction {
-        _ if bar.down => at.y - track.top(),
-        Direction::LeftToRight => at.x - track.left(),
-        Direction::RightToLeft => track.right() - at.x,
-    }
 }
 
 impl ScrollWidget {
@@ -51,13 +40,16 @@ impl ScrollWidget {
     fn track_of(&self, cx: &EventCx<'_>, down: bool) -> Option<(Bar, Rect)> {
         let bounds = Rect::new(Point::default(), cx.size());
         let bar = Some(self.bar(bounds, down)).filter(|bar| bar.limit > 0.0 && !bar.touchpad)?;
+        if self.is_shelf {
+            return None;
+        }
         Some((bar, bar.track(bounds, cx.direction())))
     }
 
     fn press_bar(&mut self, cx: &mut EventCx<'_>, at: Point) -> Option<Handled> {
         let bars = [true, false].into_iter().filter_map(|down| self.track_of(cx, down));
         let (bar, track) = bars.into_iter().find(|(_, track)| track.contains(at))?;
-        let at = along(&bar, track, at, cx.direction());
+        let at = bar.along(track, at, cx.direction());
         let (length, start) = bar.thumb();
         if (start..start + length).contains(&at) {
             self.grab = Some(Grab { down: bar.down, inside: at - start });
@@ -75,7 +67,7 @@ impl ScrollWidget {
         let Some((bar, track)) = self.track_of(cx, grab.down) else { return Handled::Yes };
         let travel = bar.length - bar.thumb().0;
         if travel > 0.0 {
-            let start = along(&bar, track, pointer.position(), cx.direction()) - grab.inside;
+            let start = bar.along(track, pointer.position(), cx.direction()) - grab.inside;
             self.go_along(cx, grab.down, start / travel * bar.limit);
         }
         Handled::Yes

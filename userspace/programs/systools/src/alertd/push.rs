@@ -42,6 +42,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock, PoisonError};
+use std::time::Instant;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -789,7 +790,8 @@ pub fn send(
             ("Topic", topic.as_str()),
             ("Authorization", authorization.as_str()),
         ];
-        let answer = http::exchange_to("POST", &url, &addresses, &headers, &body)
+        let to = (&addresses[..], Instant::now() + 2 * http::TIMEOUT);
+        let answer = http::exchange_to("POST", &url, to, &headers, &body)
             .map_err(|err| format!("cannot reach the push service {}: {err}", url.host()))?;
         let mut said = Vec::new();
         let _ = answer.body.take(ANSWER_MAX).read_to_end(&mut said);

@@ -238,8 +238,10 @@ mod tests {
         assert_eq!(runs[6], "./ob test boot --case update-from-0.15.0-bios --retry");
         assert_eq!(runs[7], "./ob test boot --case update-from-1.0.0-alpha.1 --retry");
         assert_eq!(runs[8], "./ob test boot --case update-from-1.0.0-alpha.1-bios --retry");
-        assert_eq!(runs[9], "./ob test tuf");
-        assert_eq!(runs[10], "./ob test fuzz --target release-list --seconds 600");
+        assert_eq!(runs[9], "./ob test boot --case update-from-1.0.0-alpha.2 --retry");
+        assert_eq!(runs[10], "./ob test boot --case update-from-1.0.0-alpha.2-bios --retry");
+        assert_eq!(runs[11], "./ob test tuf");
+        assert_eq!(runs[12], "./ob test fuzz --target release-list --seconds 600");
         assert!(jobs(false).iter().all(|job| job.env.is_empty()));
     }
 

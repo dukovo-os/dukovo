@@ -17,6 +17,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::ops::Range;
 use std::rc::Rc;
+use std::time::Duration;
 
 use crate::access::Role;
 use crate::command::{Commands, Route};
@@ -24,8 +25,10 @@ use crate::controls::menu::MenuArg;
 use crate::drag::PlaceAny;
 use crate::element::{Act, Element, Node};
 use crate::key::ElementKey;
+use crate::reconcile::Retained;
 use crate::{Keys, Text};
 
+use super::by_position::Needs;
 use super::choice::{Choice, joined};
 use super::drag::{Dragger, Spot};
 use super::entries::Entry;
@@ -37,6 +40,7 @@ use super::row_edit::{Renames, RowEdit};
 use super::selecting::Selecting;
 use super::selection::{Selection, SelectionChange};
 use super::state::{Apart, RowLook};
+use super::steady::{self, Pictures};
 use super::tree::Branches;
 use super::visible::Visible;
 
@@ -57,6 +61,9 @@ pub(crate) struct Snapshot {
     /// `Sorted` changes its order; none when the two are not related, and
     /// every position may have changed.
     pub(crate) changes: Option<Rc<[Range<usize>]>>,
+    /// Whether the app's order is another than this one, which a list whose
+    /// rows hold still keeps until the person is done (`steady.rs`).
+    pub(crate) waits: bool,
 }
 
 /// How a person selects in a list.
@@ -115,8 +122,26 @@ pub(crate) trait ListSource {
 
     /// Reads the items with `owner`, the component whose view holds the
     /// list, comparing them with `last`; none when `owner` is not of
-    /// [`ListSource::owner_type`].
-    fn read(&self, owner: &dyn Any, last: Option<&Snapshot>) -> Option<Snapshot>;
+    /// [`ListSource::owner_type`]. While the rows hold still, `hold` has the
+    /// pictures of those described, and the items keep the places they had.
+    fn read(
+        &self,
+        owner: &dyn Any,
+        last: Option<&Snapshot>,
+        hold: Option<&Pictures>,
+    ) -> Option<Snapshot>;
+
+    /// Whether the rows hold still while the person is busy with them
+    /// (`.steady`).
+    fn steady(&self) -> bool {
+        false
+    }
+
+    /// Whether the item `index` is one the app no longer has, whose row
+    /// stays while the rows hold still.
+    fn ended(&self, _snapshot: &Snapshot, _index: usize) -> bool {
+        false
+    }
 
     /// Describes `entry`, an item's row or a section's header, with
     /// `owner`.
@@ -146,6 +171,35 @@ pub(crate) trait ListSource {
     fn position_since(&self, snapshot: &Snapshot, key: &ElementKey, was: usize) -> Option<usize> {
         let _ = was;
         self.position(snapshot, key)
+    }
+
+    /// How wide the rows of a list that scrolls sideways (`wide.rs`) are in a
+    /// view with `room` across, where that is known without measuring one:
+    /// a table's columns say it.
+    fn rows_width(&self, room: f64) -> Option<f64> {
+        let _ = room;
+        None
+    }
+
+    /// Tells `rows`, the nodes of the rows described, that they are moved
+    /// sideways by `across` in a view `room` wide, for the part of each that
+    /// stays where it is.
+    fn moved_across(&self, across: f64, room: f64, rows: &mut [Retained]) {
+        let _ = (across, room, rows);
+    }
+
+    /// How much of the view the part takes that stays while the rows move
+    /// sideways, from the side that reading starts at.
+    fn stays_across(&self) -> f64 {
+        0.0
+    }
+
+    /// Whether the items of `now` are those of `last` with some more or
+    /// fewer, whose keys name the same: not where another question was asked
+    /// for them.
+    fn goes_on(&self, last: &Snapshot, now: &Snapshot) -> bool {
+        let _ = (last, now);
+        true
     }
 
     /// The index of the item whose key is `key`, which the snapshot this
@@ -256,10 +310,11 @@ pub(crate) trait ListSource {
     /// says of it with `owner`.
     fn look(&self, owner: &dyn Any, snapshot: &Snapshot, item: usize) -> Option<RowLook>;
 
-    /// Those of `items` that are busy.
+    /// Those of `items` that are busy, or ended.
     fn busy(&self, owner: &dyn Any, snapshot: &Snapshot, items: &[usize]) -> HashSet<usize> {
         let busy = |item: &usize| {
-            self.look(owner, snapshot, *item).is_some_and(|look| look.apart() == Apart::Busy)
+            self.look(owner, snapshot, *item)
+                .is_some_and(|look| matches!(look.apart(), Apart::Busy | Apart::Ended))
         };
         items.iter().copied().filter(busy).collect()
     }
@@ -421,6 +476,32 @@ pub(crate) trait ListSource {
     /// Whether the rows are dragged (`.drag`).
     fn drags(&self) -> bool {
         false
+    }
+
+    /// Whether every row is as tall as the tallest of those described, so
+    /// that nothing is held for each.
+    fn even(&self) -> bool {
+        false
+    }
+
+    /// Whether something stands in the place of the row `index`, which is
+    /// not here yet.
+    fn stands_in(&self, _snapshot: &Snapshot, _index: usize) -> bool {
+        false
+    }
+
+    /// The commands that ask for the rows among `shown`, and then among
+    /// `ahead`, that are not here and that `needs` has not asked for by
+    /// `now`.
+    fn needs(
+        &self,
+        _snapshot: &Snapshot,
+        _shown: Range<usize>,
+        _ahead: Range<usize>,
+        _needs: &mut Needs,
+        _now: Duration,
+    ) -> Vec<Act> {
+        Vec::new()
     }
 }
 
@@ -598,6 +679,21 @@ struct Held<I, K, S> {
     /// What changed since the items the last snapshot held, when the two
     /// are one `Keys` changed a step at a time.
     since: Option<Since<K>>,
+    /// The items the app no longer has, whose rows stay while the rows hold
+    /// still.
+    ended: HashSet<K>,
+    /// How the person asked for the items to be sorted, in a table.
+    order: Rc<[(ElementKey, bool)]>,
+}
+
+/// The items as one read found them, before they are a snapshot.
+struct Read<I, K, S> {
+    items: Keys<I>,
+    since: Option<Since<K>>,
+    ended: HashSet<K>,
+    sections: Vec<S>,
+    counts: Option<Rc<[usize]>>,
+    waits: bool,
 }
 
 /// What changed between two snapshots' items that are one `Keys` changed
@@ -700,6 +796,11 @@ pub(crate) struct Source<T, C, I, K, S> {
     pub(crate) spring_back: Option<C>,
     pub(crate) on_zoom: Option<Make<i32, C>>,
     pub(crate) drag: Dragger,
+    /// Whether the rows hold still while the person is busy with them.
+    pub(crate) steady: bool,
+    /// The keys the person sorted the items by, and whether each descends:
+    /// another order asked for shows at once.
+    pub(crate) order: Rc<[(ElementKey, bool)]>,
 }
 
 /// A list's sections, as `.sections` and the folding options gave them.
@@ -736,16 +837,26 @@ where
         })
     }
 
-    /// The keys of the items `indices`, in their order.
+    /// The keys of the items `indices` that the app still has, in their
+    /// order.
     fn keys_at(&self, held: &Held<I, K, S>, indices: impl Iterator<Item = usize>) -> Keys<K> {
-        indices.filter_map(|index| held.items.get(index)).map(|item| (self.key_of)(item)).collect()
+        indices.filter_map(|index| self.live(held, index)).map(|item| (self.key_of)(item)).collect()
+    }
+
+    /// The item `index`, unless the app no longer has it: its component
+    /// must not be asked of it then.
+    fn live<'a>(&self, held: &'a Held<I, K, S>, index: usize) -> Option<&'a I> {
+        let item = held.items.get(index)?;
+        (held.ended.is_empty() || !held.ended.contains(&(self.key_of)(item))).then_some(item)
     }
 
     /// Every item's key, shared with the items when they are the keys,
     /// and else made once for the snapshot and the ones after it whose
     /// items are the same.
     fn all_keys(&self, held: &Held<I, K, S>) -> Keys<K> {
-        if let Some(keys) = (&held.items as &dyn Any).downcast_ref::<Keys<K>>() {
+        if let Some(keys) = (&held.items as &dyn Any).downcast_ref::<Keys<K>>()
+            && held.ended.is_empty()
+        {
             return keys.clone();
         }
         held.keys.get_or_init(|| self.keys_at(held, 0..held.items.len())).clone()
@@ -766,6 +877,119 @@ where
         let mut lost = keys_in(last, &dropped);
         lost.retain(|key| !present.contains(key));
         Some(Since { dropped, added: Rc::from(added), lost })
+    }
+
+    /// What the component `owner` gives as its items, and what changed in
+    /// them since `last`. Items of one `Keys` are compared by the pieces
+    /// they share, in time in proportion to the change; others key by key.
+    fn items_now(
+        &self,
+        owner: &T,
+        last: Option<&Held<I, K, S>>,
+        unchanged_version: bool,
+    ) -> (Keys<I>, Option<Since<K>>) {
+        match ((self.items)(owner), last) {
+            (_, Some(last)) if unchanged_version => (last.items.clone(), None),
+            (Items::Shared(items), Some(last)) if items.same_list(&last.items) => (items, None),
+            (Items::Shared(items), Some(last)) => match self.since(&items, &last.items) {
+                Some(since)
+                    if since.added.is_empty()
+                        && since.dropped.is_empty()
+                        && items.len() == last.items.len() =>
+                {
+                    (last.items.clone(), None)
+                }
+                Some(since) => (items, Some(since)),
+                None if same_items(items.len(), items.iter(), &last.items) => {
+                    (last.items.clone(), None)
+                }
+                None => (items, None),
+            },
+            (Items::Borrowed(items), Some(last))
+                if same_items(items.len(), items.iter(), &last.items) =>
+            {
+                (last.items.clone(), None)
+            }
+            (Items::Shared(items), None) => (items, None),
+            (Items::Borrowed(items), _) => (Keys::from(items.to_vec()), None),
+        }
+    }
+
+    /// The sections the component `owner` gives for `items` of them, their
+    /// keys and how many items each holds.
+    fn sections_now(&self, owner: &T, items: usize) -> (Vec<S>, Option<Rc<[usize]>>) {
+        let Some(sections) = &self.sections else { return (Vec::new(), None) };
+        let (keys, counts): (Vec<S>, Vec<usize>) = (sections.sections)(owner).into_iter().unzip();
+        if cfg!(debug_assertions) && counts.iter().sum::<usize>() != items {
+            crate::log::bug(format_args!(
+                "the sections of a list in the view of {} count {} items, and its items are {items}",
+                std::any::type_name::<T>(),
+                counts.iter().sum::<usize>(),
+            ));
+        }
+        (keys, Some(Rc::from(counts)))
+    }
+
+    /// `ListSource::read`, for items of which the caller knows that the app
+    /// no longer has those of `ended`.
+    pub(super) fn read_with(
+        &self,
+        owner: &dyn Any,
+        shown: Option<&Snapshot>,
+        hold: Option<&Pictures>,
+        ended: HashSet<K>,
+    ) -> Option<Snapshot> {
+        let owner = owner.downcast_ref::<T>()?;
+        let last = shown.and_then(Self::held);
+        // Rows that held still show another order than the one of their
+        // version.
+        let waited = shown.is_some_and(|shown| shown.waits);
+        let same_version = self.version.is_some()
+            && last.is_some_and(|last| last.version == self.version)
+            && (hold.is_some() || !waited);
+        let (items, since) = self.items_now(owner, last, same_version);
+        // Another order that the person asked for shows at once.
+        let holds = last.zip(hold).filter(|(last, _)| last.order == self.order);
+        let kept = holds.filter(|_| !same_version && !items.is_empty()).and_then(|(last, hold)| {
+            let lost = since.as_ref().map(|since| (since.dropped.as_slice(), &since.lost));
+            steady::kept(&items, &last.items, &*self.key_of, lost, hold)
+        });
+        let read = match (kept, last) {
+            (Some(kept), Some(last)) => {
+                let counts = shown.and_then(|shown| shown.sections.as_deref());
+                let sections = last.sections.clone();
+                let counts = counts.map(|counts| Rc::from(steady::without(counts, &kept.dropped)));
+                let since = self.since(&kept.items, &last.items);
+                Read { items: kept.items, since, ended: kept.ended, sections, counts, waits: true }
+            }
+            (_, Some(last)) if same_version && waited => Read {
+                items,
+                since,
+                ended: last.ended.clone(),
+                sections: last.sections.clone(),
+                counts: shown.and_then(|shown| shown.sections.clone()),
+                waits: true,
+            },
+            _ => {
+                let (sections, counts) = self.sections_now(owner, items.len());
+                Read { items, since, ended, sections, counts, waits: false }
+            }
+        };
+        Some(self.snapshot_of(read, last))
+    }
+
+    /// The snapshot of the items `read`, after those of `last`.
+    fn snapshot_of(&self, read: Read<I, K, S>, last: Option<&Held<I, K, S>>) -> Snapshot {
+        let Read { items, since, ended, sections, counts, waits } = read;
+        let changed = !last.is_some_and(|last| last.items.same_list(&items));
+        let changes = since.as_ref().map(|since| Rc::clone(&since.added));
+        let (positions, keys) = match last {
+            Some(last) if !changed => (Rc::clone(&last.positions), Rc::clone(&last.keys)),
+            _ => (Rc::default(), Rc::default()),
+        };
+        let (len, version, order) = (items.len(), self.version, Rc::clone(&self.order));
+        let held = Held { items, version, positions, keys, sections, since, ended, order };
+        Snapshot { held: Rc::new(held), len, sections: counts, changed, changes, waits }
     }
 
     fn positions<'a>(&self, held: &'a Held<I, K, S>) -> &'a HashMap<K, usize> {
@@ -803,7 +1027,7 @@ where
         selection: &Selection<K>,
         gesture: Gesture,
     ) -> Option<(Keys<K>, Option<K>)> {
-        let key = |index: usize| held.items.get(index).map(|item| (self.key_of)(item));
+        let key = |index: usize| self.live(held, index).map(|item| (self.key_of)(item));
         let one = |index: usize| key(index).map(|key| (Keys::from([key.clone()]), Some(key)));
         if self.single {
             // One row at a time: an extension or Ctrl+A selects no more.
@@ -884,65 +1108,21 @@ where
         std::any::type_name::<T>()
     }
 
-    fn read(&self, owner: &dyn Any, last: Option<&Snapshot>) -> Option<Snapshot> {
-        let owner = owner.downcast_ref::<T>()?;
-        let last = last.and_then(|last| last.held.downcast_ref::<Held<I, K, S>>());
-        let unchanged_version =
-            self.version.is_some() && last.is_some_and(|last| last.version == self.version);
-        // Items of one `Keys` are compared by the pieces they share, in
-        // time in proportion to the change; others key by key.
-        let (items, since) = match ((self.items)(owner), last) {
-            (_, Some(last)) if unchanged_version => (last.items.clone(), None),
-            (Items::Shared(items), Some(last)) if items.same_list(&last.items) => (items, None),
-            (Items::Shared(items), Some(last)) => match self.since(&items, &last.items) {
-                Some(since)
-                    if since.added.is_empty()
-                        && since.dropped.is_empty()
-                        && items.len() == last.items.len() =>
-                {
-                    (last.items.clone(), None)
-                }
-                Some(since) => (items, Some(since)),
-                None if same_items(items.len(), items.iter(), &last.items) => {
-                    (last.items.clone(), None)
-                }
-                None => (items, None),
-            },
-            (Items::Borrowed(items), Some(last))
-                if same_items(items.len(), items.iter(), &last.items) =>
-            {
-                (last.items.clone(), None)
-            }
-            (Items::Shared(items), None) => (items, None),
-            (Items::Borrowed(items), _) => (Keys::from(items.to_vec()), None),
-        };
-        let changed = !last.is_some_and(|last| last.items.same_list(&items));
-        let changes = since.as_ref().map(|since| Rc::clone(&since.added));
-        let (sections, counts) = match &self.sections {
-            Some(sections) => {
-                let (keys, counts): (Vec<S>, Vec<usize>) =
-                    (sections.sections)(owner).into_iter().unzip();
-                if cfg!(debug_assertions) && counts.iter().sum::<usize>() != items.len() {
-                    crate::log::bug(format_args!(
-                        "the sections of a list in the view of {} count {} items, and its items \
-                         are {}",
-                        self.owner_type(),
-                        counts.iter().sum::<usize>(),
-                        items.len()
-                    ));
-                }
-                (keys, Some(Rc::from(counts)))
-            }
-            None => (Vec::new(), None),
-        };
-        let (positions, keys) = match last {
-            Some(last) if !changed => (Rc::clone(&last.positions), Rc::clone(&last.keys)),
-            _ => (Rc::default(), Rc::default()),
-        };
-        let len = items.len();
-        let version = self.version;
-        let held = Held { items, version, positions, keys, sections, since };
-        Some(Snapshot { held: Rc::new(held), len, sections: counts, changed, changes })
+    fn read(
+        &self,
+        owner: &dyn Any,
+        last: Option<&Snapshot>,
+        hold: Option<&Pictures>,
+    ) -> Option<Snapshot> {
+        self.read_with(owner, last, hold, HashSet::new())
+    }
+
+    fn steady(&self) -> bool {
+        self.steady
+    }
+
+    fn ended(&self, snapshot: &Snapshot, index: usize) -> bool {
+        Self::held(snapshot).is_some_and(|held| self.live(held, index).is_none())
     }
 
     fn describe(&self, owner: &dyn Any, snapshot: &Snapshot, entry: Entry) -> Option<Rc<Node>> {
@@ -950,7 +1130,7 @@ where
         let held = Self::held(snapshot)?;
         match entry {
             Entry::Item(index) => {
-                let row = (self.row)(owner, held.items.get(index)?).node;
+                let row = (self.row)(owner, self.live(held, index)?).node;
                 crate::controls::note_row(&row);
                 Some(row)
             }
@@ -963,7 +1143,7 @@ where
 
     fn row_name(&self, owner: &dyn Any, snapshot: &Snapshot, index: usize) -> Option<Text> {
         let (owner, row_name) = (owner.downcast_ref::<T>()?, self.row_name.as_ref()?);
-        Some(row_name(owner, Self::held(snapshot)?.items.get(index)?))
+        Some(row_name(owner, self.live(Self::held(snapshot)?, index)?))
     }
 
     fn names_rows(&self) -> bool {
@@ -1106,7 +1286,7 @@ where
 
     fn middle(&self, snapshot: &Snapshot, index: usize) -> Option<Act> {
         let make = self.on_middle.as_ref()?;
-        let item = Self::held(snapshot)?.items.get(index)?;
+        let item = self.live(Self::held(snapshot)?, index)?;
         make((self.key_of)(item)).map(Self::act)
     }
 
@@ -1126,21 +1306,23 @@ where
         if let Some(all) = selection.all_of(|| self.all_keys(held)) {
             return Some(Self::act(make(all)));
         }
-        if selection.is_empty() || !snapshot.changed {
+        if selection.is_empty() || (!snapshot.changed && held.ended.is_empty()) {
             return None;
         }
         // The keys the items lost are known from what changed, without
         // looking at every item; else each selected key is looked up.
-        let lost: HashSet<K> = match &held.since {
+        let mut lost: HashSet<K> = match &held.since {
             Some(since) => {
                 since.lost.iter().filter(|key| selection.contains(key)).cloned().collect()
             }
+            None if !snapshot.changed => HashSet::new(),
             None => {
                 let positions = self.positions(held);
                 let selected = selection.keys();
                 selected.iter().filter(|key| !positions.contains_key(*key)).cloned().collect()
             }
         };
+        lost.extend(held.ended.iter().filter(|key| selection.contains(key)).cloned());
         if lost.is_empty() {
             return None;
         }
@@ -1150,7 +1332,7 @@ where
 
     fn activate(&self, snapshot: &Snapshot, index: usize) -> Option<Act> {
         let Some(Activation::Key(make)) = &self.on_activate else { return None };
-        let item = Self::held(snapshot)?.items.get(index)?;
+        let item = self.live(Self::held(snapshot)?, index)?;
         Some(Self::act(make((self.key_of)(item))))
     }
 
@@ -1169,7 +1351,7 @@ where
             .iter()
             .filter_map(|entry| match entry {
                 Entry::Item(index) => {
-                    let key = (self.key_of)(held.items.get(*index)?);
+                    let key = (self.key_of)(self.live(held, *index)?);
                     Some((*index, Self::act(make(owner, &key))))
                 }
                 Entry::Header(_) => None,
@@ -1178,8 +1360,10 @@ where
     }
 
     fn look(&self, owner: &dyn Any, snapshot: &Snapshot, item: usize) -> Option<RowLook> {
+        let held = Self::held(snapshot)?;
+        let Some(item) = self.live(held, item) else { return Some(RowLook::ended()) };
         let (owner, state) = (owner.downcast_ref::<T>()?, self.row_state.as_ref()?);
-        state(owner, Self::held(snapshot)?.items.get(item)?)
+        state(owner, item)
     }
 
     fn reorders(&self) -> Option<bool> {
@@ -1312,7 +1496,7 @@ where
 
     fn spring(&self, owner: &dyn Any, snapshot: &Snapshot, item: usize) -> Option<Act> {
         let (springs, owner) = (self.springs.as_ref()?, owner.downcast_ref::<T>()?);
-        let key = (self.key_of)(Self::held(snapshot)?.items.get(item)?);
+        let key = (self.key_of)(self.live(Self::held(snapshot)?, item)?);
         springs(owner, &key).map(Self::act)
     }
 

@@ -37,9 +37,15 @@ impl Component for Budget {
             // ANCHOR: percent
             text(format::percent(0.256)),
             // ANCHOR_END: percent
+            // ANCHOR: currency
+            text(format::currency(self.price, Currency::EUR)),
+            // ANCHOR_END: currency
             // ANCHOR: bytes
             text(format::bytes(1_500_000)),
             // ANCHOR_END: bytes
+            // ANCHOR: measure
+            text(format::measure(420.0, format::Unit::Kilometer)),
+            // ANCHOR_END: measure
             other.map(|currency| text(Text::data(currency.as_str()))),
         ]
         .padding(Space::Margin)
@@ -58,15 +64,18 @@ fn budget() -> Budget {
 
 #[dukui::preview]
 fn number_picture() -> App {
-    shown(budget, 280.0, 200.0)
+    shown(budget, 280.0, 225.0)
 }
 
 #[test]
 fn numbers_are_written_as_the_person_writes_them() {
     let mut app = TestApp::showing(budget());
     app.expect(Role::Label, "1,234,567");
+    app.expect(Role::Label, "€85.00");
     app.set_languages(&["en-US"], "de-DE");
     app.expect(Role::Label, "1.234.567");
+    app.expect(Role::Label, "85,00\u{a0}€");
+    app.expect(Role::Label, "420\u{a0}km");
 }
 
 #[test]

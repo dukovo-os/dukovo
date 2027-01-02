@@ -43,6 +43,7 @@ use self::view::{Base, Entry, Inputs, Terminal, View};
 use crate::args::{Arg, Args};
 use crate::bundled;
 use crate::bundles::app_data::{Folder, Folders};
+use crate::bundles::boxed;
 use crate::bundles::folder::Dir;
 use crate::bundles::guarded::{self, Guarded};
 use crate::bundles::protocol::Find;
@@ -320,6 +321,9 @@ fn launch(run: Launch<'_>) -> Result<i32, Fail> {
             view = facts.plan(&asked).map_err(refused)?;
         }
     }
+    if let Some(boxed) = boxed::inside() {
+        boxed::in_linux(&mut view, boxed, &home, &Guarded::of_box(&home));
+    }
     for note in &view.notes {
         eprintln!("linux: {note}");
     }
@@ -337,8 +341,8 @@ fn launch(run: Launch<'_>) -> Result<i32, Fail> {
     // Nukesh in the view runs a Linux program as it is, in the same view.
     env.retain(|entry| !entry.starts_with(&format!("{IN_VIEW}=")));
     env.push(format!("{IN_VIEW}=1"));
-    let daemon_env =
-        [format!("LINUXD_MOUNTS={}", private.at("mounts")), "PATH=/system/commands".into()];
+    let mounts = private.at("mounts");
+    let daemon_env = [format!("LINUXD_MOUNTS={mounts}"), "PATH=/system/commands".into()];
     let plan = sandbox::Plan {
         view: &view,
         base: run.base.as_ref(),
@@ -347,8 +351,10 @@ fn launch(run: Launch<'_>) -> Result<i32, Fail> {
         argv: &argv,
         env: &env,
         daemon_env: &daemon_env,
+        mounts: &mounts,
         given: &run.given,
         bundle: run.bundle,
+        apart: run.bundle.is_some() && !run.your_home,
         handed: &run.handed,
         jit_hint: run.jit_hint,
         run: run.run,

@@ -90,6 +90,7 @@ boot-manager-move-refused 187
 boot-manager-serial-amt 56
 boot-manager-speech 75
 boot-manager-speech-kept 79
+box-programs 200
 btrfs 39
 btrfs-log 25
 btrfs-power-cut 56
@@ -117,6 +118,7 @@ catalog-waves 104
 catalog-withdraw 101
 certificates 146
 consent-cards 300
+compilers 1200
 console-access 67
 consoles 56
 containers-compose 146
@@ -424,6 +426,8 @@ update-from-0.15.0 2400
 update-from-0.15.0-bios 2400
 update-from-1.0.0-alpha.1 2400
 update-from-1.0.0-alpha.1-bios 2400
+update-from-1.0.0-alpha.2 2400
+update-from-1.0.0-alpha.2-bios 2400
 update-hang 101
 update-network-down 87
 update-offline 67

@@ -166,7 +166,8 @@ impl WindowHost {
     /// when it has one.
     fn cell_name(&self, cell: &Cell) -> String {
         let Some(entry) = cell.entry else { return cell.text.clone() };
-        let name = data().entries()[entry].name;
+        let language = crate::i18n::locale().language;
+        let name = data().entries()[entry].name_in(language.as_str());
         if cell.tone == Tone::Plain {
             return name.to_owned();
         }

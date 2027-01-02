@@ -17,6 +17,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
     RUSTUP_HOME=/usr/local/rustup \
     PATH=/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
+# ed and xauth are in CI's runners from the start: patch and OpenSSH keep
+# the path at which they find them while they are built.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         ca-certificates curl git build-essential \
@@ -27,6 +29,7 @@ RUN apt-get update \
         sbsigntool osslsigncode efitools python3-cryptography \
         clang-20 lld-20 llvm-20 libclang-rt-20-dev meson ninja-build cmake bison pkgconf autoconf libsqlite3-dev libpixman-1-dev libxkbcommon-dev xkb-data xz-utils \
         zlib1g-dev libssl-dev libffi-dev libbz2-dev liblzma-dev \
+        ed xauth \
     && rm -rf /var/lib/apt/lists/*
 
 RUN test -n "$RUST_TOOLCHAIN" \
@@ -66,4 +69,4 @@ RUN case "$(dpkg --print-architecture)" in \
     && rm /tmp/node.tar.xz \
     && node --version
 
-WORKDIR /src
+WORKDIR /dukovo

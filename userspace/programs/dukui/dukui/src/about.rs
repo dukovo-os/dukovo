@@ -257,6 +257,7 @@ impl Component for About {
 
     fn view(&self) -> Element<Cmd> {
         pages(&self.path, Cmd::GoTo, |about: &About, page: &u32| about.page(*page))
+            .into_element()
             .width(Length::Fill)
             .height(Length::Fill)
             .window_title(message("title").arg("name", self.facts.name.clone()))

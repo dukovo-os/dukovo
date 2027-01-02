@@ -1928,6 +1928,16 @@ fn terminal_requests_move_the_bytes_linux_moves() {
     ] {
         assert_eq!(terminal_request_size(request), Some(TERMIOS_SIZE), "{request:#x}");
     }
+    // TCGETS2, TCSETS2, TCSETSW2 and TCSETSF2, whose numbers say the size.
+    for request in [
+        terminal::GET_LINUX_ATTRIBUTES,
+        terminal::SET_LINUX_ATTRIBUTES,
+        terminal::SET_LINUX_ATTRIBUTES_DRAIN,
+        terminal::SET_LINUX_ATTRIBUTES_FLUSH,
+    ] {
+        assert_eq!(terminal_request_size(request), Some(TERMIOS2_SIZE), "{request:#x}");
+        assert_eq!(((request >> 16) & 0x3fff) as usize, TERMIOS2_SIZE, "{request:#x}");
+    }
     for request in [terminal::GET_WINDOW_SIZE, terminal::SET_WINDOW_SIZE] {
         assert_eq!(terminal_request_size(request), Some(WindowSize::SIZE), "{request:#x}");
     }

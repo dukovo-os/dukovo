@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Shared folders",
+  "description": "The folders shared with Windows PCs and other computers (shares.toml(5)).",
+  "type": "object",
+  "properties": {
+    "shares_version": {
+      "title": "Format version",
+      "description": "The file's format: 1.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "share": {
+      "title": "Shares",
+      "description": "A [[share]] table for each shared folder.",
+      "type": "array",
+      "items": {
+        "title": "Share",
+        "description": "A folder shared with other computers.",
+        "type": "object",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "description": "What a PC asks for, as \\\\computer\\name: 1 to 80 characters, none of \\ / : * ? \" < > | [ ] ; = + , and no space first or last.",
+            "type": "string",
+            "maxLength": 80,
+            "pattern": "^([^ \\\\/:*?\"<>|\\[\\];=+,\\u0000-\\u001f\\u007f-\\u009f]([^\\\\/:*?\"<>|\\[\\];=+,\\u0000-\\u001f\\u007f-\\u009f]*[^ \\\\/:*?\"<>|\\[\\];=+,\\u0000-\\u001f\\u007f-\\u009f])?)$",
+            "not": {"pattern": "^(\\.[. ]*|[Ii][Pp][Cc]\\$)$"}
+          },
+          "folder": {
+            "title": "Folder",
+            "description": "The folder shared, an absolute path without . or ..",
+            "type": "string",
+            "pattern": "^(/(\\.?[^/.\\u0000][^/\\u0000]*|\\.\\.[^/\\u0000]+)?)+$"
+          },
+          "inode": {
+            "title": "Folder's number",
+            "description": "The number of that folder on its drive, which share(1) writes down. A folder that is another now is not shared. Leave it out if you change the folder by hand.",
+            "type": "integer",
+            "minimum": 0
+          },
+          "comment": {
+            "title": "Comment",
+            "description": "Shown beside the name in a PC's list of shares: one line of at most 256 characters.",
+            "type": "string",
+            "maxLength": 256,
+            "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*$"
+          },
+          "read-only": {
+            "title": "Read only",
+            "description": "Whether nothing may be changed through the share; false unless set.",
+            "type": "boolean"
+          },
+          "smb": {
+            "title": "Windows sharing",
+            "description": "Whether it is shared with Windows PCs; true unless set. false is for a folder shared over NFS alone.",
+            "type": "boolean"
+          },
+          "nfs": {
+            "title": "NFS networks",
+            "description": "The networks served over NFS, as \"192.168.1.0/24\" or one address; none, and it is not served over NFS.",
+            "type": "array",
+            "items": {"type": "string"},
+            "maxItems": 64
+          },
+          "nfs-sec": {
+            "title": "NFS security",
+            "description": "How NFS clients must say who calls, the first used first; [\"sys\"] unless set.",
+            "type": "array",
+            "items": {"type": "string", "enum": ["sys", "krb5", "krb5i", "krb5p"]}
+          }
+        },
+        "additionalProperties": false,
+        "required": ["name", "folder"]
+      }
+    }
+  },
+  "additionalProperties": false
+}

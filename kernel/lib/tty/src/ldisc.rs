@@ -12,6 +12,7 @@ use radix_abi::terminal::{
 };
 
 use crate::Ring;
+use crate::line::{self, cflag};
 
 /// The size of the C library's `struct termios`.
 pub const TERMIOS_SIZE: usize = Termios::SIZE;
@@ -19,6 +20,16 @@ pub const TERMIOS_SIZE: usize = Termios::SIZE;
 /// The size of Linux's kernel `struct termios`: the C library's up to its
 /// 19th special character.
 pub const LINUX_TERMIOS_SIZE: usize = radix_abi::terminal::LINUX_TERMIOS_SIZE as usize;
+
+/// The size of Linux's kernel `struct termios2`: its `struct termios`, then
+/// the input and output speed in bits per second.
+pub const LINUX_TERMIOS2_SIZE: usize = radix_abi::terminal::LINUX_TERMIOS2_SIZE as usize;
+
+/// Where the input speed is in a `struct termios2`.
+const LINUX_ISPEED: usize = LINUX_TERMIOS_SIZE;
+
+/// Where the output speed is in a `struct termios2`.
+const LINUX_OSPEED: usize = LINUX_ISPEED + 4;
 
 /// How many bytes of a `struct termios` a buffer of `size` bytes takes:
 /// the whole record, or Linux's kernel record when it has room for that
@@ -53,9 +64,10 @@ pub struct Settings {
     pub lflag: u32,
     /// The special characters.
     pub cc: [u8; 32],
-    /// The input speed.
+    /// The input speed: a code, or bits per second where the control flags
+    /// say `BOTHER`.
     pub ispeed: u32,
-    /// The output speed.
+    /// The output speed, in the same form.
     pub ospeed: u32,
 }
 
@@ -107,8 +119,8 @@ impl Settings {
         settings.oflag = 0;
         settings.lflag = 0;
         settings.cflag = cflag;
-        settings.ispeed = cflag & crate::line::cflag::CBAUD;
-        settings.ospeed = cflag & crate::line::cflag::CBAUD;
+        settings.ispeed = cflag & cflag::CBAUD;
+        settings.ospeed = cflag & cflag::CBAUD;
         settings
     }
 
@@ -129,18 +141,70 @@ impl Settings {
     /// These settings with the ones `bytes` holds, which are a whole
     /// `struct termios` or the first [`LINUX_TERMIOS_SIZE`] of one, as
     /// [`termios_size`] gives them. From Linux's kernel record, the special
-    /// characters past its 19 stay and both speeds become the one the
-    /// control flags name, as Linux's `TCSETS` takes them.
+    /// characters past its 19 stay, and the speeds become those the control
+    /// flags name or stay where they say `BOTHER`, as Linux's `TCSETS` takes
+    /// them.
     pub fn with(&self, bytes: &[u8]) -> Settings {
         let mut whole = self.to_bytes();
         let given = bytes.len().min(TERMIOS_SIZE);
         whole[..given].copy_from_slice(&bytes[..given]);
         let mut settings = Settings::from_bytes(&whole);
         if given < TERMIOS_SIZE {
-            settings.ispeed = settings.cflag & crate::line::cflag::CBAUD;
-            settings.ospeed = settings.ispeed;
+            settings.set_rates(self.input_rate(), self.output_rate());
         }
         settings
+    }
+
+    /// The settings as Linux's kernel `struct termios2`, as its `TCGETS2`
+    /// gives them.
+    pub fn to_linux(&self) -> [u8; LINUX_TERMIOS2_SIZE] {
+        let mut out = [0u8; LINUX_TERMIOS2_SIZE];
+        out[..LINUX_TERMIOS_SIZE].copy_from_slice(&self.to_bytes()[..LINUX_TERMIOS_SIZE]);
+        out[LINUX_ISPEED..LINUX_OSPEED].copy_from_slice(&self.input_rate().to_le_bytes());
+        out[LINUX_OSPEED..].copy_from_slice(&self.output_rate().to_le_bytes());
+        out
+    }
+
+    /// These settings with the ones a `struct termios2` holds, as Linux's
+    /// `TCSETS2` takes them: as [`Settings::with`] takes its start, and a
+    /// speed for which the control flags say `BOTHER` is the record's.
+    pub fn with_linux(&self, bytes: &[u8; LINUX_TERMIOS2_SIZE]) -> Settings {
+        let word = |at: usize| {
+            u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+        };
+        let mut settings = self.with(&bytes[..LINUX_TERMIOS_SIZE]);
+        settings.set_rates(word(LINUX_ISPEED), word(LINUX_OSPEED));
+        settings
+    }
+
+    /// The output speed in bits per second.
+    fn output_rate(&self) -> u32 {
+        line::rate(self.cflag & cflag::CBAUD, self.ospeed)
+    }
+
+    /// The input speed in bits per second: the output's where the control
+    /// flags give the input none of its own.
+    fn input_rate(&self) -> u32 {
+        match self.input_code() {
+            0 => self.output_rate(),
+            code => line::rate(code, self.ispeed),
+        }
+    }
+
+    /// The input speed's code in the control flags, 0 for the output's.
+    fn input_code(&self) -> u32 {
+        (self.cflag >> cflag::IBSHIFT) & cflag::CBAUD
+    }
+
+    /// Makes the speeds what the control flags name, and where those say
+    /// `BOTHER`, `input` and `output` bits per second.
+    fn set_rates(&mut self, input: u32, output: u32) {
+        let speed = |code: u32, rate: u32| if code == cflag::BOTHER { rate } else { code };
+        self.ospeed = speed(self.cflag & cflag::CBAUD, output);
+        self.ispeed = match self.input_code() {
+            0 => self.ospeed,
+            code => speed(code, input),
+        };
     }
 
     /// The settings a `struct termios` holds.

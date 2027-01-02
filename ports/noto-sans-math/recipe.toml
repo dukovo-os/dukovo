@@ -1,0 +1,29 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# Noto Sans Math (ADR 1314): the typeface that arrows, the signs of mathematics
+# and its letters are drawn from where the text's own has none, 990 KB, in
+# /system/resources/fonts/noto-sans-math. Its Arabic letters are for formulas
+# and never join, so text in Arabic takes a letter from it last of all
+# (`font_index::more::for_formulas`).
+#
+# Only the font file reaches the image, hinted, as the Noto project publishes
+# it; nothing is built. The font is under the SIL Open Font License 1.1
+# (fonts/LICENSE). The license lets it be bundled and redistributed with
+# software, and asks that a changed font not keep the name; this one is not
+# changed.
+name = "noto-sans-math"
+version = "3.000"
+summary = "Noto Sans Math, the typeface signs of mathematics and arrows are drawn from"
+license = "OFL-1.1"
+homepage = "https://notofonts.github.io/"
+image = ["system/resources/fonts/noto-sans-math/"]
+notices = ["fonts/LICENSE"]
+data_only = "only the published font file is taken; none of the project's build scripts run"
+
+# The commit of the port noto-sans, from the same repository, which has no
+# tags. Only the directory of the hinted TrueType file is fetched.
+[source]
+git = "https://github.com/notofonts/notofonts.github.io.git"
+commit = "e785e59e4275d8f69cdb745a2c45a1d02fd50414"
+paths = ["fonts/NotoSansMath/hinted/ttf"]

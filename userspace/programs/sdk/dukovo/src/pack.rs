@@ -42,6 +42,8 @@ use crate::say::{self, Tone, size_in_words};
 use crate::times;
 use crate::{key, work};
 
+mod symbols;
+
 /// The time written in a packed bundle without `SOURCE_DATE_EPOCH`: the
 /// start of 1980, the first a zip file can name.
 ///
@@ -64,7 +66,7 @@ pub const PACK: Command = Command {
     help: "Checks the app, builds it for release and makes its .dkv file, signed with your\n\
            developer key. `bundle install` on a Dukovo installs it. The same project makes\n\
            the same file on every computer with Linux or Windows, and with --reproducible\n\
-           on a Mac too.",
+           on a Mac too. Beside it go its label and the symbols of its program.",
     flags: &[
         flag("out", Some("FILE"), "where the file goes, instead of target/dukovo/"),
         flag("reproducible", None, "the same file on every system; the app is a little slower"),
@@ -113,8 +115,8 @@ pub struct Staged {
     pub before: Option<String>,
     /// The folder of builds for Dukovo, where `dukovo` keeps what it makes.
     pub builds: PathBuf,
-    /// The program that was built, with the lines of its code; none for a
-    /// bundle of files.
+    /// The program that was built, with its symbols and the lines of its
+    /// code; none for a bundle of files.
     pub program: Option<PathBuf>,
     /// How many previews the check showed, for an app that is packed.
     pub previews: usize,
@@ -127,6 +129,9 @@ pub struct Staged {
 pub struct Built {
     /// The program; none for a bundle of files.
     program: Option<PathBuf>,
+    /// The copy of a build for others that is shipped, without its lines
+    /// and its symbol table.
+    shipped: Option<PathBuf>,
     /// The folder of the system's icons.
     icons: PathBuf,
     /// The folder of builds for Dukovo.
@@ -154,14 +159,24 @@ pub fn build(env: &Env, project: &Project, profile: Profile) -> Result<Built> {
             PathBuf::new()
         };
         let builds = builds_of(env, project)?;
-        return Ok(Built { program: None, icons, builds, took: 0.0, ready: None });
+        let (program, shipped) = (None, None);
+        return Ok(Built { program, shipped, icons, builds, took: 0.0, ready: None });
     }
     let ready = work::ready(env)?;
     let began = std::time::Instant::now();
     let program = ready.cargo().build(profile, &|news| env.say.done("moved", news))?;
     let took = began.elapsed().as_secs_f32();
     let (icons, builds) = (icons_of(&ready.kit.folder), ready.cargo().folder());
-    Ok(Built { program: Some(program), icons, builds, took, ready: Some(ready) })
+    let shipped = if profile.is_for_others() {
+        let manifest = ready.package.workspace.join("Cargo.toml");
+        let manifest = std::fs::read_to_string(&manifest)
+            .context(|| format!("reading {}", manifest.display()))?;
+        let names = symbols::ships_names(&manifest);
+        Some(symbols::strip(&ready.toolchain, &program, names)?)
+    } else {
+        None
+    };
+    Ok(Built { program: Some(program), shipped, icons, builds, took, ready: Some(ready) })
 }
 
 /// The folder of builds for Dukovo of `project`, where what `dukovo` keeps
@@ -183,6 +198,11 @@ fn icons_of(kit: &Path) -> PathBuf {
 }
 
 impl Built {
+    /// The program as the bundle has it.
+    fn installed(&self) -> Option<&Path> {
+        self.shipped.as_deref().or(self.program.as_deref())
+    }
+
     /// What the check finds in the app of `read` once it is built, and the
     /// manifest of the version last packed, which it was compared with.
     ///
@@ -196,6 +216,8 @@ impl Built {
     ) -> Result<(Vec<check::Finding>, Option<String>)> {
         let Some(project) = &read.project else { return Ok((Vec::new(), None)) };
         let before = check::last_packed(env, &self.builds, &project.bundle.id);
+        // The program as it was built: what is shipped no longer says what it
+        // is made of.
         let mut findings = check::of_program(read, self.program.as_deref(), before.as_deref())?;
         findings.extend(check::of_icon(project, &self.icons));
         Ok((findings, before))
@@ -341,6 +363,7 @@ impl Again {
         }
         let built = Built {
             program: Some(program.to_path_buf()),
+            shipped: None,
             icons: icons_of(&self.app.kit.folder),
             builds: cargo.folder(),
             took: 0.0,
@@ -379,7 +402,7 @@ fn make_folder(
     let defaults = check::defaults();
     let what = Stage {
         project,
-        program: built.program.as_deref(),
+        program: built.installed(),
         icons: &built.icons,
         defaults: &defaults,
         licenses,
@@ -561,7 +584,14 @@ fn pack(env: &Env, given: &Given) -> Result<()> {
         Some(file) => env.here.join(file),
         None => staged.builds.join(file_name(&staged.project, version)),
     };
+    let label = out.with_extension(dkv::LABEL_EXTENSION);
+    let symbols = out.with_extension(symbols::EXTENSION);
+    if label == out || symbols == out {
+        return Err(Error::new(format!("{} would be written over", out.display()))
+            .hint("Give --out a name that ends in .dkv."));
+    }
     sign_and_pack(&staged.folder, bundle, &key, &out)?;
+    write_beside(&out, &label, &symbols, &staged)?;
 
     let size = std::fs::metadata(&out).context(|| format!("reading {}", out.display()))?.len();
     let more = match &staged.before {
@@ -595,6 +625,23 @@ fn pack(env: &Env, given: &Given) -> Result<()> {
     );
     env.say.lines(&format!("  {}", check::in_words(&weight.parts)));
     env.say.lines(&out.display().to_string());
+    Ok(())
+}
+
+/// Writes what goes beside the package `out`: its label, as `label`, and the
+/// symbols of its program, as `symbols`.
+fn write_beside(out: &Path, label: &Path, symbols: &Path, staged: &Staged) -> Result<()> {
+    let file = std::fs::File::open(out).context(|| format!("reading {}", out.display()))?;
+    let wrong = |why: String| Error::new(format!("the label of {}: {why}", out.display()));
+    let bytes = dkv::label::of(&file).map_err(wrong)?;
+    // As whoever installs will read it.
+    dkv::label::read(&bytes[..]).map_err(wrong)?;
+    outside::replace(label, &bytes)?;
+    if let Some(program) = &staged.program {
+        let path = format!("bin/{}", staged.project.program());
+        let bytes = symbols::of(program, &staged.folder.join(&path), &path)?;
+        outside::replace(symbols, &bytes)?;
+    }
     Ok(())
 }
 

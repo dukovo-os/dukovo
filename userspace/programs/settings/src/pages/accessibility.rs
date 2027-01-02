@@ -7,6 +7,7 @@
 
 use std::time::Duration;
 
+use dukui::command::uses;
 use dukui::prelude::*;
 use dukui::subscription::every;
 use dukui::{Attributes, TextAlign};
@@ -15,12 +16,14 @@ use settings_file::windows;
 
 use super::colors::in_contrast;
 use super::{Group, Page};
+use crate::ai::{Ai, Can};
 use crate::change::Edit;
 use crate::computer::Outcome;
 use crate::host::{self, Voice};
 use crate::key::Key::{self, Windows};
-use crate::rows::{Row, choice, heading, own, slider, ticks, word_ticks};
+use crate::rows::{Row, Shows, choice, heading, own, slider, ticks, word_ticks};
 use crate::store::{Store, StoreCommand};
+use crate::whole::Changing;
 
 const MARK: Key = Windows("reader.mark");
 const FOLLOW: Key = Windows("magnifier.follow");
@@ -30,6 +33,9 @@ const FOLLOWED: [&str; 4] = ["pointer", "focus", "caret", "reader"];
 
 /// The voices offered, as eSpeak NG names them.
 const VOICES: [&str; 8] = ["en", "en-us", "de", "es", "fr", "it", "pt", "cs"];
+
+/// How many words a minute eSpeak NG can read.
+const RATES: std::ops::RangeInclusive<u32> = 80..=450;
 
 /// The element that says why the reader was not changed.
 const REFUSED: &str = "reader-refused";
@@ -67,13 +73,20 @@ fn seeing() -> Vec<Row> {
                 ("largest", t!("size-largest")),
             ],
         )
-        .across(),
+        .across()
+        .also(t!("also-text-size"))
+        .ai(Ai::Change)
+        .reads(),
         word_ticks([
             (Windows("look.theme"), t!("theme-high-contrast"), "high-contrast", "dark"),
             (Windows("look.transparency"), t!("less-transparency"), "reduced", "full"),
             (Windows("look.motion"), t!("less-motion"), "reduced", "full"),
+            (Windows("look.time"), t!("more-time"), "longer", "usual"),
+            (Windows("look.cursor"), t!("logical-cursor"), "logical", "visual"),
         ])
-        .dimmed_some(&[Windows("look.transparency")], in_contrast),
+        .dimmed_some(&[Windows("look.transparency")], in_contrast)
+        .ai(Ai::Change)
+        .reads(),
         choice(
             Windows("colors.filter"),
             t!("color-filter"),
@@ -86,7 +99,10 @@ fn seeing() -> Vec<Row> {
                 ("inverted", t!("filter-inverted")),
                 ("inverted-grayscale", t!("filter-inverted-grayscale")),
             ],
-        ),
+        )
+        .also(t!("also-color-filter"))
+        .ai(Ai::Change)
+        .reads(),
         slider(Windows("colors.strength"), t!("filter-strength"))
             .ends(t!("faint"), t!("strong"))
             .dimmed(|store| {
@@ -95,32 +111,55 @@ fn seeing() -> Vec<Row> {
                     return Some(t!("no-filter"));
                 }
                 (filter == "inverted").then(|| t!("no-strength"))
-            }),
-        ticks([(Windows("magnifier.on"), t!("magnify"))]).label(t!("magnifier")),
-        own("magnifier", [FOLLOW], Magnifier::new).words(t!("magnifier")),
-        slider(Windows("magnifier.percent"), t!("magnify-percent")),
+            })
+            .ai(Ai::Change)
+            .reads(),
+        ticks([(Windows("magnifier.on"), t!("magnify"))])
+            .label(t!("magnifier"))
+            .also(t!("also-magnifier"))
+            .ai(Ai::Change)
+            .reads(),
+        own("magnifier", [FOLLOW], Magnifier::new)
+            .words(t!("found-headed", heading = t!("magnifier"), row = t!("follows")))
+            .words(t!("follow-focus"))
+            .words(t!("follow-caret"))
+            .ai(Ai::Read)
+            .reads(),
+        slider(Windows("magnifier.percent"), t!("magnify-percent")).ai(Ai::Change).reads(),
         choice(
             Windows("magnifier.shape"),
             t!("magnify-shape"),
             [("screen", t!("shape-screen")), ("lens", t!("shape-lens"))],
         )
-        .across(),
+        .across()
+        .ai(Ai::Change)
+        .reads(),
         choice(
             Windows("magnifier.pointer"),
             t!("magnify-pointer"),
             [("edge", t!("pointer-edge")), ("centered", t!("pointer-centered"))],
         )
-        .across(),
+        .across()
+        .ai(Ai::Change)
+        .reads(),
     ]
 }
 
 fn reading() -> Vec<Row> {
+    let voices =
+        Can::One { of: VOICES.map(|voice| (voice, voice_name(voice))).into(), unset: None };
+    let rates = Can::Whole(RATES, Shows::Number);
     vec![
         heading(t!("screen-reader")),
         own("reader", [MARK], Reader::new)
             .words(t!("reader-on"))
             .words(t!("reader-mark"))
-            .words(t!("reader-words")),
+            .words(t!("reader-words"))
+            .ai(Ai::Read)
+            .reads()
+            .lets(MARK, t!("reader-mark"), Can::OnOff(None), Ai::Change)
+            .for_everyone("reader.voice", t!("whole-reader-voice"), voices, None)
+            .for_everyone("reader.rate", t!("whole-reader-rate"), rates, None),
     ]
 }
 
@@ -130,20 +169,28 @@ fn keys() -> Vec<Row> {
         ticks([
             (Windows("keyboard.sticky_keys"), t!("sticky-keys")),
             (Windows("keyboard.slow_keys"), t!("slow-keys")),
-        ]),
+        ])
+        .ai(Ai::Ask)
+        .reads(),
         slider(Windows("keyboard.slow_keys_delay_ms"), t!("slow-keys-wait"))
             .seconds()
             .ends(t!("short"), t!("long"))
-            .dimmed(|store| off(store, "keyboard.slow_keys", t!("slow-keys-off"))),
-        ticks([(Windows("keyboard.mouse_keys"), t!("mouse-keys"))]),
-        own("mouse-keys", [], MouseKeys::new).words(t!("mouse-keys")),
+            .dimmed(|store| off(store, "keyboard.slow_keys", t!("slow-keys-off")))
+            .ai(Ai::Ask)
+            .reads(),
+        ticks([(Windows("keyboard.mouse_keys"), t!("mouse-keys"))]).ai(Ai::Ask).reads(),
+        own("mouse-keys", [], MouseKeys::new).words(t!("mouse-keys")).ai(Ai::Read),
         slider(Windows("keyboard.mouse_keys_speed"), t!("mouse-keys-speed"))
             .ends(t!("slow"), t!("fast"))
-            .dimmed(|store| off(store, "keyboard.mouse_keys", t!("mouse-keys-off"))),
+            .dimmed(|store| off(store, "keyboard.mouse_keys", t!("mouse-keys-off")))
+            .ai(Ai::Change)
+            .reads(),
         slider(Windows("keyboard.mouse_keys_ramp_ms"), t!("mouse-keys-ramp"))
             .seconds()
             .ends(t!("short"), t!("long"))
-            .dimmed(|store| off(store, "keyboard.mouse_keys", t!("mouse-keys-off"))),
+            .dimmed(|store| off(store, "keyboard.mouse_keys", t!("mouse-keys-off")))
+            .ai(Ai::Change)
+            .reads(),
     ]
 }
 
@@ -346,6 +393,7 @@ impl Commands for ReaderCommand {
             | ReaderCommand::Seen(..)
             | ReaderCommand::Turned(..)
             | ReaderCommand::Saved(..) => Attributes::new().internal(),
+            ReaderCommand::Save => Attributes::new().uses(&[uses::SYSTEM_ELEVATE]),
             _ => Attributes::new(),
         }
     }
@@ -444,7 +492,7 @@ impl Reader {
             .accessible_name(t!("reader-voice"))
             .width(Length::Fixed(240.0));
         let speed = dukui::slider(self.shown.rate, ReaderCommand::Rate)
-            .range(80..=450)
+            .range(RATES)
             .step(5)
             .said(|rate| t!("words-a-minute", rate = rate))
             .ends(t!("slow"), t!("fast"))
@@ -574,9 +622,13 @@ impl Component for Reader {
                 let Some(from) = self.saved.clone() else { return };
                 let (to, computer) = (self.shown.clone(), self.store.get().computer().clone());
                 self.saving = true;
+                let sets =
+                    [("reader.voice", to.name.clone()), ("reader.rate", to.rate.to_string())]
+                        .map(|(key, to)| (key.to_owned(), to));
+                let changing = Changing::by_administrator(&self.store.get(), sets);
                 cx.spawn_blocking(
                     move || {
-                        let done = host::set_voice(&computer, &from, &to);
+                        let done = changing.made_by(|| host::set_voice(&computer, &from, &to));
                         (host::voice(&computer), done)
                     },
                     |(voice, done)| ReaderCommand::Saved(voice, done),

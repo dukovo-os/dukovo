@@ -1,0 +1,471 @@
+SPDX-FileCopyrightText: The LLVM Project contributors
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+Clang's target and driver for Radix: its macros, its headers' and
+libraries' places, and its links: a program holds its libraries and runs
+at any address, unless -dynamic asks for the dynamic linker. In the one
+program that is all of LLVM's tools, Clang runs itself as the linker.
+
+--- a/clang/lib/Basic/Targets.cpp
++++ b/clang/lib/Basic/Targets.cpp
+@@ -690,6 +690,8 @@
+     case llvm::Triple::Managarm:
+       return std::make_unique<ManagarmTargetInfo<X86_64TargetInfo>>(Triple,
+                                                                     Opts);
++    case llvm::Triple::Radix:
++      return std::make_unique<RadixTargetInfo<X86_64TargetInfo>>(Triple, Opts);
+     case llvm::Triple::Serenity:
+       return std::make_unique<SerenityTargetInfo<X86_64TargetInfo>>(Triple,
+                                                                     Opts);
+--- a/clang/lib/Basic/Targets/OSTargets.h
++++ b/clang/lib/Basic/Targets/OSTargets.h
+@@ -453,6 +453,35 @@
+   }
+ };
+ 
++// Radix Target: the kernel of Dukovo
++template <typename Target>
++class LLVM_LIBRARY_VISIBILITY RadixTargetInfo : public OSTargetInfo<Target> {
++protected:
++  void getOSDefines(const LangOptions &Opts, const llvm::Triple &Triple,
++                    MacroBuilder &Builder) const override {
++    DefineStd(Builder, "unix", Opts);
++    Builder.defineMacro("__radix__");
++    Builder.defineMacro("__dukovo__");
++    if (Opts.POSIXThreads)
++      Builder.defineMacro("_REENTRANT");
++    if (Opts.CPlusPlus)
++      Builder.defineMacro("_GNU_SOURCE");
++    if (this->HasFloat128)
++      Builder.defineMacro("__FLOAT128__");
++  }
++
++public:
++  RadixTargetInfo(const llvm::Triple &Triple, const TargetOptions &Opts)
++      : OSTargetInfo<Target>(Triple, Opts) {
++    this->WIntType = TargetInfo::UnsignedInt;
++    this->HasFloat128 = Triple.isX86();
++  }
++
++  const char *getStaticInitSectionSpecifier() const override {
++    return ".text.startup";
++  }
++};
++
+ // NetBSD Target
+ template <typename Target>
+ class LLVM_LIBRARY_VISIBILITY NetBSDTargetInfo : public OSTargetInfo<Target> {
+--- a/clang/lib/CodeGen/CodeGenModule.cpp
++++ b/clang/lib/CodeGen/CodeGenModule.cpp
+@@ -400,7 +400,8 @@
+         !T.isPS() && !T.isOSFreeBSD();
+     CompatInfo.HonorsRevision98 = !T.isOSDarwin();
+     CompatInfo.PassInt128VectorsInMem = Compat > LangOptions::ClangABI::Ver9 &&
+-                                        (T.isOSLinux() || T.isOSNetBSD());
++                                        (T.isOSLinux() || T.isOSNetBSD() ||
++                                         T.isOSRadix());
+     // Clang <= 20.0 did not do this, and PlayStation does not do this.
+     CompatInfo.ReturnCXXRecordGreaterThan128InMem =
+         Compat > LangOptions::ClangABI::Ver20 && !T.isPS();
+--- a/clang/lib/CodeGen/Targets/X86.cpp
++++ b/clang/lib/CodeGen/Targets/X86.cpp
+@@ -1348,7 +1348,7 @@
+       return false;
+ 
+     const llvm::Triple &T = getTarget().getTriple();
+-    return T.isOSLinux() || T.isOSNetBSD();
++    return T.isOSLinux() || T.isOSNetBSD() || T.isOSRadix();
+   }
+ 
+   bool returnCXXRecordGreaterThan128InMem() const {
+--- a/clang/lib/Driver/CMakeLists.txt
++++ b/clang/lib/Driver/CMakeLists.txt
+@@ -85,6 +85,7 @@
+   ToolChains/OHOS.cpp
+   ToolChains/OpenBSD.cpp
+   ToolChains/PS4CPU.cpp
++  ToolChains/Radix.cpp
+   ToolChains/Serenity.cpp
+   ToolChains/Solaris.cpp
+   ToolChains/SPIRV.cpp
+--- a/clang/lib/Driver/Driver.cpp
++++ b/clang/lib/Driver/Driver.cpp
+@@ -42,6 +42,7 @@
+ #include "ToolChains/PPCFreeBSD.h"
+ #include "ToolChains/PPCLinux.h"
+ #include "ToolChains/PS4CPU.h"
++#include "ToolChains/Radix.h"
+ #include "ToolChains/SPIRV.h"
+ #include "ToolChains/SPIRVOpenMP.h"
+ #include "ToolChains/SYCL.h"
+@@ -198,9 +199,25 @@
+   Dir = std::string(llvm::sys::path::parent_path(DriverExecutable));
+ 
+   if ((!SysRoot.empty()) && llvm::sys::path::is_relative(SysRoot)) {
+-    // Prepend InstalledDir if SysRoot is relative
+-    SmallString<128> P(Dir);
++    // Prepend InstalledDir if SysRoot is relative. clang-scan-deps gives the
++    // compiler's name as a build has it, which can be a link elsewhere: the
++    // sysroot is beside the program the link is to.
++    SmallString<128> P(Dir), Program;
++    if (!this->VFS->getRealPath(DriverExecutable, Program))
++      P = llvm::sys::path::parent_path(Program);
+     llvm::sys::path::append(P, SysRoot);
++    // A link to what starts the commands of Dukovo's bundles has no sysroot
++    // beside it: the compiler is then the program that runs, as one holds
++    // all of a bundle's LLVM.
++    if (!this->VFS->exists(P)) {
++      static int InThisProgram;
++      SmallString<128> Own(llvm::sys::path::parent_path(
++          llvm::sys::fs::getMainExecutable(this->DriverExecutable.c_str(),
++                                           &InThisProgram)));
++      llvm::sys::path::append(Own, SysRoot);
++      if (this->VFS->exists(Own))
++        P = Own;
++    }
+     SysRoot = std::string(P);
+   }
+ 
+@@ -7164,6 +7181,9 @@
+     case llvm::Triple::Managarm:
+       TC = std::make_unique<toolchains::Managarm>(*this, Target, Args);
+       break;
++    case llvm::Triple::Radix:
++      TC = std::make_unique<toolchains::Radix>(*this, Target, Args);
++      break;
+     case llvm::Triple::Serenity:
+       TC = std::make_unique<toolchains::Serenity>(*this, Target, Args);
+       break;
+--- a/clang/lib/Driver/ToolChain.cpp
++++ b/clang/lib/Driver/ToolChain.cpp
+@@ -1571,7 +1571,7 @@
+     ToolChain::RuntimeLibType RtLibType = GetRuntimeLibType(Args);
+     if (RtLibType == ToolChain::RLT_CompilerRT) {
+       if (getTriple().isAndroid() || getTriple().isOSAIX() ||
+-          getTriple().isOSSerenity())
++          getTriple().isOSSerenity() || getTriple().isOSRadix())
+         unwindLibType = ToolChain::UNW_CompilerRT;
+       else
+         unwindLibType = ToolChain::UNW_None;
+--- a/clang/lib/Driver/ToolChains/Clang.cpp
++++ b/clang/lib/Driver/ToolChains/Clang.cpp
+@@ -3816,7 +3816,7 @@
+   const llvm::Triple &EffectiveTriple = TC.getEffectiveTriple();
+ 
+   if (!EffectiveTriple.isOSFreeBSD() && !EffectiveTriple.isOSLinux() &&
+-      !EffectiveTriple.isOSFuchsia())
++      !EffectiveTriple.isOSFuchsia() && !EffectiveTriple.isOSRadix())
+     return;
+ 
+   if (!EffectiveTriple.isX86() && !EffectiveTriple.isSystemZ() &&
+--- a/clang/lib/Driver/ToolChains/CommonArgs.cpp
++++ b/clang/lib/Driver/ToolChains/CommonArgs.cpp
+@@ -126,7 +126,7 @@
+     break;
+   }
+ 
+-  if (Triple.isOSFuchsia() || Triple.isOSNetBSD()) {
++  if (Triple.isOSFuchsia() || Triple.isOSNetBSD() || Triple.isOSRadix()) {
+     return !clang::driver::tools::areOptimizationsEnabled(Args);
+   }
+ 
+--- /dev/null
++++ b/clang/lib/Driver/ToolChains/Radix.cpp
+@@ -0,0 +1,201 @@
++//===--- Radix.cpp - Radix ToolChain Implementations ------------*- C++ -*-===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++
++#include "Radix.h"
++#include "clang/Driver/CommonArgs.h"
++#include "clang/Driver/Compilation.h"
++#include "clang/Driver/Driver.h"
++#include "clang/Options/Options.h"
++#include "llvm/Option/ArgList.h"
++
++using namespace clang::driver;
++using namespace clang::driver::toolchains;
++using namespace clang;
++using namespace llvm::opt;
++
++namespace {
++/// How the C library goes into what is linked.
++enum class LinkMode {
++  /// A program that holds its libraries, at any address: the default.
++  Static,
++  /// A program that the dynamic linker joins with its libraries (-dynamic).
++  Dynamic,
++  /// A shared library (-shared).
++  Shared,
++  /// An object made of others (-r).
++  Relocatable,
++};
++} // namespace
++
++static LinkMode getLinkMode(const ArgList &Args) {
++  if (Args.hasArg(options::OPT_r))
++    return LinkMode::Relocatable;
++  if (Args.hasArg(options::OPT_shared))
++    return LinkMode::Shared;
++  // -static and -static-pie ask for what programs are anyway.
++  const Arg *A = Args.getLastArg(options::OPT_dynamic, options::OPT_static,
++                                 options::OPT_static_pie);
++  return A && A->getOption().matches(options::OPT_dynamic) ? LinkMode::Dynamic
++                                                           : LinkMode::Static;
++}
++
++void tools::radix::Linker::ConstructJob(Compilation &C, const JobAction &JA,
++                                        const InputInfo &Output,
++                                        const InputInfoList &Inputs,
++                                        const ArgList &Args,
++                                        const char *LinkingOutput) const {
++  const auto &TC = static_cast<const toolchains::Radix &>(getToolChain());
++  const Driver &D = TC.getDriver();
++  const LinkMode Mode = getLinkMode(Args);
++  const bool IsPIE =
++      Args.hasFlag(options::OPT_pie, options::OPT_no_pie, TC.isPIEDefault(Args));
++  ArgStringList CmdArgs;
++
++  // Options for the compiler, or that say what is so already.
++  Args.ClaimAllArgs(options::OPT_g_Group);
++  Args.ClaimAllArgs(options::OPT_emit_llvm);
++  Args.ClaimAllArgs(options::OPT_w);
++  Args.ClaimAllArgs(options::OPT_pthread);
++  Args.ClaimAllArgs(options::OPT_stdlib_EQ);
++  Args.ClaimAllArgs(options::OPT_static_libgcc);
++  Args.ClaimAllArgs(options::OPT_static_pie);
++
++  if (!D.SysRoot.empty())
++    CmdArgs.push_back(Args.MakeArgString("--sysroot=" + D.SysRoot));
++
++  CmdArgs.append({"-m", "elf_x86_64", "-z", "max-page-size=4096"});
++  if (Mode != LinkMode::Relocatable)
++    CmdArgs.push_back("--eh-frame-hdr");
++
++  switch (Mode) {
++  case LinkMode::Relocatable:
++    CmdArgs.push_back("-r");
++    break;
++  case LinkMode::Shared:
++    CmdArgs.push_back("-shared");
++    break;
++  case LinkMode::Static:
++    CmdArgs.push_back("-static");
++    if (IsPIE)
++      CmdArgs.append({"-pie", "--no-dynamic-linker", "-z", "text"});
++    break;
++  case LinkMode::Dynamic:
++    if (IsPIE)
++      CmdArgs.push_back("-pie");
++    if (Args.hasArg(options::OPT_rdynamic))
++      CmdArgs.push_back("-export-dynamic");
++    CmdArgs.push_back("-dynamic-linker");
++    CmdArgs.push_back(Args.MakeArgString(TC.getDynamicLinker(Args)));
++    break;
++  }
++  // A static program exports nothing, so -rdynamic asks for nothing there.
++  Args.ClaimAllArgs(options::OPT_rdynamic);
++
++  assert((Output.isFilename() || Output.isNothing()) && "Invalid output.");
++  if (Output.isFilename()) {
++    CmdArgs.push_back("-o");
++    CmdArgs.push_back(Output.getFilename());
++  }
++
++  const bool NoLibraries =
++      Args.hasArg(options::OPT_nostdlib) || Mode == LinkMode::Relocatable;
++  const bool LinksStartFiles =
++      !NoLibraries && !Args.hasArg(options::OPT_nostartfiles);
++  const bool LinksDefaultLibraries =
++      !NoLibraries && !Args.hasArg(options::OPT_nodefaultlibs);
++
++  if (LinksStartFiles) {
++    if (Mode != LinkMode::Shared)
++      CmdArgs.push_back(Args.MakeArgString(TC.GetFilePath("Scrt1.o")));
++    CmdArgs.push_back(Args.MakeArgString(TC.GetFilePath("crti.o")));
++  }
++
++  Args.addAllArgs(CmdArgs, {options::OPT_L, options::OPT_u});
++  TC.AddFilePathLibArgs(Args, CmdArgs);
++
++  if (auto LTO = TC.getLTOMode(Args); LTO != LTOK_None)
++    addLTOOptions(TC, Args, CmdArgs, Output, Inputs, LTO == LTOK_Thin);
++
++  Args.addAllArgs(CmdArgs,
++                  {options::OPT_T_Group, options::OPT_s, options::OPT_t});
++  addLinkerCompressDebugSectionsOption(TC, Args, CmdArgs);
++
++  // A library that the command names and nothing uses is not needed.
++  if (Mode == LinkMode::Dynamic || Mode == LinkMode::Shared)
++    CmdArgs.push_back("--as-needed");
++
++  AddLinkerInputs(TC, Inputs, Args, CmdArgs, JA);
++
++  if (LinksDefaultLibraries) {
++    // The C library goes in as the program does, whichever way the command
++    // left the linker (rustc's ends with -Bdynamic).
++    CmdArgs.push_back(Mode == LinkMode::Static ? "-Bstatic" : "-Bdynamic");
++    if (D.CCCIsCXX() && !Args.hasArg(options::OPT_nostdlibxx)) {
++      const bool OnlyLibcxxStatic =
++          Mode != LinkMode::Static && Args.hasArg(options::OPT_static_libstdcxx);
++      if (OnlyLibcxxStatic)
++        CmdArgs.push_back("-Bstatic");
++      CmdArgs.append({"-lc++", "-lc++abi"});
++      if (OnlyLibcxxStatic)
++        CmdArgs.push_back("-Bdynamic");
++      if (Args.hasArg(options::OPT_fexperimental_library))
++        CmdArgs.push_back("-lc++experimental");
++    }
++    if (TC.GetUnwindLibType(Args) != ToolChain::UNW_None)
++      CmdArgs.push_back("-lunwind");
++    if (!Args.hasArg(options::OPT_nolibc))
++      CmdArgs.push_back("-lc");
++    TC.addProfileRTLibs(Args, CmdArgs);
++    CmdArgs.push_back(TC.getCompilerRTArgString(Args, "builtins"));
++  }
++  Args.ClaimAllArgs(options::OPT_static_libstdcxx);
++
++  if (LinksStartFiles)
++    CmdArgs.push_back(Args.MakeArgString(TC.GetFilePath("crtn.o")));
++
++  // One program is Clang and LLD in Dukovo's bundle of LLVM, which runs itself
++  // as the linker; then no linker is looked for.
++  const char *Exec = Args.MakeArgString(TC.GetLinkerPath());
++  const char *PrependArg = nullptr;
++  if (D.getPrependArg() && !Args.hasArg(options::OPT_fuse_ld_EQ,
++                                        options::OPT_ld_path_EQ)) {
++    Exec = D.getDriverProgramPath();
++    PrependArg = "ld.lld";
++  }
++  C.addCommand(std::make_unique<Command>(
++      JA, *this, ResponseFileSupport::AtFileCurCP(), Exec, CmdArgs, Inputs,
++      Output, PrependArg));
++}
++
++Radix::Radix(const Driver &D, const llvm::Triple &Triple, const ArgList &Args)
++    : Generic_ELF(D, Triple, Args) {
++  getFilePaths().push_back(concat(D.SysRoot, "/system/libraries"));
++}
++
++Tool *Radix::buildLinker() const { return new tools::radix::Linker(*this); }
++
++void Radix::AddClangSystemIncludeArgs(const ArgList &DriverArgs,
++                                      ArgStringList &CC1Args) const {
++  const Driver &D = getDriver();
++
++  if (DriverArgs.hasArg(options::OPT_nostdinc))
++    return;
++
++  // The C library's headers come before Clang's own, as on musl: where both
++  // have one, such as stddef.h, mlibc's is the one that goes with the rest.
++  if (!DriverArgs.hasArg(options::OPT_nostdlibinc))
++    addSystemInclude(DriverArgs, CC1Args, concat(D.SysRoot, "/system/include"));
++  if (!DriverArgs.hasArg(options::OPT_nobuiltininc))
++    addSystemInclude(DriverArgs, CC1Args, concat(D.ResourceDir, "/include"));
++}
++
++void Radix::addLibCxxIncludePaths(const ArgList &DriverArgs,
++                                  ArgStringList &CC1Args) const {
++  addSystemInclude(DriverArgs, CC1Args,
++                   concat(getDriver().SysRoot, "/system/include/c++/v1"));
++}
+--- /dev/null
++++ b/clang/lib/Driver/ToolChains/Radix.h
+@@ -0,0 +1,82 @@
++//===--- Radix.h - Radix ToolChain Implementations --------------*- C++ -*-===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++
++#ifndef LLVM_CLANG_LIB_DRIVER_TOOLCHAINS_RADIX_H
++#define LLVM_CLANG_LIB_DRIVER_TOOLCHAINS_RADIX_H
++
++#include "Gnu.h"
++#include "clang/Driver/Tool.h"
++#include "clang/Driver/ToolChain.h"
++
++namespace clang {
++namespace driver {
++namespace tools {
++
++/// Links programs for Radix, the kernel of Dukovo, with LLD.
++namespace radix {
++class LLVM_LIBRARY_VISIBILITY Linker final : public Tool {
++public:
++  Linker(const ToolChain &TC) : Tool("radix::Linker", "ld.lld", TC) {}
++
++  bool hasIntegratedCPP() const override { return false; }
++  bool isLinkJob() const override { return true; }
++
++  void ConstructJob(Compilation &C, const JobAction &JA,
++                    const InputInfo &Output, const InputInfoList &Inputs,
++                    const llvm::opt::ArgList &TCArgs,
++                    const char *LinkingOutput) const override;
++};
++} // end namespace radix
++} // end namespace tools
++
++namespace toolchains {
++
++/// Radix, the kernel of Dukovo: mlibc, libc++ and compiler-rt, in a sysroot
++/// with /system/include and /system/libraries. Its ABI is Linux's on musl.
++class LLVM_LIBRARY_VISIBILITY Radix final : public Generic_ELF {
++public:
++  Radix(const Driver &D, const llvm::Triple &Triple,
++        const llvm::opt::ArgList &Args);
++
++  bool HasNativeLLVMSupport() const override { return true; }
++  bool IsMathErrnoDefault() const override { return false; }
++  bool isPIEDefault(const llvm::opt::ArgList &Args) const override {
++    return true;
++  }
++
++  RuntimeLibType GetDefaultRuntimeLibType() const override {
++    return ToolChain::RLT_CompilerRT;
++  }
++  CXXStdlibType GetDefaultCXXStdlibType() const override {
++    return ToolChain::CST_Libcxx;
++  }
++  UnwindLibType GetDefaultUnwindLibType() const override {
++    return ToolChain::UNW_CompilerRT;
++  }
++  const char *getDefaultLinker() const override { return "ld.lld"; }
++
++  void
++  AddClangSystemIncludeArgs(const llvm::opt::ArgList &DriverArgs,
++                            llvm::opt::ArgStringList &CC1Args) const override;
++  void
++  addLibCxxIncludePaths(const llvm::opt::ArgList &DriverArgs,
++                        llvm::opt::ArgStringList &CC1Args) const override;
++
++  std::string getDynamicLinker(const llvm::opt::ArgList &Args) const override {
++    return "/system/libraries/ld.so";
++  }
++
++protected:
++  Tool *buildLinker() const override;
++};
++
++} // end namespace toolchains
++} // end namespace driver
++} // end namespace clang
++
++#endif // LLVM_CLANG_LIB_DRIVER_TOOLCHAINS_RADIX_H
+--- a/clang/lib/Lex/InitHeaderSearch.cpp
++++ b/clang/lib/Lex/InitHeaderSearch.cpp
+@@ -226,6 +226,7 @@
+   case llvm::Triple::OpenBSD:
+   case llvm::Triple::PS4:
+   case llvm::Triple::PS5:
++  case llvm::Triple::Radix:
+   case llvm::Triple::RTEMS:
+   case llvm::Triple::Serenity:
+   case llvm::Triple::Solaris:

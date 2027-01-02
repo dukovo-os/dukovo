@@ -25,7 +25,7 @@ pub(super) const LEAST_SHARED: f64 = 160.0;
 
 /// The widest a column comes back from a file, in logical pixels: wider
 /// than any screen.
-const MOST_WIDTH: f64 = 32_768.0;
+pub(super) const MOST_WIDTH: f64 = 32_768.0;
 
 /// Holds the order, widths and hiding of a table's columns, which the app keeps when it makes the
 /// layout its own state with `.columns(value, make)`.

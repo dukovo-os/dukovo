@@ -74,7 +74,8 @@ icu_list = { version = "2.4.0", default-features = false, features = ["alloc", "
 icu_locale_core = { version = "2.4.0", default-features = false, features = ["alloc"] }
 icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 icu_properties = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
-# How ICU4X writes out a pattern of our own: the one-letter weekdays.
+# How ICU4X writes out a pattern of our own, the one-letter weekdays, and the
+# sink it writes a date's parts to, which a date field edits one by one.
 writeable = { version = "0.6.4", default-features = false, features = ["alloc"] }
 # The tree the screen reader reads, which the platform writes as version 2
 # of the reader's format (section 17.6 of the design).
@@ -121,6 +122,12 @@ keymap = { path = "../../keymap" }
 jiff = { version = "0.2.43", default-features = false, features = ["std"] }
 # The rope that holds a long document (`TextDocument`).
 ropey = "1.6.1"
+# What the find bar of `code_editor` searches with, in time that is in step
+# with the text whatever the pattern, and what says where a pattern is wrong.
+regex-automata = "0.4.18"
+regex-syntax = "0.8.11"
+# Markdown read as events, which `dukui::rich` makes blocks of.
+pulldown-cmark = { version = "0.13.6", default-features = false }
 # The manifest of the bundle an app runs from, whose ID `launch` checks.
 manifest = { path = "../../manifest", features = ["bundle"] }
 # The battery's charge, which `system::power` tells in steps.
@@ -160,6 +167,9 @@ screen-colors = { path = "../../screen-colors", optional = true }
 iana-time-zone = { version = "0.1.65", optional = true }
 
 [target.'cfg(any(target_os = "radix", target_os = "linux"))'.dependencies]
+# Pictures from the web (image/web.rs) are decoded by file-worker(8), a
+# process without rights. web-picture(8) fetches them: DukUI links no TLS.
+file-inside = { path = "../../file-inside" }
 # The names of the signals `dukovo run --watch` tells an app by.
 libc = "0.2.191"
 

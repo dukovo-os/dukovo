@@ -80,7 +80,7 @@ impl<C: Commands> RowState<C> {
                 .button
                 .map(|(label, command)| (label, Act::new(Rc::new(command), Route::Own))),
         });
-        Some(RowLook { busy })
+        Some(RowLook { busy, ended: false })
     }
 }
 
@@ -94,6 +94,9 @@ pub(crate) enum Apart {
     Faint,
     /// Fainter, with a chip over it that says what is being done.
     Busy,
+    /// Fainter, and taking nothing the person does: its item is gone, and
+    /// its place kept while the rows hold still.
+    Ended,
 }
 
 impl Apart {
@@ -107,11 +110,22 @@ impl Apart {
 #[derive(Clone)]
 pub(crate) struct RowLook {
     pub(crate) busy: Option<BusyLook>,
+    /// Whether the app no longer has the item.
+    ended: bool,
 }
 
 impl RowLook {
+    /// The row of an item that the app no longer has.
+    pub(crate) fn ended() -> RowLook {
+        RowLook { busy: None, ended: true }
+    }
+
     pub(crate) fn apart(&self) -> Apart {
-        if self.busy.is_some() { Apart::Busy } else { Apart::Faint }
+        match (&self.busy, self.ended) {
+            (_, true) => Apart::Ended,
+            (Some(_), false) => Apart::Busy,
+            (None, false) => Apart::Faint,
+        }
     }
 
     /// The chip over an item that is busy.

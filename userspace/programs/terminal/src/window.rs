@@ -22,6 +22,7 @@ mod taskbar;
 use std::io::{self, Write};
 use std::ops::Range;
 use std::os::fd::AsFd;
+use std::time::Instant;
 
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::selection::SelectionRange;
@@ -29,6 +30,7 @@ use alacritty_terminal::term::{TermDamage, TermMode};
 use sysapi::Pid;
 use sysapi::memory::MemoryFile;
 use wayland_client::Proxy;
+use wayland_client::backend::ObjectId;
 use wayland_client::protocol::wl_surface;
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1;
 use wayland_protocols::wp::viewporter::client::wp_viewport;
@@ -43,6 +45,7 @@ use self::pointer::Pointer;
 pub use self::pointer::Wish;
 use crate::access::{self, Described, Seen};
 use crate::desktop::{Asked, Desktop, Number};
+use crate::notice::{Notice, Paste};
 use crate::paint::{self, Grid, Row, Scale, Shows, Tabs, Tone};
 use crate::pixels::Pixels;
 use crate::strip::{self, Laid};
@@ -148,6 +151,8 @@ pub struct Window {
     selected: Option<SelectionRange>,
     scrolled: (usize, usize),
     pointer: Pointer,
+    /// What the person is told of the clipboard's text before it is pasted.
+    notice: Option<Notice>,
 }
 
 /// The screen of a tab in a window that no window server has given a
@@ -185,6 +190,7 @@ impl Window {
             selected: None,
             scrolled: (0, 0),
             pointer: Pointer::default(),
+            notice: None,
         }
     }
 
@@ -485,6 +491,7 @@ impl Window {
         let Some(tab) = self.tabs.get_mut(at) else { return };
         tab.seen();
         self.front = at;
+        self.notice = None;
         self.stale.all = true;
         self.lay_row(true);
     }
@@ -575,6 +582,7 @@ impl Window {
     /// keeps and takes the selection away. What a program that does
     /// not read is owed beyond what a tab holds is not sent.
     pub fn types(&mut self, bytes: &[u8]) {
+        self.puts_away();
         let tab = &mut self.tabs[self.front];
         let screen = tab.screen_mut();
         if screen.grid().display_offset() != 0 {
@@ -649,6 +657,37 @@ impl Window {
         }
     }
 
+    /// Shows `notice`, for a paste in the tab whose program is the process
+    /// `child`, if that is still the one in front.
+    pub fn tells(&mut self, child: Pid, mut notice: Notice) {
+        if self.tabs[self.front].child() == child {
+            let screen = self.tabs[self.front].screen();
+            // What is pasted shows at the cursor, which is not to be covered.
+            let line = usize::try_from(screen.grid().cursor.point.line.0).unwrap_or(0);
+            notice.above = line >= screen.screen_lines() / 2;
+            self.notice = Some(notice);
+            self.stale.all = true;
+        }
+    }
+
+    /// What a paste of the text `of`, which an AI client put on the
+    /// clipboard, is at `now`. The one that is meant puts the words away.
+    pub fn pastes_of_client(&mut self, of: &ObjectId, now: Instant) -> Paste {
+        let paste = self.notice.as_ref().map_or(Paste::First, |notice| notice.paste(of, now));
+        if paste == Paste::Meant {
+            self.puts_away();
+        }
+        paste
+    }
+
+    /// Puts away what the person is told before a paste. Whether anything
+    /// was there.
+    pub fn puts_away(&mut self) -> bool {
+        let there = self.notice.take().is_some();
+        self.stale.all |= there;
+        there
+    }
+
     /// Tells a screen reader what the window holds, when one listens
     /// and the window is not as the reader was last told
     /// (dukovo-accessibility(7)), and does what the reader asked of
@@ -690,7 +729,8 @@ impl Window {
             return;
         }
         let names = self.tabs[front].names();
-        let (names, named) = (names.itself(), names.take());
+        let told = self.notice.as_mut().and_then(Notice::say);
+        let (names, named) = (names.itself(), told.or_else(|| names.take()));
         let seen = Seen {
             title: &title,
             tabs: self.tabs.iter().map(|tab| (tab.number(), tab.name())).collect(),
@@ -854,6 +894,11 @@ impl Window {
             self.pixels.draw(track, |canvas| paint::scroll_bar(canvas, scale, track, screen));
             self.scrolled = scrolled;
         }
+        // Over what was drawn, whatever of it that was.
+        if let Some(notice) = &self.notice {
+            let area = notice.area(letters, scale, (wide, high), scale.px(row.height));
+            self.pixels.draw(area, |canvas| notice.draw(canvas, letters, scale, area));
+        }
     }
 
     /// The part of a shared title bar that is the terminal's: the
@@ -926,6 +971,7 @@ impl Window {
 mod tests {
     use std::io::{Read, Write};
     use std::os::unix::net::UnixStream;
+    use std::time::Duration;
 
     use window_frame::Colour;
 
@@ -1073,6 +1119,48 @@ mod tests {
         window.paint(&mut Blocks, true);
         assert_eq!(window.pixels.changed_rows(), Some((46, 46 + 5 * 21)));
         assert!(is(&window, 12 + 4, 46 + 4 * 21 + 10, palette::TEXT));
+    }
+
+    #[test]
+    fn a_text_of_an_ai_client_is_pasted_by_the_paste_after_the_words_that_say_so() {
+        let (mut window, mut programs) = window(2, None);
+        let (of, now) = (ObjectId::null(), Instant::now());
+        let later = now + Duration::from_secs(1);
+        let tell = |window: &mut Window| {
+            window.tells(100, Notice::new(ObjectId::null(), "Assistant", now));
+        };
+        assert_eq!(window.pastes_of_client(&of, now), Paste::First);
+        tell(&mut window);
+        assert_eq!(window.pastes_of_client(&of, now), Paste::TooSoon);
+
+        // The words lie over the last lines, also once those are drawn again,
+        // and over the first while the cursor is among the last.
+        let ground = palette::GROUND;
+        let (x, y) = (300, window.pixels.size().1 - 3);
+        window.paint(&mut Blocks, true);
+        assert!(!is(&window, x, y, ground));
+        written(&mut window, &mut programs, 0, b"\x1b[24;1Hmore");
+        window.paint(&mut Blocks, true);
+        assert!(!is(&window, x, y, ground) && !is(&window, x, y - 21, ground));
+        assert_eq!(window.pastes_of_client(&of, later), Paste::Meant);
+        window.paint(&mut Blocks, true);
+        assert!(is(&window, x, y, ground), "they went with the paste");
+        assert_eq!(window.pastes_of_client(&of, later), Paste::First, "each paste is told");
+
+        // Another key, Esc and another tab put them away.
+        tell(&mut window);
+        window.paint(&mut Blocks, true);
+        assert!(is(&window, x, y, ground) && !is(&window, x, 45, ground));
+        window.types(b"l");
+        assert!(!window.puts_away());
+        tell(&mut window);
+        assert!(window.puts_away());
+        tell(&mut window);
+        window.bring_front(1);
+        assert!(!window.puts_away());
+        // A name that comes once the tab is behind shows over no other tab.
+        tell(&mut window);
+        assert_eq!(window.pastes_of_client(&of, later), Paste::First);
     }
 
     #[test]

@@ -199,7 +199,9 @@ impl Picker {
                 self.section(Some(Section::Group(group)), cells);
             }
         } else {
-            let found = data().search(&self.query).into_iter().map(|index| self.cell(index));
+            let language = crate::i18n::locale().language;
+            let found = data().search(&self.query, language.as_str());
+            let found = found.into_iter().map(|index| self.cell(index));
             self.section(None, found.collect());
         }
         self.chosen = 0;

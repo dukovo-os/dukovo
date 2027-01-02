@@ -1,0 +1,7 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+# The queries of the system's apps for which "Don't ask again" holds in one
+# conversation alone, one a line: the app's ID, a space and the query's ID.
+# What such a query reads is other people's and new each time, so a yes to
+# what is there today is none to what comes next week. actionsd(8) reads it.
+org.dukovo.desktop desktop.notifications

@@ -29,7 +29,7 @@ writes a toolkit, or a program that draws its window itself.
 # THE PROTOCOL
 
 The protocol's file, with every event, is _dukovo-look-v1.xml_ of the
-window protocols. The program binds *dukovo_look_v1*, version 1 or 2. The
+window protocols. The program binds *dukovo_look_v1*, version 1 to 4. The
 window server sends every event below when the program binds, and
 again whenever its value changes, each batch ending with *done*. A
 program applies what it heard at *done* and not before, so one change
@@ -79,6 +79,8 @@ The request *destroy* ends the program's part.
 	_en-US-u-hc-h12-fw-sun_. An order of dates in digits that is not the
 	locale's own follows for private use, as Unicode has no key for it:
 	_-x-mdy_, _-x-dmy_ or _-x-ymd_ (*windowd.json*(5), *TIME AND DATES*).
+	So does _kib_, the last of all, for a person whose sizes count in steps
+	of 1,024 (_units_ in *files.json*(5)): _-x-mdy-kib_, or _-x-kib_ alone.
 
 *units*(uint, uint)
 	The measurement: 0, metric; 1, US customary; 2, UK. The
@@ -96,6 +98,26 @@ The request *destroy* ends the program's part.
 	after the bind for each output and again when an output's order
 	changes, and a program that binds version 1 never hears it. The
 	firmware's framebuffer has no known order.
+
+*reading_time*(uint)
+	Version 3. The percent of its usual time that what goes away by
+	itself, such as a short message, is to stay: 100, or 300 where the
+	person asked for more time (*windowd.json*(5), _look.time_).
+
+*cursor_movement*(uint)
+	Version 3. How Left and Right move the text cursor in text that
+	reads in both directions: 0 the way the arrow points, 1 through
+	the text's order (_look.cursor_). A program that binds an earlier
+	version hears neither event.
+
+*app_keys*(fd, size)
+	Version 4, and sent to the programs of an app alone: the keys the
+	person gave to the commands of that app (_keys.apps_ in
+	*windowd.json*(5)), in a memory file of at most 65536 bytes. Each
+	line is a command's ID and then each of its keys after a tab, and a
+	command with none after it has no key. A command without a line
+	has the keys it is built with. Each event replaces the one before.
+	No key of the desktop's is in it.
 
 The window server sends no event a program has not bound the protocol
 to hear, and a program that sends *destroy* hears nothing more.

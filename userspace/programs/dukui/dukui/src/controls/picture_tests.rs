@@ -308,6 +308,26 @@ fn a_picture_is_decoded_for_the_device_pixels_of_its_box() {
 }
 
 #[test]
+fn a_picture_shown_larger_than_its_box_is_decoded_for_that() {
+    let bundle = Bundle::new("closer");
+    bundle.add("logo.svg", &square(40, 20, "red"));
+    let source = ImageSource::asset("logo");
+    let view: E = col![image(source.clone(), Text::verbatim("Logo")).scale(3.0)];
+    let size = Size::new(200.0, 100.0);
+    let mut window = window_in(env_in(&bundle, 1.0), &view, size);
+    settle(&mut window, size);
+    // Three times larger takes the next doubling, four times.
+    let lookup = window.env().pictures.image(&source, (160, 80), u64::MAX, Nearness::InView);
+    let Lookup::Ready(shown) = lookup else { panic!("{lookup:?}") };
+    assert_eq!((shown.image().width(), shown.image().height()), (160, 80));
+    let bytes = shown.image().bytes();
+    assert_eq!(window.env().pictures.used(), bytes, "only the one size");
+    // However close, no larger than the cache holds.
+    assert_eq!(super::picture::closer(1024.0, 8.0), 4.0);
+    assert_eq!(super::picture::closer(8000.0, 8.0), 1.0);
+}
+
+#[test]
 fn a_stretched_picture_is_decoded_at_the_size_that_covers_its_box() {
     let bundle = Bundle::new("fill");
     bundle.add("logo.svg", &square(40, 20, "red"));

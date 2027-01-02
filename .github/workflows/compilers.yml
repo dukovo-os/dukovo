@@ -1,0 +1,179 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The compilers that run on Dukovo, built and tried (ADR 1442): `ob ports
+# --compilers` builds LLVM with Clang and LLD, and Rust with Cargo, for
+# Dukovo, about three hours, and the boot test `compilers` installs both on
+# a Dukovo machine and builds programs in C, C++ and Rust there. No other
+# job builds them. ci.yml calls this for a pull request that changes either
+# port, the pinned Rust toolchain or the test, and anyone may start it by
+# hand, for a branch whose C library or kernel interface changed.
+#
+# LLVM, the longer half, is kept in a cache of its own by its stamp, so
+# that a change to Rust's port, or a second run, does not build it again.
+# The two bundles are kept as an artifact: the signed catalog's are built
+# on the signing machine, not taken from here.
+name: Compilers
+
+on:
+  workflow_call:
+    inputs:
+      # The cache ci.yml's ports job left for the run (ADR 0560), and the
+      # start of the keys to fall back on; a run by hand names the cache
+      # itself.
+      ports-key:
+        type: string
+        default: ""
+      ports-prefix:
+        type: string
+        default: ""
+      # The rust-std port's stamp, which keys the Rust cache (ADR 0560).
+      std-stamp:
+        type: string
+        default: ""
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  compilers:
+    name: Clang and Rust on Dukovo
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      # The sources and builds of LLVM and Rust take some 20 GB beside the
+      # other ports, more than the runner's disk has free.
+      - name: Make room on the disk
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift \
+            /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Allow QEMU to use KVM
+        run: |
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+              | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+            sudo udevadm control --reload-rules
+            sudo udevadm trigger --name-match=kvm
+          fi
+
+      - name: Install host packages
+        uses: ./.github/actions/apt-install
+        with:
+          packages: >-
+            qemu-system-x86 ovmf gcc flex gawk musl-tools automake m4
+            xorriso mtools dosfstools exfatprogs gdisk fdisk sleuthkit btrfs-progs e2fsprogs ntfs-3g dislocker libbde-utils scdoc mandoc
+            udftools udfclient genisoimage
+            clang-20 lld-20 llvm-20 libclang-rt-20-dev meson ninja-build cmake bison pkgconf autoconf
+            zlib1g-dev libssl-dev libffi-dev libbz2-dev liblzma-dev
+
+      # GRUB, which ./ob builds from its pinned source for the images
+      # (ADR 0306): built once for each change to its recipe.
+      - name: Cache GRUB
+        uses: actions/cache@v4
+        with:
+          path: .cache/grub
+          key: grub-${{ hashFiles('tools/xtask/src/grub.rs') }}
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+          key: ${{ inputs.std-stamp && format('std-{0}', inputs.std-stamp) || '' }}
+          save-if: false
+
+      - name: Note the port toolchain's version
+        id: ports-key
+        run: echo "clang=$(clang-20 --version | head -n1 | tr -c 'A-Za-z0-9.\n' -)" >> "$GITHUB_OUTPUT"
+
+      # The ports as ci.yml's ports job left them, or, for a run by hand,
+      # the newest that main saved.
+      - name: Restore the built ports
+        uses: ./.github/actions/restore-ports
+        with:
+          key: ${{ inputs.ports-key || format('ports-listed-host-{0}-{1}', steps.ports-key.outputs.clang, hashFiles('ports/**', 'abi/**', 'tools/**', 'rust-toolchain.toml')) }}
+          restore-keys: ${{ inputs.ports-prefix || format('ports-listed-host-{0}-', steps.ports-key.outputs.clang) }}
+
+      # A pull request's run starts from main's newest build of the kernel
+      # and programs (ADR 0928); a run by hand builds them from nothing.
+      - name: Restore main's build of the system
+        uses: ./.github/actions/build-cache
+        with:
+          ports-key: ${{ inputs.ports-key }}
+
+      - name: Work out LLVM's stamp
+        id: llvm
+        run: |
+          stamp=$(./ob ports stamps --no-python-apps --compilers | awk '$1 == "llvm" { print $2 }')
+          test -n "$stamp"
+          echo "stamp=$stamp" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the built LLVM
+        id: llvm-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            out/ports/llvm
+            out/ports/llvm.files
+            out/ports/llvm.stamp
+          key: compiler-llvm-${{ steps.llvm.outputs.stamp }}
+
+      - name: ./ob ports --no-python-apps --compilers
+        timeout-minutes: 300
+        run: ./ob ports --no-python-apps --compilers
+
+      # Also when Rust's port failed after it. ob writes a port's stamp last,
+      # so a stamp that is the one worked out is a whole build's.
+      - name: Is there a new build of LLVM to keep?
+        id: llvm-built
+        if: always() && steps.llvm.outputs.stamp != '' && steps.llvm-cache.outputs.cache-hit != 'true'
+        env:
+          STAMP: ${{ steps.llvm.outputs.stamp }}
+        run: |
+          if [ "$(cat out/ports/llvm.stamp 2>/dev/null)" = "$STAMP" ]; then
+            echo "keep=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Keep the built LLVM
+        if: always() && steps.llvm-built.outputs.keep == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            out/ports/llvm
+            out/ports/llvm.files
+            out/ports/llvm.stamp
+          key: compiler-llvm-${{ steps.llvm.outputs.stamp }}
+
+      - name: ./ob test boot --case compilers
+        timeout-minutes: 60
+        run: ./ob test boot --case compilers
+
+      - name: Upload the compilers' bundles
+        uses: actions/upload-artifact@v4
+        with:
+          name: compilers
+          path: |
+            out/bundles/org.llvm.llvm-*.dkv
+            out/bundles/org.rust-lang.rust-*.dkv
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+      - name: Upload the boot test's logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: compilers-logs
+          path: |
+            out/test/*.log
+          if-no-files-found: ignore
+          retention-days: 14

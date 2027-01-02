@@ -8,14 +8,19 @@
 mod across;
 mod acting;
 mod activation;
+mod after_stop;
 mod again;
 mod any;
 mod appearance;
 mod area;
+mod asked_picture;
+mod buttons;
+mod capture;
 mod checked;
 mod cleared;
 mod clipboard;
 mod consent;
+mod covered;
 mod desks;
 mod desktopd;
 mod dialogs;
@@ -25,8 +30,11 @@ mod dragged;
 mod drawn;
 mod dukui;
 mod dukui_panels;
+mod dukui_tabs;
+mod eyedropper;
 mod feedback;
 mod find_window;
+mod for_client;
 mod foreign;
 mod full;
 mod given;
@@ -39,6 +47,7 @@ mod inputd;
 mod kept;
 mod laid;
 mod layouts;
+mod leave_out;
 mod levels;
 mod locked;
 mod managed;
@@ -50,8 +59,11 @@ mod outlines;
 mod paced;
 mod pads;
 mod panels;
+mod permissions;
+mod picking;
 mod pointers;
 mod power;
+mod presses;
 mod primary;
 mod reader;
 mod requests;
@@ -68,12 +80,17 @@ mod shell_keys;
 mod shell_launch;
 mod shell_windows;
 mod shortcuts;
+mod shot_bar;
+mod shot_taken;
 mod side_by_side;
 mod signed_in;
+mod signs;
 mod slides;
 mod snap;
 mod stuck;
 mod suspended;
+mod tab_bar;
+mod tabs;
 mod taskbar;
 #[cfg(feature = "test-input")]
 mod test_input;
@@ -609,6 +626,7 @@ fn look(active: bool) -> Look<'static> {
         kept: false,
         lit: Lit::NONE,
         pressed: None,
+        tabs: None,
     }
 }
 

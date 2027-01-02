@@ -7,6 +7,7 @@
 use std::path::{Component, Path};
 
 use crate::Text;
+use crate::format::file_name;
 
 /// The folders each home is made with, which have words of their own in the
 /// person's language.
@@ -39,7 +40,7 @@ pub(super) fn words(folder: &Path) -> Text {
     let parts: Vec<&str> = names.iter().map(String::as_str).collect();
     let shown = |at: usize| match (parts.as_slice(), at) {
         (["users", _, first, ..], 2) if IN_HOME.contains(first) => message(first),
-        _ => Text::data(parts[at]),
+        _ => Text::data(&file_name(parts[at])),
     };
     // `/users/dana` and `/volumes` say whose it is and that it is a drive,
     // and no more.

@@ -244,6 +244,23 @@ fn a_window_that_comes_to_have_the_keyboard_is_named_and_then_what_has_it_there(
 }
 
 #[test]
+fn what_was_done_is_heard_before_the_window_that_gets_the_keyboard_by_it() {
+    let mut world = World::with_window("Notes");
+    world.window(2, "Letter", Kind::Own);
+    world.update(0, r#"{"say":[{"text":"Picture taken"}]}"#);
+    world.desk.keyboard(2);
+    world.settle();
+    assert_eq!(world.said(), [say("Picture taken"), say("Letter, editor, window")]);
+    // A window that comes later is named at once, as ever.
+    world.update(0, r#"{"say":[{"text":"Picture taken"}]}"#);
+    world.said();
+    world.now += Duration::from_secs(3);
+    world.desk.keyboard(1);
+    world.settle();
+    assert_eq!(world.said(), [now("Notes, editor, window")]);
+}
+
+#[test]
 fn a_program_s_name_is_not_said_after_a_title_that_has_its_letters() {
     let mut world = World::new();
     let named = |world: &mut World, id: u32, title: &str, program: &str| {
@@ -921,4 +938,27 @@ fn a_value_that_moves_in_its_range_is_said_when_the_thing_has_the_keyboard() {
             "range":{"min":0,"max":100,"step":5,"now":45},"actions":["increment"]}]}"#,
     );
     assert_eq!(world.said(), [say("45")]);
+}
+
+#[test]
+fn a_window_without_a_title_is_called_by_its_tree_which_is_waited_for() {
+    let mut world = World::new();
+    let panel = |world: &mut World, id: u32| {
+        world.desk.window(id, String::new(), String::new(), Kind::Own);
+        world.desk.keyboard(id);
+        world.settle();
+    };
+    panel(&mut world, 1);
+    assert_eq!(world.said(), [], "its tree is still to come");
+    world.update(1, DIALOG);
+    assert_eq!(world.said(), [now("Save, window"), say("OK, button")]);
+    // One that never sends a tree is said as well.
+    panel(&mut world, 2);
+    world.pass(Duration::from_millis(400));
+    assert_eq!(world.said(), []);
+    world.pass(Duration::from_millis(200));
+    assert_eq!(world.said(), [now("Window, window")]);
+    // Its tree comes late, and the window is not named again.
+    world.pass(Duration::from_secs(1));
+    assert_eq!(world.said(), []);
 }

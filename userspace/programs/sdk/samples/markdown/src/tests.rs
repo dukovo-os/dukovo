@@ -1,11 +1,9 @@
 use std::time::Duration;
 
 use dukui::DocState;
-use dukui::TextDocument;
 use dukui::access::Role;
 use dukui::testing::TestApp;
 
-use super::look::Block;
 use super::*;
 
 const TRIP: &str = "# Trip\n\nLeave on **Friday** at 6:40.\n\n- tickets\n- a warm coat\n";
@@ -50,7 +48,7 @@ fn a_recording_brings_the_page_back_as_it_was() {
     app.press("Ctrl+Shift+Left");
     app.scroll(Role::Heading, "Trip", Vector::new(0.0, 600.0));
     app.settle();
-    let last_day = app.find(Role::Heading, "Day 80").place();
+    let day = app.find(Role::Heading, "Day 16").place();
 
     let recording = app.recording();
     drop((app, file));
@@ -58,7 +56,7 @@ fn a_recording_brings_the_page_back_as_it_was() {
     let played = app.replay(&recording);
     assert!(played.is_whole(), "{played}");
     assert_eq!(app.window(0).title(), "trip.md");
-    assert_eq!(app.find(Role::Heading, "Day 80").place(), last_day);
+    assert_eq!(app.find(Role::Heading, "Day 16").place(), day);
     // The last word is selected, as it was.
     app.type_text("coast");
     let written = app.window(0).document_bytes();
@@ -105,25 +103,14 @@ fn a_file_keeps_its_encoding_until_a_character_is_not_in_it() {
 
 #[test]
 fn the_page_shows_what_the_text_means() {
-    let page = "# Trip\n\nLeave on **Friday**\nat *noon*, 2 * 3 of us\n- tickets\n\n#7 is ours";
-    let blocks: Vec<Block> = look::blocks(TextDocument::from(page).lines()).collect();
-    let paragraph = |words: &str| Block::Paragraph(words.into());
-    let leave = paragraph("Leave on **Friday** at *noon*, 2 * 3 of us");
-    let trip = Block::Heading(1, "Trip".into());
-    assert_eq!(
-        blocks,
-        [
-            trip,
-            leave,
-            Block::Item("tickets".into()),
-            paragraph("#7 is ours")
-        ]
-    );
-
     let mut app = TestApp::new(markdown());
-    app.open_document("trip.md", page);
+    app.open_document(
+        "trip.md",
+        "# Trip\n\nLeave on **Friday**\nat *noon*.\n\n- [x] tickets",
+    );
     app.expect(Role::Heading, "Trip");
-    app.expect(Role::Label, "Leave on Friday at noon, 2 * 3 of us");
+    app.expect(Role::Label, "Leave on Friday at noon.");
+    app.expect(Role::ListItem, "tickets");
     app.run(MarkdownCommand::ShowPage(false));
     app.expect_none(Role::Heading, "Trip");
 }

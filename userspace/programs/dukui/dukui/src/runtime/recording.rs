@@ -196,9 +196,9 @@ impl Runtime {
         if !wants(record, model) {
             return Vec::new();
         }
-        let began = Instant::now();
+        let began = crate::pool::worked();
         let Some(state) = self.store.state(stored.file) else { return Vec::new() };
-        let took = began.elapsed();
+        let took = crate::pool::worked().saturating_sub(began);
         let kind = self.models.get(&model).and_then(|entry| entry.model.upgrade());
         let Some(kind) = kind.map(|model| model.type_name()) else { return Vec::new() };
         record.holds(model, kind, (state, took))

@@ -22,10 +22,11 @@ use std::time::{Duration, Instant};
 
 use dukui_platform::{
     Area, Claim, DragEnd, DragEvent, Event, EventLoop, HintKind, Hints, Key, Limits, Modifiers,
-    Named, PicturePlace, Platform, PlatformError, Presenter, WindowId, WindowOptions,
+    Named, PicturePlace, Platform, PlatformError, Presenter, VerifyResult, WindowId, WindowOptions,
 };
 
 use super::clock::ClockWatch;
+use super::connection::a_share;
 use super::drag::{AppDrag, Whose};
 use super::inspecting::Machine;
 use super::memory::Unseen;
@@ -35,8 +36,10 @@ use super::power::ChargeWatch;
 use super::saving::{Returning, Saving};
 use super::service::Service;
 use super::session::Session;
+use super::strain::{self, Strain};
 use super::taskbar;
 use super::{AppHost, Common, WindowHost, lock, look};
+use crate::Text;
 use crate::context;
 use crate::find_window::WindowAsk;
 use crate::ids::{Address, InstanceId};
@@ -55,6 +58,7 @@ use crate::system_event::SystemEvent;
 #[cfg(feature = "testing")]
 use crate::time::FrameTime;
 use crate::time::settings::LOCALTIME;
+use crate::verify::Verified;
 use crate::window::{WindowCall, WindowId as PublicId, WindowKind, WindowSpec, claim_of};
 use crate::window_tree::env::Shared;
 use crate::window_tree::window_mods::window_mods;
@@ -67,6 +71,9 @@ const PEEK: Duration = Duration::from_secs(1);
 pub(crate) enum AppAsk {
     /// Opens another window of the app's first kind (`app.new-window`).
     NewWindow,
+    /// Opens another beside the window, as a tab of its frame
+    /// (`window.new-tab`).
+    NewTab(PublicId),
     /// Opens the app's Preferences window, or brings it forward
     /// (`app.preferences`).
     Preferences,
@@ -96,6 +103,15 @@ pub(super) struct Opening {
     /// On whose behalf it comes forward; with none the window server
     /// shows it as a program's first.
     pub(super) claim: Option<Claim>,
+    /// The platform's window that it opens as the tab after.
+    pub(super) beside: Option<WindowId>,
+}
+
+impl Opening {
+    /// One on behalf of whom `claim` says.
+    pub(super) fn by(claim: Option<Claim>) -> Opening {
+        Opening { claim, ..Opening::default() }
+    }
 }
 
 impl<P: Platform> Common<P> {
@@ -140,6 +156,7 @@ impl<P: Platform> AppHost<P> {
         platform.wake_with(event_loop.waker());
         let (render, reports) = render_with(platform.presenter()?, &event_loop)?;
         system::report(Feature::PointerLock, platform.holds_pointers());
+        crate::controls::color::report_eyedropper(platform.picks_colors());
         runtime.wake_with(event_loop.waker());
         runtime.measure_by(clock);
         shared.pictures.attach(event_loop.waker());
@@ -188,12 +205,15 @@ impl<P: Platform> AppHost<P> {
             away: None,
             clock: ClockWatch::default(),
             charge: ChargeWatch::default(),
+            strain: Strain::default(),
             network: NetworkWatch::default(),
             unseen: Unseen::default(),
             session: Session::default(),
             leaving: None,
             serving: None,
+            waiting: Vec::new(),
             service: Service::default(),
+            wanted: Vec::new(),
             first: None,
             inspecting: None,
             beside: None,
@@ -237,7 +257,7 @@ impl<P: Platform> AppHost<P> {
         public: PublicId,
         root: InstanceId,
         spec: &WindowSpec,
-        Opening { owner, returning, claim }: Opening,
+        Opening { owner, returning, claim, beside }: Opening,
     ) -> Result<(), PlatformError> {
         let back = returning.is_some();
         let (lasting, place, here) = self.lasting(root, spec, returning);
@@ -246,7 +266,8 @@ impl<P: Platform> AppHost<P> {
             .and_then(|owner| self.windows.iter().find(|window| window.root == owner))
             .map(|window| (window.public, window.id));
         self.windows_changed();
-        let base = WindowOptions { name: named, claim, ..self.options.clone() };
+        let tabs = self.tab_group(root, spec, owner.is_some(), beside);
+        let base = WindowOptions { name: named, claim, tabs, ..self.options.clone() };
         let full = spec.opens_full(place.full_screen, back);
         let opened = WindowHost::open(&mut self.app, public, root, owner, (&base, spec), full);
         let mut window = match opened {
@@ -347,14 +368,37 @@ impl<P: Platform> AppHost<P> {
             || !self.windows.iter().all(settled)
     }
 
+    /// Whether the time of a widget has come where the clock stands, as of
+    /// one that asked to be told again at once.
+    #[cfg(feature = "testing")]
+    pub(crate) fn has_widget_due(&mut self) -> bool {
+        let app = &mut self.app;
+        self.windows.iter_mut().any(|window| {
+            window.enter();
+            window.widgets_due_in(app) == Some(Duration::ZERO)
+        })
+    }
+
     /// Follows the machine's clock, the person's time zone, the battery's
     /// charge and the network from now on, as a test's host does not.
     pub(crate) fn follow_machine(&mut self) {
         self.clock = ClockWatch::new(Path::new(LOCALTIME));
         self.charge = ChargeWatch::new(supplies::POWER_SUPPLY, supplies::CHANGES);
         self.tell_charge();
+        self.strain = Strain::new(strain::ZONES, strain::MEMINFO);
         self.network = NetworkWatch::new(Path::new(network::STATE));
         self.network_is(self.network.network());
+    }
+
+    /// Gives memory back when the machine runs short of it, and has the app
+    /// hear how hot it runs.
+    fn look_at_strain(&mut self, now: u64) {
+        if let Some(level) = self.strain.look(now, a_share) {
+            self.trim(level);
+        }
+        if let Some(heat) = self.strain.turn(now) {
+            self.power_is(self.app.machine.power.heated(heat));
+        }
     }
 
     /// Has the app hear the battery's charge as its watch tells it.
@@ -437,6 +481,7 @@ impl<P: Platform> AppHost<P> {
         let timer = self.app.runtime.timer_in();
         let own = self.saving_due().into_iter().chain(self.connection_due());
         let own = own.chain(self.charge.due()).chain(self.trim_due());
+        let own = own.chain(self.strain.due());
         let own = own.chain(self.leaving_due()).chain(self.inspector_due());
         let own = own.chain(self.service_due());
         let own = own.map(|due| Duration::from_nanos(due.saturating_sub(now)));
@@ -475,9 +520,11 @@ impl<P: Platform> AppHost<P> {
         self.answer_launches();
         self.hear_service();
         self.hear_notifications();
+        self.app.runtime.answer_captured();
         if self.charge.turn(woke) {
             self.tell_charge();
         }
+        self.look_at_strain(woke);
         self.read_reports()?;
         for window in &mut self.windows {
             window.enter();
@@ -487,6 +534,7 @@ impl<P: Platform> AppHost<P> {
         self.peek_hidden(woke);
         self.turn_memory(woke);
         self.run_first_batch();
+        self.run_wanted();
         self.settle_windows();
         context::set_ending(false);
         self.hold_frames();
@@ -587,8 +635,11 @@ impl<P: Platform> AppHost<P> {
     /// Opens the addresses asked for while no window was open, as an app that
     /// runs for a client alone has none.
     fn open_links_of_no_window(&mut self) {
-        for link in self.app.runtime.take_links(None) {
-            if !self.app.platform.open_link(link.as_str()) {
+        for (link, by) in self.app.runtime.take_links(None) {
+            // No window is there to tell the person if nothing opens it.
+            if !self.app.platform.open_link(link.as_str())
+                && self.app.ask_to_open(&link, &by).is_none()
+            {
                 log::info(format_args!("no app opens web links, and {} stays closed", link.host()));
             }
         }
@@ -606,6 +657,15 @@ impl<P: Platform> AppHost<P> {
 
     /// The person pressed the title of `window`, which is at `at`: the
     /// document that it shows says more of itself there.
+    fn covered_changed(&mut self, window: WindowId, area: Area) {
+        let Some(index) = self.index_showing(window) else { return };
+        // A dialog or a popup has its own corner: what is covered of it says
+        // nothing of the window it belongs to.
+        if self.windows[index].id == window {
+            self.windows[index].cover(&mut self.app, area);
+        }
+    }
+
     fn title_pressed(&mut self, window: WindowId, at: Area) {
         let Some(desk) = context::desk() else { return };
         let Some(shown) = self.windows.iter().find(|shown| shown.id == window) else { return };
@@ -635,6 +695,7 @@ impl<P: Platform> AppHost<P> {
                 self.tell_look();
             }
             Event::TitlePressed { window, at } => self.title_pressed(window, at),
+            Event::Covered { window, area } => self.covered_changed(window, area),
             Event::KeyPrints(prints) => {
                 if crate::widget::hold_key_prints(&prints) {
                     // A view may show a key's label.
@@ -677,8 +738,26 @@ impl<P: Platform> AppHost<P> {
                 }
             }
             Event::Shortcut(told) => self.global_shortcut(told),
+            Event::Permission(told) => self.permission_told(told),
             Event::SigningOut { serial, forced } => self.signing_out(serial, forced),
             Event::SignOutCanceled { serial } => self.sign_out_canceled(serial),
+            Event::Verified { id, result } => {
+                let said = match result {
+                    VerifyResult::Yes => Verified::Yes,
+                    VerifyResult::Canceled => Verified::Canceled,
+                    VerifyResult::Unavailable(why) => Verified::Unavailable(Text::data(&why)),
+                };
+                self.app.runtime.verified(id, said);
+            }
+            Event::Capture { id, told } => {
+                let waker = self.app.shared.pictures.waker();
+                self.app.runtime.capture_told(id, told, waker);
+            }
+            Event::ColorPicked { id, color } => {
+                for window in &mut self.windows {
+                    window.color_told(&mut self.app, id, color);
+                }
+            }
             Event::Updated { version } => {
                 if self.app.notices.updated(version.clone()) {
                     self.app.runtime.tell_of_system(SystemEvent::Updated(version));
@@ -747,6 +826,7 @@ impl<P: Platform> AppHost<P> {
                 AppAsk::NewWindow => {
                     or_logged(self.open_own(OwnKind::First, Some(Claim::Person)));
                 }
+                AppAsk::NewTab(beside) => self.open_tab(beside),
                 AppAsk::Preferences => {
                     or_logged(self.open_own(OwnKind::Preferences, Some(Claim::Person)));
                 }
@@ -770,7 +850,7 @@ impl<P: Platform> AppHost<P> {
                 let root = make(&mut self.app.runtime);
                 let owner = from.filter(|_| spec.owned);
                 let claim = Some(claim_of(&origin));
-                let opening = Opening { owner, claim, returning: None };
+                let opening = Opening { owner, ..Opening::by(claim) };
                 or_logged(self.open_window(id, root, &spec, opening));
             }
             WindowCall::Focus { id, origin } => self.bring_forward(id, claim_of(&origin)),
@@ -803,6 +883,13 @@ impl<P: Platform> AppHost<P> {
                 {
                     window.enter();
                     window.replay(&mut self.app, false);
+                }
+            }
+            WindowCall::Standard(standard) => {
+                if let Some(window) =
+                    self.windows.iter_mut().find(|w| w.open && Some(w.root) == from)
+                {
+                    window.choose_standard(standard);
                 }
             }
             WindowCall::Close(None) => {
@@ -1141,6 +1228,10 @@ impl WindowHost {
                 return;
             }
         }
+        // A flow with something to lose asks before the window goes.
+        if let Some(guard) = self.tree.close_guard() {
+            return self.send(app, &[guard]);
+        }
         if self.panel.is_none_or(|placed| placed.panel.dismiss) {
             self.close(app);
         }
@@ -1171,6 +1262,15 @@ impl WindowHost {
             }
             Err(error) => log::info(format_args!("full screen could not change: {error}")),
         }
+    }
+
+    /// The keyboard on the screen lies over `area` of the window now: what
+    /// reads `system::insets()` is built again, and the next layout gives
+    /// the content the room that is left.
+    pub(super) fn cover<P: Platform>(&mut self, app: &mut Common<P>, area: Area) {
+        self.covered = area;
+        self.sync_window_traits(app);
+        self.run_batch(app);
     }
 
     /// The person or windowd took the window in or out of full screen:
@@ -1313,6 +1413,7 @@ fn window_of(event: &Event) -> Option<WindowId> {
         Event::Configure { window, .. }
         | Event::Room { window, .. }
         | Event::TitlePressed { window, .. }
+        | Event::Covered { window, .. }
         | Event::Placed { window, .. }
         | Event::Dismissed { window }
         | Event::Focus { window, .. }
@@ -1324,9 +1425,11 @@ fn window_of(event: &Event) -> Option<WindowId> {
         | Event::Act { window, .. }
         | Event::Exported { window, .. }
         | Event::Drag { window, .. }
+        | Event::Tabs { window, .. }
         | Event::PointerHold { window, .. } => Some(*window),
         Event::Close(window)
         | Event::Free(window)
+        | Event::NewTab(window)
         | Event::AboutToShow(window)
         | Event::ShowCanceled(window) => Some(*window),
         Event::Pointer(pointer) => Some(pointer.window),
@@ -1337,10 +1440,14 @@ fn window_of(event: &Event) -> Option<WindowId> {
         | Event::KeyPrints(_)
         | Event::Clipboard(_)
         | Event::Shortcut(_)
+        | Event::Permission(_)
         | Event::DragEnded(_)
         | Event::SigningOut { .. }
         | Event::SignOutCanceled { .. }
         | Event::Updated { .. }
+        | Event::Verified { .. }
+        | Event::Capture { .. }
+        | Event::ColorPicked { .. }
         | Event::Power { .. }
         | Event::Sleep
         | Event::Wake
@@ -1352,4 +1459,13 @@ fn window_of(event: &Event) -> Option<WindowId> {
 /// Nanoseconds of `time`, as many as a `u64` holds.
 pub(super) fn nanos(time: Duration) -> u64 {
     u64::try_from(time.as_nanos()).unwrap_or(u64::MAX)
+}
+
+/// How many points of a window `height` points high `area` covers at its foot.
+/// An area that does not reach the foot covers none of it: a keyboard that
+/// floats hides what the person can move it off.
+pub(super) fn covered_at_foot(area: Area, height: u32) -> u32 {
+    let top = u32::try_from(area.y).unwrap_or_default();
+    let reaches = area.width > 0 && top.saturating_add(area.height) >= height;
+    if reaches && area.height > 0 { height.saturating_sub(top) } else { 0 }
 }

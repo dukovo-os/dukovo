@@ -656,8 +656,9 @@ and their peak, refused charges, threads and out-of-memory stops. Domains
 are kernel objects of kind `ResourceDomain`: `caps::create_domain` makes
 one together with its first capability, `caps::domain_at` finds the
 domain a capability names, and deleting the last capability takes the
-domain off the table; it is freed once its last thread and reference let
-go (ADR 0029).
+domain off the table, or if threads still run in it, the last of them
+leaving does (ADR 1481); it is freed once its last thread and reference
+let go (ADR 0029).
 
 Charges go up the tree: a charge that would pass the limit of the domain
 or of any domain above it is refused, and the caller's allocation fails

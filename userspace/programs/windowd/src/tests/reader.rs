@@ -25,7 +25,7 @@ use input::abi::{
     KEY_UP, KEY_Z,
 };
 use reading::says;
-use reading::tree::{Node, Role, Tree, Update};
+use reading::tree::{Node, Role, State, Tree, Update};
 use window_protocols::accessibility::accessible::PARTS_SINCE;
 use window_protocols::accessibility::{PIECES_MOST, UPDATE_MOST};
 use window_protocols::client::{NotSent, Reader};
@@ -114,7 +114,7 @@ impl Told {
 /// What the reader says of the desktop's own things after `told`, which
 /// it applies to `tree`: the words of each update, and after them what
 /// it says of the thing that has the keys, if one has.
-fn says_of_own(tree: &mut Tree, told: Vec<Told>) -> Vec<String> {
+pub(super) fn says_of_own(tree: &mut Tree, told: Vec<Told>) -> Vec<String> {
     let mut said = Vec::new();
     for told in told {
         let Told::Tree(0, _, update) = told else { continue };
@@ -546,7 +546,7 @@ fn the_list_of_windows_and_the_window_menu_are_read_as_the_desktop_s_own() {
     // Down chooses the first line that can be chosen: a window that is
     // neither maximized nor minimized has nothing to restore.
     world.tap(KEY_DOWN);
-    assert_eq!(says_of_own(&mut own, world.reader_told(&reader)), ["Move, 2 of 12"]);
+    assert_eq!(says_of_own(&mut own, world.reader_told(&reader)), ["Move, 2 of 13"]);
     // The menu a line opens is read as one of its own, and so is the way
     // back.
     for _ in 0..5 {
@@ -558,10 +558,10 @@ fn the_list_of_windows_and_the_window_menu_are_read_as_the_desktop_s_own() {
     world.tap(KEY_LEFT);
     assert_eq!(
         says_of_own(&mut own, world.reader_told(&reader)),
-        ["Move to desktop, 7 of 12, collapsed"]
+        ["Move to desktop, 7 of 13, collapsed"]
     );
     world.tap(KEY_K);
-    assert_eq!(says_of_own(&mut own, world.reader_told(&reader)), ["Keep on top, 8 of 12"]);
+    assert_eq!(says_of_own(&mut own, world.reader_told(&reader)), ["Keep on top, 8 of 13"]);
 }
 
 /// Takes what the reader was told of the desktop's own things into `own`,
@@ -609,7 +609,7 @@ fn the_layouts_beside_a_window_s_menu_are_read_while_the_keys_are_among_them() {
     }
     says(&mut world, &reader, &mut own);
     world.tap(KEY_DOWN);
-    let line = "Put it in a layout, 6 of 12";
+    let line = "Put it in a layout, 6 of 13";
     assert_eq!(says(&mut world, &reader, &mut own), [format!("{line}, collapsed")]);
     world.tap(KEY_RIGHT);
     assert_eq!(says(&mut world, &reader, &mut own), ["two halves, left, 1 of 11, 1"]);
@@ -714,6 +714,35 @@ fn what_the_scale_s_keys_did_is_said() {
     assert_eq!(ctrl_alt(&mut world, KEY_EQUAL), ["Scale 125 percent"]);
     assert_eq!(ctrl_alt(&mut world, KEY_EQUAL), ["Scale 150 percent"]);
     assert_eq!(ctrl_alt(&mut world, KEY_MINUS), ["Scale 125 percent"]);
+}
+
+/// Back through a window with the reader's keys: Shift goes down again and
+/// again, and each time with Tab.
+#[test]
+fn shift_with_a_key_of_the_reader_s_is_not_shift_pressed_alone() {
+    let mut world = World::one_screen();
+    let reader = world.reads();
+    for _ in 0..6 {
+        world.key(KEY_CAPSLOCK, true);
+        world.chord(KEY_LEFTSHIFT, KEY_TAB);
+        world.key(KEY_CAPSLOCK, false);
+    }
+    world.settle();
+    assert_eq!(world.desktop.chose(), []);
+
+    // Held by sticky keys, it is Shift for one command and up after it.
+    for _ in 0..5 {
+        world.tap(KEY_LEFTSHIFT);
+    }
+    world.tap(KEY_LEFTSHIFT);
+    world.reader_told(&reader);
+    world.key(KEY_CAPSLOCK, true);
+    world.tap(KEY_TAB);
+    world.tap(KEY_TAB);
+    world.key(KEY_CAPSLOCK, false);
+    let told = world.reader_told(&reader);
+    let keys: Vec<_> = told.into_iter().filter(|told| matches!(told, Told::Key(..))).collect();
+    assert_eq!(keys, [Told::Key(KEY_TAB, true), Told::Key(KEY_TAB, false)]);
 }
 
 #[test]
@@ -918,6 +947,42 @@ fn what_the_reader_says_and_shows_is_kept_for_consoled_in_its_order() {
 }
 
 #[test]
+fn what_covers_a_window_covers_the_box_in_it() {
+    let mut world = World::one_screen();
+    let program = world.program();
+    // High enough that a card is in front of its upper part.
+    let size = (320, 500);
+    world.show(&program, size, 7);
+    let reader = world.reads();
+    let (left, top) = middle(size);
+    let at = (160, 50);
+    // The left line of the box runs down through this place.
+    let reads = |world: &mut World| {
+        let place = [at.0 + 3, at.1 - 20, 40, 40];
+        world.reader_asks(&reader, move |reader| reader.mark(1, Some(place)));
+    };
+    reads(&mut world);
+    let line = |world: &mut World| world.colour(left + at.0 as u32, top + at.1 as u32);
+    assert_eq!(line(&mut world), MARK);
+    let actionsd = Actionsd::on(&mut world);
+    let card = actionsd.asks(&mut world, 1, false, change("Notes"));
+    let area = world.desktop.cards().area().unwrap();
+    assert!(area.contains(((left as i32 + at.0), (top as i32 + at.1))), "{area:?}");
+    assert_ne!(line(&mut world), MARK, "the card is in front of the window");
+    // What is read on the card itself has its box over that.
+    let own = [left as i32 + at.0 + 3, top as i32 + at.1 - 20, 40, 40];
+    world.reader_asks(&reader, move |reader| reader.mark(0, Some(own)));
+    assert_eq!(line(&mut world), MARK);
+    world.answers(Spot::Button(0));
+    drop(card);
+    reads(&mut world);
+    assert_eq!(line(&mut world), MARK);
+    let other = world.program();
+    world.show(&other, size, 9);
+    assert_ne!(line(&mut world), MARK, "another window lies over it");
+}
+
+#[test]
 fn a_box_shows_around_what_the_reader_reads_unless_the_person_wants_none() {
     let mut world = World::one_screen();
     let program = world.program();
@@ -925,37 +990,38 @@ fn a_box_shows_around_what_the_reader_reads_unless_the_person_wants_none() {
     let reader = world.reads();
     let (left, top) = middle(SIZE);
     // A place of the window, from the corner of the window's own
-    // pixels: a line of the theme's color just outside it, a dark line
-    // outside that, and the window's own within.
+    // pixels: the window's own for two more pixels around it, a line of the
+    // theme's color, a dark line outside that, and the window's own within.
     world.reader_asks(&reader, |reader| reader.mark(1, Some([40, 30, 100, 20])));
-    assert_eq!(world.colour(left + 39, top + 40), MARK);
-    assert_eq!(world.colour(left + 38, top + 40), MARK);
-    assert_eq!(world.colour(left + 37, top + 40), [0, 0, 0]);
-    assert_eq!(world.colour(left + 141, top + 51), MARK);
-    assert_eq!(world.colour(left + 142, top + 52), [0, 0, 0]);
+    assert_eq!(world.colour(left + 37, top + 40), MARK);
+    assert_eq!(world.colour(left + 36, top + 40), MARK);
+    assert_eq!(world.colour(left + 35, top + 40), [0, 0, 0]);
+    assert_eq!(world.colour(left + 143, top + 53), MARK);
+    assert_eq!(world.colour(left + 144, top + 54), [0, 0, 0]);
     assert_eq!(world.colour(left + 40, top + 30), pattern::colour(7, 40, 30));
-    assert_eq!(world.colour(left + 36, top + 40), pattern::colour(7, 36, 40));
+    assert_eq!(world.colour(left + 38, top + 40), pattern::colour(7, 38, 40));
+    assert_eq!(world.colour(left + 34, top + 40), pattern::colour(7, 34, 40));
     // The person wants no mark (windowd.json(5), `reader.mark`).
     let usual =
         || Settings { look: Looks { still: true, ..Looks::default() }, ..Settings::default() };
     world.desktop.set(&Settings { reader_mark: false, ..usual() }).unwrap();
     world.settle();
-    assert_eq!(world.colour(left + 39, top + 40), pattern::colour(7, 39, 40));
+    assert_eq!(world.colour(left + 37, top + 40), pattern::colour(7, 37, 40));
     world.desktop.set(&usual()).unwrap();
     world.settle();
-    assert_eq!(world.colour(left + 39, top + 40), MARK);
+    assert_eq!(world.colour(left + 37, top + 40), MARK);
     // A place of the desktop's own, from the corner of the desktop.
     world.reader_asks(&reader, |reader| reader.mark(0, Some([10, 10, 50, 20])));
-    assert_eq!(world.colour(9, 20), MARK);
-    assert_eq!(world.colour(left + 39, top + 40), pattern::colour(7, 39, 40));
+    assert_eq!(world.colour(7, 20), MARK);
+    assert_eq!(world.colour(left + 37, top + 40), pattern::colour(7, 37, 40));
     world.reader_asks(&reader, |reader| reader.mark(0, None));
-    assert_eq!(world.colour(9, 20), crate::screens::BACKGROUND);
+    assert_eq!(world.colour(7, 20), crate::screens::BACKGROUND);
     // The mark goes with the reader.
     world.reader_asks(&reader, |reader| reader.mark(1, Some([40, 30, 100, 20])));
-    assert_eq!(world.colour(left + 39, top + 40), MARK);
+    assert_eq!(world.colour(left + 37, top + 40), MARK);
     world.ask(&reader, |client| client.read_no_more().unwrap());
     world.settle();
-    assert_eq!(world.colour(left + 39, top + 40), pattern::colour(7, 39, 40));
+    assert_eq!(world.colour(left + 37, top + 40), pattern::colour(7, 37, 40));
 }
 
 #[test]
@@ -1024,7 +1090,7 @@ fn the_desktop_s_own_reader_reads_a_window_through_the_window_server() {
     assert_eq!(focus, [Speech::Say("OK, button".to_owned())]);
     assert_eq!(shown, Some(vec!["OK, button".to_owned()]));
     world.settle();
-    assert_eq!(world.colour(left + 39, top + 40), MARK);
+    assert_eq!(world.colour(left + 37, top + 40), MARK);
     // The reader reads each update: after more than may wait unread,
     // the program is asked for its tree still.
     for _ in 0..2 * UNREAD_MOST {
@@ -1078,7 +1144,7 @@ fn a_card_is_said_as_it_appears_and_the_keys_on_it_are_read() {
     // The card is a dialog of the desktop's, whose keys are on the button
     // that says no.
     world.chord(KEY_LEFTMETA, KEY_A);
-    assert_eq!(says_of_own(&mut own, world.reader_told(&reader)), ["Cancel, button"]);
+    assert_eq!(says_of_own(&mut own, world.reader_told(&reader)), ["Don't allow, button"]);
     let dialog = own.order().into_iter().filter_map(|id| own.node(id));
     let dialog = dialog.filter(|node| node.role == Role::AlertDialog).count();
     assert_eq!(dialog, 1);
@@ -1159,4 +1225,31 @@ fn a_second_ai_client_of_the_same_name_is_said_too() {
         let said = says_of_own(&mut own, world.reader_told(&reader));
         assert_eq!(said, ["Terminal's client, an AI client, is acting."]);
     }
+}
+
+#[test]
+fn a_bar_of_tabs_is_a_list_of_tabs_and_a_turn_says_which_is_reached() {
+    let mut world = World::one_screen();
+    let program = world.tabbed(3);
+    world.tells(&program, |client| {
+        client.tab_hints(1, false, true).unwrap();
+        client.commit_tab(1).unwrap();
+    });
+    let reader = world.reads();
+    let mut own = Tree::default();
+    assert_eq!(says(&mut world, &reader, &mut own), ["tab 3 of 3"]);
+    let mut bars = own.order().into_iter().filter_map(|id| own.node(id));
+    let bar = bars.find(|node| node.role == Role::Tabs).expect("no bar is read").clone();
+    assert_eq!(bar.name, "Tabs of Tab 3");
+    let tabs: Vec<_> = bar.children.iter().filter_map(|id| own.node(*id)).collect();
+    let said: Vec<_> = tabs
+        .iter()
+        .map(|tab| (tab.name.as_str(), tab.description.as_str(), tab.is(State::Selected)))
+        .collect();
+    let expected = [("Tab 1", "", false), ("Tab 2", "not saved", false), ("Tab 3", "", true)];
+    assert_eq!((said, tabs[0].role), (expected.to_vec(), Role::Tab));
+    world.tells(&program, |client| client.tabs_object(2).unwrap().show_previous().unwrap());
+    let told = world.reader_told(&reader);
+    assert!(told.iter().any(|told| matches!(told, Told::Keyboard(_))), "{told:?}");
+    assert_eq!(says_of_own(&mut own, told), ["tab 2 of 3, not saved"]);
 }

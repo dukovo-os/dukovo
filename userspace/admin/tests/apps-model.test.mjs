@@ -14,7 +14,7 @@ import {
   appHref, checkOf, fixesWords, flawWords, idOf, offersOf, updateWords,
 } from '../pages/apps/apps-model.js';
 import {
-  bannerOf, byline, dataFolders, fixedWords, flawLine, flawsOf, heldWords, linksOf, manageOf, manageRead, mayUseOf, noFlawsWords,
+  askedOf, bannerOf, byline, dataFolders, fixedWords, flawLine, flawsOf, heldWords, linksOf, manageOf, manageRead, mayUseOf, noFlawsWords,
   holdRow, NO_PREVIOUS, permissionLine, REMOVE_CHOICES, removeLead, rollbackWords, ruleWords, runsAs, serviceLines, servicesOf, sizeWords, usedByOf, usersWords, withdrawnRow,
   versionsOf,
 } from '../pages/apps/app-model.js';
@@ -561,4 +561,14 @@ test('a flaw fixed in a version is reached by a rebuild of it', () => {
   const flaws = (to) => flawsOf(valkey(), to).map((flaw) => [flaw.id, flaw.byOffer]);
   assert.deepEqual(flaws('8.0.4_2'), [['DKSA-2026-0007', true], ['DKSA-2026-0003', false]]);
   assert.deepEqual(flaws('8.0.3_2'), [['DKSA-2026-0007', false], ['DKSA-2026-0003', false]]);
+});
+
+test('an app whose commands run with a person\'s access may use that, not nothing', () => {
+  // What only a service uses is no question of a person's.
+  const shared = (asked) => plain('a.b', 'AB', '1', { permissions: [{ name: 'files.shared', lets: 'Use these folders', tier: 'on first use', asked }] });
+  assert.deepEqual(askedOf(shared(true)), [{ name: 'files.shared', title: 'Use these folders' }]);
+  assert.deepEqual(askedOf(shared(false)), []);
+  assert.deepEqual(mayUseOf(plain('a.b', 'AB', '1', { commands_with_your_access: ['ab'] })), [
+    'run with your access: everything you can reach, without a sandbox',
+  ]);
 });

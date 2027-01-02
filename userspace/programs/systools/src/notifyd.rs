@@ -107,7 +107,9 @@ fn rfc3339(seconds: i64) -> String {
 }
 
 /// Listens at `socket`, which every program may connect to, whoever runs
-/// it: the limiter keeps any one from flooding.
+/// it: the limiter keeps any one from flooding. The kernel keeps who started
+/// each: an app's bundle and the desktop's own window server are known by
+/// nothing else.
 fn listen(socket: &str) -> Result<UnixListener, Fail> {
     let path = Path::new(socket);
     let folder = path.parent().unwrap_or(Path::new("/"));
@@ -119,6 +121,9 @@ fn listen(socket: &str) -> Result<UnixListener, Fail> {
             .map_err(|e| util::failed(&path.display(), e))?;
     }
     listener.set_nonblocking(true).map_err(|e| util::failed(&socket, e))?;
+    if let Err(why) = sysapi::lineage::keep(&listener) {
+        eprintln!("<4>notifyd: who sends at {socket} goes by the process's name: {why}");
+    }
     Ok(listener)
 }
 
@@ -145,12 +150,8 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     });
     let accounts = Accounts::open(Path::new(STATE), Path::new(PICTURES), exists, clock, zone)
         .map_err(|e| util::failed(&STATE, e))?;
-    let apps = listen(APPS_SOCKET)?;
-    if let Err(why) = sysapi::lineage::keep(&apps) {
-        eprintln!("<4>notifyd: apps go by their processes' names: {why}");
-    }
-    let doors =
-        vec![Door { listener: listen(SOCKET)?, apps: false }, Door { listener: apps, apps: true }];
+    let (apps, programs) = (listen(APPS_SOCKET)?, listen(SOCKET)?);
+    let doors = vec![Door { listener: programs, apps: false }, Door { listener: apps, apps: true }];
     eprintln!("notifyd: taking notifications at {SOCKET}");
     Notifyd::new(doors, accounts, clock).run().map_err(|e| util::failed(&"notifyd", e))?;
     for socket in [SOCKET, APPS_SOCKET] {

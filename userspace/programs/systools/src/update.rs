@@ -74,6 +74,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use settings_file::went_out::{self, What};
 use sysapi::signal::{self, Caught};
 
 use crate::alerts::client::Screen;
@@ -581,7 +582,7 @@ fn apply(yes: bool, only: Option<&str>, then: Then) -> Result<i32, Fail> {
     if only != Only::All {
         return Ok(0);
     }
-    let mut words = vec!["update", "--for-everyone"];
+    let mut words = vec!["update", "--for-everyone", "--unasked"];
     if then == Then::Tonight {
         words.push("--tonight");
     }
@@ -1193,12 +1194,28 @@ fn round(settings: &Settings) -> bool {
     }
     security_round();
     apps_round(settings, metered, &put_off, &mut waiting);
+    if !waiting.system_unseen || !waiting.apps_unseen {
+        note_went_out(settings);
+    }
     // While the notification says that tonight is chosen, it stays.
     if !tonight::is_wanted() {
         notice::tell(waiting);
     }
     keep_last();
     staged
+}
+
+/// Notes that the update server was asked by itself, for Settings' Overview:
+/// once for a round, whatever it read there.
+fn note_went_out(settings: &Settings) {
+    let clock = crate::timed::clock_of_notes();
+    let noted = tuf::Url::parse(&settings.server).map_err(|why| why.to_string()).and_then(|url| {
+        went_out::note(Path::new(went_out::UPDATES), What::Updates, url.host(), clock)
+            .map_err(|why| util::strip_os_error(&why))
+    });
+    if let Err(why) = noted {
+        println!("updated: cannot write {}: {why}", went_out::UPDATES);
+    }
 }
 
 /// The updates put off, for a round of a check: the entries, what the
@@ -1436,10 +1453,11 @@ fn apps_to_tell(text: &str, put_off: &PutOff<'_>) -> Option<(String, Vec<String>
     }
 }
 
-/// The apps part of a check: updated for everyone, or told of.
+/// The apps part of a check: updated for everyone, or told of. bundled(8) reads
+/// the catalogs for it, and notes their servers for Settings' Overview.
 fn apps_round(settings: &Settings, metered: bool, put_off: &PutOff<'_>, waiting: &mut Waiting) {
     let takes = takes_apps(settings, metered);
-    let mut words = vec!["update", "--for-everyone"];
+    let mut words = vec!["update", "--for-everyone", "--unasked"];
     words.push(if takes { "--yes" } else { "--check" });
     let ran = Command::new(Path::new("/system/commands/bundle")).args(&words).output();
     let Ok(output) = ran else { return };

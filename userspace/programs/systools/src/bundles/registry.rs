@@ -8,7 +8,8 @@
 //! held at their version, and the places that update by themselves (ADR
 //! 0384), the line of each ID that runs unless a project asks for
 //! another (ADR 0387), the versions catalogs and feeds withdrew (ADR
-//! 0593), and the name each ID's folders have (ADR 0930). Each is a file
+//! 0593), the name each ID's folders have (ADR 0930), and the makers that each
+//! ID had, by the key of each (ADR 1291). Each is a file
 //! of lines, tab-separated, read strictly: a line that does not read is
 //! an error, never skipped. A file that is not there reads as empty, so
 //! the release before, which knows one file fewer, reads the others as
@@ -51,8 +52,10 @@ pub const WITHDRAWN: &str = "withdrawn";
 pub const NAMES: &str = "names";
 /// Since when each bundle has been installed, whichever version of it.
 pub const FIRST: &str = "first";
+/// The makers that each ID had on the whole machine, kept for good.
+pub const MAKERS: &str = "makers";
 /// The files, in the order [`Registry::read`] takes them.
-pub const FILES: [&str; 11] = [
+pub const FILES: [&str; 12] = [
     INSTALLED,
     BOUND,
     DEVELOPER_KEYS,
@@ -64,6 +67,7 @@ pub const FILES: [&str; 11] = [
     WITHDRAWN,
     NAMES,
     FIRST,
+    MAKERS,
 ];
 /// The most lines [`WITHDRAWN`] keeps, unless more are of versions
 /// installed or kept.
@@ -129,6 +133,16 @@ pub struct Installed {
     pub list: String,
     /// When, in seconds since 1970.
     pub when: u64,
+}
+
+/// A maker that an ID had on this machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Maker {
+    id: String,
+    /// Which of them it is, from 0. Two keys have one number where the first
+    /// signed that the second takes its place.
+    number: u32,
+    key: PublicKey,
 }
 
 /// An ID bound to a key in a place, from its first install there.
@@ -283,6 +297,8 @@ pub struct Registry {
     /// installed is here from its next update on
     /// ([`Registry::first_installed`]).
     first: BTreeMap<(Place, String), u64>,
+    /// The makers that each ID had ([`Registry::maker_of`]).
+    makers: Vec<Maker>,
     /// The apps that run from folders, and the keys that may sign one (ADR
     /// 1244): in files of their own, which [`Registry::read`] and
     /// [`Registry::texts`] have no part of.
@@ -369,7 +385,7 @@ fn installed_text(all: &[Installed]) -> String {
 
 impl Registry {
     /// Reads the files' texts, in the order of [`FILES`].
-    pub fn read(texts: &[String; 11]) -> Result<Registry, String> {
+    pub fn read(texts: &[String; 12]) -> Result<Registry, String> {
         let [
             installed,
             bound,
@@ -382,6 +398,7 @@ impl Registry {
             withdrawn,
             names,
             first,
+            makers,
         ] = texts;
         let installed = lines(INSTALLED, installed, read_installed)?;
         let previous = lines(PREVIOUS, previous, read_installed)?;
@@ -450,7 +467,12 @@ impl Registry {
         .collect();
         // A release before this file leaves the lines of what it removes.
         first.retain(|(place, id), _| installed.iter().any(|i| i.place == *place && i.id == *id));
-        let registry = Registry {
+        let makers = lines(MAKERS, makers, |line| {
+            let [id, number, key] = fields(line)?;
+            let (id, number) = (checked_id(id)?, self::number(number)?);
+            Ok(Maker { id, number, key: PublicKey::decode(key)? })
+        })?;
+        let mut registry = Registry {
             installed,
             bound,
             developer_keys,
@@ -462,9 +484,11 @@ impl Registry {
             withdrawn,
             names,
             first,
+            makers,
             developing: Developing::default(),
         };
         registry.check()?;
+        registry.number_makers();
         Ok(registry)
     }
 
@@ -518,6 +542,11 @@ impl Registry {
                 return Err(format!("{WITHDRAWN}: {} {} is there twice", w.id, w.version));
             }
         }
+        for (n, m) in self.makers.iter().enumerate() {
+            if self.makers[..n].iter().any(|b| b.id == m.id && b.key == m.key) {
+                return Err(format!("{MAKERS}: a key of {} is there twice", m.id));
+            }
+        }
         for (n, named) in self.names.iter().enumerate() {
             let before = &self.names[..n];
             if before.iter().any(|b| b.id == named.id) {
@@ -534,7 +563,7 @@ impl Registry {
     }
 
     /// The files' texts, in the order of [`FILES`], sorted.
-    pub fn texts(&self) -> [String; 11] {
+    pub fn texts(&self) -> [String; 12] {
         let mut bound: Vec<String> = self
             .bound
             .iter()
@@ -587,6 +616,9 @@ impl Registry {
             .iter()
             .map(|((place, id), since)| format!("{place}\t{id}\t{since}\n"))
             .collect();
+        let maker = |m: &Maker| format!("{}\t{}\t{}\n", m.id, m.number, m.key.encoded());
+        let mut makers: Vec<String> = self.makers.iter().map(maker).collect();
+        makers.sort();
         [
             installed_text(&self.installed),
             bound.concat(),
@@ -599,6 +631,7 @@ impl Registry {
             withdrawn.concat(),
             names.concat(),
             first.concat(),
+            makers.concat(),
         ]
     }
 
@@ -741,7 +774,80 @@ impl Registry {
             self.previous.push(old);
         }
         self.first.insert((installed.place, installed.id.clone()), first);
+        self.number_maker(&installed.id, installed.key);
         self.installed.push(installed);
+    }
+
+    /// The number of the maker with the key `key` among those that the ID `id`,
+    /// or the ID of its line, had on this machine, from 0: what the person said
+    /// of an app is kept by it (`manifest::bundle::said_of`, ADR 1291). A key
+    /// that was never here has the last number there is, which no app had
+    /// anything said by.
+    pub fn maker_of(&self, id: &str, key: &PublicKey) -> u32 {
+        let its = |maker: &&Maker| maker.id == base_id(id) && maker.key == *key;
+        self.makers.iter().find(its).map_or(u32::MAX, |maker| maker.number)
+    }
+
+    /// The number of the maker of the app `id` that `uid` runs. One that runs
+    /// from their folder is of the first: its ID is their own.
+    pub fn maker_for(&self, uid: u32, id: &str) -> u32 {
+        if self.developed(uid, id).is_some() {
+            return 0;
+        }
+        self.runs(uid, id).map_or(u32::MAX, |app| self.maker_of(id, &app.key))
+    }
+
+    /// The apps installed for `uid` that are of a later maker than the first
+    /// that their ID had here, by their full ID.
+    pub fn later_makers(&self, uid: u32) -> BTreeMap<&str, u32> {
+        let theirs = |app: &&Installed| [Place::User(uid), Place::Everyone].contains(&app.place);
+        let all = self.installed.iter().filter(theirs);
+        all.map(|app| (&*app.id, self.maker_for(uid, &app.id))).filter(|(_, n)| *n != 0).collect()
+    }
+
+    /// Gives the maker with the key `key` a number for the ID of `id`, unless
+    /// it has one.
+    fn number_maker(&mut self, id: &str, key: PublicKey) {
+        let id = base_id(id);
+        if self.maker_of(id, &key) != u32::MAX {
+            return;
+        }
+        let had = self.makers.iter().filter(|maker| maker.id == id).map(|maker| maker.number);
+        let number = had.max().map_or(0, |last| last.saturating_add(1));
+        self.makers.push(Maker { id: id.into(), number, key });
+    }
+
+    /// Numbers the makers of what is here that have no number yet, as those of
+    /// a release before the numbers do: whom an ID was bound to first comes
+    /// first.
+    fn number_makers(&mut self) {
+        let bound = self.bound.iter().map(|b| (b.since, b.id.clone(), b.key));
+        let apps = self.installed.iter().map(|app| (app.when, app.id.clone(), app.key));
+        let mut all: Vec<_> = bound.chain(apps).collect();
+        all.sort_by_key(|(since, ..)| *since);
+        for (_, id, key) in all {
+            self.number_maker(&id, key);
+        }
+        // An app is replaced in its place by one of another key only where the
+        // old key vouched for the new, since any other is removed first. So
+        // what the person said of the version before holds for this one.
+        for old in self.previous.clone() {
+            match self.installed(old.place, &old.id).map(|app| app.key) {
+                Some(key) if self.maker_of(&old.id, &old.key) == u32::MAX => {
+                    self.same_maker(&old.id, &key, &old.key);
+                }
+                _ => self.number_maker(&old.id, old.key),
+            }
+        }
+    }
+
+    /// The maker of `id` moved from the key `old` to `new`, as `old` signed:
+    /// it is the same maker, so what the person said of its app holds.
+    pub fn same_maker(&mut self, id: &str, old: &PublicKey, new: &PublicKey) {
+        self.number_maker(id, *old);
+        let (id, number) = (base_id(id), self.maker_of(id, old));
+        self.makers.retain(|maker| maker.id != id || maker.key != *new);
+        self.makers.push(Maker { id: id.into(), number, key: *new });
     }
 
     /// Records `installed`, a line of an ID, in place of the bundle of that
@@ -1445,6 +1551,106 @@ mod tests {
     }
 
     #[test]
+    fn another_key_that_takes_a_removed_apps_id_is_another_maker_until_the_first_returns() {
+        let (me, id) = (Place::User(1000), "org.example.chat");
+        let mut registry = Registry::default();
+        let said = |registry: &Registry| {
+            let maker = registry.maker_for(1000, id);
+            assert_eq!(registry.later_makers(1000).get(id).copied().unwrap_or(0), maker);
+            manifest::bundle::said_of(id, maker)
+        };
+        registry.record(installed(me, id, 1), None);
+        assert_eq!(said(&registry), id);
+        // An update by the same key is the same maker's.
+        registry.record(installed(me, id, 1), None);
+        assert_eq!(said(&registry), id);
+        registry.forget(me, id);
+        registry.unbind(me, id);
+        registry.record(installed(me, id, 2), None);
+        assert_eq!(said(&registry), "org.example.chat~2");
+        let mut registry = Registry::read(&registry.texts()).unwrap();
+        assert_eq!(said(&registry), "org.example.chat~2");
+        // The first maker's app, and none in between, finds what was said.
+        registry.forget(me, id);
+        registry.unbind(me, id);
+        registry.record(installed(me, id, 3), None);
+        assert_eq!(said(&registry), "org.example.chat~3");
+        registry.forget(me, id);
+        registry.unbind(me, id);
+        registry.record(installed(me, id, 1), None);
+        assert_eq!(said(&registry), id);
+    }
+
+    #[test]
+    fn everyones_app_of_another_key_is_another_maker_for_who_had_their_own() {
+        let id = "org.example.chat";
+        let mut registry = Registry::default();
+        registry.record(installed(Place::User(1000), id, 1), None);
+        registry.forget(Place::User(1000), id);
+        registry.record(installed(Place::Everyone, id, 2), None);
+        assert_eq!(registry.maker_for(1000, id), 1);
+        assert_eq!(registry.later_makers(1001), [(id, 1)].into());
+        // A line of versions is one with its ID.
+        registry.record(installed(Place::Everyone, "org.example.chat@2", 2), None);
+        assert_eq!(registry.maker_for(1000, "org.example.chat@2"), 1);
+        // One that is not here has the number that no app has.
+        assert_eq!(registry.maker_for(1000, "org.example.other"), u32::MAX);
+        assert_eq!(registry.maker_of(id, &key(9)), u32::MAX);
+    }
+
+    #[test]
+    fn a_key_that_the_old_one_vouched_for_is_the_same_maker() {
+        let (me, id) = (Place::User(1000), "org.example.chat");
+        let mut registry = Registry::default();
+        registry.record(installed(me, id, 1), None);
+        registry.same_maker(id, &key(1), &key(2));
+        registry.rebind(me, id, &key(2), 5);
+        registry.record(installed(me, id, 2), None);
+        assert_eq!(registry.maker_for(1000, id), 0);
+        // Also where the new key had the ID before, for somebody else.
+        registry.record(installed(Place::User(1001), id, 3), None);
+        assert_eq!(registry.maker_for(1001, id), 1);
+        registry.same_maker(id, &key(2), &key(3));
+        assert_eq!(registry.maker_for(1001, id), 0);
+        assert_eq!(Registry::read(&registry.texts()).unwrap(), registry);
+    }
+
+    #[test]
+    fn the_makers_of_a_release_before_the_numbers_come_in_the_order_of_their_bindings() {
+        let id = "org.example.chat";
+        let mut registry = Registry::default();
+        registry.record(Installed { when: 9, ..installed(Place::Everyone, id, 1) }, None);
+        registry.record(Installed { when: 4, ..installed(Place::User(1000), id, 2) }, None);
+        let mut texts = registry.texts();
+        texts[11].clear();
+        let again = Registry::read(&texts).unwrap();
+        assert_eq!((again.maker_of(id, &key(2)), again.maker_of(id, &key(1))), (0, 1));
+        texts[11] = format!("{id}\t0\t{0}\n{id}\t1\t{0}\n", key(1).encoded());
+        assert!(Registry::read(&texts).unwrap_err().contains("twice"));
+    }
+
+    #[test]
+    fn a_maker_whose_key_changed_before_the_numbers_is_one_maker() {
+        let (me, id) = (Place::User(1000), "org.example.chat");
+        let mut registry = Registry::default();
+        registry.record(Installed { when: 4, ..installed(me, id, 1) }, None);
+        registry.rebind(me, id, &key(2), 9);
+        registry.record(Installed { when: 9, ..installed(me, id, 2) }, None);
+        let mut texts = registry.texts();
+        texts[11].clear();
+        let mut again = Registry::read(&texts).unwrap();
+        // What the person said of the version before is said of this one, and
+        // of that one if they go back to it.
+        assert_eq!(again.maker_for(1000, id), 0);
+        assert_eq!(again.maker_of(id, &key(1)), 0);
+        assert_eq!(again.later_makers(1000), BTreeMap::new());
+        assert_eq!(Registry::read(&again.texts()).unwrap().texts(), again.texts());
+        // Another that comes later is another.
+        again.record(installed(Place::Everyone, id, 3), None);
+        assert_eq!(again.maker_of(id, &key(3)), 1);
+    }
+
+    #[test]
     fn a_rollover_moves_an_id_to_a_new_key_for_good() {
         let mut registry = Registry::default();
         let alice = Place::User(1000);
@@ -1473,6 +1679,7 @@ mod tests {
         assert!(error.contains("rollover file does not move it"), "{error}");
         assert!(registry.trust(alice, 1000, &Claim { id: "org.example.tea", ..moving }).is_ok());
         // Rebound: the new key as bound, and never the old one again.
+        registry.same_maker(id, &key(1), &new_key);
         let before = registry.rebind(alice, id, &new_key, 1_795_000_000);
         assert_eq!(before.iter().map(|b| b.key).collect::<Vec<_>>(), [key(1)]);
         assert!(registry.rebind(alice, id, &new_key, 1_795_000_000).is_empty());

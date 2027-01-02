@@ -28,6 +28,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 use settings_file::desktop::{Desktop, Switcher, Whose};
+use settings_file::files::Files as AtlasFiles;
 use settings_file::hours::WallClock;
 use settings_file::region::{self, Formats};
 use settings_file::windows::fixes;
@@ -113,6 +114,8 @@ pub struct Written {
 
 /// The name of the files of desktop.json(5), beside windowd's own.
 const DESKTOP: &str = "desktop.json";
+/// The name of the files of files.json(5), Atlas's, beside them.
+const FILES: &str = "files.json";
 
 /// The settings files, and what they were last found to hold.
 #[derive(Debug)]
@@ -127,6 +130,10 @@ pub struct Files {
     /// windows Alt+Tab goes through as they were last read.
     desktop: (PathBuf, Option<PathBuf>),
     switcher: Switcher,
+    /// The system's file of files.json(5) and the person's, and whether sizes
+    /// count in steps of 1,024 as they were last read.
+    atlas: (PathBuf, Option<PathBuf>),
+    in_1024s: bool,
     watched: Watched,
     /// What was wrong when the settings were last laid, which is said
     /// once and not at every change of another key.
@@ -159,10 +166,14 @@ impl Files {
         localtime: PathBuf,
         zones: PathBuf,
     ) -> Files {
-        let beside = |file: &Path| file.with_file_name(DESKTOP);
-        let desktop = (beside(&system), personal.as_deref().map(beside));
-        let files = [&*system, &*desktop.0].into_iter();
-        let files = files.chain(personal.as_deref()).chain(desktop.1.as_deref());
+        let beside = |name: &str| {
+            let beside = |file: &Path| file.with_file_name(name);
+            (beside(&system), personal.as_deref().map(beside))
+        };
+        let (desktop, atlas) = (beside(DESKTOP), beside(FILES));
+        let files = [&*system, &*desktop.0, &*atlas.0].into_iter();
+        let own = [personal.as_deref(), desktop.1.as_deref(), atlas.1.as_deref()];
+        let files = files.chain(own.into_iter().flatten());
         let watched = Watched::new(files, [&*localtime]);
         let (wrong, fixed) = (BTreeSet::new(), BTreeSet::new());
         Files {
@@ -172,6 +183,8 @@ impl Files {
             zones,
             desktop,
             switcher: Switcher::default(),
+            atlas,
+            in_1024s: false,
             watched,
             wrong,
             fixed,
@@ -232,12 +245,19 @@ impl Files {
                 None => eprintln!("desktop: the time zone is none of the database's"),
             }
         }
-        let (system, own) = &self.desktop;
-        let is_the_desktops = |file: &PathBuf| file == system || Some(file) == own.as_ref();
-        let only_the_desktops = changed.iter().all(is_the_desktops);
+        let is_of = |(system, own): &(PathBuf, Option<PathBuf>), file: &PathBuf| {
+            file == system || Some(file) == own.as_ref()
+        };
+        let others = |file: &PathBuf| is_of(&self.desktop, file) || is_of(&self.atlas, file);
         again
-            || !only_the_desktops
-            || (!changed.is_empty() && self.read_switcher() != self.switcher)
+            || !changed.iter().all(others)
+            || (!changed.is_empty()
+                && (self.read_switcher(), self.read_units()) != (self.switcher, self.in_1024s))
+    }
+
+    /// Whether sizes count in steps of 1,024, as files.json(5) has it.
+    fn read_units(&self) -> bool {
+        AtlasFiles::read(&self.atlas.0, self.atlas.1.as_deref()).0.in_1024s
     }
 
     /// Which windows Alt+Tab goes through, as desktop.json(5) has it.
@@ -271,7 +291,11 @@ impl Files {
         region.formats = region.formats.or(locale.formats);
         let zone = region::zone_of(&self.localtime);
         let country = zone.and_then(|zone| region::country_of(&self.zones, &zone));
-        let formats = Formats::of(&region, &locale.languages[0], country.as_deref());
+        self.in_1024s = self.read_units();
+        let formats = Formats {
+            in_1024s: self.in_1024s,
+            ..Formats::of(&region, &locale.languages[0], country.as_deref())
+        };
         locale.formats = Some(formats.tag());
         settings.locale = locale;
         settings.wall_clock = WallClock::of(&self.localtime);
@@ -678,6 +702,20 @@ mod tests {
         chooses(&mut files, Choice::of("colors", "strength", 50)).unwrap();
         let settings = files.read(None, &plain).0;
         assert_eq!((settings.colors.on, settings.colors.strength), (false, 50));
+    }
+
+    #[test]
+    fn the_formats_say_in_what_steps_atlas_counts_sizes() {
+        let place = Place::new("sizes");
+        let mut files = place.files();
+        assert!(!formats(&mut files).ends_with("-kib"));
+        let atlas = place.own().with_file_name(FILES);
+        fs::create_dir_all(atlas.parent().unwrap()).unwrap();
+        fs::write(&atlas, r#"{"hidden": true}"#).unwrap();
+        assert!(!changes(&mut files, 0), "windowd has no use for the rest");
+        fs::write(&atlas, r#"{"units": 1024}"#).unwrap();
+        assert!(changes(&mut files, 1 << 40));
+        assert_eq!(formats(&mut files), "en-US-u-hc-h23-fw-mon-x-ymd-kib");
     }
 
     #[test]

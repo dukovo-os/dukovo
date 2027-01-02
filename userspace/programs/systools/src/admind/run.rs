@@ -294,15 +294,17 @@ pub async fn start(
         Pool::Administrators => Console::Elevate { by, language, command },
         Pool::Person(_) => Console::Run { by, language, command },
     };
-    started(shared, console, input).await
+    started(shared, console, input, Attempt::Other).await
 }
 
 /// Asks authd `console`, which starts a command with four descriptors from
-/// admind, and gives what admind holds of the command.
+/// admind, and gives what admind holds of the command. A refusal is of
+/// `attempt`.
 async fn started(
     shared: &Shared,
     console: Console,
     input: Option<&Secret>,
+    attempt: Attempt,
 ) -> Result<Started, Failure> {
     let internal = |err: std::io::Error| Failure::new(Kind::Internal, format!("no pipe: {err}"));
     let (input_end, typed) = pipe().map_err(internal)?;
@@ -319,7 +321,7 @@ async fn started(
     // authd has its own copies now; ours would keep the pipes open.
     drop((input_end, output_end, errors_end, relay));
     if let Answer::Refused(why) = answer {
-        return Err(refusal(Attempt::Other, &why));
+        return Err(refusal(attempt, &why));
     }
     let output = Receiver::from_file(File::from(OwnedFd::from(output))).map_err(internal)?;
     let errors = Receiver::from_file(File::from(OwnedFd::from(errors))).map_err(internal)?;
@@ -351,11 +353,38 @@ pub async fn checked_read(
         action: action.to_string(),
         arguments: arguments.to_string().into_bytes(),
     };
-    let ran = started(shared, console, None).await?.finish(limit).await?;
+    let ran = started(shared, console, None, Attempt::Other).await?.finish(limit).await?;
     match read_refused(&ran) {
         Some(failure) => Err(failure),
         None => Ok(ran),
     }
+}
+
+/// Has authd do `console`, which is about an app's permission (ADR 1430),
+/// for `person`, waiting [`RUN_TIME`] for the program it starts to end. A
+/// question has a place among the person's own commands, so that nobody's
+/// questions keep an administrator's commands waiting. A yes, which
+/// `attempt` proves, has none here, as authd holds the answer to a wrong
+/// proof back, and a place held that long would keep others waiting: authd
+/// counts the program once it starts.
+///
+/// # Errors
+///
+/// ADM-105 when as many of the person's own or of everyone's run as may;
+/// authd's refusal; ADM-111 when authd is silent; ADM-121 when the program
+/// does not end in time.
+pub async fn permission(
+    shared: &Shared,
+    person: &str,
+    console: Console,
+    attempt: Attempt,
+) -> Result<Ran, Failure> {
+    let pool = Pool::Person(person.to_string());
+    let _place = match attempt {
+        Attempt::Other => Some(Place::take(shared, &pool)?),
+        _ => None,
+    };
+    started(shared, console, None, attempt).await?.finish(RUN_TIME).await
 }
 
 /// The refusal of `admind --read`, if `ran` is one: the status 125, and

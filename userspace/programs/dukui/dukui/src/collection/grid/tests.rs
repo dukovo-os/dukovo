@@ -98,6 +98,10 @@ impl Icons {
     // A grid calls its sections' method with the component, read or not.
     #[allow(clippy::unused_self)]
     fn sections(&self) -> Vec<(u8, usize)> {
+        // Ten thousand icons are a hundred groups of a hundred.
+        if self.ids.len() == 10_000 {
+            return (0..100).map(|group| (group, 100)).collect();
+        }
         vec![(0, 4), (1, 3)]
     }
 }
@@ -505,4 +509,14 @@ fn a_grid_that_gets_other_columns_shows_every_item_in_them() {
     }
     app.press("Down");
     assert_eq!(held().selected, [7], "the last row has only that one");
+}
+
+#[test]
+fn a_grid_of_ten_thousand_cards_in_sections_describes_what_is_seen() {
+    CELLS.with(Cell::take);
+    let mut app = showing(10_000, 4, Options { sections: true, ..Options::default() });
+    app.expect(Role::GridCell, "Icon 1");
+    app.expect_none(Role::GridCell, "Icon 9000");
+    let described = CELLS.with(Cell::take);
+    assert!((1..400).contains(&described), "a screen around the view is described: {described}");
 }

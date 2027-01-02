@@ -6,7 +6,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 # 0224. Grants and the trusted permission prompt
 
 - Status: Accepted; `files.home`
-  gives no app's data, which `files.app-data` alone does, since [1099](1099-app-data-leaves-the-home-and-bundled-hands-it-to-each-app.md)
+  gives no app's data, which `files.app-data` alone does, since [1099](1099-app-data-leaves-the-home-and-bundled-hands-it-to-each-app.md);
+  the web console asks too, since [1430](1430-an-apps-permission-can-be-answered-in-the-web-console-with-a-proof-for-each-answer.md)
 - Date: 2026-11-01
 
 ## Context

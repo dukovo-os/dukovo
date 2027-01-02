@@ -51,7 +51,7 @@ it is when it starts, and the key keeps its default.
 	(*↑2*) and behind (*↓1*) its upstream the branch is, and the files
 	staged (*+3*), changed (*~2*), untracked (*?1*) and in conflict
 	(*!1 conflict*), and the stashes (*≡1*), from *git status* run in the
-	background: the prompt waits for it 150 ms at most and otherwise
+	background: the prompt waits for it *status-wait* at most and otherwise
 	shows what it found the last time. On the console, whose font lacks
 	some of these signs, they are *git*, *^*, *v* and *stash* (ADR 0288).
 	The default is *true*.

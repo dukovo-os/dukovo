@@ -3,3 +3,10 @@ id = "org.example.preferences"
 name = "Preferences"
 icon = "preferences-system"
 sdk = "1.0"
+
+# The app's page in Settings. What each row can be comes from the code.
+[[settings]]
+id = "general"
+title = "General"
+keys = ["goal", "show-bar"]
+search = ["water", "drink"]

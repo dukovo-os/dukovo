@@ -5,17 +5,20 @@
 
 use dukui::prelude::*;
 
+use crate::code::LookCommand;
+
 #[derive(Default)]
 pub struct Welcome;
 
 #[derive(Commands)]
+#[commands(uses(LookCommand))]
 pub enum WelcomeCommand {}
 
 impl Component for Welcome {
     type Command = WelcomeCommand;
 
     fn view(&self) -> Element<WelcomeCommand> {
-        col![text(t!("welcome-about")), text(t!("welcome-switches"))]
+        col![text(t!("welcome-about")), text(t!("welcome-code")), text(t!("welcome-switches")),]
     }
 
     fn run(&mut self, command: WelcomeCommand, _cx: &mut Cx<Welcome>) {

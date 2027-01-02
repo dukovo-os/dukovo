@@ -13,3 +13,6 @@ walks-good-letter = G
 walks-went = { $good } of { $all } walks were long enough.
 walks-show = Show Page
 walks-copy-as-text = Copy as Text
+walks-see-all = See all
+walks-latest = The latest walks
+walks-turn = Show a Walk

@@ -19,6 +19,7 @@ use file_work::is_in;
 use crate::computer::{self, Outcome};
 use crate::look::{Face, press};
 use crate::store::Store;
+use crate::whole::Changing;
 
 /// How long the copies are kept.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,6 +142,7 @@ impl Commands for CopiesCommand {
 
 /// The line.
 pub(super) struct Copies {
+    store: Shared<Store>,
     file: PathBuf,
     elevate: PathBuf,
     home: String,
@@ -156,10 +158,11 @@ fn read(file: &Path) -> Result<Settings, String> {
 }
 
 impl Copies {
-    pub(super) fn new(store: &Shared<Store>) -> Copies {
-        let store = store.get();
+    pub(super) fn new(shared: &Shared<Store>) -> Copies {
+        let store = shared.get();
         let computer = store.computer();
         Copies {
+            store: shared.clone(),
             file: computer.snap.clone(),
             elevate: computer.elevate.clone(),
             home: store.home().to_string_lossy().into_owned(),
@@ -232,7 +235,13 @@ impl Component for Copies {
             CopiesCommand::Keep(Keeps(term)) => {
                 (self.asks, self.is_busy) = (false, true);
                 let elevate = self.elevate.clone();
-                let ask = move || computer::as_administrator(&elevate, &term.command());
+                let [.., days, _, weeks] = term.command();
+                let sets = [("copies.daily", days), ("copies.weekly", weeks)];
+                let sets = sets.map(|(key, to)| (key.to_owned(), to));
+                let changing = Changing::by_administrator(&self.store.get(), sets);
+                let ask = move || {
+                    changing.made_by(|| computer::as_administrator(&elevate, &term.command()))
+                };
                 cx.spawn_blocking(ask, CopiesCommand::Kept);
             }
             CopiesCommand::Kept(outcome) => {

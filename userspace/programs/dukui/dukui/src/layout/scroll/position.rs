@@ -7,6 +7,7 @@
 use std::rc::Rc;
 use std::time::Duration;
 
+use crate::Text;
 use crate::command::{Commands, Route};
 use crate::element::Act;
 use crate::layout::{Size, Vector};
@@ -160,6 +161,8 @@ impl Told {
 pub(crate) struct ScrollOptions {
     pub(crate) on_scroll: Option<Rc<dyn Fn(ScrollPosition) -> Act>>,
     pub(crate) anchor: Option<Edge>,
+    /// What a list says of this many items that came at the end it follows.
+    pub(crate) tells_new: Option<Rc<dyn Fn(usize) -> Text>>,
     pub(crate) snap: Option<Snap>,
     /// Whether content lower than the scroll is laid out as high as it.
     pub(crate) fills: bool,

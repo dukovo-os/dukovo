@@ -27,6 +27,7 @@ pub use crate::consent::Button;
 
 /// What the title says after the window's name.
 const SAID: &str = " is not answering";
+const PAUSED: &str = " is paused";
 
 /// The box's width, in points as all lengths here: they grow with the text.
 const WIDTH: i32 = 418;
@@ -60,12 +61,21 @@ const OVER: i32 = 9;
 pub struct Said<'a> {
     /// The window's name.
     pub name: &'a str,
+    /// Whether its program was paused, and does not answer for that.
+    pub paused: bool,
     /// What the person can do.
     pub what: &'a str,
     /// How long the program has not answered: a quiet line.
     pub since: &'a str,
     /// The buttons, the default first.
     pub buttons: &'a [Button<'a>],
+}
+
+impl Said<'_> {
+    /// What the title says after the window's name.
+    pub fn title(&self) -> &'static str {
+        if self.paused { PAUSED } else { SAID }
+    }
 }
 
 /// What of the box can be pressed or has the keyboard.
@@ -179,9 +189,9 @@ pub fn place(theme: &Theme, letters: &dyn Letters, said: &Said<'_>) -> Placed {
 fn draw_frame(set: Set<'_>, said: &Said<'_>, placed: &Placed, hot: bool, canvas: &mut Canvas<'_>) {
     let (theme, letters) = (set.theme, set.letters);
     let face = theme.text.title_face();
-    let room = title_before_close(theme, &placed.frame).w - letters.width(face, SAID);
+    let room = title_before_close(theme, &placed.frame).w - letters.width(face, said.title());
     let name = fitted(letters, face, room, said.name).unwrap_or_default();
-    let title = format!("{name}{SAID}");
+    let title = format!("{name}{}", said.title());
     let look = Look {
         title: title.trim_start(),
         acting: None,
@@ -194,6 +204,7 @@ fn draw_frame(set: Set<'_>, said: &Said<'_>, placed: &Placed, hot: bool, canvas:
         kept: false,
         lit: LitButtons::on(hot.then_some(layout::Button::Close)),
         pressed: None,
+        tabs: None,
     };
     let sign = |canvas: &mut Canvas<'_>, at| {
         consent::icons::draw(canvas, theme, Icon::Warning, at);
@@ -254,6 +265,7 @@ mod tests {
 
     const SAID: Said<'static> = Said {
         name: "Rubble Rebound",
+        paused: false,
         what: "You can wait, or end it. Unsaved work in it is lost.",
         since: "It has not answered for 12 seconds.",
         buttons: &BUTTONS,

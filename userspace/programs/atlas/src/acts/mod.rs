@@ -31,6 +31,11 @@ use crate::history::Along;
 use crate::searching::SearchField;
 use crate::window::Atlas;
 
+/// Atlas's page of the settings.
+const SETTINGS_PAGE: &str = "atlas";
+/// The page of the manual with everything Atlas does.
+const MANUAL: &str = "atlas(1)";
+
 impl Atlas {
     /// Does `does`, about `about`.
     pub(crate) fn act(&mut self, does: Does, about: &About, cx: &mut Cx<Atlas>) {
@@ -188,14 +193,13 @@ impl Atlas {
             Does::EarlierVersions => self.earlier_versions(about, cx),
             Does::Properties => self.properties(about, cx),
             Does::FolderProperties => self.folder_properties(cx),
-            Does::EditMenu => self.edit_menu(cx),
+            Does::EditMenu | Does::Settings => cx.open_settings(SETTINGS_PAGE),
             Does::ShowWork => self.show_work(cx),
-            Does::Settings => self.settings(cx),
             Does::EveryKey => {
                 cx.open_window(EveryKey::window());
             }
             Does::FindCommand => cx.show_palette(),
-            Does::Handbook => self.handbook(cx),
+            Does::Handbook => cx.open_manual(MANUAL),
         }
     }
 }

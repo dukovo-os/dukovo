@@ -1,0 +1,201 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+#
+# What an AI client may do with each setting: its page, its name and its
+# class (settings/src/ai.rs says what the classes are). One "for everyone" is
+# the computer's, and a change of it has the system's trusted prompt. Before a
+# line here changes, think of who loses by it.
+display: display/screens: Read
+display: display/brightness: Read
+display: display/night-light: Read
+display: tint.on: Change
+display: tint.warmth: Change
+notifications: notifications/notifications: Read
+clipboard: clipboard.history: Change
+clipboard: clipboard.hours: Change
+power: power/power: Read
+power: session.lock_after: Never
+power: session.lock_on_lid: Never
+power: power.screen-off: Ask, for everyone
+power: power.screen-off-on-battery: Ask, for everyone
+power: power.sleep: Ask, for everyone
+power: power.sleep-on-battery: Ask, for everyone
+power: power.lid-close: Ask, for everyone
+power: power.lid-close-on-battery: Ask, for everyone
+power: power.power-button: Ask, for everyone
+power: power.battery-critical-does: Ask, for everyone
+storage: storage/storage: Read
+storage: trash.days: Change
+storage: storage/copies: Read
+storage: copies.daily: Ask, for everyone
+storage: copies.weekly: Ask, for everyone
+developers: developers/developers: Never
+wallpaper: wallpaper/pictures: Read, read when asked
+wallpaper: wallpaper.fit: Change
+wallpaper: wallpaper.match_theme: Change
+wallpaper: wallpaper/screens: Read
+wallpaper: wallpaper/slides: Read
+colors: look.theme: Change
+colors: colors/theme-hours: Read
+colors: look.light_from: Change
+colors: look.dark_from: Change
+colors: look.color: Change
+colors: look.intensity: Change
+colors: look.transparency: Change
+colors: look.size: Change
+colors: look.motion: Change
+desktop: icons.show: Change
+desktop: icons.files: Change
+desktop: icons.drives: Change
+desktop: desktop/desktop-shown: Read
+desktop: icons.computer: Change
+desktop: icons.home: Change
+desktop: icons.trash: Change
+desktop: icons.size: Change
+desktop: desktop/desktop-order: Read
+desktop: icons.grid: Change
+desktop: icons.arrange: Change
+desktop: icons.one_press: Change
+desktop: icons.screens: Change
+desktop: windows.desktops_together: Change
+desktop: windows.keep_desktops: Change
+desktop: windows.corner: Change
+desktop: taskbar.show_desktop: Change
+desktop: taskbar.look_through: Change
+taskbar: taskbar.edge: Change
+taskbar: taskbar.size: Change
+taskbar: taskbar.transparency: Change
+taskbar: taskbar.locked: Change
+taskbar: taskbar.hide: Change
+taskbar: taskbar.screens: Change
+taskbar: taskbar.windows: Change
+taskbar: taskbar.labels: Change
+taskbar: taskbar.desktops_button: Change
+taskbar: previews.show: Change
+taskbar: previews.size: Change
+taskbar: previews.wait_ms: Change
+taskbar: previews.peek: Change
+taskbar: taskbar/icons: Read
+taskbar: taskbar.date: Change
+taskbar: taskbar.seconds: Change
+taskbar: taskbar.battery_percent: Change
+super-menu: super_menu.show_pinned: Change
+super-menu: super_menu.show_recent: Change
+super-menu: super_menu.show_all: Change
+super-menu: super_menu.show_person: Change
+super-menu: super_menu.power_button: Change
+super-menu: super-menu/places: Read
+layouts: windows.snap_bar: Change
+layouts: windows.picker: Change
+layouts: windows.assist: Change
+layouts: windows.groups: Change
+layouts: windows.shake: Change
+layouts: switcher.desktops: Change
+layouts: switcher.screens: Change
+layouts: switcher.minimized: Change
+layouts: spread.minimized: Change
+layouts: spread.titles: Change
+mouse: pointer.speed: Change
+mouse: pointer.double_click_ms: Change
+mouse: pointer.size: Change
+mouse: pointer.color: Change
+mouse: pointer.main_button: Change
+mouse: pointer.locate: Change
+mouse: pointer.middle_click_paste: Change
+mouse: touchpad.enabled: Change
+mouse: touchpad.speed: Change
+mouse: touchpad.scroll_speed: Change
+mouse: touchpad.tap: Change
+mouse: touchpad.natural_scroll: Change
+mouse: touchpad.gestures: Change
+mouse: touchpad.palm: Change
+mouse: touchpad.click: Change
+mouse: trackpoint.speed: Change
+mouse: trackpoint.middle_scroll: Change
+keyboard: keyboard/layout: Read, read when asked
+keyboard: keyboard.layout: Ask, for everyone, read when asked
+keyboard: keyboard.repeat_delay_ms: Change
+keyboard: keyboard.repeat_rate: Change
+keyboard: keyboard/try: Read
+keyboard: keyboard/keys: Read
+shortcuts: shortcuts/shortcuts: Read
+drives: drives.stick: Change
+drives: drives.phone: Change
+drives: drives.disc: Change
+drives: drives/drives: Read
+shared-folders: shared-folders/shared: Read
+atlas: atlas/open-at: Read
+atlas: new_in: Change
+atlas: icons.one_press: Change
+atlas: tab_row: Change
+atlas: ask_trash: Change
+atlas: view.default: Change
+atlas: view.same: Change
+atlas: folders_first: Change
+atlas: endings: Change
+atlas: hidden: Change
+atlas: folder_sizes: Change
+atlas: pictures: Change
+atlas: check_boxes: Change
+atlas: units: Change
+atlas: atlas/views: Read
+atlas: atlas/lists: Read
+installed-apps: installed-apps/installed-apps: Never
+default-apps: default-apps/default-apps: Read
+documents: saving.how: Change
+documents: saving.when_leaving: Change
+documents: versions.keep: Change
+documents: versions.percent: Change
+documents: documents/documents-kept: Read
+documents: paper: Change
+startup-apps: startup-apps/startup-apps: Never
+startup-apps: session.open_again: Never
+added-by-you: added-by-you/own-programs: Never
+screen-capture: screen-capture/picture-folder: Read
+screen-capture: picture_as_last: Change
+screen-capture: picture_stays: Change
+screen-capture: picture_shadow: Change
+screen-capture: picture_pointer: Change
+search: search.files: Change
+search: search.inside: Change
+search: search.remember: Change
+search: search.battery: Change
+search: search/index: Read
+date-and-time: date-and-time/time-zone: Read, read when asked
+date-and-time: region.hours: Change, read when asked
+date-and-time: region.date: Change, read when asked
+date-and-time: region.first_day: Change, read when asked
+date-and-time: time.zone: Ask, for everyone, read when asked
+date-and-time: time.automatic: Ask, for everyone, read when asked
+date-and-time: taskbar.date: Change
+date-and-time: taskbar.seconds: Change
+overview: overview/promises: Never
+overview: overview/open-points: Never
+overview: overview/remembers: Never
+permissions: permissions/permissions: Never
+ai-assistants: ai-assistants/ai-assistants: Never
+security-check: security-check/points: Never
+accessibility: look.size: Change, read when asked
+accessibility: look.theme: Change, read when asked
+accessibility: look.transparency: Change, read when asked
+accessibility: look.motion: Change, read when asked
+accessibility: look.time: Change, read when asked
+accessibility: look.cursor: Change, read when asked
+accessibility: colors.filter: Change, read when asked
+accessibility: colors.strength: Change, read when asked
+accessibility: magnifier.on: Change, read when asked
+accessibility: accessibility/magnifier: Read, read when asked
+accessibility: magnifier.percent: Change, read when asked
+accessibility: magnifier.shape: Change, read when asked
+accessibility: magnifier.pointer: Change, read when asked
+accessibility: accessibility/reader: Read, read when asked
+accessibility: reader.mark: Change, read when asked
+accessibility: reader.voice: Ask, for everyone, read when asked
+accessibility: reader.rate: Ask, for everyone, read when asked
+accessibility: keyboard.sticky_keys: Ask, read when asked
+accessibility: keyboard.slow_keys: Ask, read when asked
+accessibility: keyboard.slow_keys_delay_ms: Ask, read when asked
+accessibility: keyboard.mouse_keys: Ask, read when asked
+accessibility: accessibility/mouse-keys: Read
+accessibility: keyboard.mouse_keys_speed: Change, read when asked
+accessibility: keyboard.mouse_keys_ramp_ms: Change, read when asked

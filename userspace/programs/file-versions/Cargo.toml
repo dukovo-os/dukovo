@@ -23,6 +23,8 @@ toml = { version = "0.9", default-features = false, features = ["parse", "serde"
 
 [dev-dependencies]
 file-job = { path = "../file-job" }
+# The Text editor's schema of snap.toml, held to the reader here.
+text-checks = { path = "../text/checks", features = ["testing"] }
 
 [lints]
 workspace = true

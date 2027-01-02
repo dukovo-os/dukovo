@@ -1,0 +1,56 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# System monitor and Help on a machine in the lab, each started by its name in
+# `desktop`, on the machine's own card, keyboard and screen. System monitor
+# reads this machine's own sensors, disks and cards, which QEMU has few of.
+# Ctrl+W closes each window, and with it the desktop ends: a program that
+# could not start has ended by then, with another status. What needs someone
+# to press a button is the boot tests': system-monitor and help.
+about = "System monitor and Help, the system's own, run in the desktop on the machine's card and keyboard, and each ends with its window. Check two screenshots by hand: system-monitor has a sentence at the top, a tile with a number for the processor, the memory, the disk, the network and the heat, or says what the machine does not give, and the ten programs that use most; help has the manual page of monitor and the contents beside it"
+time = "5m"
+
+[[step]]
+screen = "Name:"
+[[step]]
+type = "lab\n"
+[[step]]
+screen = "Password:"
+[[step]]
+type = "{password}\n"
+[[step]]
+serial = "authd: lab signed in on pts/"
+# The words after the command are written so that the typed line does not
+# hold what the screen is read for.
+[[step]]
+type = "desktop monitor; echo \"desktop ended\"\": $?\"\n"
+[[step]]
+serial = "consoled: the screens are lent to another program"
+# The window shows a moment after the desktop has the screens, and the
+# sentence needs three seconds of looks.
+[[step]]
+wait = "15s"
+[[step]]
+screenshot = "system-monitor"
+[[step]]
+keys = ["ctrl-w"]
+[[step]]
+screen = "desktop ended: 0"
+
+# The shell has a `help` of its own, so the program is started by its path.
+[[step]]
+type = "desktop /system/commands/help '--page=monitor(1)'; echo \"and again\"\": $?\"\n"
+[[step]]
+serial = "consoled: the screens are lent to another program"
+[[step]]
+wait = "10s"
+[[step]]
+screenshot = "help"
+[[step]]
+keys = ["ctrl-w"]
+[[step]]
+screen = "and again: 0"
+[[step]]
+type = "exit\n"
+[[step]]
+serial = "authd: lab signed out on pts/"

@@ -5,11 +5,12 @@
 //! that fills as work is done, a bar that sweeps while the end is not
 //! known, and a small ring for a row or a button (section 12).
 //!
-//! A busy bar's shine and a ring's arc are motions for the render thread
-//! (`AnyWidget::loops`), meant to run when the person reduces motion too,
-//! since they show that work is going on. Nothing moves them yet
-//! (docs/deferred.md), so they are drawn at the start of their round,
-//! which is also what a golden image shows.
+//! A busy bar's shine and a ring move by the window's clock, a step at a
+//! time, and stand at the start of their round until it first reaches them,
+//! as a golden image shows them. The shine goes on for a person who has less
+//! motion, since it shows that work is going on, and a ring stands. The
+//! shine is a motion for the render thread too (`AnyWidget::loops`), which
+//! moves none of them so far (docs/deferred.md).
 
 use std::any::Any;
 use std::rc::Rc;
@@ -30,6 +31,7 @@ use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, Loop, PaintCx,
     UpdateCx,
 };
+use crate::window_tree::env::Direction;
 
 /// How wide a bar is when its parent does not say: the spec's 150 px
 /// field width.
@@ -41,8 +43,12 @@ const RING: f64 = 16.0;
 /// How long a round of a busy bar's sweep takes.
 const SWEEP: Duration = Duration::from_millis(1400);
 
-/// How long a turn of the ring takes.
-const TURN: Duration = Duration::from_millis(900);
+/// How long the shine stays where it is before it is drawn farther on.
+const SWEEP_STEP: Duration = Duration::from_millis(33);
+
+/// How many steps a turn has that [`Turning`] draws, and how long each shows.
+const STEPS: u32 = 12;
+const STEP: Duration = Duration::from_millis(75);
 
 /// What a bar shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -105,23 +111,37 @@ impl ElementKind for Bar {
     }
 
     fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
-        Box::new(self.clone())
+        let bar = self.clone();
+        Box::new(BarWidget { bar, turning: None, sweeping: None, is_still: false })
     }
 }
 
-impl AnyWidget for Bar {
+/// A bar or a ring on the screen.
+struct BarWidget {
+    bar: Bar,
+    /// How far a ring has turned; none until the window's clock first
+    /// reached it.
+    turning: Option<Turning>,
+    /// How far a busy bar's shine has swept; none as for `turning`.
+    sweeping: Option<Sweeping>,
+    /// Whether the person has less motion, for whom the ring stands.
+    is_still: bool,
+}
+
+impl AnyWidget for BarWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         let Some(next) = element.downcast_ref::<Bar>() else { return };
-        if next.0 != self.0 {
+        if next.0 != self.bar.0 {
             cx.repaint();
             cx.accessibility_changed();
         }
-        *self = next.clone();
+        self.bar = next.clone();
     }
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
-        match self.0 {
+        self.is_still = cx.env().reduce_motion;
+        match self.bar.0 {
             Shows::Ring => room.fit(Size::new(RING, RING)),
             Shows::Fraction(..) | Shows::Busy => {
                 room.fit(Size::new(BAR_WIDTH, cx.token_size("control-size.progress")))
@@ -131,8 +151,10 @@ impl AnyWidget for Bar {
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let bounds = cx.bounds();
-        match self.0 {
-            Shows::Ring => paint_ring(cx, painter, bounds, 0.0),
+        match self.bar.0 {
+            Shows::Ring => {
+                paint_ring(cx, painter, bounds, self.turning.map_or(0.0, Turning::turned));
+            }
             Shows::Fraction(fraction, paused) => {
                 paint_track(cx, painter, bounds);
                 let width = ((bounds.width() - 2.0) * fraction).round();
@@ -147,32 +169,52 @@ impl AnyWidget for Bar {
             }
             Shows::Busy => {
                 paint_track(cx, painter, bounds);
-                let sweep = Bar::sweep(bounds);
+                let mut sweep = Bar::sweep(bounds, self.sweeping.map_or(0.0, Sweeping::part));
+                if cx.direction() == Direction::RightToLeft {
+                    sweep.origin.x = bounds.left() + bounds.right() - sweep.right();
+                }
                 painter.clip(&inside(cx, bounds), |painter| paint_shine(cx, painter, sweep));
             }
         }
     }
 
     fn loops(&self, bounds: Rect) -> Vec<Loop> {
-        match self.0 {
-            Shows::Fraction(..) => Vec::new(),
+        match self.bar.0 {
+            // A ring turns by the window's clock alone.
+            Shows::Fraction(..) | Shows::Ring => Vec::new(),
             Shows::Busy => vec![Loop {
-                part: Bar::sweep(bounds),
+                part: Bar::sweep(bounds, 0.0),
                 property: Property::X,
-                from: bounds.left() - Bar::sweep(bounds).width(),
+                from: bounds.left() - Bar::sweep(bounds, 0.0).width(),
                 to: bounds.right(),
                 period: SWEEP,
                 while_reduced: true,
             }],
-            Shows::Ring => vec![Loop {
-                part: bounds,
-                property: Property::Rotation,
-                from: 0.0,
-                to: std::f64::consts::TAU,
-                period: TURN,
-                while_reduced: true,
-            }],
         }
+    }
+
+    fn wants_window(&self) -> bool {
+        matches!(self.bar.0, Shows::Ring | Shows::Busy)
+    }
+
+    fn due(&self) -> Option<Duration> {
+        match self.bar.0 {
+            Shows::Busy => Some(self.sweeping.map_or(Duration::ZERO, Sweeping::due)),
+            Shows::Ring if !self.is_still => {
+                Some(self.turning.map_or(Duration::ZERO, Turning::due))
+            }
+            Shows::Ring | Shows::Fraction(..) => None,
+        }
+    }
+
+    fn tick(&mut self, now: Duration) -> bool {
+        if self.bar.0 == Shows::Busy {
+            let begun = self.sweeping.map_or(now, |sweeping| sweeping.begun);
+            return self.sweeping.replace(Sweeping { begun, now }).is_some();
+        }
+        let has_begun = self.turning.is_some();
+        self.turning.get_or_insert_with(|| Turning::from(now)).tick(now);
+        has_begun
     }
 
     fn event(&mut self, _cx: &mut EventCx<'_>, _event: &Event) -> Handled {
@@ -181,7 +223,7 @@ impl AnyWidget for Bar {
 
     fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
         node.set_role(Role::ProgressBar);
-        match self.0 {
+        match self.bar.0 {
             Shows::Fraction(fraction, _) => node.set_value(fraction, 0.0..=1.0),
             Shows::Busy | Shows::Ring => node.set_state(State::Busy),
         }
@@ -189,14 +231,38 @@ impl AnyWidget for Bar {
 }
 
 impl Bar {
-    /// The shine of a busy bar at the start of its round: 28 percent of the
-    /// bar, from 30 percent of it.
-    fn sweep(bounds: Rect) -> Rect {
+    /// The shine of a busy bar that is `part` of its round on: 28 percent of
+    /// the bar, from 30 percent of it at the start, which goes out at one end
+    /// and comes in at the other.
+    fn sweep(bounds: Rect, part: f64) -> Rect {
         let width = (bounds.width() * 0.28).round();
+        let round = bounds.width() + width;
+        let left = (bounds.width() * 0.3 + width + part * round) % round.max(1.0) - width;
         Rect::new(
-            Point::new(bounds.left() + (bounds.width() * 0.3).round(), bounds.top() + 1.0),
+            Point::new(bounds.left() + left.round(), bounds.top() + 1.0),
             Size::new(width, bounds.height() - 2.0),
         )
+    }
+}
+
+/// How far a busy bar's shine has swept.
+#[derive(Clone, Copy, Debug)]
+struct Sweeping {
+    /// When the window's clock first reached the bar.
+    begun: Duration,
+    /// When the shine was last moved.
+    now: Duration,
+}
+
+impl Sweeping {
+    /// The part of its round that the shine is on.
+    fn part(self) -> f64 {
+        let on = self.now.saturating_sub(self.begun).as_secs_f64();
+        on % SWEEP.as_secs_f64() / SWEEP.as_secs_f64()
+    }
+
+    fn due(self) -> Duration {
+        self.now.saturating_add(SWEEP_STEP)
     }
 }
 
@@ -261,6 +327,39 @@ fn paint_shine(cx: &PaintCx<'_>, painter: &mut Painter<'_>, sweep: Rect) {
         [(0.0, clear), (0.35, soft), (0.5, edge), (0.65, soft), (1.0, clear)],
     );
     painter.fill(&sweep, gradient);
+}
+
+/// A ring that a widget turns by its own `due` and `tick`: a twelfth of a
+/// turn at a time, which reads as turning and draws only so often.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Turning {
+    /// How many twelfths of a turn it is on.
+    steps: u32,
+    /// When it goes on.
+    next: Duration,
+}
+
+impl Turning {
+    /// The part of a whole turn it is on, for [`paint_ring`].
+    pub(crate) fn turned(self) -> f64 {
+        f64::from(self.steps) / f64::from(STEPS)
+    }
+
+    pub(crate) fn due(self) -> Duration {
+        self.next
+    }
+
+    /// One that stands at the start of its turn after its first tick, which
+    /// is `now`.
+    fn from(now: Duration) -> Turning {
+        Turning { steps: STEPS - 1, next: now }
+    }
+
+    /// Turns it on by a step, once it is due.
+    pub(crate) fn tick(&mut self, now: Duration) {
+        self.steps = (self.steps + 1) % STEPS;
+        self.next = now.saturating_add(STEP);
+    }
 }
 
 /// The ring: a faint circle and a quarter of it in the accent, `turned`

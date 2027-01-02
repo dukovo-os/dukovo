@@ -175,6 +175,7 @@ fn asked(tier: Tier) -> &'static str {
         Tier::Warning => "Each app, once, with a warning",
         Tier::Admin => "An administrator",
         Tier::Always => "No, and each person can turn it off",
+        Tier::AtUse => "Each app, as it wants to use it",
     }
 }
 

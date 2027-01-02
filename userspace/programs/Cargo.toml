@@ -14,7 +14,7 @@ resolver = "3"
 # members of the workspace. The SDK's samples are projects of their own,
 # which `dukovo new --from` copies.
 exclude = ["patched", "sdk/samples"]
-members = ["accounts", "acl", "actions", "actionsd", "aids", "app-icon", "atlas", "audio", "authenticode", "bundle-feed", "catalog-repo", "consent", "consoled", "desktop-keys", "desktop-reader", "desktopd", "disk", "display", "display-pattern", "display-test", "dkv", "docd", "dukui/dukui", "dukui/dukui-actions-protocol", "dukui/dukui-driver", "dukui/dukui-gallery", "dukui/dukui-host", "dukui/dukui-macros", "dukui/dukui-notes", "dukui/dukui-pdf", "dukui/dukui-platform", "dukui/dukui-render", "dukui/dukui-speed", "dukui/dukui-test", "dukui/dukui-text", "dukui/dukui-tokens", "dukui/dukui-tool", "dukui/wire-times", "file-inside", "file-job", "file-kit", "file-types", "file-versions", "file-work", "file-worker", "findd", "finding", "folder-server", "font-index", "fuse-test", "git-https-test", "input", "inputd", "installer", "kerberos", "key-server", "keymap", "launchers", "linuxd", "luks", "manifest", "mcp", "monitoring-test", "netproto", "netservices-test", "nfs", "nfsd", "notifications", "nukesh", "phone-files", "reading", "remote-files", "report-test", "root-encryption", "screen-check", "screen-colors", "screen-loan", "sdk/app-build", "sdk/app-watch", "sdk/dev-pages", "sdk/dukovo", "sdk/examples", "sdk/preview", "sdk/sdk-index", "sdk/test-machine", "sdk/trace-model", "sdk/trace-told", "sdk/trace-view", "sdk/window-parts", "session-screens", "sessiond", "settings", "settings-file", "sftp", "slots", "smb", "smbd", "spark-api", "sqlite-test", "ssh-agent", "sshd", "std-test", "supplies", "sysapi", "system-release", "systools", "terminal", "tls-test", "touchpad", "tpm2", "tuf", "uninstall", "unlock-root", "window-frame", "window-pointers", "window-protocols", "window-test", "windowd"]
+members = ["accounts", "acl", "actions", "actionsd", "aids", "app-icon", "atlas", "audio", "authenticode", "bundle-feed", "catalog-repo", "code-parser", "code-test", "coded", "consent", "consoled", "desktop-keys", "desktop-reader", "desktopd", "disk", "display", "display-pattern", "display-test", "dkv", "docd", "dukui/dukui", "dukui/dukui-actions-protocol", "dukui/dukui-code", "dukui/dukui-code-protocol", "dukui/dukui-driver", "dukui/dukui-gallery", "dukui/dukui-host", "dukui/dukui-macros", "dukui/dukui-notes", "dukui/dukui-pdf", "dukui/dukui-platform", "dukui/dukui-render", "dukui/dukui-shared", "dukui/dukui-speed", "dukui/dukui-test", "dukui/dukui-text", "dukui/dukui-tokens", "dukui/dukui-tool", "dukui/wire-times", "file-inside", "file-job", "file-kit", "file-types", "file-versions", "file-work", "file-worker", "findd", "finding", "folder-server", "font-index", "function-names", "fuse-test", "git-https-test", "help", "help-pack", "input", "inputd", "installer", "kerberos", "key-server", "keymap", "launchers", "linuxd", "luks", "manifest", "mcp", "monitor", "monitoring-test", "netproto", "netservices-test", "nfs", "nfsd", "notifications", "nukesh", "phone-files", "processes", "reading", "remote-files", "report-test", "root-encryption", "screen-check", "screen-colors", "screen-loan", "sdk/app-build", "sdk/app-watch", "sdk/dev-pages", "sdk/dukovo", "sdk/examples", "sdk/preview", "sdk/sdk-index", "sdk/test-machine", "sdk/trace-model", "sdk/trace-told", "sdk/trace-view", "sdk/window-parts", "session-screens", "sessiond", "settings", "settings-file", "sftp", "slots", "smb", "smbd", "spark-api", "sqlite-test", "ssh-agent", "sshd", "std-test", "supplies", "sysapi", "system-release", "systools", "terminal", "text/app", "text/checks", "tls-test", "touchpad", "tpm2", "tuf", "uninstall", "unlock-root", "web-picture", "window-frame", "window-pointers", "window-protocols", "window-test", "windowd"]
 
 [workspace.package]
 # Keep in step with the root Cargo.toml (a unit test of ob checks it).
@@ -103,6 +103,12 @@ usvg = { path = "patched/usvg-0.50.0" }
 vello_common = { path = "patched/vello_common-0.5.0" }
 vello_cpu = { path = "patched/vello_cpu-0.5.0" }
 
+# A backtrace names each function and its line, and a debugger knows no
+# variable: with those the largest test program takes over a GiB, more than
+# reportd(8) reads of a file, and its tests read their own program.
+[profile.dev]
+debug = "line-tables-only"
+
 # `ob image` packs Rescue's files with zstd (ADR 0939): minutes in a debug
 # build, which the host's system-release is.
 [profile.dev.package.zstd-sys]
@@ -120,8 +126,17 @@ opt-level = 2
 opt-level = 2
 
 [profile.release]
-# Symbols stay, so that backtraces name functions; debug info goes.
+# Symbols stay, so that backtraces name functions; debug info goes. In the
+# system's image, `ob` packs the functions' names small (ADR 1359).
 strip = "debuginfo"
+# Each crate is compiled as one unit: of what several units would each have a
+# copy, there is one, which is an eighth of a large program (ADR 1359).
+codegen-units = 1
+
+# Not this one: most of the commands are in it, and compiled as one unit it alone
+# keeps the build waiting for minutes, for 0.5% of the boot archive.
+[profile.release.package.systools]
+codegen-units = 16
 
 # unlock-root, for a release. Every installed system keeps it in memory, in
 # the startup archive (ADR 0978), whether its disk is encrypted or not: built

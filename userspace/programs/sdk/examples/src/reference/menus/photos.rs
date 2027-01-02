@@ -24,6 +24,8 @@ struct Viewer {
     captions: bool,
     order: PhotoOrder,
     actual_size: bool,
+    /// How large the photos show, in percent.
+    zoom: u32,
     /// The names of the person's albums.
     albums: Vec<String>,
     /// Which of them is shown.
@@ -31,7 +33,7 @@ struct Viewer {
 }
 
 fn viewer() -> Viewer {
-    Viewer { albums: vec!["Porto".to_owned(), "Garden".to_owned()], ..Viewer::default() }
+    Viewer { albums: vec!["Porto".to_owned(), "Garden".to_owned()], zoom: 100, ..Viewer::default() }
 }
 
 #[derive(Commands)]
@@ -53,6 +55,9 @@ enum ViewerCommand {
     /// Shows an album, by its place in the list.
     #[command(view)]
     Album(u32),
+    /// Sets how large the photos show.
+    #[command(view)]
+    Zoom(u32),
     /// Removes the last photo.
     Remove,
 }
@@ -79,6 +84,7 @@ impl Component for Viewer {
             ViewerCommand::Fit => self.actual_size = false,
             ViewerCommand::ActualSize => self.actual_size = true,
             ViewerCommand::Album(album) => self.album = album,
+            ViewerCommand::Zoom(zoom) => self.zoom = zoom,
             ViewerCommand::Remove => self.photos = self.photos.saturating_sub(1),
         }
     }
@@ -95,6 +101,7 @@ impl Viewer {
                 check_item(self.captions, ViewerCommand::Captions),
                 separator(),
                 self.sizes(),
+                self.zoom_item(),
                 separator(),
                 self.album_items(),
             ],
@@ -121,6 +128,13 @@ impl Viewer {
         ]
     }
     // ANCHOR_END: radio_item
+
+    // ANCHOR: slider_item
+    /// A number that is set by eye. The command's message labels the line.
+    fn zoom_item(&self) -> Entry<ViewerCommand> {
+        slider_item(self.zoom, 25..=400, ViewerCommand::Zoom)
+    }
+    // ANCHOR_END: slider_item
 
     // ANCHOR: radio_items_of
     /// The albums are known only while the app runs.

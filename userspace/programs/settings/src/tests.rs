@@ -16,8 +16,9 @@ use std::time::{Duration, Instant};
 
 use dukui::access::{Action, Role};
 use dukui::clipboard::ClipboardData;
-use dukui::prelude::{Scheme, Vector};
-use dukui::testing::{Direction, Ending, TestApp, Variants};
+use dukui::prelude::{DateTime, Scheme, Vector};
+use dukui::testing::{AdministratorQuestion, Direction, Ending, TestApp, Variants};
+use dukui::{AdministratorPlan, NotAdministered};
 use launchers::Launcher;
 use launchers::own::Own;
 use launchers::run::Command;
@@ -28,16 +29,26 @@ use notifications::{
 use serde_json::{Value, json};
 use settings_file::before::Kept;
 
+mod ai_assistants;
 mod defaults;
 mod documents;
 mod drives;
+mod help;
+mod home;
+mod installed;
+mod names;
+mod overview;
+mod permissions;
+mod screen_capture;
 mod search;
+mod security_check;
 mod shared;
 mod storage;
 
 use crate::app;
 use crate::computer::tests::program;
 use crate::key::{Files, Key};
+use crate::pages::PAGES;
 use crate::window::WindowCommand;
 
 /// A folder with the files of a test, which goes with it.
@@ -88,6 +99,24 @@ impl Folder {
     }
 }
 
+/// A further state of a page: its usual one is the picture that a person looks
+/// at, and this is kept as a checksum.
+const FURTHER: Variants = Variants::DEFAULT.as_checksums();
+
+/// The pictures of the machine of [`Stage::on_machine`].
+const WALLPAPERS: [&str; 6] = ["twilight", "daybreak", "aurora", "ember", "ridgeline", "tide"];
+
+/// Opens the group of the page called `page`, if the tree has it closed.
+fn reveal(app: &mut TestApp, page: &str) {
+    if app.has(Role::TreeItem, page) {
+        return;
+    }
+    let found = PAGES.iter().find(|its| (its.title)().in_english() == page);
+    let group = found.expect("a page of this name").group.title().in_english();
+    app.click(Role::TreeItem, &group);
+    app.settle();
+}
+
 struct Stage {
     app: TestApp,
     folder: Folder,
@@ -105,6 +134,7 @@ impl Stage {
         app.settle();
         // The window opens on the page used last, which the tests of the
         // frame take to be the taskbar's.
+        reveal(&mut app, "Taskbar");
         app.click(Role::TreeItem, "Taskbar");
         app.settle();
         let mut app = app.restarted(Ending::Quit, crate::app(folder.files(), false));
@@ -119,8 +149,7 @@ impl Stage {
         let folder = Folder::with(desktop, "");
         let paths = folder.files().computer;
         fs::create_dir_all(&paths.wallpapers).unwrap();
-        let six = ["twilight", "daybreak", "aurora", "ember", "ridgeline", "tide"];
-        for (at, name) in six.iter().enumerate() {
+        for (at, name) in WALLPAPERS.iter().enumerate() {
             let color = format!("#{:02x}3060", 30 + at * 40);
             let svg = format!(
                 r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="9"><rect width="16" height="9" fill="{color}"/></svg>"#
@@ -164,7 +193,8 @@ impl Stage {
     }
 
     fn go(&mut self, page: &str) {
-        // The list of pages is higher than the window, and scrolls.
+        reveal(&mut self.app, page);
+        // The list of pages may be higher than the window, and scrolls.
         let low = |app: &mut TestApp, role, name| {
             let [_, y, _, height] = app.find(role, name).place().unwrap();
             y + height
@@ -399,6 +429,60 @@ fn a_search_finds_a_row_and_goes_to_it() {
 }
 
 #[test]
+fn what_a_search_finds_can_be_changed_right_there() {
+    let mut stage = Stage::new();
+    stage.app.press("Ctrl+F");
+    stage.app.type_text("letters bigger");
+    stage.app.settle();
+    stage.app.snapshot("results");
+    stage.app.check_accessibility();
+    assert!(stage.said().iter().any(|said| said.contains("result")));
+    // A setting that two pages have is there once.
+    stage.app.click(Role::RadioButton, "Larger");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(Key::Windows("look.size")), Some(json!("larger")));
+    // The page stays as it was, and Enter goes to the row.
+    stage.app.click(Role::SearchField, "Search settings");
+    stage.app.press("Enter");
+    stage.app.settle();
+    assert_eq!(stage.app.find(Role::SearchField, "Search settings").value(), "");
+}
+
+#[test]
+fn a_search_shows_each_setting_with_its_control_at_every_width() {
+    let mut stage = Stage::new();
+    stage.app.press("Ctrl+F");
+    stage.app.type_text("pointer");
+    stage.app.settle();
+    stage.app.snapshot("results-many");
+    stage.app.check_accessibility();
+    stage.app.resize(600, 690);
+    stage.app.settle();
+    stage.app.snapshot("results-narrow");
+    stage.app.check_accessibility();
+}
+
+#[test]
+fn a_middle_press_on_a_page_opens_it_in_a_second_window_that_shows_the_same() {
+    let mut stage = Stage::new();
+    stage.go("Accessibility");
+    stage.go("Taskbar");
+    stage.app.middle_click(Role::TreeItem, "Accessibility");
+    stage.app.settle();
+    assert_eq!(stage.app.windows(), 2);
+    assert!(stage.is_on("Taskbar"));
+    let _ = stage.app.window(1);
+    stage.app.expect(Role::Heading, "Accessibility");
+    stage.app.click(Role::CheckBox, "Less motion");
+    stage.app.settle();
+    let _ = stage.app.window(0);
+    stage.go("Accessibility");
+    assert!(stage.app.find(Role::CheckBox, "Less motion").is_checked());
+    stage.app.press("Ctrl+Shift+N");
+    assert_eq!(stage.app.windows(), 3);
+}
+
+#[test]
 fn the_window_opens_on_the_page_used_last() {
     let mut stage = Stage::new();
     stage.go("Super menu");
@@ -416,12 +500,87 @@ fn started_again_with_a_page_the_one_window_goes_to_it() {
     stage.app.settle();
     assert!(stage.is_on("Super menu"));
     assert_eq!(stage.app.windows(), 1);
-    // What is no page leaves the window where it is, and forward.
-    let other = stage.app.test_folder().file("notes", "");
+    // A page that there is not is answered with the first page and a line.
+    let other = stage.app.test_folder().file("backups", "");
     stage.app.open_files([&other]);
-    stage.app.launch_again();
-    assert!(stage.is_on("Super menu"));
+    stage.app.settle();
+    assert!(stage.is_on("Home"));
+    stage.app.expect(Role::Status, "Settings has no page “backups”.");
     assert_eq!(stage.app.windows(), 1);
+    stage.app.open_files([&page]);
+    stage.app.settle();
+    assert!(stage.is_on("Super menu"));
+    stage.app.expect_none(Role::Status, "Settings has no page “backups”.");
+}
+
+/// The line that the window has of what it was opened at and does not have.
+fn lacking(app: &mut TestApp) -> Option<String> {
+    app.settle();
+    let of_us = |text: &String| text.contains("not here") || text.contains("has no");
+    app.names(Role::Status).into_iter().find(of_us)
+}
+
+#[test]
+fn it_opens_at_a_setting_lit_and_with_the_keyboard_also_in_the_window_that_is_there() {
+    let folder = Folder::with("", "");
+    let mut app = TestApp::new(app(folder.files(), false));
+    app.resize(1040, 420);
+    // The first start of the program.
+    app.launch_with(["taskbar", "taskbar-seconds"]);
+    app.settle();
+    // The keyboard's place, and whether all of it is in the window.
+    let focused = |app: &mut TestApp| {
+        let found = app.focused().unwrap();
+        let (name, [_, top, _, height]) = (found.text(), found.place().unwrap());
+        (name, top > 0 && top + height <= 420)
+    };
+    assert_eq!(focused(&mut app), ("Show seconds".to_owned(), true));
+    assert_eq!(lacking(&mut app), None);
+    app.snapshot_in(
+        "opened-at-a-setting",
+        Variants::one(Scheme::Light, 100, Direction::LeftToRight),
+    );
+    // The next one, while its window is there.
+    app.launch_with(["mouse", "pointer-main-button"]);
+    app.settle();
+    assert_eq!(app.windows(), 1);
+    assert_eq!(focused(&mut app), ("Left".to_owned(), true));
+    // An element that the page draws itself, and one of its settings that has
+    // no name on the page.
+    app.launch_with(["accessibility", "reader-rate"]);
+    app.settle();
+    assert!(app.find_containing(Role::Group, "Settings, ").text().ends_with("Accessibility"));
+    assert_eq!(lacking(&mut app), None);
+}
+
+#[test]
+fn a_setting_that_is_not_there_opens_its_page_which_says_so_while_it_is_not() {
+    let folder = Folder::with("", "");
+    let mut app = TestApp::new(app(folder.files(), false));
+    app.resize(1040, 690);
+    app.launch_with(["display", "brightness"]);
+    let line = "“Brightness” is not here: this computer does not have it, or another setting \
+                turns it off.";
+    assert_eq!(lacking(&mut app).as_deref(), Some(line));
+    app.expect(Role::Heading, "Display");
+    let said: Vec<String> = app.announcements().into_iter().map(|said| said.text).collect();
+    assert_eq!(said, ["Display", line]);
+    app.check_accessibility();
+    // One that another setting brings.
+    app.launch_with(["colors", "theme-hours"]);
+    assert!(lacking(&mut app).is_some_and(|line| line.contains("“Light from” is not here")));
+    app.click(Role::RadioButton, "By the time of day");
+    assert_eq!(lacking(&mut app), None);
+    // A name of none, as a later release may have it.
+    app.launch_with(["taskbar", "taskbar-color"]);
+    let none = "This page has no setting “taskbar-color”.";
+    assert_eq!(lacking(&mut app).as_deref(), Some(none));
+    app.expect(Role::Heading, "Taskbar");
+    // It goes with the page, and what a page itself names is no setting.
+    app.launch_with(["added-by-you", "backup-photos"]);
+    assert_eq!(lacking(&mut app), None);
+    app.launch_with(["wallpaper", "virtio0-0-2"]);
+    assert_eq!(lacking(&mut app), None);
 }
 
 #[test]
@@ -1052,11 +1211,11 @@ fn a_search_of_the_settings_that_finds_nothing_says_so() {
     stage.app.press("Ctrl+F");
     stage.app.type_text("w\u{e0}llpaper");
     stage.app.settle();
-    assert!(stage.app.find_containing(Role::ListItem, "Wallpaper").text().contains("Wallpaper"));
+    stage.app.expect(Role::Heading, "Results for \u{201c}w\u{e0}llpaper\u{201d}");
     stage.app.press("Ctrl+A");
     stage.app.type_text("zzzz");
     stage.app.settle();
-    stage.app.expect(Role::ListItem, "Nothing is called that.");
+    stage.app.expect(Role::Label, "Nothing is called that.");
     assert!(stage.said().contains(&"Nothing is called that.".to_owned()));
     stage.app.press("Enter");
     stage.app.settle();
@@ -1371,25 +1530,139 @@ fn a_time_is_set_in_seconds_and_written_in_milliseconds() {
     assert_eq!(has, Some(json!(600)));
 }
 
+/// What an unlocked page says of itself.
+const UNLOCKED: &str = "Unlocked for this page. It locks again when you leave it, or five minutes \
+                        after the last change.";
+
+/// Presses the button that unlocks the page, and has the system say `answer`.
+fn unlock(stage: &mut Stage, answer: Result<(), NotAdministered>) {
+    stage.app.click(Role::Button, "Change these settings...");
+    let asks = AdministratorQuestion::Page("date-and-time".into());
+    assert_eq!(stage.app.administrator_question(), Some(asks));
+    stage.app.answer_page(answer);
+    stage.app.settle();
+}
+
+/// The setting of the computer's that the app has the system make.
+fn sets(stage: &mut Stage) -> Option<AdministratorPlan> {
+    match stage.app.administrator_question()? {
+        AdministratorQuestion::Plan { plan, client: None } => Some(plan),
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
-fn the_date_page_finds_a_zone_and_sets_it_as_an_administrator() {
+fn the_date_page_finds_a_zone_and_sets_it_once_an_administrator_unlocked_the_page() {
     let mut stage = on_a_laptop("Date and time", "exit 0");
     stage.app.click(Role::SearchField, "Time zone");
     stage.app.type_text("mountain");
     stage.app.settle();
     stage.app.snapshot("date-and-time");
     stage.app.check_accessibility();
+    let denver =
+        |stage: &mut Stage| stage.app.find(Role::Link, "Denver, United States").is_enabled();
+    assert!(!denver(&mut stage), "the page opens locked");
+    unlock(&mut stage, Ok(()));
+    stage.app.snapshot("date-and-time-unlocked");
+    stage.app.check_accessibility();
+    let looks = Variants::one(Scheme::HighContrast, 100, Direction::LeftToRight)
+        .union(Variants::one(Scheme::Light, 100, Direction::RightToLeft))
+        .union(Variants::one(Scheme::Dark, 200, Direction::LeftToRight));
+    stage.app.snapshot_in("date-and-time-unlocked-looks", looks.as_checksums());
+    assert!(denver(&mut stage));
     stage.app.click(Role::Link, "Denver, United States");
-    stage.app.settle();
-    assert_eq!(asked(&stage), "timedatectl set-timezone America/Denver\n");
+    let zone = AdministratorPlan::setting("time.zone", "America/Denver");
+    assert_eq!(sets(&mut stage), Some(zone));
+    stage.app.answer_plan(Ok(()));
+    stage.app.click(Role::CheckBox, "Set the clock over the network");
+    let network = AdministratorPlan::setting("time.automatic", "false");
+    assert_eq!(sets(&mut stage), Some(network));
+    stage.app.answer_plan(Ok(()));
+    assert_eq!(asked(&stage), "", "elevate is not called");
 }
 
 #[test]
-fn the_clock_is_taken_off_the_network_and_the_hours_are_the_person_s_own() {
+fn an_unlocked_page_is_locked_by_its_button_by_the_system_and_as_the_person_leaves_it() {
+    let network = |stage: &mut Stage| {
+        stage.app.find(Role::CheckBox, "Set the clock over the network").is_enabled()
+    };
     let mut stage = on_a_laptop("Date and time", "exit 0");
-    stage.app.click(Role::CheckBox, "Set the clock over the network");
+    unlock(&mut stage, Ok(()));
+    assert!(stage.app.is_page_unlocked() && network(&mut stage));
+    stage.app.expect(Role::Status, UNLOCKED);
+    assert!(stage.said().iter().any(|said| said == UNLOCKED), "{:?}", stage.said());
+    stage.app.click(Role::Button, "Lock now");
     stage.app.settle();
-    assert_eq!(asked(&stage), "timedatectl set-ntp false\n");
+    assert!(!stage.app.is_page_unlocked() && !network(&mut stage));
+
+    unlock(&mut stage, Ok(()));
+    stage.app.lock_page();
+    assert!(!network(&mut stage));
+    assert!(stage.said().iter().any(|said| said.starts_with("Locked.")));
+
+    unlock(&mut stage, Ok(()));
+    stage.go("Keyboard");
+    assert!(!stage.app.is_page_unlocked());
+    stage.go("Date and time");
+    assert!(!network(&mut stage));
+
+    // One that is answered on another page unlocks nothing.
+    stage.app.click(Role::Button, "Change these settings...");
+    stage.go("Keyboard");
+    stage.app.answer_page(Ok(()));
+    assert!(!stage.app.is_page_unlocked());
+    stage.go("Date and time");
+    assert!(!network(&mut stage));
+}
+
+#[test]
+fn a_page_is_unlocked_changed_and_locked_by_keys_alone() {
+    let mut stage = on_a_laptop("Date and time", "exit 0");
+    let tab_to = |stage: &mut Stage, name: &str| {
+        let comes = |_| {
+            stage.app.press("Tab");
+            stage.focused() == name
+        };
+        assert!((0..60).any(comes), "Tab comes to no {name}");
+    };
+    tab_to(&mut stage, "Change these settings...");
+    stage.app.press("Space");
+    stage.app.answer_page(Ok(()));
+    stage.app.settle();
+    // The person is still at the place where they pressed.
+    assert_eq!(stage.focused(), "Lock now");
+    tab_to(&mut stage, "Set the clock over the network");
+    stage.app.press("Space");
+    assert!(sets(&mut stage).is_some());
+    stage.app.answer_plan(Ok(()));
+    tab_to(&mut stage, "Lock now");
+    stage.app.press("Space");
+    stage.app.settle();
+    assert!(!stage.app.is_page_unlocked());
+    assert_eq!(stage.focused(), "Change these settings...");
+}
+
+#[test]
+fn a_page_that_the_system_does_not_unlock_stays_locked_or_asks_about_each_change() {
+    let mut stage = on_a_laptop("Date and time", "exit 0");
+    unlock(&mut stage, Err(NotAdministered::Canceled));
+    stage.app.expect(Role::Button, "Change these settings...");
+    unlock(&mut stage, Err(NotAdministered::NotAdministrator));
+    assert!(stage.said().iter().any(|said| said.starts_with("This was not changed.")));
+    // One that a terminal started.
+    unlock(&mut stage, Err(NotAdministered::NotAllowed));
+    let each = "The system asks an administrator about each change.";
+    stage.app.expect(Role::Label, each);
+    assert!(stage.said().iter().any(|said| said == each), "{:?}", stage.said());
+    stage.app.click(Role::CheckBox, "Set the clock over the network");
+    assert_eq!(sets(&mut stage), Some(AdministratorPlan::setting("time.automatic", "false")));
+    stage.app.answer_plan(Err(NotAdministered::Canceled));
+    assert!(stage.app.find(Role::CheckBox, "Set the clock over the network").is_checked());
+}
+
+#[test]
+fn the_hours_are_the_person_s_own() {
+    let mut stage = on_a_laptop("Date and time", "exit 0");
     stage.app.click(Role::RadioButton, "24 hours, 21:41");
     stage.app.settle();
     assert_eq!(stage.folder.has(Key::Windows("region.hours")), Some(json!("24")));
@@ -1989,10 +2262,12 @@ fn a_refused_change_of_the_computer_s_is_announced_and_in_sight() {
 
     let mut stage = on_a_laptop("Date and time", REFUSES);
     stage.app.resize(1040, 480);
+    unlock(&mut stage, Ok(()));
     stage.app.click(Role::CheckBox, "Set the clock over the network");
+    stage.app.answer_plan(Err(NotAdministered::Failed("timedatectl: no clock".into())));
     stage.app.settle();
-    assert!(stage.said().iter().any(|its| its == said));
-    assert!(in_sight(&mut stage, "not an administrator"));
+    assert!(stage.said().iter().any(|its| its.contains("no clock")));
+    assert!(in_sight(&mut stage, "no clock"));
 }
 
 #[test]
@@ -2029,10 +2304,6 @@ fn how_the_person_reads_it_follows_the_country_of_a_zone_that_is_changed() {
     fs::write(machine.zoneinfo.join("iso3166.tab"), "US\tUnited States\nDE\tGermany\n").unwrap();
     let zones = "US\t+3\tAmerica/Denver\nDE\t+5\tEurope/Berlin\n";
     fs::write(machine.zoneinfo.join("zone.tab"), zones).unwrap();
-    // The prompt is answered, and the computer is in Berlin.
-    let at = machine.localtime.display();
-    let moves = format!("ln -sfn /usr/share/zoneinfo/Europe/Berlin '{at}'");
-    program(&machine.elevate, &moves);
     let mut app = TestApp::new(app(folder.files(), false));
     app.resize(1040, 690);
     app.settle();
@@ -2042,7 +2313,11 @@ fn how_the_person_reads_it_follows_the_country_of_a_zone_that_is_changed() {
     stage.app.click(Role::SearchField, "Time zone");
     stage.app.type_text("berlin");
     stage.app.settle();
+    unlock(&mut stage, Ok(()));
     stage.app.click(Role::Link, "Berlin, Germany");
+    fs::remove_file(&machine.localtime).unwrap();
+    std::os::unix::fs::symlink("/usr/share/zoneinfo/Europe/Berlin", &machine.localtime).unwrap();
+    stage.app.answer_plan(Ok(()));
     stage.app.settle();
     assert!(stage.app.find(Role::RadioButton, "24 hours, 21:41").is_checked());
 }
@@ -2874,6 +3149,13 @@ fn notifyd(folder: &Folder, settings: Settings) -> Arc<Mutex<(Settings, Vec<Chan
                         let on = Quiet { why: Why::Person, until: None };
                         quiet.now = (switch != Switch::Off).then_some(on);
                     }
+                    // desktopd asks this for a client, and never Settings.
+                    Change::DoNotDisturbFor { .. } => {}
+                    Change::DoNotDisturbBack => {
+                        let was_on = quiet.turned.take().is_some_and(|turned| turned.was_on);
+                        let on = Quiet { why: Why::Person, until: None };
+                        quiet.now = was_on.then_some(on);
+                    }
                     Change::Schedule(hours) => quiet.schedule = hours,
                     Change::FullScreen(on) => quiet.full_screen = on,
                     Change::History(history) => settings.history = history,
@@ -2882,6 +3164,14 @@ fn notifyd(folder: &Folder, settings: Settings) -> Arc<Mutex<(Settings, Vec<Chan
                     }
                     Change::Critical { app, on } => {
                         settings.apps.entry(app).or_default().critical = on;
+                    }
+                    Change::Kind { app, kind, on } => {
+                        let off = &mut settings.apps.entry(app).or_default().kinds_off;
+                        if on {
+                            off.remove(&kind)
+                        } else {
+                            off.insert(kind)
+                        };
                     }
                 }
                 Told::Done
@@ -3054,6 +3344,41 @@ fn notifications_are_changed_at_notifyd_and_putting_back_leaves_the_apps_choices
     stage.app.click(Role::Button, "Put back");
     stage.app.settle();
     assert_eq!(held.lock().unwrap().0.apps[&Sender::System].show, Some(Show::Banner));
+}
+
+#[test]
+fn what_is_chosen_elsewhere_about_notifications_shows_as_notifyd_tells_it() {
+    let line = |quiet: bool| {
+        let mut settings = Settings::default();
+        let on = Quiet { why: Why::Person, until: None };
+        settings.do_not_disturb.now = quiet.then_some(on);
+        serde_json::to_string(&Told::Settings(Box::new(settings))).unwrap() + "\n"
+    };
+    let follows = Arc::new(Mutex::new(None));
+    let kept = Arc::clone(&follows);
+    let mut stage = on_page("Notifications", "", |folder| {
+        let path = folder.files().computer.notifyd;
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let listener = UnixListener::bind(path).unwrap();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut asked = String::new();
+                BufReader::new(&stream).read_line(&mut asked).unwrap();
+                stream.write_all(line(false).as_bytes()).unwrap();
+                if asked.contains("follow-settings") {
+                    *kept.lock().unwrap() = Some(stream);
+                }
+            }
+        });
+    });
+    let is_quiet = |app: &mut TestApp| app.find(Role::Switch, "Do not disturb").is_checked();
+    stage.until(|_| follows.lock().unwrap().is_some());
+    assert!(!is_quiet(&mut stage.app));
+    let mut stream = follows.lock().unwrap().take().unwrap();
+    stream.write_all(line(true).as_bytes()).unwrap();
+    // No time goes by for the window.
+    stage.until(|app| is_quiet(app));
 }
 
 #[test]
@@ -3282,13 +3607,13 @@ fn every_view_is_forgotten_and_the_templates_have_a_folder() {
 }
 
 #[test]
-fn the_window_opens_with_every_group_of_its_tree_open() {
-    let folder = Folder::with("", "");
-    let mut app = TestApp::new(app(folder.files(), false));
-    app.settle();
-    for page in ["For developers", "Window layouts", "Shortcuts", "Added by you"] {
-        app.expect(Role::TreeItem, page);
-    }
+fn the_tree_has_open_the_group_of_the_page_alone_and_one_that_is_pressed() {
+    let mut stage = Stage::new();
+    stage.app.expect(Role::TreeItem, "Desktop");
+    stage.app.expect_none(Role::TreeItem, "Shortcuts");
+    stage.app.click(Role::TreeItem, "Devices");
+    stage.app.expect(Role::TreeItem, "Shortcuts");
+    stage.app.expect_none(Role::TreeItem, "Desktop");
 }
 
 #[test]

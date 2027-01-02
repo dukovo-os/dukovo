@@ -1676,6 +1676,15 @@ pub(crate) fn template_line(key: &str) -> Option<String> {
     Some(text[start..value.end].to_owned())
 }
 
+/// What serde says of `text` where it is no service file, before it is put
+/// in plain words: it names every key it would take, which a schema of the
+/// file is held to.
+#[cfg(feature = "schema")]
+#[must_use]
+pub fn refusal(text: &str) -> Option<String> {
+    toml::from_str::<File>(text).err().map(|why| why.to_string())
+}
+
 /// Reads a service file.
 pub fn from_toml(text: &str) -> Result<Service, Error> {
     let file: File =

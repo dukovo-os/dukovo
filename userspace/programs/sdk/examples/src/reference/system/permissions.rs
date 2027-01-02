@@ -67,6 +67,20 @@ fn state_line(state: PermissionState) -> Text {
 }
 // ANCHOR_END: PermissionState
 
+// ANCHOR: VerifyRequest
+// ANCHOR: Verified
+/// Shows the person's saved addresses once the system has confirmed them.
+#[allow(dead_code, reason = "the reference shows how to ask; the shops keep nothing secret")]
+fn show_addresses(cx: &mut Cx<Shops>) {
+    let request = VerifyRequest::new(t!("shop-why"));
+    cx.verify_person(request, |said| match said {
+        Verified::Yes => ShopCommand::Near,
+        Verified::Canceled | Verified::Unavailable(_) => ShopCommand::Settings,
+    });
+}
+// ANCHOR_END: Verified
+// ANCHOR_END: VerifyRequest
+
 fn shops() -> App {
     App::new("org.example.shops").window(|| Window::new(Shops).size(360.0, 140.0))
 }

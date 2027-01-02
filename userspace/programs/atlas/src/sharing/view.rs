@@ -5,9 +5,9 @@
 //! with it, what that takes of the folders above, and how it stands on the
 //! network.
 
+use dukui::format;
 use dukui::icon;
 use dukui::prelude::*;
-use file_kit::names;
 use file_work::plan::{May, Whom};
 use file_work::split;
 
@@ -38,7 +38,7 @@ fn boxed(row: impl IntoElement<AtlasCommand>) -> Element<AtlasCommand> {
 
 /// The name of a folder, as it is shown.
 fn name_of(folder: &Folder) -> String {
-    names::shown(split(&folder.path).map_or("/", |(_, name)| name)).into_owned()
+    format::file_name(split(&folder.path).map_or("/", |(_, name)| name)).into_owned()
 }
 
 /// `words` beside the picture `sign`, with `beside` at the end.

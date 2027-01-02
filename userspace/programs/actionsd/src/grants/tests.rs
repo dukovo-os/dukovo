@@ -6,6 +6,8 @@
 
 use serde_json::json;
 
+use manifest::bundle::actions::ALWAYS_ASKED;
+
 use super::*;
 use crate::samples::{
     NOW, Scratch, action, app, assistant, declared, key, mail, notes, plugin, program, remote,
@@ -20,12 +22,13 @@ static NOTHING: Carries = Carries { data: false, notes: Vec::new() };
 static DATA: Carries = Carries { data: true, notes: Vec::new() };
 
 /// Every answer that is no yes, with what a call hears.
-const NOES: [(Answer, Told); 7] = [
+const NOES: [(Answer, Told); 8] = [
     (Answer::Refused, Told::Declined),
     (Answer::Closed, Told::Declined),
     (Answer::Unanswered, Told::NotAnswered),
     (Answer::Waited, Told::NotAnswered),
     (Answer::Away, Told::Away),
+    (Answer::NotAllowed, Told::TheSystemDoesNot),
     (Answer::Never, Told::NotAllowed),
     (Answer::AskManager, Told::NotAllowed),
 ];
@@ -45,6 +48,8 @@ struct Desk {
     now: Now,
     /// The app that is a client, as it is installed.
     own: App,
+    /// The number of the last call.
+    last: u64,
 }
 
 impl Desk {
@@ -53,7 +58,7 @@ impl Desk {
     }
 
     fn with(grants: Grants) -> Desk {
-        let mut desk = Desk { grants, now: NOW, own: assistant() };
+        let mut desk = Desk { grants, now: NOW, own: assistant(), last: 0 };
         desk.wait(Duration::ZERO);
         desk
     }
@@ -65,8 +70,14 @@ impl Desk {
     }
 
     fn before(&mut self, who: &Named, asks: Asks<'_>) -> Before {
+        self.last += 1;
+        self.again(who, asks)
+    }
+
+    /// The last call is asked about again.
+    fn again(&mut self, who: &Named, asks: Asks<'_>) -> Before {
         let own = matches!(who.identity, Identity::App(_)).then_some(&self.own);
-        self.grants.before(&Request { who, own, asks }, self.now)
+        self.grants.before(&Request { who, own, asks, number: self.last }, self.now)
     }
 
     /// What the card asks that the request needs.
@@ -111,7 +122,7 @@ impl Desk {
         choice: u32,
     ) -> Result<Then, Told> {
         let own = matches!(who.identity, Identity::App(_)).then_some(&self.own);
-        let request = Request { who, own, asks };
+        let request = Request { who, own, asks, number: self.last };
         self.grants.answered(&request, needs, answer, choice, self.now)
     }
 
@@ -760,6 +771,17 @@ fn a_card_the_person_never_saw_is_no_refusal() {
 }
 
 #[test]
+fn a_client_that_tries_what_the_system_refuses_is_paused_as_by_the_person() {
+    let (mut desk, notes, who) = (Desk::new(), notes(), program(1));
+    desk.lets(&who, &[&notes]);
+    let asks = call(&notes, "note.text");
+    for _ in 0..3 {
+        assert_eq!(desk.answer(&who, asks, Answer::NotAllowed), Err(Told::TheSystemDoesNot));
+    }
+    assert_eq!(desk.before(&who, asks), Before::Refuse(Told::Paused(MINUTE)));
+}
+
+#[test]
 fn an_answer_to_a_card_of_another_kind_counts_too() {
     let (mut desk, who) = (Desk::new(), program(1));
     for _ in 0..2 {
@@ -882,6 +904,85 @@ fn five_calls_a_minute_that_carry_nothing_go_once_the_client_has_read() {
     }
     desk.wait(MINUTE);
     assert!(desk.goes(&who, to_mail));
+}
+
+#[test]
+fn thirty_changes_a_minute_go_on_what_was_relaxed_and_the_next_asks_whether_it_is_meant() {
+    let (mut desk, notes, mail, who) = (Desk::new(), notes(), mail(), program(1));
+    desk.lets(&who, &[&notes, &mail]);
+    let (title, subject) = (call(&notes, "note.set-pinned"), call(&mail, "draft.set-subject"));
+    desk.relaxes(&who, title);
+    desk.relaxes(&who, subject);
+    // Two apps do not make sixty of them, and one that is asked about again
+    // is still one.
+    for _ in 0..15 {
+        assert!(desk.goes(&who, title) && desk.goes(&who, subject));
+        assert_eq!(desk.again(&who, subject), Before::Go);
+    }
+    assert!(desk.asked(&who, title).often && desk.asked(&who, subject).often);
+    assert_eq!(desk.answer(&who, title, Answer::Refused), Err(Told::Declined));
+    assert!(desk.asked(&who, title).often, "a no lets nothing on");
+    let other = program(2);
+    desk.lets(&other, &[&notes]);
+    desk.relaxes(&other, title);
+    assert!(desk.goes(&other, title), "each client has its own");
+
+    assert_eq!(desk.answer(&who, title, Answer::Allowed), Ok(Then::Run));
+    for _ in 0..30 {
+        assert!(desk.goes(&who, title), "they are meant");
+    }
+    assert!(desk.asked(&who, title).often);
+    desk.wait(MINUTE);
+    assert!(desk.goes(&who, title));
+}
+
+#[test]
+fn what_only_reads_or_shows_is_counted_as_no_change() {
+    let (mut desk, notes, who) = (Desk::new(), notes(), program(1));
+    desk.lets(&who, &[&notes]);
+    desk.relaxes(&who, call(&notes, "note.text"));
+    desk.relaxes(&who, call(&notes, "note.set-pinned"));
+    for _ in 0..100 {
+        assert!(desk.goes(&who, call(&notes, "note.text")));
+        assert!(desk.goes(&who, call(&notes, "note.show")));
+    }
+    assert!(desk.goes(&who, call(&notes, "note.set-pinned")));
+}
+
+#[test]
+fn an_answer_relaxed_for_a_conversation_holds_in_no_other_and_is_not_stored() {
+    let (mut desk, notes, who) = (Desk::new(), notes(), declared());
+    desk.lets(&who, &[&notes]);
+    let in_it = |conversation| Keeps::InConversation { conversation };
+    let said = |conversation: u64| match call(&notes, "note.text") {
+        Asks::Call { app, action, carries, .. } => {
+            Asks::Call { app, action, carries, keeps: in_it(Some(Conn(conversation))) }
+        }
+        other => other,
+    };
+    desk.relaxes(&who, said(4));
+    assert!(desk.goes(&who, said(4)));
+    desk.asked(&who, said(5));
+    desk.asked(&who, call(&notes, "note.text"));
+    desk.relaxes(&who, said(5));
+    desk.grants.conversation_ended(Conn(4));
+    desk.asked(&who, said(4));
+    assert!(desk.goes(&who, said(5)), "it ends no other");
+
+    let scratch = Scratch::new("grants-conversation");
+    let store = Store::new(scratch.dir());
+    desk.grants.save(&store).unwrap();
+    let mut desk = Desk::with(Grants::open(&store).0);
+    desk.asked(&who, said(5));
+}
+
+#[test]
+fn a_conversation_that_is_over_can_be_relaxed_for_nothing() {
+    let (mut desk, notes, who) = (Desk::new(), notes(), program(1));
+    desk.lets(&who, &[&notes]);
+    let Asks::Call { app, action, carries, .. } = call(&notes, "note.text") else { panic!() };
+    let keeps = Keeps::InConversation { conversation: None };
+    assert!(!desk.asked(&who, Asks::Call { app, action, carries, keeps }).relaxes);
 }
 
 #[test]
@@ -1122,7 +1223,7 @@ fn a_kept_no_to_an_app_it_had_takes_the_app_back() {
 fn a_client_whose_own_app_is_not_known_waits() {
     let (mut desk, notes, who) = (Desk::new(), notes(), declared());
     desk.lets(&who, &[&notes]);
-    let request = Request { who: &who, own: None, asks: call(&notes, "note.list") };
+    let request = Request { who: &who, own: None, asks: call(&notes, "note.list"), number: 1 };
     assert_eq!(desk.grants.before(&request, desk.now), Before::Refuse(Told::NotNow));
 }
 

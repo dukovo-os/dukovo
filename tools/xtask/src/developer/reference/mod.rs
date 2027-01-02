@@ -242,8 +242,12 @@ fn publics(crates: &Crates, elsewhere: &[String], problems: &mut Vec<String>) ->
             if name.starts_with("__") {
                 continue;
             }
-            if crates.item(id).is_some_and(|item| item.kind() == "module") {
-                pending.push((id, [&path[..], &[name]].concat()));
+            if let Some(module) = crates.item(id).filter(|item| item.kind() == "module") {
+                // A macro's `pub use` names a private module that is called
+                // the same, too.
+                if module.inner()["is_stripped"] != true {
+                    pending.push((id, [&path[..], &[name]].concat()));
+                }
                 continue;
             }
             let in_prelude = path.first().is_some_and(|first| first == "prelude");
@@ -302,7 +306,8 @@ fn subjects(
         let title = title(crates, &publics);
         let makes = publics.iter().find_map(|public| made.get(&public.id).copied());
         let Some(group) = group_of(crates, first, plan) else {
-            problems.push(format!("no group of {FILE} takes {}", first.name));
+            let file = crates.item(first.id).and_then(file).unwrap_or("no file");
+            problems.push(format!("no group of {FILE} takes {} of {file}", first.name));
             continue;
         };
         subjects.push(Subject {

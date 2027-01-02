@@ -71,6 +71,9 @@ pub struct Notification {
     /// What it belongs to: those of one thread are shown together.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thread: Option<String>,
+    /// Which of the kinds of notices it is that the app's manifest names.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
     /// Its buttons.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<Action>,
@@ -123,10 +126,10 @@ impl Notification {
     /// Who sent it, for showing: the program's name, then the name it said
     /// it goes by if that is another.
     pub fn from(&self) -> String {
-        let name = self.bundle.as_ref().unwrap_or(&self.name);
+        let name = self.bundle.as_deref().map_or(&*self.name, manifest::bundle::id_said);
         match &self.app {
             Some(app) if app != name => format!("{name} ({app})"),
-            _ => name.clone(),
+            _ => name.to_owned(),
         }
     }
 
@@ -189,7 +192,7 @@ impl FromStr for Group {
                 Ok(Group::Program(name))
             };
         }
-        manifest::bundle::check_id(text)?;
+        manifest::bundle::check_said(text)?;
         Ok(Group::App(text.to_owned()))
     }
 }

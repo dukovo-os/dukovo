@@ -58,6 +58,7 @@ const SHIPPED: &[(&str, &str)] = &[
     ("sessiond", include_str!("../../../defaults/spark/services/sessiond.toml")),
     ("tune", include_str!("../../../defaults/spark/services/tune.toml")),
     ("tune-battery", include_str!("../../../defaults/spark/services/tune-battery.toml")),
+    ("coded", include_str!("../../../defaults/spark/services/coded.toml")),
     ("limits-hog", include_str!("../../../spark/tests/services/limits/limits-hog.toml")),
     ("limits-steady", include_str!("../../../spark/tests/services/limits/limits-steady.toml")),
     ("limits-bomb", include_str!("../../../spark/tests/services/limits/limits-bomb.toml")),
@@ -320,12 +321,12 @@ fn only_authd_holds_the_names_capability() {
 }
 
 #[test]
-fn no_shipped_service_holds_its_own_domain() {
-    // authd made help sessions' domains below its own until it held the
-    // people domain (ADR 0630); a service file may still ask for its own.
+fn only_coded_holds_its_own_domain() {
+    // It makes one below it for each parser, whose memory has a limit there
+    // (ADR 1358). authd's are below the people domain (ADR 0630).
     for (name, text) in SHIPPED {
         let service = service::from_toml(text).unwrap();
-        assert!(!service.permissions.domain, "{name}");
+        assert_eq!(service.permissions.domain, *name == "coded", "{name}");
     }
     assert!(!service::from_toml(&file("")).unwrap().permissions.domain);
     let asked = service::from_toml(&file("[permissions]\ndomain = true\n")).unwrap();

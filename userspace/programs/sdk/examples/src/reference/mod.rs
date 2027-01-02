@@ -19,6 +19,7 @@
 mod access;
 mod ai_clients;
 mod app;
+mod charts;
 mod clipboard;
 mod commands;
 mod drawing;

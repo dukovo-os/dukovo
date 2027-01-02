@@ -4,10 +4,13 @@
 //! What the lines of a window's menu do, but for what the manager has a
 //! hand in.
 
+use std::collections::BTreeSet;
+
 use smithay::desktop::Window;
 
 use super::Does;
 use super::lines::named_app;
+use crate::manager;
 use crate::screen_picture;
 use crate::settings::Choice as Kept;
 use crate::shell::Shell;
@@ -44,17 +47,21 @@ fn share_bar(shell: &mut Shell, app: String, shares: bool) {
     shell.chosen.push((app, shares));
 }
 
-/// Hides the contents of the windows of `app` in previews, or shows them,
-/// now and from the next sign-in on.
-fn hide(shell: &mut Shell, app: String, hides: bool) {
-    if hides {
-        shell.windows.hidden.insert(app.clone());
+/// Has `app` be one of `apps`, which the settings have as `entry` of
+/// `group`, or no more, now and from the next sign-in on.
+fn keep(
+    apps: &mut BTreeSet<String>,
+    chose: &mut Vec<Kept>,
+    (group, entry): (&'static str, &str),
+    (app, on): (String, bool),
+) {
+    if on {
+        apps.insert(app.clone());
     } else {
-        shell.windows.hidden.remove(&app);
+        apps.remove(&app);
     }
-    let entry = Some("hidden".to_owned());
-    let value = hides.into();
-    shell.chose.push(Kept { group: "previews", entry, key: app, value, layout: None });
+    let entry = Some(entry.to_owned());
+    chose.push(Kept { group, entry, key: app, value: on.into(), layout: None });
 }
 
 /// Does what the person chose for `window`, but for what the manager itself
@@ -74,7 +81,14 @@ pub fn act(shell: &mut Shell, window: &Window, does: Does) {
         }
         Does::Hide(on) => {
             if let Some(app) = named_app(window) {
-                hide(shell, app, on);
+                let Shell { windows, chose, .. } = &mut *shell;
+                keep(&mut windows.hidden, chose, ("previews", "hidden"), (app, on));
+            }
+        }
+        Does::KeepOut(on) => {
+            if let Some(app) = named_app(window) {
+                let Shell { windows, chose, .. } = &mut *shell;
+                keep(&mut windows.kept_out, chose, ("capture", "kept_out"), (app, on));
             }
         }
         Does::SharesBar(shares) => {
@@ -82,6 +96,9 @@ pub fn act(shell: &mut Shell, window: &Window, does: Does) {
                 share_bar(shell, app, shares);
             }
         }
+        // A program that drives the desktop has none taken: this one shows
+        // what is private in the window, too.
+        Does::Picture if shell.clipboard.inputs.driven => {}
         Does::Picture => {
             shell.picture_asked = Some(screen_picture::Asked::Window(window.clone()));
         }
@@ -98,6 +115,12 @@ pub fn act(shell: &mut Shell, window: &Window, does: Does) {
             shell.windows.move_to_desk(window, &screen, desk);
             shell.pass_on();
         }
+        Does::MoveOut => {
+            shell.move_tab_out(window, None);
+            shell.focus(Some(window));
+        }
+        Does::CloseTab => manager::close(shell, window),
+        Does::CloseOthers => shell.close_other_tabs(window),
         Does::Move | Does::Size | Does::Close => {}
     }
     shell.changed.windows = true;

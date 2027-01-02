@@ -4,7 +4,7 @@
 //! The two lists at the foot of the page, side by side where there is room:
 //! what the sidebar has, and what the menus have.
 
-use dukui::Attributes;
+use dukui::NoCommands;
 use dukui::icon::decorative;
 use dukui::prelude::*;
 
@@ -74,24 +74,11 @@ impl Lists {
     }
 }
 
-/// The two lists do everything themselves.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) enum ListsCommand {}
-
-impl Commands for ListsCommand {
-    fn id(&self) -> &'static str {
-        match *self {}
-    }
-
-    fn attributes(&self) -> Attributes {
-        match *self {}
-    }
-}
-
 impl Component for Lists {
-    type Command = ListsCommand;
+    /// The two lists do everything themselves.
+    type Command = NoCommands;
 
-    fn view(&self) -> Element<ListsCommand> {
+    fn view(&self) -> Element<NoCommands> {
         wrap![
             part!(self.sidebar).width(Length::Fixed(LIST)),
             part!(self.lines).width(Length::Fixed(LIST)),
@@ -100,7 +87,7 @@ impl Component for Lists {
         .align(Align::Start)
     }
 
-    fn run(&mut self, command: ListsCommand, _: &mut Cx<Lists>) {
+    fn run(&mut self, command: NoCommands, _: &mut Cx<Lists>) {
         match command {}
     }
 }

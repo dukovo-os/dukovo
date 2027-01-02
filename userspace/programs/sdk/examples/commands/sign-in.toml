@@ -6,6 +6,12 @@ description = "Sets the mail address."
 args = [{ name = "value", type = "string" }]
 value = "value"
 
+[commands.password]
+flags = ["not-scriptable"]
+description = "Sets the password."
+args = [{ name = "value", type = "secret" }]
+value = "value"
+
 [commands.search]
 description = "Searches the mail."
 args = [{ name = "value", type = "string" }]
@@ -18,7 +24,3 @@ value = "value"
 
 [commands.sign-in]
 description = "Signs in to the account."
-
-[internal.password]
-args = [{ name = "value", type = "native" }]
-value = "value"

@@ -201,6 +201,29 @@ fn every_window_of_the_program_and_no_other_is_told_to_desktopd_as_stuck() {
 }
 
 #[test]
+fn a_paused_program_is_said_to_be_paused_and_where_it_goes_on() {
+    let mut world = World::one_screen();
+    world.desktop.shell_mut().windows.stands_still = Some(|_| true);
+    let program = shows_as(&mut world, Kind::Own);
+    let desktopd = Desktopd::on(&mut world);
+    sticks(&mut world);
+    let (layout, (left, top)) = framed(SIZE);
+    world.shows_frame(&layout, (left, top), &Look { title: "window-test (paused)", ..look(true) });
+    let (x, y) = on(&layout, Button::Close);
+    world.click(left + x, top + y);
+    world.settle();
+    let reads = world.desktop.stuck_box().expect("no box shows").reads();
+    assert_eq!(reads.title, "window-test is paused");
+    assert!(reads.what.starts_with("Go on has it run again."), "{}", reads.what);
+    let words: Vec<_> = reads.buttons.iter().map(|button| button.words).collect();
+    assert_eq!(words, ["Wait", "Go on", "End it"]);
+    let paused = state::STUCK | state::PAUSED;
+    assert_eq!(desktopd.list(&mut world).windows[0].state & paused, paused);
+    world.pongs(&program);
+    assert!(world.desktop.stuck_box().is_none());
+}
+
+#[test]
 fn a_close_of_a_stuck_window_shows_the_box_over_its_middle_and_asks_the_program_nothing() {
     let (mut world, program) = stuck();
     let (layout, (left, top)) = framed(SIZE);
@@ -368,6 +391,52 @@ fn a_program_of_the_desktop_s_own_is_known_by_who_it_serves() {
     assert_eq!(world.desktop.take_ends(), [part]);
 }
 
+/// The programs the person chose to have go on.
+fn go_ons(world: &mut World) -> Vec<u64> {
+    world.desktop.take_go_ons().iter().map(|program| program.process).collect()
+}
+
+#[test]
+fn go_on_is_chosen_by_a_press_or_by_the_keys_and_leaves_the_window() {
+    let mut world = World::one_screen();
+    world.desktop.shell_mut().windows.stands_still = Some(|_| true);
+    let program = shows_as(&mut world, Kind::Own);
+    sticks(&mut world);
+    // Nothing but the person's own press has it go on.
+    world.chord(KEY_LEFTALT, KEY_F4);
+    assert!(go_ons(&mut world).is_empty());
+    let button = button(&world, "Go on");
+    press(&mut world, button);
+    assert!(world.desktop.stuck_box().is_none());
+    assert_eq!(go_ons(&mut world), [PROCESS]);
+    assert!(ends(&mut world).is_empty());
+    world.chord(KEY_LEFTALT, KEY_F4);
+    world.tap(KEY_TAB);
+    assert_eq!(keyed(&world), "Go on");
+    world.tap(KEY_ENTER);
+    assert_eq!(go_ons(&mut world), [PROCESS]);
+    world.chord(KEY_LEFTALT, KEY_F4);
+    world.tap(KEY_RIGHT);
+    world.tap(KEY_RIGHT);
+    assert_eq!(keyed(&world), "End it");
+    world.tap(KEY_SPACE);
+    assert_eq!(ends(&mut world), [PROCESS]);
+    assert!(go_ons(&mut world).is_empty());
+    // Go on was no close of the window.
+    assert!(!told(&mut world, &program).contains(&Heard::Close));
+}
+
+#[test]
+fn a_paused_administrator_s_window_is_not_offered_go_on() {
+    let mut world = World::one_screen();
+    world.desktop.shell_mut().windows.stands_still = Some(|_| true);
+    let _program = shows_as(&mut world, Kind::Elevated);
+    sticks(&mut world);
+    world.chord(KEY_LEFTALT, KEY_F4);
+    let reads = world.desktop.stuck_box().expect("no box shows").reads();
+    assert_eq!(reads.buttons.len(), 1);
+}
+
 #[test]
 fn a_program_that_was_not_ended_is_said_in_a_notice() {
     let (mut world, _program) = stuck();
@@ -377,4 +446,32 @@ fn a_program_that_was_not_ended_is_said_in_a_notice() {
     world.settle();
     assert_ne!(world.colour(1000, 40), before);
     world.button(BTN_LEFT, false);
+}
+
+/// A paused program reads nothing. The pointer over its window filled its
+/// connection within seconds, and it was gone when it went on.
+#[test]
+fn a_program_that_stands_still_outlives_the_pointer_and_hears_where_it_is_at_last() {
+    let mut world = World::one_screen();
+    let program = shows_as(&mut world, Kind::Own);
+    let (x, y) = middle(SIZE);
+    let (x, y) = (x as i32, y as i32);
+    for at in 0..6000 {
+        world.point(x + 10 + at % 50, y + 10 + at / 50 % 50);
+    }
+    world.settle();
+    let mut heard = told(&mut world, &program);
+    world.settle();
+    heard.extend(told(&mut world, &program));
+    let moves = heard.iter().filter(|heard| matches!(heard, Heard::Motion(..))).count();
+    assert!(moves < 1000, "{moves}");
+    let last = |heard: &[Heard]| match heard.last() {
+        Some(Heard::Motion(x, y)) => (x.floor(), y.floor()),
+        other => panic!("{other:?}"),
+    };
+    // Once it answers it hears of the place where the pointer rests, and of
+    // each move again.
+    assert_eq!(last(&heard), (59.0, 29.0));
+    world.point(x + 20, y + 20);
+    assert_eq!(last(&told(&mut world, &program)), (20.0, 20.0));
 }

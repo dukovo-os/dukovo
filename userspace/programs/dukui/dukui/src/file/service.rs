@@ -23,6 +23,7 @@
 pub(crate) mod follows;
 #[cfg_attr(not(any(target_os = "linux", target_os = "radix")), path = "service/elsewhere.rs")]
 mod link;
+mod open;
 #[cfg(test)]
 pub(crate) mod stand_in;
 #[cfg(test)]
@@ -37,13 +38,18 @@ use std::sync::{Arc, OnceLock};
 
 use file_work::allow::{self, APPS_AT};
 use file_work::apps::{
-    self, Choose, DOCUMENTS, DocumentReply, Handed, Offer, Offered, Refused, Reply, Settings, Yes,
+    self, Choose, DOCUMENTS, DocumentReply, Handed, Offer, Offered, Refused, Reply, SaveReply,
+    Sender, Settings, Yes,
 };
 use file_work::said::Why;
 use file_work::versions::{Draft, Kept, NoVersions, Version};
+use file_work::write::Saving;
 
 pub(crate) use self::link::Closer;
+pub(super) use self::link::sealed;
 use self::link::{Asking, BESIDE_MAX};
+pub(crate) use self::link::{Lasting, asks_authd, asks_lasting};
+pub(crate) use self::open::{Open, OpenLink};
 use super::{FileError, FileErrorKind, FileRef};
 use crate::log;
 use crate::{Reason, Text};
@@ -57,6 +63,16 @@ pub(crate) enum NotDone {
     Refused(Refused),
 }
 
+/// What docd is asked to have `link` opened: a page of Settings or of the
+/// manual is no link to it, and has an ask of its own. The press of the
+/// person's does not count for a client.
+fn asked_for(link: String, press: Option<String>, client: Option<String>) -> apps::Ask {
+    match crate::permission::page_of(&link) {
+        Some(page) => apps::Ask::Page { page, press: press.filter(|_| client.is_none()) },
+        None => apps::Ask::Link { link, press, client },
+    }
+}
+
 impl From<io::Error> for NotDone {
     fn from(error: io::Error) -> NotDone {
         NotDone::Gone(error)
@@ -67,6 +83,7 @@ impl NotDone {
     /// Why, as the person reads it.
     pub(crate) fn reason(&self) -> Text {
         let kind = match self {
+            NotDone::Refused(Refused::Busy) => return Text::message("dukui-file-busy"),
             NotDone::Refused(Refused::NotYours | Refused::NotAllowed) => FileErrorKind::Denied,
             NotDone::Refused(Refused::Failed(why)) => match why {
                 Why::Denied | Why::ReadOnly | Why::Kept(_) => FileErrorKind::Denied,
@@ -101,6 +118,8 @@ pub(crate) struct Service {
     /// Whether the app is in a sandbox, whose files docd cannot reach by
     /// the paths the app has.
     confined: bool,
+    /// Whether the person may write to a file themselves.
+    theirs: fn(&Path) -> bool,
     /// The files that the app follows.
     #[cfg(any(target_os = "linux", target_os = "radix"))]
     follows: follows::Follows,
@@ -108,6 +127,16 @@ pub(crate) struct Service {
     #[cfg(test)]
     saves: OnceLock<stand_in::Saves>,
 }
+
+/// Two are the same where they are found at the same place.
+impl PartialEq for Service {
+    fn eq(&self, other: &Service) -> bool {
+        (&self.socket, &self.documents, self.confined)
+            == (&other.socket, &other.documents, other.confined)
+    }
+}
+
+impl Eq for Service {}
 
 /// What an answer brings: files, each with a descriptor if one came.
 type Files = Vec<(Handed, Option<File>)>;
@@ -133,6 +162,7 @@ impl Service {
             socket,
             documents,
             confined,
+            theirs: link::is_theirs,
             #[cfg(any(target_os = "linux", target_os = "radix"))]
             follows: follows::Follows::default(),
             #[cfg(test)]
@@ -216,6 +246,62 @@ impl Service {
             return saves.save(made, path);
         }
         std::fs::rename(made, path)
+    }
+
+    /// Has the desktop show the file at `path` in its folder, in front if
+    /// `press` is a good token of the person's press.
+    pub(crate) fn show(&self, path: &Path, press: Option<String>) -> Result<(), NotDone> {
+        match self.begin(apps::Ask::Show { file: text(path)?, press }, &[])?.answer()?.0 {
+            DocumentReply::Ok => Ok(()),
+            other => Err(unasked(&other)),
+        }
+    }
+
+    /// Has the desktop start the app that opens `link`, in front if `press`
+    /// is a good token of the person's press. `client` is the client or the
+    /// page whose chain opens it.
+    pub(crate) fn link(
+        &self,
+        link: String,
+        press: Option<String>,
+        client: Option<String>,
+    ) -> Result<(), NotDone> {
+        match self.begin(asked_for(link, press, client), &[])?.answer()?.0 {
+            DocumentReply::Ok => Ok(()),
+            other => Err(unasked(&other)),
+        }
+    }
+
+    /// Who sent the link that the app was started with, by the number `sent`
+    /// that came with it.
+    pub(crate) fn sender(&self, sent: String) -> Result<Sender, NotDone> {
+        match self.begin(apps::Ask::SentBy { sent }, &[])?.answer()?.0 {
+            DocumentReply::SentBy(sender) => Ok(sender),
+            other => Err(unasked(&other)),
+        }
+    }
+
+    /// How the text of the `file`, as [`Service::saves`] names it, can be
+    /// saved.
+    pub(super) fn saving(&self, file: String) -> Result<Saving, NotDone> {
+        let files = self.handed(apps::Ask::Again { files: vec![file] })?;
+        let handed = files.into_iter().next().map(|(handed, _)| handed);
+        handed.map(|handed| handed.saves).ok_or(NotDone::Refused(Refused::NotYours))
+    }
+
+    /// What docd answers to `ask`, with a descriptor of the file `beside` it.
+    /// It is asked no more once `link` is closed.
+    pub(super) fn asks(
+        &self,
+        ask: apps::Ask,
+        beside: Option<&File>,
+        link: &OpenLink,
+    ) -> Result<SaveReply, NotDone> {
+        let mut asking = self.begin(ask, beside.as_slice())?;
+        if !link.holds(asking.closer()?) {
+            return Err(NotDone::Gone(io::ErrorKind::Interrupted.into()));
+        }
+        Ok(asking.answer()?.0)
     }
 
     /// `files`, with what docd says of those that it serves and that nothing
@@ -360,6 +446,22 @@ impl Service {
         self.confined && path.starts_with(&self.documents)
     }
 
+    /// The file at `path` in docd's words, if docd has a say in how it is
+    /// saved: one that it serves, or for a program outside a sandbox one that
+    /// the person may not write to.
+    pub(super) fn saves(&self, path: &Path) -> Option<io::Result<String>> {
+        if self.confined {
+            return self.serves(path).then(|| text(path));
+        }
+        // docd goes through no link on the way to a file, and says of one
+        // that is a link where it leads.
+        let real = || {
+            let (folder, name) = path.parent().zip(path.file_name())?;
+            Some(folder.canonicalize().ok()?.join(name))
+        };
+        (!(self.theirs)(path)).then(|| text(&real().unwrap_or_else(|| path.to_owned())))
+    }
+
     /// Whether `path` is where docd serves a file, or a folder, that it
     /// handed over by itself: its folder there is the app's alone.
     pub(crate) fn hands_alone(&self, path: &Path) -> bool {
@@ -369,7 +471,7 @@ impl Service {
 }
 
 /// `path` in docd's words, which are text.
-fn text(path: &Path) -> io::Result<String> {
+pub(super) fn text(path: &Path) -> io::Result<String> {
     let whole = || io::Error::new(io::ErrorKind::InvalidInput, "a name that is not UTF-8");
     path.to_str().map(str::to_owned).ok_or_else(whole)
 }
@@ -383,7 +485,7 @@ fn unasked(reply: &DocumentReply) -> NotDone {
 }
 
 /// An answer to something else than was asked.
-fn unknown() -> NotDone {
+pub(super) fn unknown() -> NotDone {
     NotDone::Gone(io::Error::new(io::ErrorKind::InvalidData, "an unknown answer"))
 }
 

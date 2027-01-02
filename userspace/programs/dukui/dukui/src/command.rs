@@ -7,11 +7,12 @@
 //! A command group is an enum that `#[derive(Commands)]` makes a
 //! [`Commands`]: each variant's ID, and what its attributes say of it, as
 //! [`Attributes`]. The runtime reads those to check a command before it
-//! runs: whether `command_state` is asked at all (not for an internal
-//! command), what a client's chain may reach (`uses`), and what a reply
-//! must be (`returns`). [`Uses`] lets a component's views hold a model's
-//! commands, and [`ModelCommands`] names the model a group belongs to,
-//! so `impl Model` does not compile for a group that does not say so.
+//! runs: whether `command_state` is asked again (not for an internal
+//! command, which only a control asks about), what a client's chain may
+//! reach (`uses`), and what a reply must be (`returns`). [`Uses`] lets a
+//! component's views hold a model's commands, and [`ModelCommands`] names
+//! the model a group belongs to, so `impl Model` does not compile for a
+//! group that does not say so.
 //!
 //! [`CommandState`] is a command's answer to "can it run now", which
 //! every surface asks and shows alike.
@@ -22,11 +23,12 @@ use std::marker::PhantomData;
 use std::ops::{Bound, RangeBounds, RangeInclusive};
 use std::rc::Rc;
 
-use serde::{Deserializer, Serializer, ser};
+use serde::{Deserializer, Serializer, de, ser};
 
 use crate::Text;
 use crate::actions::{Node, Treed};
 use crate::encoding::{Out, Value};
+use crate::folder::{TypeRef, Types};
 use crate::recording::kept::{self, Unfit, Unkept};
 
 /// A group of commands: an enum whose variants are a component's or a
@@ -150,6 +152,18 @@ pub trait Commands: Clone + fmt::Debug + PartialEq + Send + 'static {
         None
     }
 
+    /// The group's commands that take nothing but one of the values a query
+    /// of their owner lists (`#[arg(choices = ..)]`), which the command
+    /// palette offers with no control to hold them. `#[derive(Commands)]`
+    /// writes it.
+    #[doc(hidden)]
+    fn asked() -> Vec<Asked>
+    where
+        Self: Sized,
+    {
+        Vec::new()
+    }
+
     /// The group's commands a key reaches with no control or offer to take
     /// their arguments from (section 9.9): each one without arguments
     /// that has keys, and each `bind`, whole when it fixes every field and
@@ -162,6 +176,70 @@ pub trait Commands: Clone + fmt::Debug + PartialEq + Send + 'static {
     {
         Vec::new()
     }
+}
+
+/// The commands of a component that has none, such as one that only shows
+/// others beside one another. There is no such command, so nothing sends one.
+///
+/// ```
+/// use dukui::NoCommands;
+/// use dukui::prelude::*;
+///
+/// struct Hint;
+///
+/// impl Component for Hint {
+///     type Command = NoCommands;
+///
+///     fn view(&self) -> Element<NoCommands> {
+///         text(Text::verbatim("Nothing here yet")).into_element()
+///     }
+///
+///     fn run(&mut self, command: NoCommands, _: &mut Cx<Hint>) {
+///         match command {}
+///     }
+/// }
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoCommands {}
+
+impl Commands for NoCommands {
+    fn id(&self) -> &'static str {
+        match *self {}
+    }
+
+    fn attributes(&self) -> Attributes {
+        match *self {}
+    }
+}
+
+/// A command whose one field a query of its owner lists, as
+/// [`Commands::asked`] gives it.
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub struct Asked {
+    /// The command's ID.
+    pub id: &'static str,
+    /// The field's name.
+    pub arg: &'static str,
+    /// The query's name, the part of its ID after the prefix.
+    pub query: String,
+    /// The field's type, as the commands folder has it.
+    pub kind: fn(&mut Types) -> TypeRef,
+}
+
+/// [`Asked`] with the group's type hidden.
+pub(crate) struct ErasedAsked {
+    pub(crate) asked: Asked,
+    pub(crate) read: Called,
+}
+
+/// Reads a command of one group by its ID and a client's arguments.
+pub(crate) type Called =
+    fn(&str, &dukui_actions_protocol::Arguments) -> Option<Result<Box<dyn AnyCommand>, String>>;
+
+/// What [`Commands::asked`] gives for the group `C`.
+pub(crate) fn erased_asked<C: Commands>() -> Vec<ErasedAsked> {
+    C::asked().into_iter().map(|asked| ErasedAsked { asked, read: read_called::<C> }).collect()
 }
 
 /// A command a key reaches, as [`Commands::keyed`] gives it.
@@ -244,6 +322,9 @@ pub enum Route {
         /// Its name, for a debug build's message.
         name: &'static str,
     },
+    /// To the control that shows the popup it is on, or that it is on
+    /// itself, whose own it is (`controls::own`).
+    Shower,
 }
 
 impl Route {
@@ -625,13 +706,24 @@ pub fn eq_field<T: CommandField>(left: &T, right: &T) -> bool {
     left == right
 }
 
-/// The answer of [`Commands::write_args`] for an internal command.
+/// The answer of [`Commands::write_args`] for an internal command, and for
+/// one that carries a [`Secret`](crate::Secret).
 #[doc(hidden)]
 pub fn no_args<C: Commands, T, E: ser::Error>(command: &C) -> Result<T, E> {
-    Err(E::custom(format_args!(
-        "`{}` is internal, so it has no form outside the app",
-        command.id()
-    )))
+    let why = if command.attributes().secret { "carries a secret" } else { "is internal" };
+    Err(E::custom(format_args!("`{}` {why}, so it has no form outside the app", command.id())))
+}
+
+/// The answer of [`Commands::read_args`] for a command that carries a
+/// [`Secret`](crate::Secret), whatever it was given: a client that names the
+/// command learns whose part it is, and nothing of what is in the window.
+/// actionsd says the same of a command that it does not hand on.
+#[doc(hidden)]
+pub fn typed_by_the_person<T, E: de::Error>() -> Result<T, E> {
+    Err(E::custom(
+        "Only the person gives what this takes, such as a password. Ask them to type it in the \
+         app's window.",
+    ))
 }
 
 /// The debug build's panic, or the release build's log line, for
@@ -742,8 +834,8 @@ pub fn in_range<T: Number + PartialOrd>(value: &T, range: impl RangeBounds<T>) -
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Attributes {
-    /// Only the app sends it: no person, script or client reaches it, and
-    /// `command_state` is not asked.
+    /// Only the app sends it: no script or client reaches it. `command_state`
+    /// locks the control that sends it, and is not asked again as it runs.
     pub internal: bool,
     /// It changes only what the window shows, and records no undo step.
     pub view: bool,
@@ -753,6 +845,10 @@ pub struct Attributes {
     pub long: bool,
     /// A person can run it, but no script or client ever can.
     pub not_scriptable: bool,
+    /// It carries a [`Secret`](crate::Secret), which only the person gives,
+    /// by typing it: no script or client can run it, no undo step holds it,
+    /// and the command palette does not list it.
+    pub secret: bool,
     /// It loses data; a client's call of it is asked about every time.
     pub destructive: bool,
     /// DukUI asks the person before running it.
@@ -856,6 +952,7 @@ impl Attributes {
             local: false,
             long: false,
             not_scriptable: false,
+            secret: false,
             destructive: false,
             confirm: false,
             always_ask: false,
@@ -905,6 +1002,14 @@ impl Attributes {
     #[must_use]
     pub const fn not_scriptable(mut self) -> Attributes {
         self.not_scriptable = true;
+        self
+    }
+
+    /// It carries a [`Secret`](crate::Secret), as `#[derive(Commands)]` sees
+    /// by its fields.
+    #[must_use]
+    pub const fn secret(mut self) -> Attributes {
+        self.secret = true;
         self
     }
 
@@ -1071,6 +1176,59 @@ pub mod uses {
     /// cannot be relaxed.
     pub const ALWAYS_ASKED: [&str; 5] =
         [DEVICE_CAMERA, DEVICE_MICROPHONE, LOCATION, SCREEN_CAPTURE, SYSTEM_ELEVATE];
+}
+
+/// An AI client whose call the app is asked about, as [`calling_client`] gives
+/// it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallingClient {
+    name: String,
+    key: String,
+}
+
+impl CallingClient {
+    /// What it is called, as the person's cards show it. Another client may
+    /// be called the same.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// What tells it from every other client for good, as
+    /// [`Cx::client_key`](crate::Cx::client_key) does while a command runs.
+    /// None for a call from an older system, which has no such word.
+    #[must_use]
+    pub fn key(&self) -> Option<&str> {
+        Some(&*self.key).filter(|key| !key.is_empty())
+    }
+}
+
+/// The AI client for whose call the app is asked now: in `command_state`,
+/// `describe`, `acts_on` and `reads`, and as a query is answered. An app can
+/// say there what only this client may do, such as taking back its own
+/// changes and no other's, before the person is asked about it. None while
+/// the person's own work or the app's is asked about, as when a button is
+/// drawn, so a view does not go by it. While a command runs, `cx.origin()`
+/// and `cx.client_key()` say who began it.
+///
+/// ```
+/// use dukui::{CommandState, Text, calling_client};
+///
+/// /// Whether what the client of the key `by` changed can be taken back.
+/// fn can_take_back(by: &str) -> CommandState {
+///     match calling_client() {
+///         Some(client) if client.key() != Some(by) => {
+///             CommandState::unavailable(Text::verbatim("Another client changed this."))
+///         }
+///         _ => CommandState::available(),
+///     }
+/// }
+/// assert!(can_take_back("7f").is_available());
+/// ```
+#[must_use]
+pub fn calling_client() -> Option<CallingClient> {
+    let client = crate::context::calling()?;
+    Some(CallingClient { name: client.name, key: client.key })
 }
 
 /// Whether a command can run now (section 9.3): available, unavailable for

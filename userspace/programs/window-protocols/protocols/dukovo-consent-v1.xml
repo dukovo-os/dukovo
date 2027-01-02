@@ -93,6 +93,12 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
         and says that the request changed. The window server follows this
         only for a card of the same client whose answer it gave less than
         ten seconds before, and puts any other in line.
+
+        A card may hold acts of the desktop's own app. The window server
+        writes their words itself. When it would not do one of them now, as
+        for a window that is gone or that is not a client's to touch, the
+        card does not show, or goes, and its answer is not_allowed, which
+        does not say which act it was.
       </description>
       <arg name="id" type="new_id" interface="dukovo_consent_card_v1"/>
       <arg name="client" type="uint"/>
@@ -195,6 +201,73 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <arg name="ago" type="uint"/>
     </request>
 
+    <request name="loosened">
+      <description summary="ask to do what the person need not be asked about">
+        The person chose for this client not to be asked again about what it
+        would have the desktop do. The file is sealed memory of size bytes,
+        at most 262144, that holds the acts as the crate consent writes them
+        for this request: at least one, and none that is asked about each
+        time. One that is makes the file the bad_card error.
+
+        The client is one that client named. The answer is
+        may_act_loosened with the same request number, which is actionsd's
+        to choose.
+      </description>
+      <arg name="request" type="uint"/>
+      <arg name="client" type="uint"/>
+      <arg name="file" type="fd"/>
+      <arg name="size" type="uint"/>
+    </request>
+
+    <request name="is_stopped">
+      <description summary="say whether the AI clients are stopped">
+        actionsd says so once it has bound this object, from what it kept on
+        the disk, and whenever it changes there, as when the person lets the
+        clients go on in Settings. Heard is the number of the last event
+        stopped that it heard, or 0 for none. The window server passes over
+        a request that names an older one: what the person did at the desktop
+        since is newer than what actionsd knew.
+
+        While the clients are stopped the window server shows so in the
+        status area, answers every card with refused, and lets nothing be
+        done for a client.
+      </description>
+      <arg name="heard" type="uint"/>
+      <arg name="stopped" type="uint"/>
+    </request>
+
+    <request name="client_key">
+      <description summary="say what a client's changes are noted by">
+        Whoever changes a setting for a client notes it with this key, which
+        tells the client from every other for good, whatever it is called.
+        By it the window server finds what the client changed, once the
+        person stops the clients or asks for it in the status area, and puts
+        that back if they say so. The key is a text of 200 bytes at the most.
+
+        Sent after the client request that names the client, whenever it was
+        not there before.
+      </description>
+      <arg name="client" type="uint"/>
+      <arg name="key" type="string"/>
+    </request>
+
+    <request name="person_did">
+      <description summary="did the person press that in this program">
+        Asks whether the person did what this process was told of by the event
+        press, within the last second, in a window of its that lay open to them
+        while the session was not locked. The event did answers with the same
+        serial. It is for what lets a client do more, which the person alone
+        chooses, on the page of Settings about AI assistants: input of a program
+        that drives the desktop is no such press, though it is as good as a
+        device's for everything else. A press is told of once: the answer to a
+        second question for the same one is no.
+      </description>
+      <arg name="serial" type="uint"/>
+      <arg name="process_high" type="uint"/>
+      <arg name="process_low" type="uint"/>
+      <arg name="press" type="uint"/>
+    </request>
+
     <event name="session">
       <description summary="the session the window server serves">
         Sent once, first. A client of another login session than this is
@@ -265,6 +338,68 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <arg name="process_high" type="uint"/>
       <arg name="process_low" type="uint"/>
     </event>
+
+    <event name="may_act_loosened">
+      <description summary="the answer to loosened">
+        Serial is what the desktop is to name to have the acts done, as
+        may_act of a card says it, or 0 when the system does not allow them:
+        actionsd tells the client that and nothing more.
+      </description>
+      <arg name="request" type="uint"/>
+      <arg name="serial" type="uint"/>
+    </event>
+
+    <event name="stopped">
+      <description summary="the person stopped every AI client, or lets them go on">
+        With stopped 1 the person pressed Super+Shift+Escape or chose Stop
+        all AI clients. actionsd keeps that on the disk first, then ends
+        every call, has what a client started pause, and takes nothing more.
+        With 0 the person lets the clients go on. The number rises with each
+        event and begins at 1; is_stopped names the last one.
+
+        Sent when it happens, and once the object is bound if it happened
+        while no actionsd ran. It comes before the answers of the cards that
+        end with it, so that a client hears why its call ends.
+      </description>
+      <arg name="number" type="uint"/>
+      <arg name="stopped" type="uint"/>
+    </event>
+
+    <event name="app_connection">
+      <description summary="the desktop's own app is there">
+        The file is one end of a pair of sockets whose other end the desktop
+        has: on it the desktop answers as an app does, as the app of this
+        ID, org.dukovo.desktop. The window server started both, so nobody
+        else can speak for that app, and actionsd takes a connection for it
+        from nowhere else. Sent once the object is bound and the desktop
+        runs, and again when the desktop was started anew: the connection
+        given before is over then.
+      </description>
+      <arg name="app" type="string"/>
+      <arg name="connection" type="fd"/>
+    </event>
+
+    <event name="picture">
+      <description summary="the picture that the person chose for a client">
+        The serial is that of the may_act with which the person said yes to
+        the card. They marked the picture themselves since, saw it and sent
+        it. The file is sealed memory that holds a PNG of size bytes, at most
+        8388608, from its first byte on. It comes before the desktop hears
+        that its act was done, so that actionsd has it when the call is
+        answered, and it is for that call alone.
+
+        Nothing is sent when the person gives no picture.
+      </description>
+      <arg name="serial" type="uint"/>
+      <arg name="file" type="fd"/>
+      <arg name="size" type="uint"/>
+    </event>
+
+    <event name="did">
+      <description summary="whether the person pressed that"/>
+      <arg name="serial" type="uint"/>
+      <arg name="did" type="uint"/>
+    </event>
   </interface>
 
   <interface name="dukovo_app_actions_v1" version="1">
@@ -312,11 +447,13 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <entry name="closed" value="6"
              summary="the person closed a card that offered no yes"/>
       <entry name="unanswered" value="7"
-             summary="nobody answered within a minute of its showing"/>
+             summary="nobody answered in the time that it showed"/>
       <entry name="waited" value="8"
              summary="it did not come to be shown within five minutes"/>
       <entry name="away" value="9"
              summary="the session was locked or another was in front for five minutes"/>
+      <entry name="not_allowed" value="10"
+             summary="the system does not allow what the card asks for"/>
     </enum>
 
     <request name="destroy" type="destructor">
@@ -335,7 +472,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
     <event name="shown">
       <description summary="the card shows now">
-        Its minute begins. Sent again when the card shows again after the
+        Its time begins. Sent again when the card shows again after the
         session was locked.
       </description>
     </event>
@@ -347,6 +484,19 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       </description>
       <arg name="answer" type="uint" enum="answer"/>
       <arg name="choice" type="uint"/>
+    </event>
+
+    <event name="may_act">
+      <description summary="the person said yes to what the desktop is to do">
+        Sent right before answered, for a card that holds acts of the
+        desktop's own app and to which the person said yes. The window server
+        does these acts, all of them or none, once the desktop names this
+        serial with the request act of dukovo_shell_manager_v1, and actionsd
+        hands it to the desktop with the yes. It is good once, for ten
+        seconds, and no longer once the session locks, the person stops the
+        AI clients or the client is gone.
+      </description>
+      <arg name="serial" type="uint"/>
     </event>
   </interface>
 </protocol>

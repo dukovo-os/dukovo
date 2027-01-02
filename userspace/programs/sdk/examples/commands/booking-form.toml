@@ -21,12 +21,14 @@ description = "Asks for a reminder."
 args = [{ name = "value", type = "bool" }]
 value = "value"
 
+[commands.set-code]
+flags = ["not-scriptable"]
+description = "Takes the code of the invitation as it is typed."
+args = [{ name = "value", type = "secret" }]
+value = "value"
+
 [commands.book]
 description = "Books the table."
-
-[internal.set-code]
-args = [{ name = "value", type = "native" }]
-value = "value"
 
 [types.seating]
 variants = ["anywhere", "indoors", "terrace"]

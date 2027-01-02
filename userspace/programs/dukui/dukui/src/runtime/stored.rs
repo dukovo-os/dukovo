@@ -25,7 +25,7 @@ use crate::stored::disk::{Disk, Loaded, News, merged};
 use crate::stored::encode::Tree;
 use crate::stored::store::{FileId, Notice, Store};
 use crate::stored::{StoredFile, decode};
-use crate::{context, log};
+use crate::{Attributes, Origin, context, log};
 
 /// A model that is kept in a file.
 pub(super) struct StoredModel {
@@ -50,6 +50,24 @@ pub(super) enum Instead {
 /// at its first write.
 fn tree_of<M: StoredFile>(value: &M) -> Tree {
     Tree::of(value).unwrap_or(Tree::List(Vec::new()))
+}
+
+/// `value` with each setting that is outside its range at its default.
+fn within<M: Model>(mut value: M) -> M {
+    let _ = value.__hold_to_ranges();
+    value
+}
+
+/// The tree of a `value` that a file holds, as the app takes it: an older
+/// version may have written a setting that is outside its range now, or
+/// another program. It counts for what the file held, so that it is no change
+/// of the app's.
+fn tree_within<M: Model + StoredFile>(value: &M) -> Tree {
+    let mut value = value.clone();
+    for key in value.__hold_to_ranges() {
+        log::info(format_args!("{}.toml: {key} is outside its range, and is its default", M::NAME));
+    }
+    tree_of(&value)
 }
 
 /// Has `model` hold what `instead` says, as [`StoredModel::take`].
@@ -88,8 +106,8 @@ impl Runtime {
     pub(crate) fn add_stored_model<M: Model + StoredFile>(&mut self) {
         self.note_stored::<M>();
         let disk = Arc::new(Disk::of::<M>(self.store.folder()));
-        let mut loaded = self.store.load(M::NAME, &disk, tree_of::<M>);
-        let model = self.add_app_model(loaded.value.take().unwrap_or_default());
+        let mut loaded = self.store.load(M::NAME, &disk, tree_within::<M>);
+        let model = self.add_app_model(loaded.value.take().map_or_default(within));
         let id = model.id();
         let taking = model.clone();
         let file = self.store.keep(
@@ -99,7 +117,7 @@ impl Runtime {
                 let copy = model.copy();
                 Box::new(move || Tree::that_reads_back(&copy))
             },
-            |disk| disk.look(tree_of::<M>),
+            |disk| disk.look(tree_within::<M>),
         );
         let take = Box::new(move |instead| take(&taking, instead));
         self.stored_models.insert(id, StoredModel { file, name: M::NAME, take });
@@ -137,25 +155,36 @@ impl Runtime {
     /// says: the model takes what that one changed, and keeps what was
     /// changed here since, which the next write puts in the file.
     pub(super) fn stored_elsewhere(&mut self, file: FileId, news: News) {
-        let News { before, mut loaded } = news;
+        let News { before, mut loaded, by_person } = news;
         self.store.write_after(file);
         let mut models = self.stored_models.iter();
         let Some((&id, _)) = models.find(|(_, stored)| stored.file == file) else { return };
         // A file that was damaged is gone, and one that is left alone gives
         // nothing: the model stays as it is.
         if let Some(theirs) = loaded.value.take()
-            && let Some(table) = self.take_stored(id, Instead::Elsewhere { before, theirs })
+            && let Some(table) =
+                self.take_stored(id, Instead::Elsewhere { before, theirs }, by_person)
         {
-            self.note_stored_elsewhere(id, &table);
+            self.note_stored_elsewhere(id, &table, by_person);
         }
         self.came_from_file(id, loaded);
     }
 
     /// Has the stored model `id` hold what `instead` says and tells who reads
-    /// it. Returns what it holds, if that is another value.
-    pub(super) fn take_stored(&mut self, id: ModelId, instead: Instead) -> Option<Table> {
+    /// it, as a change of the person's if it is `by_person`, who made it in
+    /// Settings. Returns what it holds, if that is another value.
+    pub(super) fn take_stored(
+        &mut self,
+        id: ModelId,
+        instead: Instead,
+        by_person: bool,
+    ) -> Option<Table> {
         let table = (self.stored_models.get(&id)?.take)(instead)?;
-        let chain = Arc::new(Chain::of_app("stored"));
+        let chain = Arc::new(if by_person {
+            Chain::new(Origin::Person, "settings", &Attributes::new().internal())
+        } else {
+            Chain::of_app("stored")
+        });
         let mut heard = VecDeque::new();
         self.model_changed(id, &[], true, &chain, None, false, &mut heard);
         self.input.extend(heard.into_iter().map(|told| vec![told]));

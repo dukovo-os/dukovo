@@ -66,6 +66,8 @@ cksum
 clear
 cloud-setup
 cmp
+code-parser
+coded
 column
 comm
 consoled
@@ -157,6 +159,7 @@ halt
 hardware
 hd
 head
+help
 help-session
 hexdump
 host
@@ -244,6 +247,7 @@ mkiso
 mknod
 mkswap
 mktemp
+monitor
 more
 mount
 mtr
@@ -382,6 +386,7 @@ tcpdump
 tee
 terminal
 test
+text-editor
 tic
 timed
 timedatectl
@@ -431,6 +436,7 @@ w
 watch
 watchdog
 wc
+web-picture
 website
 wg
 wgd

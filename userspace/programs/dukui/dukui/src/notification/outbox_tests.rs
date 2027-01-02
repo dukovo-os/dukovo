@@ -155,6 +155,7 @@ fn each_field_of_a_notification_reaches_notifyd() {
             .body(Text::data("Lunch?"))
             .id(("chat", 7_u32))
             .thread("lisa")
+            .kind("message")
             .urgency(Urgency::TimeSensitive)
             .action(Chat::Show)
             .action(Chat::Show)
@@ -172,6 +173,7 @@ fn each_field_of_a_notification_reaches_notifyd() {
     assert_eq!((&*send.title, &*send.body), ("Lisa", "Lunch?"));
     assert_eq!(send.key.as_deref(), Some("chat\u{241f}7"));
     assert_eq!(send.thread.as_deref(), Some("lisa"));
+    assert_eq!(send.kind.as_deref(), Some("message"));
     assert_eq!(send.urgency, Some(notifications::Urgency::Critical));
     let ids: Vec<_> = send.actions.iter().map(|action| &*action.id).collect();
     assert_eq!(ids, ["chat.show", "chat.show#2"]);

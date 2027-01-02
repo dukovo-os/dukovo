@@ -9,8 +9,9 @@ The catalog has command-line tools that many people add to a server:
 a pager with syntax highlighting, a disk table, a picker, git
 interfaces, an editor, a search tool and SQLite's shell; and tools for
 developers: Git LFS for large files, GitHub's and GitLab's command lines
-and a formatter of shell scripts. Each is a bundle. Install one for yourself, or, as an administrator, for
-everyone:
+and a formatter of shell scripts. CMake, Meson, Autoconf and other tools
+that builds run are on [a page of their own](build-tools.md). Each is a
+bundle. Install one for yourself, or, as an administrator, for everyone:
 
 ```
 $ bundle install io.github.burntsushi.ripgrep
@@ -325,9 +326,8 @@ changes while micro has it open is not noticed: open it again with
 pkgconf tells a build the compiler and linker flags a library needs, from
 the library's `.pc` file; it is what build systems run as pkg-config. It
 looks in /system/libraries/pkgconfig and /system/resources/pkgconfig, and
-PKG_CONFIG_PATH adds folders. Its command is pkgconf alone; a build that
-runs pkg-config finds it with PKG_CONFIG=pkgconf set, which autoconf,
-Meson and CMake all read.
+PKG_CONFIG_PATH adds folders. Its command answers to pkg-config too, the
+name that configure scripts, Meson and CMake run.
 
 ```
 $ bundle install io.github.pkgconf.pkgconf

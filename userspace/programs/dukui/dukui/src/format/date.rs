@@ -19,13 +19,15 @@ use icu_datetime::input::{Date, DateTime, Time};
 use icu_datetime::options::{Alignment, Length, YearStyle};
 use icu_datetime::pattern::{DateTimePattern, FixedCalendarDateTimeNames, WeekdayNameLength};
 use icu_datetime::preferences::HourCycle as IcuHourCycle;
-use icu_datetime::{DateTimeFormatter, DateTimeFormatterPreferences, NoCalendarFormatter};
+use icu_datetime::{
+    DateTimeFormatter, DateTimeFormatterPreferences, FormattedDateTime, NoCalendarFormatter,
+};
 use intl_memoizer::{IntlLangMemoizer, Memoizable};
 use jiff::Timestamp;
 use std::borrow::Cow;
 use std::ops::Range;
 use unic_langid::LanguageIdentifier;
-use writeable::TryWriteable;
+use writeable::{Part, PartsWrite, TryWriteable, Writeable};
 
 use super::locale::{NoData, locale_of, writing};
 use crate::Text;
@@ -349,6 +351,90 @@ fn narrow_weekdays(preferences: DateTimeFormatterPreferences) -> Option<[String;
     shown.collect::<Option<Vec<_>>>()?.try_into().ok()
 }
 
+/// What [`written_with_parts`] writes: a day, a day without its year, or a
+/// time of day.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Wanted {
+    /// A day as [`date`] writes it in this style.
+    Date(Day, DateStyle),
+    /// A day as [`month_day`] writes it.
+    MonthDay(Day),
+    /// A time of day, with its seconds if the flag says so.
+    Time(TimeOfDay, bool),
+}
+
+/// A date or a time written out, and where in it each of its parts stands, as
+/// ICU4X's formatter says: `year`, `month`, `day`, `hour`, `minute`,
+/// `second` and `dayPeriod`.
+#[derive(Debug, Default)]
+pub(crate) struct Written {
+    pub(crate) text: String,
+    pub(crate) parts: Vec<(Range<usize>, &'static str)>,
+}
+
+impl std::fmt::Write for Written {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        self.text.push_str(text);
+        Ok(())
+    }
+}
+
+impl PartsWrite for Written {
+    type SubPartsWrite = Written;
+
+    fn with_part(
+        &mut self,
+        part: Part,
+        mut write: impl FnMut(&mut Written) -> std::fmt::Result,
+    ) -> std::fmt::Result {
+        let start = self.text.len();
+        write(self)?;
+        // The digits inside a field are parts of the decimal formatter's own.
+        if part.category == "datetime" {
+            self.parts.push((start..self.text.len(), part.value));
+        }
+        Ok(())
+    }
+}
+
+/// `wanted` written in `language` and `hour_cycle`, with the places of its
+/// parts, for a control that edits them one by one. None where ICU4X has no
+/// data for the language.
+pub(crate) fn written_with_parts(
+    language: &LanguageIdentifier,
+    hour_cycle: HourCycle,
+    wanted: Wanted,
+) -> Option<Written> {
+    let (shape, day, time) = match wanted {
+        Wanted::Date(day, style) => (Shape::Date(style), day, TimeOfDay::MIDNIGHT),
+        Wanted::MonthDay(day) => (Shape::MonthDay(Width::Short), day, TimeOfDay::MIDNIGHT),
+        Wanted::Time(time, seconds) => {
+            let precision = if seconds { Precision::Second } else { Precision::Minute };
+            (Shape::Time(precision), Day::new(1970, 1, 1)?, time)
+        }
+    };
+    let mut preferences = DateTimeFormatterPreferences::from(&locale_of(language));
+    preferences.hour_cycle = Some(match hour_cycle {
+        HourCycle::H12 => IcuHourCycle::H12,
+        HourCycle::H23 => IcuHourCycle::H23,
+    });
+    let formatter = Formatter::new(preferences, shape)?;
+    let moment = Moment {
+        shape,
+        hour_cycle,
+        order: None,
+        year: day.year(),
+        month: day.month(),
+        day: day.day(),
+        hour: time.hour(),
+        minute: time.minute(),
+        second: time.second(),
+    };
+    let mut written = Written::default();
+    formatter.formatted(&moment)?.write_to_parts(&mut written).ok()?;
+    Some(written)
+}
+
 /// A formatter, and the order the person writes a date in digits in.
 struct Ordered {
     formatter: Formatter,
@@ -547,15 +633,24 @@ impl Formatter {
     /// `moment` as this formatter writes it, and the pattern it wrote it
     /// by if that is `asked`.
     fn show(&self, moment: &Moment, asked: bool) -> Option<(String, Option<String>)> {
+        if let Formatter::NarrowWeekday(names) = self {
+            let day = Date::try_new_iso(moment.year, moment.month, moment.day).ok()?;
+            let monday = Date::try_new_iso(2026, 12, 7).ok()?;
+            let since = day.to_rata_die() - monday.to_rata_die();
+            return Some((names[since.rem_euclid(7) as usize].clone(), None));
+        }
+        let shown = self.formatted(moment)?;
+        Some((shown.to_string(), asked.then(|| shown.pattern().to_string())))
+    }
+
+    /// `moment`, to be written out, if ICU's formatters write its shape.
+    fn formatted(&self, moment: &Moment) -> Option<FormattedDateTime<'_>> {
         let day = Date::try_new_iso(moment.year, moment.month, moment.day).ok()?;
         let time = Time::try_new(moment.hour, moment.minute, moment.second, 0).ok()?;
         let both = DateTime { date: day, time };
         let shown = match self {
-            Formatter::NarrowWeekday(names) => {
-                let monday = Date::try_new_iso(2026, 12, 7).ok()?;
-                let since = day.to_rata_die() - monday.to_rata_die();
-                return Some((names[since.rem_euclid(7) as usize].clone(), None));
-            }
+            // ICU has no formatter for these: `show` takes the name itself.
+            Formatter::NarrowWeekday(_) => return None,
             Formatter::Date(formatter) => formatter.format(&day),
             Formatter::DateWithWeekday(formatter) => formatter.format(&day),
             Formatter::DateAndTime(formatter) => formatter.format(&both),
@@ -567,6 +662,6 @@ impl Formatter {
             Formatter::MonthDay(formatter) => formatter.format(&day),
             Formatter::MonthDayWithWeekday(formatter) => formatter.format(&day),
         };
-        Some((shown.to_string(), asked.then(|| shown.pattern().to_string())))
+        Some(shown)
     }
 }

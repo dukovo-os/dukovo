@@ -25,6 +25,7 @@
 //! The protocol is spoken from the tables of `window-protocols`, with
 //! no code written by a tool.
 
+use std::collections::BTreeMap;
 use std::ffi::CString;
 use std::io::Write;
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
@@ -46,6 +47,10 @@ use crate::look::Dress;
 use crate::settings::{LANGUAGE_BUILT, Locale, Settings};
 use crate::shell::Shell;
 
+/// The percent of its usual time that what goes away by itself stays for a
+/// person who asked for more.
+pub const LONGER: u32 = 300;
+
 /// What every program is told of the look, which is what the events
 /// say: the same for all but their languages.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,12 +60,17 @@ struct Told {
     window: (String, u32, u32),
     text_size: u32,
     reduce: u32,
+    reading_time: u32,
+    logical_cursor: bool,
     renderer: Renderer,
     style: String,
     languages: String,
     formats: String,
     units: (look::Measurement, look::Temperature),
     subpixels: Vec<(Output, look::Subpixel)>,
+    /// The keys for the commands of the program's app, as the file says
+    /// them; none for a program that is no app's.
+    keys: Arc<str>,
 }
 
 /// A program's look object, and what it was last told.
@@ -84,6 +94,9 @@ pub struct Appearance {
     /// The settings' side: what is reduced, the desktop style, and the
     /// person's languages, formats and units.
     reduce: u32,
+    /// How long things are to stay, in percent, and how the cursor moves.
+    reading_time: u32,
+    logical_cursor: bool,
     style: &'static str,
     locale: Locale,
     /// The subpixel order of each output that shows, from its
@@ -91,6 +104,9 @@ pub struct Appearance {
     /// one, replaces it here.
     subpixels: Vec<(Output, look::Subpixel)>,
     objects: Vec<Bound>,
+    /// The person's keys for each app's commands, by the bundle's ID, with
+    /// none that the desktop has.
+    app_keys: BTreeMap<String, Arc<str>>,
     /// The look changed, or a program bound, since programs were last
     /// told.
     stale: bool,
@@ -146,6 +162,22 @@ const fn percent_of(size: Size) -> u32 {
     }
 }
 
+/// `commands` with their keys as the file of an app's keys has them: a line
+/// for each, its ID and each key after a tab, as many whole lines as
+/// [`look::TOKENS_MOST`] bytes hold.
+fn written_keys(commands: &[(&str, Vec<&str>)]) -> String {
+    let mut text = String::new();
+    for (command, keys) in commands {
+        let line: String = [*command].iter().chain(keys).copied().collect::<Vec<_>>().join("\t");
+        if text.len() + line.len() + 1 > look::TOKENS_MOST as usize {
+            break;
+        }
+        text.push_str(&line);
+        text.push('\n');
+    }
+    text
+}
+
 /// A memory file that holds `tokens` and is not written again.
 fn file_of(tokens: &str) -> std::io::Result<OwnedFd> {
     let file = MemoryFile::new().and_then(MemoryFile::into_fd)?;
@@ -166,10 +198,13 @@ impl Appearance {
             tokens: dress.tokens.write().into(),
             dress,
             reduce: 0,
+            reading_time: 100,
+            logical_cursor: false,
             style: settings.look.style.word(),
             locale: settings.locale,
             subpixels: Vec::new(),
             objects: Vec::new(),
+            app_keys: BTreeMap::new(),
             stale: false,
         }
     }
@@ -186,8 +221,16 @@ impl Appearance {
         let look = &settings.look;
         self.reduce = if look.still { reduce::MOTION } else { 0 };
         self.reduce |= if look.opaque { reduce::TRANSPARENCY } else { 0 };
+        self.reading_time = if look.longer { LONGER } else { 100 };
+        self.logical_cursor = look.logical_cursor;
         self.style = look.style.word();
         self.locale = settings.locale.clone();
+        let table = settings.desktop_keys.table().0;
+        let apps = settings.desktop_keys.apps().map(|bundle| {
+            let (commands, _) = settings.desktop_keys.app(&table, bundle);
+            (bundle.to_owned(), written_keys(&commands).into())
+        });
+        self.app_keys = apps.collect();
         self.stale = true;
     }
 
@@ -232,6 +275,12 @@ impl Appearance {
         }
     }
 
+    /// How long what goes away by itself after `usual_ns` as built stays for
+    /// this person: what windowd shows, and what they have to answer in time.
+    pub fn stays(&self, usual_ns: u64) -> u64 {
+        usual_ns.saturating_mul(u64::from(self.reading_time)) / 100
+    }
+
     /// The person's languages, for what is of no one application.
     pub fn languages(&self) -> Vec<String> {
         self.locale.languages_of(None)
@@ -262,12 +311,17 @@ impl Appearance {
             window: (dress.color_name.clone(), rgb, intensity),
             text_size: percent_of(dress.size),
             reduce: self.reduce,
+            reading_time: self.reading_time,
+            logical_cursor: self.logical_cursor,
             renderer: if glass { Renderer::Glass } else { Renderer::Basic },
             style: self.style.to_owned(),
             languages: listed(&languages),
             formats,
             units: (self.locale.measurement, self.locale.temperature),
             subpixels: self.subpixels.clone(),
+            // Who the program is, the connection says: it is told of its own
+            // app's commands and of no other's.
+            keys: app.and_then(|app| self.app_keys.get(app)).cloned().unwrap_or_default(),
         }
     }
 
@@ -354,6 +408,28 @@ impl Appearance {
             let (measurement, temperature) = now.units;
             let args = vec![Argument::Uint(measurement as u32), Argument::Uint(temperature as u32)];
             self.send(object, object::UNITS, args);
+        }
+        let info = self.display.backend_handle().object_info(object.clone());
+        if info.is_ok_and(|info| info.version >= look::ACCESS_SINCE) {
+            if changed(&|before| before.reading_time == now.reading_time) {
+                let args = vec![Argument::Uint(now.reading_time)];
+                self.send(object, object::READING_TIME, args);
+            }
+            if changed(&|before| before.logical_cursor == now.logical_cursor) {
+                let args = vec![Argument::Uint(u32::from(now.logical_cursor))];
+                self.send(object, object::CURSOR_MOVEMENT, args);
+            }
+        }
+        let version = self.display.backend_handle().object_info(object.clone());
+        let knows = version.is_ok_and(|info| info.version >= look::APP_KEYS_SINCE);
+        // Nothing to take back is not said.
+        if knows && before.map_or(!now.keys.is_empty(), |before| before.keys != now.keys) {
+            let sent = file_of(&now.keys).map(|file| {
+                let size = u32::try_from(now.keys.len()).unwrap_or(u32::MAX);
+                let args = vec![Argument::Fd(file.as_raw_fd()), Argument::Uint(size)];
+                self.send(object, object::APP_KEYS, args);
+            });
+            failed = failed.or(sent.err().map(|why| format!("an app is not told its keys: {why}")));
         }
         self.tell_subpixels(object, before, now);
         self.send(object, object::DONE, []);

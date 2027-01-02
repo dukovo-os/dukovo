@@ -52,9 +52,11 @@ use accounts::User;
 use accounts::request::{Answer, Launched, Opens, StartedFor};
 use display::apps::Noted;
 use manifest::bundle::launchers::check_launcher_id;
+use manifest::bundle::ways::check_way;
 use radix_abi::process::LoginKind;
 
 use super::run_notes::{self, Note};
+use super::screens::Within;
 use super::{Authd, Files, Peer, ai_store, guest, people, screens};
 use crate::bundles::protocol::{self, Started};
 use crate::signin::{self, Runner, Shows};
@@ -162,6 +164,11 @@ impl Authd {
         if people::is_of_screen(&asker.domain_path) {
             return Err("no app is started beside the window server and the desktop".into());
         }
+        if people::is_apart(&asker.domain_path) {
+            return Err("no app is started beside a program that may have an administrator's \
+                        work done"
+                .into());
+        }
         let shows = shows(self)?;
         let app = App {
             id,
@@ -170,6 +177,8 @@ impl Authd {
             link: Some(&link),
             shows: if help.is_none() { shows } else { Shows::Nowhere },
             opens: Opens::InFront,
+            // One that waits for the app has said by the link what it is given.
+            activation: None,
             launched: None,
             beside: Some(peer.process),
             login: peer.login,
@@ -185,9 +194,8 @@ impl Authd {
         &mut self,
         files: &Files,
         number: u64,
-        id: &str,
-        opens: Opens,
-        launched: Option<&Launched>,
+        (id, launched): (&str, Option<&Launched>),
+        (opens, activation): (Opens, Option<&str>),
         peer: Peer,
     ) -> Answer {
         let user = match self.running_screen(files, number, peer) {
@@ -212,6 +220,7 @@ impl Authd {
             link: None,
             shows: Shows::Screen(number),
             opens,
+            activation: activation.filter(|_| opens == Opens::InFront),
             launched,
             beside: None,
             login: number,
@@ -246,7 +255,8 @@ impl Authd {
             command.extend(task.iter().flat_map(|task| ["--task", task]));
         }
         command.push(id);
-        match self.start_in_screen(files, number, user, (&command, StartedFor::Person), None) {
+        let command = (&*command, StartedFor::Person, None);
+        match self.start_in_screen(files, number, user, command, Within::OwnDomain) {
             Ok(process) => {
                 audit!(
                     "{} started {id} in a terminal in screen session {number}: process {process}",
@@ -284,6 +294,7 @@ impl Authd {
             proof: proof.as_fd(),
             shows: app.shows,
             opens: app.opens,
+            activation: app.activation,
             launched: app.launched,
             beside: app.beside,
             login: app.login,
@@ -444,8 +455,8 @@ fn to_notifyd(socket: &Path, account: u32, session: u64) -> Result<OwnedFd, Stri
 
 /// Checks the IDs of `launched`, which become arguments of a program.
 fn check_launched(launched: &Launched) -> Result<(), String> {
-    let ids = [Some(&launched.launcher), launched.task.as_ref()];
-    ids.into_iter().flatten().try_for_each(|id| check_launcher_id(id))
+    check_launcher_id(&launched.launcher)?;
+    launched.task.as_deref().map_or(Ok(()), check_way)
 }
 
 /// What a runner runs.
@@ -465,6 +476,7 @@ struct App<'a> {
     link: Option<&'a OwnedFd>,
     shows: Shows,
     opens: Opens,
+    activation: Option<&'a str>,
     launched: Option<&'a Launched>,
     beside: Option<u64>,
     login: u64,
@@ -619,6 +631,7 @@ mod tests {
                 link: None,
                 shows: Shows::Nowhere,
                 opens: Opens::InFront,
+                activation: None,
                 launched: None,
                 beside,
                 login: 9,
@@ -641,7 +654,10 @@ mod tests {
         };
         assert_eq!(launched("list", None), Ok(()));
         assert_eq!(launched("list", Some("new-2")), Ok(()));
-        for (launcher, task) in [("--help", None), ("", None), ("list", Some("a b"))] {
+        // The ways that a manifest adds beside the tasks.
+        assert_eq!(launched("list", Some("@sign-in")), Ok(()));
+        let wrong = [("--help", None), ("", None), ("@sign-in", None), ("list", Some("a b"))];
+        for (launcher, task) in wrong.into_iter().chain([("list", Some("@file-../x"))]) {
             assert!(launched(launcher, task).is_err(), "{launcher:?} {task:?}");
         }
     }

@@ -10,7 +10,6 @@ use std::time::Duration;
 use dukui::format::{self, DurationStyle};
 use dukui::prelude::*;
 use dukui::time::{Date, Time};
-use file_kit::names;
 use file_kit::pictures::About;
 use file_work::inside::{Fact, Taken};
 
@@ -52,7 +51,7 @@ fn begins(text: &str) -> String {
         }
         line.extend(word.chars().filter(|letter| !letter.is_control()).take(LINE));
     }
-    names::shown(&line).into_owned()
+    format::file_name(&line).into_owned()
 }
 
 /// Each of `facts` with what it is of, said on the day `today`.

@@ -7,6 +7,9 @@ description = "Opens pages of the diary."
 [commands.note]
 description = "Adds today's line to the first page."
 
+[commands.show]
+description = "Shows the first page in the folder it is in."
+
 [internal.open-chosen]
 args = [{ name = "value", type = "native" }]
 value = "value"

@@ -11,6 +11,7 @@ use serde::ser::{self, Serialize};
 use serde_json::{Map, Value as Json};
 
 use crate::encoding::DIGITS;
+use crate::folder::Entry;
 
 /// One value of an argument.
 #[derive(Clone, Debug, PartialEq)]
@@ -30,8 +31,14 @@ pub(crate) enum Node {
     /// The value of a type of its own, by its name in the commands folder:
     /// an ID, a date.
     Named(String, Box<Node>),
-    /// A choice of an enum: the enum's name and the variant's.
-    Choice(String, String),
+    /// A choice of an enum.
+    Choice {
+        /// The enum's name.
+        of: String,
+        variant: String,
+        /// The message a person reads for it, where its type said which.
+        label: Option<Entry>,
+    },
 }
 
 impl Node {
@@ -55,7 +62,7 @@ impl Node {
                     .collect::<Map<_, _>>(),
             ),
             Node::Named(_, inner) => inner.to_json(),
-            Node::Choice(_, variant) => Json::String(variant.clone()),
+            Node::Choice { variant, .. } => Json::String(variant.clone()),
         }
     }
 }
@@ -158,7 +165,7 @@ impl ser::Serializer for Treed {
         _: u32,
         variant: &'static str,
     ) -> Result<Node, NoTree> {
-        Ok(Node::Choice(name.to_owned(), variant.to_owned()))
+        Ok(Node::Choice { of: name.to_owned(), variant: variant.to_owned(), label: None })
     }
 
     fn serialize_newtype_struct<T: Serialize + ?Sized>(

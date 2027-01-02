@@ -13,6 +13,7 @@ use settings_file::desktop::{PLACES_MOST, Places, SYSTEM_PLACES};
 
 use super::wallpaper::path_of;
 use super::{Group, Page};
+use crate::ai::Ai;
 use crate::change::Edit;
 use crate::key::Key::{self, Desktop};
 use crate::look::{Ground, grip};
@@ -53,7 +54,8 @@ fn rows() -> Vec<Row> {
             (Desktop("super_menu.show_all"), t!("show-all")),
             (Desktop("super_menu.show_person"), t!("show-person")),
         ])
-        .label(t!("show")),
+        .label(t!("show"))
+        .ai(Ai::Change),
         choice(
             Desktop("super_menu.power_button"),
             t!("power-button"),
@@ -64,10 +66,14 @@ fn rows() -> Vec<Row> {
                 ("sign-out", t!("power-sign-out")),
                 ("lock", t!("power-lock")),
             ],
-        ),
+        )
+        .ai(Ai::Change),
         heading(t!("places")),
         note(t!("places-note")),
-        own("places", [PLACES], List::new).words(t!("places")).words(t!("places-words")),
+        own("places", [PLACES], List::new)
+            .words(t!("places"))
+            .words(t!("places-words"))
+            .ai(Ai::Read),
     ]
 }
 

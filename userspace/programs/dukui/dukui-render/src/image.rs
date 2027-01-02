@@ -227,6 +227,20 @@ impl Image {
         self.converted().pixmap.data_as_u8_slice()
     }
 
+    /// The picture at the largest size within `width` by `height` that keeps
+    /// its shape, for one that takes more memory than the place it shows in
+    /// needs. One that fits is not made larger.
+    #[must_use]
+    pub fn shrunk_within(&self, width: u16, height: u16) -> Image {
+        let straight = self.drawn_pixels().as_chunks::<4>().0.iter().flat_map(|&[r, g, b, a]| {
+            let [r, g, b] = straighten([r, g, b], a);
+            [r, g, b, a]
+        });
+        // The pixels are as many as the sides say.
+        Image::from_rgba_within(self.width, self.height, straight.collect(), (width, height))
+            .unwrap_or_else(|_| self.clone())
+    }
+
     /// The pixels as the renderer draws them: premultiplied sRGB, converted
     /// on the first call and shared by every later one and every clone.
     pub(crate) fn pixmap(&self) -> Arc<Pixmap> {

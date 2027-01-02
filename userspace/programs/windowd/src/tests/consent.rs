@@ -6,6 +6,7 @@
 //! the pointer and the keyboard, and nothing else does.
 
 use std::os::unix::net::UnixStream;
+use std::time::Duration;
 
 use ::consent::{App, Asks, Card, Change, Client, Line, Offer, Piece, Rule as Managers};
 use display::screen_link::{AiRule, Behind, Opens, Says};
@@ -27,7 +28,7 @@ use super::{PERSON, Program, World, middle};
 use crate::clients::{Kind, Serves, Who};
 
 /// Longer than a card is held, and no double click.
-const HOLD_NS: u64 = 1_100_000_000;
+pub(super) const HOLD_NS: u64 = 1_100_000_000;
 
 /// actionsd, as a test program speaks for it.
 pub(super) struct Actionsd {
@@ -64,7 +65,7 @@ impl Actionsd {
     }
 
     /// Whether the desktop ended its connection.
-    fn is_ended(&self, world: &mut World) -> bool {
+    pub(super) fn is_ended(&self, world: &mut World) -> bool {
         world.ask(&self.program, |client| client.caught_up().is_err())
     }
 
@@ -93,6 +94,7 @@ fn named(name: &str) -> App {
 /// What a change of `app`'s asks, which may be relaxed.
 pub(super) fn change(app: &str) -> Asks {
     Asks::Change(Change {
+        acts: Vec::new(),
         app: named(app),
         does: vec![Piece::Words("Do it.".to_owned())],
         lines: Vec::new(),
@@ -101,6 +103,7 @@ pub(super) fn change(app: &str) -> Asks {
         question: String::new(),
         lasting: false,
         relaxes: true,
+        briefly: false,
         managed: String::new(),
     })
 }
@@ -117,7 +120,7 @@ impl World {
     }
 
     /// The pixel in the middle of `spot` of the card that shows.
-    fn spot(&self, spot: Spot) -> (i32, i32) {
+    pub(super) fn spot(&self, spot: Spot) -> (i32, i32) {
         let at = self.desktop.cards().middle_of(spot).to_i32_floor();
         (at.x, at.y)
     }
@@ -139,13 +142,13 @@ impl World {
     }
 
     /// What of the card that shows has the keyboard, by its words.
-    fn keyed(&self) -> Option<String> {
+    pub(super) fn keyed(&self) -> Option<String> {
         let pieces = self.desktop.cards().reads()?.pieces;
         pieces.into_iter().find(|piece| piece.keyed).map(|piece| piece.words)
     }
 
     /// The person sends the keyboard to the card that shows.
-    fn super_a(&mut self) {
+    pub(super) fn super_a(&mut self) {
         chord(self, &[KEY_LEFTMETA], KEY_A);
     }
 }
@@ -665,29 +668,129 @@ fn the_keyboard_is_a_window_s_again_once_the_person_works_in_one() {
         |heard: &Heard| matches!(heard, Heard::Key { code, .. } if *code == u32::from(KEY_ENTER));
     // A press in the window that has the focus already.
     world.super_a();
-    assert_eq!(world.keyed().as_deref(), Some("Cancel"));
+    assert_eq!(world.keyed().as_deref(), Some("Don't allow"));
     world.click(512, 700);
     assert_eq!(world.keyed(), None);
     world.kernel.borrow_mut().pass(HOLD_NS);
     world.tap(KEY_ENTER);
     world.heard(&program, enter);
-    // Another window comes up, and has the focus; then it goes.
-    world.super_a();
-    let second = world.program();
-    world.show(&second, (320, 200), 8);
-    world.settle();
-    assert_eq!(world.keyed(), None);
-    world.kernel.borrow_mut().pass(HOLD_NS);
-    world.tap(KEY_ENTER);
-    world.heard(&second, enter);
-    world.super_a();
-    assert!(world.keyed().is_some());
-    drop(second);
-    world.heard(&program, |heard| *heard == Heard::Keyboard(true));
-    world.settle();
-    assert_eq!(world.keyed(), None);
     actionsd.catches_up(&mut world);
     assert_eq!(card.told(), [CardTold::Shown]);
+}
+
+/// How often `program` heard Enter go down since this was last asked.
+fn enters(world: &mut World, program: &Program) -> usize {
+    let is_enter = |heard: &Heard| matches!(heard, Heard::Key { code, pressed: true, .. } if *code == u32::from(KEY_ENTER));
+    world.told(program).iter().filter(|heard| is_enter(heard)).count()
+}
+
+/// An app picks the moment at which its window comes up. Were the keyboard its
+/// then, the Enter that is on its way to the card would do what the app likes.
+#[test]
+fn a_window_that_comes_up_does_not_take_the_keyboard_from_a_card() {
+    let mut world = World::one_screen();
+    let actionsd = Actionsd::on(&mut world);
+    let had = world.program();
+    world.show(&had, WIDE, 7);
+    let card = actionsd.asks(&mut world, 1, false, change("Notes"));
+    world.super_a();
+    let comes = world.program();
+    world.show(&comes, (320, 200), 8);
+    world.settle();
+    assert_eq!(world.keyed().as_deref(), Some("Don't allow"));
+    world.kernel.borrow_mut().pass(HOLD_NS);
+    world.settle();
+    world.tap(KEY_ENTER);
+    actionsd.catches_up(&mut world);
+    let no = CardTold::Answered { answer: Answer::Refused, choice: 0 };
+    assert_eq!(card.told(), [CardTold::Shown, no]);
+    // The one that had the keyboard has it back, at once.
+    world.tap(KEY_ENTER);
+    world.settle();
+    assert_eq!((enters(&mut world, &had), enters(&mut world, &comes)), (1, 0));
+}
+
+#[test]
+fn a_window_that_closes_behind_a_card_leads_no_key_to_the_next() {
+    let mut world = World::one_screen();
+    let actionsd = Actionsd::on(&mut world);
+    let next = world.program();
+    world.show(&next, WIDE, 7);
+    let had = world.program();
+    world.show(&had, (320, 200), 8);
+    let card = actionsd.asks(&mut world, 1, false, change("Notes"));
+    world.super_a();
+    drop(had);
+    world.heard(&next, |heard| *heard == Heard::Keyboard(true));
+    world.settle();
+    assert_eq!(world.keyed().as_deref(), Some("Don't allow"), "the card keeps it");
+    world.kernel.borrow_mut().pass(HOLD_NS);
+    world.settle();
+    world.tap(KEY_ENTER);
+    actionsd.catches_up(&mut world);
+    let no = CardTold::Answered { answer: Answer::Refused, choice: 0 };
+    assert_eq!(card.told(), [CardTold::Shown, no]);
+    // A second Enter of the same hand is for nobody, and one later is for
+    // the window that is there.
+    world.tap(KEY_ENTER);
+    world.settle();
+    assert_eq!(enters(&mut world, &next), 0);
+    std::thread::sleep(Duration::from_millis(550));
+    world.tap(KEY_ENTER);
+    world.settle();
+    assert_eq!(enters(&mut world, &next), 1);
+}
+
+#[test]
+fn a_card_that_its_client_takes_back_leads_no_key_to_a_window_that_had_none() {
+    let mut world = World::one_screen();
+    let actionsd = Actionsd::on(&mut world);
+    let next = world.program();
+    world.show(&next, WIDE, 7);
+    let had = world.program();
+    world.show(&had, (320, 200), 8);
+    let card = actionsd.asks(&mut world, 1, false, change("Notes"));
+    world.super_a();
+    drop(had);
+    world.heard(&next, |heard| *heard == Heard::Keyboard(true));
+    drop(card);
+    actionsd.catches_up(&mut world);
+    world.tap(KEY_ENTER);
+    world.settle();
+    assert_eq!(enters(&mut world, &next), 0);
+}
+
+#[test]
+fn a_card_that_goes_unanswered_leads_no_key_to_the_window_the_person_works_in() {
+    for taken_back in [true, false] {
+        let mut world = World::one_screen();
+        let actionsd = Actionsd::on(&mut world);
+        let program = world.program();
+        world.show(&program, WIDE, 7);
+        if !taken_back {
+            world.desktop.shell_mut().cards.show_for(400_000_000);
+        }
+        let card = actionsd.asks(&mut world, 1, false, change("Notes"));
+        world.super_a();
+        assert_eq!(world.keyed().as_deref(), Some("Don't allow"));
+        world.told(&program);
+        if taken_back {
+            drop(card);
+            actionsd.catches_up(&mut world);
+        } else {
+            // A card goes by the machine's clock.
+            std::thread::sleep(Duration::from_millis(400));
+            world.settle();
+        }
+        assert_eq!(world.keyed(), None);
+        world.tap(KEY_ENTER);
+        world.settle();
+        assert_eq!(enters(&mut world, &program), 0, "it was on its way: {taken_back}");
+        std::thread::sleep(Duration::from_millis(550));
+        world.tap(KEY_ENTER);
+        world.settle();
+        assert_eq!(enters(&mut world, &program), 1);
+    }
 }
 
 #[test]
@@ -700,7 +803,7 @@ fn a_key_with_a_modifier_held_never_steps_or_presses_on_a_card() {
     let card = actionsd.asks(&mut world, 1, false, change("Notes"));
     world.super_a();
     let default = world.keyed();
-    assert_eq!(default.as_deref(), Some("Cancel"));
+    assert_eq!(default.as_deref(), Some("Don't allow"));
     world.kernel.borrow_mut().pass(HOLD_NS);
     world.settle();
     world.told(&program);
@@ -800,4 +903,97 @@ fn a_part_of_a_card_counts_as_shown_once_a_frame_with_it_was_drawn() {
     world.answers(Spot::Button(0));
     actionsd.catches_up(&mut world);
     assert_eq!(card.told(), [CardTold::Shown, answered(Answer::Allowed, 0)]);
+}
+
+/// Whether windowd says to actionsd, whose question has the number `serial`,
+/// that the person did in the program `process` what it was told of by `press`.
+fn did(world: &mut World, actionsd: &Actionsd, process: u64, press: u32) -> bool {
+    actionsd.consent.person_did(5, process, press).unwrap();
+    match actionsd.told(world)[..] {
+        [Told::Did { serial: 5, did }] => did,
+        ref told => panic!("no answer: {told:?}"),
+    }
+}
+
+/// Settings in front, and the serial of a key that `presses` there.
+fn pressed(world: &mut World, process: u64, presses: impl FnOnce(&mut World)) -> (Program, u32) {
+    let settings = super::typed::program(world, process, Kind::Own);
+    super::desktopd::shows(world, &settings, "Settings");
+    super::presses::waits();
+    presses(world);
+    let serial = world.ask(&settings, |client| client.key_press().unwrap().unwrap());
+    (settings, serial)
+}
+
+#[test]
+fn actionsd_hears_once_of_a_press_of_the_persons_in_an_open_window() {
+    const SETTINGS: u64 = 0x1_0000_0014;
+    let mut world = World::one_screen();
+    let actionsd = Actionsd::on(&mut world);
+    actionsd.told(&mut world);
+    let (_settings, serial) = pressed(&mut world, SETTINGS, |world| world.tap(KEY_ENTER));
+    assert!(!did(&mut world, &actionsd, SETTINGS + 1, serial), "another program");
+    assert!(!did(&mut world, &actionsd, SETTINGS, serial + 1_000), "a made up event");
+    assert!(did(&mut world, &actionsd, SETTINGS, serial));
+    assert!(!did(&mut world, &actionsd, SETTINGS, serial), "a press used twice");
+}
+
+#[test]
+fn a_press_counts_for_nothing_once_the_session_locked() {
+    let mut world = World::one_screen();
+    let actionsd = Actionsd::on(&mut world);
+    let (_settings, serial) = pressed(&mut world, 20, |world| world.tap(KEY_ENTER));
+    world.desktop.lock(true, monotonic_ns());
+    actionsd.told(&mut world);
+    assert!(!did(&mut world, &actionsd, 20, serial));
+}
+
+#[cfg(feature = "test-input")]
+#[test]
+fn no_program_that_drives_the_desktop_presses_what_lets_clients_do_more() {
+    use super::screen_pictures::drives_keys;
+
+    let mut world = World::one_screen();
+    let actionsd = Actionsd::on(&mut world);
+    actionsd.told(&mut world);
+    let tester = super::test_input::start(&mut world);
+    let (settings, driven) =
+        pressed(&mut world, 20, |world| drives_keys(world, &tester, &[KEY_ENTER]));
+    assert!(!did(&mut world, &actionsd, 20, driven));
+    // The person's own key right after it is one.
+    world.tap(KEY_ENTER);
+    world.settle();
+    let theirs = world.ask(&settings, |client| client.key_press().unwrap().unwrap());
+    assert!(did(&mut world, &actionsd, 20, theirs));
+}
+
+#[cfg(feature = "test-input")]
+#[test]
+fn a_key_that_such_a_program_holds_for_slow_keys_delay_is_none_of_the_persons_either() {
+    use super::test_input;
+
+    let mut world = World::one_screen();
+    super::screens::set(
+        &mut world,
+        r#"{"keyboard": {"slow_keys": true, "slow_keys_delay_ms": 100}}"#,
+    );
+    let actionsd = Actionsd::on(&mut world);
+    actionsd.told(&mut world);
+    let tester = test_input::start(&mut world);
+    let (_settings, driven) = pressed(&mut world, 20, |world| {
+        for down in [true, false] {
+            let key = u32::from(KEY_ENTER);
+            let done = test_input::send(world, &tester, move |driver| {
+                driver.input().key(key, down).unwrap();
+            });
+            done.unwrap();
+            // The program's keys have the time of this machine, which the
+            // desktop of the test is behind.
+            let late = (monotonic_ns() + 150_000_000).saturating_sub(world.now());
+            world.kernel.borrow_mut().pass(late);
+            world.turn();
+        }
+        world.settle();
+    });
+    assert!(!did(&mut world, &actionsd, 20, driven));
 }

@@ -39,6 +39,7 @@ use crate::widget::{
 use crate::window_tree::env::Direction;
 
 use super::arranging::Look;
+use super::by_position::Needs;
 use super::described::Described;
 use super::entries::{Entries, Entry};
 use super::find::Find;
@@ -47,13 +48,16 @@ use super::grid::{Across, Sideways};
 use super::index::Index;
 use super::list::ListKind;
 use super::marks::Marks;
+use super::news::News;
 use super::press::Rest;
 use super::rename::{Renaming, SlowClick};
 use super::reveal::Revealing;
 use super::row::RowKind;
 use super::source::{Folds, Gesture, ListSource, Snapshot};
 use super::state::Apart;
+use super::steady::Still;
 use super::visible::Reports;
+use super::wide::Wide;
 
 /// How tall a row is taken to be before one is measured.
 pub(super) const FIRST_ESTIMATE: f64 = 24.0;
@@ -100,6 +104,8 @@ pub(crate) struct ListWidget {
     pub(super) whole: Across,
     /// Whether a grid's rows stand side by side as columns, and how.
     pub(super) sideways: Sideways,
+    /// Where rows wider than the view are across.
+    pub(super) wide: Wide,
     /// Where the pointer is in the list, while it is over it.
     pub(super) pointer: Option<Point>,
     /// The entry under the pointer, and the cell of a grid's row.
@@ -206,6 +212,13 @@ pub(crate) struct ListWidget {
     /// Where the window's last run left the list, until a layout has
     /// measured that row (`kept.rs`).
     pub(super) returning: Option<RowPlace>,
+    /// What keeps the rows in their places, and those on their way to
+    /// others (`steady.rs`).
+    pub(super) still: Still,
+    /// What came at the end the list follows.
+    pub(super) news: News,
+    /// What a list by position has asked the app to read.
+    needs: Needs,
 }
 
 impl ListWidget {
@@ -217,6 +230,7 @@ impl ListWidget {
             inset: 0.0,
             whole: Across::one(0.0),
             sideways: Sideways::default(),
+            wide: Wide::default(),
             pointer: None,
             hovered: None,
             rest: None,
@@ -263,6 +277,9 @@ impl ListWidget {
             direction: Direction::LeftToRight,
             narrows_to: None,
             returning: None,
+            still: Still::default(),
+            news: News::default(),
+            needs: Needs::default(),
         };
         widget.take(kind);
         widget.restate = widget.has_aids();
@@ -402,6 +419,7 @@ impl ListWidget {
         }
         self.activations.clone_from(&filled.activations);
         self.busy.clone_from(&filled.busy);
+        self.still.pictures = Rc::clone(&filled.pictures);
         self.texts.clone_from(&filled.texts);
     }
 
@@ -456,6 +474,10 @@ impl ListWidget {
             .and_then(|(entry, within)| Some((entry, self.entry_key(entry)?, within)));
         let keyboard = self.keyboard();
         let first = self.snapshot.is_none();
+        let at_end = self.is_at_followed_end();
+        if !snapshot.waits && self.snapshot.as_ref().is_some_and(|last| last.waits) {
+            self.begin_glide();
+        }
         let resized = self.snapshot.as_ref().is_none_or(|last| last.len != snapshot.len);
         // Changed items forget every measured height, but for the rows at
         // positions that a `Sorted` says kept their items.
@@ -467,6 +489,12 @@ impl ListWidget {
             }
         }
         let last = self.snapshot.replace(snapshot);
+        if let (Some(last), Some(now)) = (&last, &self.snapshot)
+            && (now.len < last.len || !self.source.goes_on(last, now))
+        {
+            self.forget_width();
+        }
+        self.count_news(last.as_ref(), at_end);
         self.turn();
         self.find_marked(true);
         self.read_sections(first);
@@ -756,11 +784,14 @@ impl ListWidget {
             sends.extend(self.source.near_end());
         }
         if let Some(make) = &self.scrolling.on_scroll
-            && self.position_told.due(self.scroll_vector(self.offset), moving, now)
+            && self.position_told.due(self.scrolled_to(), moving, now)
         {
-            let all = Size::new(self.viewport.width, self.content_length());
+            let mut all = Size::new(self.viewport.width, self.content_length());
+            if self.look.wide {
+                all.width += self.across_now().1 - self.rows_width();
+            }
             let content = self.unmirrored(Rect::new(Point::default(), all)).size;
-            let offset = self.scroll_vector(self.offset);
+            let offset = self.scrolled_to();
             sends.push(make(ScrollPosition::new(offset, content, self.outer(), moving)));
         }
         sends
@@ -841,7 +872,12 @@ impl ListWidget {
     /// Has the next layout move the list to `edge`, as `cx.scroll_to` asks.
     /// Returns whether the list scrolls along it.
     pub(crate) fn scroll_to(&mut self, edge: Edge) -> bool {
-        let along = matches!(edge, Edge::Start | Edge::End) == self.sideways.on;
+        let across = matches!(edge, Edge::Start | Edge::End);
+        if across && self.look.wide {
+            self.ask_across(edge);
+            return true;
+        }
+        let along = across == self.sideways.on;
         if along {
             self.moving_to = Some(edge);
         }
@@ -889,6 +925,9 @@ impl ListWidget {
 
     /// The entry at `y` down the widget, if a row is there.
     pub(super) fn entry_at(&self, y: f64) -> Option<Entry> {
+        if self.glides() {
+            return self.gliding_at(y);
+        }
         let content = y + self.offset;
         let rows = self.inset..self.entries.bottom();
         if self.entries.len() == 0 || !rows.contains(&content) {
@@ -924,14 +963,15 @@ impl ListWidget {
         let at_end = self.scrolling.anchor == Some(Edge::Bottom) && self.offset >= self.limit - 0.5;
         let top = self.top_entry();
         let mut track = 0.0;
-        for _ in 0..2 {
+        let even = self.source.even();
+        if even {
+            track = self.measure_even(cx, width, view);
+        }
+        for _ in 0..if even { 0 } else { 2 } {
             track = if !self.touchpad && self.entries.total() > view + SLACK { TRACK } else { 0.0 };
             let rows = self.rows_in(width, track);
-            let room =
-                Constraints { min: Size::new(rows, 0.0), max: Size::new(rows, f64::INFINITY) };
-            let heights: Vec<(Entry, f64)> = (0..self.shown.len().min(cx.len()))
-                .map(|child| (self.shown[child], cx.measure(child, room).height))
-                .collect();
+            let heights = self.measure_children(cx, rows);
+            let heights: Vec<(Entry, f64)> = self.shown.iter().copied().zip(heights).collect();
             if let Some(height) = self.changed_height(&heights) {
                 self.entries.set_estimates(height, None);
             }
@@ -975,6 +1015,65 @@ impl ListWidget {
         track
     }
 
+    /// Gives every row the height of the tallest described, but for what
+    /// stands in the place of one that is not here, unless none is. Returns
+    /// how wide the bar's track is.
+    fn measure_even(&mut self, cx: &mut LayoutCx<'_>, width: f64, view: f64) -> f64 {
+        let children = self.shown.len().min(cx.len());
+        let mut track = 0.0;
+        for _ in 0..2 {
+            track = if !self.touchpad && self.entries.total() > view + SLACK { TRACK } else { 0.0 };
+            let rows = self.rows_in(width, track);
+            let heights = self.measure_children(cx, rows);
+            let heights: Vec<(bool, f64)> =
+                self.shown.iter().map(|entry| self.is_here(*entry)).zip(heights).collect();
+            let tallest = |here: bool| {
+                let of_kind = heights.iter().filter(|(is_here, _)| *is_here == here);
+                of_kind.map(|(_, height)| *height).max_by(f64::total_cmp)
+            };
+            if let Some(height) = tallest(true) {
+                self.entries.set_estimates(height, None);
+                self.measured = true;
+            } else if let Some(height) = tallest(false).filter(|_| !self.measured) {
+                self.entries.set_estimates(height, None);
+            }
+            // A row as tall as that already is not laid out a second time: a
+            // long line would be shaped anew at each step of the scroll.
+            let others = heights.iter().map(|(_, height)| *height != self.entries.estimate());
+            for (child, _) in others.enumerate().filter(|(_, other)| *other).take(children) {
+                let mut room = self.room_for(self.shown[child], rows);
+                (room.min.height, room.max.height) =
+                    (self.entries.estimate(), self.entries.estimate());
+                cx.measure(child, room);
+            }
+            if (track > 0.0) == (!self.touchpad && self.entries.total() > view + SLACK) {
+                break;
+            }
+        }
+        track
+    }
+
+    /// Whether the row of `entry` is here, and nothing stands in its place.
+    fn is_here(&self, entry: Entry) -> bool {
+        let (Entry::Item(item), Some(snapshot)) = (entry, &self.snapshot) else { return true };
+        !self.source.stands_in(snapshot, item)
+    }
+
+    /// Asks the app for the rows the view lacks, where it is time to.
+    /// Returns whether there is something to send.
+    fn ask_for_rows(&mut self, now: Duration) -> bool {
+        if !self.needs.looks(now, self.marks.is_held()) {
+            return false;
+        }
+        let (Some(snapshot), Some((shown, ahead))) = (&self.snapshot, self.in_view()) else {
+            return false;
+        };
+        let asks = self.source.needs(snapshot, shown, ahead, &mut self.needs, now);
+        let any = !asks.is_empty();
+        self.outbox.extend(asks);
+        any
+    }
+
     /// The height that every row of a list whose rows were all alike has
     /// now, by the `heights` measured, where that is another, as when the
     /// app shows larger icons: the rows out of sight changed too.
@@ -1003,11 +1102,15 @@ impl ListWidget {
             let entry = self.shown[child];
             let Some(at) = self.entries.index_of(entry) else { continue };
             let mut area = self.entry_area(at);
+            area.origin.y += self.glides_by(entry, area.top());
             let heads_top =
                 matches!(entry, Entry::Header(section) if Some(section) == pinned_section);
             if heads_top && area.top() < 0.0 {
                 area.origin.y = self.pinned_top(at);
                 self.pinned = Some(child);
+            }
+            if let (true, Entry::Item(_)) = (self.look.wide, entry) {
+                self.moved_place(child, &mut area);
             }
             if let (true, Entry::Item(row)) = (self.sideways.on, entry) {
                 // A column is as tall as its cells, and no taller.
@@ -1039,7 +1142,16 @@ impl ListWidget {
         self.split_to_fit(self.rows_in(width, self.track), cx.inherited.tokens);
         self.take_jump();
         let view = if room.max.height.is_finite() { room.max.height } else { FIRST_SCREEN };
-        let track = self.measure_rows(cx, width, view);
+        let mut track = self.measure_rows(cx, width, view - self.wide.track);
+        if self.look.wide {
+            // The bar under the rows takes some of the height they show in,
+            // and with that may have them need the one beside them.
+            if self.hold_across(cx, self.rows_in(width, track)) {
+                track = self.measure_rows(cx, width, view - self.wide.track);
+                self.hold_across(cx, self.rows_in(width, track));
+            }
+            self.answered_across();
+        }
         if track != self.track {
             self.track = track;
             self.split_to_fit(self.rows_in(width, track), cx.inherited.tokens);
@@ -1047,10 +1159,10 @@ impl ListWidget {
         let height = if room.max.height.is_finite() {
             room.max.height
         } else {
-            self.entries.total().max(room.min.height)
+            (self.entries.total() + self.wide.track).max(room.min.height)
         };
-        self.viewport = Size::new(width, height);
-        self.viewport
+        self.viewport = Size::new(width, height - self.wide.track);
+        self.outer()
     }
 
     /// Lays out what shows while there are no items, in the room the items
@@ -1068,6 +1180,7 @@ impl ListWidget {
         self.viewport = self.area_from_start(Rect::new(Point::default(), size)).size;
         self.limit = 0.0;
         self.offset = 0.0;
+        self.end_across(width);
         self.described.nothing();
         size
     }
@@ -1087,6 +1200,10 @@ impl AnyWidget for ListWidget {
             ("rows", format!("{}, of which {} are built", self.entries.len(), self.shown.len())),
         ];
         told.extend(self.cursor.map(|entry| ("cursor", format!("{entry:?}"))));
+        if self.look.wide {
+            let (across, wide) = self.across_now();
+            told.push(("across", format!("{across:.0} of {:.0}", wide - self.rows_width())));
+        }
         told
     }
 
@@ -1169,8 +1286,17 @@ impl AnyWidget for ListWidget {
             self.move_to(if start { 0.0 } else { self.limit });
         }
         self.reveal_asked();
+        self.note_end();
+        if cx.reduces_motion() {
+            self.end_glide();
+        }
         self.place_rows(cx);
         self.place_parts(cx);
+        if self.source.even()
+            && let (Some(snapshot), Some((shown, _))) = (&self.snapshot, self.in_view())
+        {
+            self.needs.shows(&snapshot.held, shown);
+        }
         self.find_hovered();
         if let Some(act) = self.follow_frame() {
             self.outbox.push(act);
@@ -1213,8 +1339,23 @@ impl AnyWidget for ListWidget {
         true
     }
 
+    fn shows_at(&self, child: usize, at: Point) -> bool {
+        self.shows_row_at(child, at)
+    }
+
+    fn take_said(&mut self) -> Vec<crate::Text> {
+        self.take_news().into_iter().collect()
+    }
+
     fn due(&self) -> Option<Duration> {
-        let due = [self.frame_due(), self.rest_due(), self.find.shown_until()];
+        let due = [
+            self.frame_due(),
+            self.rest_due(),
+            self.find.shown_until(),
+            self.still_due(),
+            self.news_due(),
+            self.needs.due(),
+        ];
         due.into_iter().flatten().min()
     }
 
@@ -1223,7 +1364,14 @@ impl AnyWidget for ListWidget {
         let hidden = self.find.hide(now);
         // The host leaves the word out of the parts it builds.
         self.restate |= hidden;
-        self.select_rested(now) || scrolled || hidden
+        let moved = self.still_tick(now);
+        let told = self.tell_news(now) | self.ask_for_rows(now);
+        self.select_rested(now) || scrolled || hidden || moved || told
+    }
+
+    #[cfg(feature = "testing")]
+    fn settle(&mut self) -> bool {
+        self.end_glide()
     }
 
     fn focused_path(&self) -> Vec<usize> {
@@ -1242,7 +1390,8 @@ impl AnyWidget for ListWidget {
 
     fn reveal(&mut self, area: Rect) -> bool {
         let area = self.area_from_start(area);
-        self.scroll_to_area(area.top() + self.offset, area.height())
+        let across = self.bring_across(area.left() - self.inset, area.width());
+        self.scroll_to_area(area.top() + self.offset, area.height()) || across
     }
 
     /// Each section's header and the items of it that show, as a group.

@@ -34,6 +34,7 @@ use crate::Origin;
 use crate::access::Politeness;
 use crate::bar::{self, BarAsk};
 use crate::command::{AnyCommand, label_message};
+use crate::controls::look::Emphasis;
 use crate::dialog::{self, Open, Press};
 use crate::element::{Element, Node};
 use crate::ids::{Address, StepId};
@@ -280,7 +281,7 @@ impl WindowHost {
         }
         if command.attributes().confirm {
             let held = Held { to, command: command.clone_command(), drop: None };
-            self.ask_confirm(app, held, &*command);
+            self.ask_confirm(app, held, Emphasis::of(&*command));
             return;
         }
         self.send_to_confirmed(app, to, command);
@@ -305,23 +306,25 @@ impl WindowHost {
         &mut self,
         app: &mut Common<P>,
         held: Held,
-        command: &dyn AnyCommand,
+        emphasis: Emphasis,
     ) {
+        let command = &*held.command;
         let env = self.tree.env();
         let question = match env.command_attribute(command, "confirm") {
             Some(words) => Text::data(&words),
-            None => label_message(command),
+            None => Text::message("dukui-confirm-question").arg("label", label_message(command)),
         };
-        let asked = Asked { open: dialog::confirm_open(question, command), held };
-        self.dock.confirm.push_back(asked);
-        if self.dock.confirm.len() > 1 {
+        let open = dialog::confirm_open(question, command, emphasis);
+        if !self.dock.confirm.is_empty() {
             crate::log::debug(format_args!(
                 "{} asks for a confirmation while another question is open; it waits",
                 command.id()
             ));
-            return;
         }
-        self.show_dock(app);
+        self.dock.confirm.push_back(Asked { open, held });
+        if self.dock.confirm.len() == 1 {
+            self.show_dock(app);
+        }
     }
 
     /// The person answered the question: yes sends the held command as it

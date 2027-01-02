@@ -14,7 +14,7 @@ shop-looking = Looking for shops near you…
 shop-not-asked = Your location is not shared.
 shop-no = Location is off for this app.
 
-account-password-field = Password
+account-password = Password
 account-sign-in = Sign in
 account-done = You are signed in
 
@@ -28,3 +28,21 @@ camera-language = Language: { $tag }
 egg-boil = Start timer
 egg-ready = The eggs are ready
 egg-enjoy = Enjoy your egg
+
+film-record = Record a window
+film-go-on = Go on recording
+film-take-picture = Take a picture
+film-why = What you pick is recorded for you.
+film-picture-why = To take a picture of what you pick.
+film-preview = What is recorded
+film-done = Recorded: { $new } new pixels
+film-cut-short = The recording ended early.
+
+# The SSH server's page.
+server-restart = Restart the server
+server-restarted = The server runs again.
+server-goes-on = The server is starting again.
+
+# The page of the clock, which opens locked.
+clock-unlock = Change these settings…
+clock-lock = Lock

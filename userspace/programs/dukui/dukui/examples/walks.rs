@@ -28,6 +28,8 @@ enum Show {
 
 struct Walks {
     show: Show,
+    /// The place of the walk the pager shows.
+    walk: u32,
     walks: Vec<Walk>,
 }
 
@@ -39,6 +41,12 @@ enum WalksCommand {
     Show(Show),
     /// Copies the walks to the clipboard.
     CopyAsText,
+    /// Shows one walk of those there are.
+    #[command(view)]
+    Turn(u32),
+    /// Shows every walk.
+    #[command(view)]
+    SeeAll,
 }
 
 impl Component for Walks {
@@ -61,6 +69,8 @@ impl Component for Walks {
     fn run(&mut self, command: WalksCommand, cx: &mut Cx<Walks>) {
         match command {
             WalksCommand::Show(show) => self.show = show,
+            WalksCommand::Turn(walk) => self.walk = walk,
+            WalksCommand::SeeAll => self.show = Show::Walks,
             WalksCommand::CopyAsText => {
                 let walks = self.table().as_text();
                 cx.copy(ClipboardData::text(walks));
@@ -89,9 +99,33 @@ impl Walks {
                 ]
             ),
             outcomes(went, t!("walks-good-letter"), said),
+            self.latest(),
+            self.one_at_a_time(),
         ]
     }
     // ANCHOR_END: week
+
+    // ANCHOR: shelf
+    fn latest(&self) -> Element<WalksCommand> {
+        let cards = self.walks.iter().map(|walk| {
+            let day = text(format::date(walk.day, DateStyle::Medium)).heading();
+            card(col![day, text(format::number(walk.miles))]).width(Length::Fixed(150.0))
+        });
+        shelf(t!("walks-latest"), cards).see_all(WalksCommand::SeeAll).into_element()
+    }
+    // ANCHOR_END: shelf
+
+    // ANCHOR: pager
+    fn one_at_a_time(&self) -> Element<WalksCommand> {
+        let count = u32::try_from(self.walks.len()).unwrap_or(u32::MAX);
+        pager(self.walk, count, WalksCommand::Turn, Self::walk_page).dots(true).into_element()
+    }
+
+    fn walk_page(&self, index: u32) -> Element<WalksCommand> {
+        let walk = &self.walks[index as usize];
+        figure(format::date(walk.day, DateStyle::Long), format::number(walk.miles)).into_element()
+    }
+    // ANCHOR_END: pager
 
     // ANCHOR: table
     fn table(&self) -> TextTable {
@@ -110,7 +144,7 @@ impl Walks {
 fn walks_before(today: Date) -> Walks {
     let miles: [f64; 4] = [3.5, 1.0, 4.0, 2.5];
     let walk = |(before, miles)| Walk { day: today.plus_days(-before), miles };
-    Walks { show: Show::Week, walks: (1_i64..).zip(miles).map(walk).collect() }
+    Walks { show: Show::Week, walk: 0, walks: (1_i64..).zip(miles).map(walk).collect() }
 }
 
 fn main() -> dukui::Result {

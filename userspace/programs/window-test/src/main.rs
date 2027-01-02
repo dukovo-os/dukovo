@@ -43,7 +43,8 @@
 //! accessibility protocol with `access v2` ([`access`]). For the boot
 //! test of the cards that ask the person the program stands in the places
 //! of actionsd(8) and its command, and is an app as `notes`
-//! ([`actions`]).
+//! ([`actions`]). `meeting` is an app that captures the screen
+//! ([`meeting`]).
 //!
 //! `in-desktop` starts the desktop itself, with the program in it, once
 //! consoled is there to lend the screens. A boot test's command starts
@@ -61,6 +62,7 @@ mod looks;
 mod mcp_client;
 mod mcp_files;
 mod mcp_games;
+mod meeting;
 mod panes;
 mod screens;
 mod seeing;
@@ -510,6 +512,7 @@ fn main() -> ExitCode {
         ["poses"] => return quietly(actions::poses()),
         ["notes"] => return quietly(actions::app(false)),
         ["notes", "propose"] => return quietly(actions::app(true)),
+        ["meeting"] => return quietly(meeting::app()),
         ["relays", name, file] => return quietly(actions::relays(name, Path::new(file))),
         ["mcp", ref script @ ..] => return quietly(mcp_client::run(script)),
         ["steps"] => steps(false),

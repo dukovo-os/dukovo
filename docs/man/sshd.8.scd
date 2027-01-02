@@ -11,7 +11,7 @@ sshd - let people sign in to this computer over SSH
 
 *sshd*
 
-*sshd* *-t* | *-T*
+*sshd* *-t* [*-f -*] | *-T*
 
 *sshd --connection --settings* _settings_
 
@@ -258,6 +258,14 @@ whether it is there; one that does not answer three times is let go.
 *-t*
 	Check _/system/settings/ssh/sshd_config_: say each mistake, a line
 	each, and end with 1 if there is any, as OpenSSH's *sshd -t* does.
+
+*-t -f -*
+	Check the text on the standard input as sshd_config, before it is
+	that file (ADR 1351): say each mistake on the standard output, a line
+	each, and *checked* on a line of its own once all of the text was read.
+	It opens no file, needs no host key and gives no exit status for a
+	mistake. *docd*(8) runs it for apps that change the file. No other
+	file can be named.
 
 *-T*
 	Show the settings sshd_config makes, each keyword once, with the

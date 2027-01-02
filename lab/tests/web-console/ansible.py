@@ -339,6 +339,7 @@ SET_UP = {
     "security.unblock", "private.add", "private.remove",
     "updates.apply", "updates.unstage", "updates.undo", "updates.hold", "updates.unhold", "updates.later",
     "apps.show", "apps.update", "apps.update-all", "apps.rollback", "apps.hold", "apps.unhold", "apps.remove",
+    "apps.revoke", "apps.revoke-machine",
     "certificate.get", "certificate.add", "certificate.revoke", "certificate.remove", "certificate.forget",
     "machine.rename",
     "apps.tonight", "apps.tonight-all", "apps.not-tonight",

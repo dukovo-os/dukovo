@@ -4,6 +4,7 @@
 //! The power mode (ADR 1209): the three of tune(8)'s profiles that the desktop
 //! offers under names of their own, and how sessiond(8) says which one is on.
 
+pub use consent::Asker;
 use serde::{Deserialize, Serialize};
 
 /// A power mode.
@@ -73,6 +74,25 @@ pub struct Now {
     pub profile: String,
     /// The person may change it.
     pub may_change: bool,
+    /// The last change that the person who asks, or a program of theirs, made
+    /// since the computer started, while the mode is still what it became.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed: Option<Changed>,
+}
+
+/// A change of the power mode.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Changed {
+    /// When it was made, in seconds since 1970.
+    pub at: u64,
+    /// The mode before it.
+    pub from: Mode,
+    /// The mode that it chose, which is not the one in use while a low battery
+    /// saves power.
+    pub to: Mode,
+    /// The AI client that asked for it, unless the person did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<Asker>,
 }
 
 impl Now {

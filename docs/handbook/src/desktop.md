@@ -111,6 +111,27 @@ it as it was, and every key of the desktop works meanwhile. A program
 that holds the pointer, as a game does to turn its view, gives it up
 when you go to another window by the keys.
 
+## Windows as tabs
+
+A program with several windows can show them as tabs of one frame. The bar
+of tabs is in the title bar, with an orange dot on a tab whose changes are
+not saved. Everything you do to the frame, as moving, snapping or minimizing
+it, is done to all its tabs. On the taskbar and in the overview each tab is a
+window of its own, while Alt+Tab goes from frame to frame.
+
+| To | Do this |
+| --- | --- |
+| Go to a tab | Click it, or press Ctrl+Tab for the next and Ctrl+Shift+Tab for the one before. |
+| Close a tab | Click its cross, or click the tab with the middle button. The frame's own close button closes them all. |
+| Put the tabs in another order | Drag a tab along the bar. A line shows where it goes. |
+| Have a tab in a window of its own | Drag it off the bar, or click it with the right button and choose "Move to a new window". |
+| Put a tab into another window | Drag it onto the bar of a window of the same program. |
+| Put a window's only tab into another | Drag it by its tab, where the window shows one, onto the other's bar. Dragged elsewhere, it moves the window. |
+| Leave a tab where it was while you drag it | Press Esc. |
+
+Only windows of the same program go together, and a private window only
+goes with private ones.
+
 ## Side by side
 
 A window snaps to the left or the right half of its screen, or to the
@@ -250,10 +271,11 @@ These keys belong to the desktop, and no program in it reads them:
 | Super+Ctrl+S | Turns the screen reader on and off, in a desktop you signed in to at the screen ([The screen reader and braille](#the-screen-reader-and-braille)). |
 | Super+N | With the taskbar, opens the center with the notifications and puts it away. So does a tap of four fingers on the touchpad. |
 | Super+Shift+N | Closes the notifications that the desktop shows itself ([Notifications](#notifications)). |
-| Super+A | Puts the keyboard on the card that asks you something, and back on the window ([Cards that ask you](#cards-that-ask-you)). With no card, lists what AI clients do now ([AI clients](#ai-clients)). |
+| Super+A | Puts the keyboard on the card that asks you something, and back on the window ([Cards that ask you](#cards-that-ask-you)). With no card, puts it on the small picture that was just taken ([Pictures of the screen](#pictures-of-the-screen)), or lists what AI clients do now ([AI clients](#ai-clients)). |
+| Super+Shift+Esc | Stops all that AI clients do for you, wherever you are, until you let them go on ([AI clients](#ai-clients)). |
 | Shift five times | Turns sticky keys on and off ([Text size and keys](text-size-and-keys.md#in-the-desktop)). |
 | Alt+Left Shift+Num Lock | Turns mouse keys on and off: the number pad moves the pointer. |
-| Print | Holds the screens still for you to mark what to take a picture of ([Pictures of the screen](#pictures-of-the-screen)). |
+| Print, Super+Shift+S | Holds the screens still for you to mark what to take a picture of ([Pictures of the screen](#pictures-of-the-screen)). |
 | Alt+Print, Super+Print | Take a picture of the window you work in, or of the screen the pointer is on. |
 | The volume keys | In a graphical session, louder or quieter by 5 in a hundred, and mute, with the level shown on the screen. |
 | Ctrl+Alt+T | Opens a terminal in the desktop. It does nothing while the screen is locked. |
@@ -291,6 +313,12 @@ for the desktop's icons and desktops, the window layouts and the
 notifications are under **Personalize** and **System**. **Put this page
 back as it was built**, at the foot of a page, undoes all that you chose
 there.
+
+You need not know which page has a setting. Open the Super menu and type what
+you want to change, such as *show seconds* or *night light*: under **Settings** it
+lists the settings that are called that, each with its page. Enter opens the
+page with the setting lit. The search box of Settings itself finds the same, and
+there you can change it in the list.
 
 | To | Do this |
 | --- | --- |
@@ -942,6 +970,11 @@ reply in. Its ✕ puts it into the center, where it waits for you. The first
 notifications of an app ask whether to keep them: *Keep*, *Quietly* (in the
 center only) or *Turn off*.
 
+While an app sees your screen or one of your windows, as in a call, a sign at
+the bottom of the screen says which app and what it sees, and has *Stop*. The
+notification area has a mark for it as well: press it for the list. What an
+app is given never has your notifications in it, nor the center.
+
 Without the taskbar, or while it has stopped, a banner shows in the top
 right corner of the screen the pointer is on: an
 icon, the program's name, the title and a few lines of the text.
@@ -1004,12 +1037,52 @@ program still uses it, you are told which.
 
 ## Pictures of the screen
 
-Press Print. The screens stand still and dim: drag to mark a part, click a
-window, or press Enter for the whole screen. Esc leaves, and *In 5 seconds*
-gives you time to open a menu. The picture is saved in
-`~/pictures/screenshots` and copied, and a notification shows it. A window
-that hides its contents, and one that runs as the administrator, are a plain
-plate in it. No program can take a picture of the screen.
+Press Print, or Super+Shift+S. The screens stand still and dim, and a bar at the
+bottom offers what the picture is of:
+
+- **Area**: drag to mark a part. Letting go takes it. Hold Alt as you let go, and
+  the frame stays: pull its handles, move it with the arrow keys by one dot, or
+  with Ctrl by 16, and press Enter. Shift keeps its shape. The next time you press
+  Print the frame is where it was, and Enter takes the same part again.
+- **Window**: click the one that is lit. *Shadow* has its shadow in the picture.
+- **Screen**: the one the pointer is on.
+
+Beside the pointer the dots under it show large, with their place and color; C
+copies the color. *At once* opens a list to take the picture after 3 or 10
+seconds, which gives you time to open a menu. *Pointer* has the pointer in the
+picture. Esc leaves.
+
+The picture is copied, ready to paste, and a small one stands at the corner for
+five seconds, or for twenty while the screen reader is on. Press it to open it,
+or drag it into a window: a mail, a chat, a folder. A right press offers *Open
+with*, *Save as* and *Move to Trash*. When it goes, the picture is saved in
+`~/pictures/screenshots`, or in the folder you chose, and a notification says so.
+A window that hides its contents, and one that runs as the administrator, are a
+plain plate in it. No program can take a picture of the screen unless you allow
+it and pick what it sees. An AI client can only ask you for one, which you mark
+and send yourself ([AI clients](ai-clients.md#your-desktop)).
+
+With the keys alone, Tab goes through the bar and Space presses a choice. The
+arrows move the frame, or go from window to window or from screen to screen, and
+Enter takes what is marked. The screen reader says each of them, and what was
+taken with its size. Super+A puts the keyboard on the small picture: Enter opens
+it, the menu key has the rest, and Super+A or Esc goes back. Once it is gone, its
+notification is in the notification center (Super+N).
+
+The gear on the bar opens **Settings > Screen capture**: where the pictures go,
+whether the bar begins with what you took last, whether a frame waits for Enter
+without Alt, and whether a window's shadow and the pointer are in the picture.
+A folder that is not there, such as one on a drive that is not plugged in, is
+said to be gone below its path.
+
+## A color of the screen
+
+Some apps let you pick a color from the screen. The screens stand still, and
+what is around the pointer shows large in a box, with the color's code and its
+name. Click the color, or go there with the arrow keys (with Shift ten pixels
+at a time) and press Enter. Esc leaves. A box on top says which app wants the
+color. It gets that one color and nothing else of your screen. Where the box
+says "Hidden", something is there that no app may see.
 
 ## Cards that ask you
 
@@ -1025,8 +1098,9 @@ which key.
   the button that says no; Tab goes on and Enter presses.
 - For the first half second a click does nothing, so a card that comes up
   under your pointer is not answered by accident.
-- If you do nothing for a minute, the answer is no. Nothing is asked while
-  the screen is locked.
+- If you do nothing for a minute, the answer is no. With *More time to read
+  messages that go away* on in Settings, you have three minutes. Nothing is
+  asked while the screen is locked.
 
 With the screen reader on, a card is read out as it appears. With the
 magnifier on, the view goes to the card as it appears.
@@ -1039,6 +1113,34 @@ seconds after. Press either mark, or Super+A while no card asks, to see
 what each client is doing. The list scrolls with the arrow keys, the wheel
 or a drag, and its last line opens the log of what they did. What they
 may do is yours to say ([What AI clients may do](ai-clients.md)).
+
+Below each client, **What it did** shows the settings that it changed last, and
+**Put back its last changes** gives them the values they had. What a client did
+in apps and files is in the log.
+
+To end it all at once, press Super+Shift+Esc, or **Stop all AI clients** in that
+list. What was asked is a no, and nothing is done for a client any more. The
+corner says **AI clients are stopped** until you press it and choose **Let AI
+clients go on**, also after you signed out or started the computer again.
+
+If the clients changed settings since they began, or work with an
+administrator's rights that they began is not done yet, a card asks what becomes
+of it. **Go on** lets the clients go on. **Stop and put back** gives the settings
+the values they had, and says which could not be put back, for example because
+you changed them yourself since. **Stay stopped** leaves everything as it is; you
+find the question again in the list in the corner. What the clients did in apps
+and files is not put back.
+
+A client can ask to have windows shown, moved, laid side by side or closed, a
+desktop made, or an app opened. The card says which windows and names their
+apps, and has a small picture of how they will lie. A window that is private or
+an administrator's is never touched. While you hold a mouse button, or have just
+moved the pointer to where a window would come up, a client that need not ask
+has to wait.
+
+A client can also ask to put a text on the clipboard. When you paste such a text
+in the terminal, it first says **Copied by an AI client** and which one, since
+what is pasted there can run. Paste again to use it, or press Esc.
 
 ## The screen reader and braille
 

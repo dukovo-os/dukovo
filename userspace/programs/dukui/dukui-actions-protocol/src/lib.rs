@@ -22,8 +22,10 @@
 //! ([`FromApp::Ready`]) and waits for [`ToApp::Run`], which brings back
 //! the digest of the words the person said yes to. The app makes the words
 //! again from its state as it is then, and runs the command only if they
-//! are the same, else it says [`FromApp::Ready`] with the new ones. A call
-//! ends with one [`FromApp::Ended`]. That is so after [`ToApp::Cancel`]
+//! are the same, else it says [`FromApp::Ready`] with the new ones. Where the
+//! trusted prompt asks in the card's place, the leave to run comes with no
+//! yes: the app has the prompt asked first, and a no there is
+//! [`End::Declined`]. A call ends with one [`FromApp::Ended`]. That is so after [`ToApp::Cancel`]
 //! too, whose client hears nothing of it: until the app says what a
 //! canceled call touched, each of its items may hold what the client wrote,
 //! and the person is asked about them all.
@@ -37,6 +39,41 @@
 //! Everything the app sends is data to actionsd, which trusts it no
 //! further than the app itself: an app can say wrong words about its own
 //! commands, and never about who asks or about another app.
+//!
+//! # Versions
+//!
+//! An app brings the DukUI it was built with, and the system is updated by
+//! itself, so either side may be the older. The app's hello says the highest
+//! version it speaks ([`VERSION`]), the service's answer the lower of the two,
+//! and both speak that from there on. A message with a word that its reader
+//! does not know ends the connection, so an older peer is sent nothing that
+//! its version did not have: `in_version` of [`ToApp`], [`FromApp`] and
+//! [`Shown`] takes it out.
+//!
+//! Whoever changes a message does all of this, in one change:
+//!
+//! 1. [`VERSION`] goes up by one, unless no released system or SDK has the
+//!    last number yet.
+//! 2. What is new has a serde default, or is a message of its own, so that
+//!    what an older peer says reads as before. Nothing is renamed or removed
+//!    while an app that says it still runs.
+//! 3. `in_version` leaves it out for every version before. Where something
+//!    is lost by that, it is held to the strictest that the older peer can
+//!    say, or refused in plain words ([`Shown::is_asked_whole`]), and the
+//!    person is never asked less.
+//! 4. The absence of a word means the class that the manifest gives the
+//!    action, and a card.
+//! 5. What is new enters [`Shown::digest`] only when it is there, so that both
+//!    count the same digest of the same words.
+//! 6. `src/recorded` gets the messages of the version that was the last, as
+//!    the crate of that version wrote them. The tests read them all, and
+//!    write to such a peer what it wrote itself.
+//!
+//! Version 1 is that of the SDK 1.0.0-alpha.2. Version 2 says how strictly one
+//! call is asked about ([`Shown::stricter`]), what the desktop does for it
+//! ([`Shown::acts`]), that the trusted prompt asks ([`Shown::by_prompt`]) and
+//! what the person answered there ([`End::Declined`]), holds work
+//! ([`ToApp::Hold`]), and knows a client for good ([`Client::key`]).
 
 #![forbid(unsafe_code)]
 
@@ -44,17 +81,20 @@ pub mod frame;
 mod shown;
 #[cfg(test)]
 mod tests;
+mod versions;
+
+use std::num::NonZeroU32;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 pub use consent::{Line, Piece, Wants};
-pub use shown::{Digest, Item, Shown};
+pub use shown::{Digest, Item, Shown, Stricter};
 
 /// The version of the protocol this crate speaks. An app built with a
 /// later DukUI than the system's actionsd knows speaks the lower of the
 /// two ([`FromApp::Hello`], [`ToApp::Hello`]).
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// The most calls of one app's that are open at once. actionsd holds the
 /// next ones back.
@@ -93,6 +133,12 @@ pub struct Client {
     /// things for it that no sandbox holds it to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app: Option<ClientApp>,
+    /// What tells it from every other client for good, also once actionsd
+    /// or the computer started again, when a number and a name may be
+    /// another's. It says nothing else of the client. Empty from a peer of
+    /// version 1, which knows none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub key: String,
 }
 
 /// The app of a client.
@@ -117,17 +163,30 @@ pub enum ToApp {
     },
     /// A client's call.
     Call(Call),
-    /// The person said yes to the card with these words: run the call.
+    /// The person said yes to the card with these words: run the call. Or the
+    /// trusted prompt is to ask in the card's place ([`Shown::by_prompt`]): run
+    /// it on the yes given there.
     Run {
         /// The call.
         call: CallNumber,
         /// The digest of the words on the card.
         said_yes_to: Digest,
+        /// The serial under which the window server does the acts that were
+        /// on it, for the desktop's own app.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        may_act: Option<NonZeroU32>,
     },
     /// The call is over for its client, who gave it up, or whose card was
     /// not answered with a yes: what it started stops. For one that ran,
     /// the app still says [`FromApp::Ended`] with what it touched.
     Cancel {
+        /// The call.
+        call: CallNumber,
+    },
+    /// The person stopped every AI client. The call is over for its client as
+    /// after [`ToApp::Cancel`], but work that can hold still does so where it
+    /// is, until the person says what becomes of it, and only the rest ends.
+    Hold {
         /// The call.
         call: CallNumber,
     },
@@ -200,7 +259,9 @@ pub struct Call {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Go {
-    /// Run it: no card is needed.
+    /// Run it: no card is needed. An app that finds these arguments
+    /// stricter than its manifest says does not: it answers with
+    /// [`FromApp::Ready`], whose words say so ([`Shown::stricter`]).
     Run,
     /// Say the words for a card, and wait.
     Ask,
@@ -272,7 +333,8 @@ pub enum FromApp {
         surface: u32,
     },
     /// What the card of a call is to say, after [`Go::Ask`], and again
-    /// when the words changed since.
+    /// when the words changed since; and after [`Go::Run`] for a call that
+    /// is to be asked about more strictly than its action.
     Ready {
         /// The call.
         call: CallNumber,
@@ -319,7 +381,8 @@ pub enum FromApp {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         ended: Vec<u64>,
     },
-    /// The answers of these queries may differ from what they were.
+    /// The answers of these queries differ from what they were, or may where
+    /// a query answers later.
     Changed {
         /// The queries, by [`Watched::number`].
         queries: Vec<u32>,
@@ -398,6 +461,9 @@ pub enum End {
         /// The value.
         value: Value,
     },
+    /// The person said no at the system's trusted prompt, or did not answer
+    /// it, and nothing ran.
+    Declined,
     /// `command_state` refused, and nothing ran.
     Refused {
         /// Why, in English.

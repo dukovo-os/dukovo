@@ -379,6 +379,63 @@ fn an_app_s_file_shows_what_it_may_do_and_is_installed_once_the_person_says_so()
 }
 
 #[test]
+fn the_sheet_says_that_an_app_sees_no_files_only_of_one_that_cannot_reach_them() {
+    let blind = "Not see your files, unless you hand it one";
+    // What debugs the person's other programs reads what those read, and what
+    // administers disks or services reads the disks, or starts what reads them.
+    for (may, is_blind) in [
+        ("network.local", true),
+        ("processes.debug", false),
+        ("admin.storage", false),
+        ("admin.services", false),
+        ("admin.users-files", false),
+        ("runs-with-your-access", false),
+        ("files.documents", false),
+    ] {
+        let home = home();
+        let docd = opens_nothing(&home, a_bundle);
+        let facts = meander("null").replace("network.local", may);
+        let (mut app, _told) = sheet(&home, &docd, facts);
+        app.expect(Role::Heading, "Meander 1.3.0");
+        if is_blind {
+            app.expect(Role::Label, blind);
+        } else {
+            app.expect_none(Role::Label, blind);
+        }
+    }
+}
+
+#[test]
+fn the_sheet_says_all_that_an_app_adds_and_what_waits_for_the_person_s_word() {
+    let home = home();
+    let docd = opens_nothing(&home, a_bundle);
+    let adds = r#""adds": {"settings": ["General", "Boats"], "file_actions": [{"name":
+        "Play this map", "types": ["text/*"]}], "links": ["meander"], "start": true,
+        "search": "boat", "notices": ["Your turn"],
+        "shortcuts": [{"name": "Pause", "keys": "Ctrl+Alt+P"}]}, "refusal""#;
+    let facts = meander("null").replace(r#""refusal""#, adds);
+    let (mut app, _told) = sheet(&home, &docd, facts);
+    let lines = [
+        "Put “Play this map” in the menu of files",
+        "Open links of these kinds",
+        "meander",
+        "Start when you sign in, once you allow it",
+        "Answer in the search after the word “boat”",
+        "Have Ctrl+Alt+P work everywhere, once you allow it",
+        "Pause",
+        "Send notifications of kinds that you can turn off",
+        "Your turn",
+        "Have pages in Settings",
+        "General, Boats",
+    ];
+    for line in lines {
+        app.expect(Role::Label, line);
+    }
+    app.check_accessibility();
+    app.find(Role::Dialog, "Meander 1.3.0").snapshot("install-adds");
+}
+
+#[test]
 fn a_sheet_that_is_left_installs_nothing() {
     let home = home();
     let docd = opens_nothing(&home, a_bundle);

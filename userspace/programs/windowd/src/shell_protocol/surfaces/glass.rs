@@ -246,7 +246,12 @@ impl Scene<'_> {
                 panel.glaze(renderer, under, &lower)?;
             }
             let mut its = Vec::new();
-            panel.pieces(renderer, &self.panels.copies, under.onto, &mut its)?;
+            panel.pieces(
+                renderer,
+                (self.windows.theme(), &self.panels.copies),
+                (under.onto, self.leaves),
+                &mut its,
+            )?;
             lower.splice(0..0, its);
         }
         Ok(())

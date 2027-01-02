@@ -16,6 +16,7 @@ atlas-this-computer = This computer
 atlas-details = Details
 atlas-places-menu = Places
 atlas-views = Views
+atlas-icon-size = Icon size
 atlas-help = Help
 atlas-title-two = { $left } | { $right }
 atlas-side-by-side = { $left } and { $right }, side by side
@@ -218,7 +219,6 @@ atlas-no-app = The app could not be started: { $why }
 atlas-app-of-terminal = { $app } has no window. In Terminal, type { $command } to use it.
 atlas-app-without-window = { $app } has no window to open. Other programs use it.
 atlas-app-unread = The files of this app are not whole, so it is not known what to uninstall. Install it again first.
-atlas-no-settings = Settings could not be opened: { $why }
 atlas-no-terminal = Terminal could not be opened: { $why }
 atlas-not-allowed-to-run = The program could not get the right to be run: { $why }
 
@@ -817,6 +817,14 @@ atlas-install-update = Version { $now } is installed now, and this one takes its
 atlas-install-may = It may
 atlas-install-may-keep = Keep its own settings and data
 atlas-install-may-not-see = Not see your files, unless you hand it one
+# What an app adds to the system, each a line under "It may".
+atlas-install-adds-line = Put “{ $name }” in the menu of files
+atlas-install-adds-links = Open links of these kinds
+atlas-install-adds-start = Start when you sign in, once you allow it
+atlas-install-adds-search = Answer in the search after the word “{ $word }”
+atlas-install-adds-keys = Have { $keys } work everywhere, once you allow it
+atlas-install-adds-notices = Send notifications of kinds that you can turn off
+atlas-install-adds-settings = Have pages in Settings
 atlas-install-whose = Who can use it
 install-for-me = For me
 install-for-everyone = For everyone on this computer
@@ -1080,6 +1088,7 @@ atlas-photos-open = Open the folder
 atlas-photos-no-folder = The folder for them could not be made. { $why }
 
 # Other computers: the page Network.
+atlas-network-cards = Places and computers
 atlas-network-places = Places you keep
 atlas-network-computers = Computers on this network
 atlas-network-line = { $computers ->

@@ -3,7 +3,8 @@
 
 //! Global shortcuts of a test app (section 23.2 of the design): the
 //! person's press of a key that works from anywhere, and what the window
-//! server decided of a command's key.
+//! server decided of a command's key. A button of the app's in Settings (ADR
+//! 1273) comes the same way.
 //!
 //! The platform with no screen gives every proposed key as it was
 //! proposed, unless a test says the window server keeps it or the person
@@ -55,6 +56,24 @@ impl TestApp {
             "no command has the global shortcut {key:?}"
         );
         self.settle_work();
+    }
+
+    /// Presses the button of `command` on the app's page in Settings, as
+    /// `bundle.toml` names it there, and lets the app settle. The command runs
+    /// with the person as its origin, if it can.
+    ///
+    /// # Panics
+    ///
+    /// When no part of the app that shows takes a command of this ID, such as
+    /// one that needs a value.
+    pub fn press_in_settings(&mut self, command: &str) {
+        self.settle_work();
+        self.engine_mut().host.platform_mut().press_in_settings(command);
+        self.settle_work();
+        assert!(
+            !self.engine().host.is_wanted(command),
+            "no part of the app that shows takes {command:?}, which a button in Settings names"
+        );
     }
 
     /// The key the command `command` has as a global shortcut, after the

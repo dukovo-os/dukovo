@@ -15,7 +15,9 @@ linuxd - answer the calls and files a Linux program asks of what the kernel does
 
 linuxd is the server beside a Linux program. *linux*(1) starts one for
 each program it runs, as the person who ran it, in their own root and with
-no view of its own, and ends it when the program ends. Nobody runs it by
+no view of its own, and ends it when the program ends. For an app its root
+holds only what every app sees of the system, and the processes of that run
+of the app (ADR 1481). Nobody runs it by
 hand: it takes what it serves from the descriptors and the slot *linux*
 gives it, and fails without them.
 
@@ -66,7 +68,8 @@ its _sys_ folder at _/sys_.
 # /proc
 
 _/proc/self_ leads to the asking process and _/proc/thread-self_ to the
-asking thread, and each process of yours has a folder with Linux's *cmdline*, *comm*,
+asking thread, and each process of yours (for an app, each of its own) has a
+folder with Linux's *cmdline*, *comm*,
 *environ* (of the program's own processes), *status*, *stat*, *statm*,
 *maps*, *mounts*, *mountinfo*, *cgroup*, *limits*, *oom_score_adj*,
 *exe*, *cwd*, *root*, *fd* and *task*. The kernel answers the program's
@@ -91,7 +94,8 @@ somewhere, only for a process that may look into it: by Linux's check for
 _/proc_ (*ptrace*(2) of Linux, *PTRACE_MODE_READ_FSCREDS*), its own
 user's, or one with CAP_SYS_PTRACE; for others they are EACCES. Outside a
 container every program linuxd answers acts for the person who runs it, so
-that is every process of theirs, and for root every process. The check is
+that is every process of theirs that has a folder, and for root every
+process. The check is
 made at each read, not at the open alone: a file one process opened and
 handed to another that may not look is EACCES there too. Linux's rule for a
 program that may not be dumped (*PR_SET_DUMPABLE*) is not kept, and *stat*

@@ -56,6 +56,9 @@ pub struct Sorted<K, S, X = ()> {
     order: Order<K, S, X>,
     section_of: SectionFn<S, X>,
     rebuilding: Option<Pending<K, S, X>>,
+    /// The one that runs after that, where that is waited for all the same
+    /// (`rebuild_again`).
+    next: Option<Pending<K, S, X>>,
 }
 
 impl<K, S> Sorted<K, S, ()> {
@@ -81,7 +84,8 @@ impl<K, S, X> Sorted<K, S, X> {
     /// `section_of` runs wherever the order is made, the CPU pool included.
     #[must_use]
     pub fn with_sections(section_of: impl Fn(&S) -> X + Send + Sync + 'static) -> Sorted<K, S, X> {
-        Sorted { order: Order::new(), section_of: Arc::new(section_of), rebuilding: None }
+        let section_of = Arc::new(section_of);
+        Sorted { order: Order::new(), section_of, rebuilding: None, next: None }
     }
 
     /// The keys in order, shared, not copied: a list of the same `Sorted`
@@ -119,16 +123,31 @@ impl<K, S, X> Sorted<K, S, X> {
     /// The order the reads show: the one a `rebuild_later` landed, once it
     /// has, and else the one kept.
     fn shown(&self) -> &Order<K, S, X> {
-        self.rebuilding.as_ref().and_then(Pending::landed).unwrap_or(&self.order)
+        self.pending().find_map(Pending::landed).unwrap_or(&self.order)
+    }
+
+    /// The rebuilds that are waited for, the newest first.
+    fn pending(&self) -> impl Iterator<Item = &Pending<K, S, X>> {
+        self.next.iter().chain(&self.rebuilding)
+    }
+
+    /// Stops waiting for every rebuild.
+    fn forget_pending(&mut self) {
+        self.pending().for_each(Pending::supersede);
+        (self.rebuilding, self.next) = (None, None);
     }
 
     /// Keeps the order a `rebuild_later` landed as the order, before a
     /// change that is made to it.
     fn adopt(&mut self) {
-        if self.rebuilding.as_ref().is_some_and(|pending| pending.landed().is_some())
-            && let Some(pending) = self.rebuilding.take()
-        {
+        let has_landed = |pending: &mut Pending<K, S, X>| pending.landed().is_some();
+        if let Some(newest) = self.next.take_if(has_landed) {
+            // One before it that has not landed by then never does.
+            self.rebuilding = None;
+            self.order = newest.into_landed();
+        } else if let Some(pending) = self.rebuilding.take_if(has_landed) {
             self.order = pending.into_landed();
+            self.rebuilding = self.next.take();
         }
     }
 }
@@ -145,9 +164,7 @@ impl<K: Hash + Eq + Clone, S: Ord, X: PartialEq> Sorted<K, S, X> {
     ) {
         let keys = keys.into_iter().map(|key| key.borrow().clone());
         self.order = Order::build(keys, &key_of, &*self.section_of);
-        if let Some(older) = self.rebuilding.take() {
-            older.supersede();
-        }
+        self.forget_pending();
     }
 
     /// Asks `key_of` again for each key of `keys`, and moves, adds or
@@ -169,8 +186,8 @@ impl<K: Hash + Eq + Clone, S: Ord, X: PartialEq> Sorted<K, S, X> {
         for key in keys {
             let key = key.borrow();
             let new = key_of(key);
-            if let Some(pending) = &self.rebuilding {
-                pending.answer(key, new.clone());
+            self.pending().for_each(|pending| pending.answer(key, new.clone()));
+            if self.rebuilding.is_some() {
                 self.order.follow(key, new, &*self.section_of);
             } else {
                 self.order.apply(key, new, &*self.section_of);

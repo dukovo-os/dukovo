@@ -34,6 +34,22 @@ that is not listed is a bug.
 	of the audit log, in at most 4 GiB or a tenth of their file system
 	(*log*(5)).
 
+*When Dukovo went to the internet*
+	In _/system/state/timed/went-out_,
+	_/system/state/sysupdate/went-out_ and
+	_/system/state/went-out/apps_, by *timed*(8), *updated*(8) and
+	*bundled*(8): for each day the server, how often, and when last. Not
+	what was asked or answered. The first two have each server that
+	answered, and the third each that was asked, also as updated looks
+	for app updates. 90 days, in at most 450 lines each, which everyone
+	on the computer can read. The maker's server of an app that one
+	person installed for themself is in a file of its own,
+	_/system/state/went-out/apps-UID_, which only they and root read.
+	Where a server sent Dukovo on to another, the first alone is there.
+	Settings shows them on its page Overview (*settings*(1)). The
+	services under *SENT ON ITS OWN* that say so are not in them, nor is
+	what a person asks for.
+
 *The crash log*
 	In reserved memory, shown at the next boot and kept in the log
 	(*radix-debug*(7)). It goes into a report only if the user copies
@@ -145,7 +161,8 @@ that is not listed is a bug.
 	*resolved*(5) names or else DHCP gave, over DNS over TLS when they
 	take it, so that the network on the way does not read them
 	(*resolved*(8)); _localhost_, _.local_ and _invalid_ names never
-	leave the machine. It sends nothing on its own.
+	leave the machine. It sends nothing on its own, and what it looks up
+	is not noted among *When Dukovo went to the internet*.
 
 *timed*
 	A request for the time, over Network Time Security, to
@@ -157,6 +174,33 @@ that is not listed is a bug.
 	(*timed*(8)). Another server is named, or none, in *timed*(5);
 	*enabled = false* in its service file, *service edit timed*
 	(*service*(8)), turns it off.
+
+*discoverd*
+	The machine's name and addresses, by multicast DNS, and probes for
+	what is there, on the local networks only (*discoverd*(8)). *enabled =
+	false* in its service file turns it off.
+
+*certd*
+	Nothing, but for a certificate that an administrator got from an
+	authority with *cert get* (*cert*(8)): a request to that authority to
+	renew it, before it runs out, with the machine's names on it
+	(*certd*(8)). *cert remove* ends it.
+
+*backup*
+	Nothing, but for a backup that an administrator set up in
+	_/system/settings/backup_: the files, encrypted, to the disk or the
+	server it names, when it is due (*backup*(8)). Taking the
+	destination away ends it.
+
+*wgd*
+	Nothing, but for a tunnel that an administrator set up: what goes
+	through it, encrypted, and what keeps it open, to the peers that
+	*wireguard.conf*(5) names (*wgd*(8)).
+
+*cloud-setup*
+	Nothing on a computer: it is off there. In the images for a cloud it
+	asks the cloud's own service, on the machine's link, what the
+	machine is to be (*cloud-setup*(8)).
 
 *netlog*
 	The log, to a computer the user names, only when *netlog*(5) or
@@ -196,9 +240,25 @@ that is not listed is a bug.
 	Ten minutes after each start, then once a day, a read of the
 	update channel the machine follows, at _updates.dukovo.org_ or the
 	server *updates.toml*(5) names, for a newer system and firmware set,
-	and of the app catalogs for app updates; the requests carry nothing
-	about the machine. *check = "off"* in *updates.toml*(5) turns it
-	off, as does *enabled = false* in its service file (*updated*(8)).
+	and of the app catalogs for app updates, through *bundled*; the
+	requests carry nothing about the machine. *check = "off"* in
+	*updates.toml*(5) turns it off, as does *enabled = false* in its
+	service file (*updated*(8)).
+
+*bundled*
+	Ten minutes after each start, then once a day, a read of each app
+	catalog that an installed app came from, and of the own feed of each
+	app that came from none and names one (*bundle*(1)), for the versions
+	that have known flaws or were withdrawn, and of each catalog that has
+	Python packages for pip. Where apps update by themselves (*bundle
+	update --automatic*), it fetches their updates there too. A catalog
+	is read from its own server, and a feed from its maker's. The requests carry nothing
+	about the machine, but a maker's server sees that somebody at the
+	machine's address has the app. A catalog that was removed is not read
+	(*bundle catalog remove*, *bundle*(1)), nor is the feed of an app that
+	was. *check = "off"* in *updates.toml*(5) turns all of it off, and
+	then nobody tells of a flaw that became known since; *bundle update*
+	and *bundle search* still ask, as you run them (*bundled*(8)).
 
 *dukovo-canary-report*
 	Nothing on a machine that is not a canary. A canary is a machine
@@ -215,10 +275,9 @@ that is not listed is a bug.
 	*updates.toml*(5), or *enabled = false* in the service file of
 	*dukovo-canary-report*, stops it.
 
-Planned, each to be described here in full before it ships:
-
-*Discovery* (Phase 12)
-	The machine's name, announced on the local network only.
+*authd*, *consoled*, *serial-console*, *timerd* and *sysupdate-stage* may
+reach the network for the programs that people run in them, their crontabs
+and an update that is asked for. They send nothing on their own.
 
 # SENT WHEN THE USER SENDS IT
 
@@ -352,7 +411,8 @@ public issue.
 
 # SEE ALSO
 
-*alertd*(8), *alerts.toml*(5), *database*(8), *hardware*(8), *logd*(8), *log*(5),
+*alertd*(8), *alerts.toml*(5), *backup*(8), *bundled*(8), *certd*(8),
+*database*(8), *discoverd*(8), *hardware*(8), *logd*(8), *log*(5),
 *logforward*(8), *metrics*(1), *metricsd*(8), *metrics.toml*(5),
 *netd*(8), *netlog*(8), *notifyd*(8), *radix-crashes*(4),
 *radix-debug*(7), *report*(1), *report.toml*(5), *reportd*(8),

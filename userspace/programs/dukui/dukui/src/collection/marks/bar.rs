@@ -62,6 +62,13 @@ pub(crate) struct Marks {
     scenes: Scenes,
 }
 
+impl Marks {
+    /// Whether the person holds the thumb of the bar.
+    pub(crate) fn is_held(&self) -> bool {
+        self.grab.is_some()
+    }
+}
+
 /// The token a mark of `kind` draws in.
 fn token(kind: &MarkKind) -> Token {
     match kind {

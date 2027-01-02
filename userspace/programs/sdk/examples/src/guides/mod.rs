@@ -11,12 +11,16 @@
 )]
 
 mod accessibility;
+mod capture;
+mod charts;
 mod coming_from;
 mod commands;
 mod data;
 mod documents;
+mod fields;
 mod files;
 mod first_app;
+mod flows;
 mod forms;
 mod keys;
 mod layout;
@@ -26,6 +30,7 @@ mod network;
 mod notifications;
 mod permissions;
 mod printing;
+mod progress;
 mod settings;
 mod tasks;
 mod terminal;

@@ -31,7 +31,7 @@ use smithay::utils::{Logical, Point, Rectangle};
 use window_frame::{Canvas, Rect};
 
 pub use acts::act;
-use lines::{DESKTOPS, Item, Lines, Opens, SCREENS, desktops, lines, screens};
+use lines::{DESKTOPS, Item, Lines, Opens, SCREENS, desktops, lines, screens, tab_lines};
 pub use lines::{Does, LAYOUTS};
 
 use crate::look::Dress;
@@ -87,6 +87,8 @@ enum Beside {
 #[derive(Debug)]
 pub struct WindowMenu {
     window: Window,
+    /// What the screen reader calls it.
+    name: &'static str,
     /// Whether the window was minimized as the menu opened.
     minimized: bool,
     /// The name of the screen the window is on.
@@ -144,17 +146,34 @@ impl WindowMenu {
     /// there. A place that a panel of the desktop's own has kept free of
     /// windows is the panel's: the menu goes over the panel then.
     pub fn open(shell: &Shell, window: Window, at: Point<i32, Logical>) -> Option<WindowMenu> {
+        let lines = lines(shell, shell.windows.framed(&window)?);
+        WindowMenu::with("Window menu", lines, shell, window, at)
+    }
+
+    /// The menu of the tab of `window`, as [`WindowMenu::open`] places one.
+    pub fn of_tab(shell: &Shell, window: Window, at: Point<i32, Logical>) -> Option<WindowMenu> {
+        WindowMenu::with("Tab menu", tab_lines(shell, &window), shell, window, at)
+    }
+
+    fn with(
+        name: &'static str,
+        lines: Lines,
+        shell: &Shell,
+        window: Window,
+        at: Point<i32, Logical>,
+    ) -> Option<WindowMenu> {
         let framed = shell.windows.framed(&window)?;
         let (work, zoom) = shell.windows.on_at(at.to_f64());
         let area = if work.contains(at) { work } else { shell.windows.screen_at(at.to_f64()) };
         let on = (area, zoom);
         let dress = shell.windows.dress();
-        let (items, rows) = apart(lines(shell, framed));
+        let (items, rows) = apart(lines);
         let panel = Panel::menu(dress, rows, at, on);
         Some(WindowMenu {
             minimized: framed.minimized(),
             screen: framed.screen().to_owned(),
             window,
+            name,
             on,
             main: Level { panel, items },
             beside: None,
@@ -187,7 +206,7 @@ impl WindowMenu {
             Some((_, Beside::Layouts(picker))) if self.in_beside => Showing::Picker(picker),
             beside => {
                 let open = beside.as_ref().map(|(row, _)| *row);
-                Showing::Menu(&self.main.panel, "Window menu", open)
+                Showing::Menu(&self.main.panel, self.name, open)
             }
         }
     }

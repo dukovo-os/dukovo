@@ -1,0 +1,18 @@
+format = 1
+prefix = "safekeep"
+
+[commands.start]
+description = "Makes the backup."
+
+[commands.stop]
+description = "Stops the backup."
+
+[internal.reported]
+args = [{ name = "value", type = "report" }]
+value = "value"
+
+[internal.copied]
+
+[internal.ended]
+args = [{ name = "value", type = "task-end" }]
+value = "value"

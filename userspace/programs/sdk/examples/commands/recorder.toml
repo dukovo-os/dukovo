@@ -1,0 +1,16 @@
+format = 1
+prefix = "recorder"
+
+[commands.record]
+description = "Records the voice."
+
+[commands.record-keys]
+description = "Sets the keys that begin a recording."
+args = [{ name = "value", type = "option", of = "string" }]
+value = "value"
+
+[commands.take-from-stop]
+description = "Gives the keys of Stop to Record."
+
+[commands.got-it]
+description = "Closes the hint."

@@ -10,18 +10,20 @@ kind of program you want, or begin with a copy of a finished one.
 
 ```sh
 dukovo new my-app
+dukovo new my-tool --kind tool
 dukovo new my-game --kind game
-dukovo new my-tool --kind command
+dukovo new my-command --kind command
 dukovo new my-notes --from notes
 ```
 
 `dukovo new --list` shows every kind and sample.
 
-## Five kinds of project
+## Six kinds of project
 
 | Kind | What it is | Where people meet it | What an AI client can use |
 | --- | --- | --- | --- |
 | `app` | A program with windows, made with DukUI. This is what you get when you say nothing. | The Super menu, the taskbar and files that it opens | Its commands and queries, with the person asked before a change |
+| `tool` | An app with its pages beside a list of them: a chart, a table, settings and help, on made-up rows. To the system it is an app. | As an app | As an app |
 | `game` | A small game in a window, made to be read and changed. To the system it is an app. | As an app | As an app |
 | `command` | A program for the terminal | Its name, typed in a shell or a script | Nothing yet |
 | `service` | A program in the background that others connect to, with an account of its own | An address, such as a web page's, or another app | Nothing yet |
@@ -30,6 +32,10 @@ dukovo new my-notes --from notes
 An app with windows is ready for [AI clients](../../handbook/src/dukui-ai-clients.md)
 without a line of code for them. What you write for people is what a client is offered,
 and `dukovo` puts it into the app's manifest.
+
+A tool begins as [Greenhouse](page:samples/greenhouse), with one command for each way
+an AI client may be asked about. Put what your tool reads in the place of its rows, and
+keep the pages that you need.
 
 A game has a loop of its own: [Games](../guides/games.md) says how one is written.
 
@@ -51,6 +57,9 @@ Each sample is a whole project with its words, its tests and its previews.
   Each window is a file that saves itself. Good for an editor of any kind.
 - ![Pictures: a photo in a window](picture:userspace/programs/sdk/samples/pictures/src/previews.rs#a_small_picture) [Pictures](page:samples/pictures)\
   Opens what a person picks. Good for a viewer or a converter.
+- ![Greenhouse: a chart beside a list of pages](picture:userspace/programs/sdk/samples/greenhouse/src/previews.rs#the_days) [Greenhouse](page:samples/greenhouse)\
+  Pages beside a list, a chart and a table. Good for a tool that shows how
+  something is.
 - ![Preferences: a window of settings](picture:userspace/programs/sdk/samples/preferences/src/previews.rs#half_of_the_goal) [Preferences](page:samples/preferences)\
   Settings that every window follows.
 - ![Clock: a clock's face](picture:userspace/programs/sdk/samples/clock/src/previews.rs#a_minute_and_a_half_left) [Clock](page:samples/clock)\
@@ -67,7 +76,7 @@ Each sample is a whole project with its words, its tests and its previews.
 `dukovo init` makes an app of a Rust project you have. It writes `bundle.toml`
 and `rust-toolchain.toml`, shows what it would add to `Cargo.toml`, and changes
 no file without a yes. Add `--kind` as with `new`, but for
-`game`, which only `new` writes.
+`tool` and `game`, which only `new` writes.
 
 A program that is not in Rust can come to Dukovo as a port, which is built with
 Dukovo itself and is in its [catalog](https://github.com/dukovo-os/dukovo/tree/main/ports).

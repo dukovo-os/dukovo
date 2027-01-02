@@ -25,10 +25,11 @@ use window_frame::Colour;
 
 use super::plan::Plan;
 use super::{Asked, Of};
+use crate::scene::leave_out::{Hides, hides};
 use crate::scene::{self, Onto, Piece};
 use crate::shell_protocol::wallpaper::Wallpapers;
 use crate::windows::glaze::solid;
-use crate::windows::{Framed, Windows, elevated};
+use crate::windows::{Framed, Windows};
 
 /// What the copies are drawn from.
 #[derive(Clone, Copy, Debug)]
@@ -57,11 +58,12 @@ pub struct Told {
 pub enum Subject {
     /// This window.
     Window(Window),
-    /// The desktop of this lasting number ([`Row::numbers`]), whose place in
-    /// the row may be another by now, with these of its windows private.
+    /// The desktop of this lasting number ([`Row::numbers`]) of this screen,
+    /// whose place in the row may be another by now, with these of its
+    /// windows private.
     ///
     /// [`Row::numbers`]: crate::windows::desks::Row::numbers
-    Desktop(u32, Vec<Window>),
+    Desktop(Output, u32, Vec<Window>),
 }
 
 /// What of the desktop the copy of `framed` shows: its frame, or the screen
@@ -86,7 +88,17 @@ impl Sources<'_> {
     pub fn ground(self, of: &Of) -> Color32F {
         match of {
             Of::Window(_) => Color32F::TRANSPARENT,
-            Of::Desktop(_) => solid(self.colors()[0]),
+            Of::Desktop(_) | Of::Screen(_) => solid(self.colors()[0]),
+        }
+    }
+
+    /// The desktop that the copy `asked` for is of, if it is of one: its
+    /// screen, and its place in the row of that.
+    fn desk(self, asked: &Asked) -> Option<(&Output, usize)> {
+        match &asked.of {
+            Of::Window(_) => None,
+            Of::Desktop(desk) => Some((&asked.screen, *desk)),
+            Of::Screen(screen) => Some((screen, self.windows.shown_desk(&screen.name()))),
         }
     }
 
@@ -94,32 +106,36 @@ impl Sources<'_> {
     /// there is none: the window is gone or private, or there is no such
     /// desktop.
     pub fn plan(self, asked: &Asked) -> Option<(Subject, Plan)> {
-        let (windows, zoom) = (self.windows, asked.screen.current_scale().fractional_scale());
+        let zoom_of = |screen: &Output| screen.current_scale().fractional_scale();
+        let (windows, zoom) = (self.windows, zoom_of(&asked.screen));
         let (subject, shows) = match &asked.of {
             Of::Window(window) => {
                 let framed = windows.framed(window).filter(|_| !windows.private(window))?;
                 (Subject::Window(window.clone()), (area_of(framed), framed.zoom().number()))
             }
-            Of::Desktop(desk) => {
-                let name = asked.screen.name();
-                let number = *windows.desks().row(&name).numbers().get(*desk)?;
-                let its = windows.of_desk(&name, *desk).into_iter();
+            Of::Desktop(_) | Of::Screen(_) => {
+                let (screen, desk) = self.desk(asked)?;
+                let name = screen.name();
+                let number = *windows.desks().row(&name).numbers().get(desk)?;
+                let its = windows.of_desk(&name, desk).into_iter();
                 let private = its.map(|framed| &framed.window).filter(|its| windows.private(its));
-                let subject = Subject::Desktop(number, private.cloned().collect());
-                (subject, (windows.space.output_geometry(&asked.screen)?, zoom))
+                let subject = Subject::Desktop(screen.clone(), number, private.cloned().collect());
+                (subject, (windows.space.output_geometry(screen)?, zoom_of(screen)))
             }
         };
         Some((subject, Plan::of(shows, (asked.room, zoom))?))
     }
 
-    /// Whether a window of an elevated program shows in the copy `asked`
-    /// for.
-    pub fn elevated(self, asked: &Asked) -> bool {
+    /// Why some pictures leave out the windows that show in the copy `asked`
+    /// for. A private one shows in none: it is a plate in the copy of its
+    /// desktop.
+    pub fn hides(self, asked: &Asked) -> Vec<Hides> {
+        let hides = |window| hides(self.windows, window).filter(|why| *why != Hides::Private);
         match &asked.of {
-            Of::Window(window) => elevated(window),
-            Of::Desktop(desk) => {
-                let its = self.windows.of_desk(&asked.screen.name(), *desk);
-                its.iter().any(|framed| elevated(&framed.window))
+            Of::Window(window) => hides(window).into_iter().collect(),
+            Of::Desktop(_) | Of::Screen(_) => {
+                let its = self.desk(asked).map(|(on, desk)| self.windows.of_desk(&on.name(), desk));
+                its.into_iter().flatten().filter_map(|framed| hides(&framed.window)).collect()
             }
         }
     }
@@ -159,16 +175,17 @@ impl Sources<'_> {
                     scene::of_window(renderer, theme, framed, on, &mut pieces)?;
                 }
             }
-            Of::Desktop(desk) => {
-                for framed in self.windows.of_desk(&asked.screen.name(), *desk) {
+            Of::Desktop(_) | Of::Screen(_) => {
+                let Some((screen, desk)) = self.desk(asked) else { return Ok(pieces) };
+                for framed in self.windows.of_desk(&screen.name(), desk) {
                     if self.windows.private(&framed.window) {
                         pieces.push(self.plate(framed, on.1));
                     } else {
                         scene::of_window(renderer, theme, framed, on, &mut pieces)?;
                     }
                 }
-                let on = (&asked.screen, plan.area);
-                self.wallpapers.pieces(renderer, on, (*desk, None), plan.onto(), &mut pieces)?;
+                let on = (screen, plan.area);
+                self.wallpapers.pieces(renderer, on, (desk, None), plan.onto(), &mut pieces)?;
             }
         }
         Ok(pieces)

@@ -4,6 +4,7 @@
 //! Cards, empty pages, swatches and popovers, by a trip planner.
 
 use dukui::access::Role;
+use dukui::icon;
 use dukui::prelude::*;
 use dukui::style::{Corner, NamedColor};
 use dukui::testing::TestApp;
@@ -66,6 +67,54 @@ impl Component for Trips {
     }
 }
 
+/// The stops of a trip, one of which the map shows.
+struct Stops {
+    shown: u32,
+}
+
+#[derive(Commands)]
+enum StopsCommand {
+    /// Shows a stop on the map.
+    #[command(view)]
+    Show(u32),
+}
+
+impl Component for Stops {
+    type Command = StopsCommand;
+
+    fn view(&self) -> Element<StopsCommand> {
+        let stops = [(1, t!("trips-porto")), (2, t!("trips-braga"))];
+        // ANCHOR: line_box
+        line_box(stops.map(|(stop, name)| {
+            // ANCHOR: box_line
+            box_line(text(name))
+                .icon(icon::decorative("folder"))
+                .at_end(text(t!("trips-dates")).caption())
+                .chosen(stop == self.shown)
+                .on_choose(StopsCommand::Show(stop))
+                .key(stop)
+            // ANCHOR_END: box_line
+        }))
+        // ANCHOR_END: line_box
+        .padding(Space::Margin)
+    }
+
+    fn run(&mut self, command: StopsCommand, _cx: &mut Cx<Self>) {
+        let StopsCommand::Show(stop) = command;
+        self.shown = stop;
+    }
+}
+
+#[dukui::preview]
+fn line_box_picture() -> App {
+    shown(|| Stops { shown: 1 }, 300.0, 110.0)
+}
+
+#[dukui::preview]
+fn box_line_picture() -> App {
+    line_box_picture()
+}
+
 #[dukui::preview]
 fn card_picture() -> App {
     shown(Trips::default, 260.0, 130.0)
@@ -107,6 +156,14 @@ impl Component for NoTrips {
 #[dukui::preview]
 fn status_page_picture() -> App {
     shown(NoTrips::default, 320.0, 240.0)
+}
+
+#[test]
+fn a_press_on_a_stop_shows_it() {
+    let mut app = TestApp::showing(Stops { shown: 1 });
+    assert!(app.find(Role::Button, "Show stop 1 on the map").is_selected());
+    app.click(Role::Label, "Braga");
+    assert!(app.find(Role::Button, "Show stop 2 on the map").is_selected());
 }
 
 #[test]

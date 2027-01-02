@@ -24,6 +24,10 @@
 //! drag that the person carries over a program's surface
 //! ([`Inputs::carried`]): the press it began with went to another.
 //!
+//! What only the person may ask for, a picture of the screen, asks
+//! [`Inputs::is_driven`] too: input of a program that drives the desktop goes
+//! the same way as a device's and is as good for everything else.
+//!
 //! The clipboard's kinds are told as before, without their bytes.
 //! Watchers ([`super::control`]) and elevated programs are the
 //! person's own and are not held to this rule.
@@ -49,6 +53,10 @@ pub const PASTE_WINDOW: Duration = Duration::from_secs(1);
 /// [`PASTE_WINDOW`] in nanoseconds, as the monotonic clock counts.
 pub const PASTE_WINDOW_NS: u64 = PASTE_WINDOW.as_secs() * 1_000_000_000;
 
+/// For how long it is known where the person was at work: as long as a token
+/// may bring a window forward, which their work elsewhere ends.
+const WORK_NS: u64 = crate::activation::LASTS_NS;
+
 /// How many steps of the wheel are remembered: a hand that spins a wheel
 /// turns it by fewer notches in [`PASTE_WINDOW`], and one step each is all
 /// that fingers on a touchpad come to in that time. The oldest go first.
@@ -60,21 +68,44 @@ struct Sent {
     program: ClientId,
     /// When a key or a button went down for the program last.
     pressed_at: Option<u64>,
+    /// When the press was that led to an administrator's work last.
+    led_at: Option<u64>,
     /// The serials of the key and button events the program was sent in
     /// the last [`PASTE_WINDOW`], with the time of each.
     serials: Vec<(u32, u64)>,
+    /// Those of them that a program's input led to.
+    driven: Vec<u32>,
+}
+
+/// The hand that the person has on a mouse or a touchpad.
+#[derive(Debug, Default)]
+pub struct Hand {
+    /// Whether it holds a button down, whoever heard of the press.
+    pub holds: bool,
+    /// When it last moved the pointer, pressed, let go or scrolled.
+    pub last: Option<u64>,
 }
 
 /// The key and button events the programs were sent.
 #[derive(Debug, Default)]
 pub struct Inputs {
+    pub hand: Hand,
+    /// Whether the input that is being dealt with is that of a program that
+    /// drives the desktop, and not of a device in the person's hands.
+    pub driven: bool,
     programs: Vec<Sent>,
-    /// The program that was sent the last press of all, or brought the
-    /// last act, and when.
-    last_press: Option<(ClientId, u64)>,
+    /// The programs that were sent a press, or brought an act, with the time
+    /// of the last of each: the latest at the end, and before it those of the
+    /// last [`WORK_NS`].
+    worked_in: Vec<(ClientId, u64)>,
+    /// When a key or a button went down last, whoever heard of it: a program,
+    /// a card, a marking or nobody.
+    last_down: Option<u64>,
     /// The programs that were brought an act of the person's in the last
     /// [`PASTE_WINDOW`], with the time of the last.
     acts: Vec<(ClientId, u64)>,
+    /// The programs whose last act a program's input led to.
+    driven_acts: Vec<ClientId>,
     /// The programs that the wheel was turned over in the last
     /// [`PASTE_WINDOW`], with the time of each step that has led to nothing
     /// yet: no more than [`SCROLLS_MOST`].
@@ -89,25 +120,56 @@ impl Inputs {
     /// `now_ns` on the monotonic clock. A press is real input; a
     /// release only gives a serial a program may copy with.
     pub fn sent(&mut self, program: &ClientId, serial: u32, pressed: bool, now_ns: u64) {
+        self.notes(program, serial, pressed, now_ns);
+        if pressed {
+            self.works_in(program, now_ns);
+        }
+    }
+
+    /// As [`Inputs::sent`], for a key that changes what others do, such as
+    /// Super. To press it is no work in `program` yet: the shortcut it begins
+    /// may be the desktop's, which is sent the key that ends it.
+    pub fn sent_modifier(&mut self, program: &ClientId, serial: u32, pressed: bool, now_ns: u64) {
+        self.notes(program, serial, pressed, now_ns);
+    }
+
+    /// Notes the event `serial` that `program` was sent at `now_ns`.
+    fn notes(&mut self, program: &ClientId, serial: u32, pressed: bool, now_ns: u64) {
         let at =
             self.programs.iter().position(|sent| sent.program == *program).unwrap_or_else(|| {
-                let sent = Sent { program: program.clone(), pressed_at: None, serials: Vec::new() };
+                let sent = Sent {
+                    program: program.clone(),
+                    pressed_at: None,
+                    led_at: None,
+                    serials: Vec::new(),
+                    driven: Vec::new(),
+                };
                 self.programs.push(sent);
                 self.programs.len() - 1
             });
         let sent = &mut self.programs[at];
         if pressed {
             sent.pressed_at = Some(now_ns);
-            self.last_press = Some((program.clone(), now_ns));
         }
         sent.serials.retain(|(_, at)| within(*at, now_ns));
         sent.serials.push((serial, now_ns));
+        sent.driven.retain(|driven| sent.serials.iter().any(|(serial, _)| serial == driven));
+        if self.driven {
+            sent.driven.push(serial);
+        }
         // A program that has been quiet for longer than the window has
         // nothing the record could say.
         self.programs.retain(|other| {
             other.serials.iter().any(|(_, at)| within(*at, now_ns))
                 || other.pressed_at.is_some_and(|at| within(at, now_ns))
         });
+    }
+
+    /// The person pressed or did something in `program` at `now_ns`.
+    fn works_in(&mut self, program: &ClientId, now_ns: u64) {
+        let lately = |at: u64| now_ns.saturating_sub(at) <= WORK_NS;
+        self.worked_in.retain(|(other, at)| other != program && lately(*at));
+        self.worked_in.push((program.clone(), now_ns));
     }
 
     /// Whether `program` was sent a key or button press in the last
@@ -129,7 +191,11 @@ impl Inputs {
     pub fn brought(&mut self, program: &ClientId, now_ns: u64) {
         self.acts.retain(|(other, at)| other != program && within(*at, now_ns));
         self.acts.push((program.clone(), now_ns));
-        self.last_press = Some((program.clone(), now_ns));
+        self.driven_acts.retain(|other| other != program);
+        if self.driven {
+            self.driven_acts.push(program.clone());
+        }
+        self.works_in(program, now_ns);
     }
 
     /// At `now_ns` the person went to a window of `program` with no event
@@ -137,7 +203,7 @@ impl Inputs {
     /// its frame. They are at work there, and what the program they left
     /// was sent before is no reason for a window of its to come forward.
     pub fn went_to(&mut self, program: &ClientId, now_ns: u64) {
-        self.last_press = Some((program.clone(), now_ns));
+        self.works_in(program, now_ns);
     }
 
     /// When `program` was last brought an act of the person's, if that was
@@ -145,6 +211,29 @@ impl Inputs {
     pub fn brought_at(&self, program: &ClientId, now_ns: u64) -> Option<u64> {
         let act = self.acts.iter().find(|(other, _)| other == program);
         act.map(|&(_, at)| at).filter(|&at| within(at, now_ns))
+    }
+
+    /// Whether a program's input led to the event `serial` that `program` was
+    /// sent, or without a serial to the last act it was brought.
+    pub fn is_driven(&self, program: &ClientId, serial: Option<u32>) -> bool {
+        let Some(serial) = serial else { return self.driven_acts.contains(program) };
+        let sent = self.programs.iter().find(|sent| sent.program == *program);
+        sent.is_some_and(|sent| sent.driven.contains(&serial))
+    }
+
+    /// Whether `program` was sent the key or button event `serial` in the
+    /// last [`PASTE_WINDOW`] before `now_ns`, and the press it belongs to led
+    /// to no administrator's work yet. The press is spent with the answer: a
+    /// press and its release have a serial each, and are one act.
+    pub fn take_press(&mut self, program: &ClientId, serial: u32, now_ns: u64) -> bool {
+        let sent = self.programs.iter_mut().find(|sent| sent.program == *program);
+        let Some(sent) = sent else { return false };
+        let carried = sent.serials.iter().any(|(was, at)| *was == serial && within(*at, now_ns));
+        if !carried || sent.pressed_at.is_none() || sent.pressed_at == sent.led_at {
+            return false;
+        }
+        sent.led_at = sent.pressed_at;
+        true
     }
 
     /// The wheel, or fingers that scroll, went a step on over a surface of
@@ -180,7 +269,25 @@ impl Inputs {
     /// The program that was sent the last press, or brought the last act,
     /// if that was after `at_ns`.
     pub fn pressed_since(&self, at_ns: u64) -> Option<&ClientId> {
-        self.last_press.as_ref().filter(|(_, at)| *at > at_ns).map(|(program, _)| program)
+        self.worked_in.last().filter(|(_, at)| *at > at_ns).map(|(program, _)| program)
+    }
+
+    /// Whether a program but those that `counts_not` was sent a press, or
+    /// brought an act, after `at_ns`, whatever the person did since. What is
+    /// older than [`WORK_NS`] is not known any more.
+    pub fn worked_elsewhere(&self, at_ns: u64, counts_not: impl Fn(&ClientId) -> bool) -> bool {
+        self.worked_in.iter().any(|(program, at)| *at > at_ns && !counts_not(program))
+    }
+
+    /// A key or a button went down at `now_ns`.
+    pub fn went_down(&mut self, now_ns: u64) {
+        self.last_down = Some(now_ns);
+    }
+
+    /// Whether the person pressed or did anything after `at_ns`, whoever it
+    /// was for.
+    pub fn is_at_work_since(&self, at_ns: u64) -> bool {
+        self.last_down.is_some_and(|at| at > at_ns) || self.pressed_since(at_ns).is_some()
     }
 
     /// Whether `serial` is that of a key or button event `program` was
@@ -251,7 +358,7 @@ mod tests {
     use smithay::reexports::wayland_server::Display;
     use smithay::reexports::wayland_server::backend::{ClientData, ClientId};
 
-    use super::{Inputs, PASTE_WINDOW_NS, SCROLLS_MOST};
+    use super::{Inputs, PASTE_WINDOW_NS, SCROLLS_MOST, WORK_NS};
 
     struct Nothing;
 
@@ -312,6 +419,27 @@ mod tests {
         // The person is at work in that program.
         assert_eq!(inputs.pressed_since(999), Some(&first));
         assert_eq!(inputs.pressed_since(1_000), None);
+    }
+
+    #[test]
+    fn work_in_a_program_is_known_after_the_person_left_it_for_another() {
+        let mut inputs = Inputs::default();
+        let (first, second) = two();
+        inputs.sent(&first, 7, true, 1_000);
+        inputs.went_to(&second, 2_000);
+        assert_eq!(inputs.pressed_since(999), Some(&second));
+        assert!(inputs.worked_elsewhere(999, |program| *program == second));
+        assert!(!inputs.worked_elsewhere(1_000, |program| *program == second));
+        assert!(!inputs.worked_elsewhere(999, |program| [&first, &second].contains(&program)));
+        // A release is no work, nor is a key such as Super, and one program is
+        // in the list once.
+        inputs.sent(&first, 8, false, 3_000);
+        inputs.sent_modifier(&first, 9, true, 3_000);
+        assert!(inputs.carries(&first, 9, 3_000) && inputs.pressed_lately(&first, 3_000));
+        assert!(!inputs.worked_elsewhere(2_000, |_| false));
+        inputs.brought(&second, 1_001 + WORK_NS);
+        assert!(!inputs.worked_elsewhere(0, |program| *program == second));
+        assert_eq!(inputs.worked_in.len(), 1);
     }
 
     #[test]

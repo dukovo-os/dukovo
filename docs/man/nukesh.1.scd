@@ -343,6 +343,12 @@ behind (*↓1*) the upstream it is, and the files staged (*+3*), changed
 (*~2*), untracked (*?1*) and in conflict (*!1 conflict*), and the
 stashes (*≡1*); see *settings.toml*(5) for *git-dirty*.
 
+For the prompt, Tab and the helpers below, Nukesh runs *git*(1) with the
+programs that settings name turned off, *core.fsmonitor* and the filters
+(*gitattributes*(5)) among them. A file that only a filter would find
+unchanged, as a new one of Git LFS's, counts as changed until you run
+*git status*. The git commands you run yourself are as they were.
+
 Tab knows git: its commands, with what each does; branches, with their
 last commit and its age, and a remote's branches you have not got yet;
 tags, and for *git tag* the next versions after the newest, as an

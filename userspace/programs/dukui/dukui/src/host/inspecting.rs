@@ -31,7 +31,7 @@ use reading::tree::Tree;
 
 use super::opening::MadeWindow;
 use super::surfaces::FIRST;
-use super::windows::or_logged;
+use super::windows::{Opening, or_logged};
 use super::{AppHost, Beside, Common, News, WindowHost, look};
 use crate::controls::look::same_act;
 use crate::element::Act;
@@ -243,7 +243,7 @@ impl<P: Platform> AppHost<P> {
         let asks = Rc::new(Asks::default());
         let made = MadeWindow::of(Inspector::window(Rc::clone(&asks)));
         let before = self.windows.len();
-        or_logged(self.open_made(made, Some(Claim::Person), None));
+        or_logged(self.open_made(made, Opening::by(Some(Claim::Person)), None).map(drop));
         let Some(window) = self.windows.get(before) else { return false };
         let root = window.root;
         let public = window.public;
@@ -470,6 +470,13 @@ impl<P: Platform> AppHost<P> {
         self.app.runtime.power_changed(self.app.switches.power(power));
     }
 
+    /// The app's pictures, which a test gives the bytes of those from the
+    /// web.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn pictures(&self) -> &crate::image::Pictures {
+        &self.app.shared.pictures
+    }
+
     /// The machine's network is `network` now, as [`AppHost::power_is`]
     /// takes its power.
     pub(crate) fn network_is(&mut self, network: Network) {
@@ -554,6 +561,7 @@ impl<P: Platform> AppHost<P> {
                     text_size: window.tree.env().text_size,
                     reachable: &window.tree.focusable_numbers(),
                     parts: &window.tree.numbers_of_focusable_parts(),
+                    in_lines: &window.tree.numbers_of_parts_in_lines(),
                     rooms: &window.tree.rooms_for_a_finger(),
                     given: &window.tree.given_names(),
                     alike: &window.controls_alike(&self.app),

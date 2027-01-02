@@ -27,6 +27,14 @@ page = "../handbook/src/dukui-files.md"
 used-by = "userspace/programs/sdk/examples/src/reference/windows/choosers.rs"
 
 [[service]]
+what = "A file shown in the folder it is in"
+code = ["Cx::show_in_folder"]
+since = "1.0"
+note = "The app shows only what it holds, names no path, and does so only for the person's own press."
+page = "../handbook/src/dukui-files.md"
+used-by = "userspace/programs/sdk/examples/src/guides/files.rs"
+
+[[service]]
 what = "The app's own files"
 code = ["dukui::data_folder"]
 since = "1.0"
@@ -239,7 +247,11 @@ note = "Take a recording that a person picks."
 [[service]]
 what = "Recording or sharing the screen"
 permission = ["screen.capture"]
-note = "Take a picture that a person picks or pastes."
+code = ["Cx::capture"]
+since = "1.0"
+note = "The person picks the window or the screen. The app can go on with the same one later without the picker, until they sign out, press Stop or take the permission back."
+page = "../handbook/src/dukui-capture.md"
+used-by = "userspace/programs/sdk/examples/src/guides/capture.rs"
 
 [[service]]
 what = "Contacts, calendars, reminders and mail"
@@ -279,7 +291,14 @@ note = "Propose each with `Cx::global_shortcut`."
 [[service]]
 what = "Typing and pressing in other apps"
 permission = ["input.control"]
-note = "Use the commands that an app offers to scripts."
+since = "1.0"
+note = "An app can ask for the permission, but DukUI has no call yet that types or presses in another app. Use the commands that an app offers to scripts."
+page = "../handbook/src/dukui-permissions.md"
+
+[[service]]
+what = "The fonts that a person installed"
+permission = ["fonts"]
+note = "`dukui::system::fonts` lists the system's and the app's own. Let the person type the exact name of another in a `text_field`, and make it a `FontFamily`."
 
 [[service]]
 what = "Asking the local assistant"

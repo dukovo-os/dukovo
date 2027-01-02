@@ -226,7 +226,7 @@ fn lines_at(unit: &Unit<Bytes<'_>>, addresses: &[u64]) -> gimli::Result<Vec<Opti
 
 /// The path of the file with the number `file` of the table `header`, as
 /// the build wrote it.
-fn path(
+pub(crate) fn path(
     dwarf: &Dwarf<Bytes<'_>>,
     unit: &Unit<Bytes<'_>>,
     header: &LineProgramHeader<Bytes<'_>>,

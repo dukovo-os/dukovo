@@ -576,7 +576,7 @@ impl PictureWidget {
         } else if self.animated.get() {
             self.animated_image(cx, bounds)
         } else {
-            self.decoded(cx, bounds)
+            self.decoded(cx, bounds, painter.magnified())
         };
         let Some(image) = image else { return false };
         let aspect = pixels(&image);
@@ -612,11 +612,15 @@ impl PictureWidget {
 
     /// The decoded picture for the box being painted, or the one at
     /// another size that stands in while it decodes.
-    fn decoded(&self, cx: &PaintCx<'_>, bounds: Rect) -> Option<Image> {
+    /// It shows `magnified` times larger than that box.
+    fn decoded(&self, cx: &PaintCx<'_>, bounds: Rect, magnified: f64) -> Option<Image> {
         let pictures = &cx.walk.env.pictures;
+        let (natural, fit) = (self.natural.get(), self.kind.fit);
+        let own = drawn_size(bounds.size, natural, fit) * cx.scale();
+        let scale = cx.scale() * closer(own.width.max(own.height), magnified);
         let shown = match pictures.image(
             &self.kind.source,
-            decoded_for(bounds.size, self.natural.get(), self.kind.fit, cx.scale()),
+            decoded_for(bounds.size, natural, fit, scale),
             cx.serial(),
             Nearness::InView,
         ) {
@@ -652,7 +656,7 @@ impl PictureWidget {
         }
         let now = pictures.time();
         let animation = self.animation.borrow().as_ref().map(|(animation, _)| Rc::clone(animation));
-        let Some(animation) = animation else { return self.decoded(cx, bounds) };
+        let Some(animation) = animation else { return self.decoded(cx, bounds, 1.0) };
         // A frame that is due is drawn again then, one being decoded when
         // it arrives; a rest, or a decoder that failed, waits for something
         // else to change.
@@ -661,7 +665,7 @@ impl PictureWidget {
         match frame {
             Some(frame) => Some(frame.image().clone()),
             // The still stands in until the first frame, or for good.
-            None => self.decoded(cx, bounds),
+            None => self.decoded(cx, bounds, 1.0),
         }
     }
 
@@ -724,6 +728,20 @@ fn drawn_size(room: Size, natural: Option<Size>, fit: Fit) -> Size {
 fn decoded_for(room: Size, natural: Option<Size>, fit: Fit, scale: f64) -> (u16, u16) {
     let fit = if fit == Fit::Fill { Fit::Cover } else { fit };
     within(drawn_size(room, natural, fit) * scale)
+}
+
+/// The longer side, in device pixels, of the largest picture that is decoded
+/// for a closer look: with its other side it takes about 50 MiB, which the
+/// cache's budget holds.
+const CLOSEST: f64 = 4096.0;
+
+/// How many times larger than its box, which is `side` device pixels on the
+/// longer side, a picture is decoded that shows `magnified` times larger than
+/// that, as one the person zooms into does: twice, four times and so on, so
+/// that it is decoded a few times on the way in rather than at each notch.
+pub(super) fn closer(side: f64, magnified: f64) -> f64 {
+    let doublings = (magnified.max(1.0).log2() - 1e-6).ceil().max(0.0);
+    2.0_f64.powf(doublings).min(CLOSEST / side.max(1.0)).max(1.0)
 }
 
 /// The smallest longer side, in logical pixels, of a print that has the dark line

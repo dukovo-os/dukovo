@@ -10,6 +10,7 @@ use dukui::{Attributes, Commands};
 
 use super::dialog::{self, Dialog, dialog};
 use crate::desk::{Desk, DeskCommand, StartupCommand};
+use crate::for_clients::ForClients;
 use crate::menus::Action;
 use crate::session::Ask;
 
@@ -83,6 +84,18 @@ pub(super) fn open_to_update<T: Component>(screen: ScreenId, desk: &Shared<Desk>
     show(Ask::Restart, true, screen, desk, cx);
 }
 
+/// Opens the dialog for `ask` on `screen` for a command of an AI client's
+/// that the person said yes to: the same dialog as from the power menu, so
+/// that they still say the last word over what is not saved.
+pub(crate) fn ask_from_client(
+    ask: Ask,
+    screen: ScreenId,
+    desk: &Shared<Desk>,
+    cx: &mut ModelCx<ForClients>,
+) {
+    cx.open_window(window(ask, false, screen, desk));
+}
+
 fn show<T: Component>(
     ask: Ask,
     updates: bool,
@@ -90,9 +103,13 @@ fn show<T: Component>(
     desk: &Shared<Desk>,
     cx: &mut Cx<T>,
 ) {
+    cx.open_window(window(ask, updates, screen, desk));
+}
+
+fn window(ask: Ask, updates: bool, screen: ScreenId, desk: &Shared<Desk>) -> Window<Leave> {
     let panel = dialog::panel(&desk.get(), screen, "leave", true);
     let leave = Leave { desk: desk.clone(), ask, updates };
-    cx.open_window(Window::new(leave).panel(panel).unique(ask.word()));
+    Window::new(leave).panel(panel).unique(ask.word())
 }
 
 impl Component for Leave {

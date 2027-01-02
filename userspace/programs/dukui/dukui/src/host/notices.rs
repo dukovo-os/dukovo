@@ -22,6 +22,7 @@ use dukui_platform::Platform;
 
 use super::windows::AppAsk;
 use super::{AppHost, Common, WindowHost};
+use crate::controls::look::Emphasis;
 use crate::controls::own_info_bar;
 use crate::dialog::{Press, own_button};
 use crate::element::{Element, IntoElement, Node};
@@ -197,7 +198,7 @@ impl WindowHost {
     fn update_bar(&self) -> Option<Element<()>> {
         let app = self.dock.updated.as_ref()?;
         let button = |label: &'static str, answer| {
-            own_button::<()>(Text::message(label), Press::Notice(answer), false)
+            own_button::<()>(Text::message(label), Press::Notice(answer), Emphasis::Plain)
         };
         Some(own_info_bar(
             InfoKind::Info,
@@ -214,7 +215,7 @@ impl WindowHost {
     fn told_bar(&self) -> Option<Element<()>> {
         let told = self.dock.notice.as_ref()?;
         let button = |label: &'static str, answer| {
-            own_button::<()>(Text::message(label), Press::Notice(answer), false)
+            own_button::<()>(Text::message(label), Press::Notice(answer), Emphasis::Plain)
         };
         let bar = match told {
             Told::NotSaved(error) => own_info_bar(

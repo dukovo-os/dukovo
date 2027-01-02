@@ -17,6 +17,7 @@ pub struct PostedNotification {
     body: Option<String>,
     at: NotifyAt,
     repeat: Option<Recurrence>,
+    kind: Option<String>,
     actions: Vec<String>,
     /// The names of the buttons on the wire, beside their labels.
     action_ids: Vec<String>,
@@ -42,6 +43,12 @@ impl PostedNotification {
     #[must_use]
     pub fn thread(&self) -> Option<NotificationKey> {
         self.thread.clone()
+    }
+
+    /// The kind of the app's notices that `.kind` gave it.
+    #[must_use]
+    pub fn kind(&self) -> Option<String> {
+        self.kind.clone()
     }
 
     /// Its title, as the person reads it.
@@ -143,6 +150,7 @@ impl TestApp {
                 PostedNotification {
                     id: notice.key.clone(),
                     thread: notice.thread.clone(),
+                    kind: notice.kind.clone(),
                     title: text(&notice.title),
                     body: notice.body.as_ref().map(text),
                     at: notice.at,

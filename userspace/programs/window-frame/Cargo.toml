@@ -21,6 +21,9 @@ dukui-tokens = { path = "../dukui/dukui-tokens" }
 # The consoles' Spleen fonts, which words are drawn in where the
 # desktop's own fonts are not installed.
 radix-fbcon = { path = "../../../kernel/lib/fbcon" }
+# The folders of fonts, and the font of a bundle for a script the image's
+# lack (ADR 1313).
+font-index = { path = "../font-index" }
 # A theme file's keys and the file itself.
 serde = { version = "1.0.229", features = ["derive"] }
 toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }

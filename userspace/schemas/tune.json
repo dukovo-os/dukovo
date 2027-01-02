@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "tune.toml",
+  "description": "What tune applies at each start: tune(8).",
+  "type": "object",
+  "properties": {
+    "profile": {
+      "title": "Profile",
+      "description": "The name of the profile an administrator chose.",
+      "type": "string"
+    },
+    "saver-below": {
+      "title": "Saver below",
+      "description": "The percent of battery below which power is saved. 20 by default.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100
+    }
+  },
+  "additionalProperties": false
+}

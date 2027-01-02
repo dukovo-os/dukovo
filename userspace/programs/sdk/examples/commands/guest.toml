@@ -1,0 +1,12 @@
+format = 1
+prefix = "guest"
+
+[commands.born]
+description = "Sets the birthday."
+args = [{ name = "value", type = "date" }]
+value = "value"
+
+[commands.phone]
+description = "Sets the phone number."
+args = [{ name = "value", type = "string" }]
+value = "value"

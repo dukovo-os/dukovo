@@ -80,14 +80,19 @@ to a _--_, after which every argument is a _place_.
 
 A file opens with the app that is chosen for its kind (*open*(1)): by the person
 in _Open with_, or in *settings*(1) on the page _Default apps_, else by an
-administrator for everyone. Until somebody chooses, pictures, texts and archives
-open in the preview, where the arrow keys go on to the next file of the folder,
-and other kinds in the first app that was installed for them. The app is handed
+administrator for everyone. Until somebody chooses, texts open in
+*text-editor*(1), pictures and archives in the preview, where the arrow keys go
+on to the next file of the folder, and other kinds in the first app that was
+installed for them. The app is handed
 that file and nothing else of yours. Where no app opens the kind, Atlas says so
 and offers what there is to do. Programs never start by a double
 press: a window says what the program is and where it came from, and has it
 started. A file that ends in _.dkv_ is an app, and opens the window that
 installs it.
+
+An app can add lines to the menu of files, such as _Count words_ (*file_actions*
+in *manifest.json*(5)). One is there where it is for every file chosen, and
+hands the app those files and nothing else.
 
 Files can be dragged, or copied and pasted, between Atlas, the desktop and the
 windows of apps. A drag within a drive moves, one to another drive or another

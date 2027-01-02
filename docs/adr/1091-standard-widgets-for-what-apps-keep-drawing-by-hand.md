@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 1091. Standard widgets for what apps keep drawing by hand
 
-- Status: Accepted; built in part: notes at the window's foot (Phase 23a, 4b-1); meters, avatars, cards, status pages, key caps, the calendar, placeholders, the canvas and the custom widget API (Phase 23a, 4b-3); the About window and its Licenses page (Phase 23a, 5a); the font field, the eyedropper and a flow of steps wait for Phase 27
+- Status: Accepted; built in part: notes at the window's foot (Phase 23a, 4b-1); meters, avatars, cards, status pages, key caps, the calendar, placeholders, the canvas and the custom widget API (Phase 23a, 4b-3); the About window and its Licenses page (Phase 23a, 5a); the eyedropper (Phase 27, ADR 1274); the font field and a flow of steps wait for Phase 27
 - Date: 2026-12-21
 
 ## Context
@@ -166,7 +166,9 @@ widgets whose behavior follows from their section of the design.
   fails with the component's name when it cannot find a license
   ([0370](0370-ports-the-catalog-carries-are-packed-as-bundles.md)), so an
   app keeps no notice by hand. A program of the system shows the system's
-  own list. The font field, the eyedropper and a flow of steps are
+  own list. The eyedropper of a color well is
+  windowd's ([1274](1274-one-function-says-what-is-never-in-a-picture-of-the-screen.md)).
+  The font field and a flow of steps are
   recorded here when they are built (Phase 27).
 
 ## Alternatives

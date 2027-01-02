@@ -1,0 +1,14 @@
+format = 1
+prefix = "lesson"
+
+[commands.share]
+description = "Shows the class what is on the teacher's screen."
+uses = ["screen.capture"]
+
+[commands.open-settings]
+description = "Opens Lesson's permissions in Settings."
+
+[internal.answered]
+args = [{ name = "value", type = "native" }]
+value = "value"
+uses = ["screen.capture"]

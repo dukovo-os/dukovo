@@ -11,9 +11,12 @@
 //! functions backed by ICU4X, so a language's translation can replace the
 //! words around a value and the language's data gives the value its form.
 
+mod currency;
 mod date;
+mod file;
 mod list;
 mod locale;
+mod measure;
 mod name;
 mod number;
 mod relative;
@@ -21,15 +24,20 @@ mod relative;
 use std::time::Duration;
 
 use crate::Text;
+pub use crate::collate::{sort_key, sort_key_in};
 
-pub(crate) use date::DATETIME;
+pub(crate) use currency::CURRENCY;
+pub use currency::currency;
+pub(crate) use date::{DATETIME, Wanted, Written, written_with_parts};
 pub use date::{
     DateStyle, Width, date, full_month_day, long_month_day, month, month_day, month_year, time,
     time_with_seconds, weekday,
 };
+pub use file::{day, file_name, file_size, when};
 pub(crate) use list::LIST;
 pub use list::list;
 pub(crate) use locale::{locale_of, written_in};
+pub use measure::{Measure, Unit, measure};
 pub use name::{NameStyle, PersonName, person_name};
 pub(crate) use number::render as render_number;
 pub use number::{bytes, decimal_point, in_words, number, percent};

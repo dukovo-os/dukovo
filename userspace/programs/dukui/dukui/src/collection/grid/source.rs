@@ -38,6 +38,7 @@ use super::super::row_edit::Renames;
 use super::super::selecting::Selecting;
 use super::super::source::{Folds, Gesture, ListSource, Selects, Snapshot};
 use super::super::state::{Apart, RowLook};
+use super::super::steady::Pictures;
 use super::cells::{CellKind, RowKind};
 use super::rows::Rows;
 use super::{Across, BySection, Grid, GridColumns, GridFlow, Shape};
@@ -134,6 +135,8 @@ impl Cells {
             changed,
             // A change of items moves the cells of every row after it.
             changes: None,
+            // The cells of a grid do not hold still.
+            waits: false,
             held: Rc::new(Held { items, rows, whole: Cell::new(whole) }),
         }
     }
@@ -189,9 +192,14 @@ impl ListSource for Cells {
         self.list.owner_type()
     }
 
-    fn read(&self, owner: &dyn Any, last: Option<&Snapshot>) -> Option<Snapshot> {
+    fn read(
+        &self,
+        owner: &dyn Any,
+        last: Option<&Snapshot>,
+        _hold: Option<&Pictures>,
+    ) -> Option<Snapshot> {
         let last = last.and_then(Self::grid_of);
-        let items = self.list.read(owner, last.map(|last| &last.items))?;
+        let items = self.list.read(owner, last.map(|last| &last.items), None)?;
         let whole = self.whole_since(&items, last);
         let rows = self.rows(&items, &whole);
         let (rows, changed) = match last.filter(|last| *last.rows == rows) {

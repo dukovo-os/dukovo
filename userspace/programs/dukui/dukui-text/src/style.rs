@@ -8,6 +8,7 @@
 
 use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
+use std::num::NonZeroU8;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -134,6 +135,16 @@ pub struct Options {
     /// The ranges of the text, in bytes, that have a weight other than its
     /// style's. One that does not begin and end on a character is ignored.
     pub weights: Vec<(Range<usize>, Weight)>,
+    /// What else some of the text differs from its style in.
+    pub parts: Parts,
+    /// How many columns, each as wide as a digit, there are from one tab
+    /// stop to the next, for text set as code: a tab ends at the next stop,
+    /// and the lines a wrapped line goes on in keep its indentation. `None`
+    /// sets the text as prose, where a tab is a space.
+    pub tab_stops: Option<NonZeroU8>,
+    /// Whether the text is a part of a longer one, which reads as `direction`
+    /// says whatever the letters of the part are.
+    pub is_part: bool,
 }
 
 impl Options {
@@ -149,6 +160,23 @@ impl Options {
             _ => Cow::Borrowed(self),
         }
     }
+}
+
+/// The parts of a text that are set in another way than its style says,
+/// beside their weight. A range that does not begin and end on a character
+/// is ignored.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Parts {
+    /// The ranges, in bytes, that are slanted: in the italics of their
+    /// family, or its upright letters leaning where it has none.
+    pub slanted: Vec<Range<usize>>,
+    /// The ranges, in bytes, that are set in the fixed-width family, as code
+    /// in a sentence is. They are as much smaller as the mono role is than
+    /// the body.
+    pub mono: Vec<Range<usize>>,
+    /// The room, in logical pixels, that is left behind the character at a
+    /// byte, for what is drawn around words, such as the cap of a key.
+    pub room: Vec<(usize, u8)>,
 }
 
 impl Weight {
@@ -230,6 +258,17 @@ impl TextStyle {
         self
     }
 
+    /// With its lines `times` as high as they are, for the space between
+    /// them that a person reads best with: from 0.8 to 2, and one that is not
+    /// a number leaves them as they were.
+    #[must_use]
+    pub fn taller_lines(mut self, times: f32) -> Self {
+        if !times.is_nan() {
+            self.line_height *= times.clamp(0.8, 2.0);
+        }
+        self
+    }
+
     /// Drawn at `weight`.
     #[must_use]
     pub fn weight(mut self, weight: Weight) -> Self {
@@ -249,6 +288,14 @@ impl TextStyle {
     #[must_use]
     pub fn font(mut self, family: &str) -> Self {
         self.family = family.into();
+        self
+    }
+
+    /// Sets the text on lines `px` logical pixels tall, as a page to read
+    /// is set wider than a control's label.
+    #[must_use]
+    pub fn on_lines(mut self, px: f32) -> Self {
+        self.line_height = if px.is_nan() { self.line_height } else { px.clamp(0.0, LARGEST_SIZE) };
         self
     }
 

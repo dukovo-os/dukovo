@@ -20,6 +20,7 @@
 mod checks;
 mod compare;
 mod folder;
+pub mod kept;
 mod offered;
 mod records;
 mod schema;

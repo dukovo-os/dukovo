@@ -17,12 +17,13 @@ use file_job::bins;
 use file_job::files::{Files, Held, Kind, NoWay, reach, way_of_app};
 use file_job::system::System;
 use file_job::why::why;
-use file_work::apps::{self, Answer, How, Opens, Refused, With};
+use file_work::apps::{self, Answer, Asker, How, Opens, Refused, With};
 use file_work::ask::{self, Answered};
 use file_work::lines::grouped;
 use file_work::plan::{Moment, Person, Seen};
 use file_work::said::{Group, Why};
 use file_work::versions::{Kept, Version, Versions};
+use file_work::write::{Check, Hash, NoSave};
 use file_work::{join, names, split};
 use folder_server::Begins;
 use settings_file::documents::{self, Documents};
@@ -31,10 +32,11 @@ use crate::documents::{RUNS, Tree, remove_copy, serve};
 use crate::guarded::Guarded;
 use crate::handing::{Given, Handing, MADE_MAX, Wants};
 use crate::hands::{Entry, Found};
-use crate::opening::Named;
+use crate::opening::{LinkGoes, Named};
 use crate::outbox::Outbox;
 use crate::outside::real;
 use crate::report::report;
+use crate::saving::{Saver, sent};
 use crate::tickets;
 use crate::versions::Moved;
 use crate::versions::index::Row;
@@ -68,6 +70,15 @@ pub enum Task {
     Again(Vec<Given>),
     /// Makes ready the files of a ticket ([`Came::Made`]).
     Make(Vec<Source>),
+    /// Finds the app that opens a link.
+    Link {
+        /// The link.
+        link: String,
+        /// Its scheme, in lowercase.
+        scheme: String,
+        /// Who sends it.
+        asked: Asker,
+    },
     /// Hands files to the apps that open them.
     Open {
         /// The files.
@@ -76,9 +87,9 @@ pub enum Task {
         with: Option<With>,
         /// Whether none may be changed.
         read_only: bool,
-        /// Whether the desktop starts the apps ([`Came::Opens`]), since the
-        /// program that asked cannot.
-        desktop: bool,
+        /// Who has the desktop start the apps ([`Came::Opens`]). None where
+        /// the program that asked starts them.
+        desktop: Option<Asker>,
         /// The app that a program outside a sandbox asks for.
         by: Option<AppKey>,
     },
@@ -100,6 +111,18 @@ pub enum Task {
     /// Passes on that the app whose first process this is would like to open
     /// its kinds by itself.
     Wish(u64),
+    /// Puts the text that came with the line into an app's file, by an
+    /// administrator's yes.
+    Write {
+        /// The file's real path.
+        place: String,
+        /// What it held when the app read it.
+        was: Hash,
+    },
+    /// Takes back such a save of the app's, by its number.
+    Unwrite(u64),
+    /// Says what is wrong with the text that came with the line.
+    Mistakes(Check),
     /// Keeps a file as it is now, or what came with the request in place of
     /// that.
     Keep {
@@ -169,6 +192,8 @@ pub enum Came {
     Made(Result<Vec<tickets::File>, Refused>),
     /// The apps to start.
     Opens(Result<Opens, Refused>),
+    /// The app to start with a link.
+    Link(Result<LinkGoes, Refused>),
     /// The file that can be moved.
     Moves(Result<Moves, Refused>),
     /// What was chosen in this chooser, or why it cannot be handed over.
@@ -229,15 +254,23 @@ impl Handing {
                 let beside = std::mem::take(&mut request.beside);
                 return Some(Came::Made(self.make(sources, beside, &request.who)));
             }
+            Task::Link { link, scheme, asked } => {
+                return Some(Came::Link(self.link(link, &scheme, asked)));
+            }
             Task::Open { files, with, read_only, desktop, by } => {
                 // An app has said where a file is by what is in its hands,
                 // and a program for an app by what it looked at: no link
                 // leads further.
                 let by = app.map(|app| &app.key).or(by.as_ref());
                 let files = if by.is_none() { really(files) } else { self.anew(files) };
-                let opens =
+                let mut opens =
                     files.and_then(|files| self.opened(files, with.as_ref(), read_only, by));
-                if desktop {
+                if let Some(asked) = desktop {
+                    if let Ok(opens) = &mut opens {
+                        for start in &mut opens.starts {
+                            start.asked = Some(asked.clone());
+                        }
+                    }
                     return Some(Came::Opens(opens));
                 }
                 request.answer(opens.map_or_else(Answer::Refused, Answer::Opens));
@@ -335,6 +368,20 @@ impl Handing {
                 };
                 Ok(vec![given])
             }
+            Task::Write { place, was } => {
+                let text = request.beside.pop().map(File::from);
+                self.write(&place, &was, text.as_ref(), &request);
+                return None;
+            }
+            Task::Unwrite(act) => {
+                self.unwrite(act, &request);
+                return None;
+            }
+            Task::Mistakes(check) => {
+                let text = request.beside.pop().map(File::from);
+                request.answer(self.mistakes(&request.who, &check, text.as_ref()));
+                return None;
+            }
         };
         match given {
             Ok(given) => self.tell(app, &given, |answer, beside| request.put(answer, beside)),
@@ -342,6 +389,60 @@ impl Handing {
         }
         None
     }
+
+    // Texts.
+
+    /// Writes `text` into the file at `place`, and answers `request`.
+    fn write(&self, place: &str, was: &Hash, text: Option<&File>, request: &Request) {
+        let Some((app, text)) = Saver::of(&request.who).zip(text) else {
+            return request.answer(Answer::Refused(Refused::NotAllowed));
+        };
+        let saved = self.saves.save(&app, place, was, text, &|| !request.outbox.is_closed());
+        self.is_written(&app, saved, request);
+    }
+
+    /// Takes back the save `act` of who asks, and answers `request`. An app
+    /// that no longer has the file changes nothing in it.
+    fn unwrite(&self, act: u64, request: &Request) {
+        let Some(app) = Saver::of(&request.who) else {
+            return request.answer(Answer::Refused(Refused::NotAllowed));
+        };
+        let has = |place: String| {
+            app.key.as_ref().is_none_or(|key| self.common.hands.has(key, &place, true))
+        };
+        if !self.saves.place(&app, act).is_some_and(has) {
+            return request.answer(Answer::Refused(Refused::NotYours));
+        }
+        let saved = self.saves.back(&app, act, &|| !request.outbox.is_closed());
+        self.is_written(&app, saved, request);
+    }
+
+    /// Tells `app` what came of its save.
+    fn is_written(&self, app: &Saver, saved: Result<u64, NoSave>, request: &Request) {
+        if let Ok(act) = saved
+            && let Some(place) = self.saves.place(app, act)
+        {
+            let id = app.key.as_ref().map(|key| key.id.as_str());
+            self.common.recents.used(&[place], id, (self.common.now)());
+        }
+        request.answer(saved.map_or_else(Answer::NotWritten, Answer::Written));
+    }
+
+    /// What `check` finds in `text`.
+    fn mistakes(&self, who: &Who, check: &Check, text: Option<&File>) -> Answer {
+        let Some((run, text)) = who.run().zip(text) else {
+            return Answer::Refused(Refused::NotAllowed);
+        };
+        let text = || {
+            sent(text).map_err(|why| match why {
+                NoSave::Failed(why) => Refused::Failed(why),
+                _ => Refused::Failed(Why::TooLarge),
+            })
+        };
+        self.checks.check(run, check, text).map_or_else(Answer::Refused, Answer::Checked)
+    }
+
+    // Files.
 
     /// Hands over the files of a ticket.
     fn taken(&self, files: Vec<tickets::File>, to: &Who) -> Result<Vec<Given>, Refused> {

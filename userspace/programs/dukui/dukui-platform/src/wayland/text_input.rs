@@ -414,10 +414,15 @@ impl Told {
         window: WindowId,
         state: Option<&TextInputState>,
     ) -> Result<(), PlatformError> {
-        if !self.windows.contains_key(&window) {
-            return Err(PlatformError::NoWindow(window));
-        }
-        self.text_input.set(window, state);
+        let around = self.windows.get(&window).ok_or(PlatformError::NoWindow(window))?.around;
+        // The window server knows the caret by its place on the surface.
+        let state = state.map(|state| {
+            let mut state = state.clone();
+            state.caret.x = state.caret.x.saturating_add(around.left);
+            state.caret.y = state.caret.y.saturating_add(around.top);
+            state
+        });
+        self.text_input.set(window, state.as_ref());
         Ok(())
     }
 }

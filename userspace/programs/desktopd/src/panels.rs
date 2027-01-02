@@ -12,6 +12,7 @@
 
 mod acts;
 mod banners;
+mod captures;
 mod center;
 mod copies;
 mod desktop;
@@ -19,6 +20,7 @@ mod dialog;
 mod edit;
 mod lay;
 mod leave;
+pub(crate) use leave::ask_from_client;
 mod lines;
 mod lists;
 mod notice;
@@ -26,11 +28,14 @@ mod overview;
 mod previews;
 mod remove;
 mod run;
+mod shot_bar;
+mod shot_taken;
 mod spread;
 mod super_menu;
 mod switcher;
 mod taskbar;
 mod views;
+mod which;
 
 use dukui::drag::{DataKind, DragData, DropData, DropOffer, DropOperation};
 use dukui::prelude::*;
@@ -42,6 +47,7 @@ use file_work::apps::With;
 use crate::desk::{Desk, DeskCommand, WorkCommand};
 use crate::desktop_files::{DesktopFiles, DesktopFilesCommand};
 use crate::files::ATLAS;
+use crate::for_clients::ForClients;
 use crate::icons::Side;
 use crate::look::{self, Face, plate};
 use crate::notes::Notes;
@@ -73,6 +79,7 @@ pub fn desktop(desk: Desk) -> App {
         .model(quick)
         .model(files)
         .model(notes)
+        .model_with(ForClients::of_app)
         .shell(|screen| taskbar::on(screen.id))
         .shell(|screen| desktop::on(screen.id))
 }
@@ -95,6 +102,7 @@ fn over(screen: ScreenId, name: &'static str, place: PanelPlace) -> Panel {
         backdrop: Backdrop::None,
         dismiss: false,
         lent: false,
+        unshared: false,
     }
 }
 

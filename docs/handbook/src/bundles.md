@@ -228,7 +228,13 @@ $ bundle grant org.example.notes files.folder documents=read
 `bundle revoke` takes a permission away at once, stopping the app if it
 holds it now. `bundle grant` gives one back, or gives less than the app
 asks, such as your documents to read only; it asks you on the console
-first, so no program can give itself anything.
+first, so no program can give itself anything. Settings does both with a
+check box: under Privacy and security > Permissions for all apps by kind,
+and on the page of each app.
+
+Where there is no screen to ask on, such as over SSH, the web console can allow
+what an app asks on first use or with a warning (see
+[Allowing an app](web-console.md#allowing-an-app)).
 
 Command-line tools such as ripgrep run with your own access, as on
 Linux, because searching your files is their job. The sheet says so
@@ -465,6 +471,18 @@ A bundle's manifest names how its apps show on the desktop in
 `entries.launchers`: a name, an icon, words to find it by and tasks. A
 bundle that shows windows and names none still has one, made from its
 first program. launchers(5) has the keys.
+
+`entries` also says what an app adds to the system, all of it in the signed
+manifest so that it is known before the install: lines in the menu of files,
+a start at sign-in, answers in the search, kinds of notices and keys that
+work everywhere (`bundle.toml`(5)), and its pages in Settings as rows of
+facts (manifest.json(5)). Settings draws those pages under Apps > Installed
+apps and has bundled write what the person changes (`bundled`(8)). The page
+of the app there also has the start at sign-in and the keys, both off until
+the person turns them on, and the kinds of notices, each of which can be
+turned off by itself. Its lines stand in the menu of the files that they are
+for, in Atlas and on the desktop. The sheet before an install says all of it.
+Nothing acts on the answers in the search yet.
 
 A bundle no catalog lists can still update by itself: name a feed in
 its manifest's `update`, with the key it is rooted in, and sign the feed

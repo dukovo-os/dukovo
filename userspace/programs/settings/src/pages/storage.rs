@@ -21,17 +21,17 @@ mod shown;
 
 use std::collections::HashSet;
 use std::path::Path;
-use std::process::Child;
 
 use dukui::Attributes;
+use dukui::format;
 use dukui::prelude::*;
+use file_kit::Language;
 use file_kit::drives::{self, Drive, Drives};
 use file_kit::index::{self, Status};
 use file_kit::list::{self, Folder, Only, Setup};
 use file_kit::order::Order;
 use file_kit::places::{self, Places};
 use file_kit::work::{Docd, Failure, Jobs, JobsNews, Step, words};
-use file_kit::{Language, names};
 use file_work::ask::{Doing, Row as Job, Saying};
 use file_work::drives::{Ask, Refused};
 use file_work::plan::Act;
@@ -39,11 +39,16 @@ use file_work::said::{Ended, How};
 
 use super::search::again;
 use super::{Group, Page};
+use crate::ai::{Ai, Can};
 use crate::key::Key::Files;
-use crate::rows::{Row, choice, heading, link, own};
-use crate::start::{self, Shows};
+use crate::rows::{self, Row, choice, heading, link, own};
+use crate::start::Shows;
 use crate::store::Store;
 use kept::Kept;
+
+/// How many copies of files can be kept from each day and each week, as
+/// snap(1) takes it.
+const COPIES: Can = Can::Whole(0..=366, rows::Shows::Number);
 
 pub(super) const PAGE: Page = Page {
     id: "storage",
@@ -65,7 +70,8 @@ fn rows() -> Vec<Row> {
             .words(t!("uses-space"))
             .words(t!("storage-keeps"))
             .words(t!("trash-empty-now"))
-            .words(t!("keeps-words")),
+            .words(t!("keeps-words"))
+            .ai(Ai::Read),
         heading(places::trash()),
         choice(
             Files("trash.days"),
@@ -73,9 +79,15 @@ fn rows() -> Vec<Row> {
             [("7", days(7)), ("30", days(30)), ("90", days(90)), ("never", t!("never"))],
         )
         .by_hand(by_hand)
-        .words(t!("trash-days-words")),
+        .words(t!("trash-days-words"))
+        .ai(Ai::Change),
         heading(t!("earlier")),
-        own("copies", [], |store| copies::Copies::new(&store)).words(t!("earlier-words")),
+        own("copies", [], |store| copies::Copies::new(&store))
+            .words(t!("earlier"))
+            .words(t!("earlier-words"))
+            .ai(Ai::Read)
+            .for_everyone("copies.daily", t!("whole-copies-daily"), COPIES, None)
+            .for_everyone("copies.weekly", t!("whole-copies-weekly"), COPIES, None),
         link(None, t!("storage-versions"), "documents"),
     ]
 }
@@ -94,7 +106,7 @@ enum StorageCommand {
     /// Atlas shows what uses the space of the drive at this path.
     UsesSpace(String),
     /// It started, or why not.
-    Opened(Result<Carried<Child>, String>),
+    Opened(Result<(), String>),
     /// The drive with this name is to be taken out.
     Eject(String),
     /// It is, though its Trash still takes room on it.
@@ -186,7 +198,7 @@ impl Commands for StorageCommand {
         match self {
             StorageCommand::UsesSpace(_) => Some(t!("uses-space")),
             StorageCommand::Eject(name) => {
-                Some(t!("eject-drive", drive = names::shown(name).into_owned()))
+                Some(t!("eject-drive", drive = format::file_name(name).into_owned()))
             }
             StorageCommand::EjectSo(_) => Some(t!("eject-so")),
             StorageCommand::EmptyAndEject(_) => Some(t!("empty-and-eject")),
@@ -366,7 +378,8 @@ impl Storage {
     /// Opens what uses the space of the drive at `path`.
     fn uses_space(&self, path: String, cx: &mut Cx<Storage>) {
         let launchers = self.store.get().launchers().to_owned();
-        let open = move || start::atlas(&launchers, Shows::BySize, Path::new(&path));
+        let starter = self.store.get().computer().starter.clone();
+        let open = move || starter.atlas(&launchers, Shows::BySize, Path::new(&path));
         cx.spawn_blocking(open, StorageCommand::Opened);
     }
 }
@@ -436,7 +449,7 @@ impl Component for Storage {
                 self.drives.ask_room();
             }
             StorageCommand::UsesSpace(path) => self.uses_space(path, cx),
-            StorageCommand::Opened(Ok(atlas)) => start::follow(atlas, cx),
+            StorageCommand::Opened(Ok(())) => {}
             StorageCommand::Opened(Err(why)) => {
                 self.trouble = Some(t!("atlas-not-opened", why = why));
             }

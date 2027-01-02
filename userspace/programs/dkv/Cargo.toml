@@ -17,6 +17,8 @@ manifest = { path = "../manifest", features = ["bundle"] }
 # zip a .dkv file is.
 blake2 = { version = "0.10.6", default-features = false }
 ed25519-compact = { version = "2.6.0", default-features = false }
+# The fonts of a bundle that brings some, and their index (ADR 1313).
+font-index = { path = "../font-index" }
 miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
 # zstd, the other way a .dkv file's files may be packed (ADR 0590); its
 # xxHash checksum is left out, as the CRC-32 of each file checks it.

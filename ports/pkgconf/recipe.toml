@@ -4,20 +4,24 @@
 # pkgconf, which tells a build the compiler and linker flags a library
 # needs from the library's .pc file: the tool build systems run as
 # pkg-config. It is a bundle of the Dukovo catalog, not of the image
-# (ADR 0370), with libpkgconf built into its command. Its command is
-# pkgconf alone: a bundle holds no links, so there is no pkg-config name.
+# (ADR 0370), with libpkgconf built into its command, which answers to
+# pkg-config too, the name build files run it by. Its macros for
+# configure scripts, pkg.m4, are in share/aclocal, where aclocal finds
+# them (ports/automake).
 # pkgconf is under a license of its own, ISC's permission with its own
 # disclaimer, which SPDX names pkgconf; it builds in NetBSD's getopt_long,
 # under Todd C. Miller's ISC notice, the NetBSD Foundation's four-clause
-# BSD license and, for its header, the two-clause one. Its command runs
+# BSD license and, for its header, the two-clause one. pkg.m4 is under the
+# GPL 2 or later with an exception for programs whose configure script
+# Autoconf writes, which may have it under their own. Its command runs
 # with the access of whoever runs it, as command-line tools do.
 name = "pkgconf"
 version = "3.0.11"
 summary = "a tool that finds the compiler and linker flags of libraries"
-license = "pkgconf AND ISC AND BSD-4-Clause AND BSD-2-Clause"
+license = "pkgconf AND ISC AND BSD-4-Clause AND BSD-2-Clause AND GPL-2.0-or-later WITH Autoconf-exception-generic"
 homepage = "https://github.com/pkgconf/pkgconf"
 depends = ["mlibc"]
-notices = ["COPYING", "cli/getopt_long.c"]
+notices = ["COPYING", "cli/getopt_long.c", "pkg.m4"]
 
 [source]
 url = "https://distfiles.ariadne.space/pkgconf/pkgconf-3.0.11.tar.xz"
@@ -31,4 +35,5 @@ tag = "pkgconf-3.0.11"
 id = "io.github.pkgconf.pkgconf"
 name = "pkgconf"
 commands = ["pkgconf"]
+aliases = { pkg-config = "pkgconf" }
 links = ["mlibc"]

@@ -21,8 +21,8 @@ use dukui::shell::{
 use dukui::{Attributes, Declare, ModelCommands, Sender};
 use file_kit::list::Item;
 use file_kit::work::{Docd, Jobs};
-use file_work::apps::With;
-use launchers::{Launcher, System};
+use file_work::apps::{Which, With};
+use launchers::{Launcher, System, id_in};
 use settings_file::Change;
 use settings_file::desktop::{BarScreens, BarWindows, Desktop, Edge};
 use settings_file::windows::{self, Windows};
@@ -55,7 +55,7 @@ use crate::previews::{Previews, Strip};
 use crate::run::Runs;
 use crate::search::{self, Index, Results};
 use crate::session::{self, Ask};
-use crate::settings_pages::{self, Page};
+use crate::settings_pages::{self, Page, page_and_row};
 use crate::startup::{APPS_MOST, EVERY, RETURNS_WITHIN, Startup};
 use crate::steady::Steady;
 use crate::super_menu::UsedFile;
@@ -250,6 +250,9 @@ pub enum DeskCommand {
     },
     /// Show a window.
     Show(u64),
+    /// Call the desktop with this number of a screen by this name, or by
+    /// its number alone for none.
+    NameDesktop(ScreenId, u32, String),
     /// Do what a line of a menu asks. What opens a panel is the panels' own
     /// to do.
     Do(Action),
@@ -360,6 +363,7 @@ impl Commands for DeskCommand {
             DeskCommand::Drop { .. } => "desk.drop",
             DeskCommand::Open { .. } => "desk.open",
             DeskCommand::Show(_) => "desk.show",
+            DeskCommand::NameDesktop(..) => "desk.name-desktop",
             DeskCommand::Do(_) => "desk.do",
             DeskCommand::OpenByItself(_) => "desk.open-by-itself",
             DeskCommand::Enlarge(_) => "desk.enlarge",
@@ -667,7 +671,8 @@ impl Desk {
     }
 
     /// This desk without the pictures of others, the icons of bundles, the
-    /// person's own picture and their wallpaper: one of them may have ended the desktop.
+    /// person's own picture and their wallpaper: one of them may have ended the
+    /// desktop.
     #[must_use]
     pub fn plain(mut self) -> Desk {
         log::say(
@@ -696,17 +701,20 @@ impl Desk {
         self.apps.get(crate::menus::SETTINGS).is_some()
     }
 
-    /// Prepares the search of the pages of Settings, which are found only
-    /// where Settings is there to open them.
+    /// Prepares the search of the pages of Settings and their rows, which are
+    /// found only where Settings is there to open them.
     fn index_pages(&mut self) {
         let pages = if self.opens_settings() { &self.pages[..] } else { &[] };
         self.index.set_pages(pages);
     }
 
-    /// The page of Settings with the ID `id`.
+    /// Where the page or the row of Settings is that `id` opens: the group of
+    /// a page, and the page of a row.
     #[must_use]
-    pub fn page(&self, id: &str) -> Option<&Page> {
-        self.pages.iter().find(|page| page.id == id)
+    pub fn place_in_settings(&self, id: &str) -> Option<&str> {
+        let (id, row) = page_and_row(id);
+        let page = self.pages.iter().find(|page| page.id == id)?;
+        Some(if row.is_some() { &page.title } else { &page.group })
     }
 
     /// The connection to docd(8).
@@ -791,6 +799,25 @@ impl Desk {
         self.look.scheme == Scheme::Dark
     }
 
+    /// Whether high contrast is on, which the dark and the light theme end.
+    #[must_use]
+    pub fn high_contrast(&self) -> bool {
+        self.look.scheme == Scheme::HighContrast
+    }
+
+    /// The screens.
+    #[must_use]
+    pub fn screens(&self) -> &[shell::Screen] {
+        &self.screens
+    }
+
+    /// The name that the person gave the desktop with the number `number` of
+    /// `screen`; empty for none.
+    #[must_use]
+    pub fn given_name(&self, screen: ScreenId, number: u32) -> &str {
+        self.names.name(screen, number)
+    }
+
     /// The settings.
     #[must_use]
     pub fn settings(&self) -> &Desktop {
@@ -829,6 +856,12 @@ impl Desk {
         self.said.as_ref().filter(|said| !covered || matches!(said, Said::Refused(_)))
     }
 
+    /// The link that the person is asked an app for.
+    #[must_use]
+    pub fn which(&self) -> Option<&Arc<Which>> {
+        self.work.which()
+    }
+
     /// What came of removing `bundle`, once it is known.
     #[must_use]
     pub fn removal(&self, bundle: &str) -> Option<&Result<(), Text>> {
@@ -865,7 +898,8 @@ impl Desk {
 
     /// Reads whether a system update waits. Whether that is news.
     fn look_for_update(&mut self) -> bool {
-        let waits = self.person.administrator && session::update_waits(&self.places.updates);
+        let waits =
+            self.person.administrator && settings_file::updates::waits(&self.places.updates);
         mem::replace(&mut self.update_waits, waits) != waits
     }
 
@@ -1166,8 +1200,22 @@ impl Desk {
             ShellEvent::Copy(copy) => self.copy_told(&copy, cx),
             ShellEvent::Pasted(how) => self.copy_pasted(how),
             ShellEvent::Caret(caret) => self.copies.caret = caret,
-            // The notifications' model and the taskbar have these.
-            ShellEvent::Notifications(_) | ShellEvent::Acting { .. } => {}
+            // The notifications' model, the taskbar and what shows of the
+            // pictures of the screen have these.
+            ShellEvent::Notifications(_)
+            | ShellEvent::Acting { .. }
+            | ShellEvent::Captures(_)
+            | ShellEvent::ShotBar(_)
+            | ShellEvent::ShotTaken(_)
+            | ShellEvent::ShotSaved(..)
+            | ShellEvent::ShotPutAway(_)
+            // The commands for AI clients hear what became of their acts
+            // themselves, and DukUI takes the connection.
+            | ShellEvent::Acted { .. }
+            | ShellEvent::Calls(_) => {}
+            ShellEvent::OpensFor { token, pressed, activation } => {
+                self.opens_for(token, pressed, activation, cx);
+            }
             ShellEvent::Launched { token, refused } => {
                 if self.ran(token, refused.as_deref(), cx) {
                     return;
@@ -1455,7 +1503,11 @@ impl Desk {
         }
         let starts: Vec<String> = self.settings().session.startup.clone();
         let off = self.settings().session.startup_off.clone();
-        for id in starts.iter().chain(&off).filter(|id| gone.contains(id) || removed(id)) {
+        let is_gone = |said: &&String| {
+            let id = id_in(said);
+            gone.contains(&id) || removed(&&id)
+        };
+        for id in starts.iter().chain(&off).filter(is_gone) {
             // One that is fixed for everyone stays, and is not shown.
             if let Err(why) = self.preferences.start_at_sign_in(id, false) {
                 log::say(&english(&why));
@@ -1896,6 +1948,11 @@ impl Model for Desk {
                 self.start_app(&app, task, folder, how, &typed, cx);
             }
             DeskCommand::Show(window) => cx.ask_shell(ShellRequest::Activate(window)),
+            DeskCommand::NameDesktop(screen, number, name) => {
+                self.names.rename(screen, number, &name);
+                self.name_desktops(cx);
+                self.view_windows(cx);
+            }
             DeskCommand::Do(action) => self.act(action, cx),
             DeskCommand::OpenByItself(opens) => self.open_by_itself(opens, cx),
             DeskCommand::Enlarge(id) => {
@@ -1951,7 +2008,7 @@ impl Model for Desk {
                     return;
                 }
                 cx.spawn_blocking(
-                    move || set_dark(&home, dark).map_err(Text::from),
+                    move || set_dark(&home, dark).map(drop).map_err(Text::from),
                     DeskCommand::Done,
                 );
             }

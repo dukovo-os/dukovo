@@ -38,7 +38,6 @@ use window_frame::{Beneath, Colour, Layout, Rect, Shape, Zoom, backdrop};
 
 use super::{Framed, Windows, most_of};
 use crate::scene::{self, Behind, Onto, Piece, Preview};
-use crate::screen_picture::taking::Plate;
 
 /// What the pictures of what lies beneath a frame were made from.
 #[derive(Debug, Clone, PartialEq)]
@@ -117,9 +116,28 @@ pub fn smoothing(zoom: Zoom) -> TextureFilter {
 pub fn pixels_of(
     renderer: &mut PixmanRenderer,
     lower: &[Piece],
-    (zoom, ground): (f64, Color32F),
+    over: (f64, Color32F),
     seen: Rectangle<i32, Physical>,
 ) -> Result<Vec<u32>, PixmanError> {
+    let number = |pixel: &[u8; 4]| u32::from_ne_bytes(*pixel);
+    with_pixels_of(renderer, lower, over, seen, |bytes| {
+        bytes.as_chunks::<4>().0.iter().map(number).collect()
+    })
+}
+
+/// What `read` makes of the bytes of the pixels that [`pixels_of`] gives,
+/// row by row with nothing between them.
+///
+/// # Errors
+///
+/// What the renderer fails with.
+pub fn with_pixels_of<T>(
+    renderer: &mut PixmanRenderer,
+    lower: &[Piece],
+    (zoom, ground): (f64, Color32F),
+    seen: Rectangle<i32, Physical>,
+    read: impl FnOnce(&[u8]) -> T,
+) -> Result<T, PixmanError> {
     let size: Size<i32, Physical> = seen.size;
     let mut image = Image::new(FormatCode::A8R8G8B8, size.w as usize, size.h as usize, false)
         .map_err(|_| PixmanError::Unsupported)?;
@@ -135,8 +153,7 @@ pub fn pixels_of(
     }
     let all: Rectangle<i32, Buffer> = Rectangle::from_size((size.w, size.h).into());
     let copy = renderer.copy_framebuffer(&target, all, Fourcc::Argb8888)?;
-    let bytes = renderer.map_texture(&copy)?;
-    Ok(bytes.as_chunks::<4>().0.iter().map(|pixel| u32::from_ne_bytes(*pixel)).collect())
+    Ok(read(renderer.map_texture(&copy)?))
 }
 
 impl Windows {
@@ -144,9 +161,8 @@ impl Windows {
     /// draws anew, over what is there now, each frame under which
     /// something changed since it was last looked at. `preview` is
     /// what shows under a window that is dragged, and `behind_all` what
-    /// lies behind every window. In a picture of the screen `plates` stand
-    /// beneath for the windows that it leaves out. Returns whether any frame
-    /// was drawn.
+    /// lies behind every window. In a picture the plates of the windows that
+    /// it leaves out stand beneath. Returns whether any frame was drawn.
     ///
     /// # Errors
     ///
@@ -157,7 +173,6 @@ impl Windows {
         renderer: &mut PixmanRenderer,
         preview: Option<Preview<'_>>,
         behind_all: Behind<'_>,
-        plates: &[Plate],
     ) -> Result<bool, PixmanError> {
         let dress = self.dress.clone();
         if dress.theme.pane.is_none() {
@@ -206,9 +221,10 @@ impl Windows {
                 }
                 if place < last {
                     let framed = &self.framed[*index];
-                    if let Some(plate) = plates.iter().find(|it| it.window == framed.window) {
+                    let leaves = behind_all.leaves;
+                    if let Some(plate) = leaves.and_then(|it| it.plate_of(&framed.window)) {
                         let at = onto.place(framed.at());
-                        behind.push(Piece::Own(plate.picture.laid(renderer, at, onto.zoom())?));
+                        behind.push(Piece::Own(plate.laid(renderer, at, onto.zoom())?));
                     } else {
                         let onto = (*area, onto);
                         scene::of_window(renderer, &dress.theme, framed, onto, &mut behind)?;

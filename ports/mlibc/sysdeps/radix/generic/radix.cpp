@@ -23,30 +23,42 @@
 
 #include "radix.hpp"
 
-// The table of taken descriptors (radix::FdTable): the dynamic linker's,
-// which the shared C library uses, or a static program's own.
+// The table of taken descriptors (radix::FdTable), and the working directory,
+// absolute, with no `/` at its end but for the root: the dynamic linker's,
+// which the shared C library uses, or a static program's own. The dynamic
+// linker opens libraries by relative paths too: beneath the folder of a
+// program that was run by one, and what dlopen is given.
 #if defined(MLIBC_BUILDING_RTLD) || defined(MLIBC_STATIC_BUILD)
 // Hidden, so that the dynamic linker's own code reaches it with no
 // relocation that names a symbol: it relocates itself before it can look
-// one up, and only knows relocations that add its base. The same table
-// goes to the shared C library under the name __radix_fd_table.
+// one up, and only knows relocations that add its base. The same two go to
+// the shared C library under the names without `_here`.
 extern "C" [[gnu::visibility("hidden")]] radix::FdTable __radix_fd_table_here;
 radix::FdTable __radix_fd_table_here;
 extern "C" [[gnu::alias("__radix_fd_table_here"), gnu::visibility("default")]]
 radix::FdTable __radix_fd_table;
+extern "C" [[gnu::visibility("hidden")]]
+char __radix_current_dir_here[radix::PATH_MAX_BYTES];
+char __radix_current_dir_here[radix::PATH_MAX_BYTES] = "/";
+extern "C" [[gnu::alias("__radix_current_dir_here"), gnu::visibility("default")]]
+char __radix_current_dir[radix::PATH_MAX_BYTES];
 #else
 // The dynamic linker's, found when it relocates the C library.
 extern "C" [[gnu::visibility("default")]] radix::FdTable __radix_fd_table;
+extern "C" [[gnu::visibility("default")]] char __radix_current_dir[radix::PATH_MAX_BYTES];
 #endif
 
 namespace radix {
 
 namespace {
 
-// The working directory, absolute, with no `/` at its end but for the
-// root. Threads share it: chdir is rare, and a path resolved while it
-// changes uses the old one or the new one.
-char current_dir[PATH_MAX_BYTES] = "/";
+// The working directory. Threads share it: chdir is rare, and a path resolved
+// while it changes uses the old one or the new one.
+#if defined(MLIBC_BUILDING_RTLD) || defined(MLIBC_STATIC_BUILD)
+constexpr auto &current_dir = __radix_current_dir_here;
+#else
+constexpr auto &current_dir = __radix_current_dir;
+#endif
 
 // The cached process number: 0 until asked.
 uint64_t cached_pid;
@@ -551,8 +563,12 @@ void init_from_auxv(const uintptr_t *auxv) {
 	for(; auxv[0] != AT_NULL; auxv += 2) {
 		if(auxv[0] == AT_RADIX_CWD) {
 			auto dir = reinterpret_cast<const char *>(auxv[1]);
+#ifdef MLIBC_STATIC_BUILD
+			// In a program with shared libraries the dynamic linker has,
+			// before it looked for them.
 			if(dir && dir[0] == '/')
 				set_cwd(dir);
+#endif
 			last = dir;
 		} else if(auxv[0] == AT_EXECFN && !last) {
 			last = reinterpret_cast<const char *>(auxv[1]);
@@ -898,7 +914,16 @@ void log(const char *text, size_t len) {
 
 } // namespace radix
 
-#ifndef MLIBC_BUILDING_RTLD
+#ifdef MLIBC_BUILDING_RTLD
+
+// The dynamic linker calls this with the program's working directory, from the
+// auxiliary vector, before it looks for the program's libraries (patch 0169).
+extern "C" [[gnu::visibility("hidden")]] void __radix_start_in(const char *dir) {
+	if(dir && dir[0] == '/')
+		radix::set_cwd(dir);
+}
+
+#else // !MLIBC_BUILDING_RTLD
 
 // Ends the thread for a cancel that is due (x86_64/cancel.S's
 // __radix_cancel_now).

@@ -1363,6 +1363,35 @@ field in capitals with *\_JSON* added, such as *$KEY\_JSON*, which holds
 it as a JSON string, quotes and escapes included (*jq -Rs . key.pem*
 makes one).
 
+## Apps' permissions
+
+An app that asks the person on its first run, or with a warning, can be
+allowed in the console (ADR 1430), on the Containers page or the app's.
+These routes are for a signed-in session only: an API token and an AI
+client can't use them. _whose_ is *mine*, or *machine* for root's, which
+only an administrator may name.
+
+*POST /api/1/permissions/question*
+	Takes *whose*, *id* and *permission*, and answers the words to show:
+	*id*, *name*, *version*, *permission*, *asks\_to*, *warning*,
+	*catalog*, *key*, *own*, *list*, and, if the person answered before,
+	*said* and *since*.
+
+*POST /api/1/permissions/answer*
+	Takes *whose*, *id*, *permission*, the question's *list* and a
+	*proof*, as an unlock takes one, and answers *{"allowed": true}*. The
+	proof is asked for every yes, also while the session is unlocked.
+	*authd*(8) checks it; if the installed app's list is no longer the one
+	shown, nothing is given and the page asks again.
+
+*POST /api/1/permissions/passkey/options*
+	Takes *whose*, *id*, *permission* and *list*, and answers what the
+	browser asks a passkey with, for this yes alone.
+
+Taking a permission away is the action *apps.revoke* (your own) or
+*apps.revoke-machine* (the machine's, as an administrator), which ask no
+proof.
+
 ## API tokens
 
 A script gives a token as *Authorization: Bearer dkv_...*, in one header,

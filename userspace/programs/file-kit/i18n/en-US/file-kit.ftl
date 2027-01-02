@@ -48,6 +48,7 @@ file-kit-line-edit-path = Edit the path
 file-kit-line-search = Search
 file-kit-line-open = Open
 file-kit-line-open-with = Open with
+file-kit-line-from-apps = Lines of your apps
 file-kit-line-open-with-other = Choose another app...
 file-kit-line-install = Install...
 file-kit-line-open-in-tab = Open in a new tab
@@ -242,21 +243,9 @@ file-kit-wrong-there = There is already a file with that name
 file-kit-wrong-folder-there = There is already a folder with that name
 
 ## Sizes, whose number is written before the unit.
-file-kit-size-kb = { $value } KB
-file-kit-size-mb = { $value } MB
-file-kit-size-gb = { $value } GB
-file-kit-size-tb = { $value } TB
-file-kit-size-pb = { $value } PB
-file-kit-size-kib = { $value } KiB
-file-kit-size-mib = { $value } MiB
-file-kit-size-gib = { $value } GiB
-file-kit-size-tib = { $value } TiB
-file-kit-size-pib = { $value } PiB
 file-kit-size-and-bytes = { $size } ({ $bytes } bytes)
 
 ## Dates.
-file-kit-when-today = Today, { $time }
-file-kit-when-yesterday = Yesterday, { $time }
 file-kit-today = Today
 file-kit-yesterday = Yesterday
 file-kit-when-in-full = { $date }, { $time }

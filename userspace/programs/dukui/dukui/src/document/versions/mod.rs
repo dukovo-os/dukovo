@@ -137,7 +137,7 @@ impl<T: Document, C: Component> Versions<T, C> {
 
     /// `value` as the app shows it, apart from every window's document.
     fn looked(desk: &Rc<Desk<T, C>>, loaded: Loaded<T>) -> Looked<T, C> {
-        let Loaded { document, lossy } = loaded;
+        let Loaded { document, lossy, .. } = loaded;
         let part = Part::new(desk.component(Doc::new(document.clone())));
         Looked { value: Held::new(document), lossy, part }
     }
@@ -146,7 +146,8 @@ impl<T: Document, C: Component> Versions<T, C> {
     pub(super) fn chosen(&self) -> Option<Loaded<T>> {
         match &self.then {
             Then::Looked(Looked { value, lossy, .. }) => {
-                Some(Loaded { document: value.clone().into_value(), lossy: lossy.clone() })
+                let document = value.clone().into_value();
+                Some(Loaded { lossy: lossy.clone(), ..Loaded::new(document) })
             }
             Then::Nothing | Then::Unread(_) => None,
         }

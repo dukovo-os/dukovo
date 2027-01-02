@@ -18,6 +18,7 @@ use manifest::bundle::actions::ActionOwner;
 use window_protocols::consent::{How, TEXT_MOST};
 
 use super::acting::Doing;
+use super::desktop::is_desktop;
 use super::note::Untold;
 use super::{About, Behind, Calls, Due, Kind, Nature, Number, REACHED_WITHIN, Stage};
 use crate::links::bundled::Unreached;
@@ -75,6 +76,8 @@ pub(super) struct Peer {
     link: Option<Link>,
     /// The process at its other end.
     pub(super) process: Option<u64>,
+    /// The version of the protocol that it and this program speak.
+    version: u32,
     /// Whether it was started for a client.
     started: bool,
     /// Whether it runs and asked for the connection itself.
@@ -146,6 +149,7 @@ impl Peer {
             way: Way::Asked,
             link: None,
             process: None,
+            version: VERSION,
             started: false,
             wanted: false,
             due: None,
@@ -167,6 +171,16 @@ impl Peer {
         }
     }
 
+    /// One whose connection `link` came by itself, and which is to say hello.
+    pub(super) fn greets(link: Link) -> Peer {
+        Peer { way: Way::Greets, link: Some(link), ..Peer::new() }
+    }
+
+    /// Its connection.
+    pub(super) fn link(&self) -> Option<Link> {
+        self.link
+    }
+
     /// Whether it can be told `bytes` more of arguments now. One that took
     /// all it was told can, however many they are.
     pub(super) fn has_room(&self, bytes: usize) -> bool {
@@ -178,15 +192,20 @@ impl Peer {
         self.untaken += bytes + AROUND;
     }
 
-    /// The client that left `mark`, if one whose calls the app ran has the
-    /// name it says and called the command, and no other does: programs of
-    /// one terminal have the same name.
+    /// The client that left `mark`, if the app knows of one.
     fn left_by(&self, mark: &Mark) -> Option<Named> {
         let dukui_actions_protocol::By::Client { name } = &mark.by else { return None };
-        let is = |began: &&Began| began.who.name == *name && began.action == mark.action;
-        let mut left = self.began.values().filter(is);
-        let first = left.next()?;
-        left.all(|other| other.client == first.client).then(|| first.who.clone())
+        self.caller(name, &mark.action).cloned()
+    }
+
+    /// The client called `name` whose call of `action` the app ran, if no
+    /// other client is meant as well: programs of one terminal have the same
+    /// name.
+    pub(super) fn caller(&self, name: &str, action: &str) -> Option<&Named> {
+        let is = |began: &&Began| began.who.name == name && began.action == action;
+        let mut called = self.began.values().filter(is);
+        let first = called.next()?;
+        called.all(|other| other.client == first.client).then_some(&first.who)
     }
 }
 
@@ -196,10 +215,12 @@ impl Calls {
         self.apps.get(app).is_some_and(|peer| peer.way == Way::Up)
     }
 
-    /// Tells `app` something, if it is connected.
+    /// Tells `app` something in the version it speaks, if it is connected.
     pub(super) fn say(&self, state: &mut State, app: &AppKey, message: ToApp) {
-        if let Some(link) = self.apps.get(app).and_then(|peer| peer.link) {
-            state.does.push(Does::Tell { link, message });
+        if let Some(peer) = self.apps.get(app)
+            && let Some(link) = peer.link
+        {
+            state.does.push(Does::Tell { link, message: message.in_version(peer.version) });
         }
     }
 
@@ -233,6 +254,8 @@ impl Calls {
         match self.apps.get(app).map(|peer| peer.way) {
             Some(Way::Rests) => return self.tell(state, number, Told::NotNow, now),
             Some(_) => {}
+            // Its connection comes by itself, once the desktop has started.
+            None if is_desktop(app) => return self.tell(state, number, Told::NotNow, now),
             None => {
                 self.apps.insert(app.clone(), Peer::new());
                 state.does.push(Does::Reach { app: app.clone() });
@@ -391,7 +414,7 @@ impl Calls {
     }
 
     /// Has `app` be late at `due`.
-    fn app_due(&mut self, app: &AppKey, due: Option<Duration>) {
+    pub(super) fn app_due(&mut self, app: &AppKey, due: Option<Duration>) {
         let Some(peer) = self.apps.get_mut(app) else { return };
         if let Some(before) = std::mem::replace(&mut peer.due, due) {
             self.due.remove(&(before, Due::App(app.clone())));
@@ -486,10 +509,12 @@ impl Calls {
                     return Err(Breach("speaks no version there is"));
                 }
                 peer.way = Way::Up;
+                peer.version = version.min(VERSION);
+                let version = peer.version;
                 peer.windows = first_windows(windows);
                 self.app_due(app, None);
                 self.marks.told(app, marks, &|mark| self.apps.get(app)?.left_by(mark));
-                self.say(state, app, ToApp::Hello { version: version.min(VERSION) });
+                self.say(state, app, ToApp::Hello { version });
                 self.say_ended(state, app);
                 self.opened(state, app, first_documents(documents));
                 self.watch_again(state, app, now);
@@ -566,7 +591,11 @@ impl Calls {
                 let end = end.clone();
                 self.end(state, number, None, end, now);
             }
-            Stage::Words { .. } | Stage::Card { .. } | Stage::Runs { .. } | Stage::Stands(_) => {
+            Stage::Words { .. }
+            | Stage::Card { .. }
+            | Stage::Runs { .. }
+            | Stage::Prompt { .. }
+            | Stage::Stands(_) => {
                 self.tell(state, number, Told::AppStopped, now);
             }
         }
@@ -588,6 +617,17 @@ impl Calls {
             if let Some(oldest) = peer.began.keys().find(is_over).copied() {
                 peer.began.remove(&oldest);
             }
+        }
+    }
+
+    /// The app has the call `call` still, and did not run it.
+    pub(super) fn did_not_run(&mut self, number: Number, call: CallNumber) {
+        let Some(open) = self.open.get_mut(&number) else { return };
+        (open.began, open.untold) = (None, None);
+        if let Some(app) = &open.app
+            && let Some(peer) = self.apps.get_mut(app)
+        {
+            peer.began.remove(&call);
         }
     }
 

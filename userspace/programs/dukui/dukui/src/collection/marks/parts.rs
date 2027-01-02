@@ -43,12 +43,14 @@ pub(crate) enum Part {
     Word,
     /// Why the name being given to an item is refused, under its field.
     Refusal,
+    /// How many items came at the end the list follows.
+    News,
 }
 
 impl Part {
     /// Whether the part is drawn over the rows, as big as its words.
     pub(crate) fn floats(self) -> bool {
-        matches!(self, Part::Label | Part::Word | Part::Refusal)
+        matches!(self, Part::Label | Part::Word | Part::Refusal | Part::News)
     }
 }
 
@@ -59,6 +61,8 @@ pub(crate) enum Jump {
     Mark(usize),
     /// Scroll to the header of this section.
     Section(usize),
+    /// Scroll to the end where items came.
+    News,
 }
 
 /// Where a menu item or a link leaves its [`Jump`] for the list's next
@@ -98,6 +102,11 @@ fn node(
         children,
         from_iterator: false,
     })
+}
+
+/// The part `part`, drawn by `kind` around `children`.
+pub(crate) fn part_node(kind: impl ElementKind, part: Part, children: Vec<Rc<Node>>) -> Rc<Node> {
+    node(kind, Some(part), ElementKey::new(part), children)
 }
 
 /// A group of `children`, read by the screen reader as a `role` named

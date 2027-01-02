@@ -37,6 +37,7 @@ pub mod layouts;
 mod shape;
 mod stack;
 mod stuck;
+pub mod tabs;
 pub use known::{Known, PutBack};
 pub mod resize;
 mod told;
@@ -56,7 +57,7 @@ use smithay::output::Output;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State;
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{IsAlive, Logical, Point, Rectangle, Size};
+use smithay::utils::{IsAlive, Logical, Point, Rectangle, Serial, Size};
 use smithay::wayland::compositor::{SurfaceData, send_surface_state, with_states};
 use smithay::wayland::fractional_scale::with_fractional_scale;
 use smithay::wayland::seat::WaylandFocus;
@@ -293,6 +294,7 @@ struct Shown {
     kept: bool,
     lit: Lit,
     pressed: Option<Button>,
+    tabs: Option<tabs::Bar>,
 }
 
 /// How far along a fade's first frame shows it, in nanoseconds: the
@@ -321,6 +323,8 @@ fn named(acting: Option<&(String, usize)>) -> Option<Who<'_>> {
 pub struct Framed {
     /// The program's window.
     pub window: Window,
+    /// Its number, by which an AI client names it ([`Windows::for_client`]).
+    number: u64,
     /// Where the corner of the frame's box is on the desktop.
     at: Point<i32, Logical>,
     /// Where the parts of the frame are.
@@ -401,14 +405,18 @@ pub struct Framed {
     /// How far each button is lit, and the fade that changes it.
     lit: Lit,
     fade: Option<Fade>,
-    /// Counts the times a window was given the keyboard: the larger,
-    /// the later.
+    /// Counts the times a window was given the keyboard or came up behind
+    /// the one that has it: the larger, the later.
     used: u64,
+    /// Whether it was given the keyboard.
+    had_keys: bool,
     /// The window this one is a dialog of ([`dialogs`]).
     parent: Option<Window>,
     /// Whether its program does not answer ([`crate::answers`]): its title
     /// says so, and its content is dimmed.
     stuck: bool,
+    /// Whether that is because the person paused it.
+    paused: bool,
     /// What the renderer knows the veil over the window's content by,
     /// which veil shows, and its picture if it has one: the hatch of high
     /// contrast, or the dimming of a window whose program does not answer.
@@ -417,9 +425,25 @@ pub struct Framed {
     veil_picture: Option<Picture>,
     /// How it shows where a slow machine moves it.
     plate: Plate,
+    /// The bar of tabs its frame shows, whether another tab shows in its
+    /// place, and the configure whose size it is yet to draw there
+    /// ([`tabs`]).
+    tabs: Option<tabs::Bar>,
+    behind: bool,
+    catches_up: Option<Serial>,
 }
 
 impl Framed {
+    /// Its number, which no other window of the session has.
+    pub fn number(&self) -> u64 {
+        self.number
+    }
+
+    /// Whether its program was asked to draw it over the whole screen.
+    pub fn is_full(&self) -> bool {
+        self.full
+    }
+
     /// Where the corner of the frame's box is on the desktop.
     pub fn at(&self) -> Point<i32, Logical> {
         self.at
@@ -728,6 +752,13 @@ impl Framed {
         self.fade.is_some()
     }
 
+    /// The layout of the frame, of `shape`, as the program has drawn the
+    /// window now.
+    fn laid(&self, theme: &Theme, shape: Shape) -> Layout {
+        let row = self.tabs.as_ref().map(tabs::Bar::row);
+        Windows::layout_of(theme, &self.window, shape).with_tabs(theme, row)
+    }
+
     /// Where the parts of the frame are in the pixels of a screen at
     /// `zoom`, laid out from `theme`, the theme in those pixels: the
     /// surface is as many pixels as its program draws for that zoom.
@@ -743,6 +774,7 @@ impl Framed {
         let glass = layout.glass.map_or(0, |glass| zoom.pixels(glass.h));
         Layout::of(theme, zoom.size((surface.w, surface.h)), layout.shape, layout.bar, region)
             .extended(glass)
+            .with_tabs_of(layout, zoom)
     }
 
     /// Draws the strips anew if they do not show the frame already as
@@ -761,10 +793,13 @@ impl Framed {
         let theme = dress.theme.zoomed(zoom);
         let layout = self.laid_for(&theme, zoom);
         let (elevated, developed, lit) = (self.elevated, self.developed, self.lit);
-        let (edited, opens, kept) = {
-            let bar = TitleBar::of(&self.window);
-            let hints = bar.hints();
-            (hints.edited, hints.opens, bar.above())
+        // The close button closes every tab: its dot is for any of them.
+        let any =
+            self.tabs.as_ref().is_some_and(|bar| bar.tabs().iter().any(|(_, edited)| *edited));
+        let edited = any || self.edited();
+        let (opens, kept) = {
+            let own = TitleBar::of(&self.window);
+            (own.hints().opens, own.above())
         };
         let icon = self.launcher.as_ref().and_then(|app| icons.show(app, theme.icon_side, false));
         let title = self.title_shown();
@@ -781,11 +816,13 @@ impl Framed {
                 && shown.kept == kept
                 && shown.lit == lit
                 && shown.pressed == pressed
+                && shown.tabs == self.tabs
         });
         if framed && titled && beside_as_before {
             return false;
         }
         let (title, acting) = (title.into_owned(), named(self.acting.as_ref()));
+        let tabs = self.tabs.as_ref().map(tabs::Bar::drawn);
         let look = Look {
             title: &title,
             acting,
@@ -798,11 +835,12 @@ impl Framed {
             kept,
             lit,
             pressed,
+            tabs: self.tabs.as_ref().zip(tabs.as_deref()).map(|(bar, tabs)| bar.shown(tabs)),
         };
         let anew = match (framed, beside_as_before) {
             (false, _) => Anew::Frame,
             // The mark of an AI client follows the title.
-            (true, true) if acting.is_none() => Anew::Title,
+            (true, true) if acting.is_none() && tabs.is_none() => Anew::Title,
             (true, _) => Anew::Bar,
         };
         let mark = window_frame::draw::mark_at(&theme, &*dress.letters, &layout, &look);
@@ -830,6 +868,7 @@ impl Framed {
                 kept: false,
                 lit: Lit::NONE,
                 pressed: None,
+                tabs: None,
             };
             let rects = layout.halo();
             self.halo.resize_with(rects.len(), Picture::default);
@@ -853,6 +892,7 @@ impl Framed {
             kept,
             lit,
             pressed,
+            tabs: self.tabs.clone(),
         });
         true
     }
@@ -865,6 +905,7 @@ impl Framed {
         let Some(shown) = &self.shown else { return };
         let (zoom, active) = (shown.zoom, shown.active);
         let theme = dress.theme.zoomed(zoom);
+        let tabs = shown.tabs.as_ref().map(tabs::Bar::drawn);
         let look = Look {
             title: &shown.title,
             acting: named(shown.acting.as_ref()),
@@ -877,6 +918,7 @@ impl Framed {
             kept: shown.kept,
             lit: shown.lit,
             pressed: shown.pressed,
+            tabs: shown.tabs.as_ref().zip(tabs.as_deref()).map(|(bar, tabs)| bar.shown(tabs)),
         };
         let pictures = (&mut self.strips, self.beneath.as_slice());
         draw_strips(pictures, zoom, &theme, &*dress.letters, &shown.drawn, &look, Anew::Frame);
@@ -901,6 +943,7 @@ impl Framed {
             kept: false,
             lit: Lit::NONE,
             pressed: None,
+            tabs: None,
         };
         // What lies beneath the first strip is known for these too
         // ([`Framed::bands`]).
@@ -975,6 +1018,8 @@ fn inside(theme: &Theme, shape: Shape, bar: Bar, frame: Size<i32, Logical>) -> S
 /// The windows.
 #[derive(Debug, Default)]
 pub struct Windows {
+    /// What says in a test whether a process is paused, in the kernel's place.
+    pub stands_still: Option<fn(u64) -> bool>,
     /// What the frames are drawn with, which every turn borrows.
     dress: Rc<Dress>,
     /// Whether what changes on the desktop changes at once, with
@@ -985,8 +1030,12 @@ pub struct Windows {
     pub space: Space<Window>,
     /// Every window a program has drawn, minimized ones too.
     framed: Vec<Framed>,
+    /// Where on the desktop the keyboard on the screen is, while it shows.
+    keyboard: Option<Rectangle<i32, Logical>>,
     /// How many windows have shown, for the step of the next.
     shown: i32,
+    /// The number of the last one, or 0 for none ([`Windows::next_number`]).
+    numbered: u64,
     /// Counts the times a window was given the keyboard.
     uses: u64,
     /// Each screen's desktops, and where the zones of each meet.
@@ -1003,6 +1052,20 @@ pub struct Windows {
     /// The applications whose windows' contents the person hides in
     /// previews.
     pub hidden: BTreeSet<String>,
+    /// The applications whose windows they keep out of what apps record and
+    /// share.
+    pub kept_out: BTreeSet<String>,
+    /// The window in which the person was typing a password as they were to
+    /// mark a picture for an AI client: none, if they were not.
+    pub with_secret: Option<Window>,
+    /// The windows that an app captures, each with what the renderer knows
+    /// the four sides of the line around it by.
+    pub shared: Vec<(Window, [Id; 4])>,
+    /// Which windows share a frame, what the person does with the bar of
+    /// tabs of one, and whether such a bar goes from right to left.
+    tabs: tabs::sets::Sets<Window>,
+    touch: Option<(Window, tabs::Touch)>,
+    mirrored: bool,
     /// Which windows are side by side as one.
     groups: groups::Groups,
     /// What was arranged of each screen, by the screen's name.
@@ -1042,7 +1105,7 @@ impl Windows {
             // and no other frame is drawn over anything.
             (framed.beneath, framed.seen) = (Vec::new(), None);
             let before = framed.layout;
-            framed.layout = Windows::layout_of(&theme, &framed.window, before.shape);
+            framed.layout = framed.laid(&theme, before.shape);
             if framed.layout == before {
                 continue;
             }
@@ -1105,6 +1168,7 @@ impl Windows {
             framed.screen == screen
                 && (framed.desk == desk || framed.everywhere())
                 && !framed.minimized
+                && !framed.behind
         });
         all
     }
@@ -1114,7 +1178,7 @@ impl Windows {
     /// holds.
     pub fn listed(&self) -> Vec<&Framed> {
         let mut listed = self.by_use();
-        listed.retain(|framed| self.on_shown_desk(framed));
+        listed.retain(|framed| !framed.behind && self.on_shown_desk(framed));
         listed
     }
 
@@ -1217,10 +1281,11 @@ impl Windows {
         self.framed(window).is_some_and(|framed| framed.screen == screen)
     }
 
-    /// Whether `window` shows: it is not minimized, and on a desktop
-    /// that shows.
+    /// Whether `window` shows: it is not minimized nor behind another tab,
+    /// and on a desktop that shows.
     pub fn showing(&self, window: &Window) -> bool {
-        self.framed(window).is_some_and(|framed| !framed.minimized && self.on_shown_desk(framed))
+        self.framed(window)
+            .is_some_and(|framed| !framed.minimized && !framed.behind && self.on_shown_desk(framed))
     }
 
     /// The window last used of those that show on the screen named
@@ -1235,7 +1300,7 @@ impl Windows {
         let client = |window: &Window| Resource::client(&*window.wl_surface()?);
         let Some(its) = client(window) else { return false };
         let used =
-            |framed: &Framed| framed.used > 0 && client(&framed.window).as_ref() == Some(&its);
+            |framed: &Framed| framed.had_keys && client(&framed.window).as_ref() == Some(&its);
         self.framed.iter().any(used)
     }
 
@@ -1254,6 +1319,15 @@ impl Windows {
         };
         self.with_parents(window)
             .any(|window| TitleBar::of(window).hints().private || hidden(window))
+    }
+
+    /// Whether the person keeps `window` out of what apps record and share:
+    /// the windows of its application, or of one that it is a dialog of.
+    pub fn kept_out(&self, window: &Window) -> bool {
+        let its = |window: &Window| {
+            window.toplevel().is_some_and(|toplevel| self.kept_out.contains(&app_of(toplevel)))
+        };
+        !self.kept_out.is_empty() && self.with_parents(window).any(its)
     }
 
     /// Whether `window`, which shows for the first time, takes the
@@ -1338,6 +1412,14 @@ impl Windows {
         }
     }
 
+    /// The zoom of the screen that `framed` is on, whatever the magnifier
+    /// makes of it.
+    pub fn zoom_under(&self, framed: &Framed) -> Zoom {
+        let on = most_of(&self.screens(), Windows::on(framed)).map(|(_, area)| *area);
+        let screen = on.and_then(|area| self.output_of(area));
+        screen.map_or(framed.zoom(), zoom_of)
+    }
+
     /// The zoom each screen's frames are drawn for, and its area of the
     /// desktop. This is asked for with every turn: it copies no name.
     fn zoomed(&self) -> Vec<(Zoom, Rectangle<i32, Logical>)> {
@@ -1346,7 +1428,7 @@ impl Windows {
     }
 
     /// Each screen's name and the zoom its frames are drawn for.
-    fn zooms(&self) -> Vec<(String, Zoom)> {
+    pub fn zooms(&self) -> Vec<(String, Zoom)> {
         self.space.outputs().map(|screen| (screen.name(), self.drawn_for(screen))).collect()
     }
 
@@ -1842,7 +1924,7 @@ impl Windows {
         self.join(index);
         let framed = &self.framed[index];
         let window = framed.window.clone();
-        if framed.minimized || !self.on_shown_desk(framed) {
+        if !self.showing(&window) {
             self.space.unmap_elem(&window);
             return;
         }
@@ -1863,7 +1945,7 @@ impl Windows {
     }
 
     /// The layout of a window's frame as the window's program has drawn
-    /// it now.
+    /// it now, but for its tabs.
     fn layout_of(theme: &Theme, window: &Window, shape: Shape) -> Layout {
         let size = window.geometry().size;
         let drawn = TitleBar::of(window);
@@ -1935,12 +2017,16 @@ impl Windows {
             }
         };
         let title = title_of(&window);
+        let behind = parent.as_ref().and_then(|parent| self.framed(parent));
+        let behind = behind.is_some_and(Framed::behind);
         let desk = match home {
             Some((name, desk)) if name == screen.0 => desk,
             _ => self.desk_for(known, &screen.0),
         };
+        let number = self.next_number();
         self.framed.push(Framed {
             window: window.clone(),
+            number,
             at,
             layout,
             minimized: known
@@ -1976,12 +2062,17 @@ impl Windows {
             lit: Lit::NONE,
             fade: None,
             used: 0,
+            had_keys: false,
             parent,
             veil: Id::new(),
             stuck: false,
+            paused: false,
             veiled: Veil::None,
             veil_picture: None,
             plate: Plate::default(),
+            tabs: None,
+            behind,
+            catches_up: None,
         });
         let within = Point::from((layout.surface.x, layout.surface.y));
         self.tell(&window);
@@ -2010,6 +2101,7 @@ impl Windows {
     /// `window` is gone. Its dialogs are dialogs of the window it was a
     /// dialog of, as xdg-shell has it.
     pub fn gone(&mut self, window: &Window) {
+        self.leave_tabs(window);
         self.space.unmap_elem(window);
         let parent = self.parent(window).cloned();
         self.framed.retain(|framed| framed.window != *window);
@@ -2017,6 +2109,11 @@ impl Windows {
         for orphan in self.orphaned(window, parent.as_ref()) {
             self.committed(&orphan);
         }
+    }
+
+    /// Every window there is, shown or not.
+    pub fn all(&self) -> impl Iterator<Item = &Window> {
+        self.framed.iter().map(|framed| &framed.window)
     }
 
     /// Lets go of the windows whose programs are gone, and has their
@@ -2029,6 +2126,7 @@ impl Windows {
             .filter(|framed| !framed.window.alive())
             .map(|framed| (framed.window.clone(), framed.parent.clone()))
             .collect();
+        dead.iter().for_each(|(window, _)| self.leave_tabs(window));
         if !dead.is_empty() {
             self.framed.retain(|framed| framed.window.alive());
             self.forget_icons();
@@ -2065,9 +2163,10 @@ impl Windows {
             self.views.cleared.drew(window);
         }
         framed.keep_within_limits();
+        framed.caught_up(&toplevel);
         let shape = Windows::shape_of(window, framed.parent.is_some());
         let before = framed.layout;
-        framed.layout = Windows::layout_of(&theme, window, shape);
+        framed.layout = framed.laid(&theme, shape);
         if framed.layout == before && framed.resize.is_none() {
             // An attached dialog of another window than before is under
             // that window's title bar.
@@ -2167,13 +2266,22 @@ impl Windows {
     /// `window` was given the keyboard: it is in front, and the first
     /// of the list.
     pub fn used(&mut self, window: &Window) {
+        if let Some(framed) = self.framed_mut(window) {
+            framed.had_keys = true;
+        }
+        if let Some(program) = window.wl_surface().and_then(|surface| surface.client()) {
+            Peer::of(&program).note_use();
+        }
+        self.comes_up(window);
+    }
+
+    /// `window` is the first of the list, with no use of it by the person:
+    /// the one that they work in is `used` after it.
+    pub fn comes_up(&mut self, window: &Window) {
         self.uses += 1;
         let uses = self.uses;
         if let Some(framed) = self.framed_mut(window) {
             framed.used = uses;
-        }
-        if let Some(program) = window.wl_surface().and_then(|surface| surface.client()) {
-            Peer::of(&program).note_use();
         }
         // A dialog stays in front of its window, which comes forward
         // with a dialog fastened to it.

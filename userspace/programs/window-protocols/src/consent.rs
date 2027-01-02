@@ -22,6 +22,11 @@ pub const TEXT_MOST: usize = 200;
 /// How many bytes a card's file has at the most.
 pub const FILE_MOST: usize = 256 * 1024;
 
+/// How many bytes the file of a picture that a client gets has at the most:
+/// what an answer to a client has room for, and a picture of a whole screen
+/// needs less.
+pub const PICTURE_MOST: usize = 8 * 1024 * 1024;
+
 /// `dukovo_consent_v1`: the global actionsd binds, which the window
 /// server offers on its connection to actionsd alone.
 pub static CONSENT: Interface = Interface {
@@ -139,6 +144,48 @@ pub static CONSENT: Interface = Interface {
             child_interface: None,
             arg_interfaces: &[],
         },
+        MessageDesc {
+            name: "loosened",
+            signature: &[
+                ArgumentType::Uint,
+                ArgumentType::Uint,
+                ArgumentType::Fd,
+                ArgumentType::Uint,
+            ],
+            since: 1,
+            is_destructor: false,
+            child_interface: None,
+            arg_interfaces: &[],
+        },
+        MessageDesc {
+            name: "is_stopped",
+            signature: &[ArgumentType::Uint, ArgumentType::Uint],
+            since: 1,
+            is_destructor: false,
+            child_interface: None,
+            arg_interfaces: &[],
+        },
+        MessageDesc {
+            name: "client_key",
+            signature: &[ArgumentType::Uint, ArgumentType::Str(AllowNull::No)],
+            since: 1,
+            is_destructor: false,
+            child_interface: None,
+            arg_interfaces: &[],
+        },
+        MessageDesc {
+            name: "person_did",
+            signature: &[
+                ArgumentType::Uint,
+                ArgumentType::Uint,
+                ArgumentType::Uint,
+                ArgumentType::Uint,
+            ],
+            since: 1,
+            is_destructor: false,
+            child_interface: None,
+            arg_interfaces: &[],
+        },
     ],
     events: &[
         event("session", &[ArgumentType::Uint, ArgumentType::Uint]),
@@ -157,6 +204,11 @@ pub static CONSENT: Interface = Interface {
         event("rule", &[ArgumentType::Uint, ArgumentType::Uint]),
         event("who_asks", &[ArgumentType::Uint, ArgumentType::Str(AllowNull::No)]),
         event("app_wants", &[ArgumentType::Uint, ArgumentType::Uint]),
+        event("may_act_loosened", &[ArgumentType::Uint, ArgumentType::Uint]),
+        event("stopped", &[ArgumentType::Uint, ArgumentType::Uint]),
+        event("app_connection", &[ArgumentType::Str(AllowNull::No), ArgumentType::Fd]),
+        event("picture", &[ArgumentType::Uint, ArgumentType::Fd, ArgumentType::Uint]),
+        event("did", &[ArgumentType::Uint, ArgumentType::Uint]),
     ],
     c_ptr: None,
 };
@@ -210,7 +262,11 @@ pub static CARD: Interface = Interface {
             arg_interfaces: &[],
         },
     ],
-    events: &[event("shown", &[]), event("answered", &[ArgumentType::Uint, ArgumentType::Uint])],
+    events: &[
+        event("shown", &[]),
+        event("answered", &[ArgumentType::Uint, ArgumentType::Uint]),
+        event("may_act", &[ArgumentType::Uint]),
+    ],
     c_ptr: None,
 };
 
@@ -298,6 +354,8 @@ pub enum Answer {
     Waited = 8,
     /// The session was locked or another was in front for five minutes.
     Away = 9,
+    /// The system does not allow what the card asks for.
+    NotAllowed = 10,
 }
 
 impl Answer {
@@ -314,6 +372,7 @@ impl Answer {
             7 => Answer::Unanswered,
             8 => Answer::Waited,
             9 => Answer::Away,
+            10 => Answer::NotAllowed,
             _ => Answer::Refused,
         }
     }
@@ -342,6 +401,14 @@ pub mod object {
     pub const ASK_RULE: u16 = 8;
     /// The request `who_asked`: the serial, the client's name, the command, how long ago.
     pub const WHO_ASKED: u16 = 9;
+    /// The request `loosened`: the request's number, the client, the file, its size.
+    pub const LOOSENED: u16 = 10;
+    /// The request `is_stopped`: the last event `stopped` heard, whether they are.
+    pub const IS_STOPPED: u16 = 11;
+    /// The request `client_key`: the client, what its changes are noted by.
+    pub const CLIENT_KEY: u16 = 12;
+    /// The request `person_did`: the serial, the process (high, low), the press.
+    pub const PERSON_DID: u16 = 13;
     /// The event `session`: the login session (high, low).
     pub const SESSION: u16 = 0;
     /// The event `terminal`: the process (high, low).
@@ -358,6 +425,16 @@ pub mod object {
     pub const WHO_ASKS: u16 = 6;
     /// The event `app_wants`: the process (high, low).
     pub const APP_WANTS: u16 = 7;
+    /// The event `may_act_loosened`: the request's number, the serial or 0.
+    pub const MAY_ACT_LOOSENED: u16 = 8;
+    /// The event `stopped`: its number, whether they are.
+    pub const STOPPED: u16 = 9;
+    /// The event `app_connection`: the app, the connection.
+    pub const APP_CONNECTION: u16 = 10;
+    /// The event `picture`: the serial, the file, its size.
+    pub const PICTURE: u16 = 11;
+    /// The event `did`: the serial, whether they did.
+    pub const DID: u16 = 12;
     /// The error `bad_text`.
     pub const BAD_TEXT: u32 = 0;
     /// The error `bad_card`.
@@ -384,6 +461,8 @@ pub mod card {
     pub const SHOWN: u16 = 0;
     /// The event `answered`: the answer, the choice.
     pub const ANSWERED: u16 = 1;
+    /// The event `may_act`: the serial.
+    pub const MAY_ACT: u16 = 2;
 }
 
 #[cfg(test)]
@@ -393,7 +472,7 @@ mod tests {
 
     const XML: &str = include_str!("../protocols/dukovo-consent-v1.xml");
 
-    const ANSWERS: [(&str, Answer); 10] = [
+    const ANSWERS: [(&str, Answer); 11] = [
         ("answer.refused", Answer::Refused),
         ("answer.allowed", Answer::Allowed),
         ("answer.relaxed", Answer::Relaxed),
@@ -404,6 +483,7 @@ mod tests {
         ("answer.unanswered", Answer::Unanswered),
         ("answer.waited", Answer::Waited),
         ("answer.away", Answer::Away),
+        ("answer.not_allowed", Answer::NotAllowed),
     ];
 
     #[test]
@@ -441,6 +521,10 @@ mod tests {
             (object::TYPED, "typed"),
             (object::ASK_RULE, "ask_rule"),
             (object::WHO_ASKED, "who_asked"),
+            (object::LOOSENED, "loosened"),
+            (object::IS_STOPPED, "is_stopped"),
+            (object::CLIENT_KEY, "client_key"),
+            (object::PERSON_DID, "person_did"),
         ];
         assert_eq!(requests.len(), CONSENT.requests.len());
         for (place, name) in requests {
@@ -455,6 +539,11 @@ mod tests {
             (object::RULE, "rule"),
             (object::WHO_ASKS, "who_asks"),
             (object::APP_WANTS, "app_wants"),
+            (object::MAY_ACT_LOOSENED, "may_act_loosened"),
+            (object::STOPPED, "stopped"),
+            (object::APP_CONNECTION, "app_connection"),
+            (object::PICTURE, "picture"),
+            (object::DID, "did"),
         ];
         assert_eq!(events.len(), CONSENT.events.len());
         for (place, name) in events {
@@ -468,7 +557,9 @@ mod tests {
         for (place, name) in [(card::DESTROY, "destroy"), (card::WITHDRAW, "withdraw")] {
             assert_eq!(CARD.requests[usize::from(place)].name, name);
         }
-        for (place, name) in [(card::SHOWN, "shown"), (card::ANSWERED, "answered")] {
+        for (place, name) in
+            [(card::SHOWN, "shown"), (card::ANSWERED, "answered"), (card::MAY_ACT, "may_act")]
+        {
             assert_eq!(CARD.events[usize::from(place)].name, name);
         }
     }
@@ -492,7 +583,8 @@ mod tests {
     #[test]
     fn the_xml_says_how_much_there_may_be() {
         let said = XML.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(said.contains(&format!("size bytes, at most {FILE_MOST},")));
+        assert_eq!(said.matches(&format!("size bytes, at most {FILE_MOST},")).count(), 2);
+        assert_eq!(said.matches(&format!("size bytes, at most {PICTURE_MOST},")).count(), 1);
         assert!(said.contains(&format!("At most {CARDS_MOST} wait")));
         assert!(said.contains(&format!("of at most {TEXT_MOST} bytes each")));
         assert!(said.contains(&format!("At most {CLIENTS_MOST} clients are named")));

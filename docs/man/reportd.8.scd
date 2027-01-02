@@ -80,8 +80,10 @@ follows the call frame information the program carries, or the chain of
 frame pointers where an address has none. It stops after 64 frames, at an
 address no mapping holds, or at a frame that does not move up the stack. A
 frame is the module and the offset in its file, with the module's build
-ID, and the function's name and offset where the program's symbol table
-names it. A program built without symbols still has a signature, made of
+ID, and the function's name and offset where the program names it: the
+system's own programs and those that *dukovo*(1) packs hold the names of
+their functions packed, in the section _.dukovo.names_, and any other its
+symbol table. A program built without either still has a signature, made of
 offsets.
 
 reportd reads the programs of _/system/commands_, _/system/libraries_

@@ -27,7 +27,8 @@ pub enum Why {
     Unavailable,
 }
 
-/// What a platform tells of one command's global shortcut.
+/// What a platform tells of one command's global shortcut, and of a command
+/// that the person runs from Settings.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Shortcut {
     /// The command has the key, which is the proposed one or the one the
@@ -49,4 +50,7 @@ pub enum Shortcut {
     Pressed(String),
     /// The key of the command, or one of its modifiers, was let go.
     Released(String),
+    /// The person pressed the button of the command on the app's page in
+    /// Settings. The command was proposed or not.
+    Run(String),
 }

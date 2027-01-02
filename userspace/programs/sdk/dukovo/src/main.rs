@@ -25,6 +25,7 @@ mod commands;
 mod completions;
 mod docs;
 mod doctor;
+mod gallery;
 mod hash;
 mod home;
 mod key;
@@ -91,6 +92,11 @@ fn main() -> ExitCode {
     }
     let line: Vec<String> =
         arguments.iter().skip(1).map(|word| word.to_string_lossy().into_owned()).collect();
+    // Not a command of its own: the app in a preview asks it for a picture
+    // from the web, as an app on Dukovo asks web-picture(8).
+    if line == ["web-picture"] {
+        return web_picture();
+    }
     if let Some(code) = cargo::run_rustc(&line) {
         return code;
     }
@@ -104,6 +110,14 @@ fn main() -> ExitCode {
             plain(&line).error(&error);
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Fetches one picture, as web-picture(8) does.
+fn web_picture() -> ExitCode {
+    match web_picture::answer(std::io::stdin().lock(), std::io::stdout().lock()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
     }
 }
 

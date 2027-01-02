@@ -178,7 +178,7 @@ fn no_card_is_about_a_mark_or_a_call_that_the_service_does_not_know() {
     app.hear_app(FromApp::Marks { left: vec![mark(1)], ended: Vec::new() });
     app.hear_app(ask(1, None, vec![1, 2]));
     app.hear_app(ask(2, None, Vec::new()));
-    let client = |number| Client { number, name: "Test".to_owned(), app: None };
+    let client = |number| Client { number, name: "Test".to_owned(), app: None, key: "7f".into() };
     let link = |ask, client, call| {
         let held = Held::Link { client, call, address: "https://example.org/".to_owned() };
         FromApp::Ask(Ask { ask, follows: None, held })
@@ -451,4 +451,16 @@ fn a_command_knows_which_app_the_client_is_however_many_steps_away() {
     };
     assert_eq!(said(None), Some(json!("")));
     assert_eq!(said(Some(("org.example.agent", "K"))), Some(json!("org.example.agent by K")));
+}
+
+/// Values that need a question each time are asked about each time, also after
+/// the person chose that the command need not be.
+#[test]
+fn a_call_that_its_values_make_stricter_is_asked_about_each_time() {
+    let mut app = memos();
+    app.relax_for_client("Test", "memo.rename");
+    rename(&mut app, "Plain");
+    assert_eq!(app.card(), None);
+    rename(&mut app, "Diary");
+    assert!(!card(&mut app).relaxable);
 }

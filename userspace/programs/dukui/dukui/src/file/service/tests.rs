@@ -2,19 +2,23 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 use std::fs::{self, File};
+use std::os::unix::fs::symlink;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use file_work::apps::{Ask, Choose, How, Offer, Offered, Refused};
 use file_work::versions::Kept;
+use file_work::write::{Never, NoSave, Saving};
 use tokio::time::timeout;
 
 use super::follows::Followed;
 use super::stand_in::StandIn;
-use super::{NotDone, Service};
+use super::{NotDone, Open, Service};
+use crate::file::administrator::hash;
 use crate::file::tests::Folder;
-use crate::file::{DIRECT_FROM, FileRef};
+use crate::file::{DIRECT_FROM, FileRef, FileSaving, NeverSaved, NotSaved};
 
 fn choose() -> Choose {
     Choose { how: How::One, kinds: Vec::new(), title: None, window: "w".to_owned(), folder: None }
@@ -222,4 +226,213 @@ fn without_docd_it_is_said_that_it_is_not_there() {
     let service = Service::at(folder.0.join("socket"), folder.0.join("documents"), false);
     assert!(matches!(service.choose(choose()).map(drop), Err(NotDone::Gone(_))));
     assert!(matches!(service.ticket(&[FileRef::at("/a")], false), Err(NotDone::Gone(_))));
+}
+
+/// A file that docd handed over, and its own path.
+fn handed(docd: &StandIn, bytes: &[u8]) -> (FileRef, PathBuf) {
+    let file = docd.file("sshd_config", bytes);
+    let ticket = docd.service.ticket(&[FileRef::at(&file)], true).unwrap();
+    (docd.service.take(ticket, true).unwrap().remove(0), file)
+}
+
+#[test]
+fn an_app_is_told_how_a_file_can_be_saved_before_it_is_written_in() {
+    let docd = StandIn::new(true);
+    let (file, _) = handed(&docd, b"one");
+    let link = Saving::Never(Never::Link("/a".into()));
+    for (saves, saving) in [
+        (Saving::Freely, FileSaving::Freely),
+        (Saving::AsAdministrator, FileSaving::AsAdministrator),
+        (Saving::NotAdministrator, FileSaving::NotAdministrator),
+        (link, FileSaving::Never(NeverSaved::Link("/a".into()))),
+    ] {
+        docd.saves(saves, None);
+        assert_eq!(file.saving_blocking(), Ok(saving));
+    }
+    let own = Folder::new();
+    fs::write(own.0.join("own"), "x").unwrap();
+    assert_eq!(FileRef::at(own.0.join("own")).saving_blocking(), Ok(FileSaving::Freely));
+}
+
+#[test]
+fn a_file_is_saved_as_an_administrator_over_what_the_app_read() {
+    let docd = StandIn::new(true);
+    let (file, place) = handed(&docd, b"one");
+    let open = Open::default();
+    let save = |bytes: &[u8]| file.save_as_administrator(file.was_read(), bytes, &open.link());
+    assert_eq!(save(b"two"), Err(NotSaved::Changed), "the app has not read it");
+    assert_eq!(docd.texts().len(), 0);
+    assert_eq!(file.read_blocking().unwrap(), b"one");
+    let saved = save(b"two").unwrap();
+    let path = file.path().to_str().unwrap().to_owned();
+    let write = |was: &[u8]| Ask::Write { file: path.clone(), hash: hash(was) };
+    assert_eq!(docd.asked().last(), Some(&write(b"one")));
+    assert_eq!((docd.texts(), fs::read(place).unwrap()), (vec![b"two".to_vec()], b"two".to_vec()));
+    // The next save is over the one before, with no read between them.
+    save(b"three").unwrap();
+    assert_eq!(docd.asked().last(), Some(&write(b"two")));
+    saved.undo(&open.link()).unwrap();
+    assert_eq!(docd.asked().last(), Some(&Ask::Unwrite { act: 1 }));
+    assert_eq!(save(b"four"), Err(NotSaved::Changed), "the app reads what is back first");
+    // What is read later is none of what the save was made of.
+    file.read_blocking().unwrap();
+    let was = file.was_read();
+    fs::write(file.path(), "another's").unwrap();
+    file.read_blocking().unwrap();
+    let _ = file.save_as_administrator(was, b"five", &open.link());
+    assert_eq!(docd.asked().last().cloned(), was.map(|hash| Ask::Write { file: path, hash }));
+}
+
+#[test]
+fn a_program_outside_a_sandbox_asks_for_what_the_person_may_not_write_to() {
+    let docd = StandIn::new(false);
+    let (theirs, _) = handed(&docd, b"one");
+    docd.saves(Saving::AsAdministrator, None);
+    assert_eq!(theirs.saving_blocking(), Ok(FileSaving::Freely));
+    let asked = docd.asked().len();
+    theirs.read_blocking().unwrap();
+    assert_eq!((theirs.was_read(), docd.asked().len()), (None, asked), "it is theirs to save");
+
+    let service = Service {
+        socket: docd.service.socket.clone(),
+        documents: docd.service.documents.clone(),
+        confined: false,
+        theirs: |_| false,
+        #[cfg(any(target_os = "linux", target_os = "radix"))]
+        follows: super::follows::Follows::default(),
+        saves: std::sync::OnceLock::new(),
+    };
+    let service = Arc::new(service);
+    let ticket = service.ticket(&[FileRef::at(docd.file("a.toml", b"one"))], true).unwrap();
+    let file = service.take(ticket, true).unwrap().remove(0);
+    assert_eq!(file.saving_blocking(), Ok(FileSaving::AsAdministrator));
+    file.read_blocking().unwrap();
+    let open = Open::default();
+    file.save_as_administrator(file.was_read(), b"two", &open.link()).unwrap();
+    let path = file.path().to_str().unwrap().to_owned();
+    assert_eq!(docd.asked().last(), Some(&Ask::Write { file: path, hash: hash(b"one") }));
+    // docd is told no path that leads through a link.
+    let elsewhere = Folder::new();
+    let link = elsewhere.0.join("link");
+    symlink(file.path().parent().unwrap(), &link).unwrap();
+    let real = file.path().parent().unwrap().canonicalize().unwrap().join("a.toml");
+    let named = service.saves(&link.join("a.toml")).unwrap().unwrap();
+    assert_eq!(named, real.to_str().unwrap());
+}
+
+#[test]
+fn an_app_hears_from_docd_why_a_file_was_not_saved() {
+    let docd = StandIn::new(true);
+    let (file, place) = handed(&docd, b"one");
+    file.read_blocking().unwrap();
+    let open = Open::default();
+    for (keeps, why) in [
+        (NoSave::Changed, NotSaved::Changed),
+        (NoSave::Canceled, NotSaved::Canceled),
+        (NoSave::NotAdministrator, NotSaved::NotAdministrator),
+        (NoSave::Busy, NotSaved::Busy),
+        (NoSave::NotKept, NotSaved::NotKept),
+        (NoSave::Full, NotSaved::Full),
+        (NoSave::NoScreen, NotSaved::Failed),
+    ] {
+        docd.saves(Saving::AsAdministrator, Some(keeps));
+        let saved = file.save_as_administrator(file.was_read(), b"two", &open.link());
+        assert_eq!(saved, Err(why));
+    }
+    assert_eq!(fs::read(place).unwrap(), b"one");
+    // One that docd did not hand over is none that it writes.
+    let own = Folder::new();
+    fs::write(own.0.join("own"), "x").unwrap();
+    let own = FileRef::at(own.0.join("own"));
+    let saved = own.save_as_administrator(None, b"y", &open.link());
+    assert_eq!(saved, Err(NotSaved::NotAllowed));
+}
+
+#[test]
+fn a_question_that_nobody_waits_for_is_not_put() {
+    let docd = StandIn::new(true);
+    let open = Open::default();
+    let link = open.link();
+    drop(open);
+    let gone = docd.service.asks(Ask::Unwrite { act: 1 }, None, &link);
+    assert!(matches!(gone, Err(NotDone::Gone(_))), "{gone:?}");
+}
+
+#[test]
+fn authd_is_asked_by_what_is_written_and_answers_with_one_line() {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixListener;
+
+    use super::link::asks_at;
+
+    let folder = Folder::new();
+    let socket = folder.0.join("socket");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let answers = |says: &'static [u8]| {
+        std::thread::scope(|scope| {
+            let authd = scope.spawn(|| {
+                let mut link = listener.accept().unwrap().0;
+                let mut asked = Vec::new();
+                link.read_to_end(&mut asked).unwrap();
+                link.write_all(says).unwrap();
+                asked
+            });
+            let open = Open::default();
+            let said = asks_at(&socket, b"administrator\0\"look\"\0", &open.link());
+            assert_eq!(authd.join().unwrap(), b"administrator\0\"look\"\0");
+            said.ok()
+        })
+    };
+    assert_eq!(answers(b"ok {}\n").as_deref(), Some("ok {}"));
+    // One that ends before its line does said nothing that counts.
+    assert_eq!(answers(b"ok {\"came\""), None);
+    assert_eq!(answers(b""), None);
+    // Nobody waits any more, so nobody is asked.
+    let link = Open::default().link();
+    assert!(asks_at(&socket, b"x", &link).is_err());
+}
+
+#[test]
+fn what_lasts_is_kept_open_until_either_side_ends_it() {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixListener;
+
+    use super::link::asks_lasting_at;
+
+    let folder = Folder::new();
+    let socket = folder.0.join("socket");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let asked = |says: &'static [u8]| {
+        let open = Open::default();
+        let link = open.link();
+        std::thread::scope(|scope| {
+            let authd = scope.spawn(|| {
+                let mut link = listener.accept().unwrap().0;
+                link.read_to_end(&mut Vec::new()).unwrap();
+                link.write_all(says).unwrap();
+                link
+            });
+            let said = asks_lasting_at(&socket, b"x", &link).ok();
+            (authd.join().unwrap(), said, link.lasts())
+        })
+    };
+    // Nobody waits any more, and what was allowed goes on.
+    let (mut authd, said, closer) = asked(b"ok {}\n");
+    let (said, lasting) = said.expect("an answer");
+    assert_eq!(said, "ok {}");
+    assert!(authd.write_all(b"x").is_ok(), "the connection is open");
+    drop(closer.expect("a closer"));
+    assert!(authd.write_all(b"x").is_err());
+    lasting.wait();
+    // authd ends it.
+    let (authd, said, _closer) = asked(b"ok {}\n");
+    drop(authd);
+    said.expect("an answer").1.wait();
+    // Whoever let go before the answer came keeps nothing open.
+    let open = Open::default();
+    let link = open.link();
+    drop(open);
+    assert!(asks_lasting_at(&socket, b"x", &link).is_err());
+    assert!(link.lasts().is_none());
+    assert!(asks_lasting_at(&socket, b"x", &link).is_err(), "it stays closed");
 }

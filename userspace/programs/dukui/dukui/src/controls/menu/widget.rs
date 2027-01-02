@@ -35,6 +35,7 @@ use dukui_tokens::Token;
 use super::opener::asks_for_menu;
 use super::panel::{Entries, Panel, VERSIONS_PER_OPEN};
 use super::rolls::{STRIP, strips};
+use super::slide::{self, Slide};
 use super::spec::{Ask, Beside, Check, Link, Mark, Placed, Spec};
 use crate::CommandState;
 use crate::access::{self, Action, Role, State};
@@ -51,6 +52,7 @@ use crate::widget::{
     LayoutCx, PaintCx, PointerPhase, PopupEvent, Surface, SurfaceKind, UpdateCx,
 };
 use crate::window_tree::env::Direction;
+use crate::window_tree::floating::paint_shadow;
 
 /// How high an item is.
 const ROW: f64 = 25.0;
@@ -359,6 +361,7 @@ impl AnyWidget for MenuWidget {
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let bounds = cx.bounds();
         let radius = cx.token_size("corner.menu");
+        paint_shadow(cx, painter, bounds, radius);
         painter.fill(&RoundedRect::new(bounds, radius), cx.color(Token::Pane));
         let rolls = self.kind.link.rolls();
         if rolls.has_more(false) || rolls.has_more(true) {
@@ -542,6 +545,7 @@ impl ElementKind for ItemKind {
             opened_at: None,
             rtl: false,
             versions: 0,
+            slide: Slide::default(),
         };
         widget.read(cx.env);
         Box::new(widget)
@@ -567,6 +571,8 @@ struct ItemWidget {
     opened_at: Option<Duration>,
     rtl: bool,
     versions: u64,
+    /// What a line that is a slider holds between two views.
+    slide: Slide,
 }
 
 impl ItemWidget {
@@ -660,6 +666,8 @@ impl ItemWidget {
             return;
         }
         match &self.kind.spec {
+            // Its value is set on its track and by its arrows.
+            Spec::Command { check: Check::Slider(_), .. } => return,
             Spec::Command { act, .. } => {
                 cx.send(act.clone());
                 self.kind.link.close_all();
@@ -691,6 +699,8 @@ impl AnyWidget for ItemWidget {
         let Some(kind) = element.downcast_ref::<ItemKind>() else { return };
         self.kind = kind.clone();
         self.read(cx.env);
+        // The view holds what the app made of what was sent.
+        self.slide.answered();
         let entries = self.entries();
         if let (Some(panel), Some(entries)) = (&mut self.sub, entries) {
             panel.replace(entries, &self.translations);
@@ -710,6 +720,12 @@ impl AnyWidget for ItemWidget {
         let weight = if heading { Weight::Semibold } else { Weight::Regular };
         let label = cx.line(&self.kind.label, &TextStyle::body().weight(weight), Some(MOST));
         let mut width = INSET + MARK + label.size().width + INSET;
+        if let Some(track) = slide::track(&self.kind.spec) {
+            let hint = slide::layout(cx, track, &mut self.slide, &mut width);
+            self.hint = Some(hint);
+            self.text = Some(label);
+            return room.fit(Size::new(width, ROW));
+        }
         let beside = match &self.kind.spec {
             Spec::Command { beside: Some(Beside::Words(words)), .. } => Some(cx.env().text(words)),
             _ => self.keys.as_ref().map(keymap::Keys::spelled).or_else(|| self.cap.clone()),
@@ -806,7 +822,7 @@ impl AnyWidget for ItemWidget {
             }
             // An item that is not a choice shows its command's icon in the
             // place a mark would have.
-            Spec::Command { check: Check::None, act, .. } => {
+            Spec::Command { check: Check::None | Check::Slider(_), act, .. } => {
                 if let Some(icon) = act.command.attributes().menu_icon() {
                     paint_icon_at(painter, icon);
                 }
@@ -834,6 +850,9 @@ impl AnyWidget for ItemWidget {
             {
                 underline(painter, label, Point::new(x, top), range, ink);
             }
+        }
+        if let Some(track) = slide::track(&self.kind.spec) {
+            painter.opacity(dim, |painter| slide::paint(cx, painter, track, &self.slide));
         }
         let mut end = INSET;
         if self.submenu() {
@@ -913,6 +932,15 @@ impl AnyWidget for ItemWidget {
             cx.relayout();
             return Handled::Yes;
         }
+        if let Some(track) = slide::track(&self.kind.spec)
+            && self.shown.available
+        {
+            let lit = lit(&self.kind.link, self.kind.index, cx) == Some(self.kind.index);
+            if slide::event(cx, event, track, &mut self.slide, lit) {
+                self.kind.link.keyed();
+                return Handled::Yes;
+            }
+        }
         if self.has_own_menu() && asks_for_menu(event) {
             if !self.is_open() {
                 self.open_submenu();
@@ -964,7 +992,10 @@ impl AnyWidget for ItemWidget {
                     if self.kind.link.point(self.kind.index, cx.now()) {
                         cx.repaint();
                         // One item is lit, by the keys or by the pointer.
-                        if cx.ring_shown && self.shown.available {
+                        // A slider takes the arrows once it is lit, so it
+                        // has the keyboard with the pointer on it.
+                        let slider = slide::track(&self.kind.spec).is_some();
+                        if (cx.ring_shown || slider) && self.shown.available {
                             cx.focus_sibling(self.kind.index);
                         }
                     }
@@ -1015,6 +1046,15 @@ impl AnyWidget for ItemWidget {
             _ => Role::MenuItem,
         });
         node.set_name(crate::Text::from(self.kind.label.clone()));
+        if let Some(track) = slide::track(&self.kind.spec) {
+            slide::accessibility(node, track, &self.slide, self.shown.available);
+            match (&self.shown.reason, self.shown.available) {
+                (Some(reason), false) => node.set_disabled(reason.clone()),
+                (None, false) => node.set_state(State::Disabled),
+                (_, true) => {}
+            }
+            return;
+        }
         if let Some(keys) = &self.keys {
             node.set_shortcut(keys.spoken());
         } else if let Some(cap) = &self.cap {

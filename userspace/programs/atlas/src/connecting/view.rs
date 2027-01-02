@@ -3,10 +3,11 @@
 
 //! What the sheet that connects to another computer shows at each step.
 
+use dukui::format;
 use dukui::prelude::*;
 use dukui::{Secret, icon};
 use file_kit::network::words::understood;
-use file_kit::{names, places};
+use file_kit::places;
 use file_work::network::Typed;
 
 use super::{Connecting, OnConnecting, Step, Waits};
@@ -65,7 +66,7 @@ impl Connecting {
 
     /// The computer's name, as it is shown.
     fn name(&self) -> String {
-        names::shown(self.computer()).into_owned()
+        format::file_name(self.computer()).into_owned()
     }
 
     /// `content` over a bar for as long as it is connected.
@@ -154,9 +155,9 @@ impl Connecting {
         };
         let title = text(title).heading();
         let why = has_another.then(|| text(t!("atlas-connect-another-why")));
-        let kind = names::shown(kind).into_owned();
+        let kind = format::file_name(kind).into_owned();
         let compare = t!("atlas-connect-compare", kind = kind, computer = self.name());
-        let key = text(Text::data(&names::shown(fingerprint))).mono();
+        let key = text(Text::data(&format::file_name(fingerprint))).mono();
         dialog(self.with_bar(col![title, why, key, text(compare)].spacing(Space::Related)))
             .button(says(OnConnecting::Same))
             .on_cancel(says(OnConnecting::NotSame))
@@ -173,7 +174,8 @@ impl Connecting {
         is_wrong: bool,
     ) -> Dialog<AtlasCommand> {
         let title = text(t!("atlas-connect-sealed")).heading();
-        let which = text(t!("atlas-connect-sealed-which", key = names::shown(key).into_owned()));
+        let which =
+            text(t!("atlas-connect-sealed-which", key = format::file_name(key).into_owned()));
         let field = secret(passphrase, is_wrong.then(|| t!("atlas-connect-wrong-passphrase")));
         let rows = [
             line(t!("atlas-connect-passphrase"), field),

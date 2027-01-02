@@ -1,0 +1,18 @@
+format = 1
+prefix = "prefs"
+owner = "model"
+
+[commands.limit]
+description = "The degrees Celsius from which a day is too warm."
+args = [{ name = "value", type = "u8" }]
+value = "value"
+range = "15..=45"
+
+[commands.show-limit]
+description = "Whether the chart shows the limit."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[stored.prefs]
+version = 1
+defaults = { limit = 30, show-limit = true }

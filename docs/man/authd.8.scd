@@ -466,6 +466,35 @@ closes the connection, but for a session (below):
 	Open the asker's keyring with their password, which waits after a
 	wrong one as a sign-in does, or close it now.
 
+*administrator* _ask_
+	Has an administrator's work done once they allowed it on the trusted
+	prompt, or says what became of such work (AN ADMINISTRATOR'S WORK).
+	Only for a program of the system whose launcher says so.
+
+*presses*
+	Says that this is the window server of a screen session, which authd
+	may ask what the person did: only a *windowd* that the session started
+	may. After the *ok* the connection stays open, and authd writes a line
+	on it for each question, *press* _ID_ _PROCESS_ _SERIAL_.
+
+*pressed* _id_ *yes* _window_|*no*
+	The answer to one of them, from the same process. The window is a number
+	that the window server gives no other window, or 0 for one that it cannot
+	name.
+
+*left* _window_|*all*
+	The same process says that a window closed which it numbered so, or,
+	with *all*, that the session locked: the pages that are unlocked in it
+	are locked (AN ADMINISTRATOR'S WORK).
+
+*clients-work* *waits*|*goes-on*|*ends*
+	The same process says that the person stopped the AI clients. With *waits*
+	a job that a client began in this session does its part to the end and
+	waits before the next, and a prompt for a client's work closes with a no;
+	authd writes *waits* _COUNT_ on the connection of *presses*. *goes-on* has
+	the jobs go on, and *ends* ends them where they are, as does the end of
+	the window server.
+
 *files* _ask_
 	What the file service of a person asks (FILE SERVICES), a line of
 	JSON. Only a *docd* that authd started may.
@@ -539,7 +568,7 @@ closes the connection, but for a session (below):
 	answer is *ok* and its process number. Refused for a session that
 	is ready already. Only *sessiond* may ask.
 
-*screen-terminal* _N_ [*log*]
+*screen-terminal* _N_ [*log* [_CLIENT_]]
 	Starts _/system/commands/terminal_ (*terminal*(1)) in session _N_,
 	for Ctrl+Alt+T in the session's desktop, as the session's first
 	program starts: as the person, in their own domain, joined to login
@@ -547,11 +576,12 @@ closes the connection, but for a session (below):
 	window server does not start it: what it starts runs in the screen
 	domain. With *log*, for *Open the actions log* in the desktop's
 	status area, the terminal runs _/system/commands/actions_ with the
-	arguments *log --wait* in place of the shell. The answer is *ok* and the new
-	process's number, and the start is in the audit log. Refused for a
-	session that is not ready or is ending. Only *sessiond* may ask.
+	arguments *log --wait* in place of the shell, and with a name also
+	*--client=*_CLIENT_, for the button of *What it did*. The answer is *ok*
+	and the new process's number, and the start is in the audit log. Refused
+	for a session that is not ready or is ending. Only *sessiond* may ask.
 
-*screen-app* _N_ _id_ *shown*|*quiet*|*windowless*|*terminal* [_launcher_ [_task_]]
+*screen-app* _N_ _id_ *shown*|*quiet*|*windowless*|*terminal* [_launcher_ [_task_ [_activation_]]]
 	Starts the app _id_ in session _N_, for the session's window
 	server (APPS): its first command, or what the _launcher_ of its
 	manifest that the person chose starts, or the launcher's _task_
@@ -563,10 +593,13 @@ closes the connection, but for a session (below):
 	authd starts _/system/commands/terminal_, which runs *bundle run* on
 	it. The answer is *ok* and the process number of the app's runner, or
 	of the terminal and the word *terminal*, and the start is in the audit
-	log. Refused for a session that is not ready or is ending. Only
+	log. A *shown* one's environment has _activation_ as
+	*XDG_ACTIVATION_TOKEN*: the token by which its window comes in front,
+	whichever program shows it (*windowd*(1), *THE DESKTOP'S SHELL*). What is
+	not 32 letters and digits is refused. Refused for a session that is not ready or is ending. Only
 	*sessiond* may ask.
 
-*screen-program* _N_ *person*|*administrator*|*client* _name_ [_task_ [_folder_]]
+*screen-program* _N_ *person*|*administrator*|*client* _name_ [_task_ [_folder_ [_activation_]]]
 	Starts what the system's own launcher _name_ starts in session _N_, or
 	its _task_, as *screen-terminal* starts a terminal. The command is the
 	one in _/system/resources/launchers/NAME.toml_ (*launchers*(5)): the
@@ -577,19 +610,21 @@ closes the connection, but for a session (below):
 	opens no window until it is asked for one. It
 	starts in _folder_, an absolute path of at most 1024 bytes, which is
 	entered with the person's own rights, and in their home folder without
-	one or where they may not enter it. The answer is *ok* and the process
+	one or where they may not enter it. _activation_ is as for *screen-app*,
+	for a *person* and for what runs in no terminal. The answer is *ok* and the process
 	number, with the word *terminal* after the number of a terminal, and
 	the start is in the audit log. Refused
 	as *screen-terminal* is, and for a launcher or a task there is not.
-	Only *sessiond* may ask.
+	Only *sessiond* may ask, and a program of the session that runs in
+	a domain of its own (AN ADMINISTRATOR'S WORK).
 
-*screen-run* _N_ *shown*|*quiet* *window*|*terminal* *person*|*administrator* _folder_ _words_
+*screen-run* _N_ *shown*|*quiet* *window*|*terminal* *person*|*administrator* _activation_ _folder_ _words_
 	Starts a command that the person typed on the desktop, or one of the
 	launchers they made (*launchers*(5)), in session _N_: the program that
 	the first of the _words_ names, found on the person's _PATH_ when it is
 	no path, with the others as its arguments, and no shell in between. It
 	starts in _folder_, a whole path, or in the person's home when that is
-	empty. The program is looked for and the folder entered as the person,
+	empty. _activation_ is as for *screen-program*, or empty. The program is looked for and the folder entered as the person,
 	never as root, by *login --run* (*login*(1)). With *terminal* it runs
 	in a terminal's window that stays once it ended (*terminal --stay*);
 	as *administrator* it runs there too, through *elevate*(8), which has
@@ -602,7 +637,8 @@ closes the connection, but for a session (below):
 	why it does not start within 10 seconds, as in a folder on a share that
 	does not answer, counts as started. The start is in the audit
 	log with the program's name and without its arguments, which can hold a
-	secret. Refused as *screen-terminal* is. Only *sessiond* may ask.
+	secret. Refused as *screen-terminal* is. Only those may ask that may
+	ask for *screen-program*.
 
 *end-program* _N_ _process_
 	Ends the program that _process_ is of, in session _N_: its window
@@ -867,6 +903,8 @@ docd connects to authd and says one line of JSON in each *files* request:
   session, who is asked before a sign-out ends it.
 - *{"allow": {"program": N}}*: do the plan that comes with it as root (WORK AS
   AN ADMINISTRATOR), for the program _N_.
+- *{"write": {"program": N, "write": ...}}*: put the text that comes with it into
+  this file as root (A FILE AS AN ADMINISTRATOR), for the program _N_.
 - *{"shared": {"path": ..., "was": ..., "with": [N, ...]}}*: the access list
   of this folder of the person's names these accounts, or nobody any more. With
   _was_ it is the folder that was there before.
@@ -931,6 +969,115 @@ is closed to it. Each job is in the audit log, with the words of its prompt:
 
 ```
 alice allowed a job with files (password typed): process 812 does "Copy “hosts” into the system's settings?" (hosts, 1 KB; from Downloads to /system/settings; This changes how Dukovo works for everyone here.), for process 640
+```
+
+# A FILE AS AN ADMINISTRATOR
+
+An app's text goes over one file of the system's in a way of its own (ADR 1351).
+docd sends the text, by a descriptor of a sealed memory file, and says which file
+it found: its path, number, size and times, and a hash of what it holds. authd
+starts *authd --file-write*, a child that is root with the tree alone, in the
+person's domain. It opens the file itself, by a path with no link on the way, and
+refuses it when it is any other than docd said, when the person cannot read it,
+and when it belongs to Dukovo itself (ADR 1235). It copies both texts into its
+own memory and counts the lines. The prompt says the file's name and folder, how
+many lines are changed, added and removed, and which app asks. The app's name is
+the one authd has from its own note of the app's start.
+
+On the yes the same child writes, over the file that it has held open since. The
+new file is made beside the old one with its owner, group, rights, access list
+and extended attributes, is written out to the drive and takes the old one's
+name. When one of these cannot be kept, or the file was changed while the prompt
+was open, nothing is written, and docd is told which. Each such write is in the
+audit log as a job is:
+
+```
+alice allowed a job with files (password typed): process 812 does "Change a file of the system's settings?" (sshd_config, 1 line changed, 1 added; ...), for process 640
+```
+
+# AN ADMINISTRATOR'S WORK
+
+A program of the system asks for other work that needs an administrator with
+*administrator* and a line of JSON (ADR 1272): _{"do": {"plan": PLAN, "led": LED}}_
+to have a plan done, or _"look"_ for the plans it had done. Which program asks is what the
+kernel says of the connection's process, and which kinds of plans it may ask for
+its launcher says, in the sealed image (*launchers*(5), *administrator*). Every
+other program is refused, whatever it asks.
+
+A plan is of one kind. _settings_ names at most 4 settings of the whole computer,
+each with the value it gets, and _services_ one service and whether it starts,
+stops, restarts, or starts with the computer:
+
+```
+{"version": 1, "do": {"settings": [{"key": "time.zone", "value": "Europe/Berlin"}]}}
+{"version": 1, "do": {"service": {"name": "sshd", "act": "restart"}}}
+```
+
+The settings are *time.zone*, *time.automatic*, *keyboard.layout*,
+*power.screen-off*, *power.sleep*, *power.lid-close*, each of these three with
+*-on-battery* too, *power.power-button*, *power.battery-critical-does*,
+*reader.voice*, *reader.rate*, *developers.allow*, *copies.daily* and
+*copies.weekly*. A setting that is none of them, or a value that it does not
+take, is refused before anybody is asked.
+
+_LED_ says what led to it. _{"press": SERIAL}_ is what the person did in a window
+of the program, by the serial of its event, or 0 for an act of their screen
+reader's. authd asks the window server of the screen session whether that is so,
+and hears yes once for each act, within a second of it. With a no, or no answer
+within 2 seconds, nobody is asked. _{"client": NAME}_ is the call of an AI client,
+which the prompt names. It is refused for a person who elevates without a
+password, as nobody would be asked, and from a program that authd did not start,
+as whatever did may have it say so.
+
+authd keeps the plan and writes the words of the prompt from it; nothing the
+program says stands there. Of each setting the prompt says what it is and what
+it becomes, as in "Keyboard layout: English (US) to German". authd reads the
+first itself, where the setting is kept, and leaves it out where it cannot. On
+the yes it gives that plan, in a memory file that nobody can change, to a
+child, *authd --do-plan*, which runs the system's own commands for it one after
+another, up to the first that fails. The program is answered when it is done,
+with _{"came": "done"}_ or with how many parts were done and why the next was
+not. If authd ends meanwhile, the child of a plan that an AI client asked for
+begins no further part, since the authd that is started next does not know it
+and could not stop it for the person; the log says so. The work goes on when
+that program ends, and a window that is opened again finds it by _"look"_, for
+10 minutes after its end. A person has one prompt and at most 4 such plans at
+once. The audit log has the words of the prompt, and what came of it:
+
+```
+alice allowed a change of settings (password typed): process 815 does "Change a setting of this computer?" (Time zone: UTC to Europe/Berlin; “Settings” asks for it; This changes how Dukovo works for everyone here.), for process 640
+alice's change of settings, process 815, is done
+```
+
+One yes can stand for all that the person changes on a page of Settings. With
+_{"unlock": {"page": PAGE, "led": LED}}_ a program asks to have a page unlocked,
+which is on a list in the sealed image, _/system/resources/settings/leases/PAGE.toml_:
+the page's _name_, and the _settings_ that it may change. The prompt names them all.
+On the yes the program is answered _"unlocked"_ and the connection stays open: it is
+the lease of the page, which authd keeps in its memory alone. Until it ends, a plan is
+done without a question if
+
+- the person's press that led to it, by the word of the window server, was in the
+  window that the page was unlocked in, and that window lay open to them,
+- the same process asks for it, and
+- each of its settings is on the page's list.
+
+Any other plan is asked about as ever, and so is an AI client's call. The lease ends
+as the program closes the connection, five minutes after the last change, as the
+window closes, as the session locks, as the window server ends and as the program has
+another page unlocked. That clock does not follow the computer's, which such a page
+can set, and goes on while the computer sleeps.
+
+Only a program that authd started, by the ID of its launcher, gets a lease. It
+runs in a domain of its own, *people/=system-*_name_, and in a POSIX session of its
+own, so that no other program of the person's can signal it, and what it has started
+goes through *screen-program* and *screen-run*, beside the person's others. One that
+a terminal or an app started is refused, and has each change asked about.
+
+```
+alice unlocked the page date-and-time (password typed) for settings, process 640
+alice allowed a change of settings (the page date-and-time is unlocked): process 822 does "Change a setting of this computer?" (Time zone: UTC to Europe/Berlin; ...), for process 640
+the page date-and-time of settings, process 640, is locked again: nothing was changed for five minutes
 ```
 
 # DRIVES
@@ -1716,6 +1863,28 @@ answered for the user the connection gives.
 	past *session-hours* does not unlock, and an end by *idle-minutes*
 	is admind's to say. Unlocked sessions are kept in memory only.
 
+*permission-words* _session_ *mine*|*machine* _id_ _permission_
+	Prints what the question whether app _id_ may have _permission_ says
+	(ADR 1430), as *bundled*(8) words it. *mine* is the session's own
+	account; *machine* is root's, and only an administrator may ask for
+	it. authd starts a fixed command of *bundle* as root, with the
+	descriptors and the pipe that come with the request.
+
+*permission-give* _session_ *mine*|*machine* _id_ _permission_ _list_ *password*|*code*|*passkey* _proof_
+	Allows it, after a proof as for *unlock*, asked for each yes, also
+	while the session is unlocked. _list_ is the SHA-256 of the app's
+	signed list that the words were about. A passkey answers a challenge
+	made for this session and this yes alone. A wrong proof waits and is
+	counted as for *unlock*. authd then starts the command that has
+	*bundled* record the yes, writes it to the audit log, and tells the
+	person of it at their next sign-in.
+
+*permission-proven* _process_ _uid_ _id_ _permission_ _list_
+	From bundled: whether _process_ is the command authd started for a
+	proved yes to just this account, app, permission and list. The answer
+	is *ok done* _name_, who proved it, once. Any other ask is refused
+	and audited.
+
 *elevate* *session* _session_|*token* _token_ _area_ [_language_...] *--* _command_...
 	Runs _command_ as an administrator for an unlocked session, or for
 	a token whose scopes name _area_, the console's area of the action
@@ -2052,13 +2221,13 @@ environment.
 Work as an administrator is asked for with
 
 ```
-screen-files 15 412 alice first ?Copy “hosts” into the system's settings?\t-hosts, 1 KB\t/from Downloads to /system/settings\t!This changes how Dukovo works for everyone here.
+screen-plan 15 412 alice first ?Copy “hosts” into the system's settings?\t-hosts, 1 KB\t/from Downloads to /system/settings\t!This changes how Dukovo works for everyone here.
 ```
 
 the prompt's number, the screen session, whose password it is, *first* or
 *again* after a wrong one, and authd's words with a tab before each but the
-first: the question after *?*, the files after *-*, the places after */* and
-what else it means after *!*. A locked drive's key is asked for with
+first: the question after *?*, what it is about after *-*, the places after
+*/* and what else it means after *!*. A locked drive's key is asked for with
 
 ```
 screen-drive 16 412 alice first either keeps BACKUP\t465 GB, locked with BitLocker.
@@ -2327,6 +2496,10 @@ _/users/.app-data/.before-NUMBER_
 
 _/system/settings/password-policy_
 	The password policy, when it is on (THE PASSWORD POLICY).
+
+_/system/resources/settings/leases/_
+	The pages of Settings that an administrator can unlock, and what each
+	may change (AN ADMINISTRATOR'S WORK).
 
 _/system/resources/passwords/common_
 	The passwords people use most.

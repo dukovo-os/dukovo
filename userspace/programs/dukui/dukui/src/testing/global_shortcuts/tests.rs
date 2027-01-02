@@ -189,3 +189,94 @@ fn a_command_that_cannot_run_is_not_run_by_its_key() {
     let mut app = TestApp::showing(Muted);
     app.press_global("Ctrl+Alt+M");
 }
+
+/// A window that reads something before it is ready.
+#[derive(Default)]
+struct Account {
+    ready: bool,
+    signs: u32,
+    from_person: bool,
+    locked: bool,
+}
+
+#[derive(Commands)]
+enum AccountCommand {
+    /// Signs in.
+    #[command(not_scriptable)]
+    SignIn,
+    /// Takes an account.
+    Take(String),
+    /// What it waits for is there.
+    #[command(internal)]
+    Read,
+}
+
+impl Component for Account {
+    type Command = AccountCommand;
+
+    fn view(&self) -> Element<AccountCommand> {
+        col![
+            text(format!("Signs: {}", self.signs)).heading(),
+            text(format!("Person: {}", self.from_person)).heading(),
+        ]
+    }
+
+    fn ready(&self) -> bool {
+        self.ready
+    }
+
+    fn command_state(&self, _command: &AccountCommand) -> crate::CommandState {
+        if self.locked {
+            return crate::CommandState::unavailable(Text::verbatim("Locked"));
+        }
+        crate::CommandState::available()
+    }
+
+    fn run(&mut self, command: AccountCommand, cx: &mut Cx<Account>) {
+        self.from_person = matches!(cx.origin(), Origin::Person);
+        match command {
+            AccountCommand::SignIn => self.signs += 1,
+            AccountCommand::Take(_) | AccountCommand::Read => {}
+        }
+    }
+}
+
+#[test]
+fn a_button_in_settings_runs_its_command_as_the_persons_with_no_proposal() {
+    let mut app = TestApp::showing(Account { ready: true, ..Account::default() });
+    app.press_in_settings("account.sign-in");
+    app.expect(Role::Heading, "Signs: 1");
+    app.expect(Role::Heading, "Person: true");
+}
+
+#[test]
+fn a_command_from_settings_that_cannot_run_is_not_run() {
+    let mut app = TestApp::showing(Account { ready: true, locked: true, ..Account::default() });
+    app.press_in_settings("account.sign-in");
+    app.expect(Role::Heading, "Signs: 0");
+}
+
+#[test]
+fn a_command_that_no_part_takes_waits_and_runs_no_more_once_that_is_long() {
+    let mut app = TestApp::showing(Account::default());
+    let press = |app: &mut TestApp, command: &str| {
+        catch_unwind(AssertUnwindSafe(|| app.press_in_settings(command))).is_ok()
+    };
+    for command in ["account.sign-in", "account.read", "account.other", ""] {
+        assert!(!press(&mut app, command), "{command}");
+    }
+    app.expect(Role::Heading, "Signs: 0");
+    app.advance(std::time::Duration::from_secs(11));
+    app.settle();
+    for command in ["account.sign-in", "account.read", "account.other", ""] {
+        assert!(!app.engine().host.is_wanted(command), "{command}");
+    }
+    app.expect(Role::Heading, "Signs: 0");
+}
+
+#[test]
+#[should_panic(expected = "account.take is a button's on the app's page in Settings")]
+fn a_button_whose_command_needs_a_value_is_a_bug_of_the_app() {
+    let mut app = TestApp::showing(Account { ready: true, ..Account::default() });
+    app.press_in_settings("account.take");
+}

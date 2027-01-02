@@ -704,6 +704,10 @@ const DUKUI_TIME_FILES: u8 = 72;
 /// ([`cases::dukui_gallery::make_disk`]).
 const DUKUI_GALLERY_FILES: u8 = 73;
 
+/// [`Disk::fat`] for the same programs with the script of the `window-tabs`
+/// test ([`cases::window_tabs::make_disk`]).
+const WINDOW_TABS_FILES: u8 = 86;
+
 /// [`Disk::fat`] for the bundle of the app of notes of the `dukui-actions`
 /// test ([`cases::dukui_actions::make_disk`]).
 const DUKUI_ACTIONS_FILES: u8 = 74;
@@ -711,6 +715,14 @@ const DUKUI_ACTIONS_FILES: u8 = 74;
 /// [`Disk::fat`] for the bundle of the app `slips` of the `atlas-apps` test
 /// ([`cases::atlas_apps::make_disk`]).
 const ATLAS_APPS_FILES: u8 = 83;
+
+/// [`Disk::fat`] for the bundle of the app `mends` of the `text-system-file`
+/// test ([`cases::text_system_file::make_disk`]).
+const TEXT_SYSTEM_FILES: u8 = 87;
+
+/// [`Disk::fat`] for the bundle of the app `asks` of the `dukui-permissions`
+/// test ([`cases::dukui_permissions::make_disk`]).
+const DUKUI_PERMISSIONS_FILES: u8 = 92;
 
 /// [`Disk::fat`] for the programs of [`DUKUI_FILES`] with the script of the
 /// `desktop-restart` test ([`cases::desktop_restart::make_disk`]).
@@ -739,10 +751,34 @@ const SDK_TRACE_FILES: u8 = 82;
 /// ([`cases::dukui_documents::make_disk`]).
 const DUKUI_DOCUMENTS_FILES: u8 = 84;
 
+/// [`Disk::fat`] for the folder of a bundle with one font, for the
+/// `bundle-fonts` test ([`cases::bundle_fonts::make_disk`]).
+const BUNDLE_FONTS_FILES: u8 = 93;
+
+/// [`Disk::fat`] for a FAT32 disk that holds the bundles of the Linux base,
+/// Node.js 24 and Python for the `box-programs` test
+/// ([`cases::box_programs::make_disk`]).
+const BOX_FILES: u8 = 90;
+
+/// [`Disk::fat`] for a FAT32 disk that holds the scripts of the AI clients of
+/// the `ai-desktop` and `ai-settings` tests ([`cases::ai_desktop::make_disk`]).
+const AI_CLIENT_FILES: u8 = 91;
+
 /// [`Disk::fat`] for a [`BUNDLE_FILES`] disk that holds the bundles of the
 /// catalog's developer tools built with Go, for the `developer-tools` test
 /// ([`cases::developer_tools::make_disk`]).
 const DEV_TOOLS_FILES: u8 = 67;
+
+/// [`Disk::fat`] for a [`BUNDLE_FILES`] disk that holds the bundles of the
+/// catalog's build tools and of those they use, with the script of checks,
+/// for the `build-tools` test ([`cases::build_tools::make_disk`]).
+const BUILD_TOOLS_FILES: u8 = 88;
+
+/// [`Disk::fat`] for a [`BUNDLE_FILES`] disk that holds the bundles of the
+/// compilers and of the build tools that run them, with the script of
+/// checks, for the `compilers` test ([`cases::compilers::make_disk`]). Only
+/// a run that names such a test makes it ([`needs_compilers`]).
+const COMPILERS_FILES: u8 = 89;
 
 /// [`Disk::fat`] for a disk of zeros, sparse on the host, that a test makes
 /// a Btrfs on and fills, which the host then checks with `btrfs check`
@@ -2292,6 +2328,30 @@ fn case_budget(case: &Case, timeout: Duration) -> Duration {
     timeout.max(Duration::from_secs(3 * u64::from(case_seconds(case))))
 }
 
+/// Whether `case` installs the compilers that run on Dukovo, whose ports
+/// take hours to build (ADR 1442).
+fn needs_compilers(case: &Case) -> bool {
+    case.disks.iter().any(|disk| disk.fat == COMPILERS_FILES)
+}
+
+/// `cases` without those that only a run that names them takes: the ones
+/// that need a fixture of an old release, and the compilers'.
+fn without_named_only(cases: Vec<&Case>) -> Vec<&Case> {
+    let mut cases = upgrade::without_fixture_cases(cases);
+    cases.retain(|case| {
+        let left_out = needs_compilers(case);
+        if left_out {
+            eprintln!(
+                "The boot test {} is left out, as the compilers take hours to build; name it \
+                 with --case",
+                case.name
+            );
+        }
+        !left_out
+    });
+    cases
+}
+
 /// Whether `case` installs the catalog's bundles, which ob packs before
 /// the first such test of a run.
 fn needs_packing(case: &Case) -> bool {
@@ -2299,8 +2359,11 @@ fn needs_packing(case: &Case) -> bool {
         matches!(
             disk.fat,
             BUNDLE_FILES
+                | BUILD_TOOLS_FILES
                 | CADDY_FILES
+                | BOX_FILES
                 | CATALOG_SITE
+                | COMPILERS_FILES
                 | DEV_TOOLS_FILES
                 | GAMES_FILES
                 | GO_APPS_FILES
@@ -2345,6 +2408,7 @@ fn needs_dukui_programs(case: &Case) -> bool {
                 | DUKUI_WIDGETS_FILES
                 | SDK_TRACE_FILES
                 | SDK_WATCH_FILES
+                | WINDOW_TABS_FILES
         )
     })
 }
@@ -4152,7 +4216,7 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
         let mut choice = affected::choose(&changed, &|path| {
             crate::site::check::has_examples(&ctx.root.join(path))
         });
-        choice.cases = upgrade::without_fixture_cases(choice.cases);
+        choice.cases = without_named_only(choice.cases);
         eprintln!(
             "{} files changed since {commit}; what each adds to the boot tests (ADR 0421):",
             changed.len()
@@ -4262,7 +4326,7 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
         crate::bail!("--retry runs a failed boot test again; give `boot` with it");
     }
     let mut cases: Vec<&Case> = if selected.is_empty() {
-        upgrade::without_fixture_cases(all_cases().collect())
+        without_named_only(all_cases().collect())
     } else {
         let mut cases = Vec::new();
         for name in &selected {
@@ -4378,7 +4442,9 @@ fn check_memory_beside_archive(bytes: u64) -> Result<()> {
 /// wheels`, as CI's wheels job does for the boot tests (ADR 0936).
 fn pack_for(ctx: &Ctx, cases: &[&Case]) -> Result<()> {
     if cases.iter().any(|case| needs_packing(case)) {
-        crate::ports::build_and_pack(ctx, &[], crate::ports::PythonApps::LeftOut)?;
+        let compilers = cases.iter().any(|case| needs_compilers(case));
+        let set = crate::ports::PortSet { compilers, ..crate::ports::PortSet::BASE };
+        crate::ports::build_and_pack(ctx, &[], set)?;
     }
     Ok(())
 }
@@ -4922,7 +4988,7 @@ pub fn lab_updates(ctx: &Ctx, profile: crate::config::Profile) -> Result<PathBuf
     step("Building the test updates, for the lab's update tests");
     let built = Built {
         kernel: kernel::build(ctx, profile)?,
-        programs: userspace::build_for(ctx, profile, true)?,
+        programs: userspace::build_for(ctx, profile, userspace::For::Lab)?,
     };
     let dir = ctx.out.join("lab");
     process::create_dir(&dir)?;
@@ -6436,6 +6502,16 @@ fn make_disks(
             made.push(image);
             continue;
         }
+        if disk.fat == BUILD_TOOLS_FILES {
+            cases::build_tools::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == COMPILERS_FILES {
+            cases::compilers::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
         if disk.fat == CADDY_FILES {
             cases::caddy::make_disk(ctx, disk, &image.path)?;
             made.push(image);
@@ -6591,8 +6667,23 @@ fn make_disks(
             made.push(image);
             continue;
         }
+        if disk.fat == TEXT_SYSTEM_FILES {
+            cases::text_system_file::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == DUKUI_PERMISSIONS_FILES {
+            cases::dukui_permissions::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
         if disk.fat == DUKUI_GALLERY_FILES {
             cases::dukui_gallery::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == WINDOW_TABS_FILES {
+            cases::window_tabs::make_disk(ctx, disk, &image.path)?;
             made.push(image);
             continue;
         }
@@ -6608,6 +6699,11 @@ fn make_disks(
         }
         if disk.fat == DUKUI_DOCUMENTS_FILES {
             cases::dukui_documents::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == BUNDLE_FONTS_FILES {
+            cases::bundle_fonts::make_disk(ctx, disk, &image.path)?;
             made.push(image);
             continue;
         }
@@ -6633,6 +6729,16 @@ fn make_disks(
         }
         if disk.fat == LINUX_VIEW_FILES {
             cases::linux_view::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == BOX_FILES {
+            cases::box_programs::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == AI_CLIENT_FILES {
+            cases::ai_desktop::make_disk(disk, &image.path)?;
             made.push(image);
             continue;
         }
@@ -7289,7 +7395,9 @@ fn fsck(disk: &DiskImage, _log: &str) -> Result<(), String> {
 /// bundle, about 72 MiB, is on the disks of the two runs that install it
 /// ([`GO_TOOLCHAIN_FILES`]), the programs' on the disks of theirs
 /// ([`GO_APPS_FILES`]), the developer tools' on theirs
-/// ([`DEV_TOOLS_FILES`]), the games' on theirs ([`GAMES_FILES`]),
+/// ([`DEV_TOOLS_FILES`]), the build tools' on theirs
+/// ([`BUILD_TOOLS_FILES`]), the compilers' on theirs
+/// ([`COMPILERS_FILES`]), the games' on theirs ([`GAMES_FILES`]),
 /// Ollama's, Hollama's and Open WebUI's on their tests'
 /// ([`OLLAMA_FILES`], [`HOLLAMA_FILES`], [`OPEN_WEBUI_FILES`]), the
 /// Linux base's and Node.js's on the disks of the tests that run Linux
@@ -7313,10 +7421,21 @@ fn make_bundle_files(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> 
                 .any(|prefix| name.starts_with(prefix))
             && !cases::developer_tools::BUNDLE_PREFIXES
                 .iter()
+                .chain(&cases::build_tools::BUNDLE_PREFIXES)
+                .chain(&cases::compilers::BUNDLE_PREFIXES)
                 .any(|prefix| name.starts_with(prefix))
             && !is_go_app_bundle(name)
             && !cases::games_play::is_game(name)
     })
+}
+
+/// Makes the file `path` an empty FAT32 disk as `disk` says.
+fn make_empty_fat(disk: &Disk, path: &Path) -> Result<(), String> {
+    let mut mkfs = std::process::Command::new(fat_tool("mkfs.fat"));
+    mkfs.args(["-F", "32", "-n", disk.label, "-i", "4f525448", "-C"])
+        .arg(path)
+        .arg(disk.kib.to_string());
+    host_tool(&mut mkfs).map(drop)
 }
 
 /// Makes a FAT32 disk holding the `.dkv` files of out/bundles whose names
@@ -7341,11 +7460,7 @@ fn make_bundle_disk(
             dir.display()
         ));
     }
-    let mut mkfs = std::process::Command::new(fat_tool("mkfs.fat"));
-    mkfs.args(["-F", "32", "-n", disk.label, "-i", "4f525448", "-C"])
-        .arg(path)
-        .arg(disk.kib.to_string());
-    host_tool(&mut mkfs)?;
+    make_empty_fat(disk, path)?;
     let image = path.display().to_string();
     for file in &files {
         host_tool(std::process::Command::new("mcopy").args(["-i", &image]).arg(file).arg("::/"))?;
@@ -14486,7 +14601,8 @@ mod tests {
         let mut seconds: Vec<u32> = cases.iter().map(|case| case_seconds(case)).collect();
         let place = cases.iter().position(|case| case.name == "desktop-yours").unwrap();
         assert!(needs_dukui_programs(cases[place]));
-        for measured in 1..=300 {
+        // Beyond that they take more than an even share, and are shared out.
+        for measured in 1..=200 {
             seconds[place] = measured;
             let shard_of = shards_of(&cases, &seconds, affected::MOST_PARTS);
             let builds = |&(case, _): &(&&Case, usize)| needs_dukui_programs(case);

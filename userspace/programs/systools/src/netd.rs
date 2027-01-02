@@ -107,8 +107,8 @@ const DNS_MAX: usize = 3;
 const METERED: &str = "/system/live/netd/metered";
 
 /// The state of the machine's network for every app (ADR 1174): one line,
-/// `offline`, `local` or `online`, then `metered` while the connection
-/// that carries the default route is. Its folder is one of its own, which
+/// `offline`, `local` or `online`, then `metered` and `constrained` while
+/// the connection that carries the default route is. Its folder is one of its own, which
 /// every bundle sees, and it says nothing of which network it is.
 const STATE: &str = "/system/live/network/state";
 
@@ -150,6 +150,9 @@ pub struct Setup {
     /// Whether its connection is metered: as `metered` says, or, with
     /// `auto` or nothing, as the server of its DHCP lease says.
     pub metered: Option<bool>,
+    /// Whether apps are to use little of its connection, as `constrained`
+    /// says.
+    pub constrained: Option<bool>,
     /// Its DHCP server, if `dhcp-server` names a range.
     pub server: ServerSetup,
     /// The longest packet it sends, `Some(0)` for `default`.
@@ -374,6 +377,13 @@ pub fn parse_settings(text: &str) -> (Vec<(String, Setup)>, Vec<String>) {
                     true
                 }
                 "auto" => true,
+                _ => false,
+            },
+            "constrained" => match value {
+                "yes" | "no" if setup.constrained.is_none() => {
+                    setup.constrained = Some(value == "yes");
+                    true
+                }
                 _ => false,
             },
             _ => match links::line(setup, key, value)
@@ -1461,7 +1471,13 @@ impl Netd {
             self.cards.iter().map(|card| (card.name.as_str(), self.is_metered(card))).collect();
         let default = default_route_card(interfaces);
         let text = metered_text(&cards, default);
-        self.update_state(interfaces, text.starts_with("yes"));
+        let constrained = default.is_some_and(|name| {
+            self.cards.iter().any(|card| {
+                card.name == name
+                    && self.setup(&card.name, &card.section_mac).constrained == Some(true)
+            })
+        });
+        self.update_state(interfaces, text.starts_with("yes"), constrained);
         if self.metered.as_deref() == Some(&text) {
             return;
         }
@@ -1484,8 +1500,8 @@ impl Netd {
     /// Writes the network's state for the apps again if it changed. The
     /// file is replaced whole, so an app that reads it as it changes reads
     /// one state or the other.
-    fn update_state(&mut self, interfaces: &[Interface], metered: bool) {
-        let text = state_text(interfaces, metered);
+    fn update_state(&mut self, interfaces: &[Interface], metered: bool, constrained: bool) {
+        let text = state_text(interfaces, metered, constrained);
         if self.state.as_deref() == Some(&text) {
             return;
         }
@@ -2154,12 +2170,12 @@ fn metered_text(cards: &[(&str, bool)], default: Option<&str>) -> String {
 }
 
 /// What the state file says of `interfaces`, whose default connection is
-/// `metered` or not. A machine is online when the card its default route is
+/// `metered` and `constrained` or not. A machine is online when the card its default route is
 /// on carries what it sends, and has a local network with an address on
 /// any card that does: one every link gives itself (fe80::/10) says nothing
 /// is at its other end, and one in a tunnel says nothing of what is around
 /// the machine.
-fn state_text(interfaces: &[Interface], metered: bool) -> String {
+fn state_text(interfaces: &[Interface], metered: bool, constrained: bool) -> String {
     let online = default_route(interfaces).is_some_and(|card| carries(card, interfaces));
     let mut wired = interfaces
         .iter()
@@ -2175,7 +2191,13 @@ fn state_text(interfaces: &[Interface], metered: bool) -> String {
     } else {
         "offline"
     };
-    if metered && state == "online" { format!("{state} metered\n") } else { format!("{state}\n") }
+    let mut line = state.to_owned();
+    for (holds, word) in [(metered, " metered"), (constrained, " constrained")] {
+        if holds && state == "online" {
+            line += word;
+        }
+    }
+    line + "\n"
 }
 
 /// The table `netd leases` shows for the lines of [`SERVER_LISTING`] at
@@ -2927,8 +2949,13 @@ mod tests {
             ),
             (vec![fourth.clone(), tunnel(router)], false, "online\n"),
         ] {
-            assert_eq!(state_text(&interfaces, metered), says, "{interfaces:?}");
+            assert_eq!(state_text(&interfaces, metered, false), says, "{interfaces:?}");
         }
+        // A constrained connection is said to be only while it leads out.
+        let out = [routed("net0", router, None)];
+        assert_eq!(state_text(&out, false, true), "online constrained\n");
+        assert_eq!(state_text(&out, true, true), "online metered constrained\n");
+        assert_eq!(state_text(std::slice::from_ref(&unplugged), true, true), "offline\n");
     }
 
     #[test]

@@ -240,6 +240,21 @@ impl Options {
                 const NAME: &'static str = #file;
                 #at_most
                 #yesterday
+
+                fn __rest(
+                    fields: __private::Table,
+                ) -> ::core::option::Option<__private::Rest> {
+                    // Which of the two it is, a call by reference finds.
+                    #[allow(unused_imports, reason = "a type is one of the two")]
+                    use __private::{Independent as _, Together as _};
+                    (&__private::Probe::<#name>::new()).rest(fields)
+                }
+
+                fn __hold(&mut self) -> ::std::vec::Vec<&'static str> {
+                    #[allow(unused_imports, reason = "a type is one of the two")]
+                    use __private::{Independent as _, Together as _};
+                    (&__private::Probe::<#name>::new()).hold(self)
+                }
             }
         }))
     }

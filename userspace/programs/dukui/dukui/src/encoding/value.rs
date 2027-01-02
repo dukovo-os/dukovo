@@ -6,11 +6,12 @@
 
 use std::fmt;
 use std::marker::PhantomData;
+use std::ops::RangeInclusive;
 use std::str::FromStr;
 use std::time::Duration;
 
 use dukui_render::color::Color;
-use dukui_render::geometry::{Point, Vector};
+use dukui_render::geometry::{Point, Rect, Size, Vector};
 use jiff::SignedDuration;
 use serde::de::{self, Deserialize, Deserializer, SeqAccess, Unexpected, Visitor};
 use serde::ser::{Serialize, SerializeStruct, SerializeTuple, Serializer};
@@ -216,11 +217,13 @@ macro_rules! records {
 records! {
     Point("point") { x: In<f64>, y: In<f64> }
     Vector("vector") { x: In<f64>, y: In<f64> }
+    Size("size") { width: In<f64>, height: In<f64> }
+    Rect("rect") { origin: In<Point>, size: Stated<Size> }
     Transform("transform") { offset: In<Vector>, scale: Stated<f64>, rotation: In<f64> }
 }
 
 /// A field that a reader does not give a default: a transform whose scale
-/// were 0 would show nothing.
+/// were 0 would show nothing, and a rectangle with no size is none.
 struct Stated<T>(T);
 
 impl<'de, T: Value> Deserialize<'de> for Stated<T> {
@@ -502,6 +505,30 @@ impl<K: Value + Clone + Eq> Value for Keys<K> {
 
     fn read<'de, D: Deserializer<'de>>(from: D) -> Result<Keys<K>, D::Error> {
         Vec::read(from).map(Keys::from)
+    }
+}
+
+/// A range is its two ends, as a tuple of them is. One that ends before it
+/// starts holds nothing, so a client that gives one is refused rather than
+/// shown an empty chart or list.
+impl<T: Value + PartialOrd> Value for RangeInclusive<T> {
+    fn write<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        let mut ends = to.serialize_tuple(2)?;
+        ends.serialize_element(&Out(self.start()))?;
+        ends.serialize_element(&Out(self.end()))?;
+        ends.end()
+    }
+
+    fn read<'de, D: Deserializer<'de>>(from: D) -> Result<RangeInclusive<T>, D::Error> {
+        let (start, end) = <(T, T)>::read(from)?;
+        if start > end {
+            return Err(de::Error::custom("a range that ends before it starts"));
+        }
+        Ok(start..=end)
+    }
+
+    fn holds_nan(&self) -> bool {
+        self.start().holds_nan() || self.end().holds_nan()
     }
 }
 

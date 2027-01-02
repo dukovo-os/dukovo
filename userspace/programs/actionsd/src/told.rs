@@ -18,6 +18,9 @@ use std::time::Duration;
 pub enum Told {
     /// The client may not use this app or action, or there is none.
     NoSuchAction,
+    /// The action takes a password, a file or a like thing, which only the
+    /// person gives: no tool is offered for it.
+    OnlyThePerson,
     /// `call` named an action whose own tool the client has listed.
     HasItsOwnTool {
         /// The tool.
@@ -37,6 +40,9 @@ pub enum Told {
     Away,
     /// The person said no for good.
     NotAllowed,
+    /// The system does not allow what the desktop was asked to do. The
+    /// client learns no more: the reason names what it may not know of.
+    TheSystemDoesNot,
     /// The client or its owner is paused, for this long yet, after refused
     /// cards.
     Paused(Duration),
@@ -71,6 +77,8 @@ pub enum Told {
     Stopped(Option<String>),
     /// The person took the app back from the client.
     TakenBack,
+    /// The person stopped every client.
+    StoppedByThePerson,
 }
 
 impl Told {
@@ -85,6 +93,11 @@ impl fmt::Display for Told {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Told::NoSuchAction => "No app or action by that name for this client; see `apps`.",
+            // DukUI says the same of one that reaches the app.
+            Told::OnlyThePerson => {
+                "Only the person gives what this takes, such as a password. Ask them to type it \
+                 in the app's window."
+            }
             Told::HasItsOwnTool { tool } => {
                 return write!(f, "This action has its own tool, `{tool}`; call that.");
             }
@@ -97,6 +110,7 @@ impl fmt::Display for Told {
             Told::NotAnswered => "The person did not answer.",
             Told::Away => "The person is away.",
             Told::NotAllowed => "The person does not allow this.",
+            Told::TheSystemDoesNot => "The system does not allow this.",
             Told::Paused(left) => {
                 let minutes = left.as_secs().div_ceil(60).max(1);
                 let unit = if minutes == 1 { "minute" } else { "minutes" };
@@ -117,6 +131,9 @@ impl fmt::Display for Told {
             Told::AppStopped => "The app stopped.",
             Told::Stopped(None) => "The app stopped this work.",
             Told::TakenBack => "Access was taken back.",
+            Told::StoppedByThePerson => {
+                "The person stopped every AI client. Do nothing more until they say that you may."
+            }
         })
     }
 }

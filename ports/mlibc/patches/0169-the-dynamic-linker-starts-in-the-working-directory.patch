@@ -1,0 +1,32 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+The dynamic linker knows the working directory from its start. The system
+layer's copy in it stayed at the root, so a program that was run by a relative
+path did not find the libraries beside it ($ORIGIN is then relative too), nor
+did LD_LIBRARY_PATH or dlopen find any by a relative path. Radix gives each
+program its working directory in the auxiliary vector.
+
+--- a/options/rtld/generic/main.cpp
++++ b/options/rtld/generic/main.cpp
+@@ -30,6 +30,10 @@
+ #ifndef MLIBC_STATIC_BUILD
+ extern HIDDEN void *_GLOBAL_OFFSET_TABLE_[];
+ extern HIDDEN elf_dyn _DYNAMIC[];
++#ifdef AT_RADIX_CWD
++// Tells the system layer the working directory, which relative paths begin at.
++extern "C" HIDDEN void __radix_start_in(const char *dir);
++#endif
+ #endif
+ 
+ namespace mlibc {
+@@ -596,6 +600,9 @@
+ #ifdef AT_SYSINFO_EHDR
+ 			case AT_SYSINFO_EHDR: vdsoBase = reinterpret_cast<uintptr_t>(*value); break;
+ #endif
++#if defined(AT_RADIX_CWD) && !defined(MLIBC_STATIC_BUILD)
++			case AT_RADIX_CWD: __radix_start_in(reinterpret_cast<const char *>(*value)); break;
++#endif
+ 		}
+ 
+ 		aux += 2;

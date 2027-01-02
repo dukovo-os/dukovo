@@ -48,7 +48,8 @@ groups there are makes a chunk at once, and fails with `ENOSPC` if it cannot
   bytes, and those free once the commit is durable. When the data that waits
   goes past them, the write that asks has data chunks made, in memory, as
   metadata's already are (ADR 1262), and fails with `NoSpace` if there is no
-  place for one.
+  place for one. What waits is counted when that write's turn comes, as a
+  sync may have written some of it back since it asked.
 - **Compressed chunks that find no free range are written as they are**, in
   pieces as small as a page. They took their room uncompressed.
 - **A balance takes room beside the data that waits**, for each extent before

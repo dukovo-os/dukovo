@@ -12,7 +12,7 @@
 //! window looks is in `messages.rs`.
 
 use std::any::{Any, TypeId};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use super::chosen::{Chosen, ChosenCmd};
@@ -20,7 +20,7 @@ pub(crate) use super::commands::{Cmd, RecentMenu};
 use super::commands::{Way, message};
 use super::contract::{Document, DocumentError};
 use super::desk::{Desk, Number, Stopped, ToOpen, Which};
-use super::disk::{self, Found, Moved};
+use super::disk::{self, FileNow, Found, Moved};
 use super::doc::{Doc, DocChange};
 use super::drafts::{About, Draft, Drafts};
 use super::open::{Act, Held, NotAs, Open, Saves, Touched, short_name};
@@ -29,8 +29,8 @@ use super::recent::{self, Recent, RecentCmd};
 use super::saving::Saving;
 use super::title::TitleSheet;
 use super::versions::Versions;
+use crate::clipboard::ClipboardData;
 use crate::command::CommandState;
-use crate::file::Stamp;
 use crate::file::service::Service;
 use crate::file::within;
 use crate::ids::InstanceId;
@@ -41,8 +41,8 @@ use crate::subscription::{Delivery, Subscription, What, changes};
 use crate::window::UniqueKey;
 use crate::{
     Component, Cx, DateTime, Element, FileChange, FileError, FileErrorKind, FileKind, FileRef,
-    FileRequest, FileToken, FolderRequest, Reason, SaveAs, Shared, Stored, Subscriptions, Text,
-    context, log, subscriptions, watch,
+    FileRequest, FileSaving, FileToken, FolderRequest, Reason, SaveAs, Shared, Stored,
+    Subscriptions, Text, context, log, subscriptions, watch,
 };
 
 /// How many names are tried for a file beside another.
@@ -76,6 +76,8 @@ pub(crate) enum Came<T> {
     /// read in its place.
     File(FileRef, Box<Found<T>>, Option<DocumentError>),
     Draft(Box<CameDraft<T>>),
+    /// The file is not there yet, and the document is to make it.
+    ToBe(FileRef),
     /// There is nothing any more, and the window has a new document.
     Nothing,
     /// It could not be read, from this file if it has one.
@@ -89,7 +91,7 @@ pub(crate) struct CameDraft<T> {
     pub(super) about: About,
     pub(super) written: Option<DateTime>,
     /// Its file, with what that is now if it is there.
-    pub(super) file: Option<(FileRef, Option<Stamp>)>,
+    pub(super) file: Option<FileNow>,
 }
 
 /// What the window shows.
@@ -187,6 +189,8 @@ pub(crate) struct DocumentWindow<T: Document, C: Component> {
     pub(super) title: Option<Part<TitleSheet<T, C>>>,
     /// The file the window is known by.
     file: Option<FileRef>,
+    /// The line to show once the document is read.
+    line: Option<u32>,
     /// The document before this one, until it is done with its draft.
     leaves: Option<Doc<T>>,
     /// When the window learned last how the document stands.
@@ -201,9 +205,19 @@ impl<T: Document, C: Component> DocumentWindow<T, C> {
             Source::Copy(value, now) => Shown::Open(untitled(&desk, *value, Some(now))),
             source => Shown::Reading(source),
         };
-        let (note, versions, title) = (None, None, None);
-        let (asks, closing, leaves, looked) = (false, None, None, None);
-        DocumentWindow { desk, shown, note, asks, closing, versions, title, file, leaves, looked }
+        DocumentWindow {
+            desk,
+            shown,
+            note: None,
+            asks: false,
+            closing: None,
+            versions: None,
+            title: None,
+            file,
+            line: None,
+            leaves: None,
+            looked: None,
+        }
     }
 
     pub(super) fn doc(&self) -> Option<&Doc<T>> {
@@ -290,6 +304,7 @@ impl<T: Document, C: Component> DocumentWindow<T, C> {
                     .map(|(written, stopped)| Note::BroughtBack(written, stopped));
                 (Open::of_draft(value, &about, file, self.desk.means(id)), number)
             }
+            Came::ToBe(file) => (Open::begins(file, self.desk.means(self.desk.new_draft())), None),
             Came::Nothing => {
                 self.shown = Shown::Open(untitled(&self.desk, T::default(), None));
                 return self.begin(cx);
@@ -300,7 +315,7 @@ impl<T: Document, C: Component> DocumentWindow<T, C> {
                 {
                     cx.send(&Shared::<Recent>::of_app(), RecentCmd::Gone(file.keep()));
                 }
-                let name = file.map_or_else(|| message("untitled"), |file| file.name().into());
+                let name = file.map_or_else(|| message("untitled"), |file| file.shown_name());
                 self.shown = Shown::Unread(name, error.reason());
                 return;
             }
@@ -308,6 +323,10 @@ impl<T: Document, C: Component> DocumentWindow<T, C> {
         self.shown = Shown::Open(opened(&self.desk, open, number));
         self.begin(cx);
         self.known_by_its_file(cx);
+        if let Some(line) = self.line.take() {
+            // After this command, once the app's component listens.
+            cx.sender().send(Cmd::ToLine(line));
+        }
     }
 
     /// Takes up which file the document has now.
@@ -380,7 +399,10 @@ impl<T: Document, C: Component> DocumentWindow<T, C> {
             let ending = ending.map_or_else(String::new, |ending| format!(".{ending}"));
             return format!("{}{ending}", as_name(&words));
         }
-        let name = self.doc().map_or_else(String::new, |doc| cx.words(&doc.name()));
+        let name = self
+            .saves(|saves| saves.file.as_ref().map(FileRef::name))
+            .flatten()
+            .unwrap_or_else(|| self.doc().map_or_else(String::new, |doc| cx.words(&doc.name())));
         // A name that a file has says its kind already, but for one that the
         // document cannot go on with.
         let (stem, had) = file_work::names::stem_and_ending(&name);
@@ -434,6 +456,11 @@ impl<T: Document, C: Component> DocumentWindow<T, C> {
     /// Goes on with closing the window, if it is to close.
     fn closes(&mut self, cx: &mut Cx<Self>) {
         let Some((closing, doc)) = self.closing.zip(self.doc()) else { return };
+        if doc.0.get().told().asks.is_some() {
+            // The person has something else to say first, and stays for it.
+            self.closing = None;
+            return;
+        }
         let unkept = doc.0.get().unkept().is_some();
         let next = self.saves(|saves| closing.next(&saves.saving, unkept)).unwrap_or(Next::Closes);
         match next {
@@ -530,19 +557,20 @@ impl<T: Document, C: Component> DocumentWindow<T, C> {
         self.closing = None;
         match self.saves(|saves| saves.not_as.clone()).flatten() {
             Some(NotAs::Unfit(file, kind)) => {
-                let kind = short_name(kind).unwrap_or_else(|| file.name().into());
+                let kind = short_name(kind).unwrap_or_else(|| file.shown_name());
                 self.note = Some(Note::Unfit(file, kind));
             }
             Some(NotAs::Failed(why)) => self.not_done("not-saved-as", why),
+            Some(NotAs::Stays(why)) => self.not_done("not-unsaved", why),
             None => {}
         }
     }
 
-    /// Sends the app's component its command that puts right why the
-    /// document could not be written.
-    fn fix(&self, cx: &mut Cx<Self>) {
+    /// Sends the app's component its command, of the place `at`, that helps
+    /// where the document could not be written.
+    fn fix(&self, at: usize, cx: &mut Cx<Self>) {
         let Shown::Open(open) = &self.shown else { return };
-        let fix = self.saves(|saves| Some(saves.trouble.as_ref()?.fix.as_ref()?.clone_command()));
+        let fix = self.saves(|saves| Some(saves.trouble.as_ref()?.fixes.get(at)?.clone_command()));
         let Some(fix) = fix.flatten() else { return };
         match fix.as_any().downcast_ref::<C::Command>() {
             Some(command) => {
@@ -612,6 +640,11 @@ fn came<T: Document>(source: Source<T>, drafts: Option<&Drafts>) -> Came<T> {
 }
 
 fn came_of_file<T: Document>(file: FileRef) -> Came<T> {
+    let has_folder = || file.path().parent().is_some_and(Path::is_dir);
+    // A link that leads nowhere is there.
+    if T::begins_files() && file.path().symlink_metadata().is_err() && has_folder() {
+        return Came::ToBe(file);
+    }
     match disk::read(&file) {
         Ok(found) => Came::File(file, Box::new(found), None),
         Err(error) => Came::Not(Some(file), error),
@@ -633,13 +666,10 @@ fn came_of_draft<T: Document>(draft: &Draft, token: Option<FileToken>) -> Came<T
         (Err(error), None) => return Came::Not(None, error),
     };
     let file = about.file.as_ref().map(|token| match kept(token) {
-        Ok(file) => {
-            let now = file.stamp().ok();
-            (file, now)
-        }
-        Err((file, _)) => (file, None),
+        Ok(file) => FileNow::of(file),
+        Err((file, _)) => FileNow { file, stamp: None, saving: FileSaving::Freely },
     });
-    if let Some((file, Some(now))) = &file
+    if let Some(FileNow { file, stamp: Some(now), .. }) = &file
         && !about.may_not_last
         && (about.writes.as_ref() == Some(&now.keep())
             || about.stamp.as_ref() != Some(&now.keep())
@@ -820,7 +850,7 @@ impl<T: Document, C: Component> Component for DocumentWindow<T, C> {
             }
             Cmd::Exported(file, went) => match went.into_inner() {
                 Ok(()) => {
-                    cx.show_note(message("exported").arg("name", file.name()));
+                    cx.show_note(message("exported").arg("name", file.shown_name()));
                 }
                 Err(error) => self.not_done("not-exported", error.reason()),
             },
@@ -871,7 +901,7 @@ impl<T: Document, C: Component> Component for DocumentWindow<T, C> {
                 Some(Note::Unfit(file, _)) => self.save_as(file.clone(), true, cx),
                 _ => self.act(Act::Flatten, cx),
             },
-            Cmd::Fix(_) => self.fix(cx),
+            Cmd::Fix(at, _) => self.fix(at, cx),
             Cmd::Undo => {
                 self.note = None;
                 cx.undo_in_window();
@@ -888,7 +918,25 @@ impl<T: Document, C: Component> Component for DocumentWindow<T, C> {
                 self.note = Some(Note::Reloaded);
             }
             Cmd::Dismiss => self.note = None,
-            Cmd::Back => self.asks = false,
+            Cmd::Back if self.asks => self.asks = false,
+            Cmd::Back => self.act(Act::Answered(false), cx),
+            Cmd::SaveAnyway => self.act(Act::Answered(true), cx),
+            Cmd::GoToMistake => self.act(Act::ToMistake, cx),
+            Cmd::CopyCommand => {
+                let command = |saves: &Saves| saves.system.as_ref()?.command.clone();
+                if let Some(command) = self.saves(command).flatten() {
+                    cx.copy(ClipboardData::text(command));
+                }
+            }
+            Cmd::Unsave => self.act(Act::Unsave, cx),
+            Cmd::DismissSaved => self.act(Act::ReadSaved, cx),
+            Cmd::ToLine(line) => {
+                if self.doc().is_some() {
+                    self.act(Act::ToLine(line), cx);
+                } else {
+                    self.line = Some(line);
+                }
+            }
             Cmd::SaveAndClose(way) => {
                 self.asks = false;
                 let asks = self.saves(Saves::asks_where).unwrap_or(false);

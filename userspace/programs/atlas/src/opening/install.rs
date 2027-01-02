@@ -15,16 +15,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use dukui::Subscription;
+use dukui::format;
 use dukui::prelude::*;
-use file_kit::names;
 use file_kit::work::Asked;
 use file_work::plan::{Act, Item as Planned};
 use uninstall::ELEVATE;
-use uninstall::install::{self, May, Offer, Question, Refusal, Trust};
+use uninstall::install::{self, Adds, May, Offer, Question, Refusal, Trust};
 
 use super::OnOpening;
 use crate::commands::AtlasCommand;
-use crate::common::Common;
 use crate::look::{Ground, ground};
 use crate::window::{Atlas, QUIET, Sheet};
 use crate::words::plain_day;
@@ -39,8 +38,9 @@ const SMALL: f64 = 18.0;
 const HIGHEST: f64 = 208.0;
 
 /// The permissions with which an app sees files that nobody handed it,
-/// beside those of files.
-const SEES_ALL: [&str; 2] = ["runs-with-your-access", "admin.users-files"];
+/// beside those of files and those that administer. What debugs the person's
+/// other programs reads what those have open.
+const SEES_ALL: [&str; 2] = ["runs-with-your-access", "processes.debug"];
 
 /// The number of the sheet that opens next.
 static NUMBERS: AtomicU64 = AtomicU64::new(1);
@@ -149,7 +149,7 @@ impl Installing {
 
     /// The sheet's window, once there is something to say.
     #[must_use]
-    pub fn dialog(&self, common: &Common) -> Option<Dialog<AtlasCommand>> {
+    pub fn dialog(&self) -> Option<Dialog<AtlasCommand>> {
         match &self.stage {
             Stage::Looks { long: false } => None,
             Stage::Looks { long: true } => {
@@ -162,8 +162,8 @@ impl Installing {
                         .on_cancel(leave),
                 )
             }
-            Stage::Offers(offer) => Some(self.offers(offer, false, common)),
-            Stage::Installs(offer) => Some(self.offers(offer, true, common)),
+            Stage::Offers(offer) => Some(self.offers(offer, false)),
+            Stage::Installs(offer) => Some(self.offers(offer, true)),
             Stage::Refused(why) => {
                 let dialog = task_dialog(t!("atlas-install-refused"))
                     .icon("dialog-error")
@@ -189,13 +189,13 @@ impl Installing {
     }
 
     /// The sheet that shows `offer`, or that it is being installed.
-    fn offers(&self, offer: &Offer, installs: bool, common: &Common) -> Dialog<AtlasCommand> {
+    fn offers(&self, offer: &Offer, installs: bool) -> Dialog<AtlasCommand> {
         let picture = |name, size| {
             icon::decorative(name).width(Length::Fixed(size)).height(Length::Fixed(size))
         };
         let name =
             t!("atlas-install-name", name = shown(&offer.name), version = shown(&offer.version));
-        let from = from(offer, common);
+        let from = from(offer);
         let words = col![text(name).heading(), text(from).caption()].spacing(Space::Tight);
         let head = row![picture("package-x-bundle", ICON), words.width(Length::Fill)]
             .spacing(Space::Related)
@@ -244,11 +244,11 @@ impl Installing {
 /// `words` that the app says of itself, with a box for each character that
 /// nobody sees.
 fn shown(words: &str) -> String {
-    names::shown(words).into_owned()
+    format::file_name(words).into_owned()
 }
 
 /// Whose app it is, how that is known, and how large it is.
-fn from(offer: &Offer, common: &Common) -> Text {
+fn from(offer: &Offer) -> Text {
     let publisher = shown(&offer.publisher);
     let from = match &offer.trust {
         Trust::Catalog(catalog) => {
@@ -264,7 +264,7 @@ fn from(offer: &Offer, common: &Common) -> Text {
         Trust::New => t!("atlas-install-from-new", publisher = publisher),
         Trust::Other => t!("atlas-install-from-other", publisher = publisher),
     };
-    t!("atlas-install-from", from = from, size = names::size(offer.size, common.units()))
+    t!("atlas-install-from", from = from, size = format::file_size(offer.size))
 }
 
 /// What the app may do: the icon of each line, its words, and what for, in
@@ -280,11 +280,48 @@ fn may(offer: &Offer) -> Vec<(&'static str, Text, Option<Text>)> {
         };
         (icon, Text::data(lets), why.as_ref().map(|why| Text::data(&shown(why))))
     };
-    let sees = |May { name, .. }: &May| name.starts_with("files.") || SEES_ALL.contains(&&**name);
+    // What administers the computer reads the disks, or starts what reads them,
+    // as a service or for an account that it makes.
+    let sees = |May { name, .. }: &May| {
+        ["files.", "admin."].iter().any(|kind| name.starts_with(kind))
+            || SEES_ALL.contains(&&**name)
+    };
     let keeps = ("dialog-success", t!("atlas-install-may-keep"), None);
     let blind = ("dialog-blocked", t!("atlas-install-may-not-see"), None);
     let blind = (!offer.may.iter().any(sees)).then_some(blind);
-    [keeps].into_iter().chain(offer.may.iter().map(line)).chain(blind).collect()
+    let may = [keeps].into_iter().chain(offer.may.iter().map(line));
+    may.chain(blind).chain(added(&offer.adds)).collect()
+}
+
+/// What the app adds to the system, a line each as [`may`]'s are. What waits
+/// for the person's word says so.
+fn added(adds: &Adds) -> Vec<(&'static str, Text, Option<Text>)> {
+    const ICON: &str = "list-add";
+    let names = |names: &[String]| {
+        let names: Vec<String> = names.iter().map(|name| shown(name)).collect();
+        (!names.is_empty()).then(|| Text::data(&names.join(", ")))
+    };
+    let mut lines = Vec::new();
+    let actions = adds.file_actions.iter();
+    lines.extend(
+        actions.map(|name| (ICON, t!("atlas-install-adds-line", name = shown(name)), None)),
+    );
+    let links = names(&adds.links);
+    lines.extend(links.map(|its| ("web-browser", t!("atlas-install-adds-links"), Some(its))));
+    lines.extend(adds.start.then(|| (ICON, t!("atlas-install-adds-start"), None)));
+    let search = adds.search.as_ref();
+    lines.extend(
+        search.map(|word| (ICON, t!("atlas-install-adds-search", word = shown(word)), None)),
+    );
+    lines.extend(adds.shortcuts.iter().map(|(keys, does)| {
+        let does = Text::data(&shown(does));
+        (ICON, t!("atlas-install-adds-keys", keys = shown(keys)), Some(does))
+    }));
+    let notices = names(&adds.notices);
+    lines.extend(notices.map(|its| (ICON, t!("atlas-install-adds-notices"), Some(its))));
+    let pages = names(&adds.settings);
+    lines.extend(pages.map(|its| (ICON, t!("atlas-install-adds-settings"), Some(its))));
+    lines
 }
 
 impl Atlas {

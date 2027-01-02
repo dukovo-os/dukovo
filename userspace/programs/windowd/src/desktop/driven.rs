@@ -51,14 +51,11 @@ where
                 continue;
             }
             let now = monotonic_ns();
+            // No picture is taken for it, and no app is given one: each is
+            // the person's to ask for and to mark.
+            self.shell.clipboard.inputs.driven = true;
             match input {
-                Input::Key { code, pressed } => {
-                    // No picture is taken for it: one is the person's to
-                    // ask for.
-                    self.picturing.driven = true;
-                    self.key(now, code, pressed);
-                    self.picturing.driven = false;
-                }
+                Input::Key { code, pressed } => self.key(now, code, pressed),
                 Input::Text(text) => {
                     if !self.type_text(now, &object, &text) {
                         ended.push(object);
@@ -92,6 +89,7 @@ where
                     self.shell.test_input.say_frames(&object, tally);
                 }
             }
+            self.shell.clipboard.inputs.driven = false;
         }
     }
 

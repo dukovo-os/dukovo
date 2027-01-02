@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Ending a program that does not answer (`end-program`): the person
-//! pressed *End it* in the box their window server shows for a window
-//! whose program is stuck.
+//! Ending a program that does not answer (`end-program`), and having one
+//! that was paused go on (`go-on-program`): the person pressed *End it* or
+//! *Go on* in the box their window server shows for a window whose program
+//! is stuck. Which processes are the program's is the same for both.
 //!
 //! The window server names the process that connected to it, by the
 //! kernel's word, and sessiond adds the session the line came from. Neither
@@ -22,7 +23,7 @@ use std::time::Duration;
 
 use accounts::request::{Answer, StartedFor};
 
-use super::screens::failed;
+use super::screens::{Within, failed};
 use super::{Authd, END_PASSES, Files, Peer, people, run_notes};
 use crate::proc::{self, Process};
 
@@ -196,6 +197,8 @@ struct Machine<'a> {
     files: &'a Files,
     number: u64,
     user: &'a accounts::User,
+    /// The signal that is sent.
+    signal: i32,
 }
 
 impl System for Machine<'_> {
@@ -207,7 +210,7 @@ impl System for Machine<'_> {
         // No process has a number past what kill(2) takes.
         let Ok(process) = i32::try_from(process) else { return true };
         // One that ended meanwhile is found gone at the next look.
-        !sysapi::process::kill(process, libc::SIGKILL)
+        !sysapi::process::kill(process, self.signal)
             .is_err_and(|err| err.raw_os_error() == Some(libc::EPERM))
     }
 
@@ -217,11 +220,17 @@ impl System for Machine<'_> {
     /// their own domain (ADR 0526), so kill(1) does it as them.
     fn kill_as_person(&mut self, processes: &[u64]) -> Result<(), String> {
         let numbers: Vec<String> = processes.iter().map(u64::to_string).collect();
-        let mut command = vec![KILL, "-KILL"];
+        let named = if self.signal == libc::SIGCONT { "-CONT" } else { "-KILL" };
+        let mut command = vec![KILL, named];
         command.extend(numbers.iter().map(String::as_str));
-        let command = (&*command, StartedFor::Person);
-        let started = self.authd.start_in_screen(self.files, self.number, self.user, command, None);
-        started.map(|_| ())
+        let command = (&*command, StartedFor::Person, None);
+        let (files, number, user) = (self.files, self.number, self.user);
+        self.authd.start_in_screen(files, number, user, command, Within::OwnDomain)?;
+        // From there it reaches nothing that runs apart from it.
+        if self.authd.people.has_apart(user.uid) {
+            self.authd.start_in_screen(files, number, user, command, Within::Apart)?;
+        }
+        Ok(())
     }
 
     fn pause(&mut self) {
@@ -248,7 +257,8 @@ impl Authd {
         let ran = |at| {
             run_notes::read(folder, at, user.uid).is_some_and(|note| note.screen == Some(number))
         };
-        let mut machine = Machine { authd: self, files, number, user: &user };
+        let signal = libc::SIGKILL;
+        let mut machine = Machine { authd: self, files, number, user: &user, signal };
         let ended = machine.processes().and_then(|all| {
             let mut program = Program::of(process, &session, &all, ran)?;
             end(&mut program, &session, &mut machine)
@@ -268,6 +278,88 @@ impl Authd {
                      {number}: {why}"
                 );
                 failed(&format!("process {process} was not ended: {why}"))
+            }
+        }
+    }
+}
+
+/// Has `program` go on, with every other copy of the program of `process`
+/// that the person has in `session`, as System monitor pauses them together:
+/// how many processes that is.
+///
+/// # Errors
+///
+/// Why they were not signaled, in words.
+fn go_on(
+    program: &mut Program,
+    process: u64,
+    session: &Session,
+    all: &[Process],
+    system: &mut impl System,
+) -> Result<usize, String> {
+    if let Some(named) = all.iter().find(|p| p.number == process && p.program.is_some()) {
+        let first = session.first(all);
+        let same = |p: &&Process| {
+            (&p.program, &p.name, &p.domain_path)
+                == (&named.program, &named.name, &named.domain_path)
+                && runs(p)
+                && session.refuses(p, first).is_none()
+        };
+        for other in all.iter().filter(same) {
+            if !program.0.contains(&other.number) {
+                program.0.push(other.number);
+            }
+        }
+        program.grow(session, all);
+    }
+    let mut refused: Vec<u64> = program.0.iter().copied().filter(|&p| !system.kill(p)).collect();
+    refused.truncate(HELPED_MOST);
+    if !refused.is_empty() {
+        system.kill_as_person(&refused)?;
+    }
+    Ok(program.0.len())
+}
+
+impl Authd {
+    /// `go-on-program`: has the program that `process` is of go on, in screen
+    /// session `number`, for the session's person: sessiond's to ask.
+    pub(super) fn go_on_program(
+        &mut self,
+        files: &Files,
+        number: u64,
+        process: u64,
+        peer: Peer,
+    ) -> Answer {
+        let user = match self.running_screen(files, number, peer) {
+            Ok(user) => user,
+            Err(refusal) => return refusal,
+        };
+        let session = Session { number, uid: user.uid, first: self.screens.first_of(number) };
+        let folder = Path::new(run_notes::FOLDER);
+        let ran = |at| {
+            run_notes::read(folder, at, user.uid).is_some_and(|note| note.screen == Some(number))
+        };
+        let signal = libc::SIGCONT;
+        let mut machine = Machine { authd: self, files, number, user: &user, signal };
+        let told = machine.processes().and_then(|all| {
+            let mut program = Program::of(process, &session, &all, ran)?;
+            go_on(&mut program, process, &session, &all, &mut machine)
+        });
+        let name = &user.name;
+        match told {
+            Ok(count) => {
+                audit!(
+                    "{name} had the program of process {process} in screen session {number} go \
+                     on: {count} processes"
+                );
+                Answer::Done(count.to_string())
+            }
+            Err(why) => {
+                audit!(
+                    "{name} did not have the program of process {process} in screen session \
+                     {number} go on: {why}"
+                );
+                failed(&format!("process {process} does not go on: {why}"))
             }
         }
     }
@@ -477,5 +569,45 @@ mod tests {
         let mut fake = Fake { all: machine(), apart: vec![24], stuck: vec![24], ..Fake::default() };
         assert_eq!(end_in(&mut fake, 24).unwrap_err(), "1 of its processes did not end");
         assert_eq!(fake.helped, [vec![24]]);
+    }
+
+    /// Notes what is signaled.
+    struct Told(Vec<u64>);
+
+    impl System for Told {
+        fn processes(&mut self) -> Result<Vec<Process>, String> {
+            Ok(Vec::new())
+        }
+
+        fn kill(&mut self, process: u64) -> bool {
+            self.0.push(process);
+            true
+        }
+
+        fn kill_as_person(&mut self, _: &[u64]) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn pause(&mut self) {}
+    }
+
+    #[test]
+    fn go_on_reaches_every_copy_of_the_program_and_what_they_started() {
+        let tool = |mut process: Process| {
+            process.program = Some("/system/commands/tool".into());
+            process
+        };
+        let mut all = machine();
+        // Two copies of one program, one of them with a child, and one of
+        // root's that runs the same file.
+        all.push(tool(own(40, 20)));
+        all.push(tool(own(41, 20)));
+        all.push(own(42, 41));
+        all.push(tool(Process { user: 0, ..own(43, 20) }));
+        let mut program = Program::of(40, &SESSION, &all, ran).unwrap();
+        let mut told = Told(Vec::new());
+        assert_eq!(go_on(&mut program, 40, &SESSION, &all, &mut told), Ok(3));
+        told.0.sort_unstable();
+        assert_eq!(told.0, [40, 41, 42]);
     }
 }
