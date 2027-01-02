@@ -5,12 +5,18 @@
 //! and the chains that get none.
 
 use std::cell::RefCell;
+use std::time::{Duration, Instant};
+
+use dukui_platform::Event;
+use file_work::apps::{Ask, Refused};
+use file_work::sign_in::SignIn;
 
 use super::{DialogKind, TestApp, run, run_as};
 use crate::access::Role;
 use crate::command::uses;
 use crate::element::Element;
-use crate::{App, Attributes, Commands, Component, Cx, Origin, Text, Url, button, col};
+use crate::file::service::stand_in::StandIn;
+use crate::{App, Attributes, Commands, Component, Cx, Origin, Secret, Text, Url, button, col};
 
 thread_local! {
     /// The answers the component got, in order.
@@ -26,7 +32,7 @@ const CALLBACK: &str = "org.example.course:/signed-in";
 #[derive(Clone, Debug, PartialEq)]
 enum AccountCommand {
     SignIn { private: bool },
-    SignedIn(Result<String, Text>),
+    SignedIn(Result<Secret, Text>),
 }
 
 impl Commands for AccountCommand {
@@ -74,7 +80,10 @@ impl Component for Account {
                     asked.private();
                 }
             }
-            AccountCommand::SignedIn(answer) => GOT.with_borrow_mut(|got| got.push(answer)),
+            AccountCommand::SignedIn(answer) => {
+                let answer = answer.map(|address| address.expose_secret().to_owned());
+                GOT.with_borrow_mut(|got| got.push(answer));
+            }
         }
     }
 }
@@ -143,4 +152,73 @@ fn a_client_s_chain_opens_no_sign_in() {
     assert_eq!(got(), [Err(Text::message("dukui-sign-in-canceled"))]);
     let chain = app.last_chain().expect("the client's chain");
     assert_eq!(chain.canceled_dialogs, [DialogKind::SignIn]);
+}
+
+/// The app, whose sign-ins `docd` has opened.
+fn app_of(docd: &StandIn) -> TestApp {
+    let mut app = app();
+    app.start();
+    app.engine_mut().host.runtime_mut().hand_over_by(Some(docd.service.clone()));
+    app
+}
+
+/// Runs `app` until `done`, as docd answers on a thread of its own.
+fn until(app: &mut TestApp, mut done: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(10), "docd answers");
+        std::thread::sleep(Duration::from_millis(1));
+        app.settle();
+    }
+}
+
+/// What the app is answered next.
+fn answered(app: &mut TestApp) -> Result<String, Text> {
+    until(app, || GOT.with_borrow(|got| !got.is_empty()));
+    got().remove(0)
+}
+
+#[test]
+fn the_systems_window_opens_over_the_apps_and_its_answer_is_the_apps() {
+    let docd = StandIn::new(true);
+    let mut app = app_of(&docd);
+    app.click(Role::Button, "Sign In Privately");
+    app.settle();
+    until(&mut app, || !docd.asked().is_empty());
+    let expected = SignIn {
+        address: "https://id.example.org/authorize".into(),
+        callback: CALLBACK.into(),
+        private: true,
+        window: format!("{:?}", app.engine().window()),
+    };
+    assert_eq!(docd.asked(), [Ask::SignIn(expected)]);
+    docd.choose(Ok(vec!["?code=4".into()]));
+    assert_eq!(answered(&mut app), Ok(format!("{CALLBACK}?code=4")));
+
+    app.click(Role::Button, "Sign In");
+    docd.choose(Ok(Vec::new()));
+    assert_eq!(answered(&mut app), Err(Text::message("dukui-sign-in-canceled")));
+    for (why, message) in [
+        (Refused::NoDesktop, "dukui-sign-in-no-window"),
+        (Refused::NotYours, "dukui-sign-in-no-window"),
+        (Refused::Busy, "dukui-sign-in-busy"),
+    ] {
+        app.click(Role::Button, "Sign In");
+        docd.choose(Err(why));
+        assert_eq!(answered(&mut app), Err(Text::message(message)));
+    }
+}
+
+#[test]
+fn a_sign_in_closes_with_the_window_that_asked() {
+    let docd = StandIn::new(true);
+    let mut app = app_of(&docd);
+    app.click(Role::Button, "Sign In");
+    app.settle();
+    until(&mut app, || !docd.asked().is_empty());
+    let window = app.engine().window();
+    app.engine_mut().host.platform_mut().push(Event::Close(window));
+    app.settle();
+    until(&mut app, || docd.closed() == 1);
+    assert_eq!(got(), []);
 }

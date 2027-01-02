@@ -355,11 +355,12 @@ pub enum ShellRequest {
         press: Option<String>,
     },
     /// Asks how an app opens that the desktop is about to start itself, with
-    /// what the person chose in the desktop: [`ShellEvent::OpensFor`] answers.
+    /// what the person chose in the desktop, or how the window of a program
+    /// does that runs already: [`ShellEvent::OpensFor`] answers.
     OpenHere {
         /// What [`ShellEvent::OpensFor`] names it by.
         token: u32,
-        /// The launcher's ID.
+        /// The launcher's ID, or empty for a program that runs already.
         launcher: String,
     },
     /// Starts a command of the person's own.

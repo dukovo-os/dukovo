@@ -440,10 +440,14 @@ impl SuperMenu {
         let desk = self.desk.get();
         let Some(app) = desk.apps().get(id) else { return centered([]) };
         let of = &app.launcher;
-        let publisher =
-            if of.publisher.is_empty() { t!("the-system") } else { Text::data(&of.publisher) };
+        let from = match desk.apps().adder(app) {
+            Some(by) => (t!("added-by"), Text::data(&by)),
+            None if of.publisher.is_empty() => (t!("publisher"), t!("the-system")),
+            None => (t!("publisher"), Text::data(&of.publisher)),
+        };
         let whose = if of.everyones { t!("for-everyone") } else { t!("for-you") };
-        let mut facts = vec![(t!("publisher"), publisher), (t!("installed-for"), whose)];
+        let mut facts = vec![from, (t!("installed-for"), whose)];
+        // What an app added has no version, size or permissions of its own.
         if !of.version.is_empty() {
             facts.insert(1, (t!("version"), Text::data(&of.version)));
         }

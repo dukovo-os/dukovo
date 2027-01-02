@@ -835,6 +835,43 @@ or four colors of suits.
 Drag a card, press it once to send it to its best place, or move it by keys;
 a screen reader names every card. F1 shows how each solitaire is played.
 
+## Letters of every script
+
+Dukovo has the letters of Latin, Greek and Cyrillic, symbols and emoji. The
+letters of the other scripts are in two bundles of the catalog, which every
+app, the desktop, the lock screen and the terminal read. An administrator
+installs them for everyone, and nothing has to be chosen in an app: a letter
+that its own font lacks is taken from them.
+
+`bundle list` says whether a computer has them. To take one away, `elevate
+bundle remove ID --for-everyone`; letters that no font has any more show as
+boxes.
+
+<!-- guide: org.dukovo.fonts -->
+
+### World Fonts
+
+*World Fonts* has 56 scripts, from Arabic, Hebrew and Devanagari to Thai,
+Tibetan and Yi, in 26 MB. They are Noto's fonts, in regular and bold. For
+documents and web pages it also has:
+
+- **Noto Serif**, a serif face for Latin, Greek and Cyrillic;
+- **Arimo, Tinos and Cousine**, whose letters are as wide as those of Arial,
+  Times New Roman and Courier New, so that what was written with those keeps
+  its lines and its pages.
+
+`elevate bundle install org.dukovo.fonts --for-everyone`
+
+<!-- guide: org.dukovo.fonts-cjk -->
+
+### Chinese, Japanese and Korean Fonts
+
+These three are as large as all the others together, 40 MB, and so a bundle
+of their own. A character that they share is drawn as the language of its text
+writes it: in Japan, in Korea, in China, in Taiwan or in Hong Kong.
+
+`elevate bundle install org.dukovo.fonts-cjk --for-everyone`
+
 ## Apps
 
 The desktop knows three kinds of program, and learns which one a
@@ -1009,7 +1046,8 @@ stopped. The seconds count with the taskbar too.
 ## The center and quick settings
 
 The clock, the bell, the marks of the network, sound and battery, Super+N
-and a tap of four fingers open the center beside the screen's edge.
+and a tap of four fingers open the center beside the screen's edge. It and
+the Super menu are not open together: opening one closes the other.
 
 - At the top are the quick settings: do not disturb, night light, dark
   theme, accessibility, power mode and network, then the volume and the

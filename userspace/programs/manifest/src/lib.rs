@@ -6,8 +6,9 @@
 //! Spark and the service command read, and the manifests of bundles
 //! (manifest.json(5), feature `bundle`), whose services take the same
 //! settings; the shares file (shares.toml(5)), which share(1) writes
-//! and smbd(8) reads; and features (feature.toml(5)), which feature(8)
-//! adds and the installer offers.
+//! and smbd(8) reads; features (feature.toml(5)), which feature(8)
+//! adds and the installer offers; and the list of the bundles that come with
+//! the system (comes-with.toml(5)).
 //!
 //! People write TOML, with comments; tools write JSON. Both come through
 //! the same types, so the two can never drift apart. An error says which
@@ -20,6 +21,7 @@ extern crate alloc;
 
 #[cfg(feature = "bundle")]
 pub mod bundle;
+pub mod comes_with;
 pub mod feature;
 pub mod legacy;
 mod limits;

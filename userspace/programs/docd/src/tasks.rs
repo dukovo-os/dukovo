@@ -22,10 +22,12 @@ use file_work::ask::{self, Answered};
 use file_work::lines::grouped;
 use file_work::plan::{Moment, Person, Seen};
 use file_work::said::{Group, Why};
+use file_work::sign_in::SignIn;
 use file_work::versions::{Kept, Version, Versions};
 use file_work::write::{Check, Hash, NoSave};
 use file_work::{join, names, split};
 use folder_server::Begins;
+use launchers::openers::Opener;
 use settings_file::documents::{self, Documents};
 
 use crate::documents::{RUNS, Tree, remove_copy, serve};
@@ -111,6 +113,14 @@ pub enum Task {
     /// Passes on that the app whose first process this is would like to open
     /// its kinds by itself.
     Wish(u64),
+    /// Finds out whether links by this scheme, at which a sign-in is to come
+    /// back to the app that asks, are the app's.
+    SignIn {
+        /// What it asked for.
+        sign_in: SignIn,
+        /// The scheme.
+        scheme: String,
+    },
     /// Puts the text that came with the line into an app's file, by an
     /// administrator's yes.
     Write {
@@ -205,6 +215,8 @@ pub enum Came {
     },
     /// Whether what was taken back from an app is written down.
     TakenBack(Result<(), Refused>),
+    /// The sign-in that can begin.
+    SignIn(Result<SignIn, Refused>),
     /// What goes to the Trash.
     Trash {
         /// Each real path, and what the app calls it.
@@ -238,6 +250,25 @@ impl Request {
 }
 
 impl Handing {
+    /// Looks whether links by `scheme` are those of `app`: by its ID, or as
+    /// its manifest says that it opens them. A program of the person's own
+    /// can have any.
+    fn has_scheme(&self, app: Option<&App>, scheme: &str) -> Result<(), Refused> {
+        let Some(App { key, .. }) = app else { return Ok(()) };
+        if key.id.eq_ignore_ascii_case(scheme) {
+            return Ok(());
+        }
+        let openers = self.bundled.openers(scheme, None);
+        let openers = openers.map_err(|error| Refused::Failed(why(&error)))?;
+        let is_its = |opener: &Opener| {
+            opener.launcher.split_once('/').is_some_and(|(id, _)| id == key.id)
+                && opener.key.as_ref() == Some(&key.key)
+        };
+        // Another app that has the scheme too would be sent the same.
+        let is_theirs = !openers.apps.is_empty() && openers.apps.iter().all(is_its);
+        if is_theirs { Ok(()) } else { Err(Refused::NotYours) }
+    }
+
     /// Does `task` for `request` and answers it, unless the service does.
     pub fn does(&self, task: Task, mut request: Request) -> Option<Came> {
         let app = request.who.app().cloned();
@@ -301,6 +332,10 @@ impl Handing {
                 let refused = |error| Answer::Refused(Refused::Failed(why(&error)));
                 request.answer(wished.map_or_else(refused, |()| Answer::Ok));
                 return None;
+            }
+            Task::SignIn { sign_in, scheme } => {
+                let may = self.has_scheme(app, &scheme);
+                return Some(Came::SignIn(may.map(|()| sign_in)));
             }
             Task::Keep { file, app: of, why, beside } => {
                 let left_out =
@@ -465,7 +500,7 @@ impl Handing {
     /// that is to be replaced, as they saw it.
     fn check(&self, how: &How, files: &[String], over: Option<&Seen>) -> Result<(), Refused> {
         let wants = wants(how);
-        for file in files.iter().map(|file| chosen_file(file)) {
+        for file in files.iter().map(|file| chosen_file(how, file)) {
             let Entry { place, .. } = self.entry(file, wants)?;
             if wants != Wants::Place {
                 continue;
@@ -487,7 +522,7 @@ impl Handing {
     /// Hands over what the person chose.
     fn chosen(&self, how: &How, files: &[String], to: &Who) -> Result<Vec<Given>, Refused> {
         let wants = wants(how);
-        let files: Vec<tickets::File> = files.iter().map(|file| chosen_file(file)).collect();
+        let files: Vec<tickets::File> = files.iter().map(|file| chosen_file(how, file)).collect();
         let folder = files.first().and_then(|file| match wants {
             Wants::Folder => Some(file.place.clone()),
             _ => split(&file.place).map(|(folder, _)| folder.to_owned()),
@@ -811,14 +846,14 @@ impl Handing {
 fn wants(how: &How) -> Wants {
     match how {
         How::One | How::Many => Wants::Files,
-        How::Folder => Wants::Folder,
+        How::Folder | How::FolderToRead => Wants::Folder,
         How::Save(_) => Wants::Place,
     }
 }
 
-/// The file at `path`, which the person chose.
-fn chosen_file(path: &str) -> tickets::File {
-    tickets::File { place: real(path), change: true, copy: false }
+/// The file at `path`, which the person chose for `how`.
+fn chosen_file(how: &How, path: &str) -> tickets::File {
+    tickets::File { place: real(path), change: *how != How::FolderToRead, copy: false }
 }
 
 /// What an app is told of a file to which it has no way.

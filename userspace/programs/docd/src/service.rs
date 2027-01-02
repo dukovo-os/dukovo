@@ -16,6 +16,7 @@ mod asked;
 mod inside;
 mod moves;
 mod reports;
+mod sign_ins;
 #[cfg(test)]
 mod tests;
 

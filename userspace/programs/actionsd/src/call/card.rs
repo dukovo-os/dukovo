@@ -72,7 +72,8 @@ pub(crate) fn name(text: &str) -> String {
 /// if it is too long to.
 pub(super) fn managers_name(who: &Named) -> Option<String> {
     let id = match (&who.identity, &who.owner) {
-        (Identity::App(app) | Identity::Plugin { app, .. }, _) | (_, Owner::App(app)) => &app.id,
+        (Identity::App(app) | Identity::Plugin { app, .. } | Identity::Page { app, .. }, _)
+        | (_, Owner::App(app)) => &app.id,
         (_, Owner::Remote) => REMOTE,
         (_, Owner::Terminal) => match &who.shown {
             Client::Typed { terminal, .. } | Client::Program { owner: terminal, .. } => {
@@ -112,6 +113,10 @@ fn client(client: &Client) -> Client {
         Client::Plugin { app, name: plugin } => {
             app.name = name(&app.name);
             *plugin = name(plugin);
+        }
+        Client::Page { app, site } => {
+            app.name = name(&app.name);
+            *site = fit(site, NAME_MOST);
         }
         Client::Boxed { program, name: called, path } => {
             *program = name(program);

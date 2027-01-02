@@ -18,6 +18,7 @@ pub const KEYS: &[&str] = &[
     "boot.timeout",
     "boot.cmdline",
     "image.microcode",
+    "image.comes_with",
     "run.firmware",
     "run.media",
     "run.memory",
@@ -76,6 +77,9 @@ pub struct Image {
     /// `/lib/firmware/amd-ucode` whose files are all included. Empty for
     /// none.
     pub microcode: String,
+    /// The folder with the bundles that the system comes with and their
+    /// list, from the repository's top (comes-with.toml(5)). Empty for none.
+    pub comes_with: String,
 }
 
 /// `[run]`: the virtual machine `ob run` starts.

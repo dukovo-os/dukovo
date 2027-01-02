@@ -12,8 +12,8 @@ use manifest::bundle::settings::value::{SettingValue, shown};
 use manifest::bundle::settings::{SettingsPage, SettingsRow};
 
 use super::{
-    At, ButtonOf, Facts, Installed, InstalledCommand, Place, Typing, app_id, called, launcher_of,
-    pages_of, title_of,
+    At, ButtonOf, Facts, Installed, InstalledCommand, Place, Typing, app_id, brought, called,
+    launcher_of, pages_of, title_of,
 };
 use crate::look::{Face, Ground, press};
 use crate::pages::permissions::PermissionsCommand;
@@ -73,7 +73,7 @@ impl Installed {
     fn list(&self) -> Element<InstalledCommand> {
         let store = self.store.get();
         let mut apps: Vec<(String, String, String)> = Vec::new();
-        for launcher in store.bundles().iter().filter(|launcher| launcher.listed) {
+        for launcher in brought(&store) {
             let id = app_id(launcher);
             if apps.iter().all(|(known, ..)| known != id) {
                 apps.push((id.to_owned(), called(&store, id), launcher.version.clone()));

@@ -54,6 +54,7 @@ pub const KEYS: &[&str] = &[
     "fonts",
     "opens",
     "types",
+    "added_launchers",
     "settings",
     "file_actions",
     "start",
@@ -72,6 +73,9 @@ pub const PERMISSION_KEYS: &[&str] = &["why", "need", "folders", "ports", "apps"
 
 /// The keys of `[data]`.
 pub const DATA_KEYS: &[&str] = &["settings", "data", "cache", "skip_in_backup"];
+
+/// The keys of `[added_launchers]`.
+pub const ADDED_LAUNCHERS_KEYS: &[&str] = &["arguments"];
 
 /// The keys of `[publish]`.
 pub const PUBLISH_KEYS: &[&str] = &["to", "address", "key", "page"];
@@ -282,6 +286,9 @@ pub struct Bundle {
     pub opens: Option<Json>,
     /// The kinds of files it brings, as `manifest.json` has them there.
     pub types: Option<Json>,
+    /// How the launchers start that the app adds while it runs, as
+    /// `manifest.json` has them there. The program is the app's own.
+    pub added_launchers: Option<serde_json::Map<String, Json>>,
     /// Its pages in Settings.
     pub settings: Vec<Page>,
     /// What it adds to the system beside these, the keys of [`ADDS`] that
@@ -633,6 +640,7 @@ impl Reader<'_> {
             fonts: self.fonts(table, kind)?,
             opens: json("opens")?,
             types: json("types")?,
+            added_launchers: self.added_launchers(table, kind)?,
             settings: self.pages(table)?,
             adds: ADDS
                 .iter()
@@ -645,6 +653,35 @@ impl Reader<'_> {
             publish: self.publish(table)?,
             places: BTreeMap::new(),
         })
+    }
+
+    /// The table of the launchers that the app adds, which only an app of
+    /// windows does.
+    fn added_launchers(
+        &self,
+        table: &toml::Table,
+        kind: Kind,
+    ) -> Result<Option<serde_json::Map<String, Json>>, Problem> {
+        let Some(added) = self.table(table, "added_launchers")? else { return Ok(None) };
+        if kind != Kind::App {
+            let why = "[added_launchers] is for an app of windows";
+            return Err(self.wrong("added_launchers", why));
+        }
+        self.settings("added_launchers", added, ADDED_LAUNCHERS_KEYS).map(Some)
+    }
+
+    /// The keys of `table`, at `at`, as `manifest.json` has them, none of
+    /// which is missing in `known`.
+    fn settings(
+        &self,
+        at: &str,
+        table: &toml::Table,
+        known: &[&str],
+    ) -> Result<serde_json::Map<String, Json>, Problem> {
+        self.only(at, table, known)?;
+        let keys = table.iter();
+        keys.map(|(key, value)| Ok((key.clone(), self.json(&format!("{at}.{key}"), value)?)))
+            .collect()
     }
 
     fn kind(&self, table: &toml::Table) -> Result<Kind, Problem> {
@@ -936,12 +973,7 @@ impl Reader<'_> {
         if kind != Kind::Service {
             return Err(self.wrong("service", "[service] is for kind = \"service\""));
         }
-        self.only("service", service, SERVICE_KEYS)?;
-        let mut settings = serde_json::Map::new();
-        for (key, value) in service {
-            settings.insert(key.clone(), self.json(&format!("service.{key}"), value)?);
-        }
-        Ok(Some(settings))
+        self.settings("service", service, SERVICE_KEYS).map(Some)
     }
 
     fn folders(&self, table: &toml::Table) -> Result<Vec<String>, Problem> {
@@ -1284,6 +1316,16 @@ mod tests {
         let opens = with(include_str!("bundle/opens.toml")).unwrap().opens.unwrap();
         let types = serde_json::json!(["text/markdown", "text/plain"]);
         assert_eq!(opens, serde_json::json!([{"types": types, "role": "edit"}]));
+    }
+
+    #[test]
+    fn the_handbooks_app_with_web_pages_uses_the_engine_and_the_network() {
+        let app = with(include_str!("bundle/web_pages.toml")).unwrap();
+        assert_eq!(
+            app.uses,
+            Some(serde_json::json!([{ "interface": "dukovo.web/1", "need": "required" }]))
+        );
+        assert!(app.permissions.contains_key("network.outbound"));
     }
 
     #[test]

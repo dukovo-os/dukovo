@@ -12,8 +12,8 @@ use text_checks::Kind;
 use text_checks::testing::{Schema, examples, hold};
 
 use super::{
-    APP_KEYS, Bundle, COMMAND_KEYS, DATA_KEYS, FILES_KEYS, FONTS_KEYS, KEYS, PAGE_KEYS,
-    PUBLISH_KEYS, SERVICE_KEYS,
+    ADDED_LAUNCHERS_KEYS, APP_KEYS, Bundle, COMMAND_KEYS, DATA_KEYS, FILES_KEYS, FONTS_KEYS, KEYS,
+    PAGE_KEYS, PUBLISH_KEYS, SERVICE_KEYS,
 };
 
 fn read(text: &str) -> Result<(), String> {
@@ -32,6 +32,7 @@ fn the_schema_of_bundle_toml_has_the_keys_the_reader_takes() {
     assert_eq!(schema.keys("fonts"), owned(FONTS_KEYS));
     assert_eq!(schema.keys("settings"), owned(PAGE_KEYS));
     assert_eq!(schema.keys("service"), owned(SERVICE_KEYS));
+    assert_eq!(schema.keys("added_launchers"), owned(ADDED_LAUNCHERS_KEYS));
     let actions = toml::from_str::<dkv::actions::Declared>("zzz = 1").map(drop);
     let actions = actions.expect_err("no such key").to_string();
     assert_eq!(schema.keys("actions"), text_checks::testing::expected_keys(&actions));

@@ -7,6 +7,11 @@
 
 use wayland_backend::protocol::{AllowNull, ArgumentType, Interface, MessageDesc};
 
+pub mod messages;
+
+/// Where a program that may show web pages finds the engine.
+pub const SOCKET: &str = "/system/live/web/engine";
+
 const ARRAY: ArgumentType = ArgumentType::Array;
 const FD: ArgumentType = ArgumentType::Fd;
 const FIXED: ArgumentType = ArgumentType::Fixed;
@@ -449,6 +454,9 @@ pub mod rules {
     pub const PRIVATE: u32 = 1;
     /// HTML may run scripts; other pages always may.
     pub const SCRIPTS: u32 = 2;
+    /// Every `https` origin is a site, for a window in which a person signs
+    /// in, where one provider sends them on to another.
+    pub const ANYWHERE: u32 = 4;
 }
 
 values! {
@@ -788,6 +796,7 @@ mod tests {
             ("error.too_many", source_error::TOO_MANY),
             ("flags.private", rules::PRIVATE),
             ("flags.scripts", rules::SCRIPTS),
+            ("flags.anywhere", rules::ANYWHERE),
             ("remote_pictures.ask", RemotePictures::Ask as u32),
             ("remote_pictures.always", RemotePictures::Always as u32),
             ("remote_pictures.never", RemotePictures::Never as u32),

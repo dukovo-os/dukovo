@@ -2185,6 +2185,22 @@
       "title": "Types",
       "description": "The kinds of files the app brings that the system does not know."
     },
+    "added_launchers": {
+      "title": "Added launchers",
+      "description": "What starts the app for a launcher that it added to the Super menu itself.",
+      "type": "object",
+      "properties": {
+        "arguments": {
+          "title": "Arguments",
+          "description": "The arguments after the program's name. One of them has {id} where the launcher's ID goes.",
+          "type": "array",
+          "items": {"type": "string"},
+          "minItems": 1
+        }
+      },
+      "required": ["arguments"],
+      "additionalProperties": false
+    },
     "settings": {
       "title": "Settings",
       "description": "The app's own pages in Settings.",

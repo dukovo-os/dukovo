@@ -1295,7 +1295,15 @@
   {
     "group": "Apps",
     "id": "added-by-you",
-    "rows": [],
+    "rows": [
+      {
+        "id": "added-by-apps",
+        "title": "Added by your apps",
+        "words": [
+          "web apps sites pwa remove uninstall"
+        ]
+      }
+    ],
     "title": "Added by you",
     "words": [
       "own programs scripts commands launchers custom"

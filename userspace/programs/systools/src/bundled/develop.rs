@@ -891,6 +891,8 @@ fn forget_kept(
     if grants.forget(uid, id) {
         save_grants(&grants, uid)?;
     }
+    drop(grants);
+    shared.added.forget_app(Some(uid), id)?;
     Ok(gone)
 }
 

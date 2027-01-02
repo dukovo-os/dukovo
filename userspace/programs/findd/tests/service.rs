@@ -207,8 +207,14 @@ fn what_is_written_is_found_by_its_name_and_by_what_is_inside() {
 
     let question = Question::read("april");
     let paths = vec![trial.home("documents/letter.txt"), trial.home("documents/tax.txt")];
-    client.asks.ask(Ask::Lines { question, paths }).unwrap();
-    let (_, Answer::Lines(lines)) = client.answer() else { panic!("no lines") };
+    let asked = client.asks.ask(Ask::Lines { question, paths }).unwrap();
+    // The service also says by itself what it does.
+    let lines = loop {
+        match client.answer() {
+            (id, Answer::Lines(lines)) if id == asked => break lines,
+            _ => {}
+        }
+    };
     let texts: Vec<_> = lines.iter().map(|line| line.as_ref().map(|line| &*line.text)).collect();
     assert_eq!(texts, [Some("until april"), None]);
 }

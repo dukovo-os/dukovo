@@ -74,13 +74,15 @@ struct Offered {
 
 impl Offered {
     /// The offer of a drop at `place` that would do `proposed`.
-    fn at(&self, place: &PlaceAny, proposed: DropOperation) -> DropOffer {
+    fn at(&self, (place, point): (&PlaceAny, Point), proposed: DropOperation) -> DropOffer {
         DropOffer {
             kinds: self.kinds.clone(),
             place: place.clone(),
             proposed,
             modifiers: self.modifiers,
             asks: self.asks,
+            point,
+            allowed: self.allowed.clone(),
         }
     }
 }
@@ -169,6 +171,14 @@ impl WindowHost {
                 session.rest = rests.filter(|_| moved).map(|springs| Rest::begin(springs, now));
             }
         }
+        let target = match &self.drag.state {
+            State::Dragging(session) => session.over.as_ref(),
+            _ => None,
+        };
+        let target = target.and_then(|over| self.tree.serial_at(&over.path));
+        if self.drag.asked.as_ref().is_some_and(|(asked, _)| Some(*asked) != target) {
+            self.drag.leave_target();
+        }
         self.tree.set_drag_caption(caption);
         self.show_ring(now);
         self.leave_sprung(app, &chain);
@@ -191,7 +201,7 @@ impl WindowHost {
         let onto = over.named != path;
         let target = (view, &path[..], &dragging);
         if takes && (onto || moved.is_none()) {
-            let operation = self.asked(app, target, offered, &over.place);
+            let operation = self.asked(app, target, offered, (&over.place, over.point));
             if operation.is_some() {
                 return Some(Over { operation, ..over });
             }
@@ -202,14 +212,14 @@ impl WindowHost {
             return Some(put);
         }
         if takes && !onto && moved.is_some() {
-            let operation = self.asked(app, target, offered, &over.place);
+            let operation = self.asked(app, target, offered, (&over.place, over.point));
             return Some(Over { operation, ..over });
         }
         // A drop onto a row the target refuses goes between rows, if the
         // target takes it there.
         if takes
             && let Some((place, highlight)) = between
-            && let Some(taken) = self.asked(app, target, offered, &place)
+            && let Some(taken) = self.asked(app, target, offered, (&place, over.point))
         {
             let operation = Some(taken);
             return Some(Over { operation, place, highlight, named: path, ..over });
@@ -309,7 +319,7 @@ impl WindowHost {
         app: &mut Common<P>,
         (view, path, dragging): (&Rc<Node>, &[usize], &Dragging),
         offered: &Offered,
-        place: &PlaceAny,
+        place: (&PlaceAny, Point),
     ) -> Option<DropOperation> {
         let proposed =
             propose(offered.modifiers, (&offered.allowed, offered.brought), dragging.supports())?;
@@ -330,6 +340,9 @@ impl WindowHost {
     ) -> Option<DropOperation> {
         let Some(accepts) = &dragging.accepts else { return Some(offer.proposed) };
         let owner = owner_at(view, self.root, path);
+        if let Some(target) = self.tree.serial_at(path) {
+            self.drag.asks(target, accepts);
+        }
         let answer =
             app.runtime.with_component(owner, |component| accepts.accepts(component, offer));
         let Some(answer) = answer.flatten() else {
@@ -357,7 +370,7 @@ impl WindowHost {
         let operation = over.operation.filter(|_| !over.own)?;
         let dragging = dragging_at(view, &over.path)?.clone();
         let words = dragging.words.as_ref()?;
-        let offer = offered.at(&over.place, operation);
+        let offer = offered.at((&over.place, over.point), operation);
         let owner = owner_at(view, self.root, &over.path);
         let said = app.runtime.with_component(owner, |component| words.words(component, &offer));
         let Some(said) = said.flatten() else {
@@ -382,7 +395,7 @@ impl WindowHost {
         let held = offered.modifiers.control || offered.modifiers.shift;
         // What the drop would do with the key held, for an app that goes by
         // the keys.
-        let mut with_key = offered.at(&over.place, other);
+        let mut with_key = offered.at((&over.place, over.point), other);
         with_key.modifiers.control = other == DropOperation::Copy;
         with_key.modifiers.shift = other == DropOperation::Move;
         let both = offered.allowed.contains(&other) && dragging.supports().contains(&other);

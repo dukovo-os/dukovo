@@ -15,7 +15,8 @@
 //! [`STARTS_WITHIN`] to; either side ends it by closing its request or by
 //! going away, and nothing was chosen then. What the person chose is looked
 //! at before the window hears that it was taken, so that they can choose
-//! again if it cannot be handed over.
+//! again if it cannot be handed over. A sign-in goes the same way
+//! (`sign_ins`).
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -26,6 +27,7 @@ use file_work::apps::{
 };
 use file_work::ask::{Answer, End, Refusal};
 use file_work::links;
+use file_work::places::{Keeper, keeper};
 use file_work::plan::{Act, Item, Seen};
 use file_work::said::{Group, Why};
 use file_work::versions::{Draft, Drafted};
@@ -33,6 +35,7 @@ use file_work::{is_in, is_plain, split};
 use manifest::unseen::seen;
 
 use super::moves::Moving;
+use super::sign_ins::SignIns;
 use super::{Does, Service};
 use crate::desk::{Conn, Open};
 use crate::documents::Common;
@@ -46,7 +49,7 @@ use crate::tickets::{File, Tickets};
 use crate::who::{AppKey, Who};
 
 /// How long the desktop has to show a chooser that it was told to start.
-const STARTS_WITHIN: Duration = Duration::from_secs(10);
+pub(super) const STARTS_WITHIN: Duration = Duration::from_secs(10);
 
 /// How long after a file was shown in its folder an app has no other shown:
 /// each opens a window over the person's work.
@@ -70,7 +73,7 @@ const NAME_MAX: usize = 255;
 const CLIENT_MAX: usize = 100;
 
 /// The longest name the window server gives a window.
-const WINDOW_MAX: usize = 128;
+pub(super) const WINDOW_MAX: usize = 128;
 
 /// A request: the connection and its number there.
 pub(super) type Asker = (Conn, u32);
@@ -104,8 +107,9 @@ pub(super) struct Apps {
     pub(super) common: Common,
     tickets: Tickets,
     pub(super) choosers: BTreeMap<u64, Chooser>,
+    pub(super) sign_ins: SignIns,
     /// The number of the last one.
-    last: u64,
+    pub(super) last: u64,
     /// What each app had shown in its folder within [`SHOWS_EVERY`], and
     /// when.
     shown: BTreeMap<AppKey, (String, Duration)>,
@@ -114,7 +118,7 @@ pub(super) struct Apps {
     /// Who sent the links that are on their way.
     sent: Links,
     /// The programs that said they are the desktop. The last of them is.
-    desktops: Vec<Asker>,
+    pub(super) desktops: Vec<Asker>,
     /// The other windows that show the files used lately.
     followers: Vec<Asker>,
     pub(super) trashes: BTreeMap<Asker, Trashing>,
@@ -150,6 +154,7 @@ impl Apps {
             common,
             tickets: Tickets::default(),
             choosers: BTreeMap::new(),
+            sign_ins: SignIns::default(),
             last: 0,
             shown: BTreeMap::new(),
             linked: BTreeMap::new(),
@@ -165,7 +170,8 @@ impl Apps {
     /// When time matters next.
     pub(super) fn next_tick(&self) -> Option<Duration> {
         let waits = self.choosers.values().filter(|chooser| chooser.window.is_none());
-        waits.map(|chooser| chooser.until).chain(self.tickets.next()).min()
+        let waits = waits.map(|chooser| chooser.until);
+        waits.chain(self.sign_ins.next_tick()).chain(self.tickets.next()).min()
     }
 
     /// The file an app names, if it has it and is shown it.
@@ -208,6 +214,10 @@ impl Apps {
     /// or for the file. None for a copy, which is in no folder of the
     /// person's.
     fn begins_in(&self, who: &Who, path: &str) -> Result<Option<String>, Not> {
+        // An app knows by their paths the folders that every home has.
+        if keeper(path, &self.common.home) == Some(Keeper::HomeFolder) {
+            return Ok(Some(path.to_owned()));
+        }
         if who.app().is_none() {
             return Ok(Some(self.file(who, path)?.place));
         }
@@ -315,6 +325,7 @@ impl Service {
             }
             Ask::Open { files, .. } => files.len(),
             Ask::Choose(_)
+            | Ask::SignIn(_)
             | Ask::Take { .. }
             | Ask::Link { .. }
             | Ask::SentBy { .. }
@@ -398,6 +409,7 @@ impl Service {
                 self.tell_app(asker, apps::Answer::Ok);
                 Ok(())
             }
+            Ask::SignIn(sign_in) => self.sign_in(asker, who, sign_in),
             Ask::Wish => match who.app() {
                 Some(app) => self.task(asker, Task::Wish(app.run)),
                 None => Err(Refused::NotAllowed.into()),
@@ -509,6 +521,8 @@ impl Service {
                 Ok(())
             }
             Manage::Choosing { chooser } => self.choosing(asker, chooser),
+            Manage::Signing { sign_in } => self.signing(asker, sign_in),
+            Manage::SignedIn { sign_in, address } => self.signed_in(asker, sign_in, address),
             Manage::Along { chooser, files } => {
                 are_plain(&files)?;
                 let of = self.apps.choosers.get(&chooser).ok_or(Refused::NotYours)?;
@@ -585,6 +599,7 @@ impl Service {
             },
             Came::Moves(moves) => return self.may_move(asker, moves),
             Came::TakenBack(Ok(())) => apps::Answer::Ok,
+            Came::SignIn(Ok(sign_in)) => return self.begin_sign_in(asker, sign_in),
             Came::Checked { chooser, files: Ok(files) } => self.hand_chosen(asker, chooser, files),
             Came::Trash { named, left } => {
                 // The work waits under the same number.
@@ -599,6 +614,7 @@ impl Service {
             Came::Made(Err(why))
             | Came::Opens(Err(why))
             | Came::TakenBack(Err(why))
+            | Came::SignIn(Err(why))
             | Came::Link(Err(why))
             | Came::Checked { files: Err(why), .. } => apps::Answer::Refused(why),
         };
@@ -978,6 +994,7 @@ impl Service {
             let refused = apps::Answer::Refused(Refused::NoDesktop);
             self.answer_last(asker, Answer::App(refused));
         }
+        self.settle_sign_ins(tick);
         let copies = self.apps.tickets.tidy(tick);
         self.drop_copies(copies);
     }
@@ -990,6 +1007,7 @@ impl Service {
         self.apps.trashes.retain(|asker, _| !is(*asker));
         // What a thread found out for them is given back as it comes.
         self.apps.to_move.retain(|asker, _| !is(*asker));
+        self.sign_ins_closed(&is);
         let choosers = self.apps.choosers.iter();
         let over: Vec<u64> = choosers
             .filter(|(_, chooser)| is(chooser.asker) || chooser.window.is_some_and(&is))

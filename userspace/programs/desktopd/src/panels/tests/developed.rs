@@ -39,11 +39,11 @@ fn stage(data: Option<u64>) -> (Stage, mpsc::Receiver<String>) {
     with_both(Stage::new(&["org.example.journal/main", DEVELOPED]), data)
 }
 
-/// `stage` with both apps and an open window of each, and with bundled,
-/// which has their icon and measured `data` bytes of the one in the making.
-/// The requests but those for icons and facts come out of the receiver.
-fn with_both(mut stage: Stage, data: Option<u64>) -> (Stage, mpsc::Receiver<String>) {
-    let listener = UnixListener::bind(stage.home.join("bundled")).unwrap();
+/// bundled with its socket in `home`, which has an icon for every app and
+/// measured `data` bytes of each. It removes all that it is asked to. The
+/// requests but those for icons and facts come out of the receiver.
+pub(super) fn bundled(home: &Path, data: Option<u64>) -> mpsc::Receiver<String> {
+    let listener = UnixListener::bind(home.join("bundled")).unwrap();
     let icon = Path::new(env!("CARGO_MANIFEST_DIR")).join("../dukui/dukui-render/icons/notes.svg");
     let (heard, asked) = mpsc::channel();
     std::thread::spawn(move || {
@@ -67,6 +67,12 @@ fn with_both(mut stage: Stage, data: Option<u64>) -> (Stage, mpsc::Receiver<Stri
             }
         }
     });
+    asked
+}
+
+/// `stage` with both apps and an open window of each, and with [`bundled`].
+fn with_both(mut stage: Stage, data: Option<u64>) -> (Stage, mpsc::Receiver<String>) {
+    let asked = bundled(&stage.home, data);
     let apps = both(&stage.home);
     stage.windows(vec![window(1, &apps[0].id), window(2, DEVELOPED)]);
     stage.apps(apps);

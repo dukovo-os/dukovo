@@ -161,6 +161,8 @@ struct Woke {
     notifyd: bool,
     /// A picture of the screen is ready for the clipboard.
     pictured: bool,
+    /// Something came of the launchers that apps add.
+    added: bool,
     /// The devices that wrote, as places in [`Devices::waited_on`].
     devices: Vec<usize>,
     /// The programs that wrote, as places in [`Desktop::waited_on`].
@@ -855,27 +857,34 @@ impl Session {
             Some(screen) if screen.link.writes() => heard | libc::POLLOUT,
             _ => heard,
         };
-        let mut fds = vec![
-            PollFd::new(self.woken.as_fd(), heard),
-            PollFd::new(self.desktop.holder().file().as_fd(), heard),
-            PollFd::optional(self.borrowed.consoled(), consoled),
-            PollFd::optional(self.devices.inputd(), heard),
-            PollFd::new(self.listening.listener.as_fd(), heard),
-            PollFd::optional(self.notices.waited_on(), heard),
-            PollFd::optional(self.link_waited_on(), link_events),
-            PollFd::optional(self.clients_waited_on(now_ns), heard),
-            PollFd::optional(self.files.waited_on(), heard),
-            PollFd::optional(self.app_list.as_ref().and_then(AppList::waited_on), heard),
-            PollFd::optional(self.clock.as_ref().map(ClockSet::waited_on), heard),
-            // The next turn of the loop settles what was written.
-            PollFd::optional(self.files.writer_waited_on(), heard),
-            PollFd::optional(self.saver.as_ref().map(Saver::waited_on), heard),
-            PollFd::optional(self.permissions.as_ref().and_then(Link::waited_on), heard),
-            PollFd::optional(self.presses.as_ref().and_then(presses::Link::waited_on), heard),
-            // The next turn of the loop settles what was found.
-            PollFd::optional(self.desktop.after_waited_on(), heard),
-            PollFd::optional(self.desktop.picture_waited_on(), heard),
-        ];
+        let mut fds = Vec::new();
+        // Each place is known as it is given, so that none is another's.
+        let mut add = |fd| {
+            fds.push(fd);
+            fds.len() - 1
+        };
+        let signal = add(PollFd::new(self.woken.as_fd(), heard));
+        let layer = add(PollFd::new(self.desktop.holder().file().as_fd(), heard));
+        let console = add(PollFd::optional(self.borrowed.consoled(), consoled));
+        let inputd = add(PollFd::optional(self.devices.inputd(), heard));
+        let listener = add(PollFd::new(self.listening.listener.as_fd(), heard));
+        let notifyd = add(PollFd::optional(self.notices.waited_on(), heard));
+        let link = add(PollFd::optional(self.link_waited_on(), link_events));
+        let clients = add(PollFd::optional(self.clients_waited_on(now_ns), heard));
+        let settings = add(PollFd::optional(self.files.waited_on(), heard));
+        let app_list = self.app_list.as_ref().and_then(AppList::waited_on);
+        let app_list = add(PollFd::optional(app_list, heard));
+        let clock = add(PollFd::optional(self.clock.as_ref().map(ClockSet::waited_on), heard));
+        let saver = add(PollFd::optional(self.saver.as_ref().map(Saver::waited_on), heard));
+        let added = add(PollFd::optional(self.desktop.added_waited_on(), heard));
+        let permissions = self.permissions.as_ref().and_then(Link::waited_on);
+        let permissions = add(PollFd::optional(permissions, heard));
+        let presses = self.presses.as_ref().and_then(presses::Link::waited_on);
+        let presses = add(PollFd::optional(presses, heard));
+        // The next turn of the loop settles what was written or found.
+        add(PollFd::optional(self.files.writer_waited_on(), heard));
+        add(PollFd::optional(self.desktop.after_waited_on(), heard));
+        add(PollFd::optional(self.desktop.picture_waited_on(), heard));
         let fixed = fds.len();
         fds.extend(self.devices.waited_on().map(|fd| PollFd::new(fd, heard)));
         let devices = fds.len() - fixed;
@@ -894,20 +903,21 @@ impl Session {
             spoke.map(|(at, _)| at).collect::<Vec<usize>>()
         };
         Ok(Woke {
-            signal: spoke(&fds[0]),
-            layer: spoke(&fds[1]),
-            consoled: told || spoke(&fds[2]),
-            inputd: spoke(&fds[3]),
-            program_came: spoke(&fds[4]),
-            notifyd: spoke(&fds[5]),
-            link: spoke(&fds[6]),
-            client_waits: spoke(&fds[7]),
-            settings: spoke(&fds[8]),
-            app_list: spoke(&fds[9]),
-            permissions: spoke(&fds[13]),
-            presses: spoke(&fds[14]),
-            clock: spoke(&fds[10]),
-            pictured: spoke(&fds[12]),
+            signal: spoke(&fds[signal]),
+            layer: spoke(&fds[layer]),
+            consoled: told || spoke(&fds[console]),
+            inputd: spoke(&fds[inputd]),
+            program_came: spoke(&fds[listener]),
+            notifyd: spoke(&fds[notifyd]),
+            link: spoke(&fds[link]),
+            client_waits: spoke(&fds[clients]),
+            settings: spoke(&fds[settings]),
+            app_list: spoke(&fds[app_list]),
+            permissions: spoke(&fds[permissions]),
+            presses: spoke(&fds[presses]),
+            clock: spoke(&fds[clock]),
+            pictured: spoke(&fds[saver]),
+            added: spoke(&fds[added]),
             devices: places(&fds[fixed..fixed + devices]),
             programs: places(&fds[fixed + devices..fixed + devices + programs]),
             apps: places(&fds[fixed + devices + programs..]),
@@ -1165,6 +1175,9 @@ impl Session {
             for heard in saver.heard() {
                 self.desktop.picture_heard(now, heard);
             }
+        }
+        if woke.added {
+            self.desktop.hear_added(time::monotonic_ns());
         }
         self.hear_apps(woke.apps);
         self.devices.devices_wrote(woke.devices, &mut self.desktop);

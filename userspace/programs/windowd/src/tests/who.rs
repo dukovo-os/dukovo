@@ -209,12 +209,13 @@ fn every_program_is_offered_the_same_interfaces_but_for_the_clipboard_s_watch_an
     // Whatever is added here acts on a program's own windows alone, or
     // is listed with who may have it (ADR 0843): nothing a program is
     // offered shows it another program's windows or sends them input.
-    const EVERY: [&str; 37] = [
+    const EVERY: [&str; 38] = [
         "dukovo_accessibility_manager_v1",
         "dukovo_app_actions_v1",
         "dukovo_capture_v1",
         "dukovo_frame_clock_manager_v1",
         "dukovo_global_shortcuts_v1",
+        "dukovo_launchers_v1",
         "dukovo_look_v1",
         "dukovo_permissions_v1",
         "dukovo_power_v1",

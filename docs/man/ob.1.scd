@@ -3550,7 +3550,9 @@ _recipe.toml_
 	and for a port the catalog carries rather than the image, its
 	*[bundle]*: the bundle's *id*, *name*, *description* (a paragraph
 	for the manifest) and *commands* (ADR 0370), which may be none for
-	a bundle of libraries that has a program in *programs*, and
+	a bundle of libraries that has a program in *programs*;
+	for a bundle of fonts (ADR 1313) the folder of its *fonts* and
+	neither commands nor programs; and
 	for a service bundle (ADR 0491) its other *programs*, the ports it
 	*links* (whose packages and licenses, with the compiler's runtime,
 	go into its SBOM), and its *services*, *permissions* and *data*, as

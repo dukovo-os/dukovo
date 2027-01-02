@@ -19,11 +19,11 @@ use std::rc::Rc;
 
 use dukui_platform::Platform;
 
-use super::keys::{Own, Reachable, Reached, named_path};
+use super::keys::{Own, Reachable, Reached, named_path, node_at};
 use super::{Common, WindowHost, surfaces};
 use crate::command::AnyCommand;
 use crate::controls::menu::{Ask, Group, MenuSource, Need, Spec};
-use crate::element::Node;
+use crate::element::{Act, Node};
 use crate::inspector::record::Via;
 use crate::log;
 use crate::standard::Standard;
@@ -388,6 +388,22 @@ impl WindowHost {
         let sent = self.tree.deliver(&[owner], &Event::Popup(PopupEvent::Step(by)));
         self.send(app, &sent.sent);
     }
+}
+
+/// What the nearest element around the one at `path` of `view` offers for the
+/// standard command that `act` is, with where it is.
+pub(super) fn offered_around<'v, 'p>(
+    view: &'v Node,
+    path: &'p [usize],
+    act: &Act,
+) -> Option<(&'p [usize], &'v Act)> {
+    let id = act.command.attributes().standard?;
+    (0..=path.len()).rev().find_map(|depth| {
+        let around = &path[..depth];
+        let mut offers = node_at(view, around)?.offers.iter();
+        let offer = offers.find(|offer| offer.command.attributes().standard == Some(id))?;
+        Some((around, offer))
+    })
 }
 
 /// Whether `reached` is the standard command `standard`.

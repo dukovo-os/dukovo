@@ -54,6 +54,11 @@
 //! A program of the system's that names it is known by it for the launcher that
 //! desktopd started.
 //!
+//! A menu of the desktop's keeps the keyboard when a window comes forward,
+//! until it closes. Only the menu that the person chose the window in gives it
+//! up ([`Forward::Chosen`]), as the notification center does for a press on a
+//! notification.
+//!
 //! When a window does not come forward, `WAYLAND_DEBUG=1` in its program
 //! shows the token's `set_serial`, if there was one, and the `activate`;
 //! a token the window server does not know is ignored.
@@ -92,15 +97,17 @@ pub const LASTS_NS: u64 = LASTS.as_secs() * 1_000_000_000;
 const MOST: usize = 16;
 
 /// When a token was made, and whether it answers the person's input.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Made {
     at_ns: u64,
     answers: bool,
+    /// The menu of the desktop's that they did it in.
+    menu: Option<WlSurface>,
 }
 
 impl Made {
     /// Whether the token is good for anything at `now_ns` still.
-    fn lasts(self, now_ns: u64) -> bool {
+    fn lasts(&self, now_ns: u64) -> bool {
         now_ns.saturating_sub(self.at_ns) <= LASTS_NS
     }
 }
@@ -134,6 +141,9 @@ struct Named(RefCell<Option<Token>>);
 pub enum Forward {
     /// In front, with the keyboard.
     First,
+    /// In front, with the keyboard, which the menu that the person chose it
+    /// in has still: they are done with that.
+    Chosen,
     /// Behind the window the person works in.
     Behind,
 }
@@ -213,10 +223,16 @@ impl Shell {
         let at_work_elsewhere = self.clipboard.inputs.worked_elsewhere(made.at_ns, |program| {
             Some(program) == data.client_id.as_ref() || Some(program) == by
         });
-        if made.answers && made.lasts(now_ns) && !at_work_elsewhere {
-            Forward::First
+        if !made.answers || !made.lasts(now_ns) || at_work_elsewhere {
+            return Forward::Behind;
+        }
+        // One who went on in the menu, as with an answer to another
+        // notification, keeps it.
+        let chose_last = !self.clipboard.inputs.is_at_work_since(made.at_ns);
+        if chose_last && made.menu.is_some() && self.panel_with_keys() == made.menu.as_ref() {
+            Forward::Chosen
         } else {
-            Forward::Behind
+            Forward::First
         }
     }
 
@@ -246,10 +262,10 @@ impl Shell {
         };
         let given = given.filter(|data| data.client_id.as_ref().is_some_and(is_its));
         let pressed =
-            given.as_ref().is_some_and(|data| self.brings(data, None, now_ns) == Forward::First);
+            given.as_ref().is_some_and(|data| self.brings(data, None, now_ns) != Forward::Behind);
         // A press in the program that asked, after this, is no work elsewhere:
         // a second click of the same finger.
-        let made = Made { at_ns: now_ns, answers: pressed };
+        let made = Made { at_ns: now_ns, answers: pressed, menu: None };
         let token = self.make_token(given.and_then(|data| data.client_id), made);
         let first = First { by_person: pressed, at_ns: now_ns, token: Some(token.clone()) };
         self.desktopd.owners.started.expect(launcher, first);
@@ -271,7 +287,8 @@ impl Shell {
     /// program starts is no work elsewhere.
     pub fn token_of_start(&mut self, at_ns: u64) -> String {
         let desktopd = self.desktopd.program().cloned();
-        self.make_token(desktopd, Made { at_ns, answers: true })
+        let menu = self.panel_with_keys().filter(|_| self.menu_has_keys()).cloned();
+        self.make_token(desktopd, Made { at_ns, answers: true, menu })
     }
 
     /// A new token, as if the program `of` had `made` it so.
@@ -286,7 +303,7 @@ impl Shell {
     /// `program`, or with none those that are of no program, until there is
     /// room for one more.
     fn make_room(&mut self, program: Option<&ClientId>, now_ns: u64) {
-        let made = |data: &XdgActivationTokenData| data.user_data.get::<Made>().copied();
+        let made = |data: &XdgActivationTokenData| data.user_data.get::<Made>().cloned();
         self.activation.retain_tokens(|_, data| made(data).is_some_and(|made| made.lasts(now_ns)));
         let own = self.activation.tokens().filter(|(_, data)| data.client_id.as_ref() == program);
         let mut own: Vec<_> =
@@ -312,7 +329,7 @@ impl XdgActivationHandler for Shell {
             let event = inputs.carried_at(program, (*serial).into(), at_ns);
             event.is_some_and(stayed) || inputs.brought_at(program, at_ns).is_some_and(stayed)
         });
-        data.user_data.insert_if_missing(|| Made { at_ns, answers });
+        data.user_data.insert_if_missing(|| Made { at_ns, answers, menu: None });
         self.make_room(Some(program), at_ns);
         true
     }
@@ -362,22 +379,29 @@ impl Shell {
     /// goes with it to the desktop that it is on: with the keyboard in it, it
     /// has to be seen. While a card has the keyboard none takes it from there,
     /// and a menu of the desktop's that they type in, or just opened, keeps it
-    /// until it is closed.
+    /// until it is closed, unless they chose the window in it.
     fn bring(&mut self, window: &Window, to: Forward) {
-        if to == Forward::First && !self.cards.takes_keys() {
+        if to != Forward::Behind && !self.cards.takes_keys() {
             if let Some(framed) = self.windows.framed(window) {
                 let (screen, desk) = (framed.screen().to_owned(), framed.desk());
                 self.show_desk(&screen, desk);
             }
-            if self.menu_has_keys() || self.menu_is_to_have_keys() {
-                self.work_in(Some(window));
-            } else {
-                self.focus(Some(window));
-            }
+            self.works_in_or_after_a_menu(window, to == Forward::Chosen);
         } else if self.active() != Some(window) {
             self.windows.unminimize(window);
             self.windows.comes_up(window);
             self.keep_in_front();
+        }
+    }
+
+    /// Gives the keyboard to `window`, unless a menu of the desktop's has it
+    /// that the person types in, or just opened, and did not choose the window
+    /// in (`chosen`): then the window has it after.
+    pub fn works_in_or_after_a_menu(&mut self, window: &Window, chosen: bool) {
+        if !chosen && (self.menu_has_keys() || self.menu_is_to_have_keys()) {
+            self.work_in(Some(window));
+        } else {
+            self.focus(Some(window));
         }
     }
 

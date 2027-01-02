@@ -410,6 +410,19 @@ fn a_folder_is_chosen_by_being_in_it() {
     assert_eq!(chosen(&docd), [home.path("documents/taxes")]);
 }
 
+#[test]
+fn a_folder_to_read_is_chosen_the_same_way_and_the_window_says_what_is_given() {
+    let home = home();
+    let (mut app, docd) = chooser(&home, asks(How::FolderToRead, Vec::new()));
+    app.expect_none(Role::Row, "notes.txt");
+    app.double_click(Role::Row, "taxes");
+    app.settle();
+    app.find_containing(Role::Label, "read everything inside “taxes”, and change nothing.");
+    app.click(Role::Button, "Choose this folder");
+    app.settle();
+    assert_eq!(chosen(&docd), [home.path("documents/taxes")]);
+}
+
 /// Runs `app` until something with `role` is called `name`.
 fn until(app: &mut TestApp, role: Role, name: &str) {
     let begun = Instant::now();

@@ -74,6 +74,7 @@ impl Read {
         Some(Read::words(match part {
             Part::Who { words, tag: Some(tag), .. } => format!("{} ({tag})", words.plain()),
             Part::Who { words, .. }
+            | Part::Pictured { words, .. }
             | Part::Sentence(words)
             | Part::Action(words)
             | Part::Text(words)

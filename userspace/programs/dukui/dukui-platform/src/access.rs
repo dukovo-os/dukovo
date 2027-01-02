@@ -20,6 +20,8 @@
 //! reader keeps it (`Headless::tree` in a test) against the AccessKit
 //! nodes the app's adapter gave, role by role with the tables below.
 
+mod graft;
+
 use std::collections::{HashMap, HashSet};
 
 use accesskit::{
@@ -30,6 +32,8 @@ use reading::tree::{
     Action, Command, LINES_MOST, Live, Node, Range, Relations, Role, Say, State, Tree, Update,
 };
 use window_protocols::accessibility::{self, ARGUMENT_MOST, PIECES_MOST, UPDATE_MOST};
+
+pub use graft::grafted;
 
 /// The most bytes one piece of an update holds, and one whole update to
 /// a window server of version 1, which takes no pieces.

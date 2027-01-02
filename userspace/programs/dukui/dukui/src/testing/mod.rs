@@ -215,6 +215,7 @@ mod typing;
 #[cfg(test)]
 mod undo_bar_tests;
 mod voice;
+mod web;
 #[cfg(test)]
 mod windows_tests;
 
@@ -258,9 +259,11 @@ pub use sign_in::PendingAuthentication;
 pub use streams::TestStream;
 pub use times::{FrameTimes, budget};
 pub use voice::{Announcement, ScanStop};
+pub use web::{BridgeCall, TestWebPage};
 
 pub use crate::access::Role;
 pub use crate::chain::DialogKind;
+pub use crate::web::stand_in::TestWeb;
 #[doc(hidden)]
 pub use layout::{LaidNode, lay_out_in_window};
 use owner::{Owner, Recording};

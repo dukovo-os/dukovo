@@ -54,7 +54,7 @@ fn title(chooser: &Chooser) -> Text {
         (Some(title), _) => Text::data(&format::file_name(title)),
         (None, How::One) => t!("atlas-chooser-one"),
         (None, How::Many) => t!("atlas-chooser-many"),
-        (None, How::Folder) => t!("atlas-chooser-folder"),
+        (None, How::Folder | How::FolderToRead) => t!("atlas-chooser-folder"),
         (None, How::Save(_)) => t!("atlas-chooser-save"),
     }
 }
@@ -155,7 +155,7 @@ fn foot(atlas: &Atlas, chooser: &Chooser) -> Element<AtlasCommand> {
             let gets = gets(atlas, chooser, &common).map(|gets| text(gets).caption());
             let accepts = match chooser.how {
                 How::One | How::Many => Accepts::Files,
-                How::Folder => Accepts::Folder,
+                How::Folder | How::FolderToRead => Accepts::Folder,
                 How::Save(_) => Accepts::Save,
             };
             row![
@@ -208,9 +208,12 @@ fn gets(atlas: &Atlas, chooser: &Chooser, common: &Common) -> Option<Text> {
     let id = chooser.app.as_ref()?;
     let app = common.apps().by_id(id).map_or(&**id, |app| &app.name);
     let app = format::file_name(app).into_owned();
-    if chooser.how == How::Folder {
+    if chooser.how.is_folder() {
         let folder = atlas.folder_to_give().map(|path| common.places().words(&path));
         return Some(match folder {
+            Some(folder) if chooser.how == How::FolderToRead => {
+                t!("atlas-chooser-reads-folder", app = app, folder = folder)
+            }
             Some(folder) => t!("atlas-chooser-gets-folder", app = app, folder = folder),
             None => t!("atlas-chooser-gets-choice", app = app),
         });

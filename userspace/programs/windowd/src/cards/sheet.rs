@@ -105,6 +105,9 @@ pub struct Tile {
 pub enum Part {
     /// Who asks.
     Who { icon: Icon<'static>, words: Words, tag: Option<&'static str> },
+    /// Something an app has, framed as who asks is, with a picture of its
+    /// own: `side` pixels wide and high, as [`Icon::App`] has them.
+    Pictured { side: i32, pixels: Arc<Vec<u8>>, words: Words },
     /// What the card asks.
     Sentence(Words),
     /// What an app would do, in its own words.
@@ -318,6 +321,7 @@ impl Sheet {
 fn lend(part: &Part) -> Lent<'_> {
     match part {
         Part::Who { words, .. }
+        | Part::Pictured { words, .. }
         | Part::Sentence(words)
         | Part::Action(words)
         | Part::Text(words)
@@ -356,6 +360,9 @@ fn as_part<'a>(part: &'a Part, lent: &'a Lent<'a>, made: Made) -> consent::Part<
     let words = &lent.spans[..];
     match part {
         Part::Who { icon, tag, .. } => consent::Part::Who { icon: *icon, words, tag: *tag },
+        Part::Pictured { side, pixels, .. } => {
+            consent::Part::Who { icon: Icon::App { size: *side, pixels }, words, tag: None }
+        }
         Part::Sentence(_) => consent::Part::Sentence(words),
         Part::Action(_) => consent::Part::Action(words),
         Part::Text(_) => consent::Part::Text(words),

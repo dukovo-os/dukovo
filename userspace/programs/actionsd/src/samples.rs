@@ -114,6 +114,16 @@ pub fn notes() -> App {
     )
 }
 
+/// An app that opens two of its commands to the pages of a partner.
+pub fn scanner() -> App {
+    let mut scan = action("scanner.scan", "command", "change", &note());
+    scan["bridge"] = json!(["https://partner.example"]);
+    let mut tidy = action("scanner.tidy", "command", "change", &json!({}));
+    tidy["bridge"] = json!(["https://partner.example"]);
+    let erase = action("scanner.erase", "command", "destructive", &note());
+    app("scanner", "Scanner", false, &[scan, tidy, erase])
+}
+
 /// An app that can send data out.
 pub fn mail() -> App {
     let mut send = action("draft.send", "command", "change", &json!({"to": {"type": "string"}}));

@@ -26,7 +26,7 @@ use crate::marks;
 use crate::now::Now;
 use crate::places::ID_MOST;
 use crate::state::{ClientNumber, Does, State};
-use crate::who::{AppKey, Named};
+use crate::who::{AppKey, Identity, Named, Owner};
 
 /// How many things of its chains one app has logged in a minute: more than
 /// a client's commands run into there. Past that one record says that there
@@ -299,10 +299,12 @@ impl Calls {
         let Some(open) = self.open.get(&number) else { return };
         let (Kind::Work(work), Some(app)) = (&open.kind, &open.app) else { return };
         let (by, asked) = match &work.held {
-            Held::Command { action, shown, .. } => {
+            Held::Command { action, shown, .. } | Held::PageCommand { action, shown, .. } => {
                 (state.by(&open.who), format!("{action}: {}", sentence(&shown.says)))
             }
-            Held::Link { address, .. } => (state.by(&open.who), format!("to open {address}")),
+            Held::Link { address, .. } | Held::PageLink { address, .. } => {
+                (state.by(&open.who), format!("to open {address}"))
+            }
             Held::Marked { wants, address, .. } => {
                 // What the card says of the marks, which may be others since.
                 let kept = match &open.stage {
@@ -359,7 +361,15 @@ impl Calls {
         }
         let by = match &noted.by {
             NotedBy::Client { name } => peer.caller(name, &noted.first).map(|who| state.by(who)),
-            NotedBy::Page { .. } | NotedBy::Program { .. } => None,
+            NotedBy::Page { site } => {
+                let page = Identity::Page { app: app.clone(), site: site.clone() };
+                Some(By::Client {
+                    name: fit(site, NAME_MOST),
+                    owner: Owner::App(app.clone()),
+                    key: state.clients.key(&page),
+                })
+            }
+            NotedBy::Program { .. } => None,
         };
         let what = if count > NOTED_MOST {
             What::Lost { what: format!("more than {NOTED_MOST} notes of its chains in a minute") }

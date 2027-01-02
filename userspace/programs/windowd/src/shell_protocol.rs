@@ -55,7 +55,7 @@ pub mod cleared;
 pub mod copies;
 pub mod keys;
 pub mod launch;
-mod pixels;
+pub mod pixels;
 pub mod scenes;
 pub mod serials;
 pub mod shots;

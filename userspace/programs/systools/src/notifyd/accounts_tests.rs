@@ -138,7 +138,7 @@ fn progress_alone_moves_nothing_and_shows_no_banner() {
     assert!(!came(&events, Reader::Program(ROOT)).unwrap().banner);
     assert_eq!(titles(&mut accounts, Reader::Desktop(ANN)), ["Copying", "Hello"]);
     // It stays at a press and when all are cleared, until it is done.
-    let events = accounts.press(desk, id, None, noon()).unwrap();
+    let events = accounts.press(desk, id, None, None, noon()).unwrap();
     assert_eq!(answers(&events)[0].action.as_deref(), Some("show"));
     assert_eq!(gone(&accounts.clear_all(ANN, noon()), ANN), [id + 1]);
     let done = Send { progress: None, title: "Copied".into(), ..copy(0) };
@@ -329,14 +329,18 @@ fn a_press_or_a_reply_is_answered_once_and_the_notification_is_gone() {
     };
     let mut pressed = |action: Option<&str>| {
         let (id, _) = sends(&mut accounts, &chat, &message, noon());
-        assert!(accounts.press(bob, id, None, noon()).is_err(), "it is not Bob's");
-        assert!(accounts.press(ann, id, Some("other"), noon()).is_err());
-        let events = accounts.press(ann, id, action, noon()).unwrap();
+        assert!(accounts.press(bob, id, None, None, noon()).is_err(), "it is not Bob's");
+        assert!(accounts.press(ann, id, Some("other"), None, noon()).is_err());
+        let events = accounts.press(ann, id, action, Some("b1".into()), noon()).unwrap();
         assert_eq!((gone(&events, ANN), closed(&events)), (vec![id], vec![]));
-        assert!(accounts.press(ann, id, action, noon()).is_err(), "it is gone");
+        assert!(accounts.press(ann, id, action, None, noon()).is_err(), "it is gone");
         answers(&events).remove(0)
     };
-    assert_eq!(pressed(Some("mark")).action.as_deref(), Some("mark"));
+    let marked = pressed(Some("mark"));
+    assert_eq!(
+        (marked.action.as_deref(), marked.activation.as_deref()),
+        (Some("mark"), Some("b1"))
+    );
     let opened = pressed(None);
     assert_eq!((opened.action.as_deref(), opened.key.as_deref()), (Some("open"), Some("m1")));
     // Whose answer it is, is for the system's programs to know.
@@ -350,16 +354,16 @@ fn a_press_or_a_reply_is_answered_once_and_the_notification_is_gone() {
     // is gone.
     let (id, _) = sends(&mut accounts, &chat, &titled("Plain"), noon());
     assert!(accounts.reply(ann, id, "Yes", noon()).is_err());
-    let events = accounts.press(ann, id, None, noon()).unwrap();
+    let events = accounts.press(ann, id, None, None, noon()).unwrap();
     assert_eq!((answers(&events).len(), closed(&events)), (0, vec![id]));
 
     let actions = vec![button("eject", Some(Does::Eject("usb".into()))), button("later", None)];
     let disk = Send { actions, ..titled("A disk is there") };
     let system = program(3, "volumed", ROOT);
     let (id, _) = sends(&mut accounts, &system, &disk, noon());
-    let events = accounts.press(ann, id, Some("eject"), noon()).unwrap();
+    let events = accounts.press(ann, id, Some("eject"), None, noon()).unwrap();
     assert!(answers(&events).is_empty(), "the desktop does it");
-    let answer = answers(&accounts.press(bob, id, Some("later"), noon()).unwrap()).remove(0);
+    let answer = answers(&accounts.press(bob, id, Some("later"), None, noon()).unwrap()).remove(0);
     assert_eq!((answer.account, answer.session), (Some(BOB), Some(bob.session)));
 }
 
@@ -442,7 +446,7 @@ fn without_a_history_the_center_has_nothing() {
     let chat = app(7, "org.example.chat", ANN);
     let (id, events) = sends(&mut accounts, &chat, &titled("Hello"), noon());
     assert!(came(&events, Reader::Desktop(ANN)).unwrap().banner);
-    accounts.press(ann, id, None, noon()).unwrap();
+    accounts.press(ann, id, None, None, noon()).unwrap();
     let low = Send { urgency: Some(Urgency::Low), ..titled("Quiet") };
     let (_, events) = sends(&mut accounts, &chat, &low, noon());
     assert_eq!(came(&events, Reader::Desktop(ANN)), None);

@@ -42,6 +42,7 @@ use file_work::apps::{
     Sender, Settings, Yes,
 };
 use file_work::said::Why;
+use file_work::sign_in::SignIn;
 use file_work::versions::{Draft, Kept, NoVersions, Version};
 use file_work::write::Saving;
 
@@ -205,7 +206,7 @@ impl Service {
         match self.begin(offer, &beside)?.answer()?.0 {
             Reply::Ticket(ticket) => Ok(ticket),
             Reply::Refused(why) => Err(NotDone::Refused(why)),
-            Reply::Handed(_) => Err(unknown()),
+            Reply::Handed(_) | Reply::SignedIn(_) => Err(unknown()),
         }
     }
 
@@ -226,6 +227,25 @@ impl Service {
     pub(crate) fn choose(self: &Arc<Service>, choose: Choose) -> Result<Choosing, NotDone> {
         let asking = self.begin(apps::Ask::Choose(choose), &[])?;
         Ok(Choosing { asking, service: Arc::clone(self) })
+    }
+
+    /// Has the person sign in with another party's account, until they are
+    /// done or `link` is closed: the address they came back to the app at, or
+    /// none if they did not.
+    pub(crate) fn sign_in(
+        &self,
+        sign_in: SignIn,
+        link: &OpenLink,
+    ) -> Result<Option<String>, NotDone> {
+        let mut asking = self.begin(apps::Ask::SignIn(sign_in), &[])?;
+        if !link.holds(asking.closer()?) {
+            return Ok(None);
+        }
+        match asking.answer()?.0 {
+            Reply::SignedIn(address) => Ok(address),
+            Reply::Refused(why) => Err(NotDone::Refused(why)),
+            Reply::Handed(_) | Reply::Ticket(_) => Err(unknown()),
+        }
     }
 
     /// A descriptor to read the file at `path` by, which the app was handed
@@ -498,7 +518,7 @@ impl Asking {
             let group = match answer {
                 Reply::Handed(group) => group,
                 Reply::Refused(why) => return Err(NotDone::Refused(why)),
-                Reply::Ticket(_) => return Err(unknown()),
+                Reply::Ticket(_) | Reply::SignedIn(_) => return Err(unknown()),
             };
             let mut beside = beside.into_iter();
             files.extend(group.rows.into_iter().map(|handed| {

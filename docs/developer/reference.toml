@@ -265,7 +265,7 @@ names = ["text", "avatar", "avatar_stack", "swatch", "keys_label", "status_page"
 [[group.topic]]
 title = "Long text with headings and links"
 names = [
-    "rich_text", "RichText", "Measure", "Pictures", "RemotePictures", "Find", "Heading", "Link",
+    "rich_text", "RichText", "Measure", "Pictures", "RemotePictures", "rich::Find", "Heading", "Link",
     "Builder", "Block", "BlockKind", "BlockId", "ListMark", "NoteKind", "Code", "rich::Table",
     "rich::Picture", "StyledText", "Span", "SpanStyle", "TextColor", "SourceMap",
 ]
@@ -660,6 +660,24 @@ title = "How it ended"
 names = ["PrintOutcome", "pdf::Error"]
 
 [[group]]
+title = "Web pages"
+at = "web"
+words = "A page of the bundle, of a site or of HTML the app has, shown in a window and kept apart from the app."
+from = ["dukui/dukui/src/web"]
+
+[[group.topic]]
+title = "A page and its view"
+names = ["web_view", "WebPage", "WebSource", "web::RemotePictures", "PageState", "WebError"]
+
+[[group.topic]]
+title = "What it is told"
+names = ["WebCommand", "Navigation", "web::Find"]
+
+[[group.topic]]
+title = "What it keeps, and tests"
+names = ["WebStore", "Clearing", "TestWeb"]
+
+[[group]]
 title = "Motion and feedback"
 at = "motion"
 words = "How things move from one state to the next, and what a person hears and feels."
@@ -904,7 +922,7 @@ names = [
 title = "What the app did"
 names = [
     "PostedNotification", "CaptureChoice", "OpenedLink", "Announcement", "ShownCard", "ShownNote",
-    "PrintDialog", "PendingAuthentication", "SignOut",
+    "PrintDialog", "PendingAuthentication", "SignOut", "TestWebPage", "BridgeCall",
 ]
 
 [[group.topic]]

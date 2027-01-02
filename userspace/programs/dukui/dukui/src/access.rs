@@ -174,6 +174,9 @@ pub enum Action {
     ScrollIntoView,
     /// Set its value.
     SetValue(f64),
+    /// Put this text in the place of what it holds, as a field of a web page
+    /// takes it.
+    SetText(String),
     /// Select this range of its text, in bytes.
     SetSelection(Range<usize>),
     /// Open its context menu.
@@ -359,6 +362,9 @@ pub struct Node {
     /// For a node with no description of its own: the words it is
     /// described by, which the adapter joins in the person's language.
     description_parts: Vec<Text>,
+    /// What a node of another program's says, which stands for all that this
+    /// one would say but its place, its text and its parts.
+    grafted: Option<Rc<accesskit::Node>>,
     /// The nodes of the parts of what the widget draws, each read as a
     /// node of its own under this one.
     part_nodes: Vec<PartNode>,
@@ -404,6 +410,16 @@ impl Node {
     /// The nodes of the parts, as [`Node::take_part_nodes`] gives them.
     pub(crate) fn part_nodes(&self) -> &[PartNode] {
         &self.part_nodes
+    }
+
+    /// Has the reader told what `node`, which came from another program, says.
+    pub(crate) fn graft(&mut self, node: accesskit::Node) {
+        self.grafted = Some(Rc::new(node));
+    }
+
+    /// The node of another program's that it stands for.
+    pub(crate) fn grafted(&self) -> Option<&Rc<accesskit::Node>> {
+        self.grafted.as_ref()
     }
 
     /// Says what the element is.

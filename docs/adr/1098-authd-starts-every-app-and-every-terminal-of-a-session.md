@@ -55,7 +55,12 @@ start of them answers it.
   were sent. SIGTERM, SIGHUP, SIGUSR1 and SIGUSR2 are sent to a process, and
   a person who looks for the app by the name `bundle` finds two. Either
   passes them on to the app. A group that is sent one of these has the app
-  hear it more than once.
+  hear it more than once. A sign-out is the exception: authd hangs up the
+  whole login session, the app with it, and the runner, which knows its maker
+  authd as the sender, adds no hangup of its own, neither for the signal nor
+  because who asked is gone. An app that closes takes the first as the word to
+  save, and may die of the next in the middle of that. A shell that hangs up
+  its jobs as it ends is another sender, and what it sends is passed on.
 - **A connection is the proof.** For each run authd opens a connection to
   bundled, says on it as root whose app it is and whether the person asked
   for it or a desktop launched it (`started`), and hands it to the runner,

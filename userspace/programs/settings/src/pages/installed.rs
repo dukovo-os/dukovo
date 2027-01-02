@@ -33,6 +33,7 @@ use std::time::Duration;
 use dukui::prelude::*;
 use dukui::subscription::at;
 use dukui::{Attributes, SetsValue};
+use launchers::added::app_of;
 use launchers::adds::{Adds, Pressed};
 use launchers::{Launcher, mark_of};
 use manifest::bundle::settings::value::SettingValue;
@@ -395,9 +396,15 @@ fn called(store: &Store, id: &str) -> String {
     known.or_else(added).unwrap_or_else(|| id.to_owned()) + mark_of(id)
 }
 
-/// The first launcher of the app `id`, by which the menus know it.
+/// The launcher of the app `id` by which the menus know it.
 fn launcher_of<'a>(store: &'a Store, id: &str) -> Option<&'a Launcher> {
-    store.bundles().iter().find(|launcher| app_id(launcher) == id)
+    app_of(store.bundles().iter(), id)
+}
+
+/// The launchers that the apps brought and the menus list. One that an app
+/// added later (ADR 1408) has a name and a picture that are not the app's.
+fn brought(store: &Store) -> impl Iterator<Item = &Launcher> {
+    store.bundles().iter().filter(|launcher| launcher.listed && !launcher.added)
 }
 
 /// `name` as two titles are compared: in whatever case, with one space
@@ -434,7 +441,7 @@ pub(super) fn pictures(
     only: Option<&str>,
 ) -> impl FnOnce() -> Pictures + Send + 'static {
     let mut asks: Vec<(String, String, String)> = Vec::new();
-    for launcher in store.bundles().iter().filter(|launcher| launcher.listed) {
+    for launcher in brought(store) {
         let id = app_id(launcher);
         let is_asked = only.is_none_or(|only| only == id);
         if is_asked && asks.len() < PICTURES_MOST && !asks.iter().any(|(its, ..)| its == id) {
@@ -737,7 +744,7 @@ impl Installed {
     fn look(&mut self, cx: &mut Cx<Installed>) {
         let store = self.store.get();
         let mut asks = Vec::new();
-        for launcher in store.bundles().iter().filter(|launcher| launcher.listed) {
+        for launcher in brought(&store) {
             let id = app_id(launcher);
             if self.pictures.len() < PICTURES_MOST && !self.pictures.contains_key(id) {
                 self.pictures.insert(id.to_owned(), None);

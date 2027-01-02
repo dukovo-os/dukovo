@@ -1204,7 +1204,7 @@ const DIALOGS: [Way; 5] = [
             cx.authenticate(sign_in(), "org.dukovo.test:/signed-in", move |_| first());
         },
         answer: |test| {
-            assert!(test.runtime.answer_sign_in(Ok(String::new())), "a sign-in waits");
+            assert!(test.runtime.answer_sign_in(Ok(crate::Secret::default())), "a sign-in waits");
         },
     },
     Way {

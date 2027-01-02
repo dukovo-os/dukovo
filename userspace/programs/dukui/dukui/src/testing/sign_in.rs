@@ -5,7 +5,7 @@
 //! `cx.authenticate` asked, and the person's answer.
 
 use super::TestApp;
-use crate::{Text, Url};
+use crate::{Secret, Text, Url};
 
 /// Holds a sign-in that waits for the person.
 #[derive(Clone, Debug)]
@@ -68,7 +68,7 @@ impl TestApp {
             );
         }
         let runtime = self.engine_mut().host.runtime_mut();
-        runtime.answer_sign_in(answer.map(str::to_owned));
+        runtime.answer_sign_in(answer.map(Secret::new));
         self.settle_work();
     }
 }

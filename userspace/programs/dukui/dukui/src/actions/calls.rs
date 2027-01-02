@@ -45,12 +45,12 @@ use dukui_actions_protocol::{
 use serde_json::Value;
 
 use super::Answer;
+use super::awaited::Awaited;
 use crate::chain::{Chain, ClientCall, Refusal};
-use crate::command::{AnyCommand, Returns, uses};
+use crate::command::{AnyCommand, uses};
 use crate::context;
 use crate::element::Node;
 use crate::ids::{Address, InstanceId};
-use crate::runtime::called::{Fell, First, Work};
 use crate::runtime::takers::Took;
 use crate::runtime::{Runtime, out_of_range};
 use crate::{AdministratorPlan, NotAdministered, Reason, Text, log};
@@ -213,20 +213,14 @@ impl Clone for Asked {
 struct Running {
     to: Address,
     command: Box<dyn AnyCommand>,
-    chain: Arc<Chain>,
+    awaited: Awaited,
     /// The items the command names, as they were before.
     before: Vec<Item>,
-    /// Whether the call waits for the tasks of its chain, and for a reply
-    /// of this type.
-    long: bool,
-    returns: Option<Returns>,
     /// Whether the command changes only what a window shows.
     views: bool,
     /// When its progress was last told, and whether more waits.
     told: Option<u64>,
     tells: bool,
-    /// The client gave it up.
-    canceled: bool,
 }
 
 /// What a command says of what it acts on before any of it is changed.
@@ -415,7 +409,7 @@ impl Calls {
     /// hold still where it can, before it hears that nobody waits for it.
     fn hold(&mut self, runtime: &Runtime, call: CallNumber) {
         if let Some(Open { stage: Stage::Runs(running), .. }) = self.open_mut(call) {
-            runtime.hold_call(&running.chain);
+            runtime.hold_call(&running.awaited.chain);
         }
     }
 
@@ -428,8 +422,7 @@ impl Calls {
         let Some(at) = self.open.iter().position(|open| open.call.call == call) else { return };
         match &mut self.open[at].stage {
             Stage::Runs(running) => {
-                runtime.give_up_call(&running.chain);
-                running.canceled = true;
+                running.awaited.give_up(runtime);
                 return;
             }
             // It says in a moment how it ended.
@@ -454,8 +447,8 @@ impl Calls {
         for open in &self.open {
             match &open.stage {
                 Stage::Runs(running) => {
-                    runtime.give_up_call(&running.chain);
-                    runtime.end_call(&running.chain);
+                    runtime.give_up_call(&running.awaited.chain);
+                    runtime.end_call(&running.awaited.chain);
                 }
                 Stage::Answers(answering) => runtime.give_up_call(&answering.chain),
                 Stage::Prompts(_, prompting) => runtime.give_up_call(&prompting.chain),
@@ -807,15 +800,12 @@ impl Calls {
         runtime.run_call(to, command.clone_command(), &chain, history);
         Stage::Runs(Box::new(Running {
             to,
-            command,
-            chain,
-            before: before.items,
-            long: attributes.long,
-            returns: attributes.returns,
+            awaited: Awaited::of(&*command, chain),
             views: attributes.view,
+            command,
+            before: before.items,
             told: None,
             tells: false,
-            canceled: false,
         }))
     }
 
@@ -841,12 +831,12 @@ impl Calls {
             match &mut open.stage {
                 Stage::Runs(running) => {
                     self.tell_progress(runtime, call, running, now);
-                    let Some(end) = outcome(runtime, running) else {
+                    let Some(end) = running.awaited.end(runtime) else {
                         self.open.push(open);
                         continue;
                     };
                     let touched = touched_by(runtime, running);
-                    let shows = !matches!(end, End::Refused { .. }) && !running.canceled;
+                    let shows = !matches!(end, End::Refused { .. }) && !running.awaited.canceled;
                     let frames: Vec<(InstanceId, u64)> = frames
                         .iter()
                         .filter_map(|window| Some((window.root, window.awaited?)))
@@ -915,9 +905,9 @@ impl Calls {
         running: &mut Running,
         now: u64,
     ) {
-        let Some(work) = runtime.work_of(&running.chain) else { return };
+        let Some(work) = runtime.work_of(&running.awaited.chain) else { return };
         let soon = running.told.is_some_and(|told| now < told.saturating_add(PROGRESS_APART));
-        running.tells = work.told.is_some() && !running.canceled;
+        running.tells = work.told.is_some() && !running.awaited.canceled;
         if soon || !running.tells {
             return;
         }
@@ -1018,59 +1008,6 @@ fn person_first(
     now < until
 }
 
-/// How `running` ended, once it did.
-fn outcome(runtime: &mut Runtime, running: &Running) -> Option<End> {
-    if running.canceled {
-        return Some(End::Stopped { why: None });
-    }
-    let held = runtime.holds_work_of(&running.chain) || runtime.sends_in(&running.chain);
-    let works = runtime.goes_on(&running.chain);
-    let Some(Work { first, fell, unopened, stopped, .. }) = runtime.work_of(&running.chain) else {
-        return Some(End::Stopped { why: None });
-    };
-    let reply = match first {
-        Some(First::Refused(why)) => return Some(End::Refused { why: why.in_english() }),
-        Some(First::Failed(why)) => return Some(End::Failed { why: why.in_english() }),
-        Some(First::Ran(reply)) => reply.clone(),
-        // It waits for a card, or what it was for ended before it ran.
-        None if held => return None,
-        None => return Some(End::NoTarget),
-    };
-    match fell {
-        Some(Fell::Refused(why)) => return Some(End::Refused { why: why.in_english() }),
-        Some(Fell::Failed(why)) => return Some(End::Failed { why: why.in_english() }),
-        None => {}
-    }
-    let answers = running.returns.is_some() && reply.is_none();
-    if running.long || answers {
-        if let Some(why) = stopped {
-            return Some(End::Stopped { why: why.as_ref().map(Text::in_english) });
-        }
-        if works {
-            return None;
-        }
-    }
-    if held {
-        return None;
-    }
-    if let Some(value) = reply {
-        return Some(End::Value { value });
-    }
-    if let Some(why) = unopened {
-        return Some(End::Refused { why: why.in_english() });
-    }
-    if let Some(returns) = running.returns {
-        // The service reads an end without a value as no answer.
-        log::bug(format_args!(
-            "{} returns {}, but its call ended with neither a reply nor a failure",
-            running.command.id(),
-            returns.name()
-        ));
-    }
-    let undo = runtime.undo_of(&running.chain);
-    Some(End::Done { undo })
-}
-
 /// What `running`, which is over, touched.
 fn touched_by(runtime: &mut Runtime, running: &mut Running) -> Vec<Touched> {
     let before = std::mem::take(&mut running.before);
@@ -1080,7 +1017,7 @@ fn touched_by(runtime: &mut Runtime, running: &mut Running) -> Vec<Touched> {
         // Nobody is left to say what became of them.
         before.clone()
     };
-    match runtime.end_call(&running.chain) {
+    match runtime.end_call(&running.awaited.chain) {
         Some(work) => touched::touched(runtime, before, after, &work, running.views),
         None => Vec::new(),
     }

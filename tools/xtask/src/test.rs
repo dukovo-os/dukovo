@@ -20,6 +20,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use crate::bundles::{self, TestBundle};
+use crate::comes_with::Folder;
 use crate::config::{Firmware, Media};
 use crate::image::{self, ImageSpec, Menu, crc32};
 use crate::process::{self, step};
@@ -2416,7 +2418,10 @@ const PREPARATIONS: [Preparation; 4] = [
     // The catalog's bundles, packed as many at once as the runner has
     // CPUs: Go's, the longest, takes about a minute.
     Preparation { needed: needs_packing, seconds: 90 },
-    Preparation { needed: needs_dukui_programs, seconds: 300 },
+    // The window server with the feature `test-input`, the gallery and
+    // dukui-test, which have DukUI compiled anew for the features of each:
+    // as long as all three take, as most shards with such tests need them.
+    Preparation { needed: needs_dukui_programs, seconds: 890 },
     Preparation { needed: needs_test_machine, seconds: 240 },
     Preparation { needed: needs_dukovo, seconds: 150 },
 ];
@@ -4622,7 +4627,9 @@ pub fn build_test_image(
     let staging = dir.join(format!("{name}-release"));
     let release = match (kind, iso) {
         (TestImage::Live | TestImage::LiveMenu, true) => {
-            Some(image::stage_release(ctx, &built.kernel, &built.programs, None, &staging)?)
+            let comes_with = test_comes_with(ctx, dir)?;
+            let of = (built.kernel.as_path(), &built.programs);
+            Some(image::stage_release(ctx, of, Some(&comes_with), None, &staging)?)
         }
         _ => None,
     };
@@ -4920,6 +4927,42 @@ fn test_roots(ctx: &Ctx, built: &Built, dir: &Path, cases: &[&Case]) -> Result<T
     })
 }
 
+/// The bundles that the system on the tests' install medium comes with: one
+/// for every computer, which asks for a permission that the list gives, and
+/// one for the desktop, which no server gets (ADR 1407).
+const COMING_BUNDLES: [TestBundle; 2] = [
+    TestBundle {
+        id: "org.example.arrives",
+        version: "1.0.0",
+        script: "#!/bin/sh\nls -d \"/users/$USER/downloads\" && echo \"arr\"\"ived\"\n",
+        permissions: "{ \"files.folder\": { \"need\": \"required\", \"why\": \"Shows the folder\", \
+                      \"folders\": { \"downloads\": \"read-write\" } } }",
+        ..TestBundle::EMPTY
+    },
+    TestBundle {
+        id: "org.example.desk",
+        version: "1.0.0",
+        script: "#!/bin/sh\n",
+        ..TestBundle::EMPTY
+    },
+];
+
+/// Packs [`COMING_BUNDLES`] with their list into a folder of `dir`.
+fn test_comes_with(ctx: &Ctx, dir: &Path) -> Result<Folder> {
+    let [arrives, desk] = &COMING_BUNDLES;
+    let files = [bundles::pack_test(ctx, arrives)?, bundles::pack_test(ctx, desk)?];
+    let everyone = "catalog = \"dukovo\"\nwith = \"every\"\n\
+        allows = { \"files.folder\" = [\"downloads=read-write\"] }";
+    Folder::make(
+        &dir.join("comes-with"),
+        &bundles::build_key(ctx)?,
+        &[
+            (arrives.id, &files[0], everyone),
+            (desk.id, &files[1], "catalog = \"dukovo\"\nwith = \"desktop\""),
+        ],
+    )
+}
+
 /// Makes the install stick's DUKOVO_LIVE filesystem in `dir`, holding the
 /// signed release of the test build, if a case of `cases` boots the stick
 /// from a disk.
@@ -4928,7 +4971,9 @@ fn test_live(ctx: &Ctx, built: &Built, dir: &Path, cases: &[&Case]) -> Result<Op
         return Ok(None);
     }
     let path = dir.join("live.btrfs");
-    image::make_live(ctx, &built.kernel, &built.programs, None, &dir.join("live-staging"), &path)?;
+    let comes_with = test_comes_with(ctx, dir)?;
+    let of = (built.kernel.as_path(), &built.programs);
+    image::make_live(ctx, of, Some(&comes_with), None, &dir.join("live-staging"), &path)?;
     Ok(Some(path))
 }
 
@@ -4987,7 +5032,7 @@ fn make_test_updates(ctx: &Ctx, built: &Built, dir: &Path) -> Result<()> {
         std::fs::remove_dir_all(&staging).context(|| format!("removing {}", staging.display()))?;
     }
     let base = staging.join("installed");
-    image::stage_system(ctx, &built.kernel, &built.programs, &base)?;
+    image::stage_system(ctx, &built.kernel, &built.programs, None, &base)?;
     let installed = file_hashes(ctx, &base)?;
     for update in &TEST_UPDATES {
         let tree = staging.join(update.name);
@@ -5189,7 +5234,7 @@ fn make_update_server(ctx: &Ctx, built: &Built, dir: &Path) -> Result<()> {
     }
     let staging = dir.join("update-server-staging");
     let base = staging.join("installed");
-    image::stage_system(ctx, &built.kernel, &built.programs, &base)?;
+    image::stage_system(ctx, &built.kernel, &built.programs, None, &base)?;
     let keys = out.join("keys");
     process::create_dir(&keys)?;
     let own = crate::release::keys(ctx)?;
@@ -7304,10 +7349,14 @@ fn fsck(disk: &DiskImage, _log: &str) -> Result<(), String> {
     result.map(drop).map_err(|err| format!("{} is damaged: {err}", disk.path.display()))
 }
 
+/// How the names of the bundles of fonts start: World Fonts, and the Chinese,
+/// Japanese and Korean ones.
+const FONT_BUNDLES: &str = "org.dukovo.fonts";
+
 /// Makes a [`BUNDLE_FILES`] disk: FAT32 holding every `.dkv` file of
 /// out/bundles but Go's, those of the programs built with it, the desktop
 /// games', Ollama's, Hollama's, Open WebUI's, Podman's and Compose's, the
-/// Linux bundles and Python's older line's, copied in with mtools. Go's
+/// Linux bundles, the fonts' and Python's older line's, copied in with mtools. Go's
 /// bundle, about 72 MiB, is on the disks of the two runs that install it
 /// ([`GO_TOOLCHAIN_FILES`]), the programs' on the disks of theirs
 /// ([`GO_APPS_FILES`]), the developer tools' on theirs
@@ -7342,6 +7391,7 @@ fn make_bundle_files(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> 
                 .any(|prefix| name.starts_with(prefix))
             && !is_go_app_bundle(name)
             && !cases::games_play::is_game(name)
+            && !name.starts_with(FONT_BUNDLES)
     })
 }
 
@@ -14488,7 +14538,7 @@ mod tests {
     }
 
     /// A test that packs the programs and is left out has its shard build
-    /// them again, for five minutes that test/times.txt knows nothing of.
+    /// them again, for 15 minutes that test/times.txt knows nothing of.
     #[test]
     fn each_test_that_packs_the_window_tests_programs_is_counted_among_them() {
         let cases = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/test/cases");

@@ -185,6 +185,9 @@ mod tests {
             maker: 0,
             version: "1.0.0".into(),
             developed: None,
+            added: false,
+            adds: false,
+            removed: Vec::new(),
         }
     }
 

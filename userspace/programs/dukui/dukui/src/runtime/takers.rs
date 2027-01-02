@@ -64,6 +64,25 @@ impl Runtime {
         along.into_iter().find_map(|to| self.call_taker(to, action, arguments))
     }
 
+    /// What takes `action` beside the element at `path` of `view`, the view
+    /// of the window whose root is `root`: the component whose view shows it,
+    /// or a model that this view names around it. No component further out
+    /// does.
+    pub(crate) fn taking_beside(
+        &mut self,
+        (root, view, path): (InstanceId, &Node, &[usize]),
+        action: &str,
+        arguments: &Arguments,
+    ) -> Option<Taker> {
+        let (holders, _) = Holders::along(root, view, path);
+        let (owner, routes) = holders.outward().next()?;
+        let models: Vec<Address> =
+            routes.iter().rev().map(|route| Address::Model(route.id)).collect();
+        std::iter::once(Address::Instance(owner))
+            .chain(models)
+            .find_map(|to| self.call_taker(to, action, arguments))
+    }
+
     /// Every one in the window whose root is `root` that takes `action`, in
     /// the order of its views.
     pub(crate) fn taking_in(

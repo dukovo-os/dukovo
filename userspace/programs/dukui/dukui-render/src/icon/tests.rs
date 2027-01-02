@@ -11,7 +11,7 @@ use crate::geometry::{Rect, Size};
 use crate::scene::Scene;
 use crate::tiles::{CallingThread, Pixels, Renderer};
 
-const COUNT: usize = 198;
+const COUNT: usize = 199;
 
 fn folder() -> PathBuf {
     FilePath::new(env!("CARGO_MANIFEST_DIR")).join("icons")

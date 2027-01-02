@@ -217,6 +217,20 @@ pub(crate) struct Act {
     pub(crate) destructive: bool,
 }
 
+/// Two are equal when they hold one command, and not one like it: a command
+/// need not say whether it equals another.
+impl PartialEq for Act {
+    fn eq(&self, other: &Act) -> bool {
+        Rc::ptr_eq(&self.command, &other.command) && self.route == other.route
+    }
+}
+
+impl fmt::Debug for Act {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Act").field(&self.command.id()).finish()
+    }
+}
+
 /// What a text control's editing core says of one edit, for the undo
 /// history: what kind of edit it is, whether it begins a step of its own
 /// rather than joining the run of typing before it (section 14.6), and
@@ -604,6 +618,14 @@ pub trait IntoElement<C>: Sized {
         let mut element = self.into_element();
         element.node_mut().models.push(ModelRoute { model: TypeId::of::<M>(), id: handle.id() });
         element
+    }
+
+    /// Has the standard commands held in this element, such as those of Back
+    /// and Refresh buttons beside a [`web_view`](crate::web::web_view), run on
+    /// `page` where nothing nearer takes them.
+    #[track_caller]
+    fn page(self, page: &Shared<crate::web::WebPage>) -> Element<C> {
+        crate::web::of_page(self.into_element(), page)
     }
 
     /// Room inside the element's edge, around its content: a [`Space`]

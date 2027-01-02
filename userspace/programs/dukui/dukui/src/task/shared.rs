@@ -36,7 +36,7 @@ use crate::context::Running;
 use crate::ids::Address;
 use crate::inspector::network::Sends;
 use crate::pool::{self, Job, Role};
-use crate::runtime::Chosen;
+use crate::runtime::{Chosen, SignedIn};
 use crate::stored::store::{FileId, Written};
 
 /// A task's number in its runtime.
@@ -82,6 +82,8 @@ pub(crate) enum Event {
     },
     /// The person is done with the desktop's chooser over a window.
     Chosen(Chosen),
+    /// The person is done with the system's window of a sign-in.
+    SignedIn(SignedIn),
     /// The write of one of the app's stored files ended, or a look at it.
     Stored { file: FileId, written: Result<Written, FileError> },
     /// Another program may have written one of the app's stored files.

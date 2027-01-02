@@ -271,6 +271,42 @@ impl Runtime {
         }
     }
 
+    /// Has `command` run in `chain`, that of a page's call which begins with
+    /// it, in the next batch.
+    pub(crate) fn queue_call(
+        &mut self,
+        to: Address,
+        command: Box<dyn AnyCommand>,
+        chain: &Arc<Chain>,
+    ) {
+        let step = StepId::new();
+        self.called.works.push(Work::new(chain, step));
+        let window = self.window_of(to);
+        self.note_sent(&Sending {
+            to,
+            command: &*command,
+            by: chain.origin(),
+            via: Via::App,
+            window,
+            edit: None,
+            opened: false,
+        });
+        self.input.push_back(vec![Queued {
+            window,
+            joins: Some(step),
+            ..Queued::new(to, command, Arc::clone(chain))
+        }]);
+    }
+
+    /// The undo step that the call of `chain` left, if it left one, names
+    /// `by` as whose it is.
+    pub(crate) fn name_step(&mut self, chain: &Arc<Chain>, by: &str) {
+        let Some(step) = self.called.of(chain).map(|work| work.step) else { return };
+        if let Some(step) = self.step_mut(step) {
+            step.by = Some(by.to_owned());
+        }
+    }
+
     /// Has a task of `owner`'s in `chain`, a client's, make the answer of a
     /// query it asked, which `land` takes.
     pub(crate) fn answer_later<O: Send + 'static>(

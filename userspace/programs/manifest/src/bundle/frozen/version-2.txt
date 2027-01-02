@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 The Dukovo contributors
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 ActionName {"pattern":"^[a-z0-9-]{1,32}(\\.[a-z0-9-]{1,32}){0,3}$","type":"string"}
+AddedLaunchers {"additionalProperties":false,"properties":{"arguments":{"items":{"$ref":"#/$defs/Argument"},"type":"array"},"program":{"type":"string"}},"required":["program","arguments"],"type":"object"}
 Argument {"type":"string"}
 AtSignIn {"additionalProperties":false,"properties":{"arguments":{"items":{"$ref":"#/$defs/Argument"},"type":"array"},"launcher":{"anyOf":[{"$ref":"#/$defs/LauncherId"},{"type":"null"}]}},"type":"object"}
 BundlePath {"pattern":"^[^/\\\\][^\\\\]*$","type":"string"}
@@ -8,7 +9,7 @@ Choice {"additionalProperties":false,"properties":{"id":{"$ref":"#/$defs/Setting
 Data {"additionalProperties":false,"properties":{"cache":{"default":false,"type":"boolean"},"data":{"default":false,"type":"boolean"},"settings":{"default":false,"type":"boolean"},"skip_in_backup":{"items":{"$ref":"#/$defs/BundlePath"},"type":"array"}},"type":"object"}
 Detail {"pattern":"^[^\\n\\r]{1,200}$","type":"string"}
 Ending {"pattern":"^[a-z0-9+_#-]+(\\.[a-z0-9+_#-]+)*$","type":"string"}
-Entries {"additionalProperties":false,"properties":{"file_actions":{"items":{"$ref":"#/$defs/FileAction"},"type":"array"},"fonts":{"anyOf":[{"$ref":"#/$defs/Fonts"},{"type":"null"}]},"launchers":{"items":{"$ref":"#/$defs/Launcher"},"type":"array"},"notices":{"items":{"$ref":"#/$defs/Notice"},"type":"array"},"opens":{"items":{"$ref":"#/$defs/Opens"},"type":"array"},"search":{"anyOf":[{"$ref":"#/$defs/Search"},{"type":"null"}]},"settings":{"items":{"$ref":"#/$defs/SettingsPage"},"type":"array"},"shortcuts":{"items":{"$ref":"#/$defs/Shortcut"},"type":"array"},"start":{"anyOf":[{"$ref":"#/$defs/AtSignIn"},{"type":"null"}]},"types":{"items":{"$ref":"#/$defs/OwnType"},"type":"array"}},"type":"object"}
+Entries {"additionalProperties":false,"properties":{"added_launchers":{"anyOf":[{"$ref":"#/$defs/AddedLaunchers"},{"type":"null"}]},"file_actions":{"items":{"$ref":"#/$defs/FileAction"},"type":"array"},"fonts":{"anyOf":[{"$ref":"#/$defs/Fonts"},{"type":"null"}]},"launchers":{"items":{"$ref":"#/$defs/Launcher"},"type":"array"},"notices":{"items":{"$ref":"#/$defs/Notice"},"type":"array"},"opens":{"items":{"$ref":"#/$defs/Opens"},"type":"array"},"search":{"anyOf":[{"$ref":"#/$defs/Search"},{"type":"null"}]},"settings":{"items":{"$ref":"#/$defs/SettingsPage"},"type":"array"},"shortcuts":{"items":{"$ref":"#/$defs/Shortcut"},"type":"array"},"start":{"anyOf":[{"$ref":"#/$defs/AtSignIn"},{"type":"null"}]},"types":{"items":{"$ref":"#/$defs/OwnType"},"type":"array"}},"type":"object"}
 FileAction {"additionalProperties":false,"properties":{"arguments":{"items":{"$ref":"#/$defs/Argument"},"type":"array"},"id":{"$ref":"#/$defs/SettingId"},"launcher":{"anyOf":[{"$ref":"#/$defs/LauncherId"},{"type":"null"}]},"name":{"$ref":"#/$defs/LauncherName"},"types":{"items":{"$ref":"#/$defs/Opened"},"type":"array"}},"required":["id","name","types"],"type":"object"}
 Fonts {"additionalProperties":false,"properties":{"folder":{"$ref":"#/$defs/BundlePath"}},"required":["folder"],"type":"object"}
 Keys {"pattern":"^((Ctrl|Alt|Super)\\+)(Shift\\+|Ctrl\\+|Alt\\+|Super\\+)*([A-Z0-9]|F([1-9]|1[0-9]|2[0-4])|Space|Print)$","type":"string"}

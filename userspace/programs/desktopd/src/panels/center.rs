@@ -24,7 +24,7 @@ use notifications::{Change, Request, Switch};
 
 use self::notes::{NoteCommand, Row, card, rows, sign};
 use super::lay::{self, Over, ROOM};
-use super::{EDGE, over, points};
+use super::{EDGE, over, points, super_menu};
 use crate::desk::Desk;
 use crate::look::{Face, Ground, Stroke, Way, arrow, aside, ground, plate, strokes, words};
 use crate::notes::{Notes, NotesCommand};
@@ -72,19 +72,19 @@ pub(super) fn toggle<T: Component>(
     desk: &Shared<Desk>,
     cx: &mut Cx<T>,
 ) {
-    let (open, closed) = {
-        let notes = notes.get();
-        (notes.center(), notes.just_closed())
-    };
-    if let Some(window) = open {
-        cx.send(notes, NotesCommand::CenterClosed(window));
-        cx.close_window_id(window);
-        return;
-    }
     // The press that closed it does not open it again.
-    if !closed {
+    let closed = notes.get().just_closed();
+    if !close(notes, cx) && !closed {
         open_on(screen, notes, quick, desk, cx);
     }
+}
+
+/// Closes the center, and returns whether it was open.
+pub(super) fn close<T: Component>(notes: &Shared<Notes>, cx: &mut Cx<T>) -> bool {
+    let Some(window) = notes.get().center() else { return false };
+    cx.send(notes, NotesCommand::CenterClosed(window));
+    cx.close_window_id(window);
+    true
 }
 
 /// Opens the center on `screen` at `list` of its quick settings.
@@ -103,6 +103,8 @@ pub(super) fn open_at<T: Component>(
     cx.send(quick, QuickCommand::Unfold(Some(list)));
 }
 
+/// Opens the center, in place of the Super menu if that is open: a key opens
+/// one while the other has the keyboard, and the person is done with that.
 fn open_on<T: Component>(
     screen: ScreenId,
     notes: &Shared<Notes>,
@@ -110,6 +112,7 @@ fn open_on<T: Component>(
     desk: &Shared<Desk>,
     cx: &mut Cx<T>,
 ) {
+    super_menu::close(desk, cx);
     let mut center = Center {
         notes: notes.clone(),
         quick: quick.clone(),

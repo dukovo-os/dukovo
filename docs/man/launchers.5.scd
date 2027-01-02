@@ -196,6 +196,16 @@ developer's folder (*bundle*(1), DEVELOPING). The menus mark these with a
 wrench on the icon, *(developing)* behind the name, or *(package)* behind
 that of a package that somebody else made, and the folder under it.
 
+# WHAT AN APP ADDS
+
+An app whose manifest has *entries.added_launchers* can add launchers while it
+runs, as a browser does for each web app, once the person agrees to each on a
+card (*dukovo-launchers*(7), ADR 1408). Such a launcher has an *id* of at most
+64 characters, a *name*, a *summary* and a picture, and none of the other
+keys. It starts the program that the manifest names for all of them. It is the
+person's alone, and they remove it without the app: in its menu in the Super
+menu, or on the page *Added by you* of *settings*(1).
+
 # YOUR OWN
 
 A file _NAME.json_ in _~/.local/share/launchers_ is a launcher of yours: a
@@ -256,4 +266,4 @@ whole. The system's log says which and why.
 # SEE ALSO
 
 *authd*(8), *bundle*(1), *bundled*(8), *desktop*(1), *desktopd*(8),
-*manifest.json*(5), *sessiond*(8), *terminal*(1), *windowd*(1)
+*dukovo-launchers*(7), *manifest.json*(5), *sessiond*(8), *terminal*(1), *windowd*(1)

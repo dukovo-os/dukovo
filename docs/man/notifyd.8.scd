@@ -182,7 +182,7 @@ A connection that asks *{"ask":"answers"}* stays open, takes any number of
 requests, and is told of what people do with its sender's notifications:
 
 ```
-{"answer":{"id":7,"key":"copy","action":"open"}}
+{"answer":{"id":7,"key":"copy","action":"open","activation":"b2f1"}}
 {"answer":{"id":8,"reply":"On my way"}}
 {"closed":{"id":9}}
 ```
@@ -192,6 +192,11 @@ program of their name sent, with the *account* and *session* of who
 answered, and another program of those its own process sent. Where no such
 connection is open, an answer to an app or to the system waits 30 seconds
 for one, in which the desktop starts the app.
+
+*activation* comes with a press where the app runs already. It is an
+activation token (*xdg-activation-v1*): a window that the app names it for
+comes in front with the keyboard, once and within 30 seconds, unless the
+person went on to another program (*windowd*(1)).
 
 # THE DESKTOP
 

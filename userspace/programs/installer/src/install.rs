@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 use system_release::list::Release;
 
 use crate::answers::{Answers, Change, Format, Layout, Role};
+use crate::bundles::Coming;
 use crate::copy;
 use crate::disks;
 use crate::features;
@@ -163,7 +164,8 @@ pub fn install(
     // The live system is the release copied: what it lacks, the new
     // system would too, and this is the last moment nothing is written.
     features::check(answers, Path::new("/system"))?;
-    let planned = plan_disks(answers, source)?;
+    let coming = Coming::find(answers, &source.release, &source.repo)?;
+    let planned = plan_disks(answers, source, coming.room())?;
     fs::create_dir_all(WORK).map_err(|err| format!("making {WORK}: {err}"))?;
     shrink(&planned, log)?;
     let parts = partition(&planned, disk, log)?;
@@ -171,7 +173,7 @@ pub fn install(
     let root = Path::new(WORK).join("root");
     mount(&parts.root, &root, &["-t", "btrfs", "-o", "compress"], log)?;
     let done = mirror(&parts, &root, log)
-        .and_then(|()| fill_root(answers, source, &parts, &root, speech, log));
+        .and_then(|()| fill_root(answers, (source, &coming), &parts, &root, speech, log));
     // The root is unmounted whatever happened, so that its writes reach
     // the disk and the installer can run again.
     let unmounted = run_when_free(log, "umount", &[&path(&root)]);
@@ -211,11 +213,12 @@ fn secure_boot_by(
 /// Works out the change of each disk the answers' layout touches (ADR
 /// 0311), and checks it against the disk as it is now: each a whole disk
 /// that is not the stick, each change fitting, the root on a GPT and big
-/// enough for the release and room to spare.
-fn plan_disks(answers: &Answers, source: &Source) -> Result<Vec<Planned>, String> {
+/// enough for the release, `room` more for the bundles that come with it,
+/// and room to spare.
+fn plan_disks(answers: &Answers, source: &Source, room: u64) -> Result<Vec<Planned>, String> {
     let target =
         machine::read_disk(answers.target()).map_err(|why| format!("disk.target: {why}"))?;
-    let root_bytes = source.release.bytes() + plan::ROOM;
+    let root_bytes = source.release.bytes() + room + plan::ROOM;
     let swap_gib = answers.disk.swap_gib;
     let changes = match answers.disk.layout {
         Layout::Guided => vec![plan::guided(&target, swap_gib)?],
@@ -401,11 +404,11 @@ fn mirror(parts: &Parts, root: &Path, log: &mut Log) -> Result<(), String> {
     Ok(())
 }
 
-/// Fills the mounted root: subvolumes, the system, settings, GRUB, and
-/// the saved answers and log.
+/// Fills the mounted root: subvolumes, the system and the bundles that come
+/// with it, settings, GRUB, and the saved answers and log.
 fn fill_root(
     answers: &Answers,
-    source: &Source,
+    (source, coming): (&Source, &Coming),
     parts: &Parts,
     root: &Path,
     speech: bool,
@@ -415,7 +418,7 @@ fn fill_root(
     for name in SUBVOLUMES.iter().chain(&["@system.new"]) {
         log.run("subvolume", &["create", &path(&root.join(name))])?;
     }
-    copy_system(source, root, log)?;
+    copy_system(source, coming, root, log)?;
     log.step(Step::Settings);
     let target = Target {
         slot: &root.join("@system.a"),
@@ -433,11 +436,13 @@ fn fill_root(
 }
 
 /// Copies the release into `@system.new`, checking every file, then
-/// keeps it as the read-only slot `@system.a`.
-fn copy_system(source: &Source, root: &Path, log: &mut Log) -> Result<(), String> {
+/// keeps it as the read-only slot `@system.a`; then the files of the
+/// bundles that come with it, `coming`, into its state.
+fn copy_system(source: &Source, coming: &Coming, root: &Path, log: &mut Log) -> Result<(), String> {
     log.step(Step::Copy);
     let new = root.join("@system.new");
-    let total = source.release.bytes();
+    let system = source.release.bytes();
+    let total = system + coming.bytes();
     let copied =
         copy::release(&source.repo, &source.release, &new, &mut |done| log.copied(done, total))?;
     log.note(&format!(
@@ -446,7 +451,8 @@ fn copy_system(source: &Source, root: &Path, log: &mut Log) -> Result<(), String
         copied.bytes >> 20
     ));
     log.run("subvolume", &["snapshot", "-r", &path(&new), &path(&root.join("@system.a"))])?;
-    run_when_free(log, "subvolume", &["delete", &path(&new)])
+    run_when_free(log, "subvolume", &["delete", &path(&new)])?;
+    coming.copy(&root.join("@state"), log, &mut |log, done| log.copied(system + done, total))
 }
 
 /// Puts the boot loaders on each disk that starts the system

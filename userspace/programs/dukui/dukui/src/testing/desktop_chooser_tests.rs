@@ -29,6 +29,7 @@ enum Cmd {
     Open,
     Save,
     Folder,
+    Upload,
     Answered(Option<FileRef>),
 }
 
@@ -38,6 +39,7 @@ impl Commands for Cmd {
             Cmd::Open => "editor.open",
             Cmd::Save => "editor.save",
             Cmd::Folder => "editor.folder",
+            Cmd::Upload => "editor.upload",
             Cmd::Answered(_) => "editor.answered",
         }
     }
@@ -61,7 +63,7 @@ impl Component for Editor {
     type Command = Cmd;
 
     fn view(&self) -> Element<Cmd> {
-        col![button(Cmd::Open), button(Cmd::Save), button(Cmd::Folder)]
+        col![button(Cmd::Open), button(Cmd::Save), button(Cmd::Folder), button(Cmd::Upload)]
     }
 
     fn run(&mut self, command: Cmd, cx: &mut Cx<Editor>) {
@@ -80,6 +82,7 @@ impl Component for Editor {
                 cx.save_file(request, Cmd::Answered);
             }
             Cmd::Folder => cx.choose_folder(FolderRequest::new(), Cmd::Answered),
+            Cmd::Upload => cx.choose_folder(FolderRequest::new().read_only(), Cmd::Answered),
             Cmd::Answered(file) => {
                 let place = file.as_ref().map(FileRef::place);
                 self.file = file;
@@ -160,6 +163,9 @@ fn the_desktops_chooser_opens_over_the_window_and_its_answer_is_the_apps() {
     docd.choose(Ok(Vec::new()));
     assert_eq!(answer(&mut app), None, "the person closed it");
     assert_eq!(asked(&mut app, &docd, "editor.folder").how, How::Folder);
+    docd.choose(Ok(Vec::new()));
+    assert_eq!(answer(&mut app), None);
+    assert_eq!(asked(&mut app, &docd, "editor.upload").how, How::FolderToRead);
 }
 
 /// A window with a dialog in which the person is asked for a file, as Save

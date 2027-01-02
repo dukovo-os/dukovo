@@ -66,7 +66,7 @@ use super::windows::AppAsk;
 use super::{Common, WindowHost};
 use crate::access::{Action, Politeness};
 use crate::access_keys;
-use crate::command::{AnyCommand, ErasedMake};
+use crate::command::{AnyCommand, ErasedMake, Route};
 use crate::document::EditKind;
 use crate::element::{Act, Kind, Node};
 use crate::holders::{Holders, component_in};
@@ -276,12 +276,37 @@ impl WindowHost {
             self.held_key(app, key, code);
             return;
         }
-        if self.tree.focus_captures(code) {
+        if self.tree.focus_captures(key) {
             if !stray {
                 self.captured_key(app, key, code);
             }
             return;
         }
+        self.key_of_window(app, key, code);
+    }
+
+    /// Does with `key` what the window does with one that the widget numbered
+    /// `serial` captured and had no use for, if that has the focus still.
+    pub(super) fn key_back<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        serial: u64,
+        key: &PlatformKey,
+    ) {
+        if self.tree.focused_serial() == Some(serial) {
+            let key = PlatformKey { window: self.id, ..key.clone() };
+            self.key_of_window(app, &key, KeyCode::from_evdev(key.code));
+        }
+    }
+
+    /// Sends `key`, which no widget captured, on its way through the window.
+    fn key_of_window<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        key: &PlatformKey,
+        code: KeyCode,
+    ) {
+        let escape = key.pressed && key.key == Key::Named(Named::Escape);
         let alt =
             self.keys.down.contains(KeyCode::AltLeft) || self.keys.down.contains(KeyCode::AltRight);
         let mut paths: Vec<Vec<usize>> =
@@ -432,6 +457,12 @@ impl WindowHost {
     fn captured_key<P: Platform>(&mut self, app: &mut Common<P>, key: &PlatformKey, code: KeyCode) {
         self.keys.alt_alone = false;
         if self.keys.is_spent(key, code, self.front(true)) {
+            return;
+        }
+        // An accent waits for its letter, which only a text field has a use
+        // for.
+        if self.dead_key(app, key) || self.composition_escaped(app, key) {
+            self.keys.taken.push(code);
             return;
         }
         let event = Event::from_platform_key(key, self.keys.down.clone());
@@ -1311,6 +1342,8 @@ pub(super) fn held_by(node: &Node, path: &[usize], into: &mut Vec<(Vec<usize>, A
         Kind::Widget(kind) => kind.command(),
         Kind::Empty | Kind::Part(_) => None,
     };
+    // A button of a standard command is no offer of it, but sends one.
+    let own = own.filter(|act| act.route != Route::Standard);
     for act in own.into_iter().chain(&node.offers) {
         into.push((path.to_vec(), act.clone()));
     }

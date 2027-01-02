@@ -164,6 +164,26 @@ fn escape_closes_the_center() {
 }
 
 #[test]
+fn a_key_that_opens_the_super_menu_closes_the_center_and_the_other_way_round() {
+    let mut stage = Stage::new(&[]);
+    center(&mut stage);
+    stage.key(ShellKeyKind::Menu, 0);
+    assert_eq!(stage.open(), 3);
+    stage.app.window(2);
+    stage.app.find(Role::SearchField, "Search");
+    // Longer than one press of the bell takes.
+    stage.app.advance(Duration::from_secs(1));
+    center(&mut stage);
+    assert_eq!(stage.open(), 3);
+    stage.app.find(Role::Label, "No new notifications");
+    // Neither is taken for open still.
+    stage.key(ShellKeyKind::Center, 0);
+    assert_eq!(stage.open(), 2);
+    stage.key(ShellKeyKind::Menu, 0);
+    assert_eq!(stage.open(), 3);
+}
+
+#[test]
 fn the_bell_says_how_many_were_not_seen_and_opens_the_center() {
     let mut stage = Stage::new(&[]);
     drawn(&mut stage);
@@ -470,6 +490,32 @@ fn the_choice_of_the_first_one_is_sent_and_the_question_goes() {
     }
 }
 
+/// The window server gives the token that the desktop asks for at a press on a
+/// notification. Returns the launcher that the desktop named.
+fn gives_a_token(stage: &mut Stage) -> String {
+    let asks = stage.asked();
+    let [ShellRequest::OpenHere { token, launcher }] = &asks[..] else { panic!("{asks:?}") };
+    let activation = "b1".to_owned();
+    stage.app.tell_shell(ShellEvent::OpensFor { token: *token, pressed: true, activation });
+    launcher.clone()
+}
+
+#[test]
+fn an_app_hears_of_a_press_with_the_token_that_brings_its_window_in_front() {
+    let mut stage = Stage::new(&[]);
+    let notifyd = linked(&mut stage);
+    let theme = Notification { open: Some("show".into()), ..note(3, "settings", "Hello", "") };
+    tell_on(&mut stage, 1, Told::Notification(Box::new(theme)));
+    stage.app.settle();
+    stage.asked();
+    stage.app.window(2);
+    stage.app.click(Role::Button, "Settings: Hello");
+    assert_eq!(gives_a_token(&mut stage), "", "its name is no proof of whose window it is");
+    let press =
+        Request::Press { id: 3, action: Some("show".into()), activation: Some("b1".into()) };
+    assert_eq!(asked(&mut stage, &notifyd).last(), Some(&press));
+}
+
 #[test]
 fn the_menu_of_a_notification_does_what_it_says() {
     let banner = "Music: Today's mix is ready. Yesterday you heard 12 songs.";
@@ -484,13 +530,19 @@ fn the_menu_of_a_notification_does_what_it_says() {
         stage.app.settle();
         stage.app.window(2);
         stage.app.right_click(Role::Button, banner);
+        stage.asked();
         stage.app.click(role, line);
         stage.app.settle();
+        if line == "Play it" {
+            gives_a_token(&mut stage);
+        }
         asked(&mut stage, &notifyd)
     };
+    let activation = Some("b1".into());
+    let played = Request::Press { id: 2, action: Some("play".into()), activation };
     let quietly = crate::notes::choose(Group::Program("music".into()), Show::Center);
     for (role, line, request) in [
-        (Role::MenuItem, "Play it", Request::Press { id: 2, action: Some("play".into()) }),
+        (Role::MenuItem, "Play it", played),
         (Role::RadioMenuItem, "Quietly, in the center only", quietly),
         (Role::MenuItem, "Remove", Request::Clear { ids: vec![2] }),
         (Role::MenuItem, "Remove all from this app", Request::Clear { ids: vec![2, 1] }),

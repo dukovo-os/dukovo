@@ -388,14 +388,20 @@ pub fn poses() -> Outcome {
     Ok(())
 }
 
+/// Has an app say its lines in a file of its own data from now on, which
+/// [`relays`] passes on.
+pub fn say_in_own_data() -> Outcome {
+    let its_data = std::env::var_os("HOME").ok_or("HOME is not set")?;
+    let said = Path::new(&its_data).join(SAID);
+    let said = File::options().append(true).create(true).open(&said).map_err(failed(SAID))?;
+    say_in(said)
+}
+
 /// The app `notes`: it proposes a shortcut and says what it is told of it.
 /// One that `only_proposes` ends once the person answered. One that runs
 /// on ends when the key is pressed a second time, or with the desktop.
 pub fn app(only_proposes: bool) -> Outcome {
-    let its_data = std::env::var_os("HOME").ok_or("HOME is not set")?;
-    let said = Path::new(&its_data).join(SAID);
-    let said = File::options().append(true).create(true).open(&said).map_err(failed(SAID))?;
-    say_in(said)?;
+    say_in_own_data()?;
     write(&format!("runs as process {}", std::process::id()));
     let mut client = Client::of_environment()?;
     let shortcuts = client.proposes_shortcuts()?;

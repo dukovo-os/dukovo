@@ -440,6 +440,11 @@ impl Project {
             let origin = Origin::Bundle("app.keywords".into());
             ("launchers".to_owned(), json!([launcher]), origin)
         });
+        let added = bundle.added_launchers.clone().map(|mut added| {
+            added.insert("program".into(), json!(self.program()));
+            let origin = Origin::Bundle("added_launchers".into());
+            ("added_launchers".to_owned(), Json::Object(added), origin)
+        });
         let fonts = bundle.fonts.as_ref().map(|folder| {
             let origin = Origin::Bundle("fonts".into());
             ("fonts".to_owned(), json!({ "folder": folder }), origin)
@@ -470,6 +475,7 @@ impl Project {
         let entries: Vec<_> = launcher
             .into_iter()
             .chain(opening)
+            .chain(added)
             .chain(pages)
             .chain(adds)
             .chain(keys)
@@ -1388,6 +1394,17 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn what_starts_the_launchers_that_it_adds_is_its_own_program() {
+        let folder = scratch("added");
+        let added = "[added_launchers]\narguments = [\"--open={id}\"]\n";
+        let manifest = parsed(&counter(&folder.0, added).unwrap());
+        let added = manifest.added_launchers().unwrap();
+        assert_eq!(added.program, "counter");
+        assert_eq!(added.arguments_of("maps"), ["--open=maps"]);
+        assert!(parsed(&counter(&folder.0, "").unwrap()).added_launchers().is_none());
+    }
+
+    #[test]
     fn an_app_is_found_by_its_keywords_at_the_launcher_it_has_anyway() {
         let folder = scratch("keywords");
         let project = counter(&folder.0, "[app]\nkeywords = [\"tally\", \"add up\"]\n").unwrap();
@@ -1409,6 +1426,7 @@ pub(crate) mod tests {
             ("support = \"nobody\"\n", 5),
             ("opens = [{ types = [\"text/csv\"], role = \"read\" }]\n", 5),
             ("types = [{ type = \"csv\", words = \"Table\", endings = [\"csv\"] }]\n", 5),
+            ("[added_launchers]\narguments = [\"--new\"]\n", 5),
         ] {
             let error = counter(&folder.0, more).unwrap().manifest(&defaults()).unwrap_err();
             let at = format!("{}:{line}: ", folder.0.join(bundle::FILE).display());

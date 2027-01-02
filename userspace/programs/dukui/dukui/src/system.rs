@@ -382,6 +382,10 @@ pub fn supports(feature: Feature) -> bool {
     if let Some(value) = TEST_ANSWERS.with(|answers| answers.borrow().0.get(&feature).copied()) {
         return value;
     }
+    if feature == Feature::WebView {
+        // It comes and goes with its bundle, so it is looked for each time.
+        return crate::web::engine::is_there();
+    }
     REPORTED.read().unwrap_or_else(PoisonError::into_inner).get(feature)
 }
 

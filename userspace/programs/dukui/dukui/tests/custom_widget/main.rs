@@ -103,7 +103,7 @@ impl Component for Reviews {
     fn view(&self) -> Element<ReviewCommand> {
         let review = self.shown;
         let stars = self.stars[review as usize];
-        let badged = Badged { count: 2, _commands: std::marker::PhantomData };
+        let badged = Badged::<ReviewCommand> { count: 2, _commands: std::marker::PhantomData };
         col![
             rating(stars, |stars| ReviewCommand::Rate { review, stars }),
             BadgedWidget::element_with(badged, [button(ReviewCommand::Next).into_element()]),

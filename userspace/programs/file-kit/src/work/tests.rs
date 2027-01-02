@@ -12,6 +12,7 @@ use file_work::ask::{
 };
 use file_work::plan::{Act, Item, Moment};
 use file_work::said::{Checked, Ended, Group, How, Left, Progress, Why};
+use file_work::sign_in::{SignIn, Signing};
 
 use super::jobs::progress;
 use super::played::{Played, begin, finish};
@@ -83,6 +84,27 @@ fn a_chooser_waits_for_what_it_is_to_show_and_hears_when_nobody_waits() {
     assert_eq!(waits.wait(Duration::from_secs(20)), Some(asked));
     let mut waits = waits.with_end();
     played.answer(id, Answer::App(apps::Answer::Refused(Refused::NotAllowed)));
+    assert_eq!(next(&mut waits), None);
+}
+
+#[test]
+fn the_window_of_a_sign_in_waits_for_where_it_is() {
+    let mut played = Played::new();
+    let docd = played.docd();
+    let mut waits = docd.signing(3);
+    played.accept();
+    let sign_in = SignIn {
+        address: "https://accounts.example/".into(),
+        callback: "org.draw:/back".into(),
+        private: false,
+        window: "cards".into(),
+    };
+    let signing = Signing { sign_in, app: Some("org.draw".into()) };
+    let id = played.asked_for(&Ask::Manage(Manage::Signing { sign_in: 3 }));
+    played.answer(id, Answer::App(apps::Answer::Signing(Box::new(signing.clone()))));
+    assert_eq!(waits.wait(Duration::from_secs(20)), Some(signing));
+    let mut waits = waits.with_end();
+    played.answer(id, Answer::App(apps::Answer::Ok));
     assert_eq!(next(&mut waits), None);
 }
 

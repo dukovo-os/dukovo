@@ -226,7 +226,9 @@ impl Atlas {
         }
         let pane = self.used();
         match &chooser.how {
-            How::Folder => self.folder_to_give().is_none().then(|| t!("atlas-chooser-no-folder")),
+            How::Folder | How::FolderToRead => {
+                self.folder_to_give().is_none().then(|| t!("atlas-chooser-no-folder"))
+            }
             How::One | How::Many => {
                 let chosen = pane.chosen_items();
                 if chosen.is_empty() || pane.rows().is_none() {
@@ -275,7 +277,7 @@ impl Atlas {
         let choice = chooser.choice;
         let Some(chooser) = self.chooser.as_deref() else { return };
         let look: Box<dyn FnOnce() -> Found + Send> = match &chooser.how {
-            How::Folder => {
+            How::Folder | How::FolderToRead => {
                 let Some(folder) = self.folder_to_give() else { return };
                 Box::new(move || files(&[folder]))
             }

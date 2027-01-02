@@ -18,6 +18,7 @@ use file_work::ask::{Answer, Ask, Back, Items, Row, Say, Trashed};
 use file_work::inside::{self, Nothing};
 use file_work::is_in;
 use file_work::said::{Clash, Entry, Group, Left, Why};
+use file_work::sign_in::Signing;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
 
@@ -51,6 +52,7 @@ pub(super) enum Sink {
     Back(UnboundedSender<Back>),
     App(Parts, oneshot::Sender<Result<apps::Answer, Failure>>),
     Choosing(UnboundedSender<Choosing>),
+    Signing(UnboundedSender<Signing>),
     Starts(UnboundedSender<Starts>),
     Recents(UnboundedSender<()>),
     Inside(Box<Gathering>),
@@ -203,6 +205,12 @@ impl Client {
     pub(super) fn choosing(&self, chooser: u64) -> Told<Choosing> {
         let (sender, answers) = unbounded_channel();
         let id = self.request(Ask::Manage(Manage::Choosing { chooser }), Sink::Choosing(sender));
+        Told { answers, dropped: Some(self.dropped(id)) }
+    }
+
+    pub(super) fn signing(&self, sign_in: u64) -> Told<Signing> {
+        let (sender, answers) = unbounded_channel();
+        let id = self.request(Ask::Manage(Manage::Signing { sign_in }), Sink::Signing(sender));
         Told { answers, dropped: Some(self.dropped(id)) }
     }
 
@@ -363,6 +371,7 @@ impl Sink {
             Sink::Jobs(..)
             | Sink::Back(_)
             | Sink::Choosing(_)
+            | Sink::Signing(_)
             | Sink::Starts(_)
             | Sink::Recents(_) => {}
         }
@@ -420,17 +429,23 @@ impl Sink {
             (Sink::Inside(gathering), Answer::Inside(answer)) => {
                 return gathering.take(answer, beside).map(|more| Sink::Inside(Box::new(more)));
             }
-            // Anything else than what to choose says that nobody waits.
+            // Anything else than what to choose, or where to sign in, says that
+            // nobody waits.
             (Sink::Choosing(to), Answer::App(apps::Answer::Choosing(choosing))) => {
                 let _ = to.send(*choosing);
                 return Some(Sink::Choosing(to));
             }
-            (Sink::Choosing(_), Answer::App(_)) => {}
+            (Sink::Signing(to), Answer::App(apps::Answer::Signing(signing))) => {
+                let _ = to.send(*signing);
+                return Some(Sink::Signing(to));
+            }
+            (Sink::Choosing(_) | Sink::Signing(_), Answer::App(_)) => {}
             (Sink::Starts(to), Answer::App(answer)) => {
                 let starts = match answer {
                     apps::Answer::Start(start) => Starts::App(start),
                     apps::Answer::Which(which) => Starts::Which(which),
                     apps::Answer::Chooser(chooser) => Starts::Chooser(chooser),
+                    apps::Answer::SignIn(sign_in) => Starts::SignIn(sign_in),
                     apps::Answer::Show { path, by } => Starts::Show { path, by },
                     apps::Answer::Recents => Starts::Recents,
                     // It is asked for again with the next docd.

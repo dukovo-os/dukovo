@@ -203,10 +203,13 @@ fn an_app_that_does_not_listen_is_started_at_the_press() {
     };
     came(&mut notes, sent);
     let plan = notes.plan(1, None, &apps, &[]).unwrap();
-    assert_eq!(plan.request, Some(Request::Press { id: 1, action: Some("show".into()) }));
-    assert_eq!(plan.start.as_deref(), Some("a.b/main"));
+    let action = Some("show".into());
+    assert_eq!(plan.request, Some(Request::Press { id: 1, action, activation: None }));
+    assert_eq!((plan.start.as_deref(), plan.comes), (Some("a.b/main"), false));
+    // One that hears of it brings its own window in front.
     hear(&mut notes, Told::Listening(vec!["a.b".into()]));
-    assert_eq!(notes.plan(1, None, &apps, &[]).unwrap().start, None);
+    let plan = notes.plan(1, None, &apps, &[]).unwrap();
+    assert_eq!((plan.start, plan.comes), (None, true));
 }
 
 #[test]
