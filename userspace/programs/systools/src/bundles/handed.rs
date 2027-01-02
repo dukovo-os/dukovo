@@ -16,21 +16,30 @@
 //! connection to the next one, which answers them. When none takes it, the
 //! runner lets it go, and the calls fail.
 //!
+//! On the same connection docd says which folders the app is to have in place
+//! ([`super::in_place`], ADR 1471), and which were taken back from it. Each of
+//! its lines is done before the next, and one that comes while a folder is
+//! looked through ends that. The next docd hears from the runner which folders
+//! are in place, as the person may have taken one back while there was none.
+//!
 //! When an app finds nothing at `/documents`, the runner has said why on the
 //! standard error.
 
+use std::collections::VecDeque;
 use std::fs::File;
-use std::io::{self, Read};
-use std::os::fd::AsFd;
+use std::io;
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use file_work::allow::socket;
-use file_work::apps::{Answer as Said, Manage, Refused};
+use file_work::apps::{Answer as Said, Manage, NotInPlace, Refused};
 use file_work::ask::{Answer, Answered, Ask, Asked, Hello, VERSION};
 use file_work::wire::{self, Reader};
 use sysapi::poll::{self, PollFd};
+
+use super::in_place::Places;
 
 /// Where the app finds the files, below the root of its view.
 #[cfg_attr(not(target_os = "radix"), allow(dead_code))]
@@ -46,6 +55,12 @@ const FINDS_WITHIN: Duration = Duration::from_secs(60);
 
 /// How long the runner waits between two tries.
 const TRIES_EVERY: Duration = Duration::from_millis(250);
+
+/// How long a folder is looked through at the most: the person waits for it.
+const SEARCHES_FOR: Duration = Duration::from_secs(30);
+
+/// The number of what docd is told that it did not ask by one.
+const TOLD: u32 = 2;
 
 /// How a connection to docd's socket is made.
 type Connect = Box<dyn Fn() -> io::Result<UnixStream> + Send>;
@@ -64,6 +79,8 @@ pub struct Handed {
 struct Docd {
     stream: UnixStream,
     said: Reader,
+    /// What it said that was not done yet, with the descriptors beside it.
+    waits: VecDeque<(Said, Vec<OwnedFd>)>,
 }
 
 /// Follows a run until this is dropped.
@@ -97,7 +114,7 @@ impl std::fmt::Display for Not {
 impl Docd {
     /// Greets the docd at the other end of `stream`.
     fn greet(stream: UnixStream) -> io::Result<Docd> {
-        let mut docd = Docd { stream, said: Reader::default() };
+        let mut docd = Docd { stream, said: Reader::default(), waits: VecDeque::new() };
         docd.write(&Hello { version: VERSION }, None)?;
         let hello: Hello = docd.read(Instant::now() + PATIENCE)?;
         if hello.version == VERSION {
@@ -141,6 +158,40 @@ impl Docd {
             other => Err(io::Error::other(format!("docd said {other:?}")).into()),
         }
     }
+
+    /// Takes in what it says, and whether more can come.
+    fn hear(&mut self) -> io::Result<bool> {
+        let more = self.said.receive(&self.stream)?;
+        self.take_in()?;
+        Ok(more)
+    }
+
+    /// Takes what came with the answer before as what it says now.
+    fn take_in(&mut self) -> io::Result<()> {
+        while let Some(line) = self.said.line()? {
+            let Answered { answer, .. }: Answered = serde_json::from_slice(line)?;
+            let beside = self.said.beside(answer.beside())?;
+            if let Answer::App(said) = answer {
+                self.waits.push_back((said, beside));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether it waits for something other than what is being done.
+    fn says_more(&self) -> bool {
+        !self.waits.is_empty() || poll::wait_readable(&self.stream, Duration::ZERO).unwrap_or(true)
+    }
+
+    /// Tells it what came of what it asked by `number`.
+    fn tell(&self, number: u64, done: Result<(), NotInPlace>) -> io::Result<()> {
+        self.says(Manage::InPlace { number, refused: done.err() })
+    }
+
+    /// Says `what`, which it does not answer.
+    fn says(&self, what: Manage) -> io::Result<()> {
+        self.write(&Asked { id: TOLD, ask: Ask::Manage(what) }, None)
+    }
 }
 
 impl Handed {
@@ -172,12 +223,13 @@ impl Handed {
     }
 
     /// Follows docd from now on for as long as what this returns is there,
-    /// for the app whose first process is `process`.
+    /// for the app whose first process is `process`. `places` has its folders
+    /// in place, if it may have any.
     #[cfg_attr(not(target_os = "radix"), allow(dead_code))]
-    pub fn follow(self, process: u64) -> Following {
+    pub fn follow(self, process: u64, places: Option<Places>) -> Following {
         let following = UnixStream::pair().and_then(|(ours, run)| {
             let thread = std::thread::Builder::new().name("documents".into());
-            Ok((ours, thread.spawn(move || self.follows(process, &run))?))
+            Ok((ours, thread.spawn(move || self.follows(process, places, &run))?))
         });
         if let Err(why) = &following {
             eprintln!("bundle: the app loses its files if docd ends: {why}");
@@ -185,26 +237,73 @@ impl Handed {
         Following(following.ok())
     }
 
-    fn follows(mut self, process: u64, run: &UnixStream) {
+    fn follows(mut self, process: u64, mut places: Option<Places>, run: &UnixStream) {
         loop {
-            // docd says nothing more on it: what comes is its end.
-            let mut byte = [0];
-            loop {
-                if ends(Some(&self.docd.stream), run, None) {
-                    return;
-                }
-                if !matches!((&self.docd.stream).read(&mut byte), Ok(1..)) {
-                    break;
-                }
+            if !self.hears(&mut places, run) {
+                return;
             }
             match self.again(process, run) {
-                Ok(true) => {}
+                Ok(true) => {
+                    for path in places.iter().flat_map(Places::paths) {
+                        // One that hears nothing has ended, which is seen next.
+                        let _ = self.docd.says(Manage::WorksIn { folder: path.to_owned() });
+                    }
+                }
                 Ok(false) => return,
                 Err(why) => {
                     eprintln!("bundle: the app has no files from now on: {why}");
                     return;
                 }
             }
+        }
+    }
+
+    /// Does what docd says until it ends. False if the run ended first.
+    fn hears(&mut self, places: &mut Option<Places>, run: &UnixStream) -> bool {
+        let mut more = self.docd.take_in().is_ok();
+        loop {
+            while let Some((said, beside)) = self.docd.waits.pop_front() {
+                // One that hears no answer has ended.
+                more &= self.does(places, said, beside, run).is_ok();
+            }
+            if !more {
+                return true;
+            }
+            if ends(Some(&self.docd.stream), run, None) {
+                return false;
+            }
+            // What makes no sense is its end too: the next one begins anew.
+            more = self.docd.hear().unwrap_or(false);
+        }
+    }
+
+    /// Does one thing that docd says.
+    fn does(
+        &mut self,
+        places: &mut Option<Places>,
+        said: Said,
+        mut beside: Vec<OwnedFd>,
+        run: &UnixStream,
+    ) -> io::Result<()> {
+        match said {
+            Said::InPlace(asked) => {
+                let until = Instant::now() + SEARCHES_FOR;
+                let goes_on = || {
+                    Instant::now() < until
+                        && !self.docd.says_more()
+                        && !ends(None, run, Some(Duration::ZERO))
+                };
+                let done = match (places, beside.pop()) {
+                    (Some(places), Some(folder)) => places.does(&asked, folder, &goes_on),
+                    _ => Err(NotInPlace::Failed),
+                };
+                self.docd.tell(asked.number, done)
+            }
+            Said::TakenBack { number, path } => {
+                let done = places.as_mut().map_or(Ok(()), |places| places.taken_back(&path));
+                self.docd.tell(number, done)
+            }
+            _ => Ok(()),
         }
     }
 
@@ -258,10 +357,13 @@ impl Drop for Following {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write;
+    use std::io::{Read, Write};
     use std::os::unix::fs::MetadataExt;
     use std::sync::mpsc::{Receiver, channel};
 
+    use file_work::apps::{InPlace, Step};
+
+    use super::super::boxed::tests::Home;
     use super::*;
 
     /// A docd at the other end of a connection.
@@ -356,7 +458,7 @@ mod tests {
         });
         let mut handed = Handed::by(connect, served).unwrap();
         handed.begin(71).unwrap();
-        let following = handed.follow(71);
+        let following = handed.follow(71, None);
         let (docd, docds) = docd.join().unwrap();
         drop(following);
         assert_eq!((&docd.stream).read(&mut [0]).unwrap(), 0, "the run ended");
@@ -406,8 +508,114 @@ mod tests {
         });
         let mut handed = Handed::by(connect, served()).unwrap();
         handed.begin(71).unwrap();
-        let _following = handed.follow(71);
+        let _following = handed.follow(71, None);
         let docd = docd.join().unwrap();
         assert_eq!((&docd.stream).read(&mut [0]).unwrap(), 0, "the runner let go");
+    }
+
+    /// A run that notes that it is to end, and takes what it is given.
+    struct Ends(std::sync::mpsc::Sender<String>);
+
+    impl super::super::in_place::Run for Ends {
+        fn attach(&self, _: &str, _: &OwnedFd) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn detach(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn end(&self, line: String) -> bool {
+            self.0.send(line).is_ok()
+        }
+    }
+
+    impl Played {
+        /// Has the runner do `step` with the folder at `path`, and hears what
+        /// comes of it.
+        fn gives(&mut self, path: &str, step: Step) -> Option<NotInPlace> {
+            self.gives_and_says(path, step, []);
+            match self.says() {
+                Manage::InPlace { number: 5, refused } => refused,
+                other => panic!("{other:?}"),
+            }
+        }
+
+        /// The same, with `more` that comes at once, and hears nothing.
+        fn gives_and_says(&self, path: &str, step: Step, more: impl IntoIterator<Item = Said>) {
+            let folder = File::open(path).unwrap();
+            let asked = Said::InPlace(InPlace { number: 5, path: path.into(), step });
+            let lines = std::iter::once(asked).chain(more).map(|said| {
+                serde_json::to_string(&Answered { id: 1, answer: Answer::App(said) }).unwrap()
+            });
+            let lines = lines.collect::<Vec<_>>().join("\n") + "\n";
+            wire::send(&self.stream, lines.as_bytes(), &[folder.as_fd()]).unwrap();
+        }
+
+        fn says(&mut self) -> Manage {
+            let asked: Asked = self.hear();
+            let Ask::Manage(manage) = asked.ask else { panic!("{:?}", asked.ask) };
+            manage
+        }
+    }
+
+    /// A run with the process 71 and the home `home`, its docd, the way of
+    /// those after that, and what the run says as it is to end.
+    fn follows(home: &Home) -> (Following, Played, Receiver<Played>, Receiver<String>) {
+        let (connect, docds) = way();
+        let (ends, ended) = channel();
+        let at = home.0.to_str().unwrap();
+        let places = Places::new(Box::new(Ends(ends)), "org.example.code".into(), at, []);
+        let begun = std::thread::spawn(move || Handed::by(connect, served()));
+        let mut docd = docds.recv().unwrap();
+        docd.greets();
+        let mut handed = begun.join().unwrap().unwrap();
+        let begun = std::thread::spawn(move || handed.begin(71).map(|()| handed));
+        docd.is_asked();
+        docd.answers(Said::Ok);
+        let handed = begun.join().unwrap().unwrap();
+        (handed.follow(71, Some(places)), docd, docds, ended)
+    }
+
+    /// A folder is looked through no longer once docd has more to say.
+    #[test]
+    fn no_search_keeps_a_folder_from_being_taken_back() {
+        let home = Home::new("handed-search");
+        let work = home.folder("work");
+        for number in 0..300 {
+            home.file(&format!("work/{number}"));
+        }
+        // No folder is looked through before a key has a second name.
+        home.file(".ssh/id_ed25519");
+        std::fs::hard_link(home.at(".ssh/id_ed25519"), home.at("other")).unwrap();
+        let (mut handed, mut docd, _docds, _ended) = follows(&home);
+        assert_eq!(docd.gives(&work, Step::Search), None);
+        let back = Said::TakenBack { number: 9, path: work.clone() };
+        docd.gives_and_says(&work, Step::Search, [back]);
+        let refused = Some(NotInPlace::TooLarge);
+        assert_eq!(docd.says(), Manage::InPlace { number: 5, refused });
+        assert_eq!(docd.says(), Manage::InPlace { number: 9, refused: None });
+        handed.0.take();
+    }
+
+    /// The person may take a folder back while there is no docd to say so to
+    /// the runner.
+    #[test]
+    fn the_next_docd_hears_what_is_in_place_and_can_have_the_app_end_for_it() {
+        let home = Home::new("handed-again");
+        let work = home.folder("work");
+        let (mut handed, mut docd, docds, ended) = follows(&home);
+        assert_eq!(docd.gives(&work, Step::Search), None);
+        assert_eq!(docd.gives(&work, Step::Attach), None);
+        drop(docd);
+        let mut docd = docds.recv().unwrap();
+        docd.greets();
+        assert_eq!(docd.is_asked().0, files(71, 1));
+        docd.answers(Said::Ok);
+        assert_eq!(docd.says(), Manage::WorksIn { folder: work.clone() });
+        docd.answers(Said::TakenBack { number: 9, path: work.clone() });
+        assert_eq!(docd.says(), Manage::InPlace { number: 9, refused: None });
+        assert!(ended.recv().unwrap().contains(&work));
+        handed.0.take();
     }
 }

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use file_work::apps::{Ask, Choose, How, Offer, Offered, Refused};
+use file_work::apps::{Ask, Choose, How, NotInPlace, Offer, Offered, Refused};
 use file_work::versions::Kept;
 use file_work::write::{Never, NoSave, Saving};
 use tokio::time::timeout;
@@ -18,7 +18,10 @@ use super::stand_in::StandIn;
 use super::{NotDone, Open, Service};
 use crate::file::administrator::hash;
 use crate::file::tests::Folder;
-use crate::file::{DIRECT_FROM, FileRef, FileSaving, NeverSaved, NotSaved};
+use crate::file::{
+    DIRECT_FROM, FileErrorKind, FileRef, FileSaving, FileToken, NeverSaved, NotSaved,
+};
+use crate::{Reason, Text};
 
 fn choose() -> Choose {
     Choose { how: How::One, kinds: Vec::new(), title: None, window: "w".to_owned(), folder: None }
@@ -435,4 +438,63 @@ fn what_lasts_is_kept_open_until_either_side_ends_it() {
     assert!(asks_lasting_at(&socket, b"x", &link).is_err());
     assert!(link.lasts().is_none());
     assert!(asks_lasting_at(&socket, b"x", &link).is_err(), "it stays closed");
+}
+
+#[test]
+fn a_folder_to_work_in_is_kept_and_there_again_until_it_is_let_go_of_or_taken_back() {
+    let docd = StandIn::new(true);
+    let work = Folder::new();
+    let choosing = docd.service.choose(Choose { how: How::FolderInPlace, ..choose() }).unwrap();
+    docd.choose(Ok(vec![work.0.clone()]));
+    let folder = choosing.wait().unwrap().remove(0);
+    assert_eq!(folder.path(), work.0, "at its own path");
+    assert!(folder.may_change());
+    let stored = serde_json::to_string(&folder.keep()).unwrap();
+    assert!(stored.contains(r#""in_place":true"#), "{stored}");
+    let token: FileToken = serde_json::from_str(&stored).unwrap();
+    let opens = || token.has_again_by(&docd.service);
+    let again = opens().unwrap().expect("docd gives it");
+    assert_eq!((again.path(), again.keep()), (work.0.clone(), token.clone()));
+    assert_eq!(again, folder, "the same folder");
+
+    // What is refused is said in the system's words, and nothing is asked for.
+    for (why, kind, says) in [
+        (NotInPlace::Moved, FileErrorKind::Gone, "dukui-in-place-moved"),
+        (NotInPlace::OtherName, FileErrorKind::Denied, "dukui-in-place-other-name"),
+    ] {
+        docd.has_in_place(&work.0, Some(Refused::InPlace(why)));
+        let error = opens().unwrap_err();
+        assert_eq!((error.kind(), error.reason()), (kind, Text::message(says)));
+    }
+    docd.has_in_place(&work.0, Some(Refused::NotAllowed));
+    assert_eq!(opens().unwrap_err().kind(), FileErrorKind::Denied);
+
+    docd.service.let_go(&work.0).unwrap();
+    // The app has the folder in another way, so its path is enough.
+    assert_eq!(opens().unwrap(), None);
+    drop(work);
+    assert_eq!(opens().unwrap_err().kind(), FileErrorKind::Gone);
+}
+
+#[test]
+fn a_service_that_does_not_answer_is_no_reason_to_forget_a_folder() {
+    let docd = StandIn::new(true);
+    let work = Folder::new();
+    docd.has_in_place(&work.0, None);
+    let token = docd.service.has_again(&work.0).unwrap().keep();
+    let gone = Service::at("/nowhere/files".into(), "/documents".into(), true);
+    let error = token.has_again_by(&gone).unwrap_err();
+    assert_eq!(error.kind(), FileErrorKind::Other);
+}
+
+#[test]
+fn a_file_among_the_documents_and_a_program_outside_a_sandbox_have_nothing_in_place() {
+    for confined in [true, false] {
+        let docd = StandIn::new(confined);
+        let file = docd.file("notes.txt", b"notes");
+        let choosing = docd.service.choose(choose()).unwrap();
+        docd.choose(Ok(vec![file]));
+        let stored = serde_json::to_string(&choosing.wait().unwrap()[0].keep()).unwrap();
+        assert!(!stored.contains("in_place"), "{stored}");
+    }
 }

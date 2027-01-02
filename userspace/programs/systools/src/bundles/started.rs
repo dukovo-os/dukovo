@@ -70,6 +70,7 @@ use super::data::{self, Asking};
 use super::data_ask::Reach;
 use super::develop::end;
 use super::developed::{asks, opened};
+use super::handed::Following;
 use super::protocol::{self, Answer, Found};
 use super::run::{self, ACTIVATION_TOKEN, By, Choice, ChoiceOptions, Ended};
 use super::tracing::{self, Asked, Wanted};
@@ -534,20 +535,27 @@ enum Stage {
 
 /// What an app's first process left running when it ended.
 pub(crate) struct Left {
-    /// Hangs up once nothing follows it any more: bundled went away, or had
-    /// it end.
+    /// Hangs up once it is not followed for bundled any more, which went away
+    /// or had it end.
     pub(crate) followed: Receiver<()>,
     /// Whether any of it still runs.
     pub(crate) goes_on: Box<dyn Fn() -> bool>,
+    /// What follows docd for the folders that it has in place, which may be
+    /// taken back from it.
+    pub(crate) places: Option<Following>,
 }
 
 impl Left {
     /// Waits until none of it runs or nothing follows it.
     fn outlast(&self) {
         let mut pause = LOOK_FIRST;
-        while (self.goes_on)()
-            && self.followed.recv_timeout(pause) == Err(RecvTimeoutError::Timeout)
-        {
+        while (self.goes_on)() {
+            if self.followed.recv_timeout(pause) == Err(RecvTimeoutError::Disconnected) {
+                if self.places.is_none() {
+                    return;
+                }
+                std::thread::sleep(pause);
+            }
             pause = (pause * 2).min(LOOK_MOST);
         }
     }
@@ -1252,12 +1260,12 @@ mod tests {
         let looks = AtomicU64::new(0);
         let looks: &'static AtomicU64 = Box::leak(Box::new(looks));
         let goes_on = Box::new(|| looks.fetch_add(1, Ordering::Relaxed) < 3);
-        Left { followed, goes_on }.outlast();
+        Left { followed, goes_on, places: None }.outlast();
         assert_eq!(looks.load(Ordering::Relaxed), 4);
         // Nothing follows it any more, so neither does the runner.
         let (follows, followed) = std::sync::mpsc::channel();
         let ends = std::thread::spawn(move || drop(follows));
-        Left { followed, goes_on: Box::new(|| true) }.outlast();
+        Left { followed, goes_on: Box::new(|| true), places: None }.outlast();
         ends.join().unwrap();
     }
 

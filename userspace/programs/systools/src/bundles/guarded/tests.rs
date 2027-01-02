@@ -473,3 +473,51 @@ fn a_box_reads_what_the_shell_goes_by_and_finds_no_key_of_the_developers() {
     assert_eq!(from(shell), Some(format!("{home}/{shell}")));
     assert_eq!(from(".config/dukovo").as_deref(), Some(NOTHING));
 }
+
+/// An app hands a folder that it has open to a child of its
+/// ([`crate::bundles::less`]), and the kernel takes none that is the view's
+/// own. A guarded place has such folders above it alone, so that a child never
+/// sees what the place covers for its app.
+#[test]
+fn every_folder_above_a_guarded_place_is_the_view_s_own() {
+    let users = Users::new("above");
+    let home = users.home();
+    for place in ["Documents", "Projects", ".config/fish", ".local/share/else", ".ssh"] {
+        users.folder(place);
+    }
+    for file in [".bashrc", ".config/git/config", ".gitconfig"] {
+        users.file(file);
+    }
+    users.link("Projects", "work");
+    make_folders(&home);
+    let guarded = Guarded::of(&home);
+    let whole = Given { home: true, ..Given::default() };
+    let parts = Given {
+        folders: vec![
+            (".config".into(), true),
+            (".local/share".into(), true),
+            ("work".into(), true),
+        ],
+        ..Given::default()
+    };
+    let mut places = 0;
+    for laid in laid(&whole, &home, &guarded).iter().chain(&laid(&parts, &home, &guarded)) {
+        for shown in &laid.shown {
+            places += 1;
+            assert!(is_in(&shown.at, &laid.path), "{shown:?} is in {}", laid.path);
+            // What lies above it on top of the folder is under it as well, as
+            // the folder is once it has one place on top (`build_and_start`).
+            for above in laid.shown.iter().filter(|other| is_in(&shown.at, &other.at)) {
+                assert!(above.how.is_under(), "{above:?} is real above {shown:?}");
+            }
+        }
+        // And nothing that is read or changed in place holds one by another
+        // name of its.
+        for alone in laid.shown.iter().filter(|shown| !shown.how.is_under()) {
+            for shown in &laid.shown {
+                assert!(!is_in(&shown.from, &alone.from), "{alone:?} holds {shown:?}");
+            }
+        }
+    }
+    assert!(places > 10, "{places}");
+}

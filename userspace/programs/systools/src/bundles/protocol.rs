@@ -1145,6 +1145,12 @@ pub struct RunOf {
     /// It may reach the network, so what it saves may have come from there
     /// (ADR 1228).
     pub network: bool,
+    /// It may read the person's name, email and signing key from Git's
+    /// settings (`git.settings`), as they say at the moment it is asked.
+    pub git_settings: bool,
+    /// It may be given a folder in place while it runs (`files.in-place`, ADR
+    /// 1471), as the person had it when it started.
+    pub in_place: bool,
     /// The number of its maker among those that its ID had on this computer,
     /// from 0: what the person said of it is kept by that
     /// (`manifest::bundle::said_of`, ADR 1291).
@@ -1470,13 +1476,15 @@ impl Answer {
             }
             Answer::Folder { id, name } => format!("folder\t{id}\t{name}\n").into_bytes(),
             Answer::Run(run) => format!(
-                "run\t{}\t{}\t{}\t{}{}{}{}\n",
+                "run\t{}\t{}\t{}\t{}{}{}{}{}{}\n",
                 run.id,
                 run.key.encoded(),
                 run.how.word(),
                 one_line(&run.version),
                 if run.critical { "\tcritical" } else { "" },
                 if run.network { "\tnetwork" } else { "" },
+                if run.git_settings { "\tgit-settings" } else { "" },
+                if run.in_place { "\tin-place" } else { "" },
                 if run.maker == 0 { String::new() } else { format!("\tmaker-{}", run.maker) }
             )
             .into_bytes(),
@@ -1706,7 +1714,8 @@ impl Answer {
         }
         if let ["run", id, key, how, version, rest @ ..] = words.as_slice() {
             let later = |word: &str| word.strip_prefix("maker-").and_then(|its| its.parse().ok());
-            let is_known = |word: &str| matches!(word, "critical" | "network");
+            let is_known =
+                |word: &str| matches!(word, "critical" | "network" | "git-settings" | "in-place");
             if rest.iter().any(|word| !is_known(word) && later(word).is_none()) {
                 return Err(bad("words after a run's version"));
             }
@@ -1717,6 +1726,8 @@ impl Answer {
                 version: one_line(version),
                 critical: rest.contains(&"critical"),
                 network: rest.contains(&"network"),
+                git_settings: rest.contains(&"git-settings"),
+                in_place: rest.contains(&"in-place"),
                 maker: rest.iter().find_map(|word| later(word)).unwrap_or(0),
             })));
         }
@@ -2514,6 +2525,8 @@ mod tests {
                 version: "1.2.0".into(),
                 critical: false,
                 network: true,
+                git_settings: false,
+                in_place: true,
                 maker: 1,
             }),
             Answer::Run(RunOf {
@@ -2523,6 +2536,8 @@ mod tests {
                 version: "1.2.0".into(),
                 critical: true,
                 network: false,
+                git_settings: true,
+                in_place: false,
                 maker: 0,
             }),
             Answer::Asks(4),

@@ -85,6 +85,12 @@
       "type": "string",
       "enum": ["here", "always", "never"]
     },
+    "branches": {
+      "title": "Branches",
+      "description": "Whether a folder that Git keeps the history of shows its branch beside its name; here is on the drives of this computer.",
+      "type": "string",
+      "enum": ["here", "always", "never"]
+    },
     "units": {
       "title": "Units",
       "description": "How many bytes a kilobyte is where a size is shown.",
@@ -311,6 +317,7 @@
           "check_boxes",
           "folder_sizes",
           "pictures",
+          "branches",
           "units",
           "ask_trash",
           "sidebar.join",

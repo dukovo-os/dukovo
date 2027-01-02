@@ -50,6 +50,13 @@ they were.
   own diff (`--no-ext-diff`, `--no-textconv`).
 - A submodule has settings of its own, so `ls --git`, as the prompt does,
   counts one as changed only when it is at another commit.
+- **No run of Nukesh's goes on for ever.** A setting can also name a pipe
+  or a device (`core.excludesFile`, `core.attributesFile`, `include.path`),
+  and git waits there for what never comes. A question that Tab or Alt+E
+  asks has two seconds, and a `git status` that went on behind the prompts
+  a minute. Then git and all that it started are ended, as they are when
+  the shell ends, and the shell goes on without the hint. Nukesh itself
+  reads only regular files of a repository.
 
 Names that a repository holds are words for git and never options
 (`--end-of-options`), are quoted in a command that Nukesh suggests or

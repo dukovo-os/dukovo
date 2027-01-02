@@ -25,7 +25,7 @@
 //! test `box-programs` has a try for each way out.
 
 mod kernel;
-mod other_names;
+pub(super) mod other_names;
 mod relay;
 mod terminal;
 mod written;
@@ -383,7 +383,9 @@ fn run(boxed: &Boxed) -> Result<i32, String> {
     }
     let guarded = Guarded::of_box(home);
     check_hidden(boxed, &guarded, home)?;
-    other_names::check(boxed, home)?;
+    let says = |why: String| eprintln!("bundle: {why}");
+    other_names::check(&boxed.folders, home, other_names::Most::OF_A_START, says)
+        .map_err(other_names::Not::words)?;
     let private = Private::make(boxed, uid)?;
     let caller = caller_environment();
     let screen = screen_of(&caller);
@@ -402,4 +404,4 @@ fn run(boxed: &Boxed) -> Result<i32, String> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

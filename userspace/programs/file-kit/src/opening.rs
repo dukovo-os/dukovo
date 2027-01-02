@@ -165,6 +165,10 @@ impl Table {
 
     /// The lines that apps add to the menu of files of the kind `kind`.
     fn lines_of(&self, kind: Kind) -> &[Opener] {
+        // A folder has the lines that look for what it holds.
+        if kind == Kind::Folder {
+            return self.lines.get("inode/directory").map_or(&[], |lines| lines);
+        }
         let Kind::Known(kind) = kind else { return &[] };
         let names = system().opened_as(kind.name());
         let lines = names.iter().find_map(|name| self.lines.get(&**name));

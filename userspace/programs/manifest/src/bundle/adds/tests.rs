@@ -76,6 +76,21 @@ fn keys_that_would_take_what_a_person_types_are_refused() {
 }
 
 #[test]
+fn a_line_may_look_for_entries_of_folders_and_then_needs_no_types() {
+    let lines = |folders: Value| {
+        move |m: &mut Value| {
+            m["entries"]["file_actions"][0]["types"] = json!([]);
+            m["entries"]["file_actions"][0]["folders"] = folders.clone();
+        }
+    };
+    assert!(read(lines(json!([".git"]))).is_ok());
+    for wrong in [json!([""]), json!(["."]), json!([".."]), json!(["a/b"]), json!(["a\tb"])] {
+        refused(lines(wrong), "each one name");
+    }
+    refused(lines(json!(["a", "b", "c", "d", "e"])), "at most 4 entries");
+}
+
+#[test]
 fn what_names_nothing_or_stands_twice_is_refused() {
     refused(|m| m["entries"]["search"]["word"] = json!("w"), "at least two characters");
     refused(|m| m["entries"]["start"]["launcher"] = json!("other"), "no launcher is other");

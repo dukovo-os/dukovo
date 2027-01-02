@@ -124,7 +124,8 @@ impl Look {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum When {
     /// Where it makes sense: boxes to tick with a touch screen, the sizes
-    /// of folders and small pictures on the drives of this computer.
+    /// of folders, small pictures and the branches of folders on the drives
+    /// of this computer.
     #[default]
     Fitting,
     /// Always.
@@ -139,6 +140,8 @@ impl When {
         [("auto", When::Fitting), ("always", When::Always), ("never", When::Never)];
     /// The words of `pictures`.
     pub const PICTURES: [(&str, When); 3] = When::FOLDER_SIZES;
+    /// The words of `branches`.
+    pub const BRANCHES: [(&str, When); 3] = When::FOLDER_SIZES;
     /// The words of `folder_sizes`.
     pub const FOLDER_SIZES: [(&str, When); 3] =
         [("here", When::Fitting), ("always", When::Always), ("never", When::Never)];
@@ -302,6 +305,9 @@ pub struct Files {
     pub folder_sizes: When,
     /// `pictures`: whether files show a small picture of what is in them.
     pub pictures: When,
+    /// `branches`: whether a folder that Git keeps the history of shows its
+    /// branch.
+    pub branches: When,
     /// `units`: whether a kilobyte is 1,024 bytes, and not 1,000.
     pub in_1024s: bool,
     /// `ask_trash`: whether a question comes before a move to the Trash.
@@ -332,6 +338,7 @@ impl Default for Files {
             check_boxes: When::Fitting,
             folder_sizes: When::Fitting,
             pictures: When::Fitting,
+            branches: When::Fitting,
             in_1024s: false,
             ask_trash: false,
             sidebar: Sidebar {
@@ -372,6 +379,9 @@ const KEYS: &[(&str, Lay<Files>)] = &[
     }),
     ("pictures", |set, file, key, value| {
         put(&mut set.pictures, file.word(key, value, &When::PICTURES));
+    }),
+    ("branches", |set, file, key, value| {
+        put(&mut set.branches, file.word(key, value, &When::BRANCHES));
     }),
     ("units", |set, file, key, value| put(&mut set.in_1024s, file.units(key, value))),
     ("ask_trash", |set, file, key, value| put(&mut set.ask_trash, file.flag(key, value))),
@@ -688,6 +698,7 @@ mod tests {
             "check_boxes": "always",
             "folder_sizes": "never",
             "pictures": "always",
+            "branches": "never",
             "units": 1024,
             "ask_trash": true,
             "sidebar": {
@@ -728,6 +739,7 @@ mod tests {
             check_boxes: When::Always,
             folder_sizes: When::Never,
             pictures: When::Always,
+            branches: When::Never,
             in_1024s: true,
             ask_trash: true,
             sidebar: Sidebar {

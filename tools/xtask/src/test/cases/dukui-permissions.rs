@@ -4,7 +4,7 @@
 //! An app asks alice for the screen and for control of her mouse and keys
 //! while it runs (ADR 1270). The app is `dukui-test asks`, which says what
 //! it asks for and what it hears. The first boot sets the machine up and
-//! gives alice the app, whose bundle names the two.
+//! gives alice the app, whose bundle names the two and a Terminal in its window.
 //!
 //! In the second boot alice starts the app from the Super menu, so authd
 //! starts it and its window server both. A timer of the app's asks, and
@@ -12,10 +12,10 @@
 //! the window server at its word, and that both name the app alike, is what
 //! any answer but "not asked" shows. She allows the screen for this time and
 //! control, which both end as her session locks; then the screen for good,
-//! which `bundle revoke` ends while the app runs. She refuses control, about
-//! which no key of the app's asks her again. The app's key for the fonts,
-//! which nothing lists yet, asks her nothing. bundled's audit log has a line
-//! for each answer.
+//! which `bundle revoke` ends while the app runs. She allows the Terminal for
+//! good, which has no answer for one time, and refuses control, about which no
+//! key of the app's asks her again. The app's key for the fonts, which nothing
+//! lists yet, asks her nothing. bundled's audit log has a line for each answer.
 //!
 //! Not checked here: what the cards show, as the screens are pixels, which
 //! windowd's host tests draw, and what an app does with a permission.
@@ -48,12 +48,15 @@ icon = "notes"
 [permissions]
 "screen.capture" = { why = "Shows your screen to nobody." }
 "input.control" = { why = "Moves nothing." }
+"terminal" = { why = "Opens none." }
 "#;
 
 /// The keys on a card with three buttons, from the one that says no: allow
 /// it for good, and for this time.
 const ALLOW: &[&str] = &["left", "left", "ret"];
 const ONCE: &[&str] = &["left", "ret"];
+/// Allow what has no answer for one time.
+const YES: &[&str] = &["left", "ret"];
 /// Refuse it.
 const REFUSE: &[&str] = &["ret"];
 
@@ -65,7 +68,7 @@ const DISKS: &[Disk] = &[
 /// The test.
 pub const CASE: Case = Case {
     name: "dukui-permissions",
-    about: "an app asks for what a person allows while it runs (ADR 1270): a timer of the app's asks nobody; alice's key has a card show, and she allows the screen and control of her mouse and keys for this time, which ends as her session locks, then the screen for good, which bundle revoke ends while the app runs; she refuses control, about which she is not asked again; nobody is asked for the fonts; bundled's audit log has each answer",
+    about: "an app asks for what a person allows while it runs (ADR 1270): a timer of the app's asks nobody; alice's key has a card show, and she allows the screen and control of her mouse and keys for this time, which ends as her session locks, then the screen for good, which bundle revoke ends while the app runs; she refuses control, about which she is not asked again, and allows a Terminal in its window for good; nobody is asked for the fonts; bundled's audit log has each answer",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep",
@@ -123,6 +126,10 @@ fn asks(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     vm.expect_anywhere(&format!("bundled: alice took screen.capture away from {APP}"))?;
     says(vm, "stands screen.capture Denied")?;
     keys(vm, &["alt-tab"])?;
+
+    // Before her no, as an app that has one waits before its next question.
+    is_asked(vm, ("ctrl-5", "terminal"), YES, "Granted")?;
+    audited(vm, "allowed", "terminal")?;
 
     is_asked(vm, ("ctrl-2", "input.control"), REFUSE, "Denied")?;
     audited(vm, "did not allow", "input.control")?;
@@ -185,6 +192,6 @@ mod tests {
         let bundle = Bundle::parse(SAYS).unwrap();
         assert_eq!(bundle.id, APP);
         let named: Vec<&str> = bundle.permissions.keys().map(String::as_str).collect();
-        assert_eq!(named, ["input.control", "screen.capture"]);
+        assert_eq!(named, ["input.control", "screen.capture", "terminal"]);
     }
 }

@@ -79,6 +79,7 @@ use super::developed::{asks, opened};
 use super::folder::{Dir, fd_stat};
 use super::grants::{self, Grant, Step, YOUR_ACCESS};
 use super::guarded::{self, Guarded};
+use super::less;
 use super::names;
 use super::protocol::{AddOn, Answer, FOLDERS_MAX, Find, Found, Lines, Request};
 use super::registry::Place;
@@ -895,6 +896,9 @@ pub struct Given {
     /// `memory.jit`: memory that is writable and executable at once (ADR
     /// 0624), if given, with whether it is required.
     pub jit: Option<bool>,
+    /// `files.in-place`: to work in folders that the person chooses while it
+    /// runs, at their own paths (ADR 1471).
+    pub in_place: bool,
     /// The permissions given, by name: taking one away stops the program.
     pub names: Vec<String>,
     /// The optional permissions it runs without, by name.
@@ -959,6 +963,7 @@ pub fn give(given: &mut Given, name: &str, request: &Asked, words: &[String]) {
         "files.shared" => given.shared.extend(folders()),
         "files.home" => given.home = true,
         "files.volumes" => given.volumes = true,
+        "files.in-place" => given.in_place = true,
         "files.app-data" => given.app_data.extend(words.iter().cloned()),
         "devices.serial" => given.serial = true,
         "keyring.shared" => given.keyring_shared = true,
@@ -1615,6 +1620,9 @@ fn start_chosen(
             .inspect_err(|why| eprintln!("bundle: {}: no web pages: {why}", found.id))
             .ok()
     });
+    let less = less::offer::offer(&found.id, &given, &tmp, uid)
+        .inspect_err(|why| eprintln!("bundle: {}: no child with less: {why}", found.id))
+        .ok();
     let mut argv: Vec<Vec<u8>> = vec![chosen.arg0.clone().into_bytes()];
     argv.extend(args.iter().map(|a| a.as_bytes().to_vec()));
     // Opened before the sandbox takes its slots, as reading anything is.
@@ -1639,6 +1647,7 @@ fn start_chosen(
         keyring: served.as_ref(),
         shown: shown.as_ref(),
         web: web.as_ref().and_then(Option::as_ref),
+        less: less.as_ref(),
         engine: None,
         run: by.run,
         developed: by.developed,
@@ -1794,6 +1803,10 @@ pub struct Plan<'a> {
     /// Its way to the web engine, whose folder its view holds at
     /// [`web::AT`].
     pub web: Option<&'a web::Offered>,
+    /// Its way to children that have less than it has, which its view holds
+    /// at [`sysapi::less::FOLDER`].
+    #[cfg_attr(not(target_os = "radix"), allow(dead_code))]
+    pub less: Option<&'a less::offer::Offered>,
     /// That the program is itself the web engine of an app, and what it has
     /// of that app's.
     pub engine: Option<&'a web::Engine>,
@@ -1824,8 +1837,14 @@ pub(crate) mod sandbox {
         Err("bundles run on Dukovo".into())
     }
 
-    /// There is no program of a sandbox to stop.
-    pub fn end(_number: u64) {}
+    /// There is no program of a sandbox to have end.
+    pub enum Running {}
+
+    impl Running {
+        pub fn end(&self) {
+            match *self {}
+        }
+    }
 }
 
 #[cfg(target_os = "radix")]
@@ -1836,20 +1855,22 @@ pub(crate) mod sandbox {
     use std::os::unix::net::UnixStream;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{self, Receiver, Sender};
-    use std::sync::{Arc, Mutex};
-    use std::thread::JoinHandle;
+    use std::sync::{Arc, Mutex, PoisonError};
     use std::time::{Duration, Instant};
 
     use file_work::allow;
     use radix_abi::capability::{self, ObjectKind, Rights};
     use radix_abi::directory::{self, OpenFlags};
-    use radix_abi::{Status, jit, network, process, startup};
+    use radix_abi::{jit, network, process, startup};
 
     use super::{
-        ALWAYS, DISCOVERY, Given, NETWORK, Plan, Ports, left_of, say_within, stopped_line, tree,
+        ALWAYS, DISCOVERY, Given, NETWORK, Plan, Ports, left_of, less, say_within, stopped_line,
+        tree,
     };
     use crate::bundles::advice::{self, Following, Listening};
     use crate::bundles::handed::{self, Handed};
+    use crate::bundles::in_place::{self, Places};
+    use crate::bundles::laying::{self, GIVEN, Has, READ_ONLY, attach_handed, failed};
     use crate::bundles::own_domain::{self, OwnDomain};
     use crate::bundles::protocol::Answer;
     use crate::bundles::tracing::{self, Tracing};
@@ -1870,19 +1891,10 @@ pub(crate) mod sandbox {
     const LOOK: Duration = Duration::from_millis(50);
     /// How long the words of why it is stopped are waited for.
     const SAYS_WITHIN: Duration = Duration::from_millis(500);
-
-    /// To read and change, and to copy and pass on, as `fork` and `exec`
-    /// need; never the bypass right, and never control.
-    pub(crate) const GIVEN: Rights = Rights(
-        Rights::READ.bits() | Rights::WRITE.bits() | Rights::COPY.bits() | Rights::TRANSFER.bits(),
-    );
-    /// To read, and to copy and pass on.
-    pub(crate) const READ_ONLY: Rights =
-        Rights(Rights::READ.bits() | Rights::COPY.bits() | Rights::TRANSFER.bits());
-
-    pub(crate) fn failed(what: String) -> impl Fn(Status) -> String {
-        move |status| format!("{what}: {}", sys::status_name(status.0))
-    }
+    /// How long the children with less of a program that is over may still
+    /// take. They are asked to end as it is, with as much time, and what starts
+    /// them kills for five seconds what is left.
+    const CHILDREN_TIME: Duration = Duration::from_secs(6);
 
     /// Slots for the work.
     struct Slots {
@@ -1902,7 +1914,7 @@ pub(crate) mod sandbox {
     pub fn run(plan: &Plan<'_>, watching: Option<BufReader<UnixStream>>) -> Result<i32, String> {
         // Read before the spare slots are taken: an empty spare is a free
         // descriptor to the C library, which reading a folder would take.
-        let links = links();
+        let links = laying::links(&["/", "/system"]);
         let fonts = super::fonts();
         let mut documents = files(plan);
         let tracing = Tracing::of(plan)?;
@@ -1917,14 +1929,17 @@ pub(crate) mod sandbox {
             [0, 1, 2, 3, 4, 5, 6].map(|i| spares.slot(i));
         let slots = Slots { base, view, given, scratch, child, network, trace };
         let (traced, lists) = (tracing.as_ref(), (&links[..], &fonts[..]));
+        // Held until the engine runs, so that whoever has it end finds it, or
+        // came first and lets none start.
+        let mut runs = plan.engine.map(web::Engine::runs);
         let number = build_and_start(plan, &slots, own, lists, &mut documents, traced)?;
-        let trace = spares.into_last();
-        let runs = |now| {
-            if let Some(engine) = plan.engine {
-                *engine.runs.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = now;
-            }
-        };
-        runs(Some(number));
+        let [view, trace] = spares.into_these([1, 6]);
+        // An engine's domain, kept for what it leaves running.
+        let engines = plan.engine.and(domain.clone());
+        if let Some(runs) = &mut runs {
+            **runs = Some(Running { number, domain: engines.clone() });
+        }
+        drop(runs);
         // Before the app is followed: what it was refused is said after it.
         if let Some(run) = plan.run {
             run.runs(&plan.sealed.manifest);
@@ -1946,19 +1961,40 @@ pub(crate) mod sandbox {
         if let Some(shown) = plan.shown {
             shown.follow();
         }
+        if let Some(less) = plan.less {
+            less.open();
+        }
+        let id = plan.sealed.manifest.full_id();
+        let around = Around { domain, children: plan.less.map(less::offer::Offered::end) };
+        let names = plan.given.names.clone();
+        let followed = Followed::start(watching, number, names, id.clone(), around);
+        // The view goes unless the app may have folders put into it.
+        let view = view.filter(|_| plan.given.in_place);
+        let in_place = view.is_some();
         let documents = documents.map(|(files, root)| {
             drop(root);
-            files.follow(number)
+            let places = view.map(|view| {
+                let run = Box::new(Changing { view, stop: followed.stop.clone() });
+                let given = plan.laid.iter().map(|laid| (laid.path.clone(), laid.write));
+                Places::new(run, id, plan.home, given)
+            });
+            files.follow(number, places)
         });
-        let id = plan.sealed.manifest.full_id();
-        let followed = Followed::start(watching, number, plan.given.names.clone(), id, domain);
         let code = wait(number, plan.run.is_some());
-        runs(None);
+        // Nothing that an engine left running has anyone to show pages to. Only
+        // then is there nothing to end.
+        if let Some(domain) = engines {
+            domain.stop();
+        }
+        if let Some(engine) = plan.engine {
+            *engine.runs() = None;
+        }
         if let Some(run) = plan.run {
             run.ended();
         }
-        followed.ended(plan.run);
-        drop(documents);
+        // What the app left running keeps the folders it has in place until
+        // they are taken back, which this follows.
+        followed.ended(plan.run, documents.filter(|_| in_place));
         // The trace is whole before the app's end is said.
         if let Some(tracing) = tracing {
             tracing.ended(code);
@@ -1994,103 +2030,163 @@ pub(crate) mod sandbox {
         eprintln!("bundle: the app can be handed no files: {why}");
     }
 
+    /// The view of an app that runs, for folders that it is to have in place.
+    struct Changing {
+        /// The view's slot, which alone can change it.
+        view: File,
+        stop: Stop,
+    }
+
+    impl in_place::Run for Changing {
+        fn attach(&self, path: &str, folder: &OwnedFd) -> Result<(), String> {
+            laying::attach_later(sysapi::kernel::slot_of(&self.view), path, folder)
+        }
+
+        fn detach(&self, path: &str) -> Result<(), String> {
+            laying::detach(sysapi::kernel::slot_of(&self.view), path)
+        }
+
+        fn end(&self, line: String) -> bool {
+            self.stop.now(line)
+        }
+    }
+
     /// A run that follows bundled, to stop the program when a permission
     /// it was given is taken away or its version withdrawn: `bundle run`'s
     /// sandbox, and a Linux bundle's view (ADR 0625).
     pub(crate) struct Followed {
+        stop: Stop,
+        /// What hangs up once the thread that follows bundled ends.
+        bundled: Option<Receiver<()>>,
+    }
+
+    /// What ends a run before its time: bundled's word that a permission was
+    /// taken away or the version withdrawn, and docd's that a folder in place
+    /// was taken back (ADR 1471).
+    #[derive(Clone)]
+    pub(crate) struct Stop {
+        number: u64,
+        /// That the program was waited for: its number is no longer its.
         ended: Arc<Mutex<bool>>,
         stopping: Arc<AtomicBool>,
-        /// The thread that follows bundled, and what hangs up once it ends.
-        thread: Option<(JoinHandle<()>, Receiver<()>)>,
-        domain: Option<Arc<OwnDomain>>,
+        /// Held until all of it has ended.
+        doing: Arc<Mutex<()>>,
+        run: Around,
+    }
+
+    impl Stop {
+        /// Says `line` to the person, and stops the program and what it
+        /// started: its children with less at once, and all that runs in the
+        /// run's own domain, or without one the program and its descendants.
+        /// Whether nothing of it runs once this is over.
+        fn now(&self, line: String) -> bool {
+            let _doing = self.doing.lock().unwrap_or_else(PoisonError::into_inner);
+            if self.stopping.swap(true, Ordering::SeqCst) {
+                return self.is_over(Duration::ZERO);
+            }
+            // In one write, as other programs write to the same terminal.
+            say_within(SAYS_WITHIN, move || {
+                let _ = std::io::stderr().write_all(line.as_bytes());
+            });
+            if let Some(children) = &self.run.children {
+                children.now();
+            }
+            match &self.run.domain {
+                Some(domain) => stop_domain(domain, self.number),
+                None => stop_tree(self.number, &self.ended),
+            }
+            self.is_over(CHILDREN_TIME)
+        }
+
+        /// Whether nothing of it runs, for which its children have `time`.
+        fn is_over(&self, time: Duration) -> bool {
+            let children = self.run.children.as_ref();
+            children.is_none_or(|children| children.is_over_within(time))
+                && self.run.domain.as_deref().is_none_or(|domain| !domain.is_used())
+        }
+    }
+
+    /// What a run has around its program.
+    #[derive(Clone, Default)]
+    pub(crate) struct Around {
+        /// The run's own domain, if it has one.
+        pub domain: Option<Arc<OwnDomain>>,
+        /// What ends the program's children with less, which are in another.
+        pub children: Option<less::offer::End>,
     }
 
     impl Followed {
         /// Follows `watching`, bundled's connection, for program `number`,
-        /// which was given the permissions `names` of bundle `id` and runs in
-        /// the run's own `domain`, if it has one.
+        /// which was given the permissions `names` of bundle `id` and has
+        /// `run` around it.
         pub(crate) fn start(
             watching: Option<BufReader<UnixStream>>,
             number: u64,
             names: Vec<String>,
             id: String,
-            domain: Option<Arc<OwnDomain>>,
+            run: Around,
         ) -> Followed {
-            let ended = Arc::new(Mutex::new(false));
-            let stopping = Arc::new(AtomicBool::new(false));
-            let thread = watching.and_then(|input| {
-                let of_run = (Arc::clone(&ended), Arc::clone(&stopping), domain.clone());
-                follow(input, number, names, id, of_run)
-            });
-            Followed { ended, stopping, thread, domain }
+            let stop = Stop {
+                number,
+                ended: Arc::default(),
+                stopping: Arc::default(),
+                doing: Arc::default(),
+                run,
+            };
+            let bundled = watching.and_then(|input| follow(input, names, id, stop.clone()));
+            Followed { stop, bundled }
         }
 
-        /// Whether bundled has the run end.
+        /// Whether the run has to end, by bundled's word or docd's.
         pub(crate) fn stopping(&self) -> bool {
-            self.stopping.load(Ordering::SeqCst)
+            self.stop.stopping.load(Ordering::SeqCst)
         }
 
         /// The program was waited for: its number is no longer its. If it
         /// was being stopped, waits until what it started is too, which
-        /// may take the rest of `STOP_TIME`, and tells `run` that bundled
+        /// may take the rest of `STOP_TIME`, and tells `run` that the system
         /// had it end. Else `run` has what the program left running, which
-        /// is followed on.
-        pub(crate) fn ended(self, run: Option<&started::Run>) {
-            *self.ended.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = true;
-            let stopping = self.stopping();
-            let Some((thread, followed)) = self.thread else { return };
-            if stopping {
-                let _ = thread.join();
+        /// is followed on, with the folders that it has in `places`.
+        pub(crate) fn ended(self, run: Option<&started::Run>, places: Option<handed::Following>) {
+            *self.stop.ended.lock().unwrap_or_else(PoisonError::into_inner) = true;
+            if self.stopping() {
+                drop(self.stop.doing.lock().unwrap_or_else(PoisonError::into_inner));
                 if let Some(run) = run {
                     run.ended_by_bundled();
                 }
-            } else if let (Some(run), Some(domain)) = (run, self.domain) {
-                run.leaves(started::Left { followed, goes_on: Box::new(move || domain.is_used()) });
+            } else if let (Some(run), Some(domain)) = (run, self.stop.run.domain) {
+                let followed = self.bundled.unwrap_or_else(|| mpsc::channel().1);
+                let goes_on = Box::new(move || domain.is_used());
+                run.leaves(started::Left { followed, goes_on, places });
             }
         }
     }
 
-    /// Stops program `number` and what it started when bundled says that
-    /// a permission it was given (`names`) was taken away, or that its
-    /// version was withdrawn (ADR 0593): all that runs in the run's `domain`,
-    /// and without one the program and its descendants. `ended` says the
-    /// program was waited for, after which its number is no longer its.
+    /// Has `stop` end the run when bundled says on `input` that a permission it
+    /// was given (`names`) was taken away, or that its version was withdrawn
+    /// (ADR 0593). What this gives hangs up once bundled is not followed any
+    /// more.
     fn follow(
         mut input: BufReader<UnixStream>,
-        number: u64,
         names: Vec<String>,
         id: String,
-        (ended, stopping, domain): (Arc<Mutex<bool>>, Arc<AtomicBool>, Option<Arc<OwnDomain>>),
-    ) -> Option<(JoinHandle<()>, Receiver<()>)> {
+        stop: Stop,
+    ) -> Option<Receiver<()>> {
         let (follows, followed) = mpsc::channel();
         let started = std::thread::Builder::new().name("watch".into()).spawn(move || {
             let _follows: Sender<()> = follows;
-            loop {
-                let line = match Answer::read(&mut input) {
-                    Ok(Some(answer)) => match stopped_line(&id, &names, &answer) {
-                        Some(line) => line,
-                        None => continue,
-                    },
-                    // bundled went away: nothing can be taken away now.
-                    _ => return,
-                };
-                stopping.store(true, Ordering::SeqCst);
-                // In one write, as other programs write to the same
-                // terminal.
-                say_within(SAYS_WITHIN, move || {
-                    let _ = std::io::stderr().write_all(line.as_bytes());
-                });
-                match domain {
-                    Some(domain) => stop_domain(&domain, number),
-                    None => stop_tree(number, &ended),
+            // bundled may go away: nothing can be taken away then.
+            while let Ok(Some(answer)) = Answer::read(&mut input) {
+                if let Some(line) = stopped_line(&id, &names, &answer) {
+                    stop.now(line);
+                    return;
                 }
-                return;
             }
         });
         if started.is_err() {
             eprintln!("bundle: cannot follow what stops the program");
         }
-        Some((started.ok()?, followed))
+        started.is_ok().then_some(followed)
     }
 
     /// Stops all that runs in `domain`, program `number` and whatever came
@@ -2126,10 +2222,10 @@ pub(crate) mod sandbox {
 
     /// Stops program `number` and its descendants: SIGTERM, then SIGKILL to
     /// each that has not ended `STOP_TIME` later. `ended` is as in
-    /// [`follow`].
+    /// [`Stop`].
     fn stop_tree(number: u64, ended: &Mutex<bool>) {
         let signal = |processes: &[u64], signal: i32| {
-            let ended = ended.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let ended = ended.lock().unwrap_or_else(PoisonError::into_inner);
             for &process in processes {
                 let Ok(pid) = i32::try_from(process) else { continue };
                 if process != number || !*ended {
@@ -2137,12 +2233,6 @@ pub(crate) mod sandbox {
                 }
             }
         };
-        stop(number, signal);
-    }
-
-    /// Has program `number` and what it started end: SIGTERM, then SIGKILL
-    /// to each that has not ended `STOP_TIME` later, each by `signal`.
-    fn stop(number: u64, signal: impl Fn(&[u64], i32)) {
         // Each one found before any is signalled: one whose parent ends is
         // no longer found as its child.
         let mut left = tree(number);
@@ -2159,32 +2249,22 @@ pub(crate) mod sandbox {
         signal(&left, libc::SIGKILL);
     }
 
-    /// Has the program `number`, which this one started and has not waited
-    /// for yet, end with what it started.
-    pub fn end(number: u64) {
-        stop(number, |processes, signal| {
-            for pid in processes.iter().filter_map(|&number| i32::try_from(number).ok()) {
-                let _ = sysapi::process::kill(pid, signal);
-            }
-        });
+    /// A program that runs in a view, for who has it end by another way than
+    /// bundled's: a web engine, whose app is gone.
+    pub struct Running {
+        number: u64,
+        domain: Option<Arc<OwnDomain>>,
     }
 
-    /// The links of the root and of `/system`, by their paths without the
-    /// leading slash, so `/bin/sh` and `/usr/bin/env` lead where they do.
-    fn links() -> Vec<(String, Vec<u8>)> {
-        let mut links = Vec::new();
-        for dir in ["/", "/system"] {
-            let Ok(entries) = std::fs::read_dir(dir) else { continue };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                let Ok(target) = std::fs::read_link(&path) else { continue };
-                let Some(at) = path.to_str().map(|p| p.trim_start_matches('/').to_string()) else {
-                    continue;
-                };
-                links.push((at, target.into_os_string().into_encoded_bytes()));
+    impl Running {
+        /// Has all of it end. No later process has its number, if it was waited
+        /// for since.
+        pub fn end(&self) {
+            match &self.domain {
+                Some(domain) => stop_domain(domain, self.number),
+                None => stop_tree(self.number, &Mutex::new(false)),
             }
         }
-        links
     }
 
     /// Attaches what is at `from` of the root at `at` in the view, to change
@@ -2213,20 +2293,6 @@ pub(crate) mod sandbox {
         attached.map_err(failed(format!("attaching {at}")))
     }
 
-    /// Attaches `folder`, which bundled gave, at `path`: the app's own to
-    /// change, with `write`, and another's to read, whose sockets it does not
-    /// reach.
-    fn attach_handed(s: &Slots, path: &str, folder: &OwnedFd, write: bool) -> Result<(), String> {
-        let rights = if write { GIVEN } else { READ_ONLY };
-        capability::derive(&SYS, sysapi::kernel::slot_of(folder), s.scratch, rights, 0)
-            .map_err(failed(path.into()))?;
-        let at = path.trim_start_matches('/').as_bytes();
-        let barred = if write { Ok(()) } else { sys::bar_sockets(s.scratch, s.given) };
-        let attached = barred.and_then(|()| directory::attach(&SYS, s.view, at, s.scratch, false));
-        let _ = capability::delete(&SYS, s.scratch);
-        attached.map_err(failed(format!("attaching {path}")))
-    }
-
     fn build_and_start(
         plan: &Plan<'_>,
         s: &Slots,
@@ -2238,12 +2304,11 @@ pub(crate) mod sandbox {
         // Without the bypass right or control, whatever this program's
         // root has: the view acts for whoever runs it, as the owners and
         // modes of its files let them.
-        let rights =
-            capability::info(&SYS, startup::SLOT_ROOT).map_err(failed("the root".into()))?.rights;
+        let rights = capability::info(&SYS, startup::SLOT_ROOT).map_err(failed("the root"))?.rights;
         let narrowed = Rights(rights.bits() & GIVEN.bits());
         capability::derive(&SYS, startup::SLOT_ROOT, s.base, narrowed, 0)
-            .map_err(failed("narrowing the root".into()))?;
-        directory::make_view(&SYS, s.base, s.view).map_err(failed("making its view".into()))?;
+            .map_err(failed("narrowing the root"))?;
+        directory::make_view(&SYS, s.base, s.view).map_err(failed("making its view"))?;
         // reach(1) lays out the same view to say which apps reach a file
         // (`attached` in reach.rs): a place added or changed here is one
         // to add or change there too.
@@ -2318,7 +2383,13 @@ pub(crate) mod sandbox {
         let others = plan.data.others.iter().map(|other| (other, false));
         for (folder, write) in std::iter::once((&plan.data.own, true)).chain(others) {
             match &folder.handed {
-                Some(fd) => attach_handed(s, &folder.path, fd, write)?,
+                Some(fd) => attach_handed(
+                    s.view,
+                    [s.scratch, s.given],
+                    &folder.path,
+                    fd,
+                    if write { Has::OWN } else { Has::READ },
+                )?,
                 // On top of the home too, whose `app-data` is read alone: its
                 // own with the sockets its programs reach each other by.
                 None if write => attach(&folder.path, write)?,
@@ -2332,15 +2403,18 @@ pub(crate) mod sandbox {
             .map_err(failed(format!("opening {}", plan.tmp)))?;
         let attached = directory::attach(&SYS, s.view, b"tmp", s.scratch, false);
         let _ = capability::delete(&SYS, s.scratch);
-        attached.map_err(failed("attaching /tmp".into()))?;
+        attached.map_err(failed("attaching /tmp"))?;
         // Its keyring, which the runner serves, where authd is; its way
         // to the desktop, which the window server listens at; its way to the
-        // web engine; and its way to notifyd, which takes its notifications and gives it none,
-        // for an app under development only if it asks for them: each a
-        // folder with a socket, to reach, not to change.
+        // web engine and to children with less; and its way to notifyd, which
+        // takes its notifications and gives it none, for an app under
+        // development only if it asks for them: each a folder with a socket,
+        // to reach, not to change.
         let keyring = plan.keyring.map(|served| (served.folder(), keyring::AT));
         let desktop = plan.shown.map(|shown| (shown.folder(), desktop::AT));
         let web = plan.web.map(|web| (web.folder(), web::AT));
+        let less =
+            plan.less.map(|less| (less.folder(), sysapi::less::FOLDER.trim_start_matches('/')));
         let notices = std::fs::symlink_metadata(notifyd::APPS_FOLDER)
             .is_ok()
             .then_some((notifyd::APPS_FOLDER, notifyd::APPS_AT))
@@ -2353,21 +2427,22 @@ pub(crate) mod sandbox {
             let _ = capability::delete(&SYS, s.scratch);
             attached.map_err(failed(format!("attaching {folder}")))
         };
-        for (folder, at) in keyring.into_iter().chain(desktop).chain(web).chain(notices) {
+        for (folder, at) in keyring.into_iter().chain(desktop).chain(web).chain(less).chain(notices)
+        {
             attach_folder(folder, at)?;
         }
         if let Some(pages) = plan.engine.and_then(|engine| engine.pages.as_ref()) {
-            attach_handed(s, web::PAGES, pages, false)?;
+            attach_handed(s.view, [s.scratch, s.given], web::PAGES, pages, Has::READ)?;
         }
         // The app's first process, by whose number bundled knows it from here
         // on, and docd what files it has.
-        own_domain::make_process(domain, s.child).map_err(failed("making its process".into()))?;
-        let number = process::info(&SYS, s.child).map_err(failed("its number".into()))?.number;
+        own_domain::make_process(domain, s.child).map_err(failed("making its process"))?;
+        let number = process::info(&SYS, s.child).map_err(failed("its number"))?.number;
         let starting = plan.run.map(|run| run.starting(number)).transpose()?;
         if let Some((files, root)) = documents {
             match files.begin(number) {
                 Ok(()) => {
-                    attach_handed(s, handed::AT, root, true)?;
+                    attach_handed(s.view, [s.scratch, s.given], handed::AT, root, Has::OWN)?;
                     let folder = allow::apps_folder(sysapi::process::uid());
                     attach_folder(&folder, allow::APPS_AT)?;
                 }
@@ -2383,7 +2458,7 @@ pub(crate) mod sandbox {
         }
         // Without control: nothing more is attached to it.
         capability::derive(&SYS, s.view, s.given, GIVEN, 0)
-            .map_err(failed("narrowing its view".into()))?;
+            .map_err(failed("narrowing its view"))?;
 
         let mut shares = vec![
             (s.given, startup::SLOT_ROOT),
@@ -2409,7 +2484,7 @@ pub(crate) mod sandbox {
         }
         for (from, to) in shares {
             process::share(&SYS, s.child, from, to, Rights::ALL, 0)
-                .map_err(failed("giving it its capabilities".into()))?;
+                .map_err(failed("giving it its capabilities"))?;
         }
         give_network(plan.given, s.child, s.network)?;
         if let Some(required) = plan.given.jit {
@@ -2427,14 +2502,14 @@ pub(crate) mod sandbox {
         let trace =
             |flags| process::trace_new(&SYS, startup::SLOT_PROCESS, s.child, flags, s.trace);
         if tracing.is_some() {
-            trace(tracing::FLAGS).map_err(failed("tracing it".into()))?;
+            trace(tracing::FLAGS).map_err(failed("tracing it"))?;
         } else if let Some(flags) = advice::followed(plan.developed)
             && let Err(status) = trace(flags)
         {
             let why = sys::status_name(status.0);
             eprintln!("bundle: {}: what it is refused is not said: {why}", plan.path);
         }
-        process::exec(&SYS, s.child, program, &block).map_err(failed("starting it".into()))?;
+        process::exec(&SYS, s.child, program, &block).map_err(failed("starting it"))?;
         drop(starting);
         Ok(number)
     }
@@ -2448,7 +2523,7 @@ pub(crate) mod sandbox {
         if !holds_jit(required)? {
             return Ok(());
         }
-        jit::allow(&SYS, startup::SLOT_JIT, child).map_err(failed("giving it memory.jit".into()))
+        jit::allow(&SYS, startup::SLOT_JIT, child).map_err(failed("giving it memory.jit"))
     }
 
     /// Gives this process memory.jit, as [`give_jit`] does, for the
@@ -2466,7 +2541,7 @@ pub(crate) mod sandbox {
         let own = sysapi::kernel::new_descriptor(|to| {
             capability::derive(&SYS, startup::SLOT_PROCESS, to, rights, 0)
         })
-        .map_err(failed("a capability to this process".into()))?;
+        .map_err(failed("a capability to this process"))?;
         let forked = sysapi::process::fork().map_err(|e| format!("giving it memory.jit: {e}"))?;
         let giver = match forked {
             sysapi::process::Fork::Child => {
@@ -2548,17 +2623,17 @@ pub(crate) mod sandbox {
                 Rights::ALL,
                 0,
             )
-            .map_err(failed("giving it its network".into()));
+            .map_err(failed("giving it its network"));
         }
         let mut give = |from: u32, first: u32, count: u32, right: Rights| -> Result<(), String> {
             if to >= end {
                 return Err("it asks for more ranges of ports than a program holds".into());
             }
             network::restrict(&SYS, from, network, first, count, right.union(kept))
-                .map_err(failed("its network".into()))?;
+                .map_err(failed("its network"))?;
             let shared = process::share(&SYS, child, network, to, Rights::ALL, 0);
             let _ = capability::delete(&SYS, network);
-            shared.map_err(failed("giving it its network".into()))?;
+            shared.map_err(failed("giving it its network"))?;
             to += 1;
             Ok(())
         };

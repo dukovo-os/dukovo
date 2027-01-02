@@ -14,7 +14,7 @@ use file_work::phones::Phone;
 use file_work::places::{Keeper, closed, in_the_way, is_app, names_apart};
 use file_work::plan::{Act, Item as Planned, Rights};
 use file_work::shared::Off;
-use launchers::openers::Opener;
+use launchers::openers::{Opener, app_of};
 use settings_file::files::Look;
 
 use super::templates::Template;
@@ -187,6 +187,7 @@ impl<'a> Around<'a> {
     pub fn line(&self, does: Does) -> Line {
         Line {
             words: self.words(&does),
+            app: self.app(&does),
             icon: self.icon(&does),
             ticked: self.ticked(&does),
             refusal: self.refusal(&does),
@@ -196,6 +197,12 @@ impl<'a> Around<'a> {
 
     pub(super) fn part(&self, does: Does) -> Part {
         Part::Line(self.line(does))
+    }
+
+    /// The app that added the line that does `does`.
+    fn app(&self, does: &Does) -> Option<Text> {
+        let Does::OpenWith(launcher) = does else { return None };
+        self.opener(launcher).and_then(app_of).map(Text::data)
     }
 
     fn ticked(&self, does: &Does) -> Option<Ticked> {

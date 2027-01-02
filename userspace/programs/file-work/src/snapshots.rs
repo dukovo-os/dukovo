@@ -12,7 +12,7 @@ pub const SHOWN: &str = "/snapshots";
 pub const OF_DRIVE: &str = "@snapshots";
 
 /// Where the drives are, each in a folder of its name.
-const DRIVES: &str = "/volumes";
+pub(crate) const DRIVES: &str = "/volumes";
 
 /// Whether the folder at `path` holds the snapshots of a drive: copies of
 /// all that is on it, each as it was at a time.

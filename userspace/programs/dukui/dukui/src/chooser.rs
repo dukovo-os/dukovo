@@ -145,6 +145,7 @@ impl FileRequest<SaveAs> {
 pub struct FolderRequest {
     pub(crate) title: Option<Text>,
     pub(crate) reads: bool,
+    pub(crate) in_place: bool,
 }
 
 impl FolderRequest {
@@ -166,6 +167,42 @@ impl FolderRequest {
     #[must_use]
     pub fn read_only(mut self) -> FolderRequest {
         self.reads = true;
+        self
+    }
+
+    /// The app works inside the folder at the folder's own path, to read and
+    /// to change: links in it, locks, watches and the programs that the app
+    /// starts there work as for any other program.
+    ///
+    /// On Dukovo an app in a sandbox needs the permission `files.in-place`
+    /// for it. The chooser says in the system's words that what the app
+    /// changes there can run later, so a title of the app's does not show, and
+    /// says why a folder cannot be had: the whole home, one with keys or
+    /// start-up files in it, one on a drive. The app has the folder until the
+    /// person takes it back in Settings, which closes the app, or the app lets
+    /// go of it ([`Cx::give_back`](crate::Cx::give_back)). Store what
+    /// [`FileRef::keep`] gives: its `open` has the folder there again at the
+    /// next start.
+    ///
+    /// ```
+    /// # use dukui::prelude::*;
+    /// # struct Forge;
+    /// # #[derive(Commands)]
+    /// # enum Command {
+    /// #     #[command(internal)]
+    /// #     Opened(Option<FileRef>),
+    /// # }
+    /// # impl Component for Forge {
+    /// #     type Command = Command;
+    /// #     fn view(&self) -> Element<Command> { Element::empty() }
+    /// #     fn run(&mut self, _: Command, cx: &mut Cx<Self>) {
+    /// cx.choose_folder(FolderRequest::new().in_place(), Command::Opened);
+    /// #     }
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn in_place(mut self) -> FolderRequest {
+        self.in_place = true;
         self
     }
 }

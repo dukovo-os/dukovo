@@ -23,7 +23,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use file_job::why::error;
-use file_work::apps::{self, DOCUMENTS};
+use file_work::apps::{self, DOCUMENTS, IN_PLACE_MAX};
 use file_work::names::{is_same, may_become};
 use file_work::plan::Moment;
 use file_work::{is_in, is_plain, join, split};
@@ -69,6 +69,16 @@ pub struct Entry {
     /// app ends.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub copy: bool,
+    /// Whether it is a folder that the app works in at its own path
+    /// ([`crate::in_place`]). It is not below `/documents`, by which the app
+    /// would have it without its runner.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_place: bool,
+    /// Whether such a folder goes off the list once no run of the app has it:
+    /// the app gave it back, or the person took it back from one that could not
+    /// be ended. Until then it is in the app's reach, and the person sees so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub goes: bool,
 }
 
 impl Entry {
@@ -93,6 +103,8 @@ impl Entry {
             along: Vec::new(),
             used: self.used,
             copy: self.copy,
+            in_place: false,
+            goes: false,
         })
     }
 
@@ -120,6 +132,9 @@ impl Entry {
     /// Where the app finds it as number `number`.
     #[must_use]
     pub fn path(&self, number: u64) -> String {
+        if self.in_place {
+            return self.place.clone();
+        }
         format!("{DOCUMENTS}/{number}/{}", self.name())
     }
 }
@@ -161,15 +176,25 @@ struct Run {
     seen: BTreeSet<u64>,
     /// Those it was given a descriptor of.
     open: BTreeSet<u64>,
+    /// The folders that its runner put into its view.
+    works_in: BTreeSet<u64>,
 }
 
 #[derive(Debug, Default)]
 struct Table {
     apps: BTreeMap<AppKey, Has>,
     runs: BTreeMap<u64, Run>,
-    /// The copies that a docd before this one made, by their apps, which may
-    /// have ended since.
+    /// What goes with a run that a docd before this one had: the copies that it
+    /// made, and folders in place. Their apps may have ended since.
     old: Vec<(AppKey, u64)>,
+}
+
+impl Table {
+    /// Whether a run of the app with this key has the folder with this number
+    /// in its view.
+    fn is_worked_in(&self, key: &AppKey, number: u64) -> bool {
+        self.runs.values().any(|run| run.key == *key && run.works_in.contains(&number))
+    }
 }
 
 /// A file an app names by a path of its own.
@@ -262,8 +287,8 @@ impl Hands {
     #[must_use]
     pub fn new(down: BTreeMap<AppKey, Has>, changed: Sender<Changed>) -> Hands {
         let of = |(key, has): (&AppKey, &Has)| -> Vec<(AppKey, u64)> {
-            let copies = has.files.iter().filter(|(_, entry)| entry.copy);
-            copies.map(|(number, _)| (key.clone(), *number)).collect()
+            let of_a_run = has.files.iter().filter(|(_, entry)| entry.copy || entry.goes);
+            of_a_run.map(|(number, _)| (key.clone(), *number)).collect()
         };
         let old = down.iter().flat_map(of).collect();
         let table = Table { apps: down, runs: BTreeMap::new(), old };
@@ -298,8 +323,8 @@ impl Hands {
     /// much.
     #[must_use]
     pub fn hand(&self, key: &AppKey, run: Option<u64>, entries: Vec<Entry>) -> Option<Vec<u64>> {
-        fn which(entry: &Entry) -> (String, bool, bool) {
-            (entry.place.clone(), entry.change, entry.copy)
+        fn which(entry: &Entry) -> (String, bool, bool, bool) {
+            (entry.place.clone(), entry.change, entry.copy, entry.in_place)
         }
         let mut table = self.table();
         let has = table.apps.entry(key.clone()).or_default();
@@ -349,25 +374,108 @@ impl Hands {
         }
     }
 
-    /// Takes an app's file out of its hands, and gives it.
+    /// Takes an app's file out of its hands, and gives it. A folder that a run
+    /// of the app works in stays on the list until that has ended, as the app
+    /// has it until then.
     pub fn let_go(&self, key: &AppKey, number: u64) -> Option<Entry> {
-        let gone = self.table().apps.get_mut(key).and_then(|has| has.files.remove(&number))?;
+        let mut table = self.table();
+        let stays = table.is_worked_in(key, number);
+        let files = &mut table.apps.get_mut(key)?.files;
+        let gone = if stays {
+            let entry = files.get_mut(&number)?;
+            entry.goes = true;
+            entry.clone()
+        } else {
+            files.remove(&number)?
+        };
+        drop(table);
         self.changed(key);
         Some(gone)
     }
 
+    /// Takes that the runner of `app` put the folder with this number into its
+    /// view. False if the app is not to have it any more: it was taken back
+    /// meanwhile.
+    #[must_use]
+    pub fn works_in(&self, app: &App, number: u64) -> bool {
+        let mut table = self.table();
+        let Table { apps, runs, .. } = &mut *table;
+        let entry = apps.get(&app.key).and_then(|has| has.files.get(&number));
+        let is_its = entry.is_some_and(|entry| entry.in_place && !entry.goes);
+        if is_its && let Some(run) = runs.get_mut(&app.run) {
+            run.works_in.insert(number);
+        }
+        is_its
+    }
+
+    /// The same of the folder at `place`, which was in the view of the run
+    /// before this docd. One that only goes with the run is there until then.
+    #[must_use]
+    pub fn still_works_in(&self, key: &AppKey, run: u64, place: &str) -> bool {
+        let mut table = self.table();
+        let Table { apps, runs, .. } = &mut *table;
+        let mut files = apps.get(key).into_iter().flat_map(|has| &has.files);
+        let its = files.find(|(_, entry)| entry.in_place && entry.place == place);
+        if let (Some((number, _)), Some(run)) = (its, runs.get_mut(&run)) {
+            run.works_in.insert(*number);
+        }
+        its.is_some()
+    }
+
     /// Takes the files at `places` back from the app with this ID, whoever
-    /// published it; all it has if there are none.
-    pub fn take_back(&self, app: &str, places: &[String]) {
+    /// published it; all it has if there are none. Gives the folders among them
+    /// that it works in at their own paths. One that a run of it has in its view
+    /// is out of its reach, and off the list, with [`Hands::is_out_of_reach`].
+    pub fn take_back(&self, app: &str, places: &[String]) -> Vec<String> {
+        let (mut changed, mut in_place) = (Vec::new(), Vec::new());
+        let mut table = self.table();
+        let Table { apps, runs, .. } = &mut *table;
+        for (key, has) in apps.iter_mut().filter(|(key, _)| key.id == app) {
+            let is_worked_in = |number: &u64| {
+                runs.values().any(|run| run.key == *key && run.works_in.contains(number))
+            };
+            let mut is_changed = false;
+            has.files.retain(|number, entry| {
+                if !places.is_empty() && !places.contains(&entry.place) {
+                    return true;
+                }
+                is_changed = true;
+                if entry.in_place {
+                    in_place.push(entry.place.clone());
+                }
+                entry.goes = entry.in_place && is_worked_in(number);
+                entry.goes
+            });
+            changed.extend(is_changed.then(|| key.clone()));
+        }
+        drop(table);
+        changed.iter().for_each(|key| self.changed(key));
+        in_place
+    }
+
+    /// Takes that no run of the app with this ID has the folders at `places`
+    /// any more, which were taken back from it.
+    pub fn is_out_of_reach(&self, app: &str, places: &[String]) {
+        let mut table = self.table();
         let mut changed = Vec::new();
-        for (key, has) in self.table().apps.iter_mut().filter(|(key, _)| key.id == app) {
-            let before = has.files.len();
-            has.files.retain(|_, entry| !places.is_empty() && !places.contains(&entry.place));
-            if has.files.len() != before {
+        for (key, has) in table.apps.iter_mut().filter(|(key, _)| key.id == app) {
+            let is_gone = |_: &u64, entry: &mut Entry| entry.goes && places.contains(&entry.place);
+            if has.files.extract_if(.., is_gone).count() > 0 {
                 changed.push(key.clone());
             }
         }
+        drop(table);
         changed.iter().for_each(|key| self.changed(key));
+    }
+
+    /// Whether the app with this key can work in the folder at `place` as in
+    /// one more, or does already.
+    #[must_use]
+    pub fn has_room_in_place(&self, key: &AppKey, place: &str) -> bool {
+        let table = self.table();
+        let files = table.apps.get(key).into_iter().flat_map(|has| has.files.values());
+        let mut others = files.filter(|entry| entry.in_place && entry.place != place);
+        others.nth(IN_PLACE_MAX - 1).is_none()
     }
 
     /// Has the request `asker` told once the lists of the app with this ID
@@ -384,9 +492,9 @@ impl Hands {
         files.filter(|entry| entry.copy).map(|entry| entry.place.clone()).collect()
     }
 
-    /// Takes the copies out of the hands of the apps that did not outlive the
-    /// docd that made them, and gives their places. It is asked for once the
-    /// apps that run have had the time to say so.
+    /// Takes what goes with a run out of the hands of the apps that did not
+    /// outlive the docd before this, and gives the places of the copies among
+    /// it. It is asked for once the apps that run have had the time to say so.
     #[must_use]
     pub fn let_go_of_old(&self) -> Vec<String> {
         let mut table = self.table();
@@ -397,7 +505,7 @@ impl Hands {
                 continue;
             }
             if let Some(gone) = apps.get_mut(&key).and_then(|has| has.files.remove(&number)) {
-                places.push(gone.place);
+                places.extend(gone.copy.then_some(gone.place));
                 changed.insert(key);
             }
         }
@@ -548,35 +656,87 @@ impl Hands {
         self.has_one(key, |entry| entry.would_have(place))
     }
 
-    /// The file an app names by the path at which it finds it.
+    /// The file an app names by the path at which it finds it. What is in a
+    /// folder that it works in counts once its runner put that into its view,
+    /// and so looked at what is in there by now.
     #[must_use]
     pub fn find(&self, key: &AppKey, path: &str) -> Option<Found> {
+        self.find_by(key, path, |table, number, _| table.is_worked_in(key, number))
+    }
+
+    /// The same, or what an app asks for so that it finds it there: a folder on
+    /// its list that it does not work in yet, or a file in one.
+    #[must_use]
+    pub fn find_listed(&self, key: &AppKey, path: &str) -> Option<Found> {
+        self.find_by(key, path, |_, _, entry| !entry.goes)
+    }
+
+    /// The file at `path`, among the folders in place only in one that `is_so`.
+    fn find_by(
+        &self,
+        key: &AppKey,
+        path: &str,
+        is_so: impl Fn(&Table, u64, &Entry) -> bool,
+    ) -> Option<Found> {
         if !is_plain(path) {
             return None;
         }
+        if let Some(found) = self.find_in_place(key, path, is_so) {
+            return Some(found);
+        }
         let mut parts = path.strip_prefix(DOCUMENTS)?.strip_prefix('/')?.splitn(3, '/');
         let number = number(parts.next()?)?;
-        let entry = self.entry(key, number)?;
+        let entry = self.entry(key, number).filter(|entry| !entry.in_place)?;
         let entry = entry.of(parts.next()?)?;
         let beneath = parts.next().unwrap_or_default();
         let is_it = beneath.is_empty() || entry.folder;
         is_it.then(|| Found { number, entry, beneath: beneath.to_owned() })
     }
 
+    /// The folder that the app works in at its own path, that `is_so`, and that
+    /// the one at `path` is or is in: the innermost one.
+    fn find_in_place(
+        &self,
+        key: &AppKey,
+        path: &str,
+        is_so: impl Fn(&Table, u64, &Entry) -> bool,
+    ) -> Option<Found> {
+        let table = self.table();
+        let files = table.apps.get(key)?.files.iter();
+        let holding = files.filter(|(number, entry)| {
+            entry.in_place && is_in(path, &entry.place) && is_so(&table, **number, entry)
+        });
+        let (number, entry) = holding.max_by_key(|(_, entry)| entry.place.len())?;
+        let beneath = path[entry.place.len()..].trim_start_matches('/').to_owned();
+        Some(Found { number: *number, entry: entry.clone(), beneath })
+    }
+
     /// What the app with this key has, or every app, the last used first.
     /// Copies are not in it: they are the app's own business.
     #[must_use]
     pub fn held(&self, of: impl Fn(&AppKey) -> bool) -> Vec<apps::Held> {
+        self.rows(|key, _| of(key))
+    }
+
+    /// What the app with this key is told that it has, in the same order: none
+    /// of what it gave back, which the person still sees.
+    #[must_use]
+    pub fn held_by(&self, app: &AppKey) -> Vec<apps::Held> {
+        self.rows(|key, entry| key == app && !entry.goes)
+    }
+
+    fn rows(&self, is_one: impl Fn(&AppKey, &Entry) -> bool) -> Vec<apps::Held> {
         let table = self.table();
         let is_open = |key: &AppKey, number: &u64| {
-            table.runs.values().any(|run| run.key == *key && run.open.contains(number))
+            let has = |run: &Run| run.open.contains(number) || run.works_in.contains(number);
+            table.runs.values().any(|run| run.key == *key && has(run))
         };
-        let of = table.apps.iter().filter(|(key, _)| of(key));
-        let mut held: Vec<apps::Held> = of
+        let all = table.apps.iter();
+        let mut held: Vec<apps::Held> = all
             .flat_map(|(key, has)| {
                 has.files.iter().map(move |(number, entry)| (key, number, entry))
             })
-            .filter(|(.., entry)| !entry.copy)
+            .filter(|(key, _, entry)| !entry.copy && is_one(key, entry))
             .map(|(key, number, entry)| apps::Held {
                 app: key.id.clone(),
                 path: entry.path(*number),
@@ -585,6 +745,7 @@ impl Hands {
                 change: entry.change,
                 used: entry.used,
                 open: is_open(key, number),
+                in_place: entry.in_place,
             })
             .collect();
         held.sort_by(|a, b| b.used.cmp(&a.used).then_with(|| a.place.cmp(&b.place)));
@@ -607,13 +768,14 @@ impl Hands {
 
     /// Takes that `app` runs from now on.
     pub fn begins(&self, app: &App) {
-        let run = Run { key: app.key.clone(), seen: BTreeSet::new(), open: BTreeSet::new() };
-        self.table().runs.insert(app.run, run);
+        let (seen, open, works_in) = <_>::default();
+        self.table().runs.insert(app.run, Run { key: app.key.clone(), seen, open, works_in });
     }
 
     /// Takes that it ended: its copies are out of its hands, which it gives
-    /// the places of, and so is what it did not use for the longest time if
-    /// it has more than an app keeps.
+    /// the places of, and so are the folders that only it still worked in, and
+    /// what it did not use for the longest time if it has more than an app
+    /// keeps.
     pub fn ended(&self, run: u64) -> Vec<String> {
         let mut table = self.table();
         let Some(Run { key, .. }) = table.runs.remove(&run) else { return Vec::new() };
@@ -623,6 +785,7 @@ impl Hands {
         let Some(has) = table.apps.get_mut(&key) else { return Vec::new() };
         let copies = has.files.extract_if(.., |_, entry| entry.copy);
         let copies: Vec<String> = copies.map(|(_, entry)| entry.place).collect();
+        let folders = has.files.extract_if(.., |_, entry| entry.goes).count();
         let too_many = has.files.len().saturating_sub(KEPT_MAX);
         let mut by_use: Vec<(Moment, u64)> =
             has.files.iter().map(|(number, entry)| (entry.used, *number)).collect();
@@ -631,7 +794,7 @@ impl Hands {
             has.files.remove(number);
         }
         drop(table);
-        if too_many > 0 || !copies.is_empty() {
+        if too_many > 0 || folders > 0 || !copies.is_empty() {
             self.changed(&key);
         }
         copies
@@ -643,7 +806,8 @@ impl Hands {
         let table = self.table();
         let Some(run) = table.runs.get(&run) else { return Vec::new() };
         let Some(has) = table.apps.get(&run.key) else { return Vec::new() };
-        run.seen.iter().copied().filter(|number| has.files.contains_key(number)).collect()
+        let is_there = |number: &u64| has.files.get(number).is_some_and(|entry| !entry.in_place);
+        run.seen.iter().copied().filter(is_there).collect()
     }
 
     /// Takes that a run looked for this number: it is in its list from now
@@ -652,7 +816,7 @@ impl Hands {
         let mut table = self.table();
         let Table { apps, runs, .. } = &mut *table;
         let run = runs.get_mut(&run)?;
-        let entry = apps.get(&run.key)?.files.get(&number)?;
+        let entry = apps.get(&run.key)?.files.get(&number).filter(|entry| !entry.in_place)?;
         run.seen.insert(number);
         Some(entry.clone())
     }
@@ -677,7 +841,13 @@ mod tests {
     use crate::who::{App, AppKey};
 
     fn app(id: &str, run: u64) -> App {
-        App { key: AppKey { id: id.into(), key: "k".into() }, run, network: false }
+        App {
+            key: AppKey { id: id.into(), key: "k".into() },
+            run,
+            network: false,
+            git_settings: false,
+            in_place: false,
+        }
     }
 
     fn file(place: &str, change: bool, used: i64) -> Entry {
@@ -689,6 +859,8 @@ mod tests {
             along: Vec::new(),
             used: Moment(used, 0),
             copy: false,
+            in_place: false,
+            goes: false,
         }
     }
 
@@ -700,6 +872,25 @@ mod tests {
     fn hands() -> (Hands, Receiver<Changed>) {
         let (changed, hears) = channel();
         (Hands::new(BTreeMap::new(), changed), hears)
+    }
+
+    /// Who is told that a folder is taken back has it off the list on the disk
+    /// as well.
+    #[test]
+    fn a_folder_that_no_run_has_any_more_is_written_off_the_list() {
+        let (hands, hears) = hands();
+        let one = app("org.one", 71);
+        hands.begins(&one);
+        let folder = Entry { folder: true, in_place: true, ..file("/home/work", true, 1) };
+        let number = hand(&hands, &one, folder);
+        assert!(hands.works_in(&one, number));
+        assert_eq!(hands.take_back("org.one", &[]), ["/home/work"]);
+        let _ = hears.try_iter().count();
+        for (place, is_written) in [("/home/other", false), ("/home/work", true)] {
+            hands.is_out_of_reach("org.one", &[place.into()]);
+            assert_eq!(hears.try_iter().count() > 0, is_written, "{place}");
+            assert_eq!(hands.to_write(&one.key).unwrap().files.is_empty(), is_written, "{place}");
+        }
     }
 
     #[test]

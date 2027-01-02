@@ -77,13 +77,22 @@ pub struct Given {
     pub number: Option<u64>,
     /// What was handed over.
     pub entry: Entry,
-    /// Which file in it is meant, if it is a folder; else empty.
+    /// Which file or folder in it is meant, if it is a folder; else empty.
     pub beneath: String,
+    /// Whether what is meant is a folder.
+    pub folder: bool,
     /// Whether the app gets a descriptor of it.
     pub opens: bool,
 }
 
 impl Given {
+    /// `entry`, which a program has by `number`, or the file `beneath` it.
+    #[must_use]
+    pub fn of(number: Option<u64>, entry: Entry, beneath: String, opens: bool) -> Given {
+        let folder = entry.folder && beneath.is_empty();
+        Given { number, entry, beneath, folder, opens }
+    }
+
     /// Its real path.
     fn place(&self) -> String {
         beneath(self.entry.place.clone(), &self.beneath)
@@ -117,8 +126,9 @@ impl Given {
         Handed {
             path: self.path(),
             // Where docd keeps a copy is nobody's business.
-            place: (self.number.is_some() && !self.entry.copy).then(|| self.place()),
-            folder: self.entry.folder && self.beneath.is_empty(),
+            place: (self.number.is_some() && !self.entry.copy && !self.entry.in_place)
+                .then(|| self.place()),
+            folder: self.folder,
             change: self.entry.change,
             copy: self.entry.copy,
             descriptor: false,
@@ -182,7 +192,16 @@ impl Handing {
             _ => return Err(Refused::Failed(Why::Missing)),
         };
         let used = (self.common.now)();
-        Ok(Entry { place, folder, change, along: Vec::new(), used, copy })
+        Ok(Entry {
+            place,
+            folder,
+            change,
+            along: Vec::new(),
+            used,
+            copy,
+            in_place: false,
+            goes: false,
+        })
     }
 
     /// Puts `files` into the hands of the program `to`.
@@ -200,6 +219,10 @@ impl Handing {
             files.into_iter().map(|file| self.entry(file, wants)).collect();
         let entries = entries?.into_iter().map(|entry| (entry, String::new())).collect();
         match to {
+            // The ticket may be the app's own, for what it has already.
+            Who::App(app) if wants == Wants::Any => {
+                self.hand_own(&app.key, Some(app.run), entries, true)
+            }
             Who::App(app) => {
                 self.hand(&app.key, Some(app.run), entries, !matches!(wants, Wants::Place))
             }
@@ -224,13 +247,37 @@ impl Handing {
     ) -> Result<Vec<Given>, Refused> {
         let handed = entries.iter().map(|(entry, _)| entry.clone()).collect();
         let numbers = self.common.hands.hand(key, run, handed).ok_or(Refused::TooMany)?;
-        let given = numbers.into_iter().zip(entries).map(|(number, (entry, beneath))| Given {
-            number: Some(number),
-            entry,
-            beneath,
-            opens,
-        });
+        let given = numbers.into_iter().zip(entries);
+        let given =
+            given.map(|(number, (entry, beneath))| Given::of(Some(number), entry, beneath, opens));
         Ok(given.collect())
+    }
+
+    /// The same for what an app may have asked for itself. What lies in a folder
+    /// that it works in stays there for it, and goes when the folder is taken
+    /// back: no list gets a second way to it.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::TooMany`].
+    pub fn hand_own(
+        &self,
+        key: &AppKey,
+        run: Option<u64>,
+        entries: Vec<(Entry, String)>,
+        opens: bool,
+    ) -> Result<Vec<Given>, Refused> {
+        let in_folder = |(entry, beneath): &(Entry, String)| {
+            let place = self::beneath(entry.place.clone(), beneath);
+            let has = self.common.hands.find(key, &place).filter(|_| !entry.copy)?;
+            let folder = entry.folder && beneath.is_empty();
+            Some(Given { folder, ..Given::of(Some(has.number), has.entry, has.beneath, opens) })
+        };
+        let has: Vec<_> = entries.iter().map(in_folder).collect();
+        let new = entries.into_iter().zip(&has).filter(|(_, has)| has.is_none());
+        let mut new =
+            self.hand(key, run, new.map(|(entry, _)| entry).collect(), opens)?.into_iter();
+        Ok(has.into_iter().filter_map(|has| has.or_else(|| new.next())).collect())
     }
 
     /// Takes that `app`, or a program outside a sandbox, opened `given`.
@@ -345,6 +392,6 @@ fn make_folder(folder: &str) -> io::Result<()> {
 /// `entries` as a program outside a sandbox has them: where they are.
 #[must_use]
 pub fn theirs(entries: Vec<(Entry, String)>) -> Vec<Given> {
-    let given = |(entry, beneath)| Given { number: None, entry, beneath, opens: false };
+    let given = |(entry, beneath)| Given::of(None, entry, beneath, false);
     entries.into_iter().map(given).collect()
 }

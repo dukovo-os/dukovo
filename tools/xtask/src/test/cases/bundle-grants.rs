@@ -14,14 +14,16 @@
 //! earlier run left running when it ended (ADR 1483);
 //! run again it stops at once, saying how to give the folder back. bundle
 //! grant gives it her documents to read only, after the prompt's Y, and
-//! bundle info shows what she said. The power button ends it.
+//! bundle info shows what she said. The install says what an app that works in
+//! folders of her choice can do there (ADR 1471), and she takes that away
+//! whole. The power button ends it.
 
 use super::super::*;
 
 /// The test.
 pub const CASE: Case = Case {
     name: "bundle-grants",
-    about: "grants and the trusted prompt (ADR 0224): an app asks for alice's documents on its first run, A allows them from now on and D leaves out the serial port; it writes in her documents but not her downloads, and reaches no socket there (ADR 1482); bundle revoke stops it at once, with what it and an earlier run left running (ADR 1483); bundle grant gives her documents to read only after the prompt's Y",
+    about: "grants and the trusted prompt (ADR 0224): an app asks for alice's documents on its first run, A allows them from now on and D leaves out the serial port; it writes in her documents but not her downloads, and reaches no socket there (ADR 1482); bundle revoke stops it at once, with what it and an earlier run left running (ADR 1483); bundle grant gives her documents to read only after the prompt's Y; what an app does in folders of her choice is said at the install and can be taken away (ADR 1471)",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // As a normal boot: Spark starts the services, bundled, authd and
@@ -52,7 +54,7 @@ const NOTES: &str = "#!/bin/sh\\nd=/users/alice/documents\\nbeats() { (exec > /d
                      /users/alice/downloads/note\\necho downloads $?\\nls $d\\n";
 
 /// Its permissions, as its manifest writes them.
-const PERMISSIONS: &str = r#"{"files.folder": {"need": "required", "folders": {"documents": "read-write"}}, "devices.serial": {"need": "optional"}}"#;
+const PERMISSIONS: &str = r#"{"files.folder": {"need": "required", "folders": {"documents": "read-write"}}, "devices.serial": {"need": "optional"}, "files.in-place": {"need": "optional"}}"#;
 
 /// What tells whether `files`, which the processes that an app left add to
 /// every second, stay as they are, and how many runners are left.
@@ -76,12 +78,13 @@ fn bundle_grants(vm: &mut Vm, case: &Case) -> Result<(), String> {
              /dev/null; printf '{NOTES}' > notes/bin/notes; chmod 755 notes/bin/notes; sed -i \
              's/\"permissions\": {{}}/\"permissions\": {PERMISSIONS}/' notes/manifest.json; \
              bundle pack notes -o notes.dkv > /dev/null; bundle install --yes notes.dkv | grep -e \
-             yours -e serial -e installed; rm -r notes notes.dkv"
+             yours -e serial -e 'can run later' -e installed; rm -r notes notes.dkv"
         ),
     )?;
     vm.expect_screen(&[
         "Use these folders of yours: documents (read-write) (on first use)",
         "Use a serial port or USB serial device (on first use, optional)",
+        "Work inside folders you choose; what it changes there can run later",
         "installed org.example.notes 0.1.0, for you",
     ])?;
     // Its first run asks, on the bottom line, which no program draws.
@@ -147,11 +150,18 @@ fn bundle_grants(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.expect_screen(&["gave org.example.notes files.folder (documents=read)", "status 0"])?;
     answer_prompt(vm, "$", "clear; notes; echo \"status $?\"")?;
     vm.expect_screen(&["documents 1", "downloads 1", "note", "status 0"])?;
-    answer_prompt(vm, "$", "clear; bundle info org.example.notes | grep -e Settled -e allowed")?;
+    // Folders that she would choose for it are not to be had from then on.
+    answer_prompt(
+        vm,
+        "$",
+        "clear; bundle revoke org.example.notes files.in-place; bundle info org.example.notes | \
+         grep -e Settled -e allowed",
+    )?;
     vm.expect_screen(&[
         "Settled permissions:",
         "devices.serial: not allowed, since",
         "files.folder: allowed: documents=read, since",
+        "files.in-place: not allowed, since",
     ])?;
     vm.press_power_button()?;
     vm.expect("spark: every service has stopped")?;

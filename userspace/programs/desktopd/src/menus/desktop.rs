@@ -231,6 +231,7 @@ pub fn of_file(line: &files::Line, asks: &dyn Fn(Does) -> Action) -> Line {
             Some(Ticked::Dot(_)) | None => None,
         },
         icon: line.icon.map(Icon::Set),
+        app: line.app.clone(),
         ..super::line(line.does.id(), line.words.clone(), asks(line.does.clone()))
     }
 }
@@ -259,6 +260,7 @@ fn under(id: &str, words: Text, entries: Vec<Entry>) -> Line {
         ticked: None,
         icon: None,
         keys: None,
+        app: None,
         action: None,
         submenu: entries,
     }

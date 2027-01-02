@@ -10,8 +10,10 @@ dukovo-permissions - how an app asks for the screen or for control while it runs
 # DESCRIPTION
 
 An app asks for some permissions while it runs, once the person does what
-needs them: to be given a window or the screen (*screen.capture*) and to use
-the mouse and keys (*input.control*). The list of the fonts that the person
+needs them: to be given a window or the screen (*screen.capture*), to use
+the mouse and keys (*input.control*), to have Terminal in its window
+(*terminal*) and to read the person's name, email and
+signing key from Git's settings (*git.settings*, *docd*(8)). The list of the fonts that the person
 installed (*fonts*) is reserved: no manifest names it yet, so nobody is asked
 for it. The window server, *windowd*(1), asks the person on a
 card of its own, and *bundled*(8) keeps the answer. The Wayland protocol

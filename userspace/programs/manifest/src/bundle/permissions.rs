@@ -120,6 +120,14 @@ pub const LIST: &[Permission] = &[
         Warning,
         Nothing,
     ),
+    // At its real path, where the person's own programs find what it wrote: what
+    // it leaves there can run with everything they can reach (ADR 1471).
+    defined(
+        "files.in-place",
+        "Work inside folders you choose; what it changes there can run later",
+        AtInstall,
+        Nothing,
+    ),
     defined("files.app-data", "Read these other apps' private data", Warning, Apps),
     // An app reaches its own keyring entries with no permission (ADR 0396).
     defined(
@@ -167,6 +175,13 @@ pub const LIST: &[Permission] = &[
         Nothing,
     ),
     defined("input.control", "Ask to use your mouse and keys, each time anew", AtUse, Nothing),
+    defined(
+        "git.settings",
+        "Ask to read your name, email and signing key from Git's settings",
+        AtUse,
+        Nothing,
+    ),
+    defined("terminal", "Ask to show Terminal in its window", AtUse, Nothing),
     defined("processes.debug", "Trace or debug your other programs", Warning, Nothing),
     defined(YOUR_ACCESS, "Run with everything you can reach, without a sandbox", Warning, Nothing),
     defined("admin.users", "Administer accounts", Admin, Nothing),

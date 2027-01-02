@@ -26,11 +26,35 @@ pub mod ask;
 use std::io::{self, BufRead};
 use std::sync::Arc;
 
+use manifest::bundle::adds::is_entry_name;
 use manifest::bundle::launchers::NAME_MAX;
 use manifest::bundle::opens::{RELATED_MAX, TYPE_MAX, check_related, check_scheme, check_type};
 
 use crate::ways::{self, check_way};
 use crate::{LINE_MAX, bad, check_id, either, field, line, text};
+
+/// What begins an item of [`Opener::related`] of a line of the menu of files
+/// that is only there where a folder holds an entry: the entry's name
+/// follows.
+pub const HOLDS: &str = "holds:";
+
+/// The names of entries one of which a folder must hold, itself or a folder
+/// above it, for the line `opener` to be there; none for a line that is there
+/// wherever the files of its kinds are.
+pub fn holds(opener: &Opener) -> impl Iterator<Item = &str> {
+    opener.related.iter().filter_map(|related| related.strip_prefix(HOLDS))
+}
+
+/// What begins the item of [`Opener::related`] of a line of the menu of files
+/// that says whose it is: what people call the app follows.
+pub const APP: &str = "app:";
+
+/// What people call the app that added the line `opener` to the menu of files;
+/// none for an app that opens files, which goes by its own name.
+#[must_use]
+pub fn app_of(opener: &Opener) -> Option<&str> {
+    opener.related.iter().find_map(|related| related.strip_prefix(APP))
+}
 
 /// The request for the lines that apps add to the menu of files.
 pub const LINES: &str = "file-lines";
@@ -252,7 +276,10 @@ pub fn write(kinds: &[Openers]) -> Vec<u8> {
             out += &fields.join("\t");
             for related in &app.related {
                 out.push('\t');
-                out += related;
+                match related.strip_prefix(APP) {
+                    Some(name) => out += &format!("{APP}{}", field(name, NAME_MAX)),
+                    None => out += related,
+                }
             }
             out.push('\n');
         }
@@ -350,11 +377,18 @@ fn opener(fields: &[&str], check: &impl Fn(&str) -> Result<(), String>) -> io::R
     if key.is_some() != launcher.contains('/') || key.as_deref() == Some("") {
         return Err(bad("a bundle's app has a key, and no other"));
     }
-    if related.len() > RELATED_MAX {
+    let (apps, others): (Vec<&str>, Vec<&str>) =
+        related.iter().partition(|name| name.starts_with(APP));
+    if others.len() > RELATED_MAX || apps.len() > 1 {
         return Err(bad("an app with too many related files"));
     }
-    for name in related {
-        check_related(name).map_err(bad)?;
+    for app in apps {
+        text(&app[APP.len()..], NAME_MAX)?;
+    }
+    for name in others {
+        if !name.strip_prefix(HOLDS).is_some_and(is_entry_name) {
+            check_related(name).map_err(bad)?;
+        }
     }
     let step = match *step {
         "-" => None,
@@ -394,6 +428,28 @@ mod tests {
             ["org.example.player/main", "a/b/c@file-x", "org.example.player/main@file-../x"]
         {
             assert!(read_lines(&mut &of(wrong)[..]).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_line_of_the_menu_of_files_says_whose_it_is_once_and_in_plain_letters() {
+        let of = |related: &[&str]| {
+            let related = related.iter().map(|&item| item.to_owned()).collect();
+            let launcher = "org.example.player/main@file-count".into();
+            let app = Opener { launcher, step: None, related, ..player() };
+            let kind = "text/plain".to_owned();
+            write(&[Openers { kind, words: String::new(), apps: [app].into() }])
+        };
+        let full = ["holds:.git"; RELATED_MAX];
+        let read = read_lines(&mut &of(&[&full[..], &["app:Play\ter: Two"]].concat())[..]);
+        let line = &read.unwrap()[0].apps[0];
+        assert_eq!(app_of(line), Some("Player: Two"), "a tab would begin another field");
+        assert_eq!(holds(line).count(), RELATED_MAX);
+        assert_eq!(app_of(&player()), None);
+        for wrong in [&["app:Player", "app:Other"][..], &["app:Play\u{1b}er"]] {
+            let lines = String::from_utf8(of(&["app:-"])).unwrap();
+            let lines = lines.replace("app:-", &wrong.join("\t"));
+            assert!(read_lines(&mut lines.as_bytes()).is_err(), "{wrong:?}");
         }
     }
 

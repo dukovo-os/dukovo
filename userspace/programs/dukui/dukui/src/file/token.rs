@@ -8,12 +8,17 @@ use std::fs;
 use std::hash::{Hash, Hasher};
 use std::io;
 use std::path::PathBuf;
+use std::sync::Arc;
 
+use file_work::apps::{NotInPlace, Refused};
+use file_work::said::Why;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 use super::follow::in_its_folder;
 use super::job::on_pool;
+use super::service::{NotDone, Service};
 use super::{At, FileError, FileErrorKind, FileRef, Identity, Seen, uri, within};
+use crate::log;
 use crate::stored::disk::digest;
 
 /// Holds what an app stores to open a file again later, as a list of recent
@@ -29,6 +34,9 @@ pub struct FileToken {
     /// keeps no creation times. The disk's own number is not kept: it may
     /// be another after a restart.
     number: Option<(u64, u64)>,
+    /// Whether it is a folder that the app works in at the folder's own path:
+    /// the system has it there only once the app asked for it again.
+    in_place: bool,
 }
 
 impl PartialEq for FileToken {
@@ -46,9 +54,9 @@ impl Hash for FileToken {
 }
 
 impl FileToken {
-    pub(super) fn new(path: PathBuf, identity: Option<Identity>) -> FileToken {
+    pub(super) fn new(path: PathBuf, identity: Option<Identity>, in_place: bool) -> FileToken {
         let number = identity.and_then(|file| Some((file.number, file.created?)));
-        FileToken { path, number }
+        FileToken { path, number, in_place }
     }
 
     /// A name for a window that shows the file
@@ -75,12 +83,21 @@ impl FileToken {
     /// The file again: the one at the path, or, where the path holds
     /// nothing, the same file under another name in the same folder.
     ///
+    /// A folder that the app works in
+    /// ([`FolderRequest::in_place`](crate::FolderRequest::in_place)) is
+    /// looked through by the system first, which may take half a minute, and
+    /// is not looked for under another name.
+    ///
     /// # Errors
     ///
     /// [`FileError`] of the kind [`FileErrorKind::Gone`] when the file is
-    /// not to be found, and [`FileErrorKind::Denied`] when the system
-    /// refuses.
+    /// not to be found, or the person took the folder back, and
+    /// [`FileErrorKind::Denied`] when the system refuses.
     pub async fn open(&self) -> Result<FileRef, FileError> {
+        #[cfg(feature = "testing")]
+        if crate::task::current_inbox().is_some_and(|inbox| inbox.back.has(&self.path)) {
+            return Err(FileError::in_place(NotInPlace::Moved));
+        }
         let token = self.clone();
         on_pool(move || token.open_blocking()).await
     }
@@ -98,6 +115,9 @@ impl FileToken {
                 error.into()
             }
         };
+        if let Some(folder) = self.has_again()? {
+            return Ok(folder);
+        }
         within::reaches(&self.path)?;
         let (path, metadata) = match fs::metadata(&self.path) {
             Ok(metadata) => (self.path.clone(), metadata),
@@ -116,6 +136,37 @@ impl FileToken {
         let file = FileRef::seen(At::Path(path), Seen::of(&metadata), true);
         // One file comes back for one.
         Ok(FileRef::told(vec![file.clone()]).pop().unwrap_or(file))
+    }
+
+    /// The folder, if it is one that the app works in and asks the system for.
+    fn has_again(&self) -> Result<Option<FileRef>, FileError> {
+        let service = Service::of_the_person().filter(|service| service.is_confined());
+        match service.filter(|_| self.in_place) {
+            Some(service) => self.has_again_by(&service),
+            None => Ok(None),
+        }
+    }
+
+    pub(super) fn has_again_by(
+        &self,
+        service: &Arc<Service>,
+    ) -> Result<Option<FileRef>, FileError> {
+        match service.has_again(&self.path) {
+            Ok(folder) => Ok(Some(folder)),
+            // It is on the list no more. What the app has by a permission of
+            // its own is there all the same.
+            Err(NotDone::Refused(Refused::NotYours)) if self.path.exists() => Ok(None),
+            Err(NotDone::Refused(Refused::NotYours | Refused::Failed(Why::Missing))) => {
+                Err(FileError::in_place(NotInPlace::Moved))
+            }
+            Err(NotDone::Refused(Refused::InPlace(why))) => Err(FileError::in_place(why)),
+            Err(NotDone::Refused(Refused::NotAllowed)) => Err(FileError::of(FileErrorKind::Denied)),
+            // The folder may well be there, so the app is not to forget it.
+            Err(why) => {
+                log::info(format_args!("a folder to work in is not there again: {why}"));
+                Err(FileError::in_place(NotInPlace::Failed))
+            }
+        }
     }
 }
 
@@ -137,6 +188,8 @@ struct Record {
     /// In nanoseconds, as decimal digits too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     created: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    in_place: bool,
 }
 
 impl Serialize for FileToken {
@@ -144,7 +197,7 @@ impl Serialize for FileToken {
         let path = uri::escaped(self.path.as_os_str().as_encoded_bytes());
         let digits = |(number, created): (u64, u64)| (number.to_string(), created.to_string());
         let (number, created) = self.number.map(digits).unzip();
-        Record { path, number, created }.serialize(serializer)
+        Record { path, number, created, in_place: self.in_place }.serialize(serializer)
     }
 }
 
@@ -157,6 +210,6 @@ impl<'de> Deserialize<'de> for FileToken {
         };
         let number = record.number.map(parsed).transpose()?;
         let created = record.created.map(parsed).transpose()?;
-        Ok(FileToken { path, number: number.zip(created) })
+        Ok(FileToken { path, number: number.zip(created), in_place: record.in_place })
     }
 }

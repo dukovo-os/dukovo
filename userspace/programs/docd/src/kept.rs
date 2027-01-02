@@ -305,9 +305,12 @@ pub(crate) mod tests {
             change: true,
             used,
             copy,
+            in_place: false,
+            goes: false,
         };
         for id in ["org.one", "org.two"] {
-            let app = App { key: key(id), run: 1, network: false };
+            let app =
+                App { key: key(id), run: 1, network: false, git_settings: false, in_place: false };
             let entries = vec![entry("/home/a.txt", false), entry("/store/copy", true)];
             assert_eq!(hands.hand(&app.key, None, entries), Some(vec![1, 2]));
         }
@@ -338,12 +341,24 @@ pub(crate) mod tests {
         // meanwhile goes, and its number is not given again.
         let copy = Some(entry("/store/copy", true));
         assert_eq!(again.entry(&key("org.one"), 2), copy);
-        again.begins(&App { key: key("org.two"), run: 1, network: false });
+        again.begins(&App {
+            key: key("org.two"),
+            run: 1,
+            network: false,
+            git_settings: false,
+            in_place: false,
+        });
         assert_eq!(again.let_go_of_old(), ["/store/copy"]);
         assert_eq!(again.entry(&key("org.one"), 2), None);
         assert_eq!(again.entry(&key("org.two"), 2), copy);
         assert_eq!(again.let_go_of_old(), [""; 0]);
-        let app = App { key: key("org.one"), run: 2, network: false };
+        let app = App {
+            key: key("org.one"),
+            run: 2,
+            network: false,
+            git_settings: false,
+            in_place: false,
+        };
         assert_eq!(again.hand(&app.key, None, vec![entry("/home/b.txt", false)]), Some(vec![3]));
         assert_eq!(kept.recent(), recents.to_write());
     }

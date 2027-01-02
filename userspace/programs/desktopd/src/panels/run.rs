@@ -77,7 +77,7 @@ enum RunCommand {
     /// A line of the menu of a command was chosen.
     Do(Deed, String),
     /// A line of the menu of an app was chosen.
-    Act(Line),
+    Act(Box<Line>),
     /// Put this line's command in the Super menu.
     Add(String),
     /// Open the page of Settings with the launchers of the person's own.
@@ -397,7 +397,7 @@ impl Run {
         let desk = self.desk.get();
         if let Offer::App { id, .. } = offer {
             let entries = menus::app(id, desk.apps(), desk.settings(), desk.rules());
-            return lines::menu(&desk, entries, RunCommand::Act);
+            return lines::menu(&desk, entries, |line| RunCommand::Act(Box::new(line)));
         }
         let line = offer.words();
         let folder = line.ends_with('/');

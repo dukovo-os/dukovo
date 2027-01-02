@@ -410,6 +410,8 @@ fn not_handed(refused: &hands::Refused) -> Text {
         hands::Refused::NoApp => t!("file-kit-refused-no-app"),
         hands::Refused::Busy => t!("file-kit-refused-chooser-open"),
         hands::Refused::TooMany => t!("file-kit-refused-too-much"),
+        hands::Refused::InPlace(why) => not_in_place(*why),
+        hands::Refused::StillRuns => t!("file-kit-refused-still-runs"),
         hands::Refused::Failed(failed) => why(failed),
         // The app is started again, and so is what the person asked for.
         hands::Refused::Unknown
@@ -418,6 +420,29 @@ fn not_handed(refused: &hands::Refused) -> Text {
         | hands::Refused::NoTicket
         | hands::Refused::NotKept(_)
         | hands::Refused::NoDesktop => t!("file-kit-refused-unclear"),
+    }
+}
+
+/// Why an app does not work in a folder that was chosen for it.
+#[must_use]
+pub fn not_in_place(why: hands::NotInPlace) -> Text {
+    use hands::NotInPlace;
+
+    match why {
+        NotInPlace::Home => t!("file-kit-in-place-home"),
+        NotInPlace::Keys => t!("file-kit-in-place-keys"),
+        NotInPlace::System => t!("file-kit-in-place-system"),
+        NotInPlace::Link => t!("file-kit-in-place-link"),
+        NotInPlace::Drive => t!("file-kit-in-place-drive"),
+        NotInPlace::Hidden => t!("file-kit-in-place-hidden"),
+        NotInPlace::OtherName => t!("file-kit-in-place-other-name"),
+        NotInPlace::TooLarge => t!("file-kit-in-place-too-large"),
+        NotInPlace::ToRead => t!("file-kit-in-place-to-read"),
+        NotInPlace::Around => t!("file-kit-in-place-around"),
+        NotInPlace::Moved => t!("file-kit-in-place-moved"),
+        NotInPlace::TooMany => t!("file-kit-in-place-too-many"),
+        NotInPlace::AtTerminal => t!("file-kit-in-place-at-terminal"),
+        NotInPlace::Failed => t!("file-kit-in-place-failed"),
     }
 }
 

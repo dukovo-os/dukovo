@@ -21,10 +21,12 @@ use file_work::apps::{
     self, Along, Asker, NotOpened, NotOpenedWhy, Openers, Opens, Refused, Start, WHICH_MAX, Which,
     With,
 };
+use file_work::holding::Holding;
 use file_work::names::stem_and_ending;
 use file_work::places::keeper;
 use file_work::said::Why;
 use file_work::{join, split};
+use launchers::openers::holds;
 use launchers::openers::{Opener, Openers as Lines};
 use manifest::bundle::opens::{RELATED_FOLDER, RELATED_NAME};
 
@@ -36,6 +38,13 @@ use crate::who::AppKey;
 
 /// The type of a folder, which no app opens by itself.
 const FOLDER: &str = "inode/directory";
+
+/// The line of the menu of files of the kind `kind` that `asked` names.
+fn line_of(lines: &[Lines], kind: &str, asked: &With) -> Option<Opener> {
+    let its = lines.iter().filter(|lines| lines.kind == kind);
+    let mut apps = its.flat_map(|lines| &*lines.apps);
+    apps.find(|line| With::of(&line.launcher) == *asked).cloned()
+}
 
 /// A file to be opened.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -196,6 +205,7 @@ impl Handing {
         for Goes { opener, files, named } in goes.into_values() {
             let with = With::of(&opener.launcher);
             let given = match key_of(&opener) {
+                Some(key) if by == Some(&key) => self.hand_own(&key, None, files, true),
                 Some(key) => self.hand(&key, None, files, true),
                 None => Ok(theirs(files)),
             };
@@ -235,10 +245,18 @@ impl Handing {
             })
         };
         let entry = self.entry(file, Wants::Any).map_err(failed)?;
+        let home = &self.common.home;
+        let has_one = |folder: &str, line: &Opener| Holding::new(holds(line), home).has(folder);
         let opener = if entry.folder {
-            let asked = asked.filter(|(asked, _)| asked.way.is_none());
-            let (_, opener) = asked.ok_or_else(|| NotOpenedWhy::NoApp(FOLDER.to_owned()))?;
-            opener.clone()
+            let (asked, other) = asked.ok_or_else(|| NotOpenedWhy::NoApp(FOLDER.to_owned()))?;
+            if asked.way.is_some() {
+                // A line of the menu is for a folder only by what it holds.
+                let line = line_of(lines, FOLDER, asked);
+                let fits = line.filter(|line| has_one(&entry.place, line));
+                fits.ok_or_else(|| NotOpenedWhy::NoApp(FOLDER.to_owned()))?
+            } else {
+                other.clone()
+            }
         } else {
             let of = |error: io::Error| NotOpenedWhy::Failed(why(&error));
             let look = look(&entry.place).map_err(of)?;
@@ -248,11 +266,12 @@ impl Handing {
             let openers = self.openers_of(&look, entry.name()).map_err(of)?;
             match asked {
                 Some((asked, _)) if asked.way.is_some() => {
-                    let mut its = lines.iter().filter(|kind| kind.kind == openers.kind);
-                    let line = its.find_map(|kind| {
-                        kind.apps.iter().find(|line| With::of(&line.launcher) == *asked)
+                    let line = line_of(lines, &openers.kind, asked);
+                    let fits = line.filter(|line| {
+                        let folder = split(&entry.place).map_or("/", |(folder, _)| folder);
+                        holds(line).next().is_none() || has_one(folder, line)
                     });
-                    line.cloned().ok_or_else(|| NotOpenedWhy::NoApp(openers.kind.clone()))?
+                    fits.ok_or_else(|| NotOpenedWhy::NoApp(openers.kind.clone()))?
                 }
                 Some((asked, other)) => {
                     let named = openers.apps.iter().find(|opener| is_with(opener, asked));

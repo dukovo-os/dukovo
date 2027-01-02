@@ -923,6 +923,8 @@
       "Window to the screen before",
       "Window to the screen after",
       "Show the desktop, and the windows again",
+      "Into the terminal in an app's window, and back, which closes it there",
+      "Between the terminal in an app's window and the app",
       "Every desktop with its windows",
       "New desktop",
       "Close this desktop",
@@ -1144,6 +1146,16 @@
           "Always",
           "Never",
           "thumbnails preview photos icons network"
+        ]
+      },
+      {
+        "id": "branches",
+        "title": "Show the Git branch of folders",
+        "words": [
+          "On this computer's drives",
+          "Always",
+          "Never",
+          "repository version control HEAD commit network"
         ]
       },
       {

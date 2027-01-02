@@ -17,6 +17,8 @@ use file_kit::views::{self, View};
 use super::{Desktop, DesktopCommand};
 use crate::desk::Desk;
 use crate::desktop_files::DesktopFiles;
+use file_kit::folder_lines::keep_offered;
+
 use crate::desktop_icons::Id;
 use crate::menus::{self, desktop::of_chosen};
 use crate::panels::lines;
@@ -35,7 +37,10 @@ impl Desktop {
         let first = views::first(&at, files.settings().get(), files.places());
         let view = View { order: files.order(desk.icon_settings().sort), ..first };
         let goals = files.goals();
-        let openers = files.openers().of_menu(chosen.iter().map(|item| kinds_of(item)));
+        let mut openers = files.openers().of_menu(chosen.iter().map(|item| kinds_of(item)));
+        let folder = files.folder();
+        let paths = || chosen.iter().map(|item| (item.path(&folder), item.is_folder()));
+        keep_offered(&mut openers, paths, files.places().home());
         make(&Around {
             chosen,
             openers: &openers,

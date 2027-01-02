@@ -500,12 +500,22 @@ info* say them all, and so does the sheet that Atlas shows before an install.
 Nothing acts on *search* yet.
 
 *file_actions*, at most 4, are lines in the menu of files: *id*, *name*,
-*types* (1 to 32 types or groups such as _image/\*_), and if wanted the
+*types* (1 to 32 types or groups such as _image/\*_), *folders*, and if wanted the
 *launcher* it starts (else the first) and *arguments* before the files. Atlas
-and the desktop show those that are for every file chosen, and a line that is
-called as another app's has its app's name behind. The app gets the files that
+and the desktop show those that are for every file chosen, each with the app's
+name beside it, so *name* need not say it. The app gets the files that
 the line is for, as it gets one that it opens, and may change them if its
 *opens* says *edit* for their type.
+
+*folders* names up to 4 entries, such as _.git_, of 1 to 64 characters each.
+With it a line is only where a folder holds one of them, itself or a folder
+above it: it is in the menu of such a folder, and of the files of *types* that
+lie in one. *types* may then be left out, for a line for folders alone. Only
+whether the entry is there is looked at, never what it holds. The folders above
+are those of the place where the folder really is, up to the home or the drive
+it is in, and no folder on another computer or a phone has such a line. The app gets the folder as it gets a file.
+A system that does not know *folders* refuses the manifest, so ask in
+*requires* for one that does.
 
 *start* = { *launcher*, *arguments* } says that the app can start when the
 person signs in. It is off until the person turns it on, on the app's page in
@@ -709,6 +719,10 @@ Version 1 defines these:
 |  *files.home*
 :  Use all of your files, and can change what starts with your terminal
 :  with a warning
+|  *files.in-place*
+:  Work inside folders you choose; what it changes there can run later
+   (*FolderRequest::in_place*, ADR 1471)
+:  at install
 |  *files.app-data*
 :  Read these other apps' private data (*apps*)
 :  with a warning
@@ -755,6 +769,12 @@ Version 1 defines these:
 :  at use
 |  *input.control*
 :  Ask to use your mouse and keys, each time anew
+:  at use
+|  *git.settings*
+:  Ask to read your name, email and signing key from Git's settings
+:  at use
+|  *terminal*
+:  Ask to show Terminal in its window
 :  at use
 |  *processes.debug*
 :  Trace or debug your other programs
@@ -805,6 +825,8 @@ permission says:
    development is asked about anew each time it runs
 |  *input.control*
 :  Allow until it is stopped; don't allow. Never kept
+|  *git.settings*, *terminal*
+:  Allow; don't allow
 
 "Only this time" ends when the app does, or as the session locks. After
 a "don't allow" the app is not asked about again, and is told no, until

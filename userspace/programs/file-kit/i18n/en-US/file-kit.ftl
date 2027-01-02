@@ -729,6 +729,26 @@ file-kit-refused-too-much = That is too much at once
 file-kit-refused-no-service = The file service does not answer
 file-kit-refused-no-app = This app is not here any more, or opens no files
 file-kit-refused-chooser-open = This window asks for a file already
+# A folder was taken back, and the app that works in it could not be closed.
+file-kit-refused-still-runs = Some of the app is still running, and has the folder. Try again, or restart the computer
+
+## Why a program does not work in a folder that was chosen for it, at the foot
+## of the window in which it was chosen
+
+file-kit-in-place-home = Your whole home folder holds your keys and settings. Choose a folder inside it.
+file-kit-in-place-keys = This folder holds keys, or files that programs start from. Choose another, or one in it that has none.
+file-kit-in-place-system = This folder belongs to the system or to another app. Choose a folder of your own.
+file-kit-in-place-link = This is a link. Choose the folder it leads to.
+file-kit-in-place-drive = This folder is on a drive that can be unplugged, or on another computer. Copy it to this computer first.
+file-kit-in-place-hidden = This folder, or one that it is in, has characters in its name that cannot be seen. Rename that one first.
+file-kit-in-place-other-name = A file in this folder is also one of your keys or settings, under a second name. Choose another folder.
+file-kit-in-place-too-large = This folder holds too many files to look through. Choose a folder inside it.
+file-kit-in-place-to-read = The app may only read this folder. Let it change the folder in Settings first.
+file-kit-in-place-around = The app has a folder inside this one already. Choose a folder beside it, or that one.
+file-kit-in-place-moved = The folder was moved while it was looked at. Try it again.
+file-kit-in-place-too-many = The app works in as many folders as it can have. Take one back in Settings first.
+file-kit-in-place-at-terminal = The app was started at a terminal. Start it from the desktop to work in a folder.
+file-kit-in-place-failed = The app could not be given this folder. Try it again.
 
 ## What stands in the way before work starts
 
@@ -924,3 +944,10 @@ file-kit-network-other-key = { $computer } shows another key than before
 file-kit-network-other-key-how = It may be another computer that pretends to be it. If it was set up anew, take line { $line } out of the file { $file } and connect again.
 file-kit-network-no-place = This place is not there any more
 file-kit-network-off = An administrator turned off connecting to other computers for you
+
+# The branch of a folder that Git keeps the history of. Beside its name, a
+# commit that is on no branch:
+file-kit-branch-at = at { $commit }
+# What the screen reader says after the folder's name.
+file-kit-branch-spoken = on branch { $name }
+file-kit-branch-at-spoken = at commit { $commit }

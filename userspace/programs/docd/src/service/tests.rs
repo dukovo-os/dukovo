@@ -5,6 +5,7 @@
 
 mod apps;
 mod chance;
+mod in_place;
 mod sign_ins;
 mod versions;
 

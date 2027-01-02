@@ -122,6 +122,26 @@ What changed since the app last read the file comes first.
 A window whose document is a file needs none of this: it follows its file
 [by itself](dukui-documents.md).
 
+## Follow a folder with all in it
+
+`watch_tree(folder, leave_out, make)` tells a component what changes anywhere
+below a folder, for an app that shows a whole tree of them, such as a project's
+sources. Give `leave_out` what the app does not show, as a build's output: it
+is not watched, which leaves room for the rest.
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/guides/files.rs:watch_tree}}
+```
+
+The changes come gathered, as paths within the folder. `Path` names a file or
+folder that differs. `Again` asks to read a folder anew, which comes first and
+whenever changes were lost. `Unwatched` names a folder that has no watch, as
+the system had no room for one: read it again when it matters, such as when the
+window gets the focus, until `Again` names it. `Gone` says that the folder
+itself is no longer where it was, and is the last. A file that a program keeps
+open and writes to is named too, once a second while it does. A change that
+another computer makes on a network drive is not told.
+
 ## Show a file in its folder
 
 `cx.show_in_folder(&file)` opens Atlas at the folder that the file is in, with
@@ -151,6 +171,60 @@ file's name alone, which two files may share.
 
 ```rust
 {{#include ../../../userspace/programs/sdk/examples/src/guides/files.rs:reopen}}
+```
+
+## Work inside a folder
+
+A `FileRef` to a folder is enough to read and write what is in it. A tool that
+starts other programs there, follows links or takes locks needs the folder where
+everybody has it. `FolderRequest::new().in_place()` asks for that, and then
+`folder.path()` is the folder's own path, for `std::fs` and for each program
+that the app starts.
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/guides/works_in.rs:app}}
+```
+
+```ftl
+{{#include ../../../userspace/programs/sdk/examples/i18n/en-US/guide-works-in.ftl}}
+```
+
+Name the permission in `bundle.toml`. A person reads your sentence as they
+install the app, and is asked about each folder in the chooser:
+
+```toml
+[permissions]
+"files.in-place" = "Works on your projects."
+```
+
+- The chooser says that what the app changes there can run later, in the
+  system's words. A title of yours does not show there.
+- It refuses some folders and says why: the whole home, one with keys in it or
+  with files that programs start from, one that belongs to the system or to
+  another app, one on a drive or on another computer, and one that is reached by
+  a link. Sockets in the folder cannot be connected to.
+- Store the token of the folder. At the next start `open` has the system look
+  through the folder again, which may take seconds, and has it there. Nobody is
+  asked. `FileErrorKind::Gone` says that the folder was moved, or that the person
+  took it back. Any other error is one to show, and the token stays good.
+- `cx.give_back(&folder)` gives the folder back: its token opens nothing from
+  then on. Once the app has closed, the folder is out of its reach, and off the
+  list in Settings.
+- An app that is started at a terminal gets no folder this way.
+
+An app that works inside a folder can change everything in it. When you build
+there, open a terminal there or use Git there, you may run what it wrote. Tell
+people to choose the folder of one project, not the folder that holds all of
+them. A folder that a person takes back is out of the app's reach once the app
+has closed: Dukovo closes it, with all that it started. What it copied before,
+it has. A program that the app starts has the folder too. One that needs less
+[gets less](dukui-children.md).
+
+A test answers the chooser as for any folder. `app.take_back(path)` plays the
+person in Settings, and `app.has_given_back(path)` says what the app gave back.
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/guides/works_in.rs:test}}
 ```
 
 ## Files from other programs
@@ -220,6 +294,10 @@ with them:
 
 The person reads the line in their language where `translations.LANGUAGE.entries` has
 `file_actions.count`.
+
+With `folders = [".git"]` the line is only where a folder holds that entry, itself or one above
+it: in the menu of such a folder, and of the files of its `types` that lie in one. It needs no
+`types` if it is for folders alone.
 
 Atlas and the desktop show the line where it is for every file chosen. The app starts with
 `arguments` before the files, and gets them as it gets those that it opens. The person can take the

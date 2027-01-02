@@ -185,6 +185,17 @@ impl Docd {
         }
     }
 
+    /// Whether the app that waits for the chooser with the number `chooser` may
+    /// work in the folder at `folder`, as far as a glance tells.
+    ///
+    /// # Errors
+    ///
+    /// Why it may not.
+    pub async fn may_choose(&self, chooser: u64, folder: String) -> Result<(), Failure> {
+        let asked = self.0.manage(Manage::MayChoose { chooser, folder }).await;
+        asked.and_then(|answer| done(&answer))
+    }
+
     /// The person chose the files at `paths` in the chooser with the number
     /// `chooser`, one to save to in place of the file `over`.
     ///

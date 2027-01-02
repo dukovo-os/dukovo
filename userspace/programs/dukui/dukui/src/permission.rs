@@ -15,9 +15,9 @@
 //! present state at once.
 //!
 //! What asks the person is a `PermissionService`. The system's puts the
-//! question for the screen and for the mouse and keys to the window server
-//! (ADR 1270, `host/permissions.rs`), which shows it for the person's own
-//! press alone. Nothing asks for the other kinds yet: `Notifications` reads
+//! question for the screen, for the mouse and keys, for Git's settings and for
+//! Terminal to the window server (ADR 1270, `host/permissions.rs`), which shows
+//! it for the person's own press alone. Nothing asks for the other kinds yet: `Notifications` reads
 //! [`PermissionState::Granted`], the rest
 //! [`PermissionState::NotAsked`], which a request is answered with. A test
 //! has a service that asks for each. When no question shows, the app's log
@@ -37,6 +37,7 @@ use crate::command::AnyCommand;
 use crate::ids::{Address, InstanceId};
 use crate::runtime::Runtime;
 use crate::system_event::SystemEvent;
+use crate::terminal_pane::OpenAsk;
 use crate::{Component, Cx, Model, ModelCx, Text, Url, log};
 
 mod pages;
@@ -59,6 +60,12 @@ pub enum PermissionKind {
     ScreenCapture,
     /// To use the person's mouse and keys.
     InputControl,
+    /// To read the person's name, email and signing key from Git's settings
+    /// ([`git_settings`](crate::git_settings)).
+    GitSettings,
+    /// To show the system's Terminal in the app's window
+    /// ([`Cx::open_terminal`]), which asks for it by itself.
+    Terminal,
     /// To know where the machine is.
     Location,
     /// To read the person's contacts.
@@ -76,11 +83,13 @@ pub enum PermissionKind {
 
 impl PermissionKind {
     /// Every kind.
-    pub(crate) const ALL: [PermissionKind; 10] = [
+    pub(crate) const ALL: [PermissionKind; 12] = [
         PermissionKind::Camera,
         PermissionKind::Microphone,
         PermissionKind::ScreenCapture,
         PermissionKind::InputControl,
+        PermissionKind::GitSettings,
+        PermissionKind::Terminal,
         PermissionKind::Location,
         PermissionKind::Contacts,
         PermissionKind::Calendar,
@@ -96,6 +105,8 @@ impl PermissionKind {
             PermissionKind::Microphone => "devices.microphone",
             PermissionKind::ScreenCapture => "screen.capture",
             PermissionKind::InputControl => "input.control",
+            PermissionKind::GitSettings => "git.settings",
+            PermissionKind::Terminal => "terminal",
             PermissionKind::Location => "location",
             PermissionKind::Contacts => "contacts",
             PermissionKind::Calendar => "calendar",
@@ -199,6 +210,19 @@ impl PermissionRequest {
     /// To use the person's mouse and keys, for this run of the app at most.
     pub fn input_control() -> PermissionRequest {
         PermissionRequest { kind: PermissionKind::InputControl }
+    }
+
+    /// To read the person's name, email and signing key from Git's
+    /// settings, which [`git_settings::read`](crate::git_settings::read)
+    /// then gives.
+    pub fn git_settings() -> PermissionRequest {
+        PermissionRequest { kind: PermissionKind::GitSettings }
+    }
+
+    /// To show the system's Terminal in the app's window. An app that only
+    /// opens one needs no request of its own: [`Cx::open_terminal`] asks.
+    pub fn terminal() -> PermissionRequest {
+        PermissionRequest { kind: PermissionKind::Terminal }
     }
 
     /// To know where the machine is.
@@ -308,7 +332,10 @@ impl PermissionService for SystemService {
 
     fn asker(&self, kind: PermissionKind) -> Asker {
         match kind {
-            PermissionKind::ScreenCapture | PermissionKind::InputControl => Asker::WindowServer,
+            PermissionKind::ScreenCapture
+            | PermissionKind::InputControl
+            | PermissionKind::GitSettings
+            | PermissionKind::Terminal => Asker::WindowServer,
             _ => Asker::Nobody,
         }
     }
@@ -362,6 +389,8 @@ enum Then {
     Command(Box<dyn FnOnce(PermissionState) -> Box<dyn AnyCommand>>),
     /// The capture that asked, of this window.
     Capture(InstanceId, Box<CaptureAsk>),
+    /// The Terminal that was asked for, in this window.
+    Terminal(InstanceId, Box<OpenAsk>),
 }
 
 /// What the runtime keeps of the permissions.
@@ -515,6 +544,7 @@ impl Runtime {
                 self.send_in(ask.to, command, ask.chain);
             }
             Then::Capture(window, capture) => self.capture_decided(window, *capture, state),
+            Then::Terminal(window, ask) => self.terminal_decided(window, *ask, state),
         }
     }
 
@@ -531,6 +561,7 @@ impl Runtime {
                 self.send_answer(ask.to, command, ask.chain);
             }
             Then::Capture(window, capture) => self.capture_decided(window, *capture, state),
+            Then::Terminal(window, ask) => self.terminal_decided(window, *ask, state),
         }
     }
 
@@ -544,6 +575,23 @@ impl Runtime {
             reason,
             place: capture.place,
             then: Then::Capture(window, Box::new(capture)),
+        };
+        self.permission_asked(ask);
+    }
+
+    /// Asks the person whether the app may show a Terminal in its window
+    /// `window`, for `open`. The system's own words say what one is; the app
+    /// is quoted with the folder it opens in.
+    pub(crate) fn ask_for_terminal(&mut self, window: InstanceId, open: OpenAsk) {
+        let name = open.folder.place().file_name().map(|name| name.to_string_lossy().into_owned());
+        let name = name.unwrap_or_else(|| "/".to_owned());
+        let ask = PermissionAsk {
+            to: open.to,
+            chain: Arc::clone(&open.chain),
+            kind: PermissionKind::Terminal,
+            reason: Text::message("dukui-terminal-ask").arg("folder", Text::data(&name)),
+            place: open.place,
+            then: Then::Terminal(window, Box::new(open)),
         };
         self.permission_asked(ask);
     }
@@ -678,6 +726,11 @@ impl Runtime {
     }
 
     fn hold_permission(&mut self, kind: PermissionKind, state: PermissionState) {
+        #[cfg(feature = "testing")]
+        if kind == PermissionKind::GitSettings {
+            let may = matches!(state, PermissionState::Granted | PermissionState::GrantedOnce);
+            self.git_double().allow(may);
+        }
         if hold(kind, state) {
             self.system_changed(crate::inspector::record::SystemValue::Permission);
             self.tell_of_system(SystemEvent::Permission(kind));
@@ -832,6 +885,7 @@ crate::recording::kept::own_variants!(PermissionKind {
     Microphone,
     ScreenCapture,
     InputControl,
+    GitSettings,
     Location,
     Contacts,
     Calendar,

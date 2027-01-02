@@ -45,11 +45,18 @@ pub(super) fn common() -> Common {
         home: HOME.into(),
         state: format!("{HOME}/.local/state/files"),
         now: Moment::default,
+        runners: <_>::default(),
     }
 }
 
 pub(super) fn app(id: &str, run: u64) -> App {
-    App { key: AppKey { id: id.into(), key: "0a".into() }, run, network: false }
+    App {
+        key: AppKey { id: id.into(), key: "0a".into() },
+        run,
+        network: false,
+        git_settings: false,
+        in_place: false,
+    }
 }
 
 /// A world with the two apps, `org.draw` with the home's `work` as its number
@@ -75,7 +82,16 @@ pub(super) fn world() -> World {
 
 pub(super) fn entry((name, folder, change): (&str, bool, bool)) -> Entry {
     let place = home(name);
-    Entry { place, folder, change, along: Vec::new(), used: Moment::default(), copy: false }
+    Entry {
+        place,
+        folder,
+        change,
+        along: Vec::new(),
+        used: Moment::default(),
+        copy: false,
+        in_place: false,
+        goes: false,
+    }
 }
 
 pub(super) fn home(name: &str) -> String {

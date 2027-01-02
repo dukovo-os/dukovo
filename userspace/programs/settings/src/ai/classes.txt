@@ -136,6 +136,7 @@ atlas: endings: Change
 atlas: hidden: Change
 atlas: folder_sizes: Change
 atlas: pictures: Change
+atlas: branches: Change
 atlas: check_boxes: Change
 atlas: units: Change
 atlas: atlas/views: Read

@@ -14,7 +14,7 @@ const PHOTOS: &str = "org.example.photos";
 const BROWSER: &str = "org.example.browser";
 
 /// A permission of an app that stands so.
-fn its(name: &str, stands: Stands) -> Permission {
+pub(super) fn its(name: &str, stands: Stands) -> Permission {
     Permission {
         name: name.into(),
         stands,
@@ -28,7 +28,7 @@ fn its(name: &str, stands: Stands) -> Permission {
     }
 }
 
-fn app_of(id: &str, name: &str, permissions: Vec<Permission>) -> App {
+pub(super) fn app_of(id: &str, name: &str, permissions: Vec<Permission>) -> App {
     let opened = Some("2026-12-12".into());
     App { id: id.into(), name: name.into(), runs: true, opened, permissions }
 }

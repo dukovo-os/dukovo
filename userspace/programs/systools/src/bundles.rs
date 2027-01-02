@@ -44,6 +44,7 @@ mod address;
 pub(crate) mod advice;
 pub(crate) mod app_data;
 pub(crate) mod as_service;
+mod beside;
 pub(crate) mod boxed;
 pub(crate) mod catalogs;
 pub(crate) mod confine;
@@ -60,11 +61,13 @@ pub(crate) mod guarded;
 pub(crate) mod handed;
 pub(crate) mod health;
 pub(crate) mod history;
+pub(crate) mod in_place;
 mod key;
 pub(crate) mod keyring;
+pub(crate) mod laying;
+pub(crate) mod less;
 pub(crate) mod names;
 pub(crate) mod openers;
-#[cfg(target_os = "radix")]
 pub(crate) mod own_domain;
 pub(crate) mod protocol;
 pub(crate) mod python_index;
@@ -187,6 +190,9 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     }
     if subcommand.as_deref() == Some(web::WORD) {
         return web::main(args);
+    }
+    if subcommand.as_deref() == Some(less::WORD) {
+        return less::main(args);
     }
     if subcommand.as_deref() == Some(boxed::WORD) {
         return boxed::main(args);

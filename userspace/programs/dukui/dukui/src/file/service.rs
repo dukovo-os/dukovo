@@ -275,6 +275,33 @@ impl Service {
         }
     }
 
+    /// Whether the app is in a sandbox.
+    pub(crate) fn is_confined(&self) -> bool {
+        self.confined
+    }
+
+    /// Whether the app works in the folder that was handed to it as `path`, at
+    /// the folder's own place: what docd serves is among the documents.
+    pub(super) fn is_in_place(&self, path: &Path) -> bool {
+        self.confined && !path.starts_with(&self.documents)
+    }
+
+    /// Has the folder at `path`, in which the app worked before, be there
+    /// again. It is looked through first, which may take half a minute.
+    pub(super) fn has_again(self: &Arc<Service>, path: &Path) -> Result<FileRef, NotDone> {
+        let files = self.handed(apps::Ask::Again { files: vec![text(path)?] })?;
+        let (handed, file) = files.into_iter().next().ok_or(NotDone::Refused(Refused::NotYours))?;
+        Ok(FileRef::given(self, handed, file, true))
+    }
+
+    /// The app needs the file at `path` no more.
+    pub(super) fn let_go(&self, path: &Path) -> Result<(), NotDone> {
+        match self.begin(apps::Ask::LetGo { files: vec![text(path)?] }, &[])?.answer()?.0 {
+            DocumentReply::Ok => Ok(()),
+            other => Err(unasked(&other)),
+        }
+    }
+
     /// A descriptor to read the file at `path` by, which the app was handed
     /// before.
     pub(super) fn again(&self, path: &Path) -> Result<File, NotDone> {
@@ -478,6 +505,14 @@ impl Service {
     pub(crate) fn settings(&self) -> Result<Settings, NotDone> {
         match self.begin(apps::Ask::Settings, &[])?.answer()?.0 {
             DocumentReply::Settings(settings) => Ok(settings),
+            other => Err(unasked(&other)),
+        }
+    }
+
+    /// The person's Git settings, if they let this app read them.
+    pub(crate) fn git_settings(&self) -> Result<crate::git_settings::Settings, NotDone> {
+        match self.begin(apps::Ask::GitSettings, &[])?.answer()?.0 {
+            DocumentReply::GitSettings(settings) => Ok(settings),
             other => Err(unasked(&other)),
         }
     }

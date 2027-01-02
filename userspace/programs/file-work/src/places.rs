@@ -146,6 +146,13 @@ fn is_of_devices(folder: &str) -> bool {
         })
 }
 
+/// Whether what is at `path` is on another computer or a phone, so that each
+/// look at it may take long.
+#[must_use]
+pub fn is_away(path: &str) -> bool {
+    [NETWORK, PHONES].iter().any(|away| is_in(path, away))
+}
+
 /// Whose place stands in the way of writing another text into the file at
 /// `path`; none when an administrator may.
 #[must_use]
@@ -161,7 +168,7 @@ pub fn is_of_settings(folder: &str) -> bool {
 }
 
 /// The home that `path` is in: `home`, or that of somebody else.
-fn home_of<'a>(path: &'a str, home: &'a str) -> &'a str {
+pub(crate) fn home_of<'a>(path: &'a str, home: &'a str) -> &'a str {
     if is_in(path, home) {
         return home;
     }

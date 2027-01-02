@@ -163,6 +163,7 @@ pub(super) fn unseen(permission: &Permission) -> Option<&'static str> {
         }
         "network.raw" => "the C library refuses a raw socket itself, whoever asks",
         "start-at-login" => "the session starts the app, which asks for nothing as it runs",
+        "files.in-place" => "docd says no to the chooser, and the sandbox refuses nothing for it",
         "runs-with-your-access" => "a command has it instead of a sandbox",
         "processes.debug" => "a sandbox gives it to no program",
         name if name.starts_with("admin.") => "a sandbox gives it to no program",

@@ -36,7 +36,13 @@ struct World {
 }
 
 fn app(id: &str, run: u64) -> App {
-    App { key: AppKey { id: id.into(), key: "k".into() }, run, network: false }
+    App {
+        key: AppKey { id: id.into(), key: "k".into() },
+        run,
+        network: false,
+        git_settings: false,
+        in_place: false,
+    }
 }
 
 impl World {
@@ -56,6 +62,7 @@ impl World {
             home: path("home"),
             state: path("home/.local/state/files"),
             now: || NOW,
+            runners: <_>::default(),
         };
         let app = app("org.one", 1);
         let tree = Tree::new(common.clone(), app.clone(), root.join("store/1"), 0).unwrap();
@@ -78,7 +85,16 @@ impl World {
     fn hand(&mut self, name: &str, change: bool) -> u64 {
         let place = self.path(name);
         let folder = fs::metadata(&place).is_ok_and(|facts| facts.is_dir());
-        let entry = Entry { place, folder, change, along: Vec::new(), used: NOW, copy: false };
+        let entry = Entry {
+            place,
+            folder,
+            change,
+            along: Vec::new(),
+            used: NOW,
+            copy: false,
+            in_place: false,
+            goes: false,
+        };
         let number = self.common.hands.hand(&self.app.key, None, vec![entry]).unwrap()[0];
         self.tree.look(ROOT, &number.to_string()).unwrap().ino
     }
@@ -143,8 +159,16 @@ fn an_app_finds_what_it_was_handed_and_nothing_else() {
     // Another app's number is not this one's.
     let other = app("org.two", 2);
     let place = world.path("home/work/b.txt");
-    let entry =
-        Entry { place, folder: false, change: true, along: Vec::new(), used: NOW, copy: false };
+    let entry = Entry {
+        place,
+        folder: false,
+        change: true,
+        along: Vec::new(),
+        used: NOW,
+        copy: false,
+        in_place: false,
+        goes: false,
+    };
     assert_eq!(
         world.common.hands.hand(&other.key, None, vec![entry.clone(), entry]),
         Some(vec![1, 1])
@@ -912,8 +936,16 @@ fn a_run_takes_its_own_files_with_it() {
     fs::create_dir_all(world.path("store/copies/copy-1")).unwrap();
     world.write(copy, "sent");
     let place = world.path(copy);
-    let entry =
-        Entry { place, folder: false, change: true, along: Vec::new(), used: NOW, copy: true };
+    let entry = Entry {
+        place,
+        folder: false,
+        change: true,
+        along: Vec::new(),
+        used: NOW,
+        copy: true,
+        in_place: false,
+        goes: false,
+    };
     let _ = world.common.hands.hand(&world.app.key, None, vec![entry]);
     let World { tree, folder, .. } = world;
     drop(tree);

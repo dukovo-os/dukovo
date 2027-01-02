@@ -98,6 +98,17 @@ fn rows() -> Vec<Row> {
         .words(t!("small-pictures-words"))
         .ai(Ai::Change),
         choice(
+            Files("branches"),
+            t!("folder-branches"),
+            [
+                ("here", t!("folder-sizes-here")),
+                ("always", t!("folder-sizes-always")),
+                ("never", t!("folder-sizes-never")),
+            ],
+        )
+        .words(t!("folder-branches-words"))
+        .ai(Ai::Change),
+        choice(
             Files("check_boxes"),
             t!("check-boxes"),
             [

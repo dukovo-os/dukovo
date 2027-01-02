@@ -17,8 +17,9 @@ use file_job::bins;
 use file_job::files::{Files, Held, Kind, NoWay, reach, way_of_app};
 use file_job::system::System;
 use file_job::why::why;
-use file_work::apps::{self, Answer, Asker, How, Opens, Refused, With};
+use file_work::apps::{self, Answer, Asker, How, NotInPlace, Opens, Refused, Step, With};
 use file_work::ask::{self, Answered};
+use file_work::git_settings::Settings;
 use file_work::lines::grouped;
 use file_work::plan::{Moment, Person, Seen};
 use file_work::said::{Group, Why};
@@ -30,7 +31,9 @@ use folder_server::Begins;
 use launchers::openers::Opener;
 use settings_file::documents::{self, Documents};
 
-use crate::documents::{RUNS, Tree, remove_copy, serve};
+use crate::desk::Conn;
+use crate::documents::{Common, RUNS, Tree, remove_copy, serve};
+use crate::git_settings;
 use crate::guarded::Guarded;
 use crate::handing::{Given, Handing, MADE_MAX, Wants};
 use crate::hands::{Entry, Found};
@@ -67,6 +70,26 @@ pub enum Task {
         how: How,
         /// The files.
         files: Vec<String>,
+    },
+    /// Has the runner of this app do this with the folder at this path, for a
+    /// chooser that is to answer with it ([`Came::InPlace`]).
+    InPlace {
+        /// The chooser.
+        chooser: u64,
+        /// The app.
+        app: Arc<App>,
+        /// The folder's path.
+        folder: String,
+        /// What is done.
+        step: Step,
+    },
+    /// Takes these folders, which are off its list, out of the reach of the
+    /// runs of the app with this ID ([`Came::OutOfReach`]).
+    TakeBack {
+        /// The app.
+        app: String,
+        /// The folders' paths.
+        folders: Vec<String>,
     },
     /// Gives an app a descriptor of what it has again.
     Again(Vec<Given>),
@@ -113,6 +136,9 @@ pub enum Task {
     /// Passes on that the app whose first process this is would like to open
     /// its kinds by itself.
     Wish(u64),
+    /// Reads the person's Git settings for the app whose first process this
+    /// is, if bundled says that it may.
+    GitSettings(u64),
     /// Finds out whether links by this scheme, at which a sign-in is to come
     /// back to the app that asks, are the app's.
     SignIn {
@@ -213,6 +239,26 @@ pub enum Came {
         /// The files' paths.
         files: Result<Vec<String>, Refused>,
     },
+    /// What the runner of an app said to [`Task::InPlace`].
+    InPlace {
+        /// The chooser.
+        chooser: u64,
+        /// The folder.
+        folder: String,
+        /// What was done.
+        step: Step,
+        /// Why it was not.
+        done: Result<(), Refused>,
+    },
+    /// What was taken back from an app.
+    OutOfReach {
+        /// Its ID.
+        app: String,
+        /// The folders' paths.
+        folders: Vec<String>,
+        /// Whether no run of it has them.
+        done: bool,
+    },
     /// Whether what was taken back from an app is written down.
     TakenBack(Result<(), Refused>),
     /// The sign-in that can begin.
@@ -269,6 +315,18 @@ impl Handing {
         if is_theirs { Ok(()) } else { Err(Refused::NotYours) }
     }
 
+    /// The person's Git settings, for the app whose first process is `run`.
+    /// bundled is asked each time, so that taking the permission back holds at
+    /// once.
+    fn git_settings(&self, run: u64) -> Result<Settings, Refused> {
+        let app = self.bundled.app_of(&[run]).map_err(|error| Refused::Failed(why(&error)))?;
+        if !app.is_some_and(|app| app.git_settings) {
+            return Err(Refused::NotAllowed);
+        }
+        let home = Path::new(&self.common.home);
+        git_settings::read(home).map_err(|_| Refused::Failed(Why::Unreadable))
+    }
+
     /// Does `task` for `request` and answers it, unless the service does.
     pub fn does(&self, task: Task, mut request: Request) -> Option<Came> {
         let app = request.who.app().cloned();
@@ -280,7 +338,18 @@ impl Handing {
                 return Some(Came::Checked { chooser, files: checked.map(|()| files) });
             }
             Task::Chosen { how, files } => self.chosen(&how, &files, &request.who),
-            Task::Again(given) => Ok(given),
+            Task::InPlace { chooser, app, folder, step } => {
+                let done = self.in_place(&app, &folder, step).and_then(|()| match step {
+                    Step::Attach => self.now_works_in(&app, &folder),
+                    Step::Look | Step::Search => Ok(()),
+                });
+                return Some(Came::InPlace { chooser, folder, step, done });
+            }
+            Task::TakeBack { app, folders } => {
+                let done = self.common.runners.take_back(&app, &folders);
+                return Some(Came::OutOfReach { app, folders, done });
+            }
+            Task::Again(given) => self.again(given, app),
             Task::Make(sources) => {
                 let beside = std::mem::take(&mut request.beside);
                 return Some(Came::Made(self.make(sources, beside, &request.who)));
@@ -325,6 +394,11 @@ impl Handing {
             Task::Forget(files) => {
                 self.common.recents.forget(&files);
                 request.answer(Answer::Ok);
+                return None;
+            }
+            Task::GitSettings(run) => {
+                let told = self.git_settings(run);
+                request.answer(told.map_or_else(Answer::Refused, Answer::GitSettings));
                 return None;
             }
             Task::Wish(run) => {
@@ -519,9 +593,66 @@ impl Handing {
         Ok(())
     }
 
+    /// Has the runner of `app` do `step` with the folder at `place`, if it is
+    /// one that an app can be handed.
+    fn in_place(&self, app: &App, place: &str, step: Step) -> Result<(), Refused> {
+        if step != Step::Look {
+            // What docd keeps itself is no app's.
+            let folder = tickets::File { place: place.to_owned(), change: true, copy: false };
+            self.entry(folder, Wants::Folder)?;
+        }
+        if !self.common.hands.has_room_in_place(&app.key, place) {
+            return Err(Refused::InPlace(NotInPlace::TooMany));
+        }
+        self.common.runners.does(app, place, step)
+    }
+
+    /// `given`, which `app` uses again. What it works in at its own path is put
+    /// into its view first, as after a chooser.
+    fn again(&self, given: Vec<Given>, app: Option<&App>) -> Result<Vec<Given>, Refused> {
+        let in_place = given.iter().filter(|given| given.entry.in_place);
+        for (given, app) in in_place.filter_map(|given| Some((given, app?))) {
+            let place = &given.entry.place;
+            for step in [Step::Search, Step::Attach] {
+                self.in_place(app, place, step)?;
+            }
+            if !given.number.is_some_and(|number| self.common.hands.works_in(app, number)) {
+                self.common.runners.ends_for(app.run, place);
+                return Err(Refused::NotYours);
+            }
+        }
+        Ok(given)
+    }
+
+    /// Puts the folder at `place`, which is in the view of `app`, on its list.
+    /// What is not on it the person could not take back, so the app ends then.
+    fn now_works_in(&self, app: &App, place: &str) -> Result<(), Refused> {
+        let folder = tickets::File { place: place.to_owned(), change: true, copy: false };
+        let listed = self.entry(folder, Wants::Folder).and_then(|entry| {
+            let entry = Entry { in_place: true, ..entry };
+            let numbers = self.common.hands.hand(&app.key, Some(app.run), vec![entry]);
+            numbers.ok_or(Refused::TooMany)
+        });
+        let listed = listed.map(|numbers| {
+            numbers.into_iter().all(|number| self.common.hands.works_in(app, number))
+        });
+        if listed != Ok(true) {
+            self.common.runners.ends_for(app.run, place);
+        }
+        listed.and_then(|is_its| if is_its { Ok(()) } else { Err(Refused::NotYours) })
+    }
+
     /// Hands over what the person chose.
     fn chosen(&self, how: &How, files: &[String], to: &Who) -> Result<Vec<Given>, Refused> {
         let wants = wants(how);
+        if let (How::FolderInPlace, Some(app), [folder]) = (how, to.app(), files) {
+            // It is in the app's view and on its list by now, unless it was
+            // taken back since.
+            let found = self.common.hands.find_listed(&app.key, folder);
+            let Found { number, entry, beneath } = found.ok_or(Refused::NotYours)?;
+            self.common.hands.set_chose_in(&app.key, folder);
+            return Ok(vec![Given::of(Some(number), entry, beneath, false)]);
+        }
         let files: Vec<tickets::File> = files.iter().map(|file| chosen_file(how, file)).collect();
         let folder = files.first().and_then(|file| match wants {
             Wants::Folder => Some(file.place.clone()),
@@ -686,6 +817,7 @@ impl Handing {
     /// what does so until the app is gone.
     pub fn serves(
         &self,
+        conn: Conn,
         process: u64,
         before: u32,
         mut request: Request,
@@ -710,13 +842,14 @@ impl Handing {
                 return None;
             }
         };
-        request.answer(Answer::Ok);
-        let hands = self.common.hands.clone();
+        let Common { hands, runners, .. } = self.common.clone();
+        runners.begins(&app, (conn, request.id), Arc::clone(&request.outbox));
         let begins = if before == 0 { Begins::New } else { Begins::Going };
         Some(move || {
             if let Err(why) = serve(tree, connection, begins) {
                 report(&format!("the files of {}: {why}", app.key.id));
             }
+            runners.ended(app.run);
             hands.ended(app.run).iter().for_each(|place| remove_copy(place));
         })
     }
@@ -846,7 +979,7 @@ impl Handing {
 fn wants(how: &How) -> Wants {
     match how {
         How::One | How::Many => Wants::Files,
-        How::Folder | How::FolderToRead => Wants::Folder,
+        How::Folder | How::FolderToRead | How::FolderInPlace => Wants::Folder,
         How::Save(_) => Wants::Place,
     }
 }

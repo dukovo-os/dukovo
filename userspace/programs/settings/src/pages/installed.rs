@@ -25,6 +25,7 @@ mod also;
 mod asks;
 mod clear;
 mod drawn;
+mod places;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -54,6 +55,7 @@ use asks::Facts;
 pub(crate) use asks::all;
 use clear::{Clearing, Stays};
 use drawn::counted;
+use places::Places;
 
 /// The page's ID, by which a search leads to an app's.
 pub(crate) const ID: &str = "installed-apps";
@@ -170,6 +172,17 @@ enum InstalledCommand {
     ClearPressed(Option<u32>),
     /// What the app of this ID kept is gone, or what stays.
     Cleared(String, Result<(), Stays>),
+    /// The folders at these paths are the ones that the app of this ID works
+    /// in, or why that is not known.
+    WorksIn(String, Result<Vec<String>, Text>),
+    /// Asks whether the folder at this path is to be taken back.
+    TakeBack(String),
+    /// It is to be.
+    TakeBackSo,
+    /// It stays with the app.
+    NotBack,
+    /// The app of this ID has the folder no more, or why it still does.
+    TakenBack(String, Result<(), Text>),
 }
 
 /// A button on a page of the app that shows.
@@ -218,6 +231,11 @@ impl Commands for InstalledCommand {
             InstalledCommand::NotClear => "installed.not-clear",
             InstalledCommand::ClearPressed(_) => "installed.clear-pressed",
             InstalledCommand::Cleared(..) => "installed.cleared",
+            InstalledCommand::WorksIn(..) => "installed.works-in",
+            InstalledCommand::TakeBack(_) => "installed.take-back",
+            InstalledCommand::TakeBackSo => "installed.take-back-so",
+            InstalledCommand::NotBack => "installed.not-back",
+            InstalledCommand::TakenBack(..) => "installed.taken-back",
         }
     }
 
@@ -236,7 +254,9 @@ impl Commands for InstalledCommand {
             // deletes what one keeps.
             InstalledCommand::Press(_)
             | InstalledCommand::Clear
-            | InstalledCommand::KeyringToo(_) => Attributes::new().not_scriptable(),
+            | InstalledCommand::KeyringToo(_)
+            | InstalledCommand::TakeBack(_)
+            | InstalledCommand::TakeBackSo => Attributes::new().not_scriptable(),
             InstalledCommand::ClearSo => Attributes::new().not_scriptable().destructive(),
             _ => Attributes::new().internal(),
         }
@@ -258,6 +278,8 @@ impl Commands for InstalledCommand {
             InstalledCommand::Clear => t!("installed-clear"),
             InstalledCommand::KeyringToo(_) => t!("installed-keyring-too"),
             InstalledCommand::ClearSo => t!("installed-clear-so"),
+            InstalledCommand::TakeBack(_) => t!("installed-take-back"),
+            InstalledCommand::TakeBackSo => t!("installed-take-back-so"),
             _ => return None,
         })
     }
@@ -343,6 +365,8 @@ struct Installed {
     /// Whether its files are gone and what it has in the keyring is not, which
     /// can be tried again.
     secrets_stay: bool,
+    /// The folders of the person's that it works in.
+    places: Places,
     /// What it may do, while it shows.
     may_use: Option<Part<Permissions>>,
     /// What notifyd keeps, as it said last.
@@ -494,6 +518,7 @@ impl Installed {
             facts: Facts::default(),
             clearing: None,
             secrets_stay: false,
+            places: Places::default(),
             may_use: None,
             notices: None,
             changed: BTreeMap::new(),
@@ -533,6 +558,7 @@ impl Installed {
         if other {
             (self.app, self.facts, self.why) = (None, Facts::default(), None);
             (self.app_told, self.clearing, self.secrets_stay) = (None, None, false);
+            self.places = Places::default();
         }
         self.at = to;
         // A page of its settings has no room for it, and nobody follows there.
@@ -547,6 +573,7 @@ impl Installed {
         self.follow(cx);
         if other {
             self.ask_facts(cx);
+            self.ask_places(cx);
         }
     }
 
@@ -818,6 +845,9 @@ impl Component for Installed {
         if *command == InstalledCommand::Clear {
             return self.clear_state();
         }
+        if matches!(command, InstalledCommand::TakeBack(_)) {
+            return self.places.state();
+        }
         let fixed = self.app.as_ref().and_then(|app| app.fixed.as_ref());
         let changes = matches!(
             command,
@@ -861,7 +891,8 @@ impl Component for Installed {
                     self.facts = facts;
                 }
             }
-            InstalledCommand::Looked => {}
+            // What the app may do became another, and with it perhaps this.
+            InstalledCommand::Looked => self.ask_places(cx),
             InstalledCommand::Heard(changes, heard) => {
                 // One that was asked before a change says what was before it.
                 if changes != self.changes || self.writing {
@@ -978,6 +1009,11 @@ impl Component for Installed {
             InstalledCommand::NotClear => self.clearing = None,
             InstalledCommand::ClearPressed(serial) => self.clear(serial, cx),
             InstalledCommand::Cleared(id, done) => self.cleared(&id, &done, cx),
+            InstalledCommand::WorksIn(id, its) => self.works_in(&id, its),
+            InstalledCommand::TakeBack(path) => self.places.asks(path),
+            InstalledCommand::TakeBackSo => self.take_back(cx),
+            InstalledCommand::NotBack => self.places.leaves(),
+            InstalledCommand::TakenBack(id, done) => self.taken_back(&id, done, cx),
         }
     }
 }

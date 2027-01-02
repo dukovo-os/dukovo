@@ -15,7 +15,9 @@
 //! it. Two other programs of hers, one in the shell's session and one in
 //! its own, it neither finds nor ends. A signal sent to the
 //! process beside the `bundle run` alone reaches the command, and killing
-//! that `bundle run` hangs the command up. The second asks to connect out
+//! that `bundle run` hangs the command up. It never asks for a program with
+//! less than it has, so nothing runs beside it that would start one (ADR
+//! 1472). The second asks to connect out
 //! and to listen on ports 8000 to 8009 and 9000, and gets exactly that,
 //! without the inbound right that would let other machines reach its
 //! ports through the firewall (netgrant bundle, ADR 0334), or the local
@@ -293,11 +295,11 @@ fn is_a_job(vm: &mut Vm) -> Result<(), String> {
     ] {
         let run = format!(
             "clear; offline told > told.txt & until grep -qs runs told.txt; do sleep 1; done; \
-             {ends}; wait $!; echo \"status $?\"; sleep 2; cat told.txt; rm told.txt; echo \"left \
-             $(pgrep -f run-started | wc -l)\""
+             echo \"asks $(pgrep -f run-less | wc -l)\"; {ends}; wait $!; echo \"status $?\"; \
+             sleep 2; cat told.txt; rm told.txt; echo \"left $(pgrep -f run-started | wc -l)\""
         );
         answer_prompt(vm, "$", &run)?;
-        vm.expect_screen(&[told, status, "left 0"])?;
+        vm.expect_screen(&["asks 0", told, status, "left 0"])?;
     }
     Ok(())
 }

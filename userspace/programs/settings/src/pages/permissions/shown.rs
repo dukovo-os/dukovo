@@ -392,6 +392,11 @@ impl Permissions {
         }
     }
 
+    /// Whether the app, on its own page, asks for the permission `name`.
+    pub(in crate::pages) fn asks_for(&self, name: &str) -> bool {
+        matches!(&self.of, Of::App(id) if super::asked_by(self.apps(), id, name).is_some())
+    }
+
     /// The day the app was opened last, as its own page says it.
     pub(in crate::pages) fn opened(&self) -> Option<Text> {
         let Of::App(id) = &self.of else { return None };

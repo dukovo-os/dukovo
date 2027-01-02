@@ -100,6 +100,7 @@ fn held(name: &str) -> Held {
         change: true,
         used: Moment(1_800_000_000, 0),
         open: false,
+        in_place: false,
     }
 }
 
@@ -189,6 +190,17 @@ fn the_files_of_an_app_are_taken_back_after_a_question() {
     stage.app.settle();
     assert!(docd.has().held.is_empty());
     stage.app.expect_none(Role::Link, "Take back...");
+}
+
+#[test]
+fn an_app_that_works_in_a_folder_of_them_is_said_to_close() {
+    let (mut stage, _choices, _docd) = on_page(|_, docd| {
+        docd.has().held = vec![held("plan.png"), Held { in_place: true, ..held("plans") }];
+    });
+    stage.app.resize(1040, 900);
+    stage.app.click(Role::Link, "Take back...");
+    stage.app.settle();
+    stage.app.find_containing(Role::Label, "works in a folder of these, so it closes first.");
 }
 
 /// The time after which the page asks again.

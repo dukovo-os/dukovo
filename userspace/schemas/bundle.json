@@ -207,6 +207,34 @@
                 }
               ]
             },
+            "in-place": {
+              "title": "files.in-place",
+              "description": "Work inside folders you choose; what it changes there can run later.",
+              "anyOf": [
+                {"type": "string", "pattern": "\\S"},
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["why"],
+                  "properties": {
+                    "why": {
+                      "title": "Why",
+                      "description": "The reason people read when they are asked.",
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "need": {
+                      "title": "Need",
+                      "description": "required, the default, or optional.",
+                      "type": "string"
+                    },
+                    "folders": {"title": "Folders", "description": "The folders it takes."},
+                    "ports": {"title": "Ports", "description": "The ports it takes."},
+                    "apps": {"title": "Apps", "description": "The apps it takes."}
+                  }
+                }
+              ]
+            },
             "app-data": {
               "title": "files.app-data",
               "description": "Read these other apps' private data.",
@@ -690,6 +718,70 @@
               ]
             }
           }
+        },
+        "git": {
+          "title": "git",
+          "description": "The permissions whose names start with git.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "settings": {
+              "title": "git.settings",
+              "description": "Ask to read your name, email and signing key from Git's settings.",
+              "anyOf": [
+                {"type": "string", "pattern": "\\S"},
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["why"],
+                  "properties": {
+                    "why": {
+                      "title": "Why",
+                      "description": "The reason people read when they are asked.",
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "need": {
+                      "title": "Need",
+                      "description": "required, the default, or optional.",
+                      "type": "string"
+                    },
+                    "folders": {"title": "Folders", "description": "The folders it takes."},
+                    "ports": {"title": "Ports", "description": "The ports it takes."},
+                    "apps": {"title": "Apps", "description": "The apps it takes."}
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "terminal": {
+          "title": "terminal",
+          "description": "Ask to show Terminal in its window.",
+          "anyOf": [
+            {"type": "string", "pattern": "\\S"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [],
+              "properties": {
+                "why": {
+                  "title": "Why",
+                  "description": "The reason people read when they are asked.",
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "need": {
+                  "title": "Need",
+                  "description": "required, the default, or optional.",
+                  "type": "string"
+                },
+                "folders": {"title": "Folders", "description": "The folders it takes."},
+                "ports": {"title": "Ports", "description": "The ports it takes."},
+                "apps": {"title": "Apps", "description": "The apps it takes."}
+              }
+            }
+          ]
         },
         "processes": {
           "title": "processes",
@@ -1267,6 +1359,34 @@
             }
           ]
         },
+        "files.in-place": {
+          "title": "files.in-place",
+          "description": "Work inside folders you choose; what it changes there can run later.",
+          "anyOf": [
+            {"type": "string", "pattern": "\\S"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["why"],
+              "properties": {
+                "why": {
+                  "title": "Why",
+                  "description": "The reason people read when they are asked.",
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "need": {
+                  "title": "Need",
+                  "description": "required, the default, or optional.",
+                  "type": "string"
+                },
+                "folders": {"title": "Folders", "description": "The folders it takes."},
+                "ports": {"title": "Ports", "description": "The ports it takes."},
+                "apps": {"title": "Apps", "description": "The apps it takes."}
+              }
+            }
+          ]
+        },
         "files.app-data": {
           "title": "files.app-data",
           "description": "Read these other apps' private data.",
@@ -1578,6 +1698,34 @@
         "input.control": {
           "title": "input.control",
           "description": "Ask to use your mouse and keys, each time anew.",
+          "anyOf": [
+            {"type": "string", "pattern": "\\S"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["why"],
+              "properties": {
+                "why": {
+                  "title": "Why",
+                  "description": "The reason people read when they are asked.",
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "need": {
+                  "title": "Need",
+                  "description": "required, the default, or optional.",
+                  "type": "string"
+                },
+                "folders": {"title": "Folders", "description": "The folders it takes."},
+                "ports": {"title": "Ports", "description": "The ports it takes."},
+                "apps": {"title": "Apps", "description": "The apps it takes."}
+              }
+            }
+          ]
+        },
+        "git.settings": {
+          "title": "git.settings",
+          "description": "Ask to read your name, email and signing key from Git's settings.",
           "anyOf": [
             {"type": "string", "pattern": "\\S"},
             {

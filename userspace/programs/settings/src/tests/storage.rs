@@ -33,6 +33,8 @@ pub(super) struct Has {
     pub(super) held: Vec<Held>,
     /// Whether it does not say that.
     pub(super) held_is_kept_back: bool,
+    /// Whether some of each app runs on, so that it has its folders still.
+    pub(super) runs_on: bool,
     /// How many bytes the small pictures take.
     pictures: u64,
     /// Whether findd was asked to build its index again.
@@ -100,8 +102,13 @@ impl Docd {
                         Answer::App(apps::Answer::Held(held))
                     })
                 }
-                Ask::Manage(Manage::TakeBack { app, .. }) => {
-                    has.held.retain(|held| held.app != *app);
+                Ask::Manage(Manage::TakeBack { .. }) if has.runs_on => {
+                    Some(Answer::App(apps::Answer::Refused(apps::Refused::StillRuns)))
+                }
+                Ask::Manage(Manage::TakeBack { app, files }) => {
+                    let is_all = files.is_empty();
+                    has.held
+                        .retain(|held| held.app != *app || !(is_all || files.contains(&held.path)));
                     Some(Answer::App(apps::Answer::Ok))
                 }
                 Ask::Manage(Manage::VersionsUse) => {

@@ -93,7 +93,7 @@ fn a_box_has_folders_of_the_home_of_shared_and_of_disks_alone() {
         "/users/adam",
         "/network/server",
     ] {
-        assert!(allowed(path, home).unwrap_err().contains(path), "{path}");
+        assert!(allowed(path, home).unwrap_err().words.contains(path), "{path}");
     }
 }
 

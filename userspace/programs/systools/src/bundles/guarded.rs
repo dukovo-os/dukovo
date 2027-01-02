@@ -570,6 +570,23 @@ impl Guarded {
         shown
     }
 
+    /// Whether the folder `is` at the real path `path` is one of the places, is
+    /// in one, or has one in it: by its path and by which folder it is, so that
+    /// another which is at the path as this looks says nothing for it.
+    #[must_use]
+    pub fn meets(&self, path: &str, is: (u64, u64)) -> bool {
+        let is_it =
+            |at: &str| at == path || identity(if at.is_empty() { "/" } else { at }) == Some(is);
+        self.places.iter().any(|place| {
+            let mut above = std::iter::successors(Some(place.folder.as_str()), |above| {
+                (!above.is_empty()).then(|| folder_of(above))
+            });
+            let is_in_one =
+                || !place.how.is_way() && (is_it(&place.path) || is_in(path, &place.path));
+            above.any(is_it) || is_in_one()
+        })
+    }
+
     /// Whether an app that may change the folder `root` has the file at the
     /// real path `path` in it to read alone.
     #[must_use]

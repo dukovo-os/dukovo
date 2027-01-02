@@ -31,6 +31,12 @@ pub struct App {
     /// Whether it reaches the network, so that what it saves may have come
     /// from there.
     pub network: bool,
+    /// Whether the person lets it read their name, email and signing key
+    /// from Git's settings (`git.settings`), as they did when it was asked
+    /// about.
+    pub git_settings: bool,
+    /// Whether it may be given a folder in place (`files.in-place`, ADR 1471).
+    pub in_place: bool,
 }
 
 /// Who is at the other end of a connection.
@@ -140,7 +146,13 @@ mod tests {
     #[test]
     fn an_app_asks_by_the_words_for_apps_and_no_others() {
         let key = AppKey { id: "org.example.draw".into(), key: "k".into() };
-        let app = Who::App(Arc::new(App { key, run: 71, network: false }));
+        let app = Who::App(Arc::new(App {
+            key,
+            run: 71,
+            network: false,
+            git_settings: false,
+            in_place: false,
+        }));
         for (ask, may) in asks() {
             let told = if may { Ok(()) } else { Err(Refused::NotAllowed) };
             assert_eq!(app.may(&ask), told, "{ask:?}");

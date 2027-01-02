@@ -19,11 +19,12 @@
 //! (`sign_ins`).
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use file_work::apps::{
     self, Ask, Asker as By, Choose, Choosing, FILES_MAX, How, KINDS_MAX, Kind, Manage,
-    NotOpenedWhy, OPEN_AT_ONCE, Offer, Offered, Opens, Refused, Sender,
+    NotOpenedWhy, OPEN_AT_ONCE, Offer, Offered, Opens, Refused, Sender, Step,
 };
 use file_work::ask::{Answer, End, Refusal};
 use file_work::links;
@@ -46,7 +47,7 @@ use crate::opening::{LinkGoes, Named};
 use crate::sent::Links;
 use crate::tasks::{Came, Source, Task};
 use crate::tickets::{File, Tickets};
-use crate::who::{AppKey, Who};
+use crate::who::{App, AppKey, Who};
 
 /// How long the desktop has to show a chooser that it was told to start.
 pub(super) const STARTS_WITHIN: Duration = Duration::from_secs(10);
@@ -86,8 +87,24 @@ pub(super) struct Chooser {
     pub(super) choose: Choose,
     /// The request of the window that shows it, once that is there.
     window: Option<Asker>,
+    /// What became of a folder in place since the person chose it.
+    in_place: Attaching,
     /// Until when it has to be there.
     until: Duration,
+}
+
+/// How far a folder in place is on its way into an app's view.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Attaching {
+    /// None is, or it can be given up: the person who closes the chooser has
+    /// chosen nothing.
+    #[default]
+    No,
+    /// The runner attaches it, and the app has it once that is done, also if
+    /// the window goes meanwhile.
+    Now,
+    /// The same, and the window went.
+    Alone,
 }
 
 /// Files that a program moves to the Trash.
@@ -177,10 +194,12 @@ impl Apps {
     /// The file an app names, if it has it and is shown it.
     pub(super) fn found(&self, who: &Who, path: &str) -> Result<Found, Refused> {
         let found = who.app().and_then(|app| self.common.hands.find(&app.key, path));
-        let is_shown = |found: &Found| {
-            found.beneath.is_empty() || !self.common.is_hidden(&found.entry, &found.place())
-        };
-        found.filter(is_shown).ok_or(Refused::NotYours)
+        found.filter(|found| self.is_shown(found)).ok_or(Refused::NotYours)
+    }
+
+    /// Whether the app that has `found` is shown it.
+    fn is_shown(&self, found: &Found) -> bool {
+        found.beneath.is_empty() || !self.common.is_hidden(&found.entry, &found.place())
     }
 
     /// The real path of the file into which a program has a text put by an
@@ -341,6 +360,7 @@ impl Service {
             | Ask::InTrash { .. }
             | Ask::Watch { .. }
             | Ask::Settings
+            | Ask::GitSettings
             | Ask::Write { .. }
             | Ask::Unwrite { .. }
             | Ask::Check(_)
@@ -390,15 +410,16 @@ impl Service {
             Ask::Held => {
                 // A program outside a sandbox has nothing in its hands: it
                 // gets at all there is.
-                let key = who.app().map(|app| &app.key);
-                self.tell_held(asker, self.apps.common.hands.held(|of| Some(of) == key));
+                let hands = &self.apps.common.hands;
+                let held = who.app().map(|app| hands.held_by(&app.key));
+                self.tell_held(asker, held.unwrap_or_default());
                 Ok(())
             }
             Ask::LetGo { files } => {
                 let mut copies = Vec::new();
                 if let Some(app) = who.app() {
                     for file in files {
-                        let found = self.apps.common.hands.find(&app.key, &file);
+                        let found = self.apps.common.hands.find_listed(&app.key, &file);
                         if let Some(found) = found.filter(|found| found.beneath.is_empty()) {
                             let entry = self.apps.common.hands.let_go(&app.key, found.number);
                             copies.extend(entry.filter(|e| e.copy).map(|entry| entry.place));
@@ -410,6 +431,11 @@ impl Service {
                 Ok(())
             }
             Ask::SignIn(sign_in) => self.sign_in(asker, who, sign_in),
+            // Whether it may is asked anew on the thread that reads.
+            Ask::GitSettings => match who.app() {
+                Some(app) => self.task(asker, Task::GitSettings(app.run)),
+                None => Err(Refused::NotAllowed.into()),
+            },
             Ask::Wish => match who.app() {
                 Some(app) => self.task(asker, Task::Wish(app.run)),
                 None => Err(Refused::NotAllowed.into()),
@@ -488,11 +514,18 @@ impl Service {
             Manage::TakeBack { app, files } => {
                 are_plain(&files)?;
                 self.open(asker.0, asker.1, Open::Looks)?;
-                // They are out of its hands at once. The answer says that
+                // Files are out of its hands at once. The answer says that
                 // they stay so.
                 let hands = &self.apps.common.hands;
-                hands.take_back(&app, &files);
-                hands.tell_written(&app, asker);
+                let folders = hands.take_back(&app, &files);
+                if folders.is_empty() {
+                    hands.tell_written(&app, asker);
+                } else {
+                    // Nobody is told that they are before the runs of the app
+                    // that have them ended.
+                    let task = Task::TakeBack { app, folders };
+                    self.does.push(Does::Task { conn: asker.0, id: asker.1, task });
+                }
                 Ok(())
             }
             Manage::Recent { since } => self.task(asker, Task::Recent(since)),
@@ -523,6 +556,31 @@ impl Service {
             Manage::Choosing { chooser } => self.choosing(asker, chooser),
             Manage::Signing { sign_in } => self.signing(asker, sign_in),
             Manage::SignedIn { sign_in, address } => self.signed_in(asker, sign_in, address),
+            Manage::MayChoose { chooser, folder } => {
+                are_plain(std::slice::from_ref(&folder))?;
+                match self.works_in_place(asker, chooser)? {
+                    Some(app) => {
+                        let step = Step::Look;
+                        self.task(asker, Task::InPlace { chooser, app, folder, step })?;
+                    }
+                    None => self.tell_app(asker, apps::Answer::Ok),
+                }
+                Ok(())
+            }
+            Manage::InPlace { number, refused } => {
+                let said = refused.map_or(Ok(()), Err);
+                self.apps.common.runners.said(asker.0, number, said);
+                Ok(())
+            }
+            Manage::WorksIn { folder } => {
+                let Common { hands, runners, .. } = &self.apps.common;
+                if let Some((key, run)) = runners.at(asker.0)
+                    && !hands.still_works_in(&key, run, &folder)
+                {
+                    runners.ends_for(run, &folder);
+                }
+                Ok(())
+            }
             Manage::Along { chooser, files } => {
                 are_plain(&files)?;
                 let of = self.apps.choosers.get(&chooser).ok_or(Refused::NotYours)?;
@@ -601,6 +659,22 @@ impl Service {
             Came::TakenBack(Ok(())) => apps::Answer::Ok,
             Came::SignIn(Ok(sign_in)) => return self.begin_sign_in(asker, sign_in),
             Came::Checked { chooser, files: Ok(files) } => self.hand_chosen(asker, chooser, files),
+            Came::InPlace { chooser, folder, step: Step::Search, done: Ok(()) } => {
+                self.close(conn, id);
+                return self.attach(asker, chooser, folder);
+            }
+            Came::InPlace { chooser, folder, step: Step::Attach, done } => {
+                self.is_attached(chooser, folder, done)
+            }
+            Came::InPlace { done, .. } => {
+                done.map_or_else(apps::Answer::Refused, |()| apps::Answer::Ok)
+            }
+            Came::OutOfReach { app, folders, done: true } => {
+                self.apps.common.hands.is_out_of_reach(&app, &folders);
+                return self.apps.common.hands.tell_written(&app, asker);
+            }
+            // It is on the list until the app has ended after all.
+            Came::OutOfReach { done: false, .. } => apps::Answer::Refused(Refused::StillRuns),
             Came::Trash { named, left } => {
                 // The work waits under the same number.
                 self.close(conn, id);
@@ -667,17 +741,16 @@ impl Service {
             let files = files.collect::<Result<Vec<File>, Not>>()?;
             return self.task(asker, Task::Give(files));
         };
-        let found = files.iter().map(|file| self.apps.found(who, file));
-        let found = found.collect::<Result<Vec<Found>, Refused>>()?;
         let hands = &self.apps.common.hands;
+        let found = files.iter().map(|file| {
+            let found = hands.find_listed(&app.key, file);
+            found.filter(|found| self.apps.is_shown(found)).ok_or(Refused::NotYours)
+        });
+        let found = found.collect::<Result<Vec<Found>, Refused>>()?;
         let given = found.into_iter().filter_map(|Found { number, entry, beneath }| {
             let used = hands.use_again(app, number, self.now.wall)?;
-            Some(Given {
-                number: Some(number),
-                entry: Entry { used: used.used, ..entry },
-                beneath,
-                opens: true,
-            })
+            let entry = Entry { used: used.used, ..entry };
+            Some(Given::of(Some(number), entry, beneath, true))
         });
         let given = given.collect();
         self.task(asker, Task::Again(given))
@@ -878,6 +951,9 @@ impl Service {
             return Err(Refused::TooMany.into());
         }
         let mut choose = sound(choose).ok_or(Refusal::Words)?;
+        if choose.how == How::FolderInPlace && who.app().is_some_and(|app| !app.in_place) {
+            return Err(Refused::NotAllowed.into());
+        }
         choose.folder = match choose.folder.take() {
             Some(folder) => self.apps.begins_in(who, &folder)?,
             None => None,
@@ -907,7 +983,8 @@ impl Service {
         let number = self.apps.last;
         self.open(asker.0, asker.1, Open::Chooser(number))?;
         let until = self.now.tick + STARTS_WITHIN;
-        self.apps.choosers.insert(number, Chooser { asker, choose, window: None, until });
+        let in_place = Attaching::No;
+        self.apps.choosers.insert(number, Chooser { asker, choose, window: None, in_place, until });
         self.tell_app(desktop, apps::Answer::Chooser(number));
         Ok(())
     }
@@ -951,7 +1028,65 @@ impl Service {
         if files.is_empty() || files.len() > 1 && how != How::Many {
             return Err(Refusal::Words.into());
         }
+        if let (Some(app), [folder]) = (self.works_in_place(asker, chooser)?, &files[..]) {
+            let (folder, step) = (folder.clone(), Step::Search);
+            return self.task(asker, Task::InPlace { chooser, app, folder, step });
+        }
         self.task(asker, Task::Check { chooser, how, files, over })
+    }
+
+    /// The app that waits for a folder in place from the chooser `number`,
+    /// which the program of `asker` shows. None for another chooser, and for
+    /// a program outside a sandbox, which has every folder at its path.
+    fn works_in_place(&self, asker: Asker, number: u64) -> Result<Option<Arc<App>>, Refused> {
+        let chooser = self.shown_by(asker, number)?;
+        if chooser.choose.how != How::FolderInPlace {
+            return Ok(None);
+        }
+        Ok(self.desks.get(&chooser.asker.0).and_then(|desk| desk.who.app().cloned()))
+    }
+
+    /// Has the folder attached that was chosen in the chooser `number` and
+    /// looked through, unless the person closed the chooser meanwhile.
+    fn attach(&mut self, asker: Asker, number: u64, folder: String) {
+        let app = self.works_in_place(asker, number);
+        let asked = app.and_then(|app| app.ok_or(Refused::NotYours)).map_err(Not::from);
+        let begun = asked.and_then(|app| {
+            let step = Step::Attach;
+            self.task(asker, Task::InPlace { chooser: number, app, folder, step })
+        });
+        if begun.is_ok()
+            && let Some(chooser) = self.apps.choosers.get_mut(&number)
+        {
+            chooser.in_place = Attaching::Now;
+        }
+        if let Err(Not::Refused(why)) = begun {
+            self.tell_app(asker, apps::Answer::Refused(why));
+        }
+    }
+
+    /// Hands the folder over that the runner attached, or not, for the chooser
+    /// `number`, and gives what its window is told.
+    fn is_attached(
+        &mut self,
+        number: u64,
+        folder: String,
+        done: Result<(), Refused>,
+    ) -> apps::Answer {
+        let Some(chooser) = self.apps.choosers.get_mut(&number) else {
+            return apps::Answer::Ok;
+        };
+        let was = std::mem::take(&mut chooser.in_place);
+        if let Err(why) = done {
+            if was == Attaching::Alone {
+                let asker = self.end_chooser(number);
+                let none = Group { rows: Vec::new(), more: false };
+                self.answer_last(asker, Answer::App(apps::Answer::Handed(none)));
+            }
+            return apps::Answer::Refused(why);
+        }
+        self.hand_over(number, How::FolderInPlace, vec![folder]);
+        apps::Answer::Ok
     }
 
     /// Hands over what was chosen in the chooser `number`, whose window is
@@ -962,6 +1097,12 @@ impl Service {
             // Whoever asked went meanwhile.
             Err(why) => return apps::Answer::Refused(why),
         };
+        self.hand_over(number, how, files);
+        apps::Answer::Ok
+    }
+
+    /// Ends the chooser `number`, and hands `files` to who asked for it.
+    fn hand_over(&mut self, number: u64, how: How, files: Vec<String>) {
         if let Some(asker) = self.end_chooser(number) {
             // The request that waited for the person now waits for a thread.
             self.close(asker.0, asker.1);
@@ -969,7 +1110,6 @@ impl Service {
                 self.tell_app(asker, apps::Answer::Refused(Refused::TooMany));
             }
         }
-        apps::Answer::Ok
     }
 
     /// Ends a chooser, closes its window and gives who asked for it.
@@ -1008,9 +1148,17 @@ impl Service {
         // What a thread found out for them is given back as it comes.
         self.apps.to_move.retain(|asker, _| !is(*asker));
         self.sign_ins_closed(&is);
+        let gone = |chooser: &Chooser| chooser.window.is_some_and(&is);
+        for chooser in self.apps.choosers.values_mut() {
+            if chooser.in_place == Attaching::Now && gone(chooser) {
+                chooser.in_place = Attaching::Alone;
+            }
+        }
         let choosers = self.apps.choosers.iter();
         let over: Vec<u64> = choosers
-            .filter(|(_, chooser)| is(chooser.asker) || chooser.window.is_some_and(&is))
+            .filter(|(_, chooser)| {
+                is(chooser.asker) || gone(chooser) && chooser.in_place == Attaching::No
+            })
             .map(|(number, _)| *number)
             .collect();
         for number in over {

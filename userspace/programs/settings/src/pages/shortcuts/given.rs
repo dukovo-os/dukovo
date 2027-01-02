@@ -599,6 +599,8 @@ pub(super) fn does(row: &Row) -> Text {
         "look_through" => t!("does-look-through"),
         "close" => t!("does-close"),
         "window_menu" => t!("does-window-menu"),
+        "pane" => t!("does-pane"),
+        "pane_switch" => t!("does-pane-switch"),
         "layouts" => t!("does-layouts"),
         "snap_left" => t!("does-snap-left"),
         "snap_right" => t!("does-snap-right"),

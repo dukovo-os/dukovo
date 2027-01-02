@@ -65,7 +65,7 @@ pub use dukui_platform::files::FileErrorKind;
 pub use error::FileError;
 pub use handle::{Access, FileHandle};
 use held::Held;
-use job::on_pool;
+pub(crate) use job::on_pool;
 pub use kind::FileKind;
 use known::Known;
 pub use listing::Files;
@@ -205,14 +205,17 @@ struct Given {
     copy: bool,
     /// Whose it is, if it is somebody else's.
     owner: Option<String>,
+    /// Whether it is a folder that the app works in at the folder's own path.
+    in_place: bool,
 }
 
 impl Given {
     /// As `service` says that it `handed` the file over.
     fn by(service: &Arc<Service>, handed: Handed) -> Given {
-        let Handed { place, change, copy, owner, .. } = handed;
+        let Handed { path, place, change, copy, owner, folder, .. } = handed;
+        let in_place = folder && place.is_none() && service.is_in_place(Path::new(&path));
         let place = place.map(PathBuf::from);
-        Given { service: Arc::clone(service), place, change, copy, owner }
+        Given { service: Arc::clone(service), place, change, copy, owner, in_place }
     }
 }
 
@@ -555,7 +558,21 @@ impl FileRef {
     /// A token that opens this file again in a later session.
     #[must_use]
     pub fn keep(&self) -> FileToken {
-        FileToken::new(self.path(), self.identity())
+        let in_place = self.0.given.as_ref().is_some_and(|given| given.in_place);
+        FileToken::new(self.path(), self.identity(), in_place)
+    }
+
+    /// Has docd told, if the app has the file from it, that the app needs it
+    /// no more.
+    pub(crate) fn let_go(&self) {
+        let Some(given) = &self.0.given else { return };
+        let (service, path) = (Arc::clone(&given.service), self.path());
+        let tells = move || {
+            if let Err(why) = service.let_go(&path) {
+                crate::log::info(format_args!("a file stays on the list of the app's: {why}"));
+            }
+        };
+        drop(on_pool(tells).detached());
     }
 
     /// The file's size and times.

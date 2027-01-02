@@ -21,19 +21,22 @@ offers Settings once the person has refused.
 ## What an app may ask for
 
 Most permissions are given as an app is installed or first started, as manifest.json(5)
-lists. Two are asked for as the app runs, when the person does the thing that needs them:
+lists. Four are asked for as the app runs, when the person does the thing that needs them:
 
 | Request | In `bundle.toml` | The person can answer |
 | --- | --- | --- |
 | `PermissionRequest::screen_capture()` | `screen.capture` | Allow, only this time, don't allow |
 | `PermissionRequest::input_control()` | `input.control` | Allow until I stop it, don't allow |
+| `PermissionRequest::git_settings()` | `git.settings` | Allow, don't allow |
+| `PermissionRequest::terminal()` | `terminal` | Allow, don't allow |
 
 An app that runs from its developer's folder is given the screen for this time alone.
 
 Name each one you ask for in `bundle.toml`, under `[permissions]`, with a `why`.
 `cx.capture` asks for the screen by itself, as [Capturing the screen](dukui-capture.md)
-shows. For control the question gives the permission alone: this release of DukUI has no call
-that presses keys in another app.
+shows, and `cx.open_terminal` for [Terminal in your window](dukui-terminal-pane.md). For
+control the question gives the permission alone: this release of DukUI has no call that presses
+keys in another app.
 
 On a Dukovo no question shows for the other requests, such as `camera()`, `location()`
 and `fonts()`. They are answered with `NotAsked`, and `Notifications` reads `Granted`.
@@ -74,6 +77,34 @@ the state with a catch-all arm, for states that a later release adds.
 
 A person can take a permission back while your app uses it. The state is `Denied` then,
 so stop what you were doing when `SystemEvent::Permission` tells of it.
+
+## Git's settings
+
+An app that the person allowed `git.settings` reads their name, email address and signing
+key, as Git's settings have them, and what differs where a rule of `includeIf` holds.
+Ask from a press, then read:
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/guides/git_settings.rs:read}}
+```
+
+`git_settings::read()` gives values, never a file: `settings.usual`, and in
+`settings.rules` each rule with its condition as the file has it, such as
+`gitdir:~/Work/`. A value that a rule does not set is as the usual one. Where
+`settings.left_out` is not zero, say that your app was not told everything. Nothing writes
+these settings. Write what you need into the repository's own settings. A reading after
+the person took the permission back is `ReadError::Denied`.
+
+An app you allow this can keep your name, your email address and the folders and servers
+your rules name, also after you take it back. Of a signing key it gets the path, and not
+what is in the file. Apps cannot change your Git settings. They can change the settings of
+a repository in a folder you gave them.
+
+In a test, `set_git_settings` says what is read:
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/guides/git_settings.rs:test}}
+```
 
 ## An administrator's work
 
@@ -158,8 +189,8 @@ In a test, the question is `AdministratorQuestion::Page`, `app.answer_page(..)` 
 Name the permission in the command's `uses`, as `Share` does. A command that
 takes the answer is `internal`, since the system gives the answer and no
 person or client sends it. It lists what it goes on to use too, because the
-person's answer begins a new chain of commands. `input.control` has no name in
-`uses`.
+person's answer begins a new chain of commands. `input.control` and `git.settings`
+have no name in `uses`.
 
 ## Pages of Settings, the manual and the system's tools
 

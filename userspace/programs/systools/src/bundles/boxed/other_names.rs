@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The other names of what a box does not have.
+//! The other names of what a box does not have, and nor does an app that works
+//! in a folder in place (`super::super::in_place`).
 //!
 //! A file may have several names (hard links), as in a copy of the home that
 //! shares its files (`cp -al`). The box's view hides `~/.ssh/id_ed25519`, and
@@ -26,12 +27,16 @@ use std::fs::{self, Metadata};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use actions::boxes::{Boxed, HIDDEN, STARTS, shortened};
+use actions::boxes::{Folder, HIDDEN, STARTS, shortened};
 
 /// The most names that are looked at, in the guarded places and again in the
 /// folders: a second of work. Past it the box does not start, as nobody knows
 /// what else is there.
-const NAMES_MOST: usize = 400_000;
+pub(in crate::bundles) const NAMES_MOST: usize = 400_000;
+
+/// After how many names it is asked whether to go on: a second of work on a
+/// slow disk, where each name is a read of its own.
+const LOOKS_EVERY: usize = 100;
 
 /// How many links are followed one after the other, as the kernel does.
 const LINKS_MOST: usize = 40;
@@ -84,17 +89,20 @@ fn steps(link: &Path) -> Vec<PathBuf> {
 ///
 /// # Errors
 ///
-/// When there are more names than `left`.
+/// When there are more names than `most` has left, or it ends.
 fn walk(
     top: &Path,
-    left: &mut usize,
+    most: &mut Most<'_>,
     skips: impl Fn(&Path) -> bool,
     each: &mut impl FnMut(&Path, &Metadata),
 ) -> Result<(), ()> {
     let Ok(top) = fs::canonicalize(top) else { return Ok(()) };
     let mut waits: Vec<PathBuf> = vec![top];
     while let Some(path) = waits.pop() {
-        *left = left.checked_sub(1).ok_or(())?;
+        most.names = most.names.checked_sub(1).ok_or(())?;
+        if most.names.is_multiple_of(LOOKS_EVERY) && !(most.goes_on)() {
+            return Err(());
+        }
         let Ok(found) = fs::symlink_metadata(&path) else { continue };
         if found.is_file() || found.is_symlink() {
             each(&path, &found);
@@ -108,20 +116,49 @@ fn walk(
     Ok(())
 }
 
-/// Refuses `boxed` where one of its folders has another name of a file in
-/// `home` that no box has, or that decides what starts outside.
-pub(super) fn check(boxed: &Boxed, home: &str) -> Result<(), String> {
-    check_within(boxed, home, NAMES_MOST, |why| eprintln!("bundle: {why}"))
+/// How far is looked.
+#[derive(Clone, Copy)]
+pub(in crate::bundles) struct Most<'a> {
+    /// The most names, in the guarded places and again in the folders.
+    pub names: usize,
+    /// Whether it goes on, which is asked every [`LOOKS_EVERY`] names.
+    pub goes_on: &'a dyn Fn() -> bool,
 }
 
-/// [`check`], with at most `most` names looked at. `says` tells the person why
-/// the start takes a while: on a slow disk that is minutes.
-fn check_within(
-    boxed: &Boxed,
+impl Most<'_> {
+    /// As far as a start goes, which waits for it.
+    pub(in crate::bundles) const OF_A_START: Most<'static> =
+        Most { names: NAMES_MOST, goes_on: &|| true };
+}
+
+/// Why folders are none that a program in a sandbox may have, each in words.
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::bundles) enum Not {
+    /// One has another name of what is kept from it.
+    OtherName(String),
+    /// More is there than could be looked through.
+    TooMany(String),
+}
+
+impl Not {
+    /// The words.
+    pub(in crate::bundles) fn words(self) -> String {
+        match self {
+            Not::OtherName(words) | Not::TooMany(words) => words,
+        }
+    }
+}
+
+/// Refuses `folders` where one of them has another name of a file in `home`
+/// that no program in a sandbox has, or that decides what starts outside, and
+/// where that takes more than `most`. `says` tells the person why it takes a
+/// while: on a slow disk that is minutes.
+pub(in crate::bundles) fn check(
+    folders: &[Folder],
     home: &str,
-    most: usize,
+    most: Most<'_>,
     says: impl FnOnce(String),
-) -> Result<(), String> {
+) -> Result<(), Not> {
     // The names in the guarded places of each file there that has several.
     let mut shared: BTreeMap<(u64, u64), Vec<PathBuf>> = BTreeMap::new();
     let (mut leads, mut held) = (Vec::new(), Vec::new());
@@ -138,34 +175,35 @@ fn check_within(
             }
         };
         let top = Path::new(home).join(place);
-        walk(&top, &mut left, |path| is_box_home(path, &boxes), &mut keep)
-            .map_err(|()| format!("~/{place} has more files than can be looked at"))?;
+        walk(&top, &mut left, |path| is_box_home(path, &boxes), &mut keep).map_err(|()| {
+            Not::TooMany(format!("~/{place} has more files than can be looked at"))
+        })?;
         held.extend(fs::canonicalize(top));
     }
     let short = |path: &Path| shortened(&path.to_string_lossy(), home);
     // What lies in a guarded place is in the box's view as it is to be.
     leads.retain(|lead| !held.iter().any(|top| lead.to.starts_with(top)));
-    for folder in &boxed.folders {
+    for folder in folders {
         let its = Path::new(&folder.path);
         let reaches = |lead: &&Lead| {
             (lead.hidden || folder.write) && (lead.to.starts_with(its) || its.starts_with(&lead.to))
         };
         if let Some(Lead { link, to, .. }) = leads.iter().find(reaches) {
-            return Err(format!(
-                "{} is a link to {}, which no box may have or change: put the file itself there, \
-                 or pick another folder",
+            return Err(Not::OtherName(format!(
+                "{} is a link to {}, which nothing in a sandbox may have or change: put the file \
+                 itself there, or pick another folder",
                 short(link),
                 short(to)
-            ));
+            )));
         }
     }
     let Some(first) = shared.values().flatten().next() else { return Ok(()) };
     says(format!(
-        "{} has another name: the box's folders are looked through for it, which can take a while",
+        "{} has another name: each folder given is looked through for it, which can take a while",
         short(first)
     ));
     let mut left = most;
-    for folder in &boxed.folders {
+    for folder in folders {
         let mut other = None;
         let mut look = |path: &Path, found: &Metadata| {
             // Its guarded names are in the box's view as they are to be.
@@ -177,20 +215,20 @@ fn check_within(
         };
         let looked = walk(Path::new(&folder.path), &mut left, |_| false, &mut look);
         if let Some((path, kept)) = other {
-            return Err(format!(
-                "{} is another name of {}, which no box may have or change: delete one of the two \
-                 names, or pick another folder",
+            return Err(Not::OtherName(format!(
+                "{} is another name of {}, which nothing in a sandbox may have or change: delete \
+                 one of the two names, or pick another folder",
                 short(&path),
                 short(&kept)
-            ));
+            )));
         }
         looked.map_err(|()| {
-            format!(
+            Not::TooMany(format!(
                 "{} has another name, and {} has more files than can be looked at for it: pick a \
                  smaller folder",
                 short(first),
                 shortened(&folder.path, home)
-            )
+            ))
         })?;
     }
     Ok(())
@@ -203,8 +241,15 @@ mod tests {
     use super::super::tests::{Home, boxed};
     use super::*;
 
+    /// [`super::check`] of a box with `folders`, as its start does it.
+    fn check(folders: &[(&str, bool)], home: &Home) -> Result<(), String> {
+        let boxed = boxed(folders, false);
+        let home = home.0.to_str().unwrap();
+        super::check(&boxed.folders, home, Most::OF_A_START, drop).map_err(Not::words)
+    }
+
     fn checked(home: &Home, folder: &str) -> Result<(), String> {
-        check(&boxed(&[(folder, false)], false), home.0.to_str().unwrap())
+        check(&[(folder, false)], home)
     }
 
     #[test]
@@ -250,9 +295,7 @@ mod tests {
     fn what_a_link_in_a_guarded_folder_leads_to_is_in_no_box_that_could_use_it() {
         let home = Home::new("other-links");
         let of = |name: &str| home.at(name);
-        let checked = |folder: &str, write| {
-            check(&boxed(&[(folder, write)], false), home.0.to_str().unwrap())
-        };
+        let checked = |folder: &str, write| check(&[(folder, write)], &home);
         home.file("dotfiles/git/config");
         home.folder(".config/git");
         symlink("../../dotfiles/git/config", of(".config/git/config")).unwrap();
@@ -288,9 +331,10 @@ mod tests {
         }
         let work = home.at("work");
         let mut said = Vec::new();
-        let mut within = |most| {
+        let mut within = |names| {
             let boxed = boxed(&[(&work, true)], false);
-            check_within(&boxed, home.0.to_str().unwrap(), most, |why| said.push(why))
+            let (home, most) = (home.0.to_str().unwrap(), Most { names, goes_on: &|| true });
+            super::check(&boxed.folders, home, most, |why| said.push(why)).map_err(Not::words)
         };
         assert_eq!(within(3), Ok(()));
         fs::hard_link(key, home.at("elsewhere")).unwrap();
@@ -298,5 +342,9 @@ mod tests {
         assert!(why.contains("more files than"), "{why}");
         assert_eq!(within(4), Ok(()));
         assert!(said.len() == 2 && said[0].starts_with("~/.netrc has another name"), "{said:?}");
+        let boxed = boxed(&[(&work, true)], false);
+        let most = Most { names: LOOKS_EVERY + 1, goes_on: &|| false };
+        let over = super::check(&boxed.folders, home.0.to_str().unwrap(), most, drop);
+        assert!(matches!(over, Err(Not::TooMany(_))), "nobody waits any more: {over:?}");
     }
 }

@@ -433,8 +433,9 @@ impl Home<'_> {
 /// whose home is `home`, besides what every app has ([`run::ALWAYS`]):
 /// as the runner's `build_and_start` attaches it, which this follows
 /// place for place. Its keyring's folder and its ways to the desktop, to
-/// notifyd and to docd are left out: each holds a socket, and none of the
-/// person's files. So is `/documents`, the filesystem of the files the
+/// notifyd, to docd and to a child with less ([`sysapi::less::FOLDER`]) are
+/// left out: each holds a socket, and none of the person's files. Such a
+/// child has no file that the app has not. So is `/documents`, the filesystem of the files the
 /// person handed to the app, which docd reads and writes for it.
 pub(crate) fn attached(given: &Given, home: &Home<'_>, id: &str, bundle: &str) -> Vec<Attached> {
     let at = |path: String, write: bool, why: String, permission: Option<&'static str>| Attached {
@@ -598,7 +599,11 @@ fn handed_reach(way: &Way, held: &[Held], id: &str, who: &Who) -> Option<(Can, S
     let its = held.iter().filter(|held| held.app == id && holds(&held.place, &way.path));
     let reaches = its.filter_map(|held| {
         let can = Can { read: true, write: held.change }.and(way.can(who, 0));
-        let why = if held.folder { "in a folder you handed it" } else { "you handed it this file" };
+        let why = match held {
+            Held { in_place: true, .. } => "in a folder you let it work in",
+            Held { folder: true, .. } => "in a folder you handed it",
+            _ => "you handed it this file",
+        };
         can.any().then(|| (can, why.to_owned()))
     });
     reaches.max_by_key(|(can, _)| can.count())

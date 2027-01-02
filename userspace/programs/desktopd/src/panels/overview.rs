@@ -43,7 +43,7 @@ pub(super) enum OverviewCommand {
     /// The field holds this.
     Typed(String),
     /// A line of a desktop's menu.
-    Act(Line),
+    Act(Box<Line>),
     /// The Menu key.
     Menu,
     /// The desktop's state changed.
@@ -219,7 +219,7 @@ impl OverviewPanel {
             desk.rules(),
         );
         let element = item(shown, at(whole.size, false, inside))
-            .context_menu(lines::menu(&desk, menu, OverviewCommand::Act))
+            .context_menu(lines::menu(&desk, menu, |line| OverviewCommand::Act(Box::new(line))))
             .id(Part::Desktop(place))
             .key(desktop.number);
         let ring = if self.highlighted() == place {

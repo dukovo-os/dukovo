@@ -20,7 +20,7 @@ use file_work::plan::Act;
 use file_work::said::{Left, Why};
 use file_work::testing::{PATIENCE, Played, done};
 
-use launchers::openers::{Opener, Openers};
+use launchers::openers::{APP, Opener, Openers};
 use settings_file::files::PERSONAL;
 
 use super::quick::drives;
@@ -593,6 +593,26 @@ fn with_openers() -> Files {
     files.stage.app.run(DesktopFilesCommand::Openers(Some(table)));
     files.stage.app.settle();
     files
+}
+
+#[test]
+fn a_line_that_an_app_added_has_the_app_beside_it() {
+    let mut files = with_openers();
+    let line = Opener {
+        launcher: "org.example.count/main@file-count".into(),
+        key: None,
+        name: "Count words".into(),
+        change: false,
+        terminal: false,
+        step: None,
+        related: vec![format!("{APP}Count")],
+    };
+    let text = Openers { kind: "text/plain".into(), words: String::new(), apps: [line].into() };
+    let table = Table::of(Vec::new(), []).with_lines(vec![text]);
+    files.stage.app.run(DesktopFilesCommand::Openers(Some(table)));
+    files.stage.app.right_click(Role::ListItem, "old.txt");
+    let line = files.stage.app.find(Role::MenuItem, "Count words").description();
+    assert_eq!(line, "Count");
 }
 
 /// The files that docd is asked to open, and the launcher they are opened

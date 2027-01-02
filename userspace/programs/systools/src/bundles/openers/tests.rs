@@ -3,6 +3,8 @@
 
 use std::sync::Arc;
 
+use launchers::openers::app_of;
+
 use super::*;
 use crate::bundles::minisign::SecretKey;
 
@@ -598,7 +600,29 @@ fn a_bundle_is_told_what_the_list_has_against_it() {
 }
 
 #[test]
-fn a_file_has_the_lines_of_its_kind_and_two_that_are_alike_have_their_apps_names() {
+fn a_line_that_looks_for_an_entry_is_for_folders_and_says_the_entry() {
+    let bundle = bundle_of(
+        "org.example.log",
+        key(1),
+        r#"{"launchers": [{"id": "main", "program": "app", "name": "Log"}],
+            "file_actions": [{"id": "history", "name": "Its History", "folders": [".git"]},
+                             {"id": "blame", "name": "Who Wrote It", "types": ["text/plain"],
+                              "folders": [".git"]}]}"#,
+    );
+    let all = Apps::new(file_types::system(), &[], &[bundle]).file_lines(&[]);
+    let of = |kind: &str| {
+        let its = all.iter().find(|of| of.kind == kind).map_or_default(|of| &*of.apps);
+        its.iter().map(|line| (&*line.name, line.related.clone())).collect::<Vec<_>>()
+    };
+    let holds = vec!["holds:.git".to_owned(), "app:Log".to_owned()];
+    let (history, blame) = (("Its History", holds.clone()), ("Who Wrote It", holds));
+    assert_eq!(of("inode/directory"), [history, blame.clone()]);
+    assert_eq!(of("text/plain"), [blame]);
+    assert_eq!(of("image/png"), []);
+}
+
+#[test]
+fn a_file_has_the_lines_of_its_kind_and_each_says_its_app() {
     let app = |id: &str, name: &str, actions: &str| {
         bundle_of(
             id,
@@ -632,12 +656,15 @@ fn a_file_has_the_lines_of_its_kind_and_two_that_are_alike_have_their_apps_names
     let pages = "org.example.pages/main@file-count";
     assert_eq!(
         of("text/plain"),
-        [(pages, "Count Words (Pages)", false), print, (write, "Count words (Write)", false),]
+        [(pages, "Count Words", false), print, (write, "Count words", false)]
     );
     assert_eq!(of("image/png"), [print]);
     // It is text too, and one that Write opens to change it.
-    assert!(of("text/markdown").contains(&(write, "Count words (Write)", true)));
+    assert!(of("text/markdown").contains(&(write, "Count words", true)));
     assert_eq!(of("application/zip"), []);
+    let plain = all.iter().find(|of| of.kind == "text/plain").unwrap();
+    let apps: Vec<_> = plain.apps.iter().filter_map(app_of).collect();
+    assert_eq!(apps, ["Pages", "Pages list", "Write"]);
     assert!(all.iter().all(|of| of.apps.iter().all(|line| line.key.is_some())));
 }
 
@@ -678,8 +705,7 @@ fn a_line_is_called_as_the_person_s_language_has_it() {
     for english in [&[][..], &["en-US", "de"], &["fr"]] {
         assert_eq!(said(&one, english), ["Count words", "Print"], "{english:?}");
     }
-    // Two are alike by what the person reads.
     let both = [write, tally];
-    assert_eq!(said(&both, &["de"]), ["zählen (Tally)", "Drucken", "Zählen (Write)", "Print"]);
-    assert_eq!(said(&both, &[]), ["Tally up", "Print (Tally)", "Count words", "Print (Write)"]);
+    assert_eq!(said(&both, &["de"]), ["zählen", "Drucken", "Zählen", "Print"]);
+    assert_eq!(said(&both, &[]), ["Tally up", "Print", "Count words", "Print"]);
 }

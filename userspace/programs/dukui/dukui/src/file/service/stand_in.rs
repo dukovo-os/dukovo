@@ -23,7 +23,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, UNIX_EPOCH};
 
-use file_work::apps::Answer;
+use file_work::apps::{Answer, How};
 use file_work::ask::{self, Answered, Asked, Hello, VERSION};
 use file_work::said::{Group, Why};
 use file_work::wire::{Reader, send};
@@ -70,6 +70,9 @@ struct Known {
     followed: Vec<Followed>,
     /// Where the files were that are in the Trash.
     thrown: Vec<PathBuf>,
+    /// The folders that an app works in at their own paths, and why it does
+    /// not at its next start.
+    in_place: HashMap<PathBuf, Option<Refused>>,
     /// What came to be kept that the person left out of a file.
     left_out: Vec<String>,
     /// How the files it hands over can be saved.
@@ -183,6 +186,12 @@ impl StandIn {
         }
     }
 
+    /// The app works in the folder at `folder`, and is refused at its next
+    /// start for the reason `why`, if there is one.
+    pub(crate) fn has_in_place(&self, folder: &Path, why: Option<Refused>) {
+        self.shared.known().in_place.insert(folder.to_owned(), why);
+    }
+
     /// The next save goes wrong, in this way.
     pub(crate) fn fails(&self, how: Fails) {
         self.shared.known().fails = Some(how);
@@ -291,11 +300,10 @@ type Said = (Answer, Vec<File>);
 /// What a program is told of the file at `path` that it finds at `served`,
 /// with what it reads the file by.
 fn row(served: &Path, path: &Path, change: bool) -> (Handed, Option<File>) {
-    let text = |path: &Path| path.to_str().expect("a name in UTF-8").to_owned();
     let file = File::open(path).ok();
     let handed = Handed {
-        path: text(served),
-        place: Some(text(path)),
+        path: text(served).to_owned(),
+        place: Some(text(path).to_owned()),
         folder: path.is_dir(),
         change,
         copy: false,
@@ -304,6 +312,17 @@ fn row(served: &Path, path: &Path, change: bool) -> (Handed, Option<File>) {
         saves: Saving::Freely,
     };
     (handed, file)
+}
+
+fn text(path: &Path) -> &str {
+    path.to_str().expect("a name in UTF-8")
+}
+
+/// What an app is told of the folder at `path` that it works in.
+fn in_place(path: &Path) -> Answer {
+    let (handed, _) = row(path, path, true);
+    let handed = Handed { place: None, descriptor: false, ..handed };
+    Answer::Handed(Group { rows: vec![handed], more: false })
 }
 
 impl Shared {
@@ -339,6 +358,20 @@ impl Shared {
                     None => (Answer::Refused(Refused::NoTicket), vec![]),
                 }
             }
+            apps::Ask::Again { files } if !files[0].starts_with(text(&self.documents)) => {
+                let folder = PathBuf::from(&files[0]);
+                match self.known().in_place.get(&folder) {
+                    Some(None) => (in_place(&folder), vec![]),
+                    Some(Some(why)) => (Answer::Refused(why.clone()), vec![]),
+                    None => (Answer::Refused(Refused::NotYours), vec![]),
+                }
+            }
+            apps::Ask::LetGo { files } => {
+                self.known()
+                    .in_place
+                    .retain(|folder, _| !files.iter().any(|its| text(folder) == its));
+                (Answer::Ok, vec![])
+            }
             apps::Ask::Again { files } => {
                 let again = |served| {
                     let served = PathBuf::from(served);
@@ -346,7 +379,11 @@ impl Shared {
                 };
                 self.told(files.into_iter().map(again).collect::<io::Result<_>>()?)
             }
-            apps::Ask::Choose(_) => match self.chosen(link)? {
+            apps::Ask::Choose(choose) => match self.chosen(link)? {
+                Ok(files) if choose.how == How::FolderInPlace && !files.is_empty() => {
+                    self.known().in_place.insert(files[0].clone(), None);
+                    (in_place(&files[0]), vec![])
+                }
                 Ok(files) => self.handed(&files, true)?,
                 Err(why) => (Answer::Refused(why), vec![]),
             },

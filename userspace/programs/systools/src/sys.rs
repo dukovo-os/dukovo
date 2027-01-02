@@ -63,9 +63,20 @@ pub fn bar_sockets(folder: u32, spare: u32) -> Result<(), Status> {
     if capability::info(&SYS, folder)?.kind != ObjectKind::Directory {
         return Ok(());
     }
-    directory::without_sockets(&SYS, folder, spare)?;
+    without_sockets(folder, spare)?;
     capability::delete(&SYS, folder)?;
     capability::move_to(&SYS, spare, folder)
+}
+
+/// Puts the folder in slot `folder` into the empty slot `to`, from where it
+/// leads to none of the sockets in it: [`bar_sockets`] for who keeps the folder
+/// as it is.
+///
+/// # Errors
+///
+/// As [`bar_sockets`]'s.
+pub fn without_sockets(folder: u32, to: u32) -> Result<(), Status> {
+    directory::without_sockets(&SYS, folder, to).map(drop)
 }
 
 /// The name of slot `slot` of a program's capability space: `fd N` for a

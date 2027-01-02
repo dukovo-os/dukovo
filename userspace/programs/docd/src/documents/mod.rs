@@ -60,6 +60,7 @@ use self::nodes::{Is, Nodes, OnDisk};
 use crate::drafts::Drafts;
 use crate::guarded::Guarded;
 use crate::hands::{Changing, Entry, Hands, number};
+use crate::in_place::Runners;
 use crate::recent::Recents;
 use crate::versions::disk::{Direct, Disk};
 use crate::who::App;
@@ -125,6 +126,8 @@ pub struct Common {
     pub state: String,
     /// The time on the wall.
     pub now: fn() -> Moment,
+    /// The runners of the apps that run, which put folders into their views.
+    pub runners: Runners,
 }
 
 impl Common {

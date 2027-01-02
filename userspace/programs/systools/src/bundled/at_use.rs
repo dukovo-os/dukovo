@@ -211,7 +211,7 @@ fn any_yes(said: &Receiver<bool>, wait: Duration) -> bool {
 }
 
 /// Where `kind` stands for the run `held` of `uid`'s.
-fn stands_for(shared: &Shared, uid: u32, held: &Held, kind: Kind) -> State {
+pub(super) fn stands_for(shared: &Shared, uid: u32, held: &Held, kind: Kind) -> State {
     if !held.asks.contains(&kind) {
         return State::Undeclared;
     }

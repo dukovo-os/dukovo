@@ -310,6 +310,7 @@ fn an_app_reaches_what_she_handed_it() {
         change,
         used: Moment(0, 0),
         open: false,
+        in_place: false,
     };
     let reads = held("org.example.notes", "/users/alice/documents/taxes.pdf", false, false);
     let changes = held("org.example.notes", "/users/alice/documents", true, true);

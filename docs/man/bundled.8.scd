@@ -565,7 +565,10 @@ the same apps open, for the same reasons.
 
 *file-lines* answers in the same form with the lines that the asker's apps add
 to the menu of files (*file_actions* in *manifest.json*(5)): the *opener*s of a
-kind are the lines that its files have. Each _LAUNCHER_ has *@file-*_ID_ behind
+kind are the lines that its files have. The lines that are only in folders
+holding an entry are also those of _inode/directory_, and each names the
+entries after its _NAME_ as _holds:ENTRY_. What the app is called comes last, as
+_app:NAME_. Each _LAUNCHER_ has *@file-*_ID_ behind
 it, which *bundle run* takes as the _task_, and _NAME_ is what the line says.
 Behind the request can stand up to 8 languages, each after a tab, such as
 *pt-BR* and *de*, the one that the person likes best first: a line is called as
@@ -666,7 +669,8 @@ next guest, who has another number, is asked again.
 
 # PERMISSIONS AT USE
 
-*screen.capture* and *input.control* are asked for while an app runs
+*screen.capture*, *input.control*, *git.settings* and *terminal* are asked
+for while an app runs
 (*manifest.json*(5), AT USE; ADR 1270). *windowd*(1) asks the person
 and bundled keeps what they say, over a link that windowd opens with the
 line *permissions*. bundled takes the link only from the window server of
@@ -690,8 +694,15 @@ then that the session locks. *bundle revoke* takes either away at once, and the
 app runs on. *bundle grant* of what is never given for good, as
 *input.control*, takes back a no, so that the app may ask again.
 
+*docd*(8) reads Git's settings for an app. Each time, it asks bundled which
+app a process is, and the answer ends in the word *git-settings* while the
+person lets that app read them. The answer about a run has the word *in-place*
+while the app may ask for folders that it works in at their own paths
+(*files.in-place*).
+
 bundled notes the hour in which each app was last opened by the person,
-and in which it last used each of these, and nothing else of it. An app that
+and in which it last used the screen or the mouse and keys, and nothing else
+of it. An app that
 is open is opened anew each day. As an app
 starts, each app that nobody has opened for 90 days loses what it was
 allowed in this way, which is in the audit log, and keeps each no. A person

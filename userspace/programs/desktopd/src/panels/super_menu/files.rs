@@ -6,6 +6,7 @@
 //! opened, worked with and taken to the Trash from here. What needs a sheet or
 //! a question is Atlas's.
 
+use file_kit::folder_lines::keep_offered;
 use std::sync::Arc;
 
 use dukui::format;
@@ -117,7 +118,10 @@ impl SuperMenu {
             Where::Search(Arc::new(Search::from(files.places().home())))
         };
         let view = views::first(&at, files.settings().get(), files.places());
-        let openers = files.openers().of_menu([item.kind]);
+        let mut openers = files.openers().of_menu([item.kind]);
+        // A folder's path is its own key; what has none gets no such line.
+        let path = || [(item.key.to_string(), item.is_folder())];
+        keep_offered(&mut openers, path, files.places().home());
         let chosen = [Arc::clone(item)];
         make(&Around {
             chosen: &chosen,

@@ -668,6 +668,9 @@ pub struct Line {
     pub does: Does,
     /// Its words.
     pub words: Text,
+    /// Whose it is, for one that an app added, as the app is called: it
+    /// shows beside the words, and the reader says it after them.
+    pub app: Option<Text>,
     /// Its picture, by its name in the system's set.
     pub icon: Option<&'static str>,
     /// Its tick or dot, if it has one.

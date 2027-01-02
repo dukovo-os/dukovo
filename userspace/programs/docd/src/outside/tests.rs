@@ -165,7 +165,13 @@ impl Drop for Computer {
 
 /// The app that connects by the socket for apps.
 fn app() -> App {
-    App { key: AppKey { id: "org.one".into(), key: "0a".into() }, run: 71, network: false }
+    App {
+        key: AppKey { id: "org.one".into(), key: "0a".into() },
+        run: 71,
+        network: false,
+        git_settings: false,
+        in_place: false,
+    }
 }
 
 fn job_on_a_thread() -> io::Result<Process> {

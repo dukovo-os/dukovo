@@ -60,7 +60,10 @@ impl Installed {
             At::App(id) => self.app(id, None),
             At::Page(id, page) => self.app(id, Some(page)),
         };
-        col![why, what].spacing(10.0).max_width(WIDE).dialog(self.question())
+        col![why, what]
+            .spacing(10.0)
+            .max_width(WIDE)
+            .dialog(self.question().or_else(|| self.asks_back()))
     }
 
     /// The app's own picture, or the plain one until it is there, with the
@@ -172,7 +175,8 @@ impl Installed {
                     .then_some(InstalledCommand::Looked)
             })
         });
-        col![self.head(id, &name), may_use, body]
+        let places = page.is_none().then(|| self.folders()).flatten();
+        col![self.head(id, &name), may_use, places, body]
             .spacing(12.0)
             .key((id.to_owned(), page.map(str::to_owned)))
     }

@@ -239,8 +239,13 @@ fn question(defaults: &Defaults) -> Option<Dialog<DefaultsCommand>> {
         more => t!("defaults-files-more", files = named, more = more),
     };
     let app = defaults.store.get().called(id);
-    let dialog = task_dialog(t!("defaults-take-back-ask", app = app.clone(), count = held.len()))
-        .content(t!("defaults-take-back-note", files = files, app = app))
+    let note = if held.iter().any(|held| held.in_place) {
+        t!("defaults-take-back-closes", files = files, app = app.clone())
+    } else {
+        t!("defaults-take-back-note", files = files, app = app.clone())
+    };
+    let dialog = task_dialog(t!("defaults-take-back-ask", app = app, count = held.len()))
+        .content(note)
         .button(DefaultsCommand::TakeBackSo(id.clone()))
         .on_cancel(DefaultsCommand::Leave)
         .cancel_words(t!("defaults-leave"));

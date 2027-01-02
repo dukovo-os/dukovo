@@ -48,7 +48,14 @@ pub(super) const KINDS: &[Kind] = &[
         icon: "folder",
         called: || t!("kind-files"),
         says: || t!("kind-files-says"),
-        names: &["files.folder", "files.volumes", "files.shared", "files.home", "files.app-data"],
+        names: &[
+            "files.folder",
+            "files.volumes",
+            "files.shared",
+            "files.home",
+            "files.in-place",
+            "files.app-data",
+        ],
         ..PLAIN
     },
     Kind {
@@ -67,6 +74,24 @@ pub(super) const KINDS: &[Kind] = &[
         says: || t!("kind-input-says", ask = t!("kind-input-ask")),
         after: || t!("kind-input-never"),
         names: &["input.control"],
+        ..PLAIN
+    },
+    Kind {
+        id: "git-settings",
+        icon: "text-x-generic",
+        called: || t!("kind-git"),
+        says: || t!("kind-git-says"),
+        after: || t!("kind-git-after"),
+        names: &["git.settings"],
+        ..PLAIN
+    },
+    Kind {
+        id: "terminal",
+        icon: "utilities-terminal",
+        called: || t!("kind-terminal"),
+        says: || t!("kind-terminal-says"),
+        after: || t!("kind-terminal-after"),
+        names: &["terminal"],
         ..PLAIN
     },
     Kind {
@@ -216,9 +241,12 @@ pub(super) fn what(permission: &Permission) -> Text {
         "files.shared" => of(folders(permission), t!("may-use-shared")),
         "files.volumes" => t!("may-use-volumes"),
         "files.home" => t!("may-use-home"),
+        "files.in-place" => t!("may-use-in-place"),
         "files.app-data" => t!("may-use-app-data"),
         "screen.capture" => t!("may-use-screen"),
         "input.control" => t!("may-use-input"),
+        "git.settings" => t!("may-use-git"),
+        "terminal" => t!("may-use-terminal"),
         "network.outbound" => t!("may-use-internet"),
         "network.listen" => t!("may-use-listen"),
         "network.local" => t!("may-use-home-network"),

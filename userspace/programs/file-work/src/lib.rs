@@ -22,6 +22,8 @@ pub mod apps;
 pub mod archive;
 pub mod ask;
 pub mod drives;
+pub mod git_settings;
+pub mod holding;
 pub mod inside;
 pub mod ledger;
 pub mod lines;

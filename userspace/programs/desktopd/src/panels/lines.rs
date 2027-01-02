@@ -39,6 +39,7 @@ pub(super) fn fill<C: Commands>(
             Entry::Choice(chosen, line) => radio_item(chosen, command(line)),
             Entry::Line(line) => {
                 let (keys, icon) = (line.keys.clone(), line.icon.clone());
+                let app = line.app.clone();
                 let image = match &icon {
                     Some(Icon::App(app)) => {
                         desk.icons().get(app, Side::Bar).map(|icon| &icon.image)
@@ -70,9 +71,10 @@ pub(super) fn fill<C: Commands>(
                 } else {
                     made.own_menu(|menu| fill(menu, desk, own, command))
                 };
-                match keys {
-                    Some(keys) => made.keys(&keys),
-                    None => made,
+                match (app, keys) {
+                    (Some(app), _) => made.hint(app),
+                    (None, Some(keys)) => made.keys(&keys),
+                    (None, None) => made,
                 }
             }
         });

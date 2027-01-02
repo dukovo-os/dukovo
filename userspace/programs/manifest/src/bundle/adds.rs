@@ -22,6 +22,9 @@ pub const FILE_ACTIONS_MAX: usize = 4;
 /// The most types of files one such line is for.
 pub const ACTION_TYPES_MAX: usize = 32;
 
+/// The most names of entries one such line looks for in folders.
+pub const FOLDER_ENTRIES_MAX: usize = 4;
+
 /// The most kinds of notices an app names.
 pub const NOTICES_MAX: usize = 32;
 
@@ -60,6 +63,16 @@ fn check_keys(text: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether `name` is one name of an entry of a folder, which a line of the
+/// menu of files may look for.
+#[must_use]
+pub fn is_entry_name(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name != "."
+        && name != ".."
+        && name.chars().all(|c| c != '/' && !c.is_control())
+}
+
 /// A line in the menu of files of the types it names. Picking it starts a
 /// launcher's program with the arguments and then the files.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -70,8 +83,16 @@ pub struct FileAction {
     pub id: SettingId,
     /// What the line says, in English.
     pub name: LauncherName,
-    /// The types of files it is for, at most [`ACTION_TYPES_MAX`].
+    /// The types of files it is for, at most [`ACTION_TYPES_MAX`]; none for
+    /// a line for folders alone.
+    #[serde(default)]
     pub types: Vec<Opened>,
+    /// Names of entries, such as `.git`, at most [`FOLDER_ENTRIES_MAX`].
+    /// With any, the line is only where a folder holds one of them, itself
+    /// or a folder above it: it is in the menu of such a folder, and of the
+    /// files of [`FileAction::types`] that lie in one.
+    #[serde(default)]
+    pub folders: Vec<String>,
     /// The launcher it starts; the first when left out.
     #[serde(default)]
     pub launcher: Option<LauncherId>,
@@ -168,8 +189,22 @@ impl Manifest {
                 if entries.file_actions[..i].iter().any(|a| a.id == action.id) {
                     fail(&path, format!("two file actions are {}", action.id));
                 }
-                if !(1..=ACTION_TYPES_MAX).contains(&action.types.len()) {
+                let types = action.types.len();
+                if types > ACTION_TYPES_MAX || types == 0 && action.folders.is_empty() {
                     fail(&path, format!("{} is for 1 to {ACTION_TYPES_MAX} types", action.id));
+                }
+                let folders = &action.folders;
+                if folders.len() > FOLDER_ENTRIES_MAX
+                    || !folders.iter().all(|name| is_entry_name(name))
+                {
+                    fail(
+                        &path,
+                        format!(
+                            "{} looks for at most {FOLDER_ENTRIES_MAX} entries, each one name \
+                             such as .git",
+                            action.id
+                        ),
+                    );
                 }
                 if let Some(why) = starts(action.launcher.as_ref(), &action.arguments) {
                     fail(&path, format!("file action {}: {why}", action.id));

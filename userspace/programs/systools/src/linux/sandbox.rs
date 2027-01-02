@@ -110,10 +110,9 @@ mod radix {
 
     use super::{Follow, Plan};
     use crate::bundles::folder::Dir;
+    use crate::bundles::laying::{GIVEN, READ_ONLY, failed};
     use crate::bundles::own_domain::{self, OwnDomain};
-    use crate::bundles::run::sandbox::{
-        Followed, GIVEN, READ_ONLY, failed, give_jit, give_network,
-    };
+    use crate::bundles::run::sandbox::{Around, Followed, give_jit, give_network};
     use crate::bundles::run::{ALWAYS, Sealed};
     use crate::bundles::started;
     use crate::linux::fallback::Fallback;
@@ -261,15 +260,16 @@ mod radix {
         if let (Some(run), Some(sealed)) = (plan.run, plan.bundle) {
             run.runs(&sealed.manifest);
         }
+        let around = Around { domain: domain.clone(), children: None };
         let followed =
-            follow.map(|f| Followed::start(Some(f.input), program, f.names, f.id, domain.clone()));
+            follow.map(|f| Followed::start(Some(f.input), program, f.names, f.id, around));
         let stopping = || followed.as_ref().is_some_and(Followed::stopping);
         let code = wait_for(&ctx, &mut linuxd, &mut fallback, program, stopping);
         if let Some(run) = plan.run {
             run.ended();
         }
         if let Some(followed) = followed {
-            followed.ended(plan.run);
+            followed.ended(plan.run, None);
         }
         linuxd.stop();
         if code.as_ref().is_ok_and(|&code| code != 0)
@@ -333,15 +333,14 @@ mod radix {
         // Without the bypass right or control, whatever this program's
         // root has: the view acts for whoever runs it, as the owners and
         // modes of its files let them. linuxd has the same root.
-        let rights =
-            capability::info(&SYS, startup::SLOT_ROOT).map_err(failed("the root".into()))?.rights;
+        let rights = capability::info(&SYS, startup::SLOT_ROOT).map_err(failed("the root"))?.rights;
         let narrowed = Rights(rights.bits() & GIVEN.bits());
         capability::derive(&SYS, startup::SLOT_ROOT, s.base, narrowed, 0)
-            .map_err(failed("narrowing the root".into()))?;
+            .map_err(failed("narrowing the root"))?;
         process::create(&SYS, startup::SLOT_PROCESS, ObjectKind::Endpoint, 0, s.endpoint)
-            .map_err(failed("making the endpoint".into()))?;
+            .map_err(failed("making the endpoint"))?;
         directory::serve_fuse(&SYS, startup::SLOT_ROOT, ctx.connection, s.root, 0)
-            .map_err(failed("serving the filesystem".into()))?;
+            .map_err(failed("serving the filesystem"))?;
         if let Some(domain) = ctx.apart_in() {
             make_linuxds_root(ctx, domain)?;
         }
@@ -355,8 +354,7 @@ mod radix {
     /// program's mounts.
     fn make_linuxds_root(ctx: &Ctx<'_>, domain: u32) -> Result<(), String> {
         let s = &ctx.s;
-        directory::make_view(&SYS, s.base, s.view)
-            .map_err(failed("making linuxd's view".into()))?;
+        directory::make_view(&SYS, s.base, s.view).map_err(failed("making linuxd's view"))?;
         let places = ALWAYS.iter().map(|&(path, _)| path).filter(|&path| path != PROC);
         for path in places.chain([ctx.plan.mounts]) {
             let Ok(found) = fs::symlink_metadata(path) else { continue };
@@ -373,7 +371,7 @@ mod radix {
         let made = capability::derive(&SYS, s.view, s.sees, GIVEN, 0);
         // The program's own view is made in the same slot next.
         let _ = capability::delete(&SYS, s.view);
-        made.map_err(failed("narrowing linuxd's view".into()))
+        made.map_err(failed("narrowing linuxd's view"))
     }
 
     /// Starts linuxd, as `serve --again` if it is a restart: its process
@@ -383,7 +381,7 @@ mod radix {
         // The last one's process, ended and waited for, makes room.
         let _ = capability::delete(&SYS, s.daemon);
         own_domain::make_process(ctx.domain_slot(), s.daemon)
-            .map_err(failed("making linuxd's process".into()))?;
+            .map_err(failed("making linuxd's process"))?;
         // As the person, in their own root or the one made for it, with the
         // connection and the filesystem's root where linuxd looks for them
         // (descriptors 3 and 4), and the endpoint to receive on.
@@ -399,17 +397,15 @@ mod radix {
         shares.extend(terminal_slots().map(|(from, to)| (from, to, Rights::ALL)));
         for (from, to, rights) in shares {
             process::share(&SYS, s.daemon, from, to, rights, 0)
-                .map_err(failed("giving linuxd its capabilities".into()))?;
+                .map_err(failed("giving linuxd its capabilities"))?;
         }
         let mut args: Vec<&[u8]> = vec![b"linuxd", b"serve"];
         if again {
             args.push(b"--again");
         }
         let block = signin::exec_block_in(b"/", LINUXD.as_bytes(), &args, ctx.plan.daemon_env);
-        process::exec(&SYS, s.daemon, ctx.server, &block)
-            .map_err(failed("starting linuxd".into()))?;
-        let number =
-            process::info(&SYS, s.daemon).map_err(failed("linuxd's number".into()))?.number;
+        process::exec(&SYS, s.daemon, ctx.server, &block).map_err(failed("starting linuxd"))?;
+        let number = process::info(&SYS, s.daemon).map_err(failed("linuxd's number"))?.number;
         let pid = libc::pid_t::try_from(number).map_err(|_| "linuxd's number".to_string())?;
         // In a group of its own, so that the terminal's Ctrl+C, which goes
         // to the foreground group, does not end it with the program. It
@@ -429,7 +425,7 @@ mod radix {
 
     fn build_and_start(ctx: &Ctx<'_>, parts: &[Option<OwnedFd>]) -> Result<u64, String> {
         let (plan, s) = (ctx.plan, &ctx.s);
-        directory::make_view(&SYS, s.base, s.view).map_err(failed("making its view".into()))?;
+        directory::make_view(&SYS, s.base, s.view).map_err(failed("making its view"))?;
         for (attach, part) in plan.view.attaches.iter().zip(parts) {
             attach_one(ctx, attach, part.as_ref())?;
         }
@@ -440,10 +436,10 @@ mod radix {
         }
         // Without control: nothing more is attached to it.
         capability::derive(&SYS, s.view, s.given, GIVEN, 0)
-            .map_err(failed("narrowing its view".into()))?;
+            .map_err(failed("narrowing its view"))?;
 
         own_domain::make_process(ctx.domain_slot(), s.child)
-            .map_err(failed("making its process".into()))?;
+            .map_err(failed("making its process"))?;
         let mut shares = vec![
             (s.given, startup::SLOT_ROOT, Rights::ALL),
             (startup::SLOT_RANDOM, startup::SLOT_RANDOM, Rights::ALL),
@@ -453,7 +449,7 @@ mod radix {
         shares.extend(terminal_slots().map(|(from, to)| (from, to, Rights::ALL)));
         for (from, to, rights) in shares {
             process::share(&SYS, s.child, from, to, rights, 0)
-                .map_err(failed("giving it its capabilities".into()))?;
+                .map_err(failed("giving it its capabilities"))?;
         }
         give_network(plan.given, s.child, s.network)?;
         if let Some(required) = plan.given.jit {
@@ -467,9 +463,9 @@ mod radix {
             plan.env,
         );
         let program = sys::slot_of(plan.program.as_raw_fd());
-        let number = process::info(&SYS, s.child).map_err(failed("its number".into()))?.number;
+        let number = process::info(&SYS, s.child).map_err(failed("its number"))?.number;
         let starting = plan.run.map(|run| run.starting(number)).transpose()?;
-        process::exec(&SYS, s.child, program, &block).map_err(failed("starting it".into()))?;
+        process::exec(&SYS, s.child, program, &block).map_err(failed("starting it"))?;
         drop(starting);
         Ok(number)
     }

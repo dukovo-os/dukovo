@@ -32,21 +32,20 @@
 //! why one did not start or ended. What the engine says itself goes there
 //! too.
 
-use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, ErrorKind};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
-use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 
 use manifest::bundle::{Manifest, WEB_PAGES};
 use sysapi::fd::Standard;
-use sysapi::poll::{self, PollFd};
 
 use super::app_data::{Folder, Folders};
+use super::beside::{self, Beside, Faults, Socket, turn_away};
 use super::confine::PROGRAM;
 use super::folder::Dir;
 use super::protocol::Find;
@@ -81,10 +80,6 @@ pub const LISTENS: u32 = 3;
 /// The subcommand of the process that waits at the socket.
 pub const WORD: &str = "run-web";
 
-/// Faults in this time, this many, are followed by a rest as long.
-const FAULTS: usize = 3;
-const REST: Duration = Duration::from_secs(60);
-
 /// The app that shows pages, as its runner has it.
 pub struct App<'a> {
     pub id: &'a str,
@@ -101,29 +96,17 @@ pub struct App<'a> {
 /// takes the socket away.
 #[derive(Debug)]
 pub struct Offered {
-    folder: String,
-    /// The process that waits at the socket, and the connection whose end
-    /// ends it.
-    waits: Option<(UnixStream, Child)>,
+    /// The process that waits at the socket. It goes first: what the pages
+    /// keep is written before the app is started again.
+    _waits: Beside,
+    socket: Socket,
 }
 
 impl Offered {
     /// The folder the sandbox sees at [`AT`].
     #[cfg_attr(not(target_os = "radix"), allow(dead_code))]
     pub fn folder(&self) -> &str {
-        &self.folder
-    }
-}
-
-impl Drop for Offered {
-    fn drop(&mut self) {
-        // What the pages keep is written before the app is started again.
-        if let Some((connection, mut child)) = self.waits.take() {
-            drop(connection);
-            let _ = child.wait();
-        }
-        let _ = std::fs::remove_file(format!("{}/{SOCKET}", self.folder));
-        let _ = std::fs::remove_dir(&self.folder);
+        self.socket.folder()
     }
 }
 
@@ -151,27 +134,18 @@ pub fn offer(app: &App<'_>) -> Result<Offered, String> {
     let tmp = format!("{}.web", app.tmp);
     run::own_folder(&tmp, app.uid)?;
     let folder = format!("{tmp}-{}", std::process::id());
-    run::own_folder(&folder, app.uid)?;
-    // From here on the folder goes with this, however this ends.
-    let mut offered = Offered { folder, waits: None };
-    let path = format!("{}/{SOCKET}", offered.folder);
-    // One left by a run that ended without removing it.
-    let _ = std::fs::remove_file(&path);
-    let listener = UnixListener::bind(&path).map_err(|err| format!("{path}: {err}"))?;
-    let failed = |err: io::Error| format!("the engine's runner: {err}");
-    let (connection, its) = UnixStream::pair().map_err(failed)?;
+    let (socket, listener) = Socket::listen(folder, SOCKET, app.uid)?;
     let mut command = Command::new(PROGRAM);
     command.args([WORD, app.id, &tmp]);
     command.args(app.given.outbound.then_some("--outbound"));
     command.args(app.given.local.then_some("--local"));
     // A Ctrl-C in the terminal is the app's to hear, not the engine's.
     command.process_group(0);
-    let child = command.stdin(OwnedFd::from(its)).stdout(Stdio::null()).spawn();
-    let waits = offered.waits.insert((connection, child.map_err(failed)?));
     let mut fds = vec![listener.as_fd(), store.as_fd()];
     fds.extend(pages.as_ref().map(AsFd::as_fd));
-    sysapi::net::send_with_fds(&waits.0, b"x", &fds).map_err(failed)?;
-    Ok(offered)
+    let waits =
+        Beside::start(command, &fds).map_err(|err| format!("the engine's runner: {err}"))?;
+    Ok(Offered { _waits: waits, socket })
 }
 
 /// The folder in the app's `data` for what its pages keep, made if it is not
@@ -198,9 +172,20 @@ pub struct Engine {
     /// The app's pages, which its view holds at [`PAGES`].
     #[cfg_attr(not(target_os = "radix"), allow(dead_code))]
     pub pages: Option<OwnedFd>,
-    /// The number of the engine that runs, for whoever stops it.
+    /// The engine that runs, for whoever has it end.
+    runs: Arc<Mutex<Option<run::sandbox::Running>>>,
+}
+
+impl Engine {
+    /// The engine that runs, if one does. While this is held no other starts.
     #[cfg_attr(not(target_os = "radix"), allow(dead_code))]
-    pub runs: Arc<Mutex<Option<u64>>>,
+    pub fn runs(&self) -> MutexGuard<'_, Option<run::sandbox::Running>> {
+        locked(&self.runs)
+    }
+}
+
+fn locked<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// What `bundle run-web` is to do.
@@ -255,8 +240,10 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         .name("app".into())
         .spawn(move || {
             wait_for(connection.as_fd(), None);
-            if let Some(number) = *runs.lock().unwrap_or_else(PoisonError::into_inner) {
-                run::sandbox::end(number);
+            // Kept to the end of this process, so that no other engine starts.
+            let engine = locked(&runs);
+            if let Some(engine) = &*engine {
+                engine.end();
             }
             std::process::exit(0);
         })
@@ -322,6 +309,7 @@ fn start(asked: &Asked, engine: &Engine, store: &OwnedFd) -> Result<i32, String>
         keyring: None,
         shown: None,
         web: None,
+        less: None,
         engine: Some(engine),
         run: None,
         developed: None,
@@ -343,82 +331,14 @@ fn words(arg0: &str, app: &str, has_pages: bool) -> Vec<String> {
     words
 }
 
-/// Waits until `fd` has something to read or has closed, or `until` has
-/// come. Returns whether it was `fd`.
+/// Waits as [`beside::wait_for`] does.
 fn wait_for(fd: BorrowedFd<'_>, until: Option<Instant>) -> bool {
-    loop {
-        match poll::poll_until(&mut [PollFd::new(fd, libc::POLLIN)], until) {
-            Ok(ready) => return ready > 0,
-            Err(err) if err.kind() == ErrorKind::Interrupted => {}
-            // Nothing can be waited for, so nothing is served.
-            Err(err) => {
-                eprintln!("bundle: {WORD}: {err}");
-                std::process::exit(1);
-            }
-        }
-    }
-}
-
-/// Closes each connection that waits at `listener`, so that the app hears
-/// that there is no engine and does not wait for one.
-fn turn_away(listener: &UnixListener) {
-    while poll::wait_readable(listener, Duration::ZERO).unwrap_or(false) {
-        if listener.accept().is_err() {
-            return;
-        }
-    }
-}
-
-/// When the last engines ended by a fault.
-#[derive(Debug, Default)]
-struct Faults(VecDeque<Instant>);
-
-impl Faults {
-    /// Counts one at `now`. Returns until when no engine is started, if
-    /// there were too many.
-    fn rest(&mut self, now: Instant) -> Option<Instant> {
-        self.0.push_back(now);
-        self.0.retain(|fault| now.duration_since(*fault) < REST);
-        if self.0.len() < FAULTS {
-            return None;
-        }
-        self.0.clear();
-        Some(now + REST)
-    }
+    beside::wait_for(WORD, fd, until)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::io::Read;
-
     use super::*;
-
-    #[test]
-    fn three_faults_in_a_minute_are_followed_by_a_rest() {
-        let (mut faults, start) = (Faults::default(), Instant::now());
-        let at = |seconds| start + Duration::from_secs(seconds);
-        assert_eq!(faults.rest(at(0)), None);
-        assert_eq!(faults.rest(at(50)), None);
-        // The first is more than a minute ago.
-        assert_eq!(faults.rest(at(61)), None);
-        assert_eq!(faults.rest(at(62)), Some(at(122)));
-        assert_eq!(faults.rest(at(123)), None, "they count anew after it");
-    }
-
-    #[test]
-    fn who_waits_at_the_socket_hears_that_there_is_no_engine() {
-        let path = std::env::temp_dir().join(format!("bundle-web-{}", std::process::id()));
-        let _ = std::fs::remove_file(&path);
-        let listener = UnixListener::bind(&path).unwrap();
-        let mut waits = [(); 2].map(|()| UnixStream::connect(&path).unwrap());
-        assert!(wait_for(listener.as_fd(), None));
-        turn_away(&listener);
-        for stream in &mut waits {
-            assert_eq!(stream.read(&mut [0; 1]).unwrap(), 0);
-        }
-        assert!(!wait_for(listener.as_fd(), Some(Instant::now())));
-        std::fs::remove_file(&path).unwrap();
-    }
 
     #[test]
     fn the_engine_is_told_of_the_app_and_of_pages_that_are_there() {

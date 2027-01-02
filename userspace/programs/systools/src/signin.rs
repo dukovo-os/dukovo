@@ -427,11 +427,12 @@ impl Spares {
         sysapi::kernel::slot_of(&self.0[index])
     }
 
-    /// The last of them alone, as the file that a call put in its slot; the
-    /// others go.
+    /// Those at `kept` alone, in this order, each as the file that a call put
+    /// in its slot; the others go.
     #[cfg_attr(not(target_os = "radix"), allow(dead_code))]
-    pub fn into_last(mut self) -> Option<File> {
-        self.0.pop()
+    pub fn into_these<const N: usize>(self, kept: [usize; N]) -> [Option<File>; N] {
+        let mut files: Vec<Option<File>> = self.0.into_iter().map(Some).collect();
+        kept.map(|index| files.get_mut(index).and_then(Option::take))
     }
 }
 

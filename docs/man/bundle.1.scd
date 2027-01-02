@@ -576,6 +576,8 @@ sandbox (ADR 0225), a process whose root is a view of:
   it shows for its colors (*coded*(8), ADR 1358);
 - _/system/live/web_, where an app that shows web pages finds the engine
   that shows them (WEB PAGES);
+- _/system/live/less_, where it starts a program that has less than it
+  has itself (PROGRAMS WITH LESS);
 - _/system/live/notify_, where it sends notifications and cannot read
   them (*notifyd*(8), ADR 1210);
 - _/devices/null_, _zero_, _random_ and _urandom_, and
@@ -1027,6 +1029,10 @@ it moves no folder from there to its own data but by a copy (ADR 1482):
   your terminal;
 - *files.volumes*: _/volumes_, the drives you plug in;
 - *files.shared*: the folders of _/shared_ it names;
+- *files.in-place*: nothing at the start. The app may ask for a folder that it
+  works in at the folder's own path, and the person chooses it in the
+  desktop's window (*docd*(8), *A FOLDER THAT AN APP WORKS IN*). A program
+  started at a terminal gets none;
 - *files.app-data*: the data folders of the other apps it names, to
   read;
 - *devices.serial*: the serial ports' terminals there are when it
@@ -1148,6 +1154,44 @@ Without the engine installed the app runs, and says in the page's place that it
 cannot be shown. bundle says why on the standard error, in a line that starts
 with "no web pages:". An engine that ends by a fault is started again when the
 app next asks, and after three faults in a minute not for a minute more.
+
+# PROGRAMS WITH LESS
+
+What a program of an app's starts has all that the app has. For a program that
+is to have less, such as one that somebody else wrote, the app asks at a socket,
+_/system/live/less/start_ (ADR 1472). Nobody is asked, as such a child never has
+more than its app. It has:
+
+- _/system/commands_, _libraries_, _resources_ and _settings_,
+  _/system/live/network_ and _/kernel_, read-only, and the devices _null_,
+  _zero_, _random_, _urandom_ and _memory_;
+- _/processes_ with its own processes alone;
+- a _/tmp_ in memory of its own, with its home, _/tmp/home_, and the small files
+  that the app gives it;
+- up to 16 folders, which the app hands over open, each to read or to change, and
+  which it finds where the app says; it connects to no socket in them;
+- the network of the app if the app asks for it, and else none.
+
+It has no keyring, no desktop, no files of the app's that were not named, no way
+to write in the system's log, and none of the app's environment: *HOME*, *USER*,
+*LOGNAME*, *PATH*, *TERM*, *LANG*, *LC\_\**, *TZ* and *NO_COLOR* are as for an
+app, and the app adds its own.
+
+Each child runs in a domain of its own, *people/*_you_*/less-*_PID_*/*_K_, with
+limits: 1 GiB of memory and 256 threads unless the app says otherwise, and 4 GiB
+and 1,024 threads for all children of an app together. An app has 16 at once. A
+child ends with all that it started when its first process ends, when its time is
+over, when the app lets go of it, and with the app's first process, also where
+something else that the app started runs on: SIGTERM, and two seconds later
+SIGKILL.
+
+*bundle run-less* starts them, a process beside the app's that bundle starts when
+the app first asks. An app that never asks has none. When no child can be
+offered, bundle says why on the standard error, in a line with "no child with
+less:". When run-less ends by a fault or is killed, its children end with it, and
+it starts again as the web engine does.
+
+An app in DukUI uses *dukui::child*; the protocol is that of the crate sysapi.
 
 # SOCKETS
 

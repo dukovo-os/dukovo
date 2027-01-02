@@ -435,6 +435,8 @@ pub struct Line {
     /// The keys that do the same: where the menu is, or from anywhere once
     /// [`keyed`] has put them in.
     pub keys: Option<String>,
+    /// The app that added it, as people call it, which shows beside its words.
+    pub app: Option<Text>,
     /// What it asks; none for one that opens a submenu.
     pub action: Option<Action>,
     /// The lines below it, or those of a menu of its own for one that asks
@@ -478,6 +480,7 @@ pub(crate) fn line(id: &str, words: Text, action: Action) -> Line {
         ticked: None,
         icon: action.icon(),
         keys: action.key_here().map(str::to_owned),
+        app: None,
         action: Some(action),
         submenu: Vec::new(),
     }
@@ -872,6 +875,7 @@ pub fn orb(apps: &Apps, desktop: &Desktop, rules: Rules) -> Vec<Entry> {
         dimmed: false,
         ticked: None,
         keys: None,
+        app: None,
         icon: None,
         action: None,
         submenu: power(rules.update),
@@ -1054,6 +1058,7 @@ pub fn taskbar(desk: Desk<'_>, desktop: &Desktop, rules: Rules) -> Vec<Entry> {
         ticked: None,
         icon: Some(Icon::Own(Own::Layouts)),
         keys: None,
+        app: None,
         action: None,
         submenu: layouts(desk),
     };

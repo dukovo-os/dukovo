@@ -260,6 +260,8 @@ impl Service {
                 along: Vec::new(),
                 used: now,
                 copy: false,
+                in_place: false,
+                goes: false,
             };
             return theirs(vec![(entry, String::new())]).pop();
         };
@@ -270,7 +272,7 @@ impl Service {
         };
         let entry = self.apps.common.hands.use_again(app, number, now)?;
         let beneath = to.strip_prefix(&entry.place)?.trim_start_matches('/').to_owned();
-        Some(Given { number: Some(number), entry, beneath, opens: true })
+        Some(Given::of(Some(number), entry, beneath, true))
     }
 }
 

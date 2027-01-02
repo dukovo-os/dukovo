@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use file_types::{ANYTHING, Kind, Kinds};
-use launchers::openers::{At, Opener, Openers, Step, check_kind};
+use launchers::openers::{APP, At, HOLDS, Opener, Openers, Step, check_kind};
 use manifest::bundle::adds::FileAction;
 use manifest::bundle::launchers::NAME_MAX;
 use manifest::bundle::opens::{Opens, OwnType, Role};
@@ -130,6 +130,8 @@ struct FileLine {
     said: Map<Language, Translation>,
     /// The types and the groups of types of the files that have it.
     types: BTreeSet<String>,
+    /// The names of entries one of which a folder must hold for it.
+    folders: Vec<String>,
 }
 
 impl FileLine {
@@ -144,6 +146,29 @@ impl FileLine {
         let its = words.iter().find_map(|its| its.name.as_ref());
         its.map_or(&self.name, |line| &line.0)
     }
+}
+
+/// `lines` as the menu of files of `types` has them, at most
+/// [`FILE_LINES_MAX`]: by their apps' names, which each has beside it, so that
+/// no line passes for one of the system's or of another app.
+fn called(mut lines: Vec<&FileLine>, types: &[Cow<'_, str>], languages: &[&str]) -> Vec<Opener> {
+    lines.sort_by_cached_key(|line| (line.app.name.to_lowercase(), line.app.launcher.clone()));
+    lines.truncate(FILE_LINES_MAX);
+    let related = |line: &FileLine| {
+        let folders = line.folders.iter().map(|name| format!("{HOLDS}{name}"));
+        // What has no name goes by its launcher, as nothing else tells it.
+        let app = [&line.app.name, &line.app.launcher].into_iter().find(|name| !name.is_empty());
+        folders.chain(app.map(|app| format!("{APP}{app}"))).collect()
+    };
+    let opener = |line: &&FileLine| Opener {
+        launcher: format!("{}{}", line.app.launcher, line.way),
+        name: line.said_in(languages).to_owned(),
+        // It may change the file if its app opens such files to do so.
+        change: line.app.handles(types).is_some_and(|handles| handles.change),
+        related: related(line),
+        ..line.app.opener(&Handles { change: false, related: Vec::new() }, None)
+    };
+    lines.iter().map(opener).collect()
 }
 
 /// What a bundle's manifest declares of what it opens.
@@ -186,6 +211,7 @@ impl Declared {
                 way: of_file_action(&action.id.0),
                 name: action.name.0.clone(),
                 types: types.collect(),
+                folders: action.folders.clone(),
             })
         };
         let lines = actions.filter_map(line).collect();
@@ -337,8 +363,9 @@ impl<'a> Apps<'a> {
     pub fn file_lines(&self, languages: &[&str]) -> Vec<Openers> {
         let named: BTreeSet<&str> =
             self.lines.iter().flat_map(|line| &line.types).map(String::as_str).collect();
+        let folders = self.folder_lines(languages);
         if named.is_empty() {
-            return Vec::new();
+            return folders.into_iter().collect();
         }
         // Most kinds are of a few groups, which have the same lines.
         let mut known: HashMap<Vec<Cow<'_, str>>, Arc<[Opener]>> = HashMap::new();
@@ -353,36 +380,26 @@ impl<'a> Apps<'a> {
                     lines.or_insert_with_key(|types| self.lines_for(types, languages).into());
                 Openers { kind: asked.name, words: asked.words, apps: Arc::clone(lines) }
             })
+            .chain(folders)
             .collect()
     }
 
+    /// The lines for folders that hold a certain entry, if there are any.
+    fn folder_lines(&self, languages: &[&str]) -> Option<Openers> {
+        let lines = self.lines.iter().copied().filter(|line| !line.folders.is_empty());
+        let apps = called(lines.collect(), &[], languages);
+        (!apps.is_empty()).then(|| Openers {
+            kind: "inode/directory".to_owned(),
+            words: "Folder".to_owned(),
+            apps: apps.into(),
+        })
+    }
+
     /// The lines for a file that is of all of `types`, at most
-    /// [`FILE_LINES_MAX`]. One that is called as another has its app's name
-    /// behind.
+    /// [`FILE_LINES_MAX`].
     fn lines_for(&self, types: &[Cow<'_, str>], languages: &[&str]) -> Vec<Opener> {
-        let mut lines: Vec<&FileLine> =
-            self.lines.iter().copied().filter(|line| line.is_for(types)).collect();
-        lines.sort_by_cached_key(|line| (line.app.name.to_lowercase(), line.app.launcher.clone()));
-        lines.truncate(FILE_LINES_MAX);
-        let plain = |name: &str| name.trim().to_lowercase();
-        let called = |line: &FileLine| {
-            let name = line.said_in(languages);
-            let alike = |other: &&&FileLine| plain(other.said_in(languages)) == plain(name);
-            if lines.iter().filter(alike).count() > 1 {
-                format!("{name} ({})", line.app.name)
-            } else {
-                name.to_owned()
-            }
-        };
-        let opener = |line: &&FileLine| Opener {
-            launcher: format!("{}{}", line.app.launcher, line.way),
-            name: called(line),
-            // It may change the file if its app opens such files to do so.
-            change: line.app.handles(types).is_some_and(|handles| handles.change),
-            related: Vec::new(),
-            ..line.app.opener(&Handles { change: false, related: Vec::new() }, None)
-        };
-        lines.iter().map(opener).collect()
+        let lines = self.lines.iter().copied().filter(|line| line.is_for(types));
+        called(lines.collect(), types, languages)
     }
 
     /// The type an app brings under this name.

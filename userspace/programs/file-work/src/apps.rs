@@ -45,6 +45,10 @@ pub const TICKET_SECONDS: u64 = 30;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Ask {
+    /// The values of the person's Git settings that an app they allowed it
+    /// (`git.settings`) is told: answered with [`Answer::GitSettings`], and
+    /// with [`Refused::NotAllowed`] without that permission.
+    GitSettings,
     /// The person chooses files, in a window attached to the one that asks.
     /// Answered with [`Answer::Handed`], without a row if they chose none.
     /// Closing the request closes the window.
@@ -363,6 +367,16 @@ pub enum Manage {
         /// The address: the app's callback, with what was added to it.
         address: String,
     },
+    /// Whether the folder at this path can be the one that is chosen in it,
+    /// for a chooser of [`How::FolderInPlace`]: answered with [`Answer::Ok`],
+    /// or with [`Refused::InPlace`]. What takes its time to find out comes
+    /// after [`Manage::Chosen`].
+    MayChoose {
+        /// The chooser.
+        chooser: u64,
+        /// The folder's path.
+        folder: String,
+    },
     /// What goes along with files that are chosen in it, as the subtitles of
     /// a film do: answered with [`Answer::Along`].
     Along {
@@ -394,6 +408,23 @@ pub enum Manage {
         /// How many docds served it before this one.
         #[serde(default, skip_serializing_if = "is_none")]
         before: u32,
+    },
+    /// What the runner of an app says to [`Answer::InPlace`] and
+    /// [`Answer::TakenBack`], on the connection that [`Manage::Documents`]
+    /// came by. It is not answered.
+    InPlace {
+        /// The number of what it answers.
+        number: u64,
+        /// Why it was not done, if it was not.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        refused: Option<NotInPlace>,
+    },
+    /// What it says on the same connection of each folder that is in the app's
+    /// view already, to a docd that serves the run after another: one that the
+    /// app is not to have any more is answered with [`Answer::TakenBack`].
+    WorksIn {
+        /// The folder's path.
+        folder: String,
     },
     /// The room that earlier versions take, by app: answered with
     /// [`Answer::VersionsUse`].
@@ -451,7 +482,7 @@ impl Answer {
     pub fn beside(&self) -> usize {
         match self {
             Answer::Handed(files) => files.descriptors(),
-            Answer::Version(_) => 1,
+            Answer::Version(_) | Answer::InPlace(_) => 1,
             _ => 0,
         }
     }
@@ -524,6 +555,8 @@ pub enum DocumentReply {
     Settings(Settings),
     /// As [`Answer::SentBy`].
     SentBy(Sender),
+    /// As [`Answer::GitSettings`].
+    GitSettings(crate::git_settings::Settings),
 }
 
 /// What [`Ask::InTrash`] and [`Ask::Watch`] are answered with: that part of
@@ -625,6 +658,11 @@ pub enum How {
     /// A folder that the program only reads: it gets no right to change what
     /// is inside.
     FolderToRead,
+    /// A folder that the app works in at its own path, as every other program
+    /// does (ADR 1471). An app that has no permission for it
+    /// (`files.in-place`) is told [`Refused::NotAllowed`]; for a program
+    /// outside a sandbox it is as [`How::Folder`].
+    FolderInPlace,
     /// Where to save something under a new name, and this is the name it
     /// has in the field.
     Save(String),
@@ -634,7 +672,7 @@ impl How {
     /// Whether a folder is chosen.
     #[must_use]
     pub fn is_folder(&self) -> bool {
-        matches!(self, How::Folder | How::FolderToRead)
+        matches!(self, How::Folder | How::FolderToRead | How::FolderInPlace)
     }
 }
 
@@ -823,6 +861,8 @@ impl With {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Answer {
+    /// To [`Ask::GitSettings`].
+    GitSettings(crate::git_settings::Settings),
     /// It was done.
     Ok,
     /// It was not. The request is over.
@@ -891,6 +931,87 @@ pub enum Answer {
     Drafts(Group<Drafted>),
     /// What the person chose for documents.
     Settings(Settings),
+    /// To the runner of an app, after [`Manage::Documents`]: a folder that the
+    /// app is to have in place, whose descriptor comes with the line. Answered
+    /// with [`Manage::InPlace`].
+    InPlace(InPlace),
+    /// To the same: the folder at this path was taken back from the app, which
+    /// is to end if it has it. Answered with [`Manage::InPlace`] once it has,
+    /// or with [`NotInPlace::Failed`] if some of it still runs.
+    TakenBack {
+        /// The number of this.
+        number: u64,
+        /// The folder's path.
+        path: String,
+    },
+}
+
+/// The longest path of a folder in place, in bytes: what the kernel takes.
+pub const IN_PLACE_PATH_MAX: usize = 4096;
+
+/// The most folders that one app has in place: more than anybody works in at
+/// once, and far fewer than a view can hold.
+pub const IN_PLACE_MAX: usize = 64;
+
+/// A folder for the runner of an app to look at, or to put into its view.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InPlace {
+    /// The number of this.
+    pub number: u64,
+    /// The folder's path, at most [`IN_PLACE_PATH_MAX`] bytes of it.
+    pub path: String,
+    /// What is to be done.
+    pub step: Step,
+}
+
+/// What the runner of an app does with a folder. An app gets one by
+/// [`Step::Search`] and then [`Step::Attach`]: between the two the person may
+/// have thought better of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Step {
+    /// Says what it sees at a glance.
+    Look,
+    /// Looks through all that is in it too, which takes its time.
+    Search,
+    /// Puts the folder that it searched last into the app's view.
+    Attach,
+}
+
+/// Why an app cannot have a folder in place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NotInPlace {
+    /// It is the person's home folder, or holds it.
+    Home,
+    /// It holds keys, or files that programs start from, or is in a folder of
+    /// those.
+    Keys,
+    /// It belongs to the system, to another person or to another app.
+    System,
+    /// A link leads to it, or is on the way to it.
+    Link,
+    /// It is on a drive that can be unplugged, or on another computer.
+    Drive,
+    /// Its path has characters that nobody sees.
+    Hidden,
+    /// A file in it is one of the person's keys, or a file that programs start
+    /// from, under another name.
+    OtherName,
+    /// It holds more than can be looked through for such a file.
+    TooLarge,
+    /// The app has it to read alone.
+    ToRead,
+    /// It holds a folder that the app has already.
+    Around,
+    /// It is not there any more, or another folder has its path.
+    Moved,
+    /// The app has as many as [`IN_PLACE_MAX`].
+    TooMany,
+    /// It was started at a terminal, which gives it none.
+    AtTerminal,
+    /// The system could not do it.
+    Failed,
 }
 
 /// What the person chose for the documents of every app.
@@ -954,6 +1075,11 @@ pub enum Refused {
     NoApp,
     /// No version is kept of the file, and why.
     NotKept(NoVersions),
+    /// Why an app cannot have the folder in place.
+    InPlace(NotInPlace),
+    /// What was taken back is still in the app's reach: it, or something that
+    /// it started, could not be ended.
+    StillRuns,
     /// What became of the file itself.
     Failed(Why),
 }
@@ -1018,6 +1144,10 @@ pub struct Held {
     /// read by until it ends though the file is taken back.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub open: bool,
+    /// Whether it is a folder that the app works in at its own path
+    /// ([`How::FolderInPlace`]). Taking it back ends the app.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_place: bool,
 }
 
 /// What an app is handed with a file, since it cannot do without.
@@ -1198,8 +1328,9 @@ pub struct Choosing {
 #[cfg(test)]
 mod tests {
     use super::{
-        Answer, Ask, Beside, Choose, Closes, DocumentReply, Handed, How, Kind, Line, Manage, Offer,
-        Offered, Paper, Refused, Reply, Saves, Settings, With, Yes,
+        Answer, Ask, Beside, Choose, Closes, DocumentReply, Handed, How, InPlace, Kind, Line,
+        Manage, NotInPlace, Offer, Offered, Paper, Refused, Reply, Saves, Settings, Step, With,
+        Yes,
     };
     use crate::ask;
     use crate::plan::Moment;
@@ -1245,6 +1376,31 @@ mod tests {
         assert_eq!(
             line(ask::Ask::Manage(Manage::Documents { process: 71, before: 0 })),
             r#"{"id":7,"ask":{"manage":{"documents":{"process":71}}}}"#
+        );
+        assert_eq!(serde_json::to_string(&How::FolderInPlace).unwrap(), r#""folder-in-place""#);
+        let given = Manage::InPlace { number: 3, refused: None };
+        assert_eq!(
+            line(ask::Ask::Manage(given)),
+            r#"{"id":7,"ask":{"manage":{"in-place":{"number":3}}}}"#
+        );
+        assert_eq!(
+            line(ask::Ask::Manage(Manage::WorksIn { folder: "/users/dana/plans".into() })),
+            r#"{"id":7,"ask":{"manage":{"works-in":{"folder":"/users/dana/plans"}}}}"#
+        );
+        let refused = Manage::InPlace { number: 3, refused: Some(NotInPlace::OtherName) };
+        assert_eq!(
+            line(ask::Ask::Manage(refused)),
+            r#"{"id":7,"ask":{"manage":{"in-place":{"number":3,"refused":"other-name"}}}}"#
+        );
+        let folder = Answer::InPlace(InPlace {
+            number: 3,
+            path: "/users/dana/plans".into(),
+            step: Step::Search,
+        });
+        assert_eq!(folder.beside(), 1, "the folder itself");
+        assert_eq!(
+            serde_json::to_string(&folder).unwrap(),
+            r#"{"in-place":{"number":3,"path":"/users/dana/plans","step":"search"}}"#
         );
     }
 
@@ -1530,5 +1686,24 @@ mod page_tests {
         }
         let words = manual("File::Find", "3pm").map(|(_, words)| words.join(" "));
         assert_eq!(words.as_deref(), Some("--page=File::Find(3pm)"));
+    }
+
+    #[test]
+    fn git_settings_are_asked_for_with_no_field_and_nothing_writes_them() {
+        assert_eq!(serde_json::to_string(&super::Ask::GitSettings).unwrap(), "\"git-settings\"");
+        for words in [r#"{"git-settings":{"name":"x"}}"#, r#""set-git-settings""#] {
+            assert!(serde_json::from_str::<super::Ask>(words).is_err(), "{words}");
+        }
+    }
+
+    #[test]
+    fn git_settings_are_read_by_an_app_as_docd_writes_them() {
+        let mut settings = crate::git_settings::Settings::default();
+        settings.usual.name = Some("Ada".into());
+        settings.rules.push(crate::git_settings::Rule::new("gitdir:~/Work/"));
+        let answer = super::Answer::GitSettings(settings.clone());
+        let line = serde_json::to_string(&crate::ask::Answer::App(answer)).unwrap();
+        let read: super::Line<super::DocumentReply> = serde_json::from_str(&line).unwrap();
+        assert_eq!(read, super::Line::App(super::DocumentReply::GitSettings(settings)));
     }
 }

@@ -582,3 +582,22 @@ fn what_settings_does_itself_takes_a_press_that_a_window_server_of_the_person_sa
         locked(&shared.links.0).clear();
     }
 }
+
+/// docd(8) asks for each reading whether the app may.
+#[test]
+fn a_run_may_read_git_s_settings_from_the_yes_until_it_is_taken_back() {
+    let shared = Shared::empty();
+    let asks = [Kind::GitSettings];
+    let mut runner = run_that_asks(&shared, UID, MEETING, Started::Launched, &asks);
+    runner.write_all(started_line(PROCESS).as_bytes()).unwrap();
+    let may = || runs::run_of(&shared, UID, PROCESS).unwrap().git_settings;
+    assert!(!may(), "not asked");
+    let server = Server::of(&shared, UID);
+    server.says(&shared, answer(Kind::GitSettings, Answered::Allow));
+    assert!(may());
+    let mut grants = shared.grants();
+    let records = grants.0.get_mut(&UID).unwrap();
+    records.iter_mut().for_each(|record| record.grant.said = Said::Never);
+    drop(grants);
+    assert!(!may(), "taken back");
+}

@@ -126,6 +126,79 @@ Files on their way from one program to another, by a drag or the clipboard, go
 by a ticket: a word that nobody can guess, good for one use within 30 seconds
 (ADR 1227).
 
+# A FOLDER THAT AN APP WORKS IN
+
+An app with the permission *files.in-place* (*manifest.json*(5)) may ask for a
+folder at its own path, so that links, locks, watches and the other programs it
+starts work there as anywhere else (ADR 1471). The person chooses it in the
+window of the desktop, which says that what the app changes there can run later.
+
+docd opens the folder from _/_ on, step by step and through no link, and gives
+it to the *bundle run* that the app runs in. That checks it and lays it in the
+app's view, to read and to change, without the sockets in it. The window closes
+once it is there. It says why when it cannot be:
+
+- the home folder, or one that holds keys, or files that programs start from
+  or go by, as _~/.config_ does;
+- a folder of the system's, of another person's or of another app's data;
+- a path with a link in it, and a name with a character that cannot be seen;
+- a folder on a drive under _/volumes_, or on another computer;
+- a folder with a file in it that has a second name at one of those keys or
+  files, or with more names than can be looked through: 400,000, or what takes
+  longer than 30 seconds;
+- one inside a folder that the app has to read alone, or around one that it
+  has had since its start.
+
+Inside a folder that the app may change already, it has the chosen one without
+more. An app has at most 64. At its next start the app names the folder again,
+and all of this is checked again, with nobody asked; a folder that was moved
+meanwhile is gone. What is moved into the folder while the app runs, the app
+has until it closes.
+
+Taken back in Settings, a folder has the app closed with all that it started:
+it is asked to end, and stopped after two seconds. Only then docd says that the
+folder is taken back, and has it no more on the list of what the app holds. If
+some of the app runs on after that, Settings says so, and the folder stays on
+the list. So does one that the app gives back itself, until the app has closed.
+What the app changed stays changed.
+
+A file or folder in it that the app drags to itself is not handed to it a second
+time, and goes with the folder. One that the person chooses for the app beside
+the folder, or that the app hands to another one, is on the list for itself.
+
+An app that works inside a folder can change everything in it. A person who
+builds there, opens a terminal there or uses Git there may run what it wrote.
+
+# GIT'S SETTINGS, FOR AN APP
+
+An app that the person allowed *git.settings* (*manifest.json*(5)) is told
+their name, email address and signing key from Git's settings, whether
+commits are signed and the first branch's name, and what differs under the
+conditions of *includeIf* (*gitdir:*, *gitdir/i:* and
+*hasconfig:remote.\*.url:*). docd asks *bundled*(8) for each reading, so that
+taking the permission back holds at once. No request changes the settings.
+
+docd starts no *git*. It reads _~/.config/git/config_ and then
+_~/.gitconfig_, and the files that they include, 10 deep, 64 files, 1 MiB each
+and 4 MiB together, plain files alone. The app is told that the settings
+cannot be read where Git would not take a file, where a file is included from
+another person's home or from where Git is installed, and where releases of
+Git differ over an include's path.
+
+Nothing else of the files is told: no key that names a program, no helper or
+header, no address but that of a condition, no path of an included file, and
+of a signing key's file its path alone. A file counts toward the 64 and the
+4 MiB as often as it is included. Left out, and counted in the answer, are
+
+- a value over 1 KiB, an empty one, and one with a character that a person
+  would not see;
+- a signing key that is no path, key ID or public half of an SSH key;
+- a rule under a condition of another kind, under a _gitdir:./_, which begins
+  at a folder that is not told, or under one with a password or a query in its
+  address;
+- a rule in a file that is itself included under a condition;
+- the rules past the first 64, and those past an answer of 64 KiB.
+
 # SIGNING IN ELSEWHERE, FOR AN APP
 
 An app that works with an account at another company asks docd to have the person

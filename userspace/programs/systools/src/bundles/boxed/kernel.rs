@@ -23,20 +23,19 @@
 //! The sentence names the step, and the kernel's word for why.
 
 use std::fs::File;
-use std::io::{self, Read as _};
-use std::os::fd::OwnedFd;
+use std::io;
 
 use radix_abi::capability::{self, ObjectKind, Rights};
-use radix_abi::directory::{self, OpenFlags};
+use radix_abi::directory;
 use radix_abi::resource_domain::{self, NO_LIMIT, OomClass, WEIGHT_DEFAULT};
-use radix_abi::{Status, network, network_space, process, startup};
-use sysapi::Pid;
+use radix_abi::{network, network_space, process, startup};
 use sysapi::cards::through_slots;
-use sysapi::process::Fork;
 
 use super::relay::Served;
 use super::terminal::Terminal;
 use super::{From, Laid};
+use crate::bundles::laying::{self, GIVEN, READ_ONLY, failed};
+use crate::bundles::own_domain::Keeper;
 use crate::elevate;
 use crate::signin::{self, Spares};
 use crate::sys::{self, SYS};
@@ -46,10 +45,6 @@ const SHELL: &str = "/system/commands/nukesh";
 
 /// To copy and pass on, as `fork` and `exec` need.
 const KEPT: Rights = Rights::COPY.union(Rights::TRANSFER);
-/// To read, too: never the bypass right, and never control.
-const READ_ONLY: Rights = Rights::READ.union(KEPT);
-/// To change, too.
-const GIVEN: Rights = Rights::WRITE.union(READ_ONLY);
 
 /// A box to start.
 pub(super) struct Start<'a> {
@@ -71,54 +66,6 @@ struct Slots {
     child: u32,
     network: u32,
     space: u32,
-}
-
-fn failed(what: &str) -> impl Fn(Status) -> String {
-    move |status| format!("{what}: {}", sys::status_name(status.0))
-}
-
-/// A copy of the runner that ends whatever is in the box's domain once the
-/// runner is gone, however it ended: a runner that is killed ends nothing
-/// itself, and what runs in the box would go on with nobody to see it. It is in
-/// a session of its own, so that what is sent to the runner's group or comes
-/// from its terminal does not reach it.
-struct Keeper {
-    /// The runner's end of a pipe that nothing is written to. It closes with
-    /// the runner.
-    alive: Option<OwnedFd>,
-    process: Pid,
-}
-
-impl Keeper {
-    /// Starts it, for the domain in slot `domain`. The runner has one thread
-    /// until then, and holds nothing but its lock and its own streams.
-    fn start(domain: u32) -> io::Result<Keeper> {
-        let (gone, alive) = sysapi::fd::pipe()?;
-        let process = match sysapi::process::fork()? {
-            Fork::Parent(process) => process,
-            Fork::Child => {
-                drop(alive);
-                // It leads no group yet, so this cannot be refused.
-                let _ = sysapi::process::new_session();
-                // The end of the pipe, or no way to wait for it: both end the
-                // box.
-                let _ = File::from(gone).read(&mut [0]);
-                let _ = resource_domain::stop(&SYS, domain);
-                sysapi::process::exit_now(0)
-            }
-        };
-        Ok(Keeper { alive: Some(alive), process })
-    }
-}
-
-impl Drop for Keeper {
-    /// Has it end, and waits: it has the lock of the box's name too, which the
-    /// next run takes.
-    fn drop(&mut self) {
-        drop(self.alive.take());
-        // One that somebody killed is gone as well.
-        let _ = sysapi::process::wait(self.process);
-    }
 }
 
 /// Runs the box, with the relay that `serves` starts: the exit status of its
@@ -143,7 +90,7 @@ pub(super) fn run(
     let shell = File::open(SHELL).map_err(|err| format!("{SHELL}: {err}"))?;
     let terminal =
         Terminal::open(elevate::standard()).map_err(|err| format!("its terminal: {err}"))?;
-    let links = root_links();
+    let links = laying::links(&["/"]);
     let spares = Spares::new(7).map_err(no_slots)?;
     let [base, view, given, scratch, child, network, space] =
         [0, 1, 2, 3, 4, 5, 6].map(|index| spares.slot(index));
@@ -180,18 +127,6 @@ fn make_domain(domain: u32) -> Result<(), String> {
     resource_domain::enclose(&SYS, domain).map_err(failed("keeping it from your other programs"))
 }
 
-/// The links of the root, by name, so that `/bin/sh` and `/usr/bin/env`
-/// lead where they do.
-fn root_links() -> Vec<(String, Vec<u8>)> {
-    let Ok(entries) = std::fs::read_dir("/") else { return Vec::new() };
-    let entries = entries.flatten().filter_map(|entry| {
-        let target = std::fs::read_link(entry.path()).ok()?;
-        let name = entry.file_name().into_string().ok()?;
-        Some((name, target.into_os_string().into_encoded_bytes()))
-    });
-    entries.collect()
-}
-
 /// Makes the view in `s.view`, and in `s.given` what the program gets of it.
 fn lay_out(start: &Start<'_>, links: &[(String, Vec<u8>)], s: &Slots) -> Result<(), String> {
     let rights = capability::info(&SYS, startup::SLOT_ROOT).map_err(failed("the root"))?.rights;
@@ -205,12 +140,8 @@ fn lay_out(start: &Start<'_>, links: &[(String, Vec<u8>)], s: &Slots) -> Result<
     let devices = [
         (&b"devices/ptmx"[..], &b"pts/ptmx"[..]),
         (b"devices/tty", b"../system/live/box/devices/tty"),
-        (b"devices/stdin", b"/processes/self/fd/0"),
-        (b"devices/stdout", b"/processes/self/fd/1"),
-        (b"devices/stderr", b"/processes/self/fd/2"),
-        (b"devices/fd", b"/processes/self/fd"),
     ];
-    for (at, target) in devices {
+    for (at, target) in devices.into_iter().chain(laying::STREAMS) {
         directory::attach_link(&SYS, s.view, at, target).map_err(failed("linking its terminal"))?;
     }
     for (at, target) in links {
@@ -229,7 +160,9 @@ fn lay(place: &Laid, s: &Slots) -> Result<(), String> {
     match &place.from {
         From::Processes => resource_domain::processes(&SYS, s.domain, s.scratch),
         From::Terminals => directory::pts_instance(&SYS, startup::SLOT_ROOT, s.scratch),
-        From::Path(path) | From::Names(path, _) => open(path, rights, s),
+        From::Path(path) | From::Names(path, _) => {
+            laying::open(path, rights, s.base, s.scratch, [s.given, s.space])
+        }
     }
     // Empty again once what it is was opened.
     .and_then(|()| if place.given { sys::bar_sockets(s.scratch, s.given) } else { Ok(()) })
@@ -244,34 +177,6 @@ fn lay(place: &Laid, s: &Slots) -> Result<(), String> {
     };
     let _ = capability::delete(&SYS, s.scratch);
     attached.map_err(failed(&format!("attaching {}", place.at)))
-}
-
-/// Opens `path` in `s.scratch`, a step at a time and through no link: a
-/// box that runs already could put one in a folder on the way after the
-/// path was looked at.
-fn open(path: &str, rights: Rights, s: &Slots) -> Result<(), Status> {
-    let folder = std::fs::symlink_metadata(path).is_ok_and(|found| found.is_dir());
-    let mut steps = path.split('/').filter(|step| !step.is_empty()).peekable();
-    let mut within = s.base;
-    let (mut next, mut spare) = (s.given, s.space);
-    loop {
-        let Some(step) = steps.next() else { return Ok(()) };
-        let last = steps.peek().is_none();
-        let kind = if last && !folder { OpenFlags::NONE } else { OpenFlags::DIRECTORY };
-        let flags = OpenFlags(kind.bits() | OpenFlags::NO_FOLLOW.bits());
-        let to = if last { s.scratch } else { next };
-        let allowed = if last { rights } else { GIVEN };
-        let opened =
-            directory::open(&SYS, within, step.as_bytes(), flags, allowed, to, 0).map(drop);
-        if within != s.base {
-            let _ = capability::delete(&SYS, within);
-        }
-        if opened.is_err() || last {
-            return opened;
-        }
-        within = to;
-        std::mem::swap(&mut next, &mut spare);
-    }
 }
 
 /// Makes the box's network space in `s.space`, and in `s.network` what the

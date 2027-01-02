@@ -258,6 +258,38 @@ fn apart(one: &str, other: &str) -> Result<(), String> {
     Err(format!("{inner} is in {outer}, which the box has already: give one of them"))
 }
 
+/// Why a box cannot have a folder, and nor can an app in place (ADR 1471).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kept {
+    /// There is nothing at its path, or no folder, or it cannot be looked at.
+    Missing,
+    /// A link leads to it.
+    Link,
+    /// Its path has characters that do not show.
+    Name,
+    /// It is the home folder, or holds it.
+    Home,
+    /// It is in a folder of keys, or in one that decides what starts.
+    Keys,
+    /// It is the system's, another person's, or holds applications.
+    System,
+}
+
+/// A folder that is kept from a program: why, and in words for the person.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotUsable {
+    /// Why.
+    pub why: Kept,
+    /// The same in words, with the folder's path.
+    pub words: String,
+}
+
+impl NotUsable {
+    fn of(why: Kept, words: impl Into<String>) -> NotUsable {
+        NotUsable { why, words: words.into() }
+    }
+}
+
 /// The real path of the folder at `given`, if a box of the person whose
 /// home is `home` can have it.
 ///
@@ -265,70 +297,93 @@ fn apart(one: &str, other: &str) -> Result<(), String> {
 ///
 /// Which folder cannot be given and why, in words for the person.
 pub fn usable(given: &Path, home: &str) -> Result<String, String> {
+    usable_or_why(given, home).map_err(|not| not.words)
+}
+
+/// [`usable`], for one who has words of its own for each reason.
+///
+/// # Errors
+///
+/// Why the folder cannot be given.
+pub fn usable_or_why(given: &Path, home: &str) -> Result<String, NotUsable> {
+    let not = NotUsable::of;
     let shown = given.display();
-    let whole = std::path::absolute(given).map_err(|err| format!("{shown}: {err}"))?;
-    let found = fs::symlink_metadata(&whole).map_err(|err| match err.kind() {
-        io::ErrorKind::NotFound => {
-            format!("{shown} is not there: it was moved or removed, or never made")
-        }
-        _ => format!("{shown} cannot be looked at: {err}"),
+    let whole =
+        std::path::absolute(given).map_err(|err| not(Kept::Missing, format!("{shown}: {err}")))?;
+    let found = fs::symlink_metadata(&whole).map_err(|err| {
+        let words = match err.kind() {
+            io::ErrorKind::NotFound => {
+                format!("{shown} is not there: it was moved or removed, or never made")
+            }
+            _ => format!("{shown} cannot be looked at: {err}"),
+        };
+        not(Kept::Missing, words)
     })?;
-    let real = fs::canonicalize(&whole).map_err(|err| format!("{shown} cannot be used: {err}"))?;
+    let real = fs::canonicalize(&whole)
+        .map_err(|err| not(Kept::Missing, format!("{shown} cannot be used: {err}")))?;
     if found.is_symlink() {
         // What a link leads to can change between two starts, and the box
         // would have a folder that nobody picked.
-        return Err(format!("{shown} is a link to {}: give the folder itself", real.display()));
+        let words = format!("{shown} is a link to {}: give the folder itself", real.display());
+        return Err(not(Kept::Link, words));
     }
     if !found.is_dir() {
-        return Err(format!("{shown} is no folder"));
+        return Err(not(Kept::Missing, format!("{shown} is no folder")));
     }
     let real = real.into_os_string().into_string().ok().filter(|path| shows(path));
     let Some(real) = real else {
-        return Err(format!("{shown} has a name that a box cannot take: rename it"));
+        let words = format!("{shown} has a name that a box cannot take: rename it");
+        return Err(not(Kept::Name, words));
     };
-    let home = fs::canonicalize(home).map_err(|err| format!("your home folder: {err}"))?;
-    let home =
-        home.into_os_string().into_string().map_err(|_| "your home folder's name is no text")?;
+    let unknown = |words: String| not(Kept::System, words);
+    let home = fs::canonicalize(home).map_err(|err| unknown(format!("your home folder: {err}")))?;
+    let home = home
+        .into_os_string()
+        .into_string()
+        .map_err(|_| unknown("your home folder's name is no text".into()))?;
     allowed(&real, &home)?;
     Ok(real)
 }
 
 /// Whether the folder at the real path `real` is one that a box may have,
 /// for the home at the real path `home`.
-fn allowed(real: &str, home: &str) -> Result<(), String> {
+fn allowed(real: &str, home: &str) -> Result<(), NotUsable> {
+    let not = |why, words| Err(NotUsable::of(why, words));
     if real == home {
-        return Err(format!(
+        let words = format!(
             "{real} is your home folder, with your keys and what starts by itself: give the \
              folders in it that the program needs"
-        ));
+        );
+        return not(Kept::Home, words);
     }
     if is_within(home, real) {
-        return Err(format!(
-            "{real} holds your home folder: give the folders that the program needs"
-        ));
+        let words =
+            format!("{real} holds your home folder: give the folders that the program needs");
+        return not(Kept::Home, words);
     }
     let Some(inner) = real.strip_prefix(home).and_then(|rest| rest.strip_prefix('/')) else {
         // Below these two each folder is a disk or one that people share.
-        let shared = ["/shared/", "/volumes/"].iter().any(|root| real.starts_with(root));
-        return if shared {
-            Ok(())
-        } else {
-            Err(format!(
-                "{real} is the system's or another person's: a box takes folders in your home, in \
-                 /shared and on the disks in /volumes"
-            ))
-        };
+        if ["/shared/", "/volumes/"].iter().any(|root| real.starts_with(root)) {
+            return Ok(());
+        }
+        let words = format!(
+            "{real} is the system's or another person's: a box takes folders in your home, in \
+             /shared and on the disks in /volumes"
+        );
+        return not(Kept::System, words);
     };
     if is_within(inner, PROGRAMS) {
-        return Err(format!("{real} is where your applications are: a box cannot have it"));
+        let words = format!("{real} is where your applications are: a box cannot have it");
+        return not(Kept::System, words);
     }
     if let Some(place) = HIDDEN.iter().find(|place| is_within(inner, place)) {
-        return Err(format!(
-            "{real} is in ~/{place}, which holds keys or your boxes: no box has it"
-        ));
+        let words =
+            format!("{real} is in ~/{place}, which holds keys or your boxes: no box has it");
+        return not(Kept::Keys, words);
     }
     if let Some(place) = STARTS.iter().find(|place| is_within(inner, place)) {
-        return Err(format!("{real} is in ~/{place}, which decides what starts: no box has it"));
+        let words = format!("{real} is in ~/{place}, which decides what starts: no box has it");
+        return not(Kept::Keys, words);
     }
     Ok(())
 }

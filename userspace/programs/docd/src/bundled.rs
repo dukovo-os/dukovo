@@ -190,9 +190,11 @@ fn app(line: &str, run: u64) -> Option<App> {
     }
     let (id, key) = (fields.next()?, fields.next()?);
     let (_how, _version) = (fields.next()?, fields.next()?);
-    let network = fields.any(|word| word == "network");
+    let words: Vec<&str> = fields.collect();
+    let has = |word: &str| words.contains(&word);
+    let (network, git_settings) = (has("network"), has("git-settings"));
     let key = AppKey { id: id.to_owned(), key: key.to_owned() };
-    (!id.is_empty()).then_some(App { key, run, network })
+    (!id.is_empty()).then(|| App { key, run, network, git_settings, in_place: has("in-place") })
 }
 
 fn odd(said: &str) -> io::Error {

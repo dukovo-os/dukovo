@@ -45,6 +45,7 @@ mod search;
 mod security_check;
 mod shared;
 mod storage;
+mod works_in;
 
 use crate::app;
 use crate::computer::tests::program;
@@ -3488,7 +3489,7 @@ fn the_page_of_atlas_as_it_is_drawn() {
     let looks = Variants::one(Scheme::HighContrast, 100, Direction::LeftToRight)
         .union(Variants::one(Scheme::Light, 100, Direction::RightToLeft))
         .union(Variants::one(Scheme::Dark, 200, Direction::LeftToRight));
-    stage.app.snapshot_in("atlas-looks", looks);
+    stage.app.snapshot_in("atlas-looks", looks.as_checksums());
 }
 
 #[test]

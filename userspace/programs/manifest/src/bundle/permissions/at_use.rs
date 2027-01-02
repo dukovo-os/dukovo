@@ -54,6 +54,12 @@ pub enum Kind {
     ScreenCapture,
     /// To press and type in the person's place.
     InputControl,
+    /// To read the person's name, email and signing key from Git's
+    /// settings. docd(8) reads them for the app.
+    GitSettings,
+    /// To have the system's Terminal in a place of its window. windowd(1)
+    /// lays it there, and the app neither reads it nor types in it.
+    Terminal,
     /// To list the fonts that the person installed. The list reserves its
     /// name: no manifest names it until something lists those fonts.
     Fonts,
@@ -72,7 +78,8 @@ pub enum Holds {
 
 impl Kind {
     /// Every kind.
-    pub const ALL: [Kind; 3] = [Kind::ScreenCapture, Kind::InputControl, Kind::Fonts];
+    pub const ALL: [Kind; 5] =
+        [Kind::ScreenCapture, Kind::InputControl, Kind::GitSettings, Kind::Terminal, Kind::Fonts];
 
     /// Its name in a manifest and in the list.
     #[must_use]
@@ -80,6 +87,8 @@ impl Kind {
         match self {
             Kind::ScreenCapture => "screen.capture",
             Kind::InputControl => "input.control",
+            Kind::GitSettings => "git.settings",
+            Kind::Terminal => "terminal",
             Kind::Fonts => "fonts",
         }
     }
@@ -100,7 +109,7 @@ impl Kind {
             Kind::ScreenCapture if is_developed(id) => Holds::Once,
             Kind::ScreenCapture => Holds::KeptOrOnce,
             Kind::InputControl => Holds::Once,
-            Kind::Fonts => Holds::Kept,
+            Kind::GitSettings | Kind::Terminal | Kind::Fonts => Holds::Kept,
         }
     }
 }
@@ -444,6 +453,8 @@ mod tests {
         for id in [installed, made] {
             assert_eq!(answers(Kind::InputControl, id), [false, true, true]);
             assert_eq!(answers(Kind::Fonts, id), [true, false, true]);
+            assert_eq!(answers(Kind::GitSettings, id), [true, false, true]);
+            assert_eq!(answers(Kind::Terminal, id), [true, false, true]);
         }
     }
 

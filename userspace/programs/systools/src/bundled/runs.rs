@@ -168,6 +168,8 @@ struct App {
     critical: bool,
     /// It may reach the network ([`reaches_network`]).
     network: bool,
+    /// Whether it may be given folders in place (ADR 1471).
+    in_place: bool,
     /// The number of its maker ([`Registry::maker_for`]).
     maker: u32,
     /// Its name, as a question about it shows it.
@@ -475,6 +477,7 @@ fn follow(
         version: installed.version.clone(),
         critical: manifest.permissions.get("notifications.critical").is_some(),
         network: reaches_network(&manifest, &said),
+        in_place: may_have(&manifest, &said, "files.in-place"),
         maker: registry.maker_for(uid, id),
         name: shown_name(&manifest),
         at_use: Kind::ALL
@@ -510,12 +513,15 @@ fn shown_name(manifest: &Manifest) -> String {
 /// person `said` they did not refuse. One that is asked about as it starts
 /// may.
 fn reaches_network(manifest: &Manifest, said: &[Grant]) -> bool {
-    let refused = |name: &str| {
-        let said = said.iter().find(|grant| grant.permission == name);
-        said.is_some_and(|grant| grant.said == Said::Never)
-    };
-    let asks = |name: &&str| manifest.permissions.get(name).is_some() && !refused(name);
-    ["network.outbound", "network.listen", "network.local", "network.raw"].iter().any(asks)
+    let network = ["network.outbound", "network.listen", "network.local", "network.raw"];
+    network.iter().any(|name| may_have(manifest, said, name))
+}
+
+/// Whether an app that starts may have the permission `name`: its manifest
+/// asks for it, and by what the person `said` they did not refuse.
+fn may_have(manifest: &Manifest, said: &[Grant], name: &str) -> bool {
+    let refused = said.iter().any(|one| one.permission == name && one.said == Said::Never);
+    manifest.permissions.get(name).is_some() && !refused
 }
 
 /// Reads the line on `stream` in which a runner asks for its app's data,
@@ -951,14 +957,17 @@ fn end_from_folders(
 }
 
 /// `run-of`: the app of `uid`'s whose first process is `process`.
-fn run_of(shared: &Shared, uid: u32, process: u64) -> Result<RunOf, String> {
+pub(super) fn run_of(shared: &Shared, uid: u32, process: u64) -> Result<RunOf, String> {
+    // Before the runs are locked: it reads them too.
+    let git_settings = held(shared, uid, process)
+        .is_some_and(|held| at_use::stands_for(shared, uid, &held, Kind::GitSettings).gives());
     let mut watchers = shared.watchers();
     watchers.retain_mut(Watcher::goes_on);
     let run = watchers.iter().filter(|w| w.uid == uid).find_map(|w| {
         let app = w.app.as_ref().filter(|app| app.process() == Some(process))?;
         let (id, version) = (w.id.clone(), app.version.clone());
-        let App { key, how, critical, network, maker, .. } = *app;
-        Some(RunOf { id, key, how, version, critical, network, maker })
+        let App { key, how, critical, network, in_place, maker, .. } = *app;
+        Some(RunOf { id, key, how, version, critical, network, git_settings, in_place, maker })
     });
     run.ok_or_else(|| format!("process {process} is no app that authd started"))
 }
@@ -1119,6 +1128,7 @@ pub(super) mod tests {
             version: "1.2".into(),
             critical: false,
             network: false,
+            in_place: false,
             name: "Meeting".into(),
             at_use: at_use.to_vec(),
             maker: 0,

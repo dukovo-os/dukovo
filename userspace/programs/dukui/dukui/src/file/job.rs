@@ -14,7 +14,7 @@ use crate::pool::{self, BlockingKind, JobId};
 
 /// A queued or running job. Dropped before it starts, it is taken back
 /// unrun, unless it was detached.
-pub(super) struct Job<T> {
+pub(crate) struct Job<T> {
     queued: Option<JobId>,
     answer: oneshot::Receiver<T>,
 }
@@ -61,6 +61,6 @@ impl<T> Drop for Job<T> {
 }
 
 /// Runs `work` on the blocking pool.
-pub(super) fn on_pool<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Job<T> {
+pub(crate) fn on_pool<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Job<T> {
     Job::start(work)
 }

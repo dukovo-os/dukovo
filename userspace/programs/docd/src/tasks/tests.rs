@@ -3,6 +3,8 @@
 
 //! Tasks with real files, and a bundled(8) that is played.
 
+mod in_place;
+
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::AsFd;
@@ -75,14 +77,32 @@ fn known(kind: &str) -> Openers {
 
 fn play_bundled(stream: UnixStream) {
     let mut to = stream.try_clone().unwrap();
+    let mut had = 0;
     for line in BufReader::new(stream).lines().map_while(Result::ok) {
+        if let Some(run) = line.strip_prefix("run-of\t") {
+            // 71 may read Git's settings, 72 may not, and 73 may once.
+            had += u32::from(run == "73");
+            let may = run == "71" || run == "73" && had == 1;
+            let word = if may { "\tgit-settings" } else { "" };
+            writeln!(to, "run\torg.view\t0a\tlaunched\t1{word}").unwrap();
+            continue;
+        }
         let kinds = match line.split('\t').collect::<Vec<_>>()[..] {
             ["openers", "desktop", kind, ..] => vec![known(kind)],
             ["openers", "desktop"] => ["video/mp4", "image/png", "text/plain"].map(known).into(),
-            [openers::LINES] => vec![Openers {
-                apps: [opener("org.view/main@file-count", false, None)].into(),
-                ..known("text/plain")
-            }],
+            [openers::LINES] => {
+                let history = Opener {
+                    related: vec![format!("{}.git", openers::HOLDS)],
+                    ..opener("org.view/main@file-history", false, None)
+                };
+                vec![
+                    Openers {
+                        apps: [opener("org.view/main@file-count", false, None)].into(),
+                        ..known("text/plain")
+                    },
+                    Openers { apps: [history].into(), ..known("inode/directory") },
+                ]
+            }
             _ => panic!("{line:?}"),
         };
         to.write_all(&openers::write(&kinds)).unwrap();
@@ -106,6 +126,7 @@ impl World {
             home: path("home"),
             state: path("home/.local/state/files"),
             now: || NOW,
+            runners: <_>::default(),
         };
         let bundled = Bundled::by(|| {
             let (ours, theirs) = UnixStream::pair()?;
@@ -137,8 +158,16 @@ impl World {
     /// it.
     fn hand(&self, who: &Who, name: &str, folder: bool) -> Entry {
         let place = self.path(name);
-        let entry =
-            Entry { place, folder, change: true, along: Vec::new(), used: NOW, copy: false };
+        let entry = Entry {
+            place,
+            folder,
+            change: true,
+            along: Vec::new(),
+            used: NOW,
+            copy: false,
+            in_place: false,
+            goes: false,
+        };
         let key = &who.app().unwrap().key;
         self.handing.common.hands.hand(key, None, vec![entry.clone()]).unwrap();
         entry
@@ -222,7 +251,13 @@ impl World {
 }
 
 fn app(id: &str) -> Who {
-    let app = App { key: AppKey { id: id.into(), key: "0a".into() }, run: 71, network: true };
+    let app = App {
+        key: AppKey { id: id.into(), key: "0a".into() },
+        run: 71,
+        network: true,
+        git_settings: false,
+        in_place: false,
+    };
     Who::App(Arc::new(app))
 }
 
@@ -483,6 +518,23 @@ fn a_line_of_the_menu_of_files_gets_the_files_that_it_is_for_and_no_others() {
 }
 
 #[test]
+fn a_line_for_folders_that_hold_an_entry_gets_such_a_folder_and_no_other() {
+    let world = World::new("folder-lines");
+    let history = "org.view/main@file-history";
+    // What is above the home is nobody's folder, as the menu has it.
+    world.write("../.git", "gitdir: elsewhere");
+    let opens = world.opens(&PERSON, &["film"], Some(history));
+    assert_eq!(opens.starts, []);
+    assert_eq!(opens.left.len(), 1);
+    // The entry of a folder above it counts too.
+    world.write(".git", "gitdir: elsewhere");
+    let opens = world.opens(&PERSON, &["film"], Some(history));
+    assert_eq!(opens.left, []);
+    let [start] = &opens.starts[..] else { panic!("{opens:?}") };
+    assert_eq!(start.with, With::of(history));
+}
+
+#[test]
 fn an_app_may_change_a_file_it_opens_if_it_edits_it_and_the_person_lets_it() {
     let world = World::new("rights");
     world.write("a.png", b"\x89PNG\r\n\x1a\n");
@@ -603,6 +655,8 @@ fn what_a_program_opens_for_an_app_is_held_to_what_the_app_has() {
         along: Vec::new(),
         used: NOW,
         copy: false,
+        in_place: false,
+        goes: false,
     };
     assert!(world.handing.common.hands.hand(&key("org.view"), None, vec![entry]).is_some());
     assert_eq!(opens("org.view", "a.png", None).starts[0].files, ["/documents/1/a.png"]);
@@ -629,6 +683,8 @@ fn an_app_moves_to_the_trash_only_what_it_reaches_without_a_link() {
         along: Vec::new(),
         used: NOW,
         copy: false,
+        in_place: false,
+        goes: false,
     };
     let found = |beneath: &str| {
         let called = format!("/documents/1/work/{beneath}");
@@ -877,6 +933,8 @@ fn no_other_name_of_what_the_desktop_goes_by_can_be_moved_or_offered() {
         along: Vec::new(),
         used: NOW,
         copy: false,
+        in_place: false,
+        goes: false,
     };
     let key = &draw.app().unwrap().key;
     world.handing.common.hands.hand(key, None, vec![entry]).unwrap();
@@ -993,12 +1051,14 @@ fn the_versions_have_followed_once_the_program_hears_of_its_new_place() {
         along: Vec::new(),
         used: NOW,
         copy: false,
+        in_place: false,
+        goes: false,
     };
     fs::rename(&file, &entry.place).unwrap();
     // Another file with the old name has none of them.
     world.write("film/a.txt", "another");
     let moved = Moved { from: file.clone(), to: entry.place.clone(), joins: false };
-    let given = Given { number: Some(4), entry, beneath: String::new(), opens: true };
+    let given = Given::of(Some(4), entry, String::new(), true);
     let (rows, texts) = world.rows(&draw, Task::Moved(vec![moved], Some(given)));
     assert_eq!((rows[0].path.as_str(), texts), ("/documents/4/b.txt", vec!["a".into()]));
     assert_eq!(versions.list(&world.path("film/b.txt"), false).unwrap().0.len(), 1);
@@ -1089,8 +1149,46 @@ fn an_app_signs_in_with_links_that_are_its_own_alone() {
     assert_eq!(signs(&app("org.play"), "film"), Err(Refused::NotYours));
     // Another publisher's app of the same ID is another app.
     let key = AppKey { id: "org.view".into(), key: "0b".into() };
-    let other = Who::App(Arc::new(App { key, run: 72, network: true }));
+    let other = Who::App(Arc::new(App {
+        key,
+        run: 72,
+        network: true,
+        git_settings: false,
+        in_place: false,
+    }));
     assert_eq!(signs(&other, "recipe"), Err(Refused::NotYours));
     // A program of the person's own can wait for any.
     assert_eq!(signs(&PERSON, "nothing"), Ok(()));
+}
+
+/// bundled says it anew for each reading.
+#[test]
+fn git_settings_are_told_while_bundled_says_that_the_app_may() {
+    let world = World::new("git-settings");
+    world.write(
+        ".gitconfig",
+        "[user]\nname = Ada\n[credential]\nhelper = SECRET\n[url \"https://SECRET@h/\"]\n\
+         insteadOf = h:\n[include]\npath = broken-SECRET\n",
+    );
+    let told = |run| {
+        let (came, answers, _) = world.does(&app("org.view"), Task::GitSettings(run), Vec::new());
+        assert!(came.is_none());
+        assert!(!format!("{answers:?}").contains("SECRET"), "{answers:?}");
+        let [answer] = &answers[..] else { panic!("{answers:?}") };
+        answer.clone()
+    };
+    let name = |answer| match answer {
+        Answer::GitSettings(settings) => Ok(settings.usual.name),
+        Answer::Refused(why) => Err(why),
+        other => panic!("{other:?}"),
+    };
+    let ada = Ok(Some("Ada".to_owned()));
+    assert_eq!(name(told(71)), ada);
+    assert_eq!(name(told(72)), Err(Refused::NotAllowed));
+    // Taking it back holds for the next reading.
+    assert_eq!(name(told(73)), ada);
+    assert_eq!(name(told(73)), Err(Refused::NotAllowed));
+    // Settings that cannot be read are refused with no word of theirs.
+    world.write("broken-SECRET", "machine SECRET\n");
+    assert_eq!(name(told(71)), Err(Refused::Failed(Why::Unreadable)));
 }
