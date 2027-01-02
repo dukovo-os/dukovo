@@ -9,10 +9,26 @@
 //! for this purpose: a face is only counted for a script once it has most
 //! of the script's letters below, so a stray symbol in a block decides
 //! nothing.
+//!
+//! Symbols and emoji are of no script and have a tag of ISO 15924 each. A
+//! face is one for symbols (`Zsym`) when it has most of the common signs of
+//! one kind: arrows, mathematics, or shapes and marks. The few signs of
+//! mathematics that nearly every face has are not among them. It is one for
+//! emoji (`Zsye`) when it paints most of the common emoji in colors, and not
+//! when it has them as plain letters.
+
+/// The tag of a face for emoji, which it paints in colors.
+pub const EMOJI: [u8; 4] = *b"Zsye";
+
+/// The tag of a face for symbols: arrows, signs of mathematics, shapes or
+/// marks.
+pub const SYMBOLS: [u8; 4] = *b"Zsym";
 
 /// A script the index records: its ISO 15924 tag, the blocks of its
 /// letters, and letters common in its writing.
 pub(crate) struct Script {
+    /// Several entries of [`SCRIPTS`] have the same tag when a face with the
+    /// letters of any one of them is one for the script.
     pub(crate) tag: [u8; 4],
     blocks: &'static [(u32, u32)],
     letters: &'static [u32],
@@ -21,8 +37,7 @@ pub(crate) struct Script {
 impl Script {
     /// Whether `has` holds most of the script's letters.
     pub(crate) fn covered(&self, has: impl Fn(u32) -> bool) -> bool {
-        let held = self.letters.iter().filter(|&&letter| has(letter)).count();
-        held * 2 > self.letters.len()
+        has_most(self.letters, has)
     }
 }
 
@@ -104,7 +119,36 @@ pub(crate) const SCRIPTS: &[Script] = &[
         &[(0x3400, 0x4DBF), (0x4E00, 0x9FFF), (0xF900, 0xFAFF), (0x2_0000, 0x3_134F)],
         &[0x4E00, 0x4EBA, 0x5927, 0x4E2D, 0x65E5, 0x672C, 0x56FD, 0x5B57],
     ),
+    script(
+        SYMBOLS,
+        &[(0x2190, 0x21FF), (0x27F0, 0x27FF), (0x2900, 0x297F), (0x2B00, 0x2BFF)],
+        &[0x2190, 0x2191, 0x2192, 0x2193, 0x2194, 0x2195, 0x21D2, 0x21D4],
+    ),
+    script(
+        SYMBOLS,
+        &[(0x2200, 0x22FF), (0x2A00, 0x2AFF)],
+        &[0x2200, 0x2203, 0x2208, 0x2227, 0x2228, 0x2229, 0x222A, 0x2282],
+    ),
+    script(
+        SYMBOLS,
+        &[(0x25A0, 0x25FF), (0x2600, 0x26FF), (0x2700, 0x27BF)],
+        &[0x25A0, 0x25A1, 0x25B2, 0x25BC, 0x25CB, 0x25CF, 0x2605, 0x2713],
+    ),
 ];
+
+/// Common emoji, most of which a face for emoji paints in colors.
+const COMMON_EMOJI: &[u32] =
+    &[0x2764, 0x1_F389, 0x1_F44D, 0x1_F525, 0x1_F600, 0x1_F602, 0x1_F60D, 0x1_F680];
+
+/// Whether a face is one for emoji ([`EMOJI`]), where `paints` says whether it
+/// paints a letter in colors.
+pub(crate) fn is_for_emoji(paints: impl Fn(u32) -> bool) -> bool {
+    has_most(COMMON_EMOJI, paints)
+}
+
+fn has_most(letters: &[u32], has: impl Fn(u32) -> bool) -> bool {
+    letters.iter().filter(|&&letter| has(letter)).count() * 2 > letters.len()
+}
 
 const fn script(tag: [u8; 4], blocks: &'static [(u32, u32)], letters: &'static [u32]) -> Script {
     Script { tag, blocks, letters }

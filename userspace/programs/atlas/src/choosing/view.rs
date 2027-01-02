@@ -5,10 +5,10 @@
 //! sidebar and the files, and at the foot what the person says beside them.
 
 use dukui::TextAlign;
+use dukui::format;
 use dukui::prelude::*;
 use dukui::sheet;
 use file_kit::menus::{Around, Does, Line, Part};
-use file_kit::names;
 use file_types::Class;
 use file_work::apps::{Along, How};
 use file_work::names::stem_and_ending;
@@ -51,7 +51,7 @@ pub(crate) fn window(atlas: &Atlas, chooser: &Chooser) -> Element<AtlasCommand> 
 
 fn title(chooser: &Chooser) -> Text {
     match (&chooser.title, &chooser.how) {
-        (Some(title), _) => Text::data(&names::shown(title)),
+        (Some(title), _) => Text::data(&format::file_name(title)),
         (None, How::One) => t!("atlas-chooser-one"),
         (None, How::Many) => t!("atlas-chooser-many"),
         (None, How::Folder) => t!("atlas-chooser-folder"),
@@ -139,7 +139,7 @@ fn foot(atlas: &Atlas, chooser: &Chooser) -> Element<AtlasCommand> {
         let label = |at: &u32| match chooser.list.get(*at as usize) {
             Some(Shown::Together) => t!("atlas-chooser-together"),
             Some(&Shown::Kind(at)) if chooser.saves() => kind_words(&chooser.kinds[at]),
-            Some(&Shown::Kind(at)) => Text::data(&names::shown(&chooser.kinds[at].name)),
+            Some(&Shown::Kind(at)) => Text::data(&format::file_name(&chooser.kinds[at].name)),
             Some(Shown::All) | None => t!("atlas-chooser-all"),
         };
         let saves = chooser.saves();
@@ -182,12 +182,11 @@ fn line(words: Text, field: Element<AtlasCommand>) -> Element<AtlasCommand> {
 
 /// Whether the file that has the name is to be replaced.
 fn question(atlas: &Atlas, taken: &Taken) -> Element<AtlasCommand> {
-    let units = atlas.common.get().units();
-    let name = names::shown(&taken.name).into_owned();
-    let size = names::size(taken.seen.size, units);
+    let name = format::file_name(&taken.name).into_owned();
+    let size = format::file_size(taken.seen.size);
     let words = match taken.changed {
         Some(changed) => {
-            let when = names::when(changed, atlas.now);
+            let when = format::when(changed, atlas.now);
             t!("atlas-chooser-replace", name = name, when = when, size = size)
         }
         None => t!("atlas-chooser-replace-size", name = name, size = size),
@@ -208,7 +207,7 @@ fn question(atlas: &Atlas, taken: &Taken) -> Element<AtlasCommand> {
 fn gets(atlas: &Atlas, chooser: &Chooser, common: &Common) -> Option<Text> {
     let id = chooser.app.as_ref()?;
     let app = common.apps().by_id(id).map_or(&**id, |app| &app.name);
-    let app = names::shown(app).into_owned();
+    let app = format::file_name(app).into_owned();
     if chooser.how == How::Folder {
         let folder = atlas.folder_to_give().map(|path| common.places().words(&path));
         return Some(match folder {
@@ -233,7 +232,7 @@ fn gets(atlas: &Atlas, chooser: &Chooser, common: &Common) -> Option<Text> {
 fn gets_along(app: String, count: usize, along: &[Along]) -> Text {
     let name = |along: &Along| {
         let name = file_work::split(&along.path).map_or(&*along.path, |(_, name)| name);
-        names::shown(name).into_owned()
+        format::file_name(name).into_owned()
     };
     match along.iter().find(|along| along.folder) {
         Some(folder) => {

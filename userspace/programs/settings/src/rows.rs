@@ -38,8 +38,11 @@ use serde_json::Value;
 use settings_file::desktop::Edge;
 use settings_file::windows::{self, Takes};
 
+use crate::ai::{Ai, Can, Setting};
 use crate::key::{Key, word_of};
 use crate::look::{Face, Sample, press, title};
+use crate::place::Place;
+use crate::search::Finds;
 use crate::store::{Changes, FILTER, FILTERS_ON, Store, StoreCommand, hundredths, rounded};
 use crate::window::{Frame, WindowCommand};
 
@@ -50,10 +53,10 @@ const BETWEEN: f64 = 12.0;
 /// A box that opens a list, and a slider's own row: its track with the
 /// words at its ends.
 pub(crate) const COMBO: f64 = 240.0;
-const TRACK: f64 = 404.0;
+pub(crate) const TRACK: f64 = 404.0;
 
 /// The field of a slider's number.
-const NUMBER: f64 = 58.0;
+pub(crate) const NUMBER: f64 = 58.0;
 
 /// The least a box to tick is high, so that a finger hits it.
 pub(crate) const TARGET: f64 = 24.0;
@@ -74,6 +77,51 @@ pub struct Row {
     /// What a screen reader calls a box or a list whose words another on
     /// the page has too.
     spoken: Option<Text>,
+    /// What else people call it, as a search says of the first it found.
+    also: Option<Text>,
+    /// Whether its control shows without the label beside it, among what a
+    /// search found.
+    bare: bool,
+    /// What an AI client may do with it, which each row with a key says.
+    ai: Option<Ai>,
+    /// Whether an AI client that wants to know what it is is asked about.
+    reads: bool,
+    /// The settings of an element of the page's own that can be set without
+    /// it.
+    lets: Vec<Lets>,
+    /// Those of the whole computer that an AI client can change without it.
+    whole: Vec<Whole>,
+}
+
+/// A setting of the whole computer.
+struct Whole {
+    /// Its key, as authd(8) lists it.
+    key: &'static str,
+    title: Text,
+    can: Can,
+    there: Option<fn(&Store) -> bool>,
+}
+
+/// A setting that an element of a page's own changes.
+struct Lets {
+    key: Key,
+    title: Text,
+    can: Can,
+    ai: Ai,
+}
+
+/// A setting of a row by itself, as the desktop's search lists it.
+pub(crate) struct Single {
+    /// The name of its key, or the row's own.
+    pub(crate) name: &'static str,
+    /// What it is called.
+    pub(crate) title: Text,
+    /// What else finds it.
+    pub(crate) words: Vec<Text>,
+    /// Whether it is there, if the computer or another setting says so.
+    pub(crate) there: Option<fn(&Store) -> bool>,
+    /// Whether it is a box of the row, which has the name of its key.
+    pub(crate) is_box: bool,
 }
 
 /// Why a row is dimmed, by the settings as they are.
@@ -134,14 +182,41 @@ struct Slide {
 }
 
 /// How a slider's number reads.
-#[derive(Clone, Copy, PartialEq)]
-enum Shows {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Shows {
+    /// As it is.
     Number,
+    /// In percent.
     Percent,
     /// Milliseconds, as seconds.
     Seconds,
     /// So many times a second.
     ASecond,
+}
+
+impl Shows {
+    /// What the slider says of `number`.
+    #[must_use]
+    pub fn words(self, number: u32) -> Text {
+        match self {
+            Shows::Percent => t!("percent", value = f64::from(number) / 100.0),
+            Shows::Seconds => t!("seconds", value = f64::from(number) / 1000.0),
+            Shows::ASecond => t!("times-a-second", value = number),
+            Shows::Number => t!("number", value = number),
+        }
+    }
+
+    /// What the number in the file counts, behind it, for whoever writes it
+    /// there.
+    #[must_use]
+    pub fn unit(self) -> &'static str {
+        match self {
+            Shows::Number => "",
+            Shows::Percent => " percent",
+            Shows::Seconds => " milliseconds",
+            Shows::ASecond => " a second",
+        }
+    }
 }
 
 /// The values of a slider: the least and the most, and how far apart they
@@ -153,7 +228,7 @@ enum Span {
 }
 
 /// Makes the component of a row that a page draws itself.
-type Makes = Rc<dyn Fn(&Shared<Store>) -> Box<dyn Any>>;
+type Makes = Rc<dyn Fn(&Shared<Store>, &Shared<Place>) -> Box<dyn Any>>;
 
 /// An element that a page draws itself.
 struct Own {
@@ -162,6 +237,8 @@ struct Own {
     part: TypeId,
     make: Makes,
     show: fn(&Owns) -> Option<Element<WindowCommand>>,
+    /// Tells it that its page is left, if it is to hear of it.
+    leaves: Option<fn(&mut Owns)>,
 }
 
 fn row(kind: Kind) -> Row {
@@ -175,6 +252,12 @@ fn row(kind: Kind) -> Row {
         unsaid: false,
         beside: false,
         spoken: None,
+        also: None,
+        bare: false,
+        ai: None,
+        reads: false,
+        lets: Vec::new(),
+        whole: Vec::new(),
     }
 }
 
@@ -300,19 +383,81 @@ pub fn own<P: Component>(
     keys: impl IntoIterator<Item = Key>,
     make: fn(Shared<Store>) -> P,
 ) -> Row {
+    own_made::<P>(name, keys, Rc::new(move |store, _| Box::new(Part::new(make(store.clone())))))
+}
+
+/// An [`own`] element of a page that has places of its own, which it reads and
+/// goes to by the window's [`Place`].
+#[must_use]
+pub(crate) fn own_placed<P: Component>(
+    name: &'static str,
+    make: fn(Shared<Store>, Shared<Place>) -> P,
+) -> Row {
+    let make = move |store: &Shared<Store>, place: &Shared<Place>| -> Box<dyn Any> {
+        Box::new(Part::new(make(store.clone(), place.clone())))
+    };
+    own_made::<P>(name, [], Rc::new(make))
+}
+
+/// An element of type `P` that `make` makes.
+fn own_made<P: Component>(
+    name: &'static str,
+    keys: impl IntoIterator<Item = Key>,
+    make: Makes,
+) -> Row {
     row(Kind::Own(Own {
         name,
         keys: keys.into_iter().collect(),
         part: TypeId::of::<P>(),
-        make: Rc::new(move |store| Box::new(Part::new(make(store.clone())))),
+        make,
         show: |owns| {
             let its = owns.of::<P>()?;
             Some(part(its, |frame: &mut Frame| frame.owns_mut().of_mut::<P>()).into_element())
         },
+        leaves: None,
     }))
 }
 
+/// Something that a page draws itself and that keeps what goes as the person
+/// leaves the page, such as an administrator's yes.
+pub trait Leaves: Component {
+    /// The person goes to another page.
+    fn leaves(&mut self);
+}
+
+/// An [`own`] element that hears when the person leaves its page.
+#[must_use]
+pub fn own_that_leaves<P: Leaves>(
+    name: &'static str,
+    keys: impl IntoIterator<Item = Key>,
+    make: fn(Shared<Store>) -> P,
+) -> Row {
+    own(name, keys, make).leaving::<P>()
+}
+
 impl Row {
+    /// With its element, of type `P`, told when the person leaves its page.
+    #[must_use]
+    pub(crate) fn leaving<P: Leaves>(mut self) -> Row {
+        if let Kind::Own(own) = &mut self.kind {
+            own.leaves = Some(|owns| {
+                if let Some(its) = owns.of_mut::<P>() {
+                    its.leaves();
+                }
+            });
+        }
+        self
+    }
+
+    /// What its element shows, without the row around it, for a page that is
+    /// one element from edge to edge.
+    pub(crate) fn element(&self, owns: &Owns) -> Option<Element<WindowCommand>> {
+        match &self.kind {
+            Kind::Own(own) => (own.show)(owns),
+            _ => None,
+        }
+    }
+
     /// With `label` in the column of the labels.
     #[must_use]
     pub fn label(self, label: Text) -> Row {
@@ -325,6 +470,12 @@ impl Row {
     pub fn words(mut self, words: Text) -> Row {
         self.words.push(words);
         self
+    }
+
+    /// Also called `words`, which a search says of it.
+    #[must_use]
+    pub fn also(self, words: Text) -> Row {
+        Row { also: Some(words), ..self }
     }
 
     /// Dimmed while `why` gives a reason, which the row then says.
@@ -463,6 +614,48 @@ impl Row {
         Row { there: Some(there), ..self }
     }
 
+    /// What an AI client may do with the settings of the row:
+    /// think of who loses by it. A row with a key that does not say it is
+    /// [`Ai::Never`], and a test names it.
+    #[must_use]
+    pub fn ai(self, ai: Ai) -> Row {
+        Row { ai: Some(ai), ..self }
+    }
+
+    /// What the settings of the row are says something of the person, as
+    /// which aids they use does: a client is asked about before it hears it.
+    #[must_use]
+    pub fn reads(self) -> Row {
+        Row { reads: true, ..self }
+    }
+
+    /// An element of the page's own changes `key`, called `title`, which can
+    /// be what `can` says also without the element, and with which an AI
+    /// client may do `ai`.
+    #[must_use]
+    pub fn lets(mut self, key: Key, title: Text, can: Can, ai: Ai) -> Row {
+        self.lets.push(Lets { key, title, can, ai });
+        self
+    }
+
+    /// The row changes the setting `key` of the whole computer, called
+    /// `title`, which can be what `can` says and is on the computers that
+    /// `there` says. An AI client may have it changed by an administrator's yes
+    /// at the trusted prompt, each time ([`Ai::Ask`]); no other class fits what
+    /// everyone here lives with. What keeps others out, or lets more run than
+    /// before, as `developers.allow`, is not said here at all.
+    #[must_use]
+    pub fn for_everyone(
+        mut self,
+        key: &'static str,
+        title: Text,
+        can: Can,
+        there: Option<fn(&Store) -> bool>,
+    ) -> Row {
+        self.whole.push(Whole { key, title, can, there });
+        self
+    }
+
     /// Whether it shows.
     pub(crate) fn is_there(&self, store: &Store) -> bool {
         self.there.is_none_or(|there| there(store))
@@ -472,24 +665,43 @@ impl Row {
 /// What the rows of the pages draw themselves, one of each type, which stays
 /// while other pages show.
 #[derive(Default)]
-pub(crate) struct Owns(HashMap<TypeId, Box<dyn Any>>);
+pub(crate) struct Owns {
+    each: HashMap<TypeId, Box<dyn Any>>,
+    /// What tells those of them that hear of it that their page is left.
+    leaves: Vec<fn(&mut Owns)>,
+}
 
 impl Owns {
-    /// Those of `rows`, which change `store`.
-    pub(crate) fn of_rows(rows: impl IntoIterator<Item = Row>, store: &Shared<Store>) -> Owns {
-        let owns = rows.into_iter().filter_map(|row| match row.kind {
-            Kind::Own(own) => Some((own.part, (own.make)(store))),
-            _ => None,
-        });
-        Owns(owns.collect())
+    /// Those of `rows`, which change `store`, in a window that is at `place`.
+    pub(crate) fn of_rows(
+        rows: impl IntoIterator<Item = Row>,
+        store: &Shared<Store>,
+        place: &Shared<Place>,
+    ) -> Owns {
+        let mut owns = Owns::default();
+        for row in rows {
+            if let Kind::Own(own) = row.kind {
+                owns.each.insert(own.part, (own.make)(store, place));
+                owns.leaves.extend(own.leaves);
+            }
+        }
+        owns
+    }
+
+    /// The person goes to another page. Each is told, since those of a page
+    /// that does not show have nothing left to let go of.
+    pub(crate) fn leave(&mut self) {
+        for leaves in self.leaves.clone() {
+            leaves(self);
+        }
     }
 
     fn of<P: Component>(&self) -> Option<&Part<P>> {
-        self.0.get(&TypeId::of::<P>())?.downcast_ref()
+        self.each.get(&TypeId::of::<P>())?.downcast_ref()
     }
 
     fn of_mut<P: Component>(&mut self) -> Option<&mut Part<P>> {
-        self.0.get_mut(&TypeId::of::<P>())?.downcast_mut()
+        self.each.get_mut(&TypeId::of::<P>())?.downcast_mut()
     }
 }
 
@@ -546,7 +758,138 @@ impl Row {
             Kind::Faces { of, .. } => of.iter().map(|(_, words, _)| words.clone()).collect(),
             _ => Vec::new(),
         };
-        self.label.iter().cloned().chain(its).chain(self.words.iter().cloned()).collect()
+        let shown = self.label.iter().chain(&self.spoken).cloned();
+        shown.chain(its).chain(self.words.iter().cloned()).chain(self.also.clone()).collect()
+    }
+
+    /// Its settings, each called what it is called where nothing stands around
+    /// it. An element of a page's own is one, and so is each thing that it
+    /// changes by a name of its own.
+    pub(crate) fn singles(&self) -> Vec<Single> {
+        let Some(name) = self.name() else { return Vec::new() };
+        let one =
+            |name, title, words| Single { name, title, words, there: self.there, is_box: false };
+        // What else is said of the whole row finds each of its settings.
+        let of_all: Vec<Text> = self.words.iter().chain(&self.also).cloned().collect();
+        let flag = |key: &Key, words: &Text| {
+            let title = match &self.label {
+                Some(label) => t!("found-headed", heading = label.clone(), row = words.clone()),
+                None => words.clone(),
+            };
+            Single { is_box: true, ..one(key.name(), title, of_all.clone()) }
+        };
+        match &self.kind {
+            Kind::Flags { flags, .. } if flags.len() > 1 || self.spoken.is_none() => {
+                flags.iter().map(|(key, words)| flag(key, words)).collect()
+            }
+            Kind::Words(flags) => flags.iter().map(|(key, words, ..)| flag(key, words)).collect(),
+            kind => {
+                let own = match kind {
+                    Kind::Slider(slide) => Some(slide.label.clone()),
+                    _ => self.spoken.clone().or_else(|| self.title()),
+                };
+                let own = own.map(|title| one(name, title, self.found_by()));
+                let lets = self.lets.iter().map(|its| (its.key.name(), &its.title, None));
+                let whole = self.whole.iter().map(|its| (its.key, &its.title, its.there));
+                let its = lets.chain(whole).map(|(name, title, there)| Single {
+                    there: there.or(self.there),
+                    ..one(name, title.clone(), Vec::new())
+                });
+                own.into_iter().chain(its).collect()
+            }
+        }
+    }
+
+    /// What else people call it.
+    pub(crate) fn also_called(&self) -> Option<Text> {
+        self.also.clone()
+    }
+
+    /// Whether it has a control that shows wherever the row is: a page's
+    /// own elements live on their page.
+    pub(crate) fn has_control(&self) -> bool {
+        !matches!(
+            self.kind,
+            Kind::Heading(_) | Kind::Note(_) | Kind::Said(_) | Kind::Link { .. } | Kind::Own(_)
+        )
+    }
+
+    /// Its control without the label beside it.
+    pub(crate) fn bare(self) -> Row {
+        Row { bare: true, ..self }
+    }
+
+    /// Whether it says what an AI client may do with it, or has nothing that
+    /// one could do.
+    #[cfg(test)]
+    pub(crate) fn has_class(&self) -> bool {
+        self.ai.is_some() || self.name().is_none()
+    }
+
+    /// Its settings, on the page `page`.
+    pub(crate) fn settings(&self, page: &'static str) -> Vec<Setting> {
+        let Some(row) = self.name() else { return Vec::new() };
+        let ai = self.ai.unwrap_or(Ai::Never);
+        let its = |key: Option<Key>, title: Text, can: Can, ai: Ai| Setting {
+            page,
+            name: key.map_or_else(|| format!("{page}/{row}"), |key| key.name().to_owned()),
+            row,
+            key,
+            called: title.clone(),
+            title,
+            heading: None,
+            words: self.label.iter().chain(&self.spoken).chain(&self.words).cloned().collect(),
+            can,
+            ai,
+            reads: self.reads,
+            whole: false,
+            there: self.there,
+            finds: Finds::default(),
+        };
+        let of_key = |key: Key, title: &Text, can| its(Some(key), title.clone(), can, ai);
+        let called = || self.title().unwrap_or_else(|| Text::verbatim(""));
+        match &self.kind {
+            Kind::Heading(_) | Kind::Note(_) | Kind::Said(_) | Kind::Link { .. } => Vec::new(),
+            Kind::Flags { flags, .. } => {
+                flags.iter().map(|(key, words)| of_key(*key, words, Can::OnOff(None))).collect()
+            }
+            Kind::Words(flags) => {
+                let one = |(key, words, on, off): &(Key, Text, &'static str, &'static str)| {
+                    of_key(*key, words, Can::OnOff(Some([on, off])))
+                };
+                flags.iter().map(one).collect()
+            }
+            Kind::Choice { key, of, unset, .. } => {
+                let can = Can::One { of: of.clone(), unset: unset.map(|counts| counts()) };
+                vec![of_key(*key, &called(), can)]
+            }
+            Kind::Faces { key, of, built } => {
+                let of = of.iter().map(|(word, words, _)| (*word, words.clone())).collect();
+                vec![of_key(*key, &called(), Can::One { of, unset: *built })]
+            }
+            Kind::Slider(slide) => {
+                let can = match &slide.takes {
+                    Some(Span::Whole(range, _)) => Can::Whole(range.clone(), slide.shows),
+                    Some(Span::Number(range, _)) => Can::Number(range.clone()),
+                    None => Can::ByHand,
+                };
+                vec![of_key(slide.key, &slide.label, can)]
+            }
+            Kind::Own(_) => {
+                let lets = self
+                    .lets
+                    .iter()
+                    .map(|lets| its(Some(lets.key), lets.title.clone(), lets.can.clone(), lets.ai));
+                let whole = self.whole.iter().map(|whole| Setting {
+                    name: whole.key.to_owned(),
+                    whole: true,
+                    there: whole.there,
+                    ..its(None, whole.title.clone(), whole.can.clone(), Ai::Ask)
+                });
+                let own = its(None, called(), Can::ByHand, ai);
+                [own].into_iter().chain(lets).chain(whole).collect()
+            }
+        }
     }
 
     /// Whether the row can be drawn: a slider needs to know its values.
@@ -656,12 +999,15 @@ impl Row {
         let some = self.dimmed_some.and_then(|(_, why)| why(store));
         let why = why.filter(|_| !self.unsaid);
         let said = if fixed { Some(t!("fixed")) } else { why.or(some) };
-        let row = labeled(self.label.as_ref(), control);
+        let beside = |label: Option<&Text>, control| {
+            if self.bare { control } else { labeled(label, control) }
+        };
+        let row = beside(self.label.as_ref(), control);
         match said {
             // On a line of its own, so that the label stays in line with
             // the control.
             Some(why) => {
-                col![row, labeled(None, text(why).caption().into_element())].spacing(Space::Tight)
+                col![row, beside(None, text(why).caption().into_element())].spacing(Space::Tight)
             }
             None => row,
         }
@@ -847,7 +1193,10 @@ impl Slide {
             Some(Span::Whole(range, step)) => self.whole(store, why, range, *step),
             Some(Span::Number(range, step)) => self.number(store, why, range, *step),
         };
-        let track = track.id(self.key.name()).width(Length::Fill);
+        let track = track.id(self.key.name());
+        // A slider that has its field already is one element.
+        let Some(field) = field else { return track.max_width(TRACK + 10.0 + NUMBER) };
+        let track = track.width(Length::Fill);
         // The field is named as the slider is: this tells the two apart.
         let field = field.description(t!("type-number"));
         row![track, field.width(Length::Fixed(NUMBER))]
@@ -863,7 +1212,7 @@ impl Slide {
         why: Option<&Text>,
         range: &RangeInclusive<u32>,
         step: u32,
-    ) -> (Element<WindowCommand>, Element<WindowCommand>) {
+    ) -> (Element<WindowCommand>, Option<Element<WindowCommand>>) {
         let make = || set(self.key, self.label.clone(), why, self.shows == Shows::Percent);
         let whole = |value: &Value| {
             let value = value.as_u64().and_then(|value| u32::try_from(value).ok());
@@ -886,14 +1235,12 @@ impl Slide {
             .mark(turned(built))
             .said(move |value| {
                 let value = turned(value);
-                let words = match shows {
-                    Shows::Percent => t!("percent", value = f64::from(value) / 100.0),
-                    Shows::Seconds => t!("seconds", value = f64::from(value) / 1000.0),
-                    Shows::ASecond => t!("times-a-second", value = value),
-                    Shows::Number => t!("number", value = value),
-                };
-                said(words, value == built)
+                said(shows.words(value), value == built)
             });
+        // A plain number that is what its field holds takes the slider's own.
+        if shows == Shows::Number && !backwards {
+            return (self.ended(track.field(), dukui::Slider::ends), None);
+        }
         let set = make();
         let field = if shows == Shows::Seconds {
             let of = |value: u32| f64::from(value) / 1000.0;
@@ -921,7 +1268,7 @@ impl Slide {
                 _ => field.into_element(),
             }
         };
-        (self.ended(track, dukui::Slider::ends), field)
+        (self.ended(track, dukui::Slider::ends), Some(field))
     }
 
     /// The slider and the field of a key that takes any number.
@@ -931,7 +1278,7 @@ impl Slide {
         why: Option<&Text>,
         range: &RangeInclusive<f64>,
         step: f64,
-    ) -> (Element<WindowCommand>, Element<WindowCommand>) {
+    ) -> (Element<WindowCommand>, Option<Element<WindowCommand>>) {
         let make = || set(self.key, self.label.clone(), why, self.shows == Shows::Percent);
         let number = |value: &Value| {
             value.as_f64().unwrap_or(*range.start()).clamp(*range.start(), *range.end())
@@ -954,7 +1301,7 @@ impl Slide {
         let field = number_field(value, move |value: f64| set(rounded(value)))
             .format(format)
             .text_align(TextAlign::End);
-        (self.ended(track, dukui::Slider::ends), field.into_element())
+        (self.ended(track, dukui::Slider::ends), Some(field.into_element()))
     }
 
     /// `track` with the words at its ends, which `ends` puts there.

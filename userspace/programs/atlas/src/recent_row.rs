@@ -97,6 +97,7 @@ fn files(atlas: &Atlas, id: PaneId, width: f64) -> Element<AtlasCommand> {
         .inset(EDGE)
         .id(RowOf(id))
         .context_menu(Atlas::recent_menu)
+        .accessible_name(t!("atlas-recent-row"))
 }
 
 /// The file `key`: its picture, its name, and the day it was opened on.
@@ -120,7 +121,7 @@ fn file(atlas: &Atlas, key: &Name) -> Element<AtlasCommand> {
 fn day(at: DateTime, now: DateTime) -> Text {
     match at.date().days_until(now.date()) {
         2..7 => format::weekday(at.date().weekday(), Width::Long),
-        _ => names::day(at.date(), now.date()),
+        _ => format::day(at.date(), now.date()),
     }
 }
 

@@ -65,8 +65,8 @@ between. It does this without code of yours:
 - A command that only changes what a window shows runs. Any other shows a card that says
   in your words what will happen, until the person says that it need not ask again.
 - What you mark `destructive` or `confirm` asks each time.
-- A client is never given a `Secret`, it is given what is `sensitive` only after a yes, and
-  it cannot answer a card.
+- A client is never given a `Secret` and can give none: it is told to have the person type it.
+  It is given what is `sensitive` only after a yes, and it cannot answer a card.
 - What a client began carries its name through every task, so your app cannot be led into
   sending data for it. That is why [the network guide](network.md) calls `outbound`.
 

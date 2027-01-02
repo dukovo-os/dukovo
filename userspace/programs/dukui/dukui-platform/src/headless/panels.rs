@@ -22,8 +22,8 @@ use std::sync::Arc;
 use super::{Headless, refused};
 use crate::clipboard::{Bytes, serve};
 use crate::shell::{
-    PICTURES_MOST, Panel, PanelKeyboard, PanelManner, PanelPlace, PictureOf, Pictured, Screen,
-    ScreenId, ShellEvent, ShellRequest, check_place, edge,
+    Acted, PICTURES_MOST, Panel, PanelKeyboard, PanelManner, PanelPlace, PictureOf, Pictured,
+    Screen, ScreenId, ShellEvent, ShellRequest, check_place, edge,
 };
 use crate::{
     Area, DragEvent, Event, PlatformError, PointerEvent, PointerKind, Role, Size, WindowId,
@@ -38,6 +38,8 @@ const PANELS_MOST: usize = 64;
 enum Bought {
     /// To close windows, which it can be asked for again.
     Closing,
+    /// To leave the marking of a picture, after which it can start one program.
+    Leaving,
     /// Anything else.
     Another,
 }
@@ -53,6 +55,9 @@ pub(super) struct Desk {
     /// What the last copy is written as, by the bits of
     /// [`copied`](crate::shell::copied).
     copied: Vec<(u32, Arc<[u8]>)>,
+    /// The serials of what the person let AI clients have done, with what
+    /// comes of each.
+    let_act: BTreeMap<u32, Acted>,
     /// The windows there are, as the test last told them.
     windows: Vec<u64>,
     /// The pictures of windows and desktops on each panel.
@@ -77,11 +82,13 @@ impl Desk {
         }
         let buys = match request {
             ShellRequest::Close(_) => Bought::Closing,
+            ShellRequest::LeaveShot => Bought::Leaving,
             _ => Bought::Another,
         };
         match self.bought.replace(buys) {
             None => Ok(()),
             Some(Bought::Closing) if buys == Bought::Closing => Ok(()),
+            Some(Bought::Leaving) if matches!(request, ShellRequest::Launch { .. }) => Ok(()),
             before => {
                 self.bought = before;
                 Err(refused("what the person did was asked something for already"))
@@ -147,6 +154,14 @@ impl Headless {
     pub fn set_copied(&mut self, parts: Vec<(u32, Arc<[u8]>)>) {
         if let Some(desk) = &mut self.desk {
             desk.copied = parts;
+        }
+    }
+
+    /// Has the acts that go by `serial` come to `outcome` when the app names
+    /// it, once. One that was not let is refused, as windowd does.
+    pub fn let_act(&mut self, serial: u32, outcome: Acted) {
+        if let Some(desk) = &mut self.desk {
+            desk.let_act.insert(serial, outcome);
         }
     }
 
@@ -315,6 +330,10 @@ impl Headless {
             return desk.write_copy(*kind, into);
         }
         desk.asked.push((request.clone(), by_person));
+        if let ShellRequest::Act(serial) = *request {
+            let outcome = desk.let_act.remove(&serial).unwrap_or(Acted::Refused);
+            self.events.push_back(Event::Shell(ShellEvent::Acted { serial, outcome }));
+        }
         Ok(())
     }
 
@@ -407,7 +426,7 @@ fn along(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::{Backdrop, LENGTH_MOST, Layer, ShellKey, ShellKeyKind, ShellKeyPhase};
+    use crate::shell::{Backdrop, How, LENGTH_MOST, Layer, ShellKey, ShellKeyKind, ShellKeyPhase};
     use crate::{Claim, Edge, Placement, Platform, WindowOptions};
 
     fn screen(number: u32, x: i32, scale: u32) -> Screen {
@@ -436,6 +455,7 @@ mod tests {
             backdrop: Backdrop::None,
             dismiss: true,
             lent: false,
+            unshared: false,
         }
     }
 
@@ -624,6 +644,30 @@ mod tests {
         }
         platform.tell_desktop(ShellEvent::Key(key));
         assert!(asks(&mut platform, ShellRequest::Clear), "another act");
+        // The gear of a picture's bar leaves the marking and starts Settings.
+        platform.tell_desktop(ShellEvent::Key(key));
+        let starts = || ShellRequest::Launch {
+            token: 1,
+            launcher: "settings".to_owned(),
+            task: None,
+            folder: None,
+            how: How::Person,
+        };
+        let asked = [ShellRequest::LeaveShot, ShellRequest::Clear, starts(), starts()];
+        let let_in = asked.map(|request| asks(&mut platform, request));
+        assert_eq!(let_in, [true, false, true, false]);
+    }
+
+    #[test]
+    fn a_serial_for_a_client_s_acts_is_good_once_and_only_where_it_was_given() {
+        let mut platform = Headless::desktop(Vec::new());
+        platform.events();
+        platform.let_act(7, Acted::Yours);
+        for (serial, outcome) in [(8, Acted::Refused), (7, Acted::Yours), (7, Acted::Refused)] {
+            platform.ask_shell(&ShellRequest::Act(serial), false).unwrap();
+            let acted = Event::Shell(ShellEvent::Acted { serial, outcome });
+            assert_eq!(platform.events(), [acted]);
+        }
     }
 
     #[test]

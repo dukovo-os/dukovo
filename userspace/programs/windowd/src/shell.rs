@@ -108,6 +108,7 @@ use crate::access;
 use crate::activation::Forward;
 use crate::answers::Answers;
 use crate::appearance::{self, Appearance};
+use crate::capture::{self, Captures};
 use crate::cards::Cards;
 use crate::clients::{self, Kind, Peer};
 use crate::clipboard::Clipboard;
@@ -121,17 +122,21 @@ use crate::global_shortcuts::{self, Shortcuts};
 use crate::keys;
 use crate::manager::Asked;
 use crate::numbers::{self, Numbers};
+use crate::permissions::{self, Permissions};
 use crate::places::{self, Key, Places};
 use crate::power::{self, Power};
+use crate::presses::Acts;
 use crate::reader::{self, Reader};
 use crate::screen_picture;
 use crate::session_protocol::Sessions;
 use crate::settings::{Choice, TitleBars};
 use crate::shake::Shaken;
+use crate::shell_protocol::serials::Spent;
 use crate::shell_protocol::{self, Desktopd};
 use crate::shm::Files;
 use crate::stamps::Stamps;
 use crate::stuck::Stuck;
+use crate::tabs_protocol;
 use crate::taskbar_protocol;
 use crate::tearing;
 #[cfg(feature = "test-input")]
@@ -198,6 +203,7 @@ pub struct Shell {
     /// Kept for as long as programs may ask for a part of a title bar,
     /// and name their windows.
     _title_bars: GlobalId,
+    _tabs: GlobalId,
     _session: GlobalId,
     /// Kept for as long as programs may say what their windows hold,
     /// and the desktop's screen reader may hear it.
@@ -213,6 +219,9 @@ pub struct Shell {
     /// must arrive.
     _frame_clocks: GlobalId,
     _global_shortcuts: GlobalId,
+    _permissions: GlobalId,
+    /// Kept for as long as apps may capture a screen or a window.
+    _capture: GlobalId,
     /// Kept for as long as actionsd may have the person asked.
     _consent: GlobalId,
     /// Kept for as long as desktopd may put its panels on the screens.
@@ -226,7 +235,7 @@ pub struct Shell {
     #[cfg(feature = "test-input")]
     _test_input: GlobalId,
     /// Where events of windowd's own protocols are sent from.
-    display: DisplayHandle,
+    pub display: DisplayHandle,
     popups: PopupManager,
     /// The popups that have the keyboard and the pointer, with the
     /// surface of the window they are of.
@@ -238,6 +247,8 @@ pub struct Shell {
     waiting: Vec<Window>,
     /// The window the person works in: the one with the keyboard.
     active: Option<Window>,
+    /// Where on the desktop the keyboard on the screen is, while it shows.
+    keyboard_cover: Option<Rectangle<i32, Logical>>,
     /// The one seat: every keyboard and pointer of the machine.
     pub seat: Seat<Shell>,
     /// The windows a program has drawn, and the screens.
@@ -302,17 +313,32 @@ pub struct Shell {
     pub drives: Drives,
     /// The cards the person is asked with (ADR 1048).
     pub cards: Cards,
+    /// Whether the person went to a window or another desktop, until the
+    /// desktop takes the keyboard off a card for it.
+    pub went_elsewhere: bool,
     /// The shortcuts that work from anywhere.
     pub shortcuts: Shortcuts,
+    /// What apps may while they run, and the questions for it.
+    pub permissions: Permissions,
+    /// What apps capture.
+    pub captures: Captures,
     /// Which shells the Enter the person pressed went to.
     pub typed: Typed,
     /// What finds the window that a process shows itself in.
     pub finder: Finder,
+    /// What the person did by no event, as with the screen reader, that led
+    /// to an administrator's work already.
+    pub led_to_work: Spent,
+    /// In which windows they did what may lead to one, and what ended the
+    /// leases of the pages in them.
+    pub acts: Acts,
     /// Which programs answer windowd.
     pub answers: Answers,
     /// The programs the person ended because they did not answer, until the
     /// session has them ended.
     pub ends: Vec<Stuck>,
+    /// The paused programs that the person chose to have go on.
+    pub go_ons: Vec<Stuck>,
     /// What changed.
     pub changed: Changed,
     /// The lock lights the keyboards are to show, when they changed.
@@ -352,6 +378,7 @@ impl Shell {
             given_keys: GivenKeys::offer(display),
             _constraints: constraints::offer(display),
             _title_bars: titlebar::offer(display),
+            _tabs: tabs_protocol::offer(display),
             _session: places::offer(display),
             _accessibility: access::offer(display),
             _reader: reader::offer(display),
@@ -360,6 +387,8 @@ impl Shell {
             _screen_numbers: numbers::offer(display),
             _frame_clocks: frame_clock::offer(display),
             _global_shortcuts: global_shortcuts::offer(display),
+            _permissions: permissions::offer(display),
+            _capture: capture::offer(display),
             _consent: consent::offer(display),
             _shell: shell_protocol::offer(display),
             _app_actions: consent::wanted::offer(display),
@@ -386,15 +415,21 @@ impl Shell {
             desktopd: Desktopd::new(display),
             drives: Drives::default(),
             cards: Cards::new(0),
+            went_elsewhere: false,
             shortcuts: Shortcuts::new(display, keys::typing(keymap::DEFAULT)),
+            permissions: Permissions::new(display),
+            captures: Captures::new(display),
             typed: Typed::new(display),
             finder: Finder::default(),
+            led_to_work: Spent::default(),
+            acts: Acts::default(),
             display: display.clone(),
             popups: PopupManager::default(),
             grabbed: None,
             suspended: false,
             waiting: Vec::new(),
             active: None,
+            keyboard_cover: None,
             seat,
             windows: Windows::default(),
             asked: Vec::new(),
@@ -406,6 +441,7 @@ impl Shell {
             shook: None,
             answers: Answers::default(),
             ends: Vec::new(),
+            go_ons: Vec::new(),
             picture_asked: None,
             changed: Changed::default(),
             lights: None,
@@ -453,6 +489,15 @@ impl Shell {
         self.windows.of_surface(surface).or_else(|| self.waiting.iter().find(waits)).cloned()
     }
 
+    /// The window that what `surface` shows is in: its own, that which it is a
+    /// part of, or the one whose menu or list it is.
+    pub fn window_around(&self, surface: &WlSurface) -> Option<Window> {
+        let root = root_of(surface);
+        let above = self.popups.find_popup(&root);
+        let root = above.map_or(Some(root), |popup| find_popup_root_surface(&popup).ok())?;
+        self.window_with(&root)
+    }
+
     /// The window `toplevel` is the protocol's object of, drawn or not
     /// yet.
     pub fn window_of_toplevel(&self, toplevel: &XdgToplevel) -> Option<Window> {
@@ -463,7 +508,8 @@ impl Shell {
     /// program if the program asks and the person's settings let its
     /// application, and windowd's whole otherwise. An elevated
     /// program's is always windowd's whole: what says that the window
-    /// is elevated is drawn where no program draws (ADR 0843). A
+    /// is elevated is drawn where no program draws (ADR 0843). So is that
+    /// of a frame with a bar of tabs. A
     /// program that has that to hear is told, and asked to draw the
     /// window so: with the bar's rows more or fewer of its own, for the
     /// same frame.
@@ -471,8 +517,10 @@ impl Shell {
         let Some(toplevel) = window.toplevel().filter(|toplevel| toplevel.alive()) else { return };
         let theme = *self.windows.theme();
         let tone = Tone::of(self.windows.dress());
+        let lets = !elevated(window)
+            && !self.has_tab_bar(window)
+            && self.title_bars.lets(&app_of(toplevel));
         let mut bar = TitleBar::of(window);
-        let lets = !elevated(window) && self.title_bars.lets(&app_of(toplevel));
         let shared = bar.asked() && lets;
         let wanted = if shared { Bar::Shared } else { Bar::Full };
         if !bar.owes(&theme, wanted, tone) {
@@ -508,9 +556,42 @@ impl Shell {
     /// Keeps `window` above the other windows, or not, as the person
     /// asks, and tells a program that hears it.
     pub fn keep_above(&mut self, window: &Window, above: bool) {
-        TitleBar::of(window).keep_above(&self.display, above);
+        self.keep_frame_above(window, above);
         self.windows.restack();
         self.changed.windows = true;
+    }
+
+    /// Every tab of a frame is kept on top, or none is.
+    fn keep_frame_above(&self, window: &Window, above: bool) {
+        for tab in self.windows.tabs_of(window) {
+            TitleBar::of(tab).keep_above(&self.display, above);
+        }
+    }
+
+    /// The keyboard on the screen lies over `cover` of the desktop, or does
+    /// not show. Nothing a program sends comes here.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the keyboard on the screen calls it"))]
+    pub fn set_keyboard_cover(&mut self, cover: Option<Rectangle<i32, Logical>>) {
+        self.keyboard_cover = cover;
+        self.windows.set_keyboard(cover);
+        self.changed.windows = true;
+    }
+
+    /// Tells each window what of it the keyboard on the screen covers. Only
+    /// the window the person works in is told of any: what another hears
+    /// would tell its program where on the screen it is.
+    fn say_covered(&self) {
+        for window in self.windows.all() {
+            let framed =
+                self.windows.framed(window).filter(|_| self.active.as_ref() == Some(window));
+            let covered = self.keyboard_cover.zip(framed).and_then(|(cover, framed)| {
+                let own = Rectangle::new(framed.geometry_at(), window.geometry().size);
+                let over = own.intersection(cover).filter(|over| !over.is_empty())?;
+                let from = over.loc - own.loc;
+                Some([from.x, from.y, over.size.w, over.size.h])
+            });
+            TitleBar::of(window).say_covered(&self.display, covered.unwrap_or_default());
+        }
     }
 
     /// Where the title of `window` lies from its corner, if that opens
@@ -663,10 +744,27 @@ impl Shell {
         self.work_in(window);
     }
 
+    /// The program of `surface` is told of a move of the pointer over it, and
+    /// asked now and then whether it hears that.
+    pub fn moved_over(&mut self, surface: &WlSurface) {
+        if !self.answers.moved(surface) {
+            return;
+        }
+        let program = surface.client().map(|client| client.id());
+        let its = |top: &ToplevelSurface| top.wl_surface().client().map(|its| its.id()) == program;
+        if let Some(toplevel) = self.toplevels().into_iter().find(its) {
+            self.answers.ask(&toplevel);
+        }
+    }
+
     /// Has `window` be the one the person works in, as [`Shell::focus`]
     /// does, but leaves the keyboard with a panel of the desktop's that
     /// has it: `window` has it once the panel does no more.
-    fn work_in(&mut self, window: Option<&Window>) {
+    pub fn work_in(&mut self, window: Option<&Window>) {
+        // The frame it is a tab of shows it, and not another in its place.
+        if let Some(window) = window {
+            self.turn_to_tab(window);
+        }
         let keys = window.map(|window| self.windows.keys_for(window));
         let window = keys.as_ref();
         let panel = self.panel_with_keys().cloned();
@@ -712,6 +810,11 @@ impl Shell {
         if self.grabbed.as_ref().is_some_and(|(of, _)| of == root) {
             self.end_popups_but(None);
         }
+    }
+
+    /// Whether a popup that the person opened, as a menu, waits for them.
+    pub fn has_popups(&self) -> bool {
+        self.grabbed.as_ref().is_some_and(|(_, grab)| !grab.has_ended())
     }
 
     /// As [`Shell::end_popups`], where `keep` is the surface of a window
@@ -810,8 +913,11 @@ impl Shell {
     /// Where `popup`, which its positioner places as `positioner` has
     /// it, goes: as the positioner asks, flipped, slid or resized as
     /// it lets, to lie in the work area of the screen most of its window
-    /// is on, or of its panel's. The place is from its parent's corner, as the program reckons it. A
-    /// popup of a window that has not shown yet goes as asked.
+    /// is on, or of its panel's. The place is from its parent's corner, as the
+    /// program reckons it. A popup of a window that has not shown yet goes as
+    /// asked. One of the window the person works in is clear of the keyboard on
+    /// the screen; that of another would tell its program where the keyboard
+    /// is.
     fn place_popup(
         &self,
         popup: &PopupSurface,
@@ -829,7 +935,10 @@ impl Shell {
             // One of a full-screen window may lie over the panels, as
             // its window does.
             let full = framed.fills() == Fills::Screen;
-            let area = if full { on.1 } else { self.windows.work_of(&on) };
+            let mut area = if full { on.1 } else { self.windows.work_of(&on) };
+            if self.active.as_ref() == Some(window) {
+                area = self.windows.clear_of_keyboard(area);
+            }
             Some((framed.geometry_at(), area))
         });
         let Some((corner, mut area)) = held else { return positioner.get_geometry() };
@@ -873,6 +982,7 @@ impl Shell {
     /// another screen.
     pub fn change_desks(&mut self, screen: &str, change: Desk, along: Option<&Window>) {
         if self.turn_desks(screen, change, along) {
+            self.went_elsewhere = true;
             let last = self.windows.last_used_on(screen);
             let still = self.active.clone().filter(|window| self.windows.showing(window));
             self.focus(last.or(still).as_ref());
@@ -935,16 +1045,22 @@ impl Shell {
             // The program draws its first frame for the screen the
             // window shows on: the one it was on, for a window that is
             // known again, as large and of the shape it was.
-            let bar = TitleBar::of(&self.waiting[at]).told();
+            let window = self.waiting[at].clone();
+            self.settle_bar(&window);
+            let bar = TitleBar::of(&window).told();
             let pointer = self.pointer_at();
-            let on = match self.before(&self.waiting[at]) {
-                Some((place, back)) => {
+            let before = self.before(&window);
+            let place = before.as_ref().map(|(place, _)| place);
+            let as_tab = self.ask_as_tab(&window, &toplevel, place, bar);
+            let on = match (as_tab, before) {
+                (Some(on), _) => on,
+                (None, Some((place, back))) => {
                     let known = Known { place: &place, back };
                     let has_parent = self.parent_of(&toplevel).is_some();
                     let shape = Windows::shape_of(&self.waiting[at], has_parent);
                     self.windows.ask_as_before(&toplevel, known, pointer, shape, bar)
                 }
-                None => {
+                (None, None) => {
                     let room = self.windows.room(pointer, bar);
                     toplevel.with_pending_state(|state| state.bounds = Some(room));
                     pointer
@@ -976,21 +1092,25 @@ impl Shell {
             }
         }
         self.windows.show(window.clone(), self.pointer_at(), known, parent);
+        let in_front = self.show_as_tab(&window, known).unwrap_or(true);
         // A window that is put back where the person is not, or
         // minimized, leaves the keyboard where it is, and so does one
         // that is kept above while the person works in another. One that no
         // input of theirs asked for shows behind theirs, and so does the
         // first of a program that is not to come up, unless the person asked
-        // for it since.
+        // for it since. While a card has the keyboard every other does: the
+        // window that had it has it back.
         let asked = self.first_shows(&window);
         let behind = match (self.waits_there(&window), asked) {
+            _ if self.cards.takes_keys() && self.active.is_some() => true,
             (Some(waits), _) => waits,
             (None, Some(asked)) => asked == Forward::Behind,
             (None, None) => self.is_of_quiet(&window) && !self.windows.is_of_used(&window),
         };
         if behind {
             self.keep_in_front();
-        } else if self.windows.showing(&window)
+        } else if in_front
+            && self.windows.frame_shows(&window)
             && self.windows.takes_keys_as_it_shows(&window, self.active.as_ref())
         {
             // A menu of the desktop's that the person types in, or just
@@ -1030,6 +1150,7 @@ impl Shell {
         self.windows.refresh();
         self.refresh_panels();
         self.settle_popups();
+        self.say_covered();
         if self.active.as_ref().is_some_and(|active| self.windows.framed(active).is_none()) {
             self.active = None;
         }
@@ -1064,7 +1185,8 @@ impl Shell {
 
     /// The windows that show on `screen`, each once: on the first of
     /// the screens it is on, or for one that only a view of the desktop's
-    /// shows, on its own.
+    /// shows, on its own. So is a tab that has yet to draw itself as its
+    /// frame is by now, though it does not show.
     fn windows_on<'a>(&'a self, screen: &'a Output) -> impl Iterator<Item = &'a Window> {
         let space = &self.windows.space;
         let first = move |window: &&Window| {
@@ -1073,7 +1195,7 @@ impl Shell {
         let viewed = self.windows.opened().iter().filter(move |framed| {
             framed.screen() == screen.name()
                 && space.element_location(&framed.window).is_none()
-                && self.windows.in_a_view(framed)
+                && (self.windows.in_a_view(framed) || framed.catches_up())
         });
         space.elements().filter(first).chain(viewed.map(|framed| &framed.window))
     }
@@ -1244,6 +1366,9 @@ impl CompositorHandler for Shell {
         if let Some(window) = self.window_of(surface) {
             window.on_commit();
             self.windows.committed(&window);
+            if let Some(own) = window.wl_surface() {
+                self.captures.committed(&own.id());
+            }
         }
         self.show(surface);
         self.panel_committed(surface);
@@ -1252,6 +1377,8 @@ impl CompositorHandler for Shell {
                 self.windows.reshape(&window);
             }
             if applied.above {
+                let above = TitleBar::of(&window).above();
+                self.keep_frame_above(&window, above);
                 self.windows.restack();
             }
         }
@@ -1298,7 +1425,9 @@ impl XdgShellHandler for Shell {
         let Some(window) = self.window(&surface) else { return };
         // The window it was a dialog of has the keyboard again, if it
         // had it.
+        // Else the tab that shows in its place has.
         let parent = self.windows.parent(&window).cloned();
+        let parent = parent.or_else(|| self.next_tab(&window));
         self.windows.gone(&window);
         if self.active.as_ref() == Some(&window) {
             self.active = None;
@@ -1321,6 +1450,8 @@ impl XdgShellHandler for Shell {
         self.desktopd.owners_changed();
         if let Some(window) = self.window_with(surface.wl_surface()) {
             self.settle_bar(&window);
+            // It may go no longer with the tabs of its frame.
+            self.changed.windows = true;
         }
     }
 

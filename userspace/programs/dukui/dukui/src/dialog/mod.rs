@@ -28,6 +28,7 @@ use std::rc::Rc;
 
 use crate::SetsValue;
 use crate::command::{AnyCommand, Commands, Uses, label_message};
+use crate::controls::look::Emphasis;
 use crate::controls::{button, text, toggle};
 use crate::element::{Act, Element, IntoElement};
 use crate::layout::{Arrangement, Length, Space, arrange};
@@ -54,20 +55,21 @@ struct Choice<C> {
     /// What it does cannot be taken back, as its command or
     /// `.destructive()` says.
     destructive: bool,
-    /// Makes the button, the default one or not.
+    /// Makes the button.
     make: MakesButton<C>,
 }
 
-/// Makes a button, the default one or not.
-type MakesButton<C> = Rc<dyn Fn(bool) -> Element<C>>;
+/// Makes a button that stands out as it is told to.
+type MakesButton<C> = Rc<dyn Fn(Emphasis) -> Element<C>>;
 
 /// A dialog or a task dialog, as `dialog(element)` and `task_dialog(text)`
 /// make it. `C` is the commands of the component whose view holds it.
 pub struct Dialog<C> {
-    icon: Option<&'static str>,
+    picture: Option<Element<C>>,
     main: Option<Text>,
     task: bool,
     content: Option<Text>,
+    filled_in_strong: bool,
     body: Option<Element<C>>,
     buttons: Vec<Choice<C>>,
     links: Vec<Element<C>>,
@@ -103,10 +105,11 @@ pub fn task_dialog<C>(main_instruction: impl Into<Text>) -> Dialog<C> {
 impl<C> Dialog<C> {
     fn empty() -> Dialog<C> {
         Dialog {
-            icon: None,
+            picture: None,
             main: None,
             task: false,
             content: None,
+            filled_in_strong: false,
             body: None,
             buttons: Vec::new(),
             links: Vec::new(),
@@ -132,9 +135,13 @@ impl<C> Dialog<C> {
     {
         let held: Rc<dyn AnyCommand> = Rc::new(command.clone());
         let act = Act::new(Rc::clone(&held), C::route());
-        let make: MakesButton<C> = Rc::new(move |primary| {
+        let make: MakesButton<C> = Rc::new(move |emphasis| {
             let made = button::<C, G>(command.clone());
-            if primary { made.primary().into_element() } else { made.into_element() }
+            match emphasis {
+                Emphasis::Primary => made.primary().into_element(),
+                Emphasis::Destructive => made.destructive().into_element(),
+                Emphasis::Plain | Emphasis::Prominent | Emphasis::Warning => made.into_element(),
+            }
         });
         self.push(held, act, make);
         self
@@ -151,7 +158,7 @@ impl<C> Dialog<C> {
         let held: Rc<dyn AnyCommand> = Rc::new(command);
         let act = Act::new(Rc::clone(&held), C::route());
         let (words, press) = (words.into(), Press::Act(act.clone()));
-        let make = move |primary| parts::own_button(words.clone(), press.clone(), primary);
+        let make = move |emphasis| parts::own_button(words.clone(), press.clone(), emphasis);
         self.push(held, act, Rc::new(make));
         self
     }
@@ -162,7 +169,8 @@ impl<C> Dialog<C> {
     }
 
     /// Marks the button added last as one for what cannot be taken back, as
-    /// `destructive` marks a command: it is never the default button.
+    /// `destructive` marks a command: it is red, and never the default
+    /// button.
     #[must_use]
     pub fn destructive(mut self) -> Dialog<C> {
         match self.buttons.last_mut() {
@@ -229,8 +237,16 @@ impl<C> Dialog<C> {
     /// by its name in the system's set of icons. The words say it too, so a
     /// screen reader passes over it.
     #[must_use]
-    pub fn icon(mut self, name: &'static str) -> Dialog<C> {
-        self.icon = Some(name);
+    pub fn icon(self, name: &'static str) -> Dialog<C> {
+        self.picture(crate::icon::decorative(name))
+    }
+
+    /// The picture at the start of the dialog where it is none of the
+    /// system's icons, such as that of the app that a question is about. It
+    /// is as large as an icon there.
+    #[must_use]
+    pub fn picture(mut self, picture: impl IntoElement<C>) -> Dialog<C> {
+        self.picture = Some(picture.into_element());
         self
     }
 
@@ -238,6 +254,14 @@ impl<C> Dialog<C> {
     #[must_use]
     pub fn content(mut self, words: impl Into<Text>) -> Dialog<C> {
         self.content = Some(words.into());
+        self
+    }
+
+    /// Draws what the content is filled in with in bold, as the names that a
+    /// person checks before they answer.
+    #[must_use]
+    pub fn filled_in_strong(mut self) -> Dialog<C> {
+        self.filled_in_strong = true;
         self
     }
 
@@ -313,13 +337,18 @@ impl<C> Dialog<C> {
         let mut buttons: Vec<Element<C>> = Vec::new();
         for index in &order.listed {
             let choice = &self.buttons[*index];
-            buttons.push((choice.make)(order.default == Default::Button(*index)));
+            let emphasis = match order.default {
+                _ if choice.destructive => Emphasis::Destructive,
+                Default::Button(default) if default == *index => Emphasis::Primary,
+                _ => Emphasis::Plain,
+            };
+            buttons.push((choice.make)(emphasis));
         }
         if let Some(cancel) = &own_cancel {
             buttons.push(parts::own_button(
                 self.cancel_words.unwrap_or_else(|| Text::message("dukui-dialog-cancel")),
                 Press::Act(cancel.clone()),
-                order.default == Default::Cancel,
+                if order.default == Default::Cancel { Emphasis::Primary } else { Emphasis::Plain },
             ));
         }
         let (enter, in_row) = match order.default {
@@ -337,7 +366,9 @@ impl<C> Dialog<C> {
             shown.push(text(main).heading().into_element());
         }
         if let Some(content) = self.content {
-            shown.push(text(content).into_element());
+            let words = text(content);
+            let words = if self.filled_in_strong { words.filled_in_strong() } else { words };
+            shown.push(words.into_element());
         }
         shown.extend(self.body);
         shown.extend(self.links);
@@ -349,8 +380,8 @@ impl<C> Dialog<C> {
                 false,
             ));
         }
-        if let Some(icon) = self.icon {
-            shown = vec![parts::beside_icon(icon, shown)];
+        if let Some(picture) = self.picture {
+            shown = vec![parts::beside_picture(picture, shown)];
         }
         let mut foot = vec![arrange(Arrangement::ButtonRow, buttons).width(Length::Fill)];
         if let Some(footer) = self.footer {
@@ -447,12 +478,12 @@ pub(crate) fn order(buttons: impl Iterator<Item = (bool, bool)>, has_cancel: boo
 
 /// The question a command marked `confirm` asks: a task dialog whose main
 /// instruction is the message's `.confirm` attribute, a button named for
-/// what the command does, and Cancel as the default button, so a stray
-/// Enter never runs it (section 9.1).
-pub(crate) fn confirm_open(question: Text, command: &dyn AnyCommand) -> Open {
-    let yes = parts::own_button::<()>(label_message(command), Press::Confirm(true), false);
-    let no =
-        parts::own_button::<()>(Text::message("dukui-dialog-cancel"), Press::Confirm(false), true);
+/// what the command does, which stands out by `emphasis`, and Cancel as the
+/// default button, so a stray Enter never runs it (section 9.1).
+pub(crate) fn confirm_open(question: Text, command: &dyn AnyCommand, emphasis: Emphasis) -> Open {
+    let yes = parts::own_button::<()>(label_message(command), Press::Confirm(true), emphasis);
+    let cancel = Text::message("dukui-dialog-cancel");
+    let no = parts::own_button::<()>(cancel, Press::Confirm(false), Emphasis::Primary);
     let name = Some(question.clone());
     let shown: Vec<Element<()>> = vec![text(question).heading().into_element()];
     let foot = vec![arrange(Arrangement::ButtonRow, vec![yes, no]).width(Length::Fill)];

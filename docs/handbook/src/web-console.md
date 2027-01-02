@@ -1736,9 +1736,11 @@ tasks.
 containers and works on them. It does what `containers` does (see
 [Containers](containers.md) and containers(1)), so every button has its
 command and its `curl` line and Ansible task (see "Showing the command").
-Podman must be installed for everyone, and allowed to run with your access,
-which only the machine's own console can do: until then the page says so, with
-[CTR-101](../../errors/CTR-101.md) or [CTR-102](../../errors/CTR-102.md). The
+Podman must be installed for everyone, and allowed to run with your access.
+Until then the page says so, with [CTR-101](../../errors/CTR-101.md) or
+[CTR-102](../../errors/CTR-102.md). For CTR-102, press **Allow Podman…** (see
+[Allowing an app](#allowing-an-app)): under **Yours** it is for you, and under
+**The machine's**, which only an administrator sees, for root. The
 list is at `/containers`, and a container's page at
 `/containers/yours/NAME` or `/containers/machine/NAME`.
 
@@ -3440,7 +3442,8 @@ The facts, each only when there is something to say:
 | Service | Each service the app runs, as a link to its page, with its state and whether it starts at boot |
 | Runs as | The accounts its services run as |
 | Websites, Databases | For nginx and for PostgreSQL: how many there are, with **Manage**, which opens the page that lists them (see "Websites" and "Databases"). An administrator reads the count of databases; anyone else has **Manage** alone |
-| May use | What the app is allowed to use, a line for each thing, and **nothing else** |
+| May use | What the app is allowed to use, a line for each thing, access to all that you can reach among them, and **nothing else** |
+| Permissions | Each permission that whoever runs the app is asked for, on first use or with a warning, what they said and when, with **Allow…** or **Take away** (see "Allowing an app") |
 | Provides, Uses | What it offers other apps, and what it asks of them |
 | Used by | The apps that use it, or **Nothing installed uses it.** |
 | Data | Where its settings and data are, under `/shared/services/ID/ACCOUNT` |
@@ -3533,6 +3536,35 @@ app's page is a page of its own there, and the list is not drawn beside it as it
 is on a wide window. The banner comes first, then the facts one to a row, then
 the versions, and the buttons one to a row and as wide as the page, 44 pixels
 tall at least.
+
+### Allowing an app
+
+Some apps ask before they first run, such as Podman and most command-line
+tools of the catalog, which run with everything you can reach. The system asks
+this on the machine's own screen, which a server may not have. The console asks
+it too, so that you can run such an app over SSH.
+
+1. On the app's page, or the Containers page for Podman, press **Allow…**.
+2. Read the question. It names the app and its ID, what it asks in the
+   system's words, for whom, who signed it and how long the answer lasts.
+3. Prove that it is you, with your passkey, the code from your app or your
+   password. This is asked for every yes, also while the console is unlocked.
+4. Run your command again. It did not wait.
+
+**Cancel** changes nothing. Only a lasting yes can be given here, and it gives
+what the app asks for. To give an app less, such as a folder to read only, run
+`bundle grant` at the machine's own screen.
+
+**Take away** needs no proof, as `bundle revoke` needs none, and stops the app
+at once. Root's permissions are for the machine's containers: only an
+administrator changes them, with the console unlocked.
+
+A permission you give here is the same one you would give at the screen. It is
+in the audit log, and you are told of it at your next sign-in. If your account
+has no second step, anyone with your password can say yes here, so add one (see
+"Adding a second step"). API tokens, AI clients and scripts cannot allow an app.
+
+If you have no web console, an administrator can turn it on.
 
 ## Add an app
 

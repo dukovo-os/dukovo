@@ -142,6 +142,9 @@ export async function show(view) {
         app?.focus('hold');
       }
     },
+    reread: () => read(),
+    unlock: unlockFor,
+    run,
     back: () => ask(runWords('rollback', info.name).unlock, async () => (await import('./back.js')).openBack, 'back'),
     remove: () => ask(runWords('remove', info.name).unlock, async () => (await import('./remove.js')).openRemove, 'remove'),
   };

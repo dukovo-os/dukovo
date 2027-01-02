@@ -5,11 +5,11 @@
 //! as they show for what is known.
 
 use dukui::Weight;
+use dukui::format;
 use dukui::icon::decorative;
 use dukui::prelude::*;
 use file_kit::drives::Drive;
 use file_kit::list::Phase;
-use file_kit::names::{self, Units};
 use file_kit::places;
 use file_kit::work::{jobs, words};
 
@@ -67,16 +67,12 @@ fn flat(its: Element<StorageCommand>) -> Element<StorageCommand> {
     its.spacing(BETWEEN).align(Align::Center).padding(BETWEEN)
 }
 
-fn units(storage: &Storage) -> Units {
-    if storage.store.get().files().in_1024s { Units::Binary } else { Units::Thousand }
-}
-
 /// `drive` with its room, the way to what uses it, and its eject.
 fn drive_card(storage: &Storage, drive: &Drive) -> Element<StorageCommand> {
     let leaves = drive.said.name.as_ref().is_some_and(|name| storage.leaving.contains(name));
     let name = text(drive.words()).style(TextStyle::body().weight(Weight::Semibold));
     let head = row![name.single_line().width(Length::Fill), eject(storage, drive, leaves)];
-    let line = drive.line(units(storage));
+    let line = drive.line();
     // Why a drive cannot be used is a sentence of its own.
     let (line, note) = match drive.note() {
         _ if leaves => (text(t!("drive-leaves")).caption().into_element(), None),
@@ -135,7 +131,6 @@ fn eject(storage: &Storage, drive: &Drive, leaves: bool) -> Option<Element<Stora
 /// What the Trash holds and its button.
 fn trash(storage: &Storage) -> Element<StorageCommand> {
     let kept = &storage.kept;
-    let units = units(storage);
     let job = storage.empties();
     let empties = job.is_some() || storage.emptying > 0;
     let line = match (job, storage.trash.phase()) {
@@ -143,14 +138,14 @@ fn trash(storage: &Storage) -> Element<StorageCommand> {
         (None, _) if empties => t!("trash-emptying"),
         (None, Phase::Refused(why)) => words::refused(why, &storage.places()),
         (None, Phase::Reading | Phase::Waiting) if kept.count == 0 => t!("trash-reading"),
-        _ => kept.line(&storage.drives, units),
+        _ => kept.line(&storage.drives),
     };
     let bar = job.map(|job| progress(f64::from(jobs::progress(job).unwrap_or(0.0))));
     let bar = bar.map(|bar| bar.into_element().width(Length::Fill));
     let below = col![text(places::trash()), text(line).caption(), bar].spacing(Space::Tight);
     let below = below.read_as_one().id("storage.trash").width(Length::Fill);
     let icon = if kept.count == 0 { "user-trash" } else { "user-trash-full" };
-    let size = kept.size(units).map(|size| text(size).single_line());
+    let size = kept.size().map(|size| text(size).single_line());
     let act = match (job, storage.trash.phase()) {
         (Some(job), _) => button(StorageCommand::Stop(job.doing.id)),
         (None, Phase::Refused(_)) => button(StorageCommand::Again),
@@ -166,10 +161,9 @@ fn made_again(
     (name, line): (Text, Text),
     bytes: Option<u64>,
     (command, called): (StorageCommand, Text),
-    units: Units,
 ) -> Element<StorageCommand> {
     let below = col![text(name), text(line).caption()].spacing(Space::Tight);
-    let size = bytes.map(|bytes| text(names::size(bytes, units)).single_line());
+    let size = bytes.map(|bytes| text(format::file_size(bytes)).single_line());
     let act = button(command).accessible_name(called).min_width(ACT);
     flat(row![picture(icon, SMALL), below.width(Length::Fill), size, act])
 }
@@ -178,7 +172,7 @@ fn made_again(
 fn pictures(storage: &Storage) -> Element<StorageCommand> {
     let act = (StorageCommand::ClearPictures, t!("keeps-clear-pictures"));
     let words = (t!("keeps-pictures"), t!("keeps-pictures-line"));
-    made_again("image-x-generic", words, storage.pictures, act, units(storage))
+    made_again("image-x-generic", words, storage.pictures, act)
 }
 
 /// The index of the files.
@@ -186,7 +180,7 @@ fn index(storage: &Storage) -> Element<StorageCommand> {
     let act = (StorageCommand::ClearIndex, t!("keeps-clear-index"));
     let words = (t!("keeps-index"), t!("keeps-index-line"));
     let bytes = storage.index.as_ref().map(|index| index.bytes);
-    made_again("edit-find", words, bytes, act, units(storage))
+    made_again("edit-find", words, bytes, act)
 }
 
 /// What is asked; nothing about a drive that is gone by now.
@@ -201,7 +195,7 @@ fn dialog(storage: &Storage, question: &Question) -> Option<Dialog<StorageComman
         }
         Question::TrashOn(name) => {
             let (drive, bytes) = storage.trash_on(name)?;
-            let size = names::size(bytes, units(storage));
+            let size = format::file_size(bytes);
             task_dialog(t!("trash-on-drive", drive = drive.words(), size = size))
                 .icon("user-trash")
                 .content(t!("trash-on-drive-ask"))

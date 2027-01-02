@@ -458,7 +458,9 @@ pub fn shell_events<C: Commands>(make: impl Fn(ShellEvent) -> C + 'static) -> Su
 /// a file in it is written.
 ///
 /// It tells of what happened since the app last read the file or asked
-/// about it, so nothing is missed between the read and the first view.
+/// about it, so nothing is missed between the read and the first view. The
+/// file need not be there yet, and one that went with a folder above it, or
+/// with the drive it is on, is told of again when it is back.
 ///
 /// ```ignore
 /// subscriptions![self.open.as_ref().map(|file| watch(file, ViewerCommand::FileChanged))]

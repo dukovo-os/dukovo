@@ -9,7 +9,8 @@
 //! ([`Inputs`]), and it is good for one [`Use`]: a desktop that goes wrong
 //! and repeats a request raises nothing twice, and none of its timers does.
 //! Closing windows and starting apps alone may repeat, for one press that
-//! asks for several.
+//! asks for several, and the press that ends the marking of a picture may
+//! start what it was for, such as Settings.
 //!
 //! A step of the wheel has no serial. Over a surface of the desktop's it
 //! lets one request alone, to go to another desktop of a screen
@@ -45,6 +46,21 @@ pub enum Use {
     /// the desktop chosen: the serial stays good for starting more of them,
     /// and for nothing else.
     Starting,
+    /// One picture of the screen, or one choice for it: the person's alone,
+    /// so that the serial of what a program that drives the desktop pressed
+    /// is not good for it.
+    Picture,
+    /// The person marks no picture any more, and it is theirs alone too. The
+    /// serial stays good for starting one program, which could not show while
+    /// the screens stand still.
+    LeavingPicture,
+}
+
+impl Use {
+    /// Whether only what the person pressed themselves is good for it.
+    fn is_the_person_s_alone(self) -> bool {
+        matches!(self, Use::Picture | Use::LeavingPicture)
+    }
 }
 
 /// The most programs that one act of the person starts, which is also how
@@ -61,10 +77,15 @@ struct Spending {
 impl Spending {
     /// Whether the serial is good for `what` once more.
     fn again(&mut self, what: Use) -> bool {
+        if self.on == Use::LeavingPicture && what == Use::Starting {
+            // As many as there may be, so that this one is the last.
+            *self = Spending { on: Use::Starting, times: STARTS_MOST };
+            return true;
+        }
         self.times += 1;
         self.on == what
             && match what {
-                Use::Request => false,
+                Use::Request | Use::Picture | Use::LeavingPicture => false,
                 Use::Closing => true,
                 Use::Starting => self.times <= STARTS_MOST,
             }
@@ -95,6 +116,10 @@ impl Spent {
         now_ns: u64,
     ) -> bool {
         let first = Spending { on: what, times: 1 };
+        let event = (serial != ACT).then_some(serial);
+        if what.is_the_person_s_alone() && inputs.is_driven(program, event) {
+            return false;
+        }
         if serial == ACT {
             let Some(act) = inputs.brought_at(program, now_ns) else { return false };
             if let Some((_, was)) = self.act.as_mut().filter(|(at, _)| *at == act) {
@@ -208,5 +233,42 @@ mod tests {
         assert!(take(&inputs, 2_000));
         inputs.brought(&desktop, 3_000);
         assert!(!take(&inputs, 3_001 + PASTE_WINDOW_NS));
+    }
+
+    #[test]
+    fn the_press_that_ends_the_marking_starts_one_program_and_nothing_else() {
+        let (desktop, _) = two();
+        let (mut inputs, mut spent) = (Inputs::default(), Spent::default());
+        inputs.sent(&desktop, 7, true, 1_000);
+        let mut take = |what| spent.take(&inputs, &desktop, 7, what, 1_000);
+        assert!(take(Use::LeavingPicture));
+        assert!(!take(Use::Picture) && !take(Use::Request) && !take(Use::LeavingPicture));
+        assert!(take(Use::Starting));
+        assert!(!take(Use::Starting), "one is what the press was for");
+        inputs.driven = true;
+        inputs.sent(&desktop, 8, true, 1_000);
+        let mut take = |what| spent.take(&inputs, &desktop, 8, what, 1_000);
+        assert!(!take(Use::LeavingPicture), "a program pressed that");
+    }
+
+    #[test]
+    fn what_a_program_that_drives_the_desktop_pressed_is_good_for_all_but_a_picture() {
+        let (desktop, _) = two();
+        let (mut inputs, mut spent) = (Inputs::default(), Spent::default());
+        inputs.driven = true;
+        inputs.sent(&desktop, 7, true, 1_000);
+        inputs.brought(&desktop, 1_000);
+        inputs.driven = false;
+        inputs.sent(&desktop, 8, true, 1_000);
+        for (serial, good) in [(7, false), (ACT, false), (8, true)] {
+            assert_eq!(
+                spent.take(&inputs, &desktop, serial, Use::Picture, 1_000),
+                good,
+                "{serial}"
+            );
+        }
+        assert!(spent.take(&inputs, &desktop, 7, Use::Request, 1_000));
+        inputs.brought(&desktop, 2_000);
+        assert!(spent.take(&inputs, &desktop, ACT, Use::Picture, 2_000));
     }
 }

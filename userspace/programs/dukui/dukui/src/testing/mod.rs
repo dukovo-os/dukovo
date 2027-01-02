@@ -42,9 +42,17 @@
 
 #[cfg(test)]
 mod across_tests;
+mod administrator;
+#[cfg(test)]
+mod administrator_tests;
+#[cfg(test)]
+mod administrators_work_tests;
 mod app;
 #[cfg(test)]
 mod app_host_tests;
+#[cfg(test)]
+mod calling_client_tests;
+mod capture;
 mod chains;
 #[cfg(test)]
 mod chains_tests;
@@ -52,6 +60,8 @@ mod check;
 mod chooser;
 #[cfg(test)]
 mod chooser_tests;
+#[cfg(test)]
+mod client_told_tests;
 mod clipboard;
 mod contrast;
 mod documents;
@@ -68,11 +78,17 @@ mod find_window;
 #[cfg(test)]
 mod find_window_tests;
 #[cfg(test)]
+mod floating_tests;
+#[cfg(test)]
 mod following_tests;
 mod found;
 mod global_shortcuts;
 #[cfg(test)]
 mod glue_tests;
+#[cfg(test)]
+mod help_tests;
+#[cfg(test)]
+mod insets_tests;
 #[cfg(test)]
 mod inspector_tests;
 // The test programs' own, which `dukui-test` draws through: no app's
@@ -126,6 +142,8 @@ mod pan_tests;
 mod permission;
 #[cfg(test)]
 mod permission_tests;
+#[cfg(test)]
+mod permission_wire_tests;
 mod pictures;
 mod popups;
 mod power;
@@ -145,6 +163,8 @@ mod region_tests;
 mod restarted;
 #[cfg(test)]
 mod restore_tests;
+#[cfg(test)]
+mod secret_tests;
 mod server;
 mod service;
 #[cfg(test)]
@@ -157,6 +177,8 @@ mod settings_tests;
 mod shell;
 #[cfg(test)]
 mod shell_tests;
+#[cfg(test)]
+mod showing_tests;
 #[cfg(feature = "preview")]
 mod shown;
 mod sign_in;
@@ -174,6 +196,8 @@ mod subscription_tests;
 mod surface_input_tests;
 #[cfg(test)]
 mod surface_tests;
+#[cfg(test)]
+mod tabs_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -197,7 +221,10 @@ mod windows_tests;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
+pub use administrator::AdministratorQuestion;
+pub(crate) use administrator::Before;
 pub use app::{TestApp, TestWindow, advanced};
+pub use capture::CaptureChoice;
 pub use chains::{ChainMark, ChainRecord, OpenedLink};
 pub use contrast::{assert_shape_shows, assert_words_read};
 pub use dukui_text::Direction;

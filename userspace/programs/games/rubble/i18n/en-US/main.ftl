@@ -454,6 +454,7 @@ builder-rename = Name…
 builder-take-name = Name it
 
 settings-show = Page
+statistics-results = Results
 statistics-show = Page
 statistics-speed = Speed
 statistics-copy-as-text = Copy as text

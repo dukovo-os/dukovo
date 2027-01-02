@@ -94,7 +94,7 @@ fn opened() -> Stage {
 /// The first words of the copies that show, as the reader has them.
 fn rows(stage: &mut Stage) -> Vec<String> {
     stage.app.settle();
-    let names = stage.app.find(Role::Window, "org.dukovo.desktop").items();
+    let names = stage.app.find(Role::Window, "What you copied").items();
     let first = |name: &String| name.split([',', ' ']).next().unwrap_or_default().to_owned();
     names.iter().map(first).collect()
 }
@@ -259,7 +259,7 @@ fn a_search_can_begin_with_p() {
     stage.app.press("Ctrl+A");
     stage.app.press("Delete");
     assert_eq!(rows(&mut stage).len(), 4);
-    let names = stage.app.find(Role::Window, "org.dukovo.desktop").items();
+    let names = stage.app.find(Role::Window, "What you copied").items();
     assert!(names.iter().all(|name| !name.ends_with("pinned")), "{names:?}");
 }
 
@@ -429,4 +429,10 @@ fn ctrl_enter_on_a_copy_without_text_does_nothing() {
     assert!(!stage.asked().iter().any(|asked| matches!(asked, ShellRequest::Paste(_))));
     stage.app.press("Enter");
     assert!(pasted(&mut stage).bytes("image/png").is_some());
+}
+
+#[test]
+fn no_app_that_captures_the_screen_is_given_what_was_copied_before() {
+    let mut stage = opened();
+    assert!(stage.app.panel_is_unshared());
 }

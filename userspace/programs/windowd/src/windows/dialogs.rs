@@ -31,6 +31,10 @@ use window_frame::{Layout, Rect, Shape};
 use super::{Framed, Windows, stuck};
 use crate::picture::Picture;
 
+/// The fewest rows that the keyboard on the screen leaves a dialog or a popup
+/// to lie in: a title and a line, or three rows of a menu.
+const CLEAR_LEAST: i32 = 96;
+
 /// What lies over a window's content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Veil {
@@ -174,20 +178,21 @@ impl Windows {
     }
 
     /// The window `window` is fastened to, and the one that is fastened
-    /// to, and so on: the window that comes forward, moves and
-    /// minimizes for it. A window that is not attached is its own.
+    /// to, and so on, or the tab in front of the frame that is in: the
+    /// window that comes forward, moves and minimizes for it. A window that
+    /// is not attached and alone in its frame is its own.
     pub fn holder(&self, window: &Window) -> Window {
         let mut holder = window.clone();
         while let Some(framed) = self.framed(&holder).filter(|framed| framed.attached()) {
             let Some(parent) = framed.parent.clone() else { break };
             holder = parent;
         }
-        holder
+        self.front_tab(&holder).clone()
     }
 
     /// The first of the windows that `window` is a dialog of, and is a
     /// dialog of, and so on.
-    pub(super) fn root(&self, window: &Window) -> Window {
+    pub fn root(&self, window: &Window) -> Window {
         let mut root = window.clone();
         while let Some(parent) = self.parent(&root) {
             root = parent.clone();
@@ -260,8 +265,39 @@ impl Windows {
         let Some(parent) = dialog.parent.as_ref().and_then(|parent| self.framed(parent)) else {
             return dialog.at;
         };
-        let screen = self.work_under(parent.frame());
+        let screen = self.clear_of_keyboard(self.work_under(parent.frame()));
         attached_corner(parent.at, parent.layout.content, dialog.frame().size, screen)
+    }
+
+    /// The keyboard on the screen lies over `cover` of the desktop, or does
+    /// not show: the attached dialogs go above it, and back once it left.
+    pub fn set_keyboard(&mut self, cover: Option<Rectangle<i32, Logical>>) {
+        if std::mem::replace(&mut self.keyboard, cover) == cover {
+            return;
+        }
+        for index in 0..self.framed.len() {
+            let at = self.attached_at(index);
+            if self.framed[index].layout.shape == Shape::Attached && at != self.framed[index].at {
+                self.framed[index].at = at;
+                self.put(index);
+            }
+        }
+    }
+
+    /// The rows of `area` that the keyboard on the screen leaves free, above
+    /// it or below it, whichever are more; all of `area` where those are too
+    /// few to show anything in.
+    pub fn clear_of_keyboard(&self, area: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+        let over = self.keyboard.and_then(|cover| area.intersection(cover));
+        let Some(over) = over.filter(|over| !over.is_empty()) else { return area };
+        let above = over.loc.y - area.loc.y;
+        let under = over.loc.y + over.size.h;
+        let below = area.loc.y + area.size.h - under;
+        let (top, rows) = if above >= below { (area.loc.y, above) } else { (under, below) };
+        if rows < CLEAR_LEAST {
+            return area;
+        }
+        Rectangle::new((area.loc.x, top).into(), (area.size.w, rows).into())
     }
 
     /// Where the corner of a frame `size` wide and high goes over the
@@ -273,7 +309,8 @@ impl Windows {
         size: (i32, i32),
     ) -> Option<Point<i32, Logical>> {
         let frame = self.framed(parent)?.frame();
-        Some(kept_on(self.work_under(frame), centered(frame, size), size.into()))
+        let work = self.clear_of_keyboard(self.work_under(frame));
+        Some(kept_on(work, centered(frame, size), size.into()))
     }
 
     /// `window` went: its dialogs are dialogs of the window it was a
@@ -301,11 +338,13 @@ impl Windows {
         }
     }
 
-    /// Shows `window` again, with the windows it is a dialog of and
+    /// Shows `window` again, or the tab in front of its frame, with the
+    /// windows it is a dialog of and
     /// their dialogs, each that is minimized where it was, the dialogs
     /// in front of their windows.
     pub(super) fn unminimize_family(&mut self, window: &Window) {
-        for window in self.family_of(&self.root(window)) {
+        let root = self.root(window);
+        for window in self.family_of(self.front_tab(&root)) {
             let Some(index) = self.framed.iter().position(|framed| framed.window == window) else {
                 continue;
             };
@@ -315,9 +354,17 @@ impl Windows {
         }
     }
 
+    /// Whether `window`, or one that comes to the front with it, has the place
+    /// `at` once it shows.
+    pub fn family_covers(&self, window: &Window, at: Point<f64, Logical>) -> bool {
+        let covers = |framed: &Framed| framed.frame().to_f64().contains(at);
+        let family = self.family_of(&self.holder(window));
+        family.iter().filter_map(|window| self.framed(window)).any(covers)
+    }
+
     /// Brings to the front the window `window` is fastened to, and its
     /// dialogs in front of it.
-    pub(super) fn raise_family(&mut self, window: &Window) {
+    pub fn raise_family(&mut self, window: &Window) {
         for window in self.family_of(&self.holder(window)) {
             self.space.raise_element(&window, false);
         }

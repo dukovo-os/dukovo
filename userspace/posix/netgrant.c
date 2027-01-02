@@ -16,11 +16,14 @@
 // discoverd's folder. With `nearby`, the third bundle's, it holds the
 // local right alone, which network.local gives, and sees discoverd's
 // folder and asks it a question (ADR 0338). With `none` it holds no
-// network capability, and cannot make a socket.
+// network capability, and cannot make a socket. With `none apart`, what the
+// first bundle runs, it also finds no process outside its run of the
+// bundle (ADR 1481).
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <radix/radix.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 
@@ -166,6 +169,28 @@ static void none(void) {
 	printf("netgrant: Spark gave it no network\n");
 }
 
+// Looks for the process that started it, which is outside its domain and in
+// its session, in the calls that take a process's number. Only kill says
+// that there is one.
+static void apart(void) {
+	pid_t parent = getppid();
+	CHECK_ERROR(kill(parent, 0), EPERM);
+	CHECK_ERROR(getpgid(parent), ESRCH);
+	CHECK_ERROR(getsid(parent), ESRCH);
+	CHECK_ERROR(getpriority(PRIO_PROCESS, (id_t)parent), ESRCH);
+	CHECK_ERROR(setpriority(PRIO_PROCESS, (id_t)parent, 1), ESRCH);
+	struct rlimit limit;
+	CHECK_ERROR(prlimit(parent, RLIMIT_CORE, NULL, &limit), ESRCH);
+	int ends[2];
+	CHECK(pipe(ends) == 0);
+	CHECK_ERROR(fcntl(ends[0], F_SETOWN, parent), ESRCH);
+	close(ends[0]);
+	close(ends[1]);
+	uint64_t status = radix_process_namespace_of(RADIX_STARTUP_SLOT_PROCESS, (uint64_t)parent,
+			RADIX_NAMESPACE_KIND_NETWORK, RADIX_STARTUP_SLOT_NETWORK);
+	CHECK(status != 0 && radix_kernel_errno(status) == ESRCH);
+}
+
 int main(int argc, char **argv) {
 	check_start("netgrant");
 	if(argc == 2 && strcmp(argv[1], "granted") == 0)
@@ -176,8 +201,12 @@ int main(int argc, char **argv) {
 		RUN(nearby);
 	else if(argc == 2 && strcmp(argv[1], "none") == 0)
 		RUN(none);
-	else
-		check_failed(__FILE__, __LINE__, "its argument is granted, bundle, nearby or none", EINVAL);
+	else if(argc == 3 && strcmp(argv[1], "none") == 0 && strcmp(argv[2], "apart") == 0) {
+		RUN(none);
+		RUN(apart);
+	} else
+		check_failed(__FILE__, __LINE__,
+				"its argument is granted, bundle, nearby, none or none apart", EINVAL);
 	int code = check_end();
 	// The last line, which the boot test waits for, either way.
 	printf("netgrant: done\n");

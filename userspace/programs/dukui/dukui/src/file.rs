@@ -23,6 +23,7 @@
 //! (`job.rs`), and a blocking twin for code already on that pool. Neither
 //! is called from `view` or `run`.
 
+pub(crate) mod administrator;
 mod error;
 mod follow;
 mod handle;
@@ -47,14 +48,19 @@ use std::fmt;
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::hash::{Hash, Hasher};
 use std::io::{self, Write as _};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::UNIX_EPOCH;
 
 use dukui_platform::files::{Written, write_whole, write_whole_unless};
 use file_work::apps::Handed;
+use file_work::write::TEXT_MAX;
 
 use crate::DateTime;
+pub use administrator::{
+    FileCheck, FileMistake, FileSaving, NeverSaved, NotChecked, NotSaved, SavedAsAdministrator,
+};
 pub use dukui_platform::files::FileErrorKind;
 pub use error::FileError;
 pub use handle::{Access, FileHandle};
@@ -70,6 +76,7 @@ pub(crate) use stamp::{KeptStamp, NotReplaced, STAGED, Stamp};
 pub(crate) use system::read_at;
 pub use token::FileToken;
 pub use watch::FileChange;
+pub(crate) use watch::each_notice;
 
 /// Limits how much `read` takes into memory. A larger file is read in parts,
 /// through [`FileRef::open`].
@@ -161,6 +168,9 @@ struct State {
     held: Option<Held>,
     /// What docd gave to read the file itself by, for one that it serves.
     direct: Option<Held>,
+    /// The hash of what the last whole read or write of one that docd has a
+    /// say in the saving of left it with, by which an administrator's save finds it unchanged.
+    read: Option<file_work::write::Hash>,
 }
 
 impl State {
@@ -289,7 +299,7 @@ impl FileRef {
             (Some(seen), _) => Key::File(Known::of(seen.identity)),
             (None, At::Path(path) | At::Under(_, path)) => Key::Path(path.clone()),
         };
-        let state = State { at, seen, changes: 0, held, direct: None };
+        let state = State { at, seen, changes: 0, held, direct: None, read: None };
         FileRef(Arc::new(Inner { key, made: seen, handed, given, state: Mutex::new(state) }))
     }
 
@@ -505,7 +515,17 @@ impl FileRef {
         self.state().seen.map(|seen| seen.identity)
     }
 
-    /// The name to show: the file's own, with no folder before it.
+    /// The name to show, in a title, a tab, a row or a question: the file's
+    /// own, with a small box for each character that turns text around or
+    /// cannot be seen, as [`format::file_name`](crate::format::file_name)
+    /// has it.
+    #[must_use]
+    pub fn shown_name(&self) -> crate::Text {
+        crate::Text::from(crate::format::file_name(&self.name()).into_owned())
+    }
+
+    /// The file's own name as it is, with no folder before it: to work
+    /// with. [`shown_name`](Self::shown_name) is the one to show.
     #[must_use]
     pub fn name(&self) -> String {
         let path = self.path();
@@ -581,6 +601,47 @@ impl FileRef {
         self.read_at_most(READ_MOST)
     }
 
+    /// The bytes of `range` alone, for a file too large to hold and for what
+    /// was added to one: fewer when the file ends before, and none past its
+    /// end.
+    ///
+    /// # Errors
+    ///
+    /// [`FileError`] when the file cannot be read, and of the kind
+    /// [`FileErrorKind::TooLarge`] for a part of over [`READ_MOST`] bytes.
+    pub async fn read_part(&self, range: Range<u64>) -> Result<Vec<u8>, FileError> {
+        let file = self.clone();
+        on_pool(move || file.read_part_blocking(range)).await
+    }
+
+    /// [`FileRef::read_part`], on a thread of the blocking pool.
+    ///
+    /// # Errors
+    ///
+    /// As [`FileRef::read_part`].
+    pub fn read_part_blocking(&self, range: Range<u64>) -> Result<Vec<u8>, FileError> {
+        let file = self.open_for_reading()?;
+        let end = range.end.min(file.metadata()?.len());
+        let length = end.saturating_sub(range.start);
+        let full = || FileError::of(FileErrorKind::TooLarge);
+        let length = usize::try_from(length).ok().filter(|_| length <= READ_MOST);
+        let length = length.ok_or_else(full)?;
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(length).map_err(|_| full())?;
+        bytes.resize(length, 0);
+        let mut read = 0;
+        while read < bytes.len() {
+            match system::read_at(&file, &mut bytes[read..], range.start + read as u64) {
+                Ok(0) => break,
+                Ok(more) => read += more,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        bytes.truncate(read);
+        Ok(bytes)
+    }
+
     /// The whole file, refused past `most` bytes.
     pub(crate) fn read_at_most(&self, most: u64) -> Result<Vec<u8>, FileError> {
         let file = self.open_for_reading()?;
@@ -588,7 +649,13 @@ impl FileRef {
         if size > most {
             return Err(FileError::of(FileErrorKind::TooLarge));
         }
-        read_whole(&file, size, most)
+        let bytes = read_whole(&file, size, most)?;
+        if bytes.len() as u64 <= TEXT_MAX
+            && self.service().is_some_and(|service| service.saves(&self.path()).is_some())
+        {
+            self.state().read = Some(administrator::hash(&bytes));
+        }
+        Ok(bytes)
     }
 
     /// Writes `bytes` as the whole file: a new copy, renamed into its
@@ -615,6 +682,8 @@ impl FileRef {
         // from here on.
         let metadata = fs::metadata(&path)?;
         self.take(&path, &metadata);
+        let mut state = self.state();
+        state.read = state.read.map(|_| administrator::hash(bytes));
         Ok(())
     }
 

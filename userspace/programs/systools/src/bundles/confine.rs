@@ -309,9 +309,20 @@ mod radix {
             result
         }
 
-        fn free(&self) -> Option<u64> {
-            let info = directory::info(&SYS, self.dir).ok()?;
-            Some(info.free.saturating_mul(u64::from(info.block_size)))
+        fn free(&self, wanted: u64) -> Option<u64> {
+            let free = || {
+                let info = directory::info(&SYS, self.dir).ok()?;
+                Some(info.free.saturating_mul(u64::from(info.block_size)))
+            };
+            let now = free()?;
+            if now >= wanted {
+                return Some(now);
+            }
+            // Btrfs gives the room of a removed file back as it next writes
+            // to the disk. The app that a person looked at a moment ago, and
+            // left, lay there unpacked.
+            let _ = directory::sync(&SYS, self.dir);
+            free()
         }
     }
 }

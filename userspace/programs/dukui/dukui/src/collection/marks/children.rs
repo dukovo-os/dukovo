@@ -25,7 +25,7 @@ use super::super::index::{first_of, short};
 use super::super::widget::ListWidget;
 use super::Aids;
 use super::mark::MarkKind;
-use super::parts::{Arrangement, Jump, Part, Pick, group, label, pick};
+use super::parts::{Arrangement, Jump, Jumps, Part, Pick, group, label, pick};
 
 /// The gap between the thumb's label and the bar, in logical pixels.
 const LABEL_GAP: f64 = 6.0;
@@ -48,6 +48,11 @@ const COUNTED: [(u8, &str); 4] = [
 ];
 
 impl ListWidget {
+    /// Where a part leaves what it asks of the list.
+    pub(in crate::collection) fn jumps(&self) -> Jumps {
+        Rc::clone(&self.marks.jumps)
+    }
+
     /// Takes the marks and the sections' names the host read with the
     /// items.
     pub(crate) fn take_aids(&mut self, aids: &Aids) {
@@ -82,6 +87,7 @@ impl ListWidget {
             floating(Part::Label, self.marks.label.clone()),
             floating(Part::Word, self.find.shown()),
             floating(Part::Refusal, self.rename_refusal().cloned()),
+            self.news_button(),
         ];
         parts.into_iter().flatten().collect()
     }
@@ -174,6 +180,7 @@ impl ListWidget {
             let origin = match part {
                 Part::Label => Some(self.label_origin(bounds, size)),
                 Part::Word => Some(word_origin(bounds, size)),
+                Part::News => Some(self.news_origin(bounds, size)),
                 _ => self
                     .rename_field()
                     .and_then(|field| refusal_origin(bounds, cx.place_below(field)?, size)),
@@ -238,6 +245,7 @@ impl ListWidget {
                 self.scroll_to_mark(at);
             }
             Some(Jump::Section(section)) => self.scroll_to_section(section),
+            Some(Jump::News) => self.go_to_news(),
             None => {}
         }
     }

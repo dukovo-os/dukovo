@@ -5,6 +5,7 @@
 //! kernel's report: what its grants are kept against, who answers for it,
 //! and how a card shows it.
 
+use actions::boxes::Boxed;
 use consent::Client;
 use serde::{Deserialize, Serialize};
 
@@ -47,20 +48,24 @@ pub enum Identity {
         /// The process, with which it ends.
         process: u64,
     },
+    /// Whatever runs in this box of the person's: a program in a box can do
+    /// all that another in it can. A box with another folder, another
+    /// program or the internet is another client.
+    Boxed(Boxed),
 }
 
 impl Identity {
     /// Whether it is the same client after its process ended, so that its
     /// grants go into the store.
     pub fn lasts(&self) -> bool {
-        matches!(self, Identity::App(_))
+        matches!(self, Identity::App(_) | Identity::Boxed(_))
     }
 
     /// The process with whose end the client ends, and with it every grant
     /// it has.
     pub fn ends_with(&self) -> Option<u64> {
         match self {
-            Identity::App(_) => None,
+            Identity::App(_) | Identity::Boxed(_) => None,
             Identity::Typed { shell } => Some(*shell),
             Identity::Process { process } | Identity::Plugin { process, .. } => Some(*process),
         }

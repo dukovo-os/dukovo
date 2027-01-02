@@ -1,0 +1,9 @@
+format = 1
+prefix = "bird"
+
+[commands.listen]
+description = "Listens for a while."
+
+[internal.heard]
+args = [{ name = "value", type = "native" }]
+value = "value"

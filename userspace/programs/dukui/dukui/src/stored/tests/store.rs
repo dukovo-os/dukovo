@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 
 use crate::file::tests::Folder;
 use crate::stored::encode::Tree;
-use crate::stored::store::{Encode, FileId, Notice, Store};
+use crate::stored::held;
+use crate::stored::store::{Encode, FileId, Notice, Store, Written};
 use crate::task::{Event, Inbox};
 use crate::{FileErrorKind, Stored};
 
@@ -115,6 +116,54 @@ fn changes_without_a_pause_are_written_every_five_seconds() {
     assert_eq!(at, 5_100);
     assert!(bench.end_write());
     assert_eq!(bench.text(), "size = 50\n");
+}
+
+#[test]
+fn a_file_that_another_program_writes_is_told_at_once_and_one_that_was_not_there_too() {
+    let folder = Folder::new();
+    let mut bench = Bench::new(&folder, "data");
+    fs::create_dir_all(bench.store.folder()).unwrap();
+    bench.store.listen();
+    for size in [3, 4] {
+        // What the listening itself told as it began.
+        std::thread::sleep(Duration::from_millis(300));
+        bench.inbox.take().clear();
+        crate::stored::write(bench.store.folder(), &Named { size }).unwrap();
+        assert!(bench.inbox.wait_until(Instant::now() + Duration::from_secs(10)), "{size}");
+        let told = bench.inbox.take();
+        assert!(told.iter().all(|event| matches!(event, Event::StoredTouched)));
+        bench.store.look();
+        bench.store.turn(0);
+        assert!(bench.inbox.wait_until(Instant::now() + Duration::from_secs(10)));
+        let told =
+            bench.inbox.take().into_iter().any(|event| {
+                matches!(event, Event::Stored { written: Ok(Written::Elsewhere(_)), .. })
+            });
+        assert!(told, "{size}");
+        bench.store.wrote(bench.file, Ok(Written::AsItWas));
+    }
+}
+
+/// [`Prefs`] by the name that the bench keeps them under.
+#[derive(Stored, Clone, Debug, Default, PartialEq)]
+#[stored(name = "prefs")]
+struct Named {
+    size: u16,
+}
+
+#[test]
+fn a_write_waits_for_another_program_s_to_end() {
+    let folder = Folder::new();
+    let mut bench = Bench::new(&folder, "data");
+    let held = held::hold(bench.store.folder()).unwrap();
+    assert!(held.is_some());
+    bench.set(1, 0);
+    bench.store.turn(millis(500));
+    assert!(!bench.inbox.wait_until(Instant::now() + Duration::from_millis(200)));
+    assert_eq!(bench.text(), "");
+    drop(held);
+    assert!(bench.end_write());
+    assert_eq!(bench.text(), "size = 1\n");
 }
 
 #[test]

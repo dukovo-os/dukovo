@@ -34,7 +34,7 @@ pub fn ask(
         .write_all(format!("{line}\n").as_bytes())
         .map_err(|err| format!("actionsd does not take the request: {err}"))?;
     let mut input = BufReader::new(stream);
-    let (mut grants, mut refusals) = (Vec::new(), Vec::new());
+    let (mut grants, mut refusals, mut not_kept) = (Vec::new(), Vec::new(), Vec::new());
     loop {
         let written = match read_reply(&mut input)? {
             Reply::End => break,
@@ -54,7 +54,19 @@ pub fn ask(
                 let state = if on { "on" } else { "off" };
                 writeln!(out, "Clients from outside the desktop: {state}")
             }
+            Reply::Stopped { on: true } => {
+                writeln!(out, "Every AI client is stopped. actions stop off lets them go on.")
+            }
+            Reply::Stopped { on: false } => writeln!(out, "AI clients may go on."),
             Reply::Done { said } => writeln!(out, "{}", printable(&said)),
+            Reply::NotKept { what } => {
+                not_kept.push(what);
+                Ok(())
+            }
+            // Settings reads these, which asks for JSON.
+            reply @ (Reply::Page(_) | Reply::Client(_) | Reply::Did(_)) => {
+                print_json(out, &reply, terminal)
+            }
         };
         if !wrote(written)? {
             return Ok(());
@@ -62,6 +74,14 @@ pub fn ask(
     }
     if *request == Request::List && !json {
         wrote(write!(out, "{}", lists(&grants, &refusals)))?;
+        for what in not_kept {
+            let line = format!(
+                "Taken back, but not on the disk yet, so back again if the desktop starts anew \
+                 before it is: {}",
+                printable(&what)
+            );
+            wrote(writeln!(out, "{line}"))?;
+        }
     }
     Ok(())
 }

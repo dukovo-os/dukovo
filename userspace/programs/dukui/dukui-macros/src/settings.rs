@@ -41,6 +41,26 @@ pub(crate) fn derive(input: &syn::DeriveInput) -> syn::Result<TokenStream> {
     } else {
         quote! { match command { #(#arms)* } }
     };
+    let kept = kept_in_a_file(&input.attrs)?;
+    // Only a file can hold what the commands refuse.
+    let ranged = settings.iter().filter(|setting| kept.is_some() && setting.has_range());
+    let holds = ranged.map(|setting| setting.hold(&group)).collect::<Vec<_>>();
+    let hold = (!holds.is_empty()).then(|| {
+        quote! {
+            fn __hold_to_ranges(&mut self) -> ::std::vec::Vec<&'static str> {
+                let mut out = ::std::vec::Vec::new();
+                #(#holds)*
+                out
+            }
+        }
+    });
+    let file = kept.map(|checked| {
+        quote! {
+            impl ::dukui::__private::folder::SettingsFile for #name {
+                const CHECKED: bool = #checked;
+            }
+        }
+    });
     let unused = (!settings.iter().any(|setting| setting.undo)).then(|| quote! { let _ = cx; });
     let unused = (!settings.is_empty()).then_some(unused).flatten();
 
@@ -52,8 +72,12 @@ pub(crate) fn derive(input: &syn::DeriveInput) -> syn::Result<TokenStream> {
             #(#variants)*
         }
 
+        #file
+
         impl ::dukui::Model for #name {
             type Command = #group;
+
+            #hold
 
             fn run(&mut self, command: #group, cx: &mut ::dukui::ModelCx<#name>) {
                 #unused
@@ -94,6 +118,20 @@ fn named_fields(input: &syn::DeriveInput) -> syn::Result<&Punctuated<syn::Field,
             ),
         )),
     }
+}
+
+/// Whether the `#[stored(..)]` of the type names a file for it, and then
+/// whether it has a `check` as well. What it says is `#[derive(Stored)]`'s to
+/// hold right.
+fn kept_in_a_file(attrs: &[syn::Attribute]) -> syn::Result<Option<bool>> {
+    let (mut named, mut checked) = (false, false);
+    for attr in attrs.iter().filter(|attr| attr.path().is_ident("stored")) {
+        let items =
+            attr.parse_args_with(Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated)?;
+        named |= items.iter().any(|item| item.path().is_ident("name"));
+        checked |= items.iter().any(|item| item.path().is_ident("check"));
+    }
+    Ok(named.then_some(checked))
 }
 
 /// The `prefix` of `#[settings(..)]`, if it names one.
@@ -202,6 +240,24 @@ impl Setting<'_> {
         }
     }
 
+    fn has_range(&self) -> bool {
+        self.command.iter().any(|item| item.path().is_ident("range"))
+    }
+
+    /// Puts the field back to its default if its command would refuse what it
+    /// holds.
+    fn hold(&self, group: &syn::Ident) -> TokenStream {
+        let Setting { ident, ty, variant, .. } = self;
+        let key = kebab(ident.to_string().trim_start_matches("r#"));
+        quote_spanned! { site(&ty)=>
+            let command = #group::#variant(::core::clone::Clone::clone(&self.#ident));
+            if !::dukui::Commands::in_range(&command) {
+                self.#ident = <Self as ::core::default::Default>::default().#ident;
+                out.push(#key);
+            }
+        }
+    }
+
     fn run_arm(&self, group: &syn::Ident) -> TokenStream {
         let Setting { ident, ty, variant, undo, .. } = self;
         if *undo {
@@ -231,6 +287,25 @@ mod tests {
 
     fn error_of(input: &syn::DeriveInput) -> String {
         derive(input).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn a_stored_type_with_a_range_holds_what_was_read_to_it() {
+        let code = expanded(&syn::parse_quote! {
+            #[stored(name = "prefs")]
+            struct Prefs {
+                #[setting(range = 8..=72)]
+                font_size: u16,
+                bold: bool,
+            }
+        });
+        assert!(code.contains("fn__hold_to_ranges(&mutself)"), "{code}");
+        assert!(code.contains("out.push(\"font-size\")"), "{code}");
+        assert!(!code.contains("out.push(\"bold\")"), "{code}");
+        let unkept = expanded(&syn::parse_quote! {
+            struct Prefs { #[setting(range = 8..=72)] font_size: u16 }
+        });
+        assert!(!unkept.contains("__hold_to_ranges"), "{unkept}");
     }
 
     #[test]
@@ -272,6 +347,20 @@ mod tests {
         assert!(code.contains("letbefore=::core::mem::replace(&mutself.width,value);"));
         assert!(code.contains("cx.undo(PageCommand::Width(before));"));
         assert!(code.contains("#[commands(model=Page)]"));
+    }
+
+    #[test]
+    fn a_model_with_a_file_says_so_and_whether_it_checks_its_values() {
+        let code = expanded(&syn::parse_quote! {
+            #[stored(name = "prefs", check = Page::is_sound)]
+            struct Page { width: u16 }
+        });
+        assert!(code.contains("SettingsFileforPage{constCHECKED:bool=true;}"), "{code}");
+        let code = expanded(&syn::parse_quote! {
+            #[stored(version = 2, migrate = Page::from_v1)]
+            struct Page { width: u16 }
+        });
+        assert!(!code.contains("SettingsFile"), "{code}");
     }
 
     #[test]

@@ -465,6 +465,38 @@ fn wrong_tries_are_counted_for_the_account_and_where_they_come_from() {
         state.turn(&with_password, peer, "chase"),
         Some(("chase".into(), "user 1000".into()))
     );
+    // A yes to an app's permission counts as an unlock does; a passkey is
+    // not guessed.
+    let mut state = State::default();
+    let now = Instant::now();
+    state.live.insert(
+        "s1".into(),
+        Live {
+            name: "chase".into(),
+            number: 1000,
+            from: "192.0.2.7".into(),
+            worker: 51,
+            started: now,
+            unlocked: Some(now + Duration::from_secs(60)),
+            needs_step: false,
+        },
+    );
+    let yes = |proof| Console::PermissionGive {
+        session: "s1".into(),
+        allowing: Allowing {
+            machine: false,
+            id: "io.podman.podman".into(),
+            permission: "runs-with-your-access".into(),
+            list: "b5".repeat(32),
+        },
+        proof,
+    };
+    for proof in [Proof::Password(b"x".to_vec()), Proof::Code(b"123456".to_vec())] {
+        assert_eq!(
+            state.turn(&yes(proof), admind(10), "root"),
+            Some(("chase".into(), "web 192.0.2.7".into()))
+        );
+    }
     // Proved by an unlocked session, or asking nothing: no wait.
     assert_eq!(state.turn(&Console::Codes { proof: Vec::new() }, peer, "chase"), None);
     assert_eq!(state.turn(&Console::Steps, peer, "chase"), None);

@@ -35,6 +35,7 @@
 //! render thread's frame timeline beside `plan`.
 
 pub(crate) mod beside;
+mod capture;
 mod chooser;
 #[cfg_attr(not(any(target_os = "linux", target_os = "radix")), path = "host/elsewhere/clock.rs")]
 mod clock;
@@ -47,6 +48,7 @@ mod effects;
 mod emoji;
 pub(crate) mod first;
 mod first_click;
+mod from_settings;
 mod guard;
 #[cfg(test)]
 mod guard_list_tests;
@@ -78,13 +80,14 @@ mod other_way;
 mod palette;
 mod pan;
 mod past;
+mod permissions;
 #[cfg(any(test, feature = "shell"))]
 mod pictures;
 mod plan;
 mod playing;
 mod pointed;
 mod pointer_lock;
-mod popup;
+pub(crate) mod popup;
 mod power;
 mod quit_window;
 mod quitting;
@@ -97,15 +100,21 @@ mod service;
 mod service_tests;
 mod session;
 mod shortcuts;
+mod showing;
 mod sizes;
 mod spots;
+mod strain;
 mod surfaces;
+mod tabs;
 mod taskbar;
 #[cfg(test)]
 mod tests;
 mod text_input;
 mod tips;
 mod title_bar;
+mod verify;
+#[cfg(all(test, feature = "testing"))]
+mod verify_tests;
 mod waits;
 mod windows;
 
@@ -115,17 +124,19 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use dukui_platform::{
-    CursorShape, Event, EventLoop, Hints, Key, Look, Named, Platform, PlatformError, PointerKind,
-    Role, Size, WindowId, WindowOptions, WindowState,
+    Area, CursorShape, Event, EventLoop, Hints, Key, Look, Named, Platform, PlatformError,
+    PointerKind, Role, Size, WindowId, WindowOptions, WindowState,
 };
 use dukui_render::damage::Damage;
 use dukui_render::geometry;
 use dukui_render::scene::Scene;
 
 use self::guard::{By, Guard};
+use crate::CommandState;
 use crate::app;
 #[cfg(feature = "testing")]
 use crate::chain::DialogKind;
+use crate::command::Route;
 use crate::element::{Act, Kind, Node};
 #[cfg(feature = "testing")]
 use crate::feedback::Feedback;
@@ -133,7 +144,7 @@ use crate::ids::InstanceId;
 use crate::inspector::Switches;
 use crate::inspector::record::{SystemValue, Via};
 use crate::keep::Here;
-use crate::launch::single::Serving;
+use crate::launch::single::{Serving, Waiting};
 use crate::layout::Point;
 use crate::log;
 #[cfg(feature = "testing")]
@@ -149,7 +160,6 @@ use crate::window_tree::env::Direction;
 use crate::window_tree::env::{CommandStates, Shared};
 use crate::window_tree::window_mods::WindowMods;
 use crate::window_tree::{NodeRef, WindowTree};
-use crate::{CommandState, Text};
 use plan::Planner;
 use sizes::Sizes;
 
@@ -259,6 +269,8 @@ pub(crate) struct AppHost<P: Platform> {
     unseen: memory::Unseen,
     /// The battery's charge, once the app runs.
     charge: power::ChargeWatch,
+    /// The machine's heat and memory, looked at when the app is awake.
+    strain: strain::Strain,
     /// The machine's network, for the app to hear of.
     network: network::NetworkWatch,
     /// The session's end, and a restart.
@@ -268,8 +280,13 @@ pub(crate) struct AppHost<P: Platform> {
     /// What brings the requests of the launches after this one, and the
     /// service.
     serving: Option<Serving>,
+    /// The launches that end once these windows are closed.
+    waiting: Vec<(Vec<PublicId>, Waiting)>,
     /// The service AI clients use the app through.
     service: service::Service,
+    /// The commands from the app's page in Settings that wait for who takes
+    /// them.
+    wanted: Vec<from_settings::Wanted>,
     /// Who is told of the app's first frame, until it is drawn.
     first: Option<first::First>,
     /// The inspector, while it is open.
@@ -321,10 +338,16 @@ pub(crate) struct WindowHost {
     had_keyboard: bool,
     /// What the press that gives it the keyboard does.
     first_click: FirstClick,
+    /// The page of Help that says what the window does.
+    help: Option<String>,
     /// What it knows of the keyboard, for that press.
     keyboard: first_click::Keyboard,
     /// The window's size class and idiom, which its views and layout read.
     traits: WindowTraits,
+    /// What the window server last said covers the window, in its points.
+    covered: Area,
+    /// The windows it shares a frame with.
+    tabs: tabs::Tabs,
     /// The window's root component.
     root: InstanceId,
     /// What the window is saved as.
@@ -421,6 +444,13 @@ pub(crate) struct WindowHost {
     pictures: Vec<dukui_platform::shell::Pictured>,
     /// The pastes the widgets asked for that are still being read.
     pastes: Vec<effects::Paste>,
+    /// The files being looked at for the widgets that show them.
+    looks: Vec<effects::Look>,
+    /// The files that docd is asked to show in their folders.
+    showing: Vec<showing::Showing>,
+    opening: Vec<showing::Opening>,
+    /// The color from the screen that a widget waits for.
+    color_asked: Option<effects::ColorAsk>,
     /// The drag under way, and the drops waiting for their data.
     drag: drag::Drag,
     /// The pan under way.
@@ -553,8 +583,11 @@ impl WindowHost {
             full_screen: full,
             had_keyboard: false,
             first_click: spec.first_click,
+            help: spec.help.clone(),
             keyboard: first_click::Keyboard::default(),
             traits: WindowTraits::PLAIN,
+            covered: Area::default(),
+            tabs: tabs::Tabs::of(base.tabs.clone()),
             lasting: saving::Lasting::default(),
             here: Here::default(),
             tree,
@@ -596,6 +629,10 @@ impl WindowHost {
             #[cfg(any(test, feature = "shell"))]
             pictures: Vec::new(),
             pastes: Vec::new(),
+            looks: Vec::new(),
+            showing: Vec::new(),
+            opening: Vec::new(),
+            color_asked: None,
             drag: drag::Drag::default(),
             pan: pan::Pan::default(),
             dock: dock::Dock::default(),
@@ -677,11 +714,13 @@ impl WindowHost {
     }
 
     /// Hands the batch about to run what the window received outside
-    /// input: pastes read, drops' data, pictures decoded.
+    /// input: pastes read, files looked at, drops' data, pictures decoded.
     pub(crate) fn before_batch<P: Platform>(&mut self, app: &mut Common<P>) {
         self.keyboard_settled(app);
         if self.open {
             self.deliver_pastes(app);
+            self.deliver_looks(app);
+            self.end_showing(app);
             self.deliver_drops(app);
             self.animate(app);
         }
@@ -733,6 +772,10 @@ impl WindowHost {
     pub(crate) fn end_turn<P: Platform>(&mut self, app: &mut Common<P>, now: u64) {
         self.rename_slow_clicks(now);
         let tipped = self.tip_now(app);
+        // An editor's word has its card once the app has said what it is.
+        if self.answer_about(app) {
+            self.lay_out(app);
+        }
         self.tick_tips(app, tipped);
         self.tick_drag(app, tipped);
         self.tick_touch(app, tipped);
@@ -893,6 +936,8 @@ impl WindowHost {
                 self.text_input(app, event);
             }
             Event::Exported { handle, .. } => self.exported(app, handle),
+            Event::NewTab(_) => app.asks.push(windows::AppAsk::NewTab(self.public)),
+            Event::Tabs { place, .. } => self.tabs.place = place,
             Event::AboutToShow(_) => app.render.note(Note::AboutToShow(self.id)),
             Event::ShowCanceled(_) => app.render.note(Note::ShowCanceled(self.id)),
             Event::Focus { focused: false, .. } => self.keyboard_left(app),
@@ -904,9 +949,13 @@ impl WindowHost {
             | Event::Drag { .. }
             | Event::DragEnded(_)
             | Event::Shortcut(_)
+            | Event::Permission(_)
             | Event::SigningOut { .. }
             | Event::SignOutCanceled { .. }
             | Event::Updated { .. }
+            | Event::Verified { .. }
+            | Event::Capture { .. }
+            | Event::ColorPicked { .. }
             | Event::Power { .. }
             | Event::Sleep
             | Event::Wake
@@ -919,7 +968,8 @@ impl WindowHost {
             | Event::Discarded { .. }
             | Event::Free(_)
             | Event::Placed { .. }
-            | Event::TitlePressed { .. } => {}
+            | Event::TitlePressed { .. }
+            | Event::Covered { .. } => {}
         }
     }
 
@@ -1033,6 +1083,8 @@ impl WindowHost {
     fn retitle<P: Platform>(&mut self, app: &mut Common<P>) {
         let title = match &self.mods.title {
             Some(title) => self.tree.env().text(title),
+            // The app's name says nothing of one panel among many.
+            None if self.panel.is_some() => String::new(),
             None => {
                 app::name_in(&app.shared.translations).unwrap_or_else(|| self.opened_title.clone())
             }
@@ -1068,6 +1120,9 @@ impl WindowHost {
         {
             drag.session = given;
         }
+        app.runtime.drop_verify_asks(self.root);
+        app.runtime.drop_capture_asks(self.root);
+        self.color_asked = None;
         app.runtime.close_root(self.root);
         app.platform.close(self.id);
         app.render.note(Note::Closed(self.id));
@@ -1091,6 +1146,13 @@ impl WindowHost {
         }
         self.edit_rows(app);
         self.open_emoji_asks(app);
+        self.send_verify_asks(app);
+        self.send_capture_asks(app);
+        self.ask_permission(app);
+        if app.runtime.has_plans() {
+            app.runtime.send_plans(app.platform.person_serial());
+        }
+        self.deliver_chosen(app);
     }
 
     /// Has the screen reader say what `cx.announce` was given for the
@@ -1115,12 +1177,10 @@ impl WindowHost {
         app.feedback.extend(feedback);
         #[cfg(not(feature = "testing"))]
         drop(feedback);
-        for link in app.runtime.take_links(self.root) {
-            if !app.platform.open_link(link.as_str()) {
-                let text = Text::message("dukui-link-no-app").arg("site", link.host().to_owned());
-                app.runtime.show_note(self.root, text);
-            }
+        for (link, by) in app.runtime.take_links(self.root) {
+            self.open_outside(app, link, &by);
         }
+        self.show_in_folders(app);
         self.say_announced(app);
         let by_client = app.client_ran > had;
         let bar_changed = self.take_bar(app);
@@ -1180,11 +1240,19 @@ impl WindowHost {
     ) -> Vec<(Act, CommandState)> {
         let mut held = Vec::new();
         held_commands(view, &mut Vec::new(), &mut held);
+        let mut standards = Vec::new();
+        held_standards(view, &mut standards);
+        let steps = standards.into_iter().map(|standard| {
+            let act = Act::new(Rc::new(standard), Route::Own);
+            (act, self.undo_state(app, standard == crate::Standard::Redo))
+        });
+        let steps: Vec<_> = steps.collect();
         held.into_iter()
             .map(|(path, act)| {
                 let state = app.runtime.act_state(self.root, view, &path, &act);
                 (act, state)
             })
+            .chain(steps)
             .collect()
     }
 
@@ -1194,8 +1262,11 @@ impl WindowHost {
         let text_size = self.tree.env().text_size;
         let logical = |points: u32| f64::from(points) / text_size;
         let size = geometry::Size::new(logical(self.size.width), logical(self.size.height));
+        self.tree.set_covered(logical(windows::covered_at_foot(self.covered, self.size.height)));
         self.find_in_lists(app);
+        self.engage_lists();
         self.tree.step_lists();
+        self.tree.begin_laying();
         let mut relaid = self.tree.layout(size);
         // Deferred views whose room changed their class are built again
         // before their lists are filled; only a layout that ran gives one
@@ -1205,6 +1276,8 @@ impl WindowHost {
         }
         self.reveal_rows(app);
         self.scroll_named(app);
+        self.tree.reveal_parts();
+        self.tree.lift_focus();
         // Lists scrolled to rows they lack are filled and laid out again,
         // and the commands they send run, before the frame shows.
         let mut refilled = false;
@@ -1221,6 +1294,7 @@ impl WindowHost {
                 break;
             }
             relaid |= self.tree.layout(size);
+            self.tree.reveal_parts();
         }
         // Among other rows, what has the keyboard in one of them has another
         // place, and whatever stands at its old one is not what the person
@@ -1237,6 +1311,10 @@ impl WindowHost {
         if self.answer_menus(app) {
             relaid |= self.tree.layout(size);
         }
+        // The palette that waits for a query's choices gets them.
+        if self.choices_arrived(app) {
+            relaid |= self.tree.layout(size);
+        }
         // Fields that list suggestions get the component's method's answer.
         if self.answer_suggestions(app) {
             relaid |= self.tree.layout(size);
@@ -1247,6 +1325,7 @@ impl WindowHost {
             self.tell_focus_within(app);
             relaid |= self.tree.layout(size);
         }
+        self.tree.laid(relaid);
         // A row whose renaming began has its field once it is filled, and the
         // menu it was chosen in is closed by now.
         self.focus_fields();
@@ -1254,7 +1333,6 @@ impl WindowHost {
         self.give_focus_back();
         self.return_lent_keyboard(app);
         self.behind_dialog(app);
-        self.run_chosen_standard(app);
         self.run_chosen_details(app);
         // What shows may have changed, and access keys go only to the
         // buttons that show.
@@ -1274,6 +1352,8 @@ impl WindowHost {
             self.note_lost_focus(app);
             self.place_focus(app, first);
         }
+        // Where the focus is now is what the command is about.
+        self.run_chosen_standard(app);
         // A page's controls take the focus once they are laid out.
         self.focus_pages();
         if let Some(view) = &self.view {
@@ -1568,12 +1648,17 @@ impl<P: Platform> AppHost<P> {
     }
 
     /// The work still going on off the UI thread that a window will hear
-    /// of: the app's tasks, the pastes being read, the drops waiting for
-    /// their data and the pictures being decoded.
+    /// of: the app's tasks, the pastes being read, the files looked at, the
+    /// drops waiting for their data, the pictures being decoded and what
+    /// widgets asked the pool for.
     pub(crate) fn tasks_left(&self) -> usize {
-        let windows: usize =
-            self.windows.iter().map(|window| window.pastes_left() + window.drag.waiting()).sum();
-        self.app.runtime.tasks_left() + windows + self.app.shared.pictures.pending()
+        let left = |window: &WindowHost| {
+            let looked = window.looks_left() + window.showing_left();
+            window.pastes_left() + looked + window.drag.waiting()
+        };
+        let windows: usize = self.windows.iter().map(left).sum();
+        let asked = self.app.shared.pictures.pending() + crate::pool::ask::waiting();
+        self.app.runtime.tasks_left() + windows + asked
     }
 
     /// When the next frame of any window starts to be built, if one is
@@ -1611,6 +1696,18 @@ impl<P: Platform> AppHost<P> {
         self.selected = Some(window.public);
     }
 
+    /// Runs `standard` in the window the test drives, as the person does.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot run there now: why.
+    pub(crate) fn run_standard(&mut self, standard: crate::Standard) -> Result<(), String> {
+        let driven = self.driven();
+        let window = self.windows.get_mut(driven).ok_or("the app has no window open")?;
+        window.enter();
+        window.run_standard(&mut self.app, standard)
+    }
+
     /// The place among the open windows of the one the test drives: the
     /// first, until the test names one, and once the one it named closed.
     fn driven(&self) -> usize {
@@ -1632,6 +1729,19 @@ impl<P: Platform> AppHost<P> {
     /// further.
     pub(crate) fn motions_end(&self, step: u64) -> Option<u64> {
         self.windows.get(self.driven())?.tree().motions_end(step)
+    }
+
+    /// Runs `seek` on the window the test drives and what the app's
+    /// windows share, for a test that looks for a row.
+    #[cfg(feature = "testing")]
+    pub(crate) fn seeking<R>(
+        &mut self,
+        seek: impl FnOnce(&mut WindowHost, &mut Common<P>) -> R,
+    ) -> Option<R> {
+        let driven = self.driven();
+        let window = self.windows.get_mut(driven)?;
+        window.enter();
+        Some(seek(window, &mut self.app))
     }
 
     /// The window the test drives, to set what it keeps for a test.
@@ -1889,6 +1999,14 @@ fn held_commands(node: &Node, path: &mut Vec<usize>, into: &mut Vec<(Vec<usize>,
         held_commands(child, path, into);
         path.pop();
     }
+}
+
+/// Undo and Redo where `node` or what is in it shows them.
+fn held_standards(node: &Node, into: &mut Vec<crate::Standard>) {
+    if let Kind::Widget(kind) = &node.kind {
+        into.extend(kind.standard());
+    }
+    node.children.iter().for_each(|child| held_standards(child, into));
 }
 
 /// Whether `asked` are the commands of `kept` in the same order, each

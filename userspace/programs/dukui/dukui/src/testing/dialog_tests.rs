@@ -17,7 +17,9 @@ use crate::access::Role;
 use crate::dialog::{Default, Dialog, Order, dialog, order, task_dialog};
 use crate::element::IntoElement;
 use crate::layout::{Arrangement, arrange};
+use crate::style::Scheme;
 use crate::window_tree::WindowTree;
+use crate::window_tree::env::Direction;
 use crate::window_tree::env::Env;
 use crate::{
     Attributes, Commands, Component, Cx, Element, SetsValue, Text, button, col, text, text_field,
@@ -132,6 +134,7 @@ enum Shows {
     Read,
     Task,
     Picture,
+    OwnPicture,
     /// Answers that name what they are about.
     Answers,
     /// More than a small screen shows.
@@ -186,6 +189,18 @@ impl Editor {
                     .button(Doc::Wipe)
                     .on_cancel(Doc::KeepOpen)
                     .cancel_words(Text::verbatim("Keep it")),
+            ),
+            Shows::OwnPicture => Some(
+                task_dialog(Text::verbatim("Letters has to close for this"))
+                    .picture(crate::icon::decorative("folder-pictures"))
+                    .content(
+                        Text::message_in("test-had", "test-had = It was given { $what } before.\n")
+                            .arg("what", "Pictures"),
+                    )
+                    .filled_in_strong()
+                    .button(Doc::Save)
+                    .primary()
+                    .on_cancel(Doc::KeepOpen),
             ),
             Shows::Answers => Some(
                 task_dialog(Text::verbatim("Close the letter?"))
@@ -740,6 +755,18 @@ fn golden_dialog_with_a_picture() {
     let mut app = editor(Shows::Picture);
     app.resize(440, 300);
     app.snapshot_in("dialog-picture", Variants::ALL);
+}
+
+#[test]
+fn golden_dialog_with_a_picture_of_the_app_s_and_a_name_in_bold() {
+    let mut app = editor(Shows::OwnPicture);
+    app.resize(440, 300);
+    let looks = Variants::one(Scheme::Dark, 100, Direction::LeftToRight).union(Variants::one(
+        Scheme::Light,
+        100,
+        Direction::RightToLeft,
+    ));
+    app.snapshot_in("dialog-own-picture", looks);
 }
 
 #[test]

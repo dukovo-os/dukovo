@@ -10,6 +10,9 @@ use std::time::Duration;
 use dukui::gpu::*;
 use dukui::prelude::*;
 use dukui::style::Border;
+use dukui::widget::Key;
+
+use crate::code::LookCommand;
 
 use super::shown;
 
@@ -43,9 +46,14 @@ pub struct Games {
     turned: [bool; CARDS as usize],
     /// The card in the person's hand.
     held: Option<u8>,
+    /// The letter that jumps: J until the person takes another.
+    jump: Option<String>,
+    /// How many notes a finger left.
+    notes: u32,
 }
 
 #[derive(Commands)]
+#[commands(uses(LookCommand))]
 pub enum GamesCommand {
     /// Plays the game, or pauses it.
     #[command(view)]
@@ -68,6 +76,16 @@ pub enum GamesCommand {
     /// The pointer let go of it.
     #[command(internal)]
     PutDown(Panned),
+    /// Puts the jump on another letter.
+    #[command(internal)]
+    JumpBy(String),
+    /// Leaves a note.
+    AddNote,
+    /// Leaves a note where a finger rests.
+    #[command(internal)]
+    NoteAt(Point),
+    /// Takes the notes away.
+    ClearNotes,
 }
 
 impl Component for Games {
@@ -77,19 +95,43 @@ impl Component for Games {
         col![
             shown(
                 t!("caption-game"),
-                game_canvas::<Court>(self.playing)
-                    .describe(t!("games-court", hits = self.hits))
-                    .height(Length::Fixed(200.0)),
+                col![
+                    game_canvas::<Court>(self.playing)
+                        .describe(t!("games-court", hits = self.hits))
+                        .height(Length::Fixed(200.0)),
+                    toggle(self.playing, GamesCommand::SetPlaying),
+                    text(t!("games-keys")),
+                ],
             ),
-            toggle(self.playing, GamesCommand::SetPlaying),
-            text(t!("games-keys")),
             shown(
                 t!("caption-cards"),
-                col![self.side(Side::Table), self.side(Side::Hand)].width(Length::Fill),
+                col![
+                    self.side(Side::Table),
+                    self.side(Side::Hand),
+                    text(t!("games-points", points = self.points())).rolling(),
+                    button(GamesCommand::PlayAll),
+                ]
+                .width(Length::Fill),
             )
             .width(Length::Fill),
-            text(t!("games-points", points = self.points())).rolling(),
-            button(GamesCommand::PlayAll),
+            shown(
+                t!("caption-next-key"),
+                next_keys(text(t!("games-jump", key = self.jump.as_deref().unwrap_or("J"))))
+                    .on_keys(|pressed| match pressed.key() {
+                        Key::Character(typed) => Some(GamesCommand::JumpBy(typed.to_uppercase())),
+                        _ => None,
+                    })
+                    .into_element(),
+            ),
+            shown(
+                t!("caption-finger"),
+                wrap![
+                    button(GamesCommand::AddNote)
+                        .gesture(long_press_at(GamesCommand::NoteAt))
+                        .context_menu(context_menu![menu::item(GamesCommand::ClearNotes)]),
+                    text(t!("games-notes", count = self.notes)),
+                ],
+            ),
         ]
     }
 
@@ -113,6 +155,9 @@ impl Component for Games {
                     *self.side_of(card) = side;
                 }
             }
+            GamesCommand::JumpBy(letter) => self.jump = Some(letter),
+            GamesCommand::AddNote | GamesCommand::NoteAt(_) => self.notes += 1,
+            GamesCommand::ClearNotes => self.notes = 0,
         }
     }
 }

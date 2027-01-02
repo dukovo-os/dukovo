@@ -36,6 +36,9 @@ a command with `cx.send(&self.bookmarks, command)`. The group names its model wi
 `#[commands(model = Bookmarks)]`, and a component whose view holds the model's commands lists
 them with `uses(..)`.
 
+A component that has no command, as one that only shows others beside one another, says
+`type Command = NoCommands;`, and its `run` is `match command {}`.
+
 A type of your own that a command carries derives `CommandArg`, which is all it takes: the derive
 needs no window and no command. So the type stands where it has its meaning, in the module of the
 rules or of the data, and the commands import it from there. The derive writes serde's `Serialize`

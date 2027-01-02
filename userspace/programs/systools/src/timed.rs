@@ -29,7 +29,10 @@
 //! and if it passes, goes on over NTS.
 //!
 //! What it did last goes to `/system/live/timed/status`, which
-//! timedatectl(1) shows. SIGHUP reads the settings again; SIGTERM ends it.
+//! timedatectl(1) shows, and how often each server gave the time on each day
+//! to `/system/state/timed/went-out`, for Settings' Overview
+//! ([`settings_file::went_out`]). SIGHUP reads the settings again; SIGTERM
+//! ends it.
 //!
 //! With timed(5)'s `serve`, it also serves the time it keeps to its
 //! networks, over NTS and, if asked, plain NTP: [`serve`] (ADR 0487).
@@ -52,6 +55,7 @@ use rustls::crypto::ring as provider;
 use rustls::pki_types::UnixTime;
 use rustls::time_provider::TimeProvider;
 use rustls::{CertificateError, ClientConfig, RootCertStore};
+use settings_file::went_out::{self, Clock, What};
 use sysapi::signal::{self, Caught};
 
 use crate::args::Args;
@@ -246,6 +250,19 @@ fn now_ns() -> i128 {
 /// boot.
 pub(crate) fn last_synced() -> Option<u64> {
     fs::read_to_string(LAST).ok().and_then(|t| t.trim().parse::<u64>().ok())
+}
+
+/// Whether a server gave the time since the computer started, by the text of
+/// [`STATUS`], which is in a folder that each start empties.
+pub fn is_synchronized(status: &str) -> bool {
+    status.starts_with("Synchronized: yes")
+}
+
+/// The time for a note of where the system went.
+pub fn clock_of_notes() -> Clock {
+    let now = u64::try_from(now_ns() / 1_000_000_000).unwrap_or(0);
+    let status = fs::read_to_string(STATUS);
+    Clock { now, is_set: status.is_ok_and(|status| is_synchronized(&status)) }
 }
 
 /// Whether `err` is a certificate's time check failing.
@@ -524,6 +541,15 @@ impl Timed {
         Ok(did)
     }
 
+    /// Sets the clock by `sample`, and notes then that the server which `from`
+    /// begins with gave it. By a clock that is still ahead, every note from
+    /// before would be too old to be kept.
+    fn sets(&mut self, sample: &Sample, from: &str) -> Result<String, String> {
+        let did = self.apply(sample);
+        note_went_out(from);
+        did
+    }
+
     /// Sets a clock behind the time timed last synced forward to it.
     fn not_before_last() {
         let Some(last) = last_synced() else {
@@ -663,6 +689,16 @@ fn write_file(path: &str, text: &str) -> bool {
     written.is_ok()
 }
 
+/// Notes that the server which `from` begins with gave the time.
+fn note_went_out(from: &str) {
+    let (server, _) = host_port(from.split(' ').next().unwrap_or_default(), ntp::NTP_PORT);
+    let now = u64::try_from(now_ns() / 1_000_000_000).unwrap_or(0);
+    let clock = Clock { now, is_set: true };
+    if let Err(err) = went_out::note(Path::new(went_out::TIME), What::Time, &server, clock) {
+        eprintln!("timed: cannot write {}: {}", went_out::TIME, util::strip_os_error(&err));
+    }
+}
+
 /// Starts timed.
 pub fn main(args: &mut Args) -> Result<i32, Fail> {
     if let Some(arg) = args.next()? {
@@ -704,7 +740,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
             true,
         );
         let wait = match timed.round() {
-            Ok((sample, from)) => match timed.apply(&sample) {
+            Ok((sample, from)) => match timed.sets(&sample, &from) {
                 Ok(did) => {
                     println!(
                         "timed: {from}: offset {:+.3} ms, delay {:.3} ms, stratum {}: {did}",

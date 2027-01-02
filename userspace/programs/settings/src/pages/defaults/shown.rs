@@ -6,9 +6,9 @@
 
 use std::borrow::Cow;
 
+use dukui::format;
 use dukui::icon::decorative;
 use dukui::prelude::*;
-use file_kit::names;
 use file_work::apps::Held;
 use file_work::split;
 use launchers::openers::Opener;
@@ -162,7 +162,7 @@ fn app_id(launcher: &str) -> &str {
 
 /// The name of the file that an app has as `held`.
 fn file(held: &Held) -> Cow<'_, str> {
-    names::shown(split(&held.place).map_or(&held.place, |(_, name)| name))
+    format::file_name(split(&held.place).map_or(&held.place, |(_, name)| name))
 }
 
 /// A line for each app that opens something by itself, and after those one

@@ -283,9 +283,10 @@ impl App {
     ///
     /// Another program of the app may write the file meanwhile, such as a
     /// command in a terminal with [`stored::write`](crate::stored::write).
-    /// The model takes what is new in it before its next write and when the
-    /// person comes back to the app; a field that both changed stays as it
-    /// is here.
+    /// The model takes what is new in it as soon as the system says that the
+    /// file changed; a field that both changed stays as it is here. What the
+    /// person changed on the app's page in Settings comes this way too, in a
+    /// chain of the person's.
     ///
     /// # Panics
     ///
@@ -359,7 +360,23 @@ impl App {
         mut self,
         open: impl Fn(FileRef) -> W + 'static,
     ) -> App {
-        self.opens.files_with(move |file| open(file).into_window());
+        self.opens.files_with(move |file, _| open(file).into_window());
+        self
+    }
+
+    /// Makes a window with `open` for each file, as [`App::opens_files`]
+    /// does, and says which line it is to show, counted from 1, where the
+    /// person started the app with `--line N`: for an app that shows text,
+    /// so that another program can lead to a line of a file. `open` is
+    /// called for a file that is open already too, whose window then comes
+    /// forward and has to be told of the line.
+    #[must_use]
+    pub fn opens_files_at<C: Component, W: IntoWindow<C>>(
+        mut self,
+        open: impl Fn(FileRef, Option<u32>) -> W + 'static,
+    ) -> App {
+        self.opens.files_with(move |file, line| open(file, line).into_window());
+        self.opens.takes_line = true;
         self
     }
 
@@ -495,7 +512,8 @@ impl App {
         let new = Rc::clone(&desk);
         self.window = Some(OwnWindow::new(move || new.window(Source::New)));
         let files = Rc::clone(&desk);
-        self.opens.files_with(move |file| files.window(Source::File(file.into())));
+        self.opens.files_with(move |file, _| files.window(Source::File(file.into())));
+        self.opens.takes_line = T::has_lines();
         self.desk = Some(desk);
         self.model(Chosen::default()).stored::<Recent>().restores::<DocumentWindow<T, C>>()
     }
@@ -588,7 +606,22 @@ impl App {
             return crate::preview::launch(self);
         }
         let id = self.id.clone();
-        reported(&id, desktop::run(self))
+        reported(&id, desktop::run(self, false))
+    }
+
+    /// Runs the app as [`App::launch`] does, and returns once the windows of
+    /// the files and links it was started with are closed, also where the
+    /// app runs already and opens them: for a program that has a person edit
+    /// a file and goes on when they are done, as Git does with `EDITOR`.
+    /// Where the app does not run, it is started as a process of its own,
+    /// which goes on with the other windows that the person opens in it.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`App::launch`].
+    pub fn launch_and_wait(self) -> Result {
+        let id = self.id.clone();
+        reported(&id, desktop::run(self, true))
     }
 
     /// The app's ID, and how much of its pictures is kept.
@@ -691,11 +724,14 @@ pub(crate) fn opening_title(id: &str, catalog: &Catalog) -> String {
     name_in(&Translations::new(&["en-US"], catalog)).unwrap_or_else(|| id.to_owned())
 }
 
-/// `fonts`, with a line in the app's log when their index went unused: an
-/// app with no text otherwise says nothing of why.
+/// `fonts`, with a line in the app's log for each index that went unused:
+/// an app with no text otherwise says nothing of why.
 fn logged(fonts: dukui_text::Fonts) -> dukui_text::Fonts {
     if let Some(problem) = fonts.index_problem() {
         log::info(format_args!("{problem}"));
+    }
+    for left_out in fonts.left_out() {
+        log::info(format_args!("{left_out}"));
     }
     fonts
 }

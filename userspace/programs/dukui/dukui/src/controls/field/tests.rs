@@ -10,18 +10,25 @@
 //! `Account` is the app they share: a field of each kind, whose commands
 //! record what the app was sent in `ran`.
 
+mod code;
 mod editor;
+mod emoji;
 mod line;
 mod number;
 mod password;
+mod pattern;
 mod suggestions;
 mod tokens;
 
 use std::cell::RefCell;
 
+use dukui_render::golden;
+use dukui_render::tiles::CallingThread;
 use dukui_tokens::{Resolved, Token};
 
 use crate::access::Role;
+use crate::controls::tests as pixels;
+use crate::style::Scheme;
 use crate::testing::{Announcement, TestApp};
 use crate::window_tree::paint::color;
 use crate::{Attributes, Commands, Component, Cx, Element, IntoElement, Secret, SetsValue, Text};
@@ -64,7 +71,10 @@ impl Commands for Command {
     }
 
     fn attributes(&self) -> Attributes {
-        Attributes::new()
+        match self {
+            Command::SetPassword(_) => Attributes::new().not_scriptable().secret(),
+            _ => Attributes::new(),
+        }
     }
 
     fn message(&self) -> Option<Text> {
@@ -172,10 +182,7 @@ impl Component for Account {
                 let before = std::mem::replace(&mut self.search, search);
                 self.undoes(Command::SetSearch(before), cx);
             }
-            Command::SetPassword(password) => {
-                let before = std::mem::replace(&mut self.password, password);
-                self.undoes(Command::SetPassword(before), cx);
-            }
+            Command::SetPassword(password) => self.password = password,
             Command::Submit if self.keeps_no_steps => cx.undo(Command::Cancel),
             Command::NameFocus(_) | Command::Submit | Command::Cancel => {}
         }
@@ -226,4 +233,25 @@ fn a_placeholder_reads_at_4_5_to_1_against_its_field_in_every_scheme() {
             assert!(ratio >= 4.5, "{ratio} against {ground:?}");
         }
     }
+}
+
+#[test]
+fn the_caret_at_the_start_of_a_selection_shows_in_high_contrast() {
+    // Blanks alone, so that no letter is taken for the caret.
+    let mut app = showing(Account { name: "      ".into(), ..Account::default() });
+    app.set_scheme(Scheme::HighContrast);
+    app.click(Role::TextField, "Name");
+    app.press("End");
+    app.press("Shift+Home");
+    app.settle();
+    let (scene, (width, height)) = app.scene();
+    let renderer = golden::scalar_renderer();
+    let picture = golden::draw(&scene, width, height, &renderer, &CallingThread);
+    let tokens = Resolved::built_in_high_contrast();
+    let ground = pixels::token(tokens, "selection");
+    let caret = pixels::rgba(color(tokens.color(Token::OnAccent)));
+    let row = 4 * usize::from(picture.width);
+    let wanted = [ground, caret, ground].concat();
+    let is_there = |row: &[u8]| (0..row.len() / 4 - 2).any(|x| row[4 * x..4 * x + 12] == wanted);
+    assert!(picture.data.chunks(row).any(is_there), "no line within the selection");
 }

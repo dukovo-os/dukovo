@@ -175,6 +175,7 @@ fn an_app_is_named_by_any_of_its_names_that_only_it_has() {
     let with = |app: &str, launcher: Option<&str>| With {
         app: app.into(),
         launcher: launcher.map(str::to_owned),
+        way: None,
     };
     assert_eq!(
         With::of(&named("sketch", &kinds).unwrap().launcher),

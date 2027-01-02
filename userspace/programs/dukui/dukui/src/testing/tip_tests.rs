@@ -729,6 +729,27 @@ fn a_failed_picture_s_retry_button_says_why_in_its_tooltip() {
 }
 
 #[test]
+fn more_time_and_the_cursors_way_are_the_persons_and_outlast_another_setting() {
+    use dukui_text::edit::Movement;
+
+    let mut app = app();
+    app.settle();
+    let base = MS(1000);
+    app.set_more_time(3.0);
+    app.set_logical_cursor(true);
+    app.set_reduce_motion(true);
+    assert_eq!(crate::system::accessibility().timeout(base), MS(3000));
+    assert_eq!(crate::system::cursor_movement(), Movement::Logical);
+    // A factor that would hold a message up for good is held to ten.
+    app.set_more_time(1000.0);
+    assert_eq!(crate::system::accessibility().timeout(base), MS(10_000));
+    app.set_more_time(1.0);
+    app.set_logical_cursor(false);
+    assert_eq!(crate::system::accessibility().timeout(base), base);
+    assert_eq!(crate::system::cursor_movement(), Movement::Visual);
+}
+
+#[test]
 fn the_view_reads_the_settings_the_person_made() {
     let mut app = app();
     app.settle();

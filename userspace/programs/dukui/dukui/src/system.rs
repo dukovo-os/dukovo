@@ -19,8 +19,10 @@ pub use crate::network::current as network;
 pub use crate::permission::current as permission;
 pub use crate::power::current as power;
 pub use crate::subscription::events;
+pub use crate::system_fonts::fonts;
 pub use crate::time::settings::{now, time_settings, today, week_of};
 
+use dukui_text::edit::Movement;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::sync::{PoisonError, RwLock};
@@ -145,12 +147,18 @@ pub(crate) struct WindowTraits {
     pub(crate) class: SizeClass,
     pub(crate) idiom: Idiom,
     pub(crate) full_screen: bool,
+    /// The logical pixels covered at the window's foot.
+    pub(crate) covered: u32,
 }
 
 impl WindowTraits {
     /// A window before its first layout says what it is.
-    pub(crate) const PLAIN: WindowTraits =
-        WindowTraits { class: SizeClass::Regular, idiom: Idiom::Desk, full_screen: false };
+    pub(crate) const PLAIN: WindowTraits = WindowTraits {
+        class: SizeClass::Regular,
+        idiom: Idiom::Desk,
+        full_screen: false,
+        covered: 0,
+    };
 }
 
 /// The person's accessibility settings that an app's own drawing or timers
@@ -220,6 +228,33 @@ pub fn accessibility() -> Accessibility {
 pub fn size_class() -> SizeClass {
     READ.with(|read| read.set(true));
     WINDOW.with(|window| window.get().class)
+}
+
+/// What of the window the component shows in is covered, as by the keyboard
+/// on the screen. A view that reads it is built again when it changes.
+///
+/// The content of a window is laid out in the room that is left, so only a
+/// view that draws beyond its room, or says something of the keyboard, reads
+/// this.
+#[must_use]
+pub fn insets() -> Insets {
+    READ.with(|read| read.set(true));
+    Insets { bottom: f64::from(WINDOW.with(|window| window.get().covered)) }
+}
+
+/// How many logical pixels are covered at the edges of a window. Only its
+/// foot is covered by anything.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Insets {
+    bottom: f64,
+}
+
+impl Insets {
+    /// The logical pixels covered at the window's foot.
+    #[must_use]
+    pub fn bottom(&self) -> f64 {
+        self.bottom
+    }
 }
 
 /// Whether the window the component shows in is full screen, where no frame is
@@ -296,9 +331,22 @@ pub(crate) fn set_accessibility(reduce_motion: bool, reduce_transparency: bool, 
     });
 }
 
+thread_local! {
+    /// Whether Left and Right move the text cursor through the text's
+    /// order, for the text controls of this thread: the UI thread.
+    static LOGICAL_CURSOR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// How Left and Right move the cursor, as the person has it.
+pub(crate) fn cursor_movement() -> Movement {
+    if LOGICAL_CURSOR.get() { Movement::Logical } else { Movement::Visual }
+}
+
+pub(crate) fn set_logical_cursor(logical: bool) {
+    LOGICAL_CURSOR.set(logical);
+}
+
 /// Records how many times longer the person asked things to stay, from 1.
-/// The look carries no such setting yet, so only a test sets it.
-#[cfg(any(test, feature = "testing"))]
 pub(crate) fn set_more_time(factor: f64) {
     ACCESSIBILITY.with(|settings| {
         settings.set(Accessibility { more_time: factor.max(1.0), ..settings.get() });

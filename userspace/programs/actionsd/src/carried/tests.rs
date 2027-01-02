@@ -109,7 +109,7 @@ impl Desk {
     fn changes(&mut self, client: &str, touched: Touched) {
         self.items.take(&Record {
             at: NOW.wall,
-            by: By::Client { name: client.into(), owner: Owner::Terminal },
+            by: By::Client { name: client.into(), owner: Owner::Terminal, key: String::new() },
             app: Some(InApp { key: self.app.key.clone(), name: self.app.name.clone() }),
             what: What::Call {
                 action: "it.do".into(),

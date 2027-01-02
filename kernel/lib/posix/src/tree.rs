@@ -525,18 +525,18 @@ impl<T: Clone, A: Allocator> Tree<T, A> {
 
     /// Whether `sender` may send signals to `target`: itself, a process
     /// below it in the tree, or one that `same_user` says acts for the same
-    /// user as it, in its session (ADR 0214) or in the resource domain that
-    /// `same_domain` says they share (ADR 0526), given their handles. Any
-    /// but itself only if `maps_let` allows it too, which is asked with
-    /// whether the two are in one session: the user maps they are in may
-    /// tell apart users who are one person outside.
+    /// user as it, in its session (ADR 0214) or, as `in_domain` says, in its
+    /// resource domain (ADR 0526), given their handles. Any but itself only
+    /// if `lets` allows it too, which is asked with whether the two are in
+    /// one session: the user maps they are in may tell apart users who are
+    /// one person outside, and a domain may be enclosed (ADR 1481).
     pub fn may_signal(
         &self,
         sender: u64,
         target: u64,
         same_user: impl Fn(&T, &T) -> bool,
-        same_domain: impl Fn(&T, &T) -> bool,
-        maps_let: impl Fn(&T, &T, bool) -> bool,
+        in_domain: impl Fn(&T, &T) -> bool,
+        lets: impl Fn(&T, &T, bool) -> bool,
     ) -> bool {
         if sender == target {
             return true;
@@ -546,9 +546,9 @@ impl<T: Clone, A: Allocator> Tree<T, A> {
         };
         let (one, other) = (&from.handle, &to.handle);
         let same_session = from.session == to.session;
-        let reaches = (same_user(one, other) && (same_session || same_domain(one, other)))
+        let reaches = (same_user(one, other) && (same_session || in_domain(one, other)))
             || self.is_below(sender, to);
-        reaches && maps_let(one, other, same_session)
+        reaches && lets(one, other, same_session)
     }
 
     /// Whether `sender` may trace `target`: itself, which the caller turns
@@ -606,9 +606,16 @@ impl<T: Clone, A: Allocator> Tree<T, A> {
     /// `setpgid`: `caller` puts `pid` (0: itself), itself or a child of
     /// its that has not run `exec`, in process group `group` (0: a new one
     /// numbered after `pid`), which must already be one of the caller's
-    /// session unless it is that new one. A session leader stays where it
-    /// is.
-    pub fn set_group(&mut self, caller: u64, pid: u64, group: u64) -> Result<(), TreeError> {
+    /// session unless it is that new one, with a member that `lets` allows
+    /// the caller to reach, given their handles: a group is stopped as one
+    /// at its terminal. A session leader stays where it is.
+    pub fn set_group(
+        &mut self,
+        caller: u64,
+        pid: u64,
+        group: u64,
+        lets: impl Fn(&T, &T) -> bool,
+    ) -> Result<(), TreeError> {
         let pid = if pid == 0 { caller } else { pid };
         let group = if group == 0 { pid } else { group };
         let me = self.get(caller).ok_or(TreeError::NoSuchProcess)?;
@@ -631,7 +638,9 @@ impl<T: Clone, A: Allocator> Tree<T, A> {
         if target.session == pid {
             return Err(TreeError::NotPermitted);
         }
-        if group != pid && !self.members.iter().any(|m| m.group == group && m.session == session) {
+        let joins =
+            |m: &Member<T>| m.group == group && m.session == session && lets(&me.handle, &m.handle);
+        if group != pid && !self.members.iter().any(joins) {
             return Err(TreeError::NotPermitted);
         }
         if let Some(target) = self.get_mut(pid) {

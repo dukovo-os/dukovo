@@ -1,0 +1,21 @@
+format = 1
+prefix = "teaching"
+
+[commands.share]
+description = "Shows the class a window or a screen."
+uses = ["screen.capture"]
+
+[commands.share-again]
+description = "Shows the class the same again."
+uses = ["screen.capture"]
+
+[commands.stop]
+description = "Ends the sharing."
+
+[internal.sharing]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.ended]
+args = [{ name = "value", type = "native" }]
+value = "value"

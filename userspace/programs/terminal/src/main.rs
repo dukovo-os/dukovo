@@ -12,6 +12,7 @@ mod desktop;
 mod keys;
 mod label;
 mod mouse;
+mod notice;
 mod paint;
 mod palette;
 mod paste;

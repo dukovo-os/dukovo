@@ -4,8 +4,9 @@
 //! The sidebar's own things, drives, the Trash as a whole, and the windows
 //! that tell more.
 
+use dukui::format;
 use dukui::prelude::*;
-use file_kit::names::{self, Name};
+use file_kit::names::Name;
 use file_kit::paste::path_of;
 use file_kit::places::Where;
 use file_kit::search::Search;
@@ -19,17 +20,11 @@ use crate::common::CommonCommand;
 use crate::held::Held;
 use crate::name_sheet::{NameSheet, Names};
 use crate::pane::{Left, Pane};
-use crate::programs;
 use crate::properties::{Of, Properties};
 use crate::questions::{InTrash, Question};
 use crate::window::{Atlas, Sheet};
 use crate::work_window::WorkWindow;
 use file_kit::work::Asked;
-
-/// Atlas's page of the settings.
-const SETTINGS_PAGE: &str = "atlas";
-/// The page of the manual with everything Atlas does.
-const MANUAL: &str = "atlas";
 
 impl Atlas {
     fn change(&self, change: Change, cx: &mut Cx<Atlas>) {
@@ -141,25 +136,9 @@ impl Atlas {
         }
     }
 
-    pub(super) fn edit_menu(&mut self, _cx: &mut Cx<Atlas>) {
-        self.open_settings();
-    }
-
-    pub(super) fn settings(&mut self, _cx: &mut Cx<Atlas>) {
-        self.open_settings();
-    }
-
-    fn open_settings(&mut self) {
-        self.trouble = programs::settings(SETTINGS_PAGE).err();
-    }
-
     /// Opens the window with the work under way, or brings it forward.
     pub(super) fn show_work(&mut self, cx: &mut Cx<Atlas>) {
         cx.open_window(WorkWindow::by_hand(self.common.clone()));
-    }
-
-    pub(super) fn handbook(&mut self, _cx: &mut Cx<Atlas>) {
-        self.trouble = programs::manual(MANUAL).err();
     }
 
     /// Asks whether all that is in the Trash is to go for good.
@@ -212,7 +191,7 @@ impl Atlas {
             return;
         };
         let Some(link) = held.planned(|_| None).pop() else { return };
-        let title = t!("atlas-choose-target", name = names::shown(&item.name).into_owned());
+        let title = t!("atlas-choose-target", name = format::file_name(&item.name).into_owned());
         let then =
             move |to: Option<FileRef>| AtlasCommand::PointLink(link, to.as_ref().and_then(path_of));
         self.asks_for_file = true;

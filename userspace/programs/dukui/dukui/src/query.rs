@@ -537,7 +537,7 @@ mod tests {
         Declared, DocumentId, DocumentQueries, Later, Names, Prompt, PromptPart, Prompts, Queries,
         Query, component_declared, model_declared,
     };
-    use crate::folder::{ArgSchema, OwnerPrefix, PromptSchema, QuerySchema, TypeRef, Types};
+    use crate::folder::{ArgSchema, Entry, OwnerPrefix, PromptSchema, QuerySchema, TypeRef, Types};
     use crate::{
         Attributes, CommandState, Commands, Component, Cx, Declare, Element, Model, ModelCommands,
         ModelCx, Text,
@@ -622,6 +622,7 @@ mod tests {
                 returns: <String as crate::folder::FolderType>::folder_type(types),
                 uses: Vec::new(),
                 flags: vec!["sensitive"],
+                message: Entry::of("note-query-text"),
             }]
         }
     }
@@ -632,6 +633,7 @@ mod tests {
                 name: "summarize-note".to_owned(),
                 description: "Asks for a summary.".to_owned(),
                 args: Vec::new(),
+                message: Entry::of("note-prompt-summarize-note"),
             }]
         }
     }

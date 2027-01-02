@@ -26,7 +26,7 @@ the person who wants to know what an app may and may not be given.
 # THE PROTOCOL
 
 The protocol's file is _dukovo-global-shortcuts-v1.xml_ of the window
-protocols. The program binds *dukovo_global_shortcuts_v1*, version 1,
+protocols. The program binds *dukovo_global_shortcuts_v1*, version 2,
 and proposes with *propose*(command, label, key):
 
 *command*
@@ -79,6 +79,10 @@ or take it away there.
 *released*(command)
 	The key, or one of its modifiers, was let go.
 
+*run*(command), since version 2
+	The person pressed the button of the command on the app's page in
+	*settings*(1). See *A BUTTON IN SETTINGS*.
+
 A program is told of its own commands and of no key it did not propose.
 Its proposal of a command it has already proposed replaces the earlier
 one; one the person already answered gets that answer again. The
@@ -89,7 +93,7 @@ person answered as it is.
 
 A key is given only if it has Ctrl, Alt or Super with it: any other key
 is typed with, and would take what the person types in every program.
-The window server refuses a key it keeps, as *refused* with reason 2:
+These keys are the window server's and are never an app's:
 
 - every chord of its own: the keys that switch consoles, end the
   session, lock the screen and start a terminal (Ctrl+Alt+F1 to
@@ -103,8 +107,12 @@ The window server refuses a key it keeps, as *refused* with reason 2:
   the person took from the desktop can be had;
 - the keys of the screen reader (*reader*(1)).
 
-A key that another app holds is refused with reason 3: the first app to
-have a key keeps it while its program is connected and proposes it.
+A key that another app holds cannot be had: the first app to have a key
+keeps it while its program is connected and proposes it.
+
+For a key the window server keeps and for one another app holds, the
+person is asked on a card to press another. The program hears nothing
+until they do: *changed* with their key, or *refused* with reason 4.
 
 # THE PERSON'S ANSWER
 
@@ -152,6 +160,24 @@ A key that is held down does not repeat: a program is sent one
 *pressed*, and one *released* when the key or a modifier of it is let
 go.
 
+# A BUTTON IN SETTINGS
+
+An app's page in *settings*(1) can have buttons, each with a command of the
+app's (*bundle.toml*(5), ADR 1273). As the person presses one, the app is sent
+*run* with the command's ID. It needs no proposal and no key.
+
+The person alone can have it sent. *bundled*(8) says that Settings asks, and
+that the installed version's signed manifest has the button with that command.
+The window server says that the person pressed it: in a window of Settings that
+lay open to them and had for as long as a double click takes, a second ago at
+most, once for each press, not as the second of a double click that began on
+another program's window, and not while the session is locked. No other program can ask, and no app hears of another's.
+
+An app that runs has the window that the person used last brought in front. One
+that does not run is started in front, and is sent *run* as it binds the
+protocol, if it does within 30 seconds. An app that knows version 1 alone comes
+in front and is told nothing.
+
 # SEE ALSO
 
-*windowd*(1), *windowd.json*(5), *dukovo-look*(7), *dukovo-frame-clock*(7)
+*windowd*(1), *windowd.json*(5), *bundled*(8), *dukovo-look*(7), *dukovo-frame-clock*(7)

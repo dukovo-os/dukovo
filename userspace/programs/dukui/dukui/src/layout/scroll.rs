@@ -48,6 +48,7 @@ mod grab;
 mod kinetic;
 mod layer;
 mod position;
+mod shelf;
 mod stride;
 #[cfg(test)]
 mod tests;
@@ -60,6 +61,7 @@ use std::time::Duration;
 use crate::IntoElement;
 use crate::access;
 use crate::command::Commands;
+use crate::controls::turn::{Turn, is_press, turn_button};
 use crate::element::{Act, Element, ElementKind, Kind, MadeAt};
 use crate::keep::{Kept, ScrollPlace};
 use crate::layout::{Inset, Point, Rect, Size, Vector};
@@ -83,7 +85,7 @@ pub(crate) use layer::{pixels, record, rows, thumb_layer};
 #[cfg(feature = "preview")]
 pub(crate) use position::PageTurn;
 pub use position::{Edge, ScrollPosition, Snap};
-pub(crate) use position::{ScrollOptions, Told, next_page};
+pub(crate) use position::{MOVING_EVERY, ScrollOptions, Told, next_page};
 pub(crate) use stride::Stride;
 
 /// How far a length may pass another before it counts as larger.
@@ -115,6 +117,8 @@ pub struct Scroll<C> {
     /// The content of a scroll across that follows it, and what it says.
     follow: Option<Rc<Follow>>,
     around: Inset,
+    /// Whether it is a shelf, with buttons over its ends for a bar.
+    is_shelf: bool,
     /// Where the app's code made it.
     made: MadeAt,
 }
@@ -128,6 +132,7 @@ pub fn scroll<C>(content: impl IntoElement<C>) -> Scroll<C> {
         options: ScrollOptions::default(),
         follow: None,
         around: Inset::default(),
+        is_shelf: false,
         made: MadeAt::here(),
     }
 }
@@ -184,6 +189,15 @@ impl<C> Scroll<C> {
         self
     }
 
+    /// Scrolls across as a shelf does ([`shelf`]): with buttons over its
+    /// ends in place of a bar.
+    #[must_use]
+    pub(crate) fn into_shelf(mut self) -> Scroll<C> {
+        self.axes = Axes::Across;
+        self.is_shelf = true;
+        self
+    }
+
     /// Lays out content lower than the scroll as high as it, so that it can
     /// stand in the middle.
     #[must_use]
@@ -212,8 +226,13 @@ impl<C> IntoElement<C> for Scroll<C> {
             options: self.options,
             follow: self.follow,
             around: self.around,
+            is_shelf: self.is_shelf,
         };
-        Element::new(Kind::Widget(Rc::new(kind)), vec![self.content], false)
+        let mut children = vec![self.content];
+        if self.is_shelf {
+            children.extend([turn_button(Turn::Back), turn_button(Turn::On)]);
+        }
+        Element::new(Kind::Widget(Rc::new(kind)), children, false)
             .made(made)
             .modified(|m| m.clip = Some(Outline::Rect))
     }
@@ -225,6 +244,7 @@ struct ScrollKind {
     options: ScrollOptions,
     follow: Option<Rc<Follow>>,
     around: Inset,
+    is_shelf: bool,
 }
 
 impl ElementKind for ScrollKind {
@@ -248,9 +268,12 @@ impl ElementKind for ScrollKind {
             coasting: Coasting::default(),
             moving_to: None,
             returning: None,
+            across_before: None,
             grab: None,
             follow: self.follow.clone(),
             around: self.around,
+            is_shelf: self.is_shelf,
+            spans: Vec::new(),
             glide: None,
             still: false,
             mirrored: false,
@@ -291,13 +314,19 @@ pub(crate) struct ScrollWidget {
     /// Where the window's last run left the scroll, while the content is
     /// too short to scroll there and nobody has scrolled it since.
     returning: Option<Vector>,
+    /// Where the scroll and its glide were across before the layout pass of
+    /// this number held them to what the content allowed.
+    across_before: Option<(u64, f64, Option<Glide>)>,
     /// The thumb the pointer drags.
     grab: Option<Grab>,
     /// What a following scroll's content says.
     follow: Option<Rc<Follow>>,
     /// The room round the content, in which the bars stand.
     around: Inset,
-    /// The way a following scroll is on, while it glides.
+    is_shelf: bool,
+    /// Where each child of a shelf's content is across it.
+    spans: Vec<(f64, f64)>,
+    /// The way a following scroll or a shelf is on, while it glides.
     glide: Option<Glide>,
     /// Whether the person reduces motion, as the last layout saw.
     still: bool,
@@ -371,6 +400,7 @@ impl AnyWidget for ScrollWidget {
         let Some(kind) = element.downcast_ref::<ScrollKind>() else { return };
         self.options = kind.options.clone();
         self.follow.clone_from(&kind.follow);
+        self.is_shelf = kind.is_shelf;
         if (kind.axes, kind.around) != (self.axes, self.around) {
             (self.axes, self.around) = (kind.axes, kind.around);
             cx.relayout();
@@ -431,7 +461,7 @@ impl AnyWidget for ScrollWidget {
         let fixed_width = !self.axes.across() && max_width.is_finite();
         let fixed_height = !self.axes.down() && max_height.is_finite();
         for _ in 0..2 {
-            if self.touchpad {
+            if self.touchpad || self.is_shelf {
                 break;
             }
             let shows_down = self.axes.down()
@@ -479,6 +509,7 @@ impl AnyWidget for ScrollWidget {
             self.offset.y = self.limit.y;
         }
         self.follow_wanted();
+        self.hold_across(cx.pass_number());
         self.coasting.held_to(self.limit.y);
         // A stretch past an end, and the spring back from it, hold the
         // offset where they put it.
@@ -487,13 +518,16 @@ impl AnyWidget for ScrollWidget {
         } else {
             self.offset.y.clamp(0.0, self.limit.y)
         };
-        self.offset = Vector::new(self.offset.x.clamp(0.0, self.limit.x), down);
+        self.offset.y = down;
         self.shown = self.offset.snapped(cx.scale());
         let beside = beside(self.track);
         let inner = Size::new(content.width - beside.width, content.height - beside.height);
         let corner = Point::new(around.start - self.shown.x, around.top - self.shown.y);
         cx.place(0, corner, inner);
         cx.children[0].laid.scrolled = self.shown;
+        if self.is_shelf {
+            self.place_buttons(cx, around.top, inner.height, around.start);
+        }
         if self.options.snap == Some(Snap::Items) {
             self.starts = cx.child_rows(0).iter().map(|start| start + around.top).collect();
         }
@@ -512,6 +546,12 @@ impl AnyWidget for ScrollWidget {
     }
 
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
+        if let Some(button @ (shelf::BACK | shelf::ON)) = cx.via_child()
+            && is_press(event)
+        {
+            self.turn(cx, if button == shelf::ON { Turn::On } else { Turn::Back });
+            return Handled::Yes;
+        }
         if let Event::Pointer(pointer) = event {
             return match self.bar_pointer(cx, pointer) {
                 Some(handled) => handled,
@@ -519,6 +559,9 @@ impl AnyWidget for ScrollWidget {
             };
         }
         let Event::Scroll(scroll) = event else { return Handled::No };
+        if self.is_shelf && !shelf::goes_across(scroll) {
+            return Handled::No;
+        }
         if scroll.precise() != self.touchpad {
             self.touchpad = scroll.precise();
             cx.relayout();
@@ -585,6 +628,7 @@ impl AnyWidget for ScrollWidget {
                 glided = self.head_for(start, end);
             } else {
                 offset.x = brought(from.x, left, area.width(), width, self.limit.x);
+                self.glide = None;
             }
         }
         if self.axes.down() {
@@ -605,7 +649,7 @@ impl AnyWidget for ScrollWidget {
     }
 
     fn wants_window(&self) -> bool {
-        self.follow.is_some()
+        self.follow.is_some() || self.is_shelf
     }
 
     fn due(&self) -> Option<Duration> {
@@ -646,12 +690,26 @@ impl ScrollWidget {
         true
     }
 
-    /// Heads for the span the content asked for, and keeps a glide within
-    /// what the content now allows.
+    /// Heads for the span the content asked for.
     fn follow_wanted(&mut self) {
         if let Some((start, end)) = self.follow.as_ref().and_then(|follow| follow.take_wanted()) {
             self.head_for(start, end);
         }
+    }
+
+    /// Keeps the offset across and a glide within what the content now
+    /// allows. A page around that finds it needs a bar lays the scroll out
+    /// twice in one pass, wider at first: each time starts from where the
+    /// scroll was before the pass, or the first would take it away from its
+    /// end.
+    fn hold_across(&mut self, pass: u64) {
+        match self.across_before {
+            Some((number, across, glide)) if number == pass => {
+                (self.offset.x, self.glide) = (across, glide);
+            }
+            _ => self.across_before = Some((pass, self.offset.x, self.glide)),
+        }
+        self.offset.x = self.offset.x.clamp(0.0, self.limit.x);
         if let Some(glide) = &mut self.glide {
             glide.to = glide.to.min(self.limit.x);
             glide.from = glide.from.min(self.limit.x);
@@ -699,6 +757,20 @@ impl ScrollWidget {
         let Some(offset) = self.coasting.follow(now) else { return false };
         self.offset.y = offset;
         true
+    }
+
+    pub(crate) fn offset(&self) -> Vector {
+        self.offset
+    }
+
+    /// Puts the scroll where it was at `offset`, which the next layout
+    /// holds to what there is to scroll.
+    pub(crate) fn put_back(&mut self, offset: Vector) {
+        self.coasting.rested();
+        self.coasting.shifted(offset.y - self.offset.y);
+        self.returning = None;
+        self.glide = None;
+        self.offset = offset;
     }
 
     /// The render thread that moved the scroll is gone: the scroll stays
@@ -795,7 +867,7 @@ impl ScrollWidget {
         if self.axes.down() && self.limit.y > 0.0 {
             paint_bar(cx, painter, bounds, &self.bar(bounds, true), true);
         }
-        if self.axes.across() && self.limit.x > 0.0 {
+        if self.axes.across() && self.limit.x > 0.0 && !self.is_shelf {
             paint_bar(cx, painter, bounds, &self.bar(bounds, false), true);
         }
     }

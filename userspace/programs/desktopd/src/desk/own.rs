@@ -181,6 +181,10 @@ impl Desk {
     /// Asks for the command `asked` to be started, by the request `token`.
     fn start_asked(&mut self, token: u32, asked: &Asked, cx: &mut ModelCx<Desk>) {
         let (terminal, how) = (asked.terminal, asked.how);
+        if let Some((launcher, task)) = self.runs.launch_of(asked) {
+            cx.ask_shell(ShellRequest::Launch { token, launcher, task, folder: None, how });
+            return;
+        }
         match asked.command.seal() {
             Ok(command) => {
                 let (command, launcher) = (Arc::new(command), String::new());

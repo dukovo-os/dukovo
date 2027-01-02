@@ -32,6 +32,7 @@
   "permissions": [
     {
       "apps": [],
+      "asked": false,
       "folders": [],
       "lets": "Connect to the internet and to services on this computer",
       "name": "network.outbound",
@@ -42,6 +43,7 @@
     },
     {
       "apps": [],
+      "asked": false,
       "folders": [],
       "lets": "Accept connections on these ports",
       "name": "network.listen",
@@ -107,6 +109,15 @@
     {"interface": "dukovo.certificates/1", "socket": null},
     {"interface": null, "socket": "org.example.mail/smtp"}
   ],
+  "adds": {
+    "settings": [],
+    "file_actions": [],
+    "links": [],
+    "start": false,
+    "search": null,
+    "notices": [],
+    "shortcuts": []
+  },
   "used_by": [
     {"id": "org.example.reader", "name": "A user", "what": "org.example.notes/api"}
   ],

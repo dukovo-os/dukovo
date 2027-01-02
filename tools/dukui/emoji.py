@@ -7,10 +7,12 @@
 Run it with `python3 -I tools/dukui/emoji.py [OUTPUT]`. It downloads, at
 pinned commits and with each file's SHA-256 checked, Unicode's
 `emoji-test.txt` and `UnicodeData.txt` (Unicode 16.0, from
-unicode-org/unicodetools) and CLDR 47's English `annotations` and
-`annotationsDerived` (from unicode-org/cldr-json), and writes
+unicode-org/unicodetools) and CLDR 47's `annotations` and
+`annotationsDerived` in English and in each other language of the system
+(from unicode-org/cldr-json), and writes
 `userspace/programs/dukui/dukui/data/emoji/en.txt` unless OUTPUT names
-another file. The file is compiled into DukUI (`dukui/src/emoji/data.rs`
+another file, and beside it `LANGUAGE.txt` with the names and keywords of
+the entries in that language. The files are compiled into DukUI (`dukui/src/emoji/data.rs`
 reads it and documents its format).
 
 The downloads go into a new directory under the system's temporary
@@ -49,7 +51,20 @@ SOURCES = {
         "annotationsDerived/en/annotations.json",
         "8ebc16e27adf6c555c9ce467335cee8fc9416e5d8646a91bd4eacbb450ebee22",
     ),
+    "de.json": (
+        f"{CLDR}/{CLDR_COMMIT}/cldr-json/cldr-annotations-full/annotations/de/annotations.json",
+        "1071d9ccbcad11b9c02f05fa5a2d5f42feddb0cb177d20132e40ac988d14c3af",
+    ),
+    "deDerived.json": (
+        f"{CLDR}/{CLDR_COMMIT}/cldr-json/cldr-annotations-derived-full/"
+        "annotationsDerived/de/annotations.json",
+        "5ee716dda7bba385b709752c4ab33cc72da2654a17aa2b809a3941ca3875121f",
+    ),
 }
+
+# The languages of the system besides English, whose names DukUI's picker
+# carries too: those DukUI has words in (dukui/i18n).
+LANGUAGES = ["de"]
 
 DEFAULT_OUTPUT = (
     Path(__file__).resolve().parents[2]
@@ -227,6 +242,25 @@ def render(emoji, symbols):
     return "\n".join(lines) + "\n"
 
 
+def render_names(language, entries, annotations):
+    """The text of `LANGUAGE.txt`: the name and keywords of every entry that
+    CLDR names in the language, by the entry's plain form."""
+    lines = [
+        f"# The names and keywords of en.txt's entries in '{language}', from CLDR 47's",
+        "# annotations (tools/dukui/emoji.py writes this file).",
+        "# Copyright © 1991-2024 Unicode, Inc. Distributed under the Unicode License v3.",
+        "# Format: dukui/src/emoji/data.rs.",
+    ]
+    for _, sequence, *_ in entries:
+        words = annotations.get(plain(sequence))
+        if words is None or "tts" not in words:
+            continue
+        name = checked(words["tts"][0], sequence)
+        keywords = [checked(word, sequence) for word in words.get("default", [])]
+        lines.append("\t".join([sequence, name, ";".join(keywords)]))
+    return "\n".join(lines) + "\n"
+
+
 def main():
     output = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_OUTPUT
     with tempfile.TemporaryDirectory(prefix="dukui-emoji-") as scratch:
@@ -237,8 +271,20 @@ def main():
         )
         emoji = read_emoji(directory / "emoji-test.txt", annotations)
         symbols = read_symbols(directory / "UnicodeData.txt", annotations, emoji)
+        names = {
+            language: render_names(
+                language,
+                emoji + symbols,
+                read_annotations(
+                    directory / f"{language}.json", directory / f"{language}Derived.json"
+                ),
+            )
+            for language in LANGUAGES
+        }
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(render(emoji, symbols), encoding="utf-8")
+    for language, text in names.items():
+        output.with_name(f"{language}.txt").write_text(text, encoding="utf-8")
     print(f"{output}: {len(emoji)} emoji, {len(symbols)} symbols")
 
 

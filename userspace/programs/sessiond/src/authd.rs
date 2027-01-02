@@ -69,9 +69,11 @@ pub enum For {
     Sessions(Vec<Number>),
     /// A check of an administrator's password, for the power button.
     Check(String),
-    /// The power mode or the eject asked on connection `client` of
-    /// sessiond's socket.
+    /// The eject asked on connection `client` of sessiond's socket.
     Desktop(u64),
+    /// The power mode asked on such a connection, and the note of it for when
+    /// it is set.
+    PowerMode(u64, Option<crate::power_mode::Noted>),
     /// A password changed from the secure screen.
     Passwd(String),
     /// What was typed or chosen at prompt `id`.
@@ -91,6 +93,7 @@ pub enum For {
     App(Number, u32, Option<String>),
     /// The end of the program that this process is of, in session `number`.
     EndProgram(Number, u64),
+    GoOnProgram(Number, u64),
     /// What the service that answers AI clients needs in session `number`:
     /// [`Authd::given`] has the descriptors.
     AiService(Number),

@@ -7,13 +7,14 @@
 
 use std::ops::Range;
 
+use dukui::format;
 use dukui::prelude::*;
 use dukui::style::NamedColor;
 use dukui::time::Date;
 use dukui::{Edit, TextAlign, TextStyle, Weight, icon, text_editor};
 use file_kit::kinds::Class;
 use file_kit::list;
-use file_kit::names::{self, Units};
+use file_kit::names;
 use file_work::inside::{Colored, Holds, Nothing, What};
 use file_work::plan::Moment;
 
@@ -90,18 +91,13 @@ fn color(what: What) -> Option<Token> {
 }
 
 /// What the archive holds that `peek` looks at, if it is one: a row for
-/// each file and folder, in sizes of `units`.
-pub fn holds<T: Peeks>(
-    peek: &Peek,
-    name: Text,
-    now: DateTime,
-    units: Units,
-) -> Option<Element<T::Command>> {
+/// each file and folder.
+pub fn holds<T: Peeks>(peek: &Peek, name: Text, now: DateTime) -> Option<Element<T::Command>> {
     let of = peek.inside()?.holds?;
     let rows = dukui::list(
         |looks: &T| looks.peek().shelves().map(|(at, _)| at).collect::<Vec<_>>(),
         move |looks: &T, at: &usize| match looks.peek().shelf(*at) {
-            Some(shelf) => row_of(shelf, now, units),
+            Some(shelf) => row_of(shelf, now),
             None => Element::empty(),
         },
     );
@@ -117,10 +113,10 @@ pub fn holds<T: Peeks>(
     Some(whole(rows.accessible_name(name), end))
 }
 
-fn row_of<C: Commands>(shelf: &Shelf, now: DateTime, units: Units) -> Element<C> {
-    let name = text(Text::data(&names::shown(&shelf.name))).single_line().width(Length::Fill);
-    let day = shelf.changed.map(|at| names::day(names::instant(Moment(at, 0)).date(), now.date()));
-    let size = shelf.size.map(|bytes| names::size(bytes, units));
+fn row_of<C: Commands>(shelf: &Shelf, now: DateTime) -> Element<C> {
+    let name = text(Text::data(&format::file_name(&shelf.name))).single_line().width(Length::Fill);
+    let day = shelf.changed.map(|at| format::day(names::instant(Moment(at, 0)).date(), now.date()));
+    let size = shelf.size.map(format::file_size);
     let said = |words: Option<Text>, wide: f64| {
         let words = text(words.unwrap_or_else(words::none)).caption().single_line();
         words.text_align(TextAlign::End).width(Length::Fixed(wide))
@@ -155,16 +151,16 @@ pub fn facts<C: Commands>(facts: Vec<(Text, Text)>) -> Element<C> {
 /// How much is in the folder that `peek` looks at, and its newest file, as
 /// far as that is known.
 #[must_use]
-pub fn of_folder(peek: &Peek, now: DateTime, units: Units) -> Vec<Text> {
+pub fn of_folder(peek: &Peek, now: DateTime) -> Vec<Text> {
     let Seen::Folder { sum: holds, newest: file } = peek.seen() else { return Vec::new() };
     let newest =
         file.as_ref().map(|(name, at)| newest(name, names::instant(*at).date(), now.date()));
-    holds.map(|holds| sum(holds, units)).into_iter().chain(newest).collect()
+    holds.map(sum).into_iter().chain(newest).collect()
 }
 
 /// How much is in a folder: "1.8 GB, 412 items", as far as it is counted.
-fn sum(sum: list::Inside, units: Units) -> Text {
-    let (size, count) = (names::size(sum.bytes, units), sum.files + sum.folders);
+fn sum(sum: list::Inside) -> Text {
+    let (size, count) = (format::file_size(sum.bytes), sum.files + sum.folders);
     if sum.whole {
         t!("atlas-preview-sum", size = size, count = count)
     } else {
@@ -174,7 +170,7 @@ fn sum(sum: list::Inside, units: Units) -> Text {
 
 /// The newest file of a folder and its day, as the end of a sentence.
 fn newest(name: &str, day: Date, today: Date) -> Text {
-    let name = names::shown(name).into_owned();
+    let name = format::file_name(name).into_owned();
     // A day to come, by a clock that was wrong, is said as it is.
     match day.days_until(today) {
         0 => t!("atlas-preview-newest-today", name = name),
@@ -186,8 +182,8 @@ fn newest(name: &str, day: Date, today: Date) -> Text {
 /// How much is in an archive of `bytes` that `holds` this: "8 things, 12 MB,
 /// 14 MB unpacked".
 #[must_use]
-pub fn packed(holds: Holds, bytes: u64, units: Units) -> Text {
-    let (size, all) = (names::size(bytes, units), names::size(holds.bytes, units));
+pub fn packed(holds: Holds, bytes: u64) -> Text {
+    let (size, all) = (format::file_size(bytes), format::file_size(holds.bytes));
     if holds.more {
         t!("atlas-preview-packed-more", count = holds.things, size = size)
     } else {
@@ -235,7 +231,6 @@ mod tests {
 
     #[test]
     fn what_a_folder_and_an_archive_hold_is_said_as_far_as_it_is_known() {
-        let units = Units::default();
         let holds = |whole| list::Inside {
             bytes: 1_800_000_000,
             files: 400,
@@ -243,13 +238,10 @@ mod tests {
             closed: 0,
             whole,
         };
-        assert_eq!(said(&sum(holds(true), units)), "1.8 GB, 412 items");
-        assert_eq!(said(&sum(holds(false), units)), "1.8 GB, 412 items so far");
+        assert_eq!(said(&sum(holds(true))), "1.8 GB, 412 items");
+        assert_eq!(said(&sum(holds(false))), "1.8 GB, 412 items so far");
         let archive = |more| Holds { things: 8, bytes: 14_000_000, locked: false, more };
-        assert_eq!(
-            said(&packed(archive(false), 12_000_000, units)),
-            "8 things, 12 MB, 14 MB unpacked"
-        );
-        assert_eq!(said(&packed(archive(true), 12_000_000, units)), "More than 8 things, 12 MB");
+        assert_eq!(said(&packed(archive(false), 12_000_000)), "8 things, 12 MB, 14 MB unpacked");
+        assert_eq!(said(&packed(archive(true), 12_000_000)), "More than 8 things, 12 MB");
     }
 }

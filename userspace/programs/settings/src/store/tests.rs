@@ -16,6 +16,7 @@ use settings_file::desktop::Edge;
 use settings_file::{change, with};
 
 use super::*;
+use crate::checked::KeptPoints;
 use crate::last::Last;
 use crate::tests::Folder;
 use crate::window::{Frame, WindowCommand};
@@ -25,35 +26,43 @@ const HIDE: Key = Key::Desktop("taskbar.hide");
 const SPEED: Key = Key::Windows("pointer.speed");
 const PINNED: Key = Key::Desktop("taskbar.pinned");
 
-fn set(key: Key, value: Value) -> StoreCommand {
+/// What a row sends that sets `key` to `value`.
+pub(crate) fn set(key: Key, value: Value) -> StoreCommand {
     let label = Text::verbatim("Its row");
     StoreCommand::Set(Changes { key, label, dimmed: None, value, percent: false, mirror: None })
 }
 
 /// The window with a store on the files of `folder`.
-struct Running {
-    app: TestApp,
-    store: Shared<Store>,
+pub(crate) struct Running {
+    pub(crate) app: TestApp,
+    pub(crate) store: Shared<Store>,
 }
 
 impl Running {
-    fn on(folder: &Folder) -> Running {
+    pub(crate) fn on(folder: &Folder) -> Running {
         let made: Rc<OnceCell<Shared<Store>>> = Rc::default();
         let (keeps, files) = (Rc::clone(&made), folder.files());
         // A model that is made as a window opens is one that runs.
-        let app = App::new("org.dukovo.settings.test").window(move || {
-            let store = Shared::new(Store::new(files.clone(), false));
-            let store = keeps.get_or_init(|| store).clone();
-            Frame::window(store, Shared::new(Last::default()))
-        });
+        let app =
+            App::new("org.dukovo.settings.test").model(KeptPoints::default()).window(move || {
+                let store = Shared::new(Store::new(files.clone(), false));
+                let store = keeps.get_or_init(|| store).clone();
+                Frame::window(store, Shared::new(Last::default()))
+            });
         let mut app = TestApp::new(app);
         app.settle();
         let store = made.get().unwrap().clone();
         Running { app, store }
     }
 
-    fn run(&mut self, command: StoreCommand) {
+    pub(crate) fn run(&mut self, command: StoreCommand) {
         self.app.run(WindowCommand::Store(command));
+    }
+
+    /// Has the store take what the files hold, as after a client's change.
+    pub(crate) fn reads_again(&mut self) {
+        let (stamp, read) = (self.store.get().stamp(), OnDisk::of(self.store.get().at()));
+        self.run(StoreCommand::Heard(stamp, Box::new(read)));
     }
 
     fn value(&self, key: Key) -> Value {
@@ -62,10 +71,36 @@ impl Running {
 }
 
 /// Has another program set `key` in the person's file.
-fn another_sets(folder: &Folder, key: Key, value: &Value) {
+pub(crate) fn another_sets(folder: &Folder, key: Key, value: &Value) {
     let (group, name) = key.path();
     let file = folder.files().personal(key.file()).to_owned();
     change(&file, |text| with(text, group.as_slice(), name, value).map(Some)).unwrap();
+}
+
+/// A client that hears that its change was made asks for it at once.
+#[test]
+fn what_was_written_for_a_client_is_there_before_the_files_are_read_again() {
+    let folder = Folder::with("", "");
+    let mut running = Running::on(&folder);
+    another_sets(&folder, SIZE, &json!(48));
+    running.reads_again();
+    assert_eq!(running.value(SIZE), json!(48));
+}
+
+/// The person, or the desktop, may change the file again while a client's
+/// change is on its way: what the store read of that is newer.
+#[test]
+fn what_was_read_for_a_client_does_not_stay_where_the_files_changed_since() {
+    let folder = Folder::with("", "");
+    let mut running = Running::on(&folder);
+    another_sets(&folder, SIZE, &json!(48));
+    let (stamp, read) = (running.store.get().stamp(), OnDisk::of(running.store.get().at()));
+    another_sets(&folder, SIZE, &json!(56));
+    running.reads_again();
+    assert_eq!(running.value(SIZE), json!(56));
+    running.run(StoreCommand::Heard(stamp, Box::new(read)));
+    running.app.settle();
+    assert_eq!(running.value(SIZE), json!(56));
 }
 
 #[test]
@@ -303,7 +338,7 @@ fn what_shows_after_a_write_is_what_the_thread_that_wrote_read() {
     let read = OnDisk::of(&folder.files());
     another_sets(&folder, SIZE, &json!(62));
     store.writing = true;
-    store.wrote(File::Desktop, Ok(None), read);
+    store.wrote(File::Desktop, Ok(None), read, dukui::system::now());
     assert_eq!(store.value(SIZE), 60);
 }
 
@@ -314,7 +349,7 @@ fn a_reading_that_is_older_than_a_change_is_read_again() {
     let (stamp, read) = (store.stamp, OnDisk::of(&folder.files()));
     store.set(HIDE, json!(true), dukui::system::now());
     store.waiting.clear();
-    store.read(stamp, read);
+    store.read(stamp, read, dukui::system::now());
     assert!(store.is_on(HIDE) && store.stale);
 }
 

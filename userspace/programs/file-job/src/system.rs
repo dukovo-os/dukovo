@@ -291,6 +291,25 @@ impl Files for System {
         Ok(not_kept)
     }
 
+    fn become_like(&self, from: &File, to: &File) -> io::Result<()> {
+        let stat = sysapi::dir::stat(from)?;
+        fchown(to, Some(stat.st_uid), Some(stat.st_gid))?;
+        // A new owner takes the bits away that have a program run as its
+        // owner, and an access list sets the middle ones: in this order all
+        // of it stands in the end.
+        sysapi::fs::copy_xattrs(from, to, |_| true)?;
+        sysapi::fs::set_mode(to, stat.st_mode & 0o7777)?;
+        let list = |file| if_any(sysapi::fs::xattr_of(file, ACCESS));
+        if list(from)? == list(to)? { Ok(()) } else { Err(error(libc::EOPNOTSUPP)) }
+    }
+
+    fn sync(&self, held: Held<'_, System>) -> io::Result<()> {
+        match held {
+            Held::File(file) => file.sync_all(),
+            Held::Folder(folder) => folder.sync(),
+        }
+    }
+
     fn dress_link(&self, folder: &Dir, name: &str, dress: &Dress) -> io::Result<Vec<NotKept>> {
         let mut not_kept = Vec::new();
         if let Some((uid, gid)) = dress.owner {

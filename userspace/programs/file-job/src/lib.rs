@@ -40,3 +40,4 @@ pub mod start;
 pub mod system;
 pub mod talk;
 pub mod why;
+pub mod write;

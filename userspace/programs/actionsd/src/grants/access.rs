@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use super::keep;
 use crate::catalog::App;
 use crate::now::Now;
+use crate::state::Conn;
 use crate::who::AppKey;
 
 /// How many apps a client is let use, and how many answers of each kind are
@@ -35,7 +36,7 @@ const NOTES_MOST: usize = 8;
 const LAPSES_AFTER: u64 = 90 * 86_400;
 
 /// How long an answer relaxed for the person typing holds.
-const TYPED_FOR: Duration = Duration::from_hours(12);
+pub(super) const TYPED_FOR: Duration = Duration::from_hours(12);
 
 /// How far behind, in seconds, the store may be on when a client last
 /// called, so that not every call writes to the disk.
@@ -46,6 +47,13 @@ const BEHIND_MOST: u64 = 3600;
 /// which calls, and when, says a little too.
 const QUIET_CALLS: usize = 5;
 const QUIET_IN: Duration = Duration::from_mins(1);
+
+/// How many changes go in [`CHANGES_IN`] on relaxed answers, in all apps
+/// together, before the person is asked whether that is meant: more than
+/// anyone who watches would want to follow, and what a client does that runs
+/// in a circle.
+pub const CHANGES: u32 = 30;
+const CHANGES_IN: Duration = Duration::from_mins(1);
 
 /// What stands among the identifiers an app sends by when it can send data
 /// out at all, which its permissions let it with no action that says so.
@@ -76,7 +84,10 @@ pub(super) struct Access {
     pub remote: bool,
     /// When it last made calls that carry nothing on relaxed answers.
     #[serde(skip)]
-    quiet: VecDeque<Duration>,
+    quiet: VecDeque<(Duration, u64)>,
+    /// When it last changed something on relaxed answers.
+    #[serde(skip)]
+    changes: VecDeque<(Duration, u64)>,
     /// When it last called, by the store.
     #[serde(skip)]
     pub stored: u64,
@@ -123,6 +134,10 @@ pub(super) struct Relaxed {
     pub at: u64,
     #[serde(skip)]
     pub tick: Duration,
+    /// The one conversation it holds in, for what the person never relaxes
+    /// for longer.
+    #[serde(skip)]
+    pub conversation: Option<Conn>,
     /// Whether the client read from any app since. It is kept as this, and
     /// not found from two times, which a clock that was set would confuse.
     pub read_since: bool,
@@ -252,17 +267,61 @@ impl Access {
         .collect()
     }
 
-    /// Whether one more call that carries nothing goes, which counts it.
-    pub fn goes_quietly(&mut self, tick: Duration) -> bool {
-        while self.quiet.front().is_some_and(|made| *made + QUIET_IN <= tick) {
-            self.quiet.pop_front();
-        }
-        let goes = self.quiet.len() < QUIET_CALLS;
-        if goes {
-            self.quiet.push_back(tick);
-        }
-        goes
+    /// Whether the call `number`, which carries nothing, goes, which counts
+    /// it.
+    pub fn goes_quietly(&mut self, tick: Duration, number: u64) -> bool {
+        goes_among(&mut self.quiet, QUIET_CALLS, QUIET_IN, (tick, number))
     }
+
+    /// Whether the change that the call `number` makes goes on a relaxed
+    /// answer, which counts it.
+    pub fn changes_on(&mut self, tick: Duration, number: u64) -> bool {
+        goes_among(&mut self.changes, CHANGES as usize, CHANGES_IN, (tick, number))
+    }
+
+    /// The person was asked whether so many changes are meant, and they are.
+    pub fn changes_are_meant(&mut self) {
+        self.changes.clear();
+    }
+
+    /// The conversation `conversation` of the client ended.
+    pub fn conversation_ended(&mut self, conversation: Conn) {
+        for granted in &mut self.apps {
+            granted.relaxed.retain(|relaxed| relaxed.conversation != Some(conversation));
+        }
+    }
+
+    /// The same without what holds in one conversation alone, which is for
+    /// no file.
+    pub fn lasting(&self) -> Access {
+        let mut lasting = self.clone();
+        for granted in &mut lasting.apps {
+            granted.relaxed.retain(|relaxed| relaxed.conversation.is_none());
+        }
+        lasting
+    }
+}
+
+/// Whether the call `number` goes at `tick` with those that `went` in the
+/// time `within`, `most` at most, and counts it if it does. One that is
+/// among them goes still, and is not counted again.
+fn goes_among(
+    went: &mut VecDeque<(Duration, u64)>,
+    most: usize,
+    within: Duration,
+    (tick, number): (Duration, u64),
+) -> bool {
+    while went.front().is_some_and(|(made, _)| *made + within <= tick) {
+        went.pop_front();
+    }
+    if went.iter().any(|(_, counted)| *counted == number) {
+        return true;
+    }
+    let goes = went.len() < most;
+    if goes {
+        went.push_back((tick, number));
+    }
+    goes
 }
 
 impl Granted {
@@ -319,7 +378,11 @@ impl Granted {
     }
 
     pub fn relax(&mut self, relaxed: Relaxed) {
-        self.relaxed.retain(|one| one.action != relaxed.action || one.resource != relaxed.resource);
+        self.relaxed.retain(|one| {
+            one.action != relaxed.action
+                || one.resource != relaxed.resource
+                || one.conversation != relaxed.conversation
+        });
         keep(&mut self.relaxed, relaxed, RELAXED_MOST);
     }
 

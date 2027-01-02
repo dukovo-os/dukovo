@@ -8,5 +8,6 @@
 mod chores;
 mod client;
 mod command;
+mod made_up;
 mod person;
 mod running;

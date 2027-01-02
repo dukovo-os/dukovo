@@ -178,9 +178,10 @@ fn installs(vm: &mut Vm) -> Result<(), String> {
     vm.expect("0")?;
     comes_up(vm, |vm| vm.press(&["ret"]))?;
     keys(vm, &["shift-tab", "ret"])?;
+    on_the_disk_beside_work(vm, "installed", "bundle list | grep -q slips", "bundle list | wc -l")?;
     // Its file goes to the Trash once the app is there.
     let gone = format!("[ ! -e w/{BUNDLE_FILE} ]");
-    on_the_disk_beside_work(vm, "installed", &gone, "bundle list | grep -c slips")?;
+    on_the_disk_beside_work(vm, "in the Trash", &gone, "bundle list | grep -c slips")?;
     vm.expect("1")
 }
 

@@ -1,0 +1,30 @@
+format = 1
+prefix = "markup"
+
+[commands.crop]
+description = "Shows the frame that says which part to keep, or takes it away."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[commands.keep]
+description = "Sets the part to keep."
+args = [{ name = "value", type = "rect" }]
+value = "value"
+
+[commands.zoom]
+flags = ["view"]
+description = "Zooms the plan."
+args = [{ name = "value", type = "transform" }]
+value = "value"
+
+[internal.begin]
+args = [{ name = "value", type = "point" }]
+value = "value"
+
+[internal.draw]
+args = [{ name = "value", type = "point" }]
+value = "value"
+
+[internal.erase]
+args = [{ name = "value", type = "point" }]
+value = "value"

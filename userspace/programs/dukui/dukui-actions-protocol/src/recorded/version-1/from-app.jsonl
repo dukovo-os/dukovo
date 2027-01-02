@@ -1,0 +1,28 @@
+{"say":"hello","version":1,"windows":[{"number":1,"surface":12}],"documents":[{"id":"d1","group":"note","name":"Shopping"}],"marks":[{"number":7,"by":{"by":"client","name":"Terminal's client"},"action":"note.write","item":"Shopping","at":1788000000}]}
+{"say":"windows","windows":[]}
+{"say":"documents","documents":[]}
+{"say":"target","call":2,"surface":12}
+{"say":"ready","call":2,"shown":{"says":[{"words":"Pin "},{"name":"Shopping"}],"lines":[{"label":"In","value":"Home"}],"question":"Pin this note?","items":[{"kind":"note-id","id":"7","name":"Shopping"}],"acts_on":"3991dd54cbf8ee488c7e00bfda8eb60f503f3f023570a686bd0c9d85a455c342"}}
+{"say":"ready","call":3,"shown":{"says":[{"words":"Delete all notes"}]}}
+{"say":"progress","call":2,"part":0.5,"text":"Half"}
+{"say":"ended","call":2,"end":{"end":"done","undo":"Pin"},"touched":[{"kind":"note-id","id":"7","before":"Shopping","after":"Shopping","changed":true}]}
+{"say":"ended","call":3,"end":{"end":"value","value":["a"]}}
+{"say":"ended","call":4,"end":{"end":"refused","why":"The person declined."}}
+{"say":"ended","call":5,"end":{"end":"managed","why":"Your manager set this.","managed":"Your manager set this.","shown":{"says":[{"words":"Delete all notes"}]}}}
+{"say":"ended","call":6,"end":{"end":"failed","why":"The disk is full."}}
+{"say":"ended","call":7,"end":{"end":"stopped"}}
+{"say":"ended","call":8,"end":{"end":"ambiguous","targets":[{"number":4,"window":1,"role":"list 1"},{"number":5,"window":1,"role":"list 2"}]}}
+{"say":"ended","call":9,"end":{"end":"no-target"}}
+{"say":"ended","call":10,"end":{"end":"loading"}}
+{"say":"ended","call":11,"end":{"end":"took-too-long"}}
+{"say":"ended","call":12,"end":{"end":"not-now"}}
+{"say":"ask","ask":1,"held":{"held":"command","client":{"number":3,"name":"Terminal's client"},"call":2,"action":"note.delete-all","shown":{"says":[{"words":"Delete all notes"}]}}}
+{"say":"ask","ask":2,"follows":1,"held":{"held":"link","client":{"number":3,"name":"Terminal's client"},"call":2,"address":"https://example.org/"}}
+{"say":"ask","ask":3,"held":{"held":"marked","wants":"send","marks":[7]}}
+{"say":"withdraw","ask":1}
+{"say":"marks","left":[{"number":7,"by":{"by":"client","name":"Terminal's client"},"action":"note.write","item":"Shopping","at":1788000000}],"ended":[3]}
+{"say":"changed","queries":[1]}
+{"say":"completed","ask":4,"values":["7"],"more":false}
+{"say":"prompted","ask":5,"messages":{"Ok":[{"is":"text","assistant":false,"text":"Sum it up."},{"is":"query","query":"note.list","arguments":{}}]}}
+{"say":"prompted","ask":6,"messages":{"Err":"There is no such note."}}
+{"say":"noted","by":{"by":"page","site":"https://example.org"},"first":"note.write","action":"note.send","what":{"what":"unnamed","identifier":"mail.send"}}

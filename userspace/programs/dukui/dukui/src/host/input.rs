@@ -28,6 +28,7 @@ use super::guard::{self, By};
 use super::long_press::Resting;
 use super::{Common, WindowHost};
 use crate::Origin;
+use crate::command::Route;
 use crate::element::{Act, Node};
 use crate::layout::{Point, Vector};
 use crate::runtime::EditBy;
@@ -300,6 +301,7 @@ impl WindowHost {
             self.find_before_press(app, in_window.then_some(at));
         }
         self.lay_out(app);
+        self.point_lists(app, event, in_window.then_some(at));
         if self.list_pointer(app, event) {
             return;
         }
@@ -346,6 +348,7 @@ impl WindowHost {
                     Some(chain) => self.tree.find_all(chain),
                     None => self.hit_at(at),
                 };
+                self.let_lists_go(chain.first().map(Vec::as_slice));
                 if self.pointer.pressed.is_none() {
                     self.pointer.landed = at;
                     if self.only_brings_the_window(app) || self.press_held_back(app, &chain, at) {
@@ -359,7 +362,11 @@ impl WindowHost {
                 }
                 self.tree.show_ring(false);
                 self.keys.used = false;
-                self.tree.focus_pressed(&chain);
+                // A card takes the pointer and not the keyboard: its button
+                // leaves the person in what the card is about.
+                if !self.pointer_in_card() {
+                    self.tree.focus_pressed(&chain);
+                }
                 self.pressed_outside_field(&chain);
                 let pressed = self.pointer.pressed.take();
                 let first = pressed.is_none();
@@ -516,6 +523,7 @@ impl WindowHost {
                 (chain, at)
             }
         };
+        self.touch_lists(app, &chain);
         let (phase, held): (_, &[PointerButton]) = if down {
             (PointerPhase::Down, &[PointerButton::Primary])
         } else {
@@ -689,11 +697,15 @@ impl WindowHost {
             if self.is_held_back(app, (view, path), act) {
                 continue;
             }
-            if act.command.attributes().confirm {
+            if act.route == Route::Shower {
+                self.tell_shower(app, path, act);
+                continue;
+            }
+            if act.ask || act.command.attributes().confirm {
                 match app.runtime.address_of(self.root, view, path, act) {
                     Some(to) => {
                         let held = Held { to, command: act.command.clone_command(), drop: None };
-                        self.ask_confirm(app, held, &*act.command);
+                        self.ask_confirm(app, held, act.emphasis());
                     }
                     None => crate::log::debug(format_args!(
                         "{} needs a confirmation, but nothing receives it; it is dropped",

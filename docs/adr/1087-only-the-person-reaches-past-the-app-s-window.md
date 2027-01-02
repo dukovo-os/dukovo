@@ -68,8 +68,9 @@ person's choice, made where an app cannot fake or hide it.
   `cx.global_shortcut` and `app.press_global(..)`. The card ends after a
   minute: the app is told its shortcut was *declined* and nothing is
   kept, so the app may propose it again once its pause is over. A
-  proposal that cannot be had is refused at once; the card asks for
-  another key only when the person's own choice cannot be had.
+  proposal that is typed with is refused at once. For one that the desktop
+  keeps or that another app has, the card asks the person for another key,
+  as it does when their own choice cannot be had.
 - **Phase 23b, PR 1: an app that does not run.** A key the person
   allowed starts its app when the app does not run (ADR 1098: the
   session's own way of starting an app). The press waits for the app to

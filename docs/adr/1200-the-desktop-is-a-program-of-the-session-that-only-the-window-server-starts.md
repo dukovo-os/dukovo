@@ -49,11 +49,15 @@ any program can set to anything.
   serial 0, and is good once as well.
 - **Whose a window is comes from who started it.** The answer to a start
   names the process, and windowd keeps which launcher each process was
-  started for, as it keeps its terminals. sessiond keeps it too, and tells
-  a window server that is started again. A bundle's app is known by the
-  socket its runner brought (ADR 1098). Only among the launchers of its own
-  bundle does an app choose, by its application ID. Every other window is
-  shown as a program with a plain icon, whatever it calls itself, and so is
+  started for, as it keeps its terminals. sessiond keeps it too, and
+  tells a window server that is started again. What desktopd starts
+  itself, as a page of Help or a file that an app had opened, nobody
+  answers for: it says before which launcher it starts and is told a
+  token for it, and the one process of the person's own that names the
+  token within two minutes is that launcher's. A bundle's app is known by the socket its
+  runner brought (ADR 1098). Only among the launchers of its own bundle
+  does an app choose, by its application ID. Every other window is shown
+  as a program with a plain icon, whatever it calls itself, and so is
   one that runs as the administrator.
 
 ## Consequences
@@ -63,5 +67,8 @@ any program can set to anything.
   protocol.
 - A program that the person starts from a terminal shows as a program, not
   as the app whose command it may be. Its title still says what it is.
+- A command typed in the Run box that is just what a launcher of the
+  system's starts, such as `settings display`, is started by that launcher,
+  so its window is the app's.
 - A desktop of someone else's making cannot take desktopd's place. A bare
   window server, for a kiosk, is one setting away (ADR 1201).

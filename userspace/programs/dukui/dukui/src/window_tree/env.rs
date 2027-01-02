@@ -28,10 +28,11 @@ use crate::CommandState;
 use crate::Text;
 use crate::access_keys::AccessKey;
 use crate::command::{AnyCommand, label_message};
+use crate::controls::color::UsedColors;
 use crate::i18n::{self, Catalog, Translations};
 use crate::image::{DEFAULT_BUDGET, Pictures};
 use crate::keymap::{self, Keymap};
-use crate::style::{ControlSize, Ground, Scheme, built_in};
+use crate::style::{ControlSize, DataColor, Ground, Scheme, built_in};
 use crate::time::settings::locale_and_extensions;
 
 /// Answers whether a command can run now, as the component holding it
@@ -51,6 +52,8 @@ pub(crate) struct Shared {
     pub(crate) icons: Rc<IconSet>,
     /// The app's pictures and their cache.
     pub(crate) pictures: Rc<Pictures>,
+    /// The colors the person used last in the app.
+    pub(crate) used_colors: Rc<UsedColors>,
 }
 
 impl Shared {
@@ -60,6 +63,7 @@ impl Shared {
     /// names.
     pub(crate) fn new(shaper: Shaper, catalog: Catalog) -> Shared {
         i18n::carry(&catalog);
+        crate::system_fonts::hold(&shaper);
         let icons = IconSet::system().unwrap_or_else(|_| IconSet::empty(SYSTEM_ICONS));
         let catalog = Arc::new(catalog);
         let translations = Rc::new(Translations::english());
@@ -70,6 +74,7 @@ impl Shared {
             translations,
             icons: Rc::new(icons),
             pictures: Rc::new(Pictures::new(None, DEFAULT_BUDGET)),
+            used_colors: Rc::default(),
         }
     }
 
@@ -86,12 +91,15 @@ impl Shared {
     /// The tests' fonts, English, and the icon set of the source tree.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn for_tests() -> Shared {
+        let shaper = Shaper::new(dukui_text::Fonts::for_tests());
+        crate::system_fonts::hold(&shaper);
         Shared {
-            shaper: Shaper::new(dukui_text::Fonts::for_tests()),
+            shaper,
             catalog: Arc::new(Catalog::new()),
             translations: Rc::new(Translations::english()),
             icons: Rc::new(IconSet::for_tests()),
             pictures: Rc::new(Pictures::new(None, DEFAULT_BUDGET)),
+            used_colors: Rc::default(),
         }
     }
 
@@ -194,6 +202,8 @@ pub(crate) struct Env {
     pub(crate) icons: Rc<IconSet>,
     /// The app's pictures and their cache.
     pub(crate) pictures: Rc<Pictures>,
+    /// The colors the person used last in the app.
+    pub(crate) used_colors: Rc<UsedColors>,
     /// The keys that reach the commands.
     pub(crate) keymap: Keymap,
     /// How many pictures of windows and desktops the window's tree holds
@@ -232,6 +242,7 @@ impl Env {
             translations: Rc::clone(&shared.translations),
             icons: Rc::clone(&shared.icons),
             pictures: Rc::clone(&shared.pictures),
+            used_colors: Rc::clone(&shared.used_colors),
             keymap: Keymap::default(),
             #[cfg(any(test, feature = "shell"))]
             picture_widgets: Rc::default(),
@@ -338,6 +349,11 @@ impl Env {
         &self.tokens
     }
 
+    /// The tokens of a `.scheme(asked)` region of the window's own.
+    pub(crate) fn tokens_in(&self, asked: Scheme) -> &Resolved {
+        self.region(self.scheme, asked).map_or(&*self.tokens, |(_, tokens)| tokens)
+    }
+
     /// Has `.scheme(scheme)` regions use these tokens.
     #[cfg(test)]
     pub(crate) fn add_scheme(&mut self, scheme: Scheme, tokens: Rc<Resolved>) {
@@ -390,6 +406,9 @@ pub(crate) struct Inherited<'a> {
     pub(crate) menu_open: bool,
     /// Where in the window the press was that opened that menu last.
     pub(crate) menu_press: Option<Point>,
+    /// The color of the data that icons are drawn in, as the nearest
+    /// `.tint(..)` asks.
+    pub(crate) tint: Option<DataColor>,
 }
 
 impl<'a> Inherited<'a> {
@@ -403,6 +422,7 @@ impl<'a> Inherited<'a> {
             under: Under::Region,
             menu_open: false,
             menu_press: None,
+            tint: None,
         }
     }
 
@@ -436,6 +456,7 @@ impl<'a> Inherited<'a> {
             Some(Ground::Chosen) => inside.under = Under::Selected,
             None => {}
         }
+        inside.tint = modifiers.tint.or(inside.tint);
         inside
     }
 }

@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use dukui_platform::{
     Claim, DragEnd, Modifiers, Platform, PlatformError, PointerEvent, PointerKind, Role, Source,
-    Spots, WindowId, WindowOptions,
+    Spots, TabPlace, WindowId, WindowOptions,
 };
 
 use super::clock::ClockHeard;
@@ -77,7 +77,7 @@ impl Away {
 }
 
 /// A share of a whole drawn at random, from 0 to 1.
-fn a_share() -> f64 {
+pub(super) fn a_share() -> f64 {
     let mut bytes = [0; 4];
     match sysapi::random::fill(&mut bytes) {
         Ok(()) => f64::from(u32::from_ne_bytes(bytes)) / f64::from(u32::MAX),
@@ -152,9 +152,13 @@ impl<P: Platform> AppHost<P> {
         }
         self.app.runtime.clipboard_changed(Vec::new());
         self.app.runtime.names_are_gone();
+        self.app.runtime.permission_put_off();
+        self.app.runtime.verifications_ended();
+        self.app.runtime.captures_ended();
         for window in self.windows.iter_mut().filter(|window| window.open) {
             window.enter();
             window.let_go(&mut self.app);
+            window.color_asked = None;
         }
         self.away = Some(Away { since: now, failed: 0, next: Some(now) });
     }
@@ -211,8 +215,11 @@ impl<P: Platform> AppHost<P> {
         let app = &mut self.app;
         (app.render, app.reports) = render_with(app.platform.presenter()?, &app.event_loop)?;
         system::report(Feature::PointerLock, app.platform.holds_pointers());
+        crate::controls::color::report_eyedropper(app.platform.picks_colors());
         app.runtime.attach_clipboard(app.platform.clipboard());
         app.runtime.shortcuts.propose_again();
+        // What was asked while there was none went nowhere.
+        app.runtime.permission_put_off();
         // It was told nothing of the taskbar button either.
         self.told_taskbar = taskbar::Told::default();
         for index in 0..self.windows.len() {
@@ -296,6 +303,8 @@ impl WindowHost {
             role: owner.map_or(base.role, |parent| Role::Dialog { parent, modal: false }),
             above: self.state.above,
             hints: self.hints,
+            // Each has its place among the tabs with its lasting name.
+            tabs: self.tabs.again(),
             // The keyboard is to be in the window it was in, whichever
             // app's that is.
             claim: (!self.had_keyboard).then_some(Claim::Nobody),
@@ -306,6 +315,8 @@ impl WindowHost {
         {
             log::info(format_args!("the window could not fill its screen again: {error}"));
         }
+        // It hears of its place where that is another than the first.
+        self.tabs.place = TabPlace::default();
         self.layering = Layering::default();
         self.base = None;
         self.planner = Planner::default();

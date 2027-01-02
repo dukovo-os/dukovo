@@ -341,6 +341,11 @@ pub fn is_interface_request(request: u32) -> bool {
 /// request moves, and a native terminal takes it (radix-terminal(2)).
 pub const TERMIOS_SIZE: usize = terminal::LINUX_TERMIOS_SIZE as usize;
 
+/// The size of the kernel's `struct termios2`, which `TCGETS2` writes and
+/// `TCSETS2` reads: a `struct termios` and the two speeds in bits per
+/// second. glibc asks a terminal with these since 2.42.
+pub const TERMIOS2_SIZE: usize = terminal::LINUX_TERMIOS2_SIZE as usize;
+
 /// Where `lseek` counts from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Seek {
@@ -456,13 +461,17 @@ pub fn node_kind(mode: u32) -> Result<FileKind, i32> {
 /// reads or writes, for the requests a native terminal takes
 /// (`radix_abi::terminal`, whose numbers are Linux's), and `None` for
 /// every other request. The termios requests move the kernel's
-/// [`TERMIOS_SIZE`] bytes.
+/// [`TERMIOS_SIZE`] or [`TERMIOS2_SIZE`] bytes.
 pub fn terminal_request_size(request: u32) -> Option<usize> {
     match request {
         terminal::GET_ATTRIBUTES
         | terminal::SET_ATTRIBUTES
         | terminal::SET_ATTRIBUTES_DRAIN
         | terminal::SET_ATTRIBUTES_FLUSH => Some(TERMIOS_SIZE),
+        terminal::GET_LINUX_ATTRIBUTES
+        | terminal::SET_LINUX_ATTRIBUTES
+        | terminal::SET_LINUX_ATTRIBUTES_DRAIN
+        | terminal::SET_LINUX_ATTRIBUTES_FLUSH => Some(TERMIOS2_SIZE),
         // A `struct winsize`: four 16-bit numbers.
         terminal::GET_WINDOW_SIZE | terminal::SET_WINDOW_SIZE => Some(8),
         terminal::GET_FOREGROUND

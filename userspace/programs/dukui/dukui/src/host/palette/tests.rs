@@ -9,10 +9,10 @@
 use std::cell::RefCell;
 
 use crate::access::Role;
-use crate::command::{Keyed, KeyedMake};
+use crate::command::{Keyed, KeyedMake, SetsValue};
 use crate::element::{Element, IntoElement};
 use crate::testing::TestApp;
-use crate::{Attributes, CommandState, Commands, Component, Cx, Origin, Text, button, col};
+use crate::{Attributes, CommandState, Commands, Component, Cx, Origin, Text, button, col, slider};
 
 thread_local! {
     /// The commands the pad ran, each with its origin.
@@ -398,4 +398,159 @@ fn an_entry_whose_command_left_the_view_while_the_palette_was_open_runs_nothing(
     app.send_as(Shelf::Drop, Origin::App);
     app.press("Enter");
     app.expect(Role::Heading, "Taken: 0");
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Set {
+    Size(u8),
+}
+
+impl Commands for Set {
+    fn id(&self) -> &'static str {
+        "set.size"
+    }
+
+    fn attributes(&self) -> Attributes {
+        Attributes::new()
+    }
+
+    fn message(&self) -> Option<Text> {
+        Some(Text::verbatim("Size"))
+    }
+}
+
+impl SetsValue<u8> for Set {
+    fn with_value(self, size: u8) -> Set {
+        Set::Size(size)
+    }
+}
+
+/// A slider of three steps.
+#[derive(Default)]
+struct Sized(u8);
+
+impl Component for Sized {
+    type Command = Set;
+
+    fn view(&self) -> Element<Set> {
+        slider(self.0, Set::Size).range(0..=2).step(1).into_element()
+    }
+
+    fn run(&mut self, command: Set, _: &mut Cx<Sized>) {
+        let Set::Size(size) = command;
+        self.0 = size;
+        SIZES.with_borrow_mut(|sizes| sizes.push(size));
+    }
+}
+
+thread_local! {
+    static SIZES: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+#[test]
+fn a_value_of_a_control_is_an_entry_of_its_own_and_is_set_by_it() {
+    let mut app = TestApp::showing(Sized::default());
+    open(&mut app);
+    app.expect(Role::ListItem, "Size: 0");
+    app.expect(Role::ListItem, "Size: 1");
+    type_in(&mut app, "size: 2");
+    app.expect_none(Role::ListItem, "Size: 1");
+    app.expect(Role::ListItem, "Size: 2");
+    app.press("Enter");
+    assert_eq!(SIZES.with_borrow_mut(std::mem::take), [2]);
+}
+
+/// A slider of a tenth a step, and a button whose label holds its name.
+#[derive(Default)]
+struct Speeds;
+
+#[derive(Clone, Debug, PartialEq)]
+enum Speed {
+    Rate(f64),
+    Reset,
+}
+
+impl Commands for Speed {
+    fn id(&self) -> &'static str {
+        match self {
+            Speed::Rate(_) => "speed.rate",
+            Speed::Reset => "speed.reset",
+        }
+    }
+
+    fn attributes(&self) -> Attributes {
+        Attributes::new()
+    }
+
+    fn message(&self) -> Option<Text> {
+        Some(Text::verbatim(match self {
+            Speed::Rate(_) => "Speed",
+            Speed::Reset => "Reset Speed",
+        }))
+    }
+}
+
+impl SetsValue<f64> for Speed {
+    fn with_value(self, rate: f64) -> Speed {
+        Speed::Rate(rate)
+    }
+}
+
+thread_local! {
+    static RATES: RefCell<Vec<Speed>> = const { RefCell::new(Vec::new()) };
+}
+
+impl Component for Speeds {
+    type Command = Speed;
+
+    fn view(&self) -> Element<Speed> {
+        col![slider(1.0, Speed::Rate).range(0.0..=2.0).step(0.1), button(Speed::Reset)]
+    }
+
+    fn run(&mut self, command: Speed, _: &mut Cx<Speeds>) {
+        RATES.with_borrow_mut(|rates| rates.push(command));
+    }
+
+    fn command_state(&self, command: &Speed) -> CommandState {
+        if *command == Speed::Rate(0.0) {
+            CommandState::unavailable(Text::verbatim("It has to go on"))
+        } else {
+            CommandState::available()
+        }
+    }
+}
+
+#[test]
+fn many_values_wait_for_a_search_and_the_one_that_is_held_shows() {
+    let mut app = TestApp::showing(Speeds);
+    open(&mut app);
+    app.expect(Role::ListItem, "Speed: 1");
+    app.expect(Role::ListItem, "Reset Speed");
+    app.expect_none(Role::ListItem, "Speed: 0.9");
+    type_in(&mut app, "0.3");
+    app.press("Enter");
+    assert_eq!(RATES.with_borrow_mut(std::mem::take), [Speed::Rate(0.3)], "and not three tenths");
+}
+
+#[test]
+fn what_begins_with_the_search_comes_first_and_a_command_before_the_values() {
+    let mut app = TestApp::showing(Speeds);
+    open(&mut app);
+    type_in(&mut app, "reset");
+    app.press("Enter");
+    assert_eq!(RATES.with_borrow_mut(std::mem::take), [Speed::Reset]);
+    assert_eq!(super::how_far("speed: 1 speed", "speed"), 0);
+    assert_eq!(super::how_far("reset speed", "sp"), 1);
+    assert_eq!(super::how_far("inspect", "sp"), 2);
+}
+
+#[test]
+fn a_value_that_cannot_be_set_now_is_listed_with_its_reason_and_sets_nothing() {
+    let mut app = TestApp::showing(Speeds);
+    open(&mut app);
+    type_in(&mut app, "speed: 0");
+    let entry = app.find(Role::ListItem, "Speed: 0");
+    assert_eq!(entry.reason(), "It has to go on");
+    app.press("Enter");
+    assert_eq!(RATES.with_borrow_mut(std::mem::take), []);
 }

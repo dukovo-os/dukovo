@@ -1580,6 +1580,8 @@ registry![
     apps::Search,
     apps::Sheet,
     apps::Install,
+    apps::Revoke,
+    apps::RevokeMachine,
     databases::List,
     databases::Add,
     databases::Password,

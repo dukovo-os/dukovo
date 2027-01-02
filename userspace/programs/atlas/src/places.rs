@@ -4,12 +4,13 @@
 //! The places that are no folders: This computer with a card for each
 //! drive and each phone, and what the Trash says of itself over its rows.
 
+use dukui::format;
 use dukui::prelude::*;
 use dukui::style::Token;
 use dukui::{GridColumns, Keys, Selecting, TextStyle, Weight, icon};
 use file_kit::drives::{Drive, Room};
 use file_kit::menus::{Around, Does};
-use file_kit::names::{self, Name, Units};
+use file_kit::names::Name;
 use file_kit::phones;
 use file_kit::places::{self, Where};
 use file_work::phones::{Kind, Phone};
@@ -119,8 +120,7 @@ fn card(atlas: &Atlas, id: PaneId, key: &Name) -> Element<AtlasCommand> {
     } else {
         drive.is_nearly_full().then(|| link(does(Does::WhatUsesSpace)))
     };
-    let line = leaves
-        .map_or_else(|| line(drive, common.units()), |why| text(why).caption().into_element());
+    let line = leaves.map_or_else(|| line(drive), |why| text(why).caption().into_element());
     let below = [room(drive).map(|bar| bar.height(Length::Fixed(BAR))), Some(line), next];
     drawn(chosen, pictured(drive.icon()), drive.words(), eject, below)
 }
@@ -135,7 +135,7 @@ fn of_phone(atlas: &Atlas, phone: &Phone, chosen: bool) -> Element<AtlasCommand>
     let says = match free {
         _ if around.phone_works => Some(t!("atlas-phone-works")),
         _ if !phone.is_open => phones::words::closed(phone).map(|(title, _)| title),
-        free => free.map(|room| room.words(common.units())),
+        free => free.map(Room::words),
     };
     let below = [
         free.map(|room| used(room, room.is_nearly_full()).height(Length::Fixed(BAR))),
@@ -185,8 +185,8 @@ fn pressed(face: Face, command: AtlasCommand) -> crate::look::Press<AtlasCommand
 }
 
 /// The room on `drive` in words, or why there is none to say.
-fn line(drive: &Drive, units: Units) -> Element<AtlasCommand> {
-    let words = drive.line(units);
+fn line(drive: &Drive) -> Element<AtlasCommand> {
+    let words = drive.line();
     if drive.is_nearly_full() {
         text(words).caption().color(Token::Warn).into_element()
     } else {
@@ -218,28 +218,27 @@ fn computer_line(common: &Common) -> Text {
 }
 
 /// How large a file the format of `drive` takes, if that is little enough to
-/// matter: "up to 4 GB each".
+/// matter: "up to 4.3 GB each".
 #[must_use]
 pub fn largest_file(drive: &Drive) -> Option<Text> {
     // A FAT of another size is on a drive no larger than such a file.
     const LARGEST: u64 = 1 << 32;
     let matters = drive.said.format.as_deref() == Some("FAT32") && drive.said.size > LARGEST;
-    // The format counts in 1,024s, whatever the person has chosen.
-    matters.then(|| t!("atlas-up-to-each", size = names::size(LARGEST, Units::Binary)))
+    matters.then(|| t!("atlas-up-to-each", size = format::file_size(LARGEST)))
 }
 
 /// How much of `room` is free, as the details say it.
 #[must_use]
-pub fn free(room: Room, common: &Common) -> (Text, Text) {
-    (t!("atlas-free-label"), names::size(room.free, common.units()))
+pub fn free(room: Room) -> (Text, Text) {
+    (t!("atlas-free-label"), format::file_size(room.free))
 }
 
 /// What the details say of `drive` beside its name and its room.
 #[must_use]
-pub fn facts(drive: &Drive, common: &Common) -> Vec<(Text, Text)> {
+pub fn facts(drive: &Drive) -> Vec<(Text, Text)> {
     let mut facts = Vec::new();
     if let Some(room) = drive.room {
-        facts.push(free(room, common));
+        facts.push(free(room));
     }
     if drive.path().is_some() {
         let may = if drive.is_read_only() {
@@ -306,7 +305,7 @@ mod tests {
             let said = largest_file(&drive(format, gigabytes))?;
             Some(said.in_english().replace(marks, ""))
         };
-        assert_eq!(says("FAT32", 32).as_deref(), Some("up to 4 GiB each"));
+        assert_eq!(says("FAT32", 32).as_deref(), Some("up to 4.3 GB each"));
         assert_eq!(says("FAT32", 1), None, "no such file has room on it");
         assert_eq!(says("exFAT", 32), None);
     }

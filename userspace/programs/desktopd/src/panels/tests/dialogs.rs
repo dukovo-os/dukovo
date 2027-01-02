@@ -120,7 +120,7 @@ fn uninstalling_asks_what_becomes_of_the_data() {
 }
 
 /// Closes the driven dialog by `close`: its button of that name, or the key.
-fn close_by(stage: &mut Stage, close: &str) {
+pub(super) fn close_by(stage: &mut Stage, close: &str) {
     if close == "Escape" {
         stage.app.press(close);
     } else {
@@ -262,8 +262,8 @@ fn a_refused_removal_says_why_and_stays() {
     let _asked = bundled(&stage, "error org.example.zed is in use\n");
     uninstalling(&mut stage, false);
     stage.app.click(Role::Button, "Uninstall");
-    assert_eq!(stage.said(), "org.example.zed is in use");
-    stage.app.expect(Role::Label, "org.example.zed is in use");
+    assert_eq!(stage.said(), "org.example.zed is in use.");
+    stage.app.expect(Role::Label, "org.example.zed is in use.");
     stage.app.expect(Role::Button, "Cancel");
     assert!(stage.app.find(Role::Button, "Uninstall").has_focus());
 }
@@ -298,7 +298,7 @@ fn the_reader_hears_each_step_of_a_removal() {
         [
             "Zed is still open. It is removed once you have closed it.",
             "Removing it…",
-            "org.example.zed is in use",
+            "org.example.zed is in use.",
         ]
     );
 }

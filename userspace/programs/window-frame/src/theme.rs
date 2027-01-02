@@ -403,6 +403,72 @@ pub struct Tip {
     pub shadow: Colour,
 }
 
+/// The sizes and colors of the tabs in a title bar ([`crate::tabs`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Tabs {
+    /// How high a tab is: it stands on the title bar's lower edge.
+    pub height: i32,
+    /// The radius of its upper corners and of the plates of the signs.
+    pub radius: i32,
+    /// How wide a tab is at the most, and at the least before the bar shows
+    /// some of them alone.
+    pub widest: i32,
+    /// See [`Tabs::widest`].
+    pub least: i32,
+    /// The room between two tabs.
+    pub between: i32,
+    /// The room at the two sides of what a tab holds, and between two things
+    /// it holds.
+    pub room: i32,
+    /// See [`Tabs::room`].
+    pub gap: i32,
+    /// The side of the icon in a tab.
+    pub icon_side: i32,
+    /// The side of the plate of a cross, the plus and the arrows.
+    pub sign: i32,
+    /// The thickness of a sign's strokes, in 10ths of a pixel.
+    pub stroke_tenths: i32,
+    /// How wide the dot of changes not saved is, and its color.
+    pub dot: i32,
+    /// See [`Tabs::dot`].
+    pub edited: Colour,
+    /// The fill and the line of the tab that shows. A tab under the pointer
+    /// has that line too.
+    pub front: Fill,
+    /// See [`Tabs::front`].
+    pub front_line: Colour,
+    /// How many rows along the top of the tab that shows are in a color of
+    /// their own, and that color.
+    pub top_rows: i32,
+    /// See [`Tabs::top_rows`].
+    pub top: Colour,
+    /// The fill and the line of the others.
+    pub other: Colour,
+    /// See [`Tabs::other`].
+    pub line: Colour,
+    /// The fill of one of them under the pointer.
+    pub lit: Colour,
+    /// The plate of a sign under the pointer, a pressed one, and the line of
+    /// both.
+    pub sign_lit: Colour,
+    /// See [`Tabs::sign_lit`].
+    pub sign_pressed: Colour,
+    /// See [`Tabs::sign_lit`].
+    pub sign_line: Colour,
+    /// The strokes of a pressed sign, where the title's color does not read
+    /// on its plate.
+    #[serde(default)]
+    pub sign_pressed_ink: Option<Colour>,
+    /// The line that shows where a tab in the person's hand would go: how
+    /// wide it is, and its color.
+    pub mark_width: i32,
+    /// See [`Tabs::mark_width`].
+    pub mark: Colour,
+    /// The dashes around the window that such a tab would make.
+    pub outline: Colour,
+}
+
 /// The sizes and colors of the level, a small box shown near the
 /// bottom of a screen for a moment when the brightness changes, the
 /// touchpad is switched or the charger is plugged in or pulled.
@@ -524,6 +590,11 @@ impl Text {
     /// body, and as heavy as the title.
     pub const fn key_face(&self) -> Face {
         Face::of(self.body, self.notice_title_weight)
+    }
+
+    /// How the title on a tab is set, heavier on the one that shows.
+    pub const fn tab_face(&self, front: bool) -> Face {
+        if front { self.key_face() } else { self.body_face() }
     }
 
     /// How a tip is set.
@@ -751,6 +822,8 @@ pub struct Theme {
     pub banner: Banner,
     /// The tips.
     pub tip: Tip,
+    /// The tabs of the windows that share a frame.
+    pub tabs: Tabs,
     /// The level.
     pub level: Level,
     /// The sizes of letters.
@@ -1458,6 +1531,46 @@ impl Panel {
     }
 }
 
+impl Tabs {
+    /// The tabs with their lengths made larger by `by`.
+    const fn scaled(self, by: By) -> Tabs {
+        Tabs {
+            height: by.of(self.height),
+            radius: by.of(self.radius),
+            widest: by.of(self.widest),
+            least: by.of(self.least),
+            between: by.of(self.between),
+            room: by.of(self.room),
+            gap: by.of(self.gap),
+            icon_side: by.of(self.icon_side),
+            sign: by.of(self.sign),
+            stroke_tenths: by.of(self.stroke_tenths),
+            dot: by.of(self.dot),
+            front: self.front.scaled(by),
+            top_rows: by.of(self.top_rows),
+            mark_width: by.of(self.mark_width),
+            ..self
+        }
+    }
+
+    /// The tabs in a window color. What a color says stays: the dot, and
+    /// where a tab would go.
+    fn turned(self, turn: &Turn) -> Tabs {
+        Tabs {
+            front: self.front.turned(turn),
+            front_line: turn.of(self.front_line),
+            top: turn.of(self.top),
+            other: turn.of(self.other),
+            line: turn.of(self.line),
+            lit: turn.of(self.lit),
+            sign_lit: turn.of(self.sign_lit),
+            sign_pressed: turn.of(self.sign_pressed),
+            sign_line: turn.of(self.sign_line),
+            ..self
+        }
+    }
+}
+
 impl Level {
     /// The level with its lengths made larger by `by`.
     const fn scaled(self, by: By) -> Level {
@@ -1584,6 +1697,7 @@ impl Theme {
                 shadow_rows: larger(self.tip.shadow_rows),
                 ..self.tip
             },
+            tabs: self.tabs.scaled(by),
             level: self.level.scaled(by),
             text: Text {
                 title: larger(self.text.title),
@@ -1620,6 +1734,7 @@ impl Theme {
             content_ring: turn.of(self.content_ring),
             content_line: edge(self.content_line),
             button_line: edge(self.button_line),
+            tabs: self.tabs.turned(turn),
             pane: self.pane.map(|pane| pane.turned(turn)),
             ..self
         }
@@ -1659,6 +1774,19 @@ impl Theme {
             ("tip.radius", self.tip.radius, 0, 32),
             ("tip.below", self.tip.below, 0, 64),
             ("tip.shadow-rows", self.tip.shadow_rows, 0, 32),
+            ("tabs.height", self.tabs.height, 12, 128),
+            ("tabs.radius", self.tabs.radius, 0, 16),
+            ("tabs.least", self.tabs.least, 32, 512),
+            ("tabs.widest", self.tabs.widest, self.tabs.least, 1024),
+            ("tabs.between", self.tabs.between, 0, 16),
+            ("tabs.room", self.tabs.room, 0, 16),
+            ("tabs.gap", self.tabs.gap, 0, 16),
+            ("tabs.icon-side", self.tabs.icon_side, 8, self.tabs.height),
+            ("tabs.sign", self.tabs.sign, 8, self.tabs.height),
+            ("tabs.stroke-tenths", self.tabs.stroke_tenths, 5, 80),
+            ("tabs.dot", self.tabs.dot, 2, self.tabs.height),
+            ("tabs.top-rows", self.tabs.top_rows, 0, 8),
+            ("tabs.mark-width", self.tabs.mark_width, 1, 8),
             ("level.width", self.level.width, 120, 2048),
             ("level.radius", self.level.radius, 0, 32),
             ("level.icon-side", self.level.icon_side, 8, 128),

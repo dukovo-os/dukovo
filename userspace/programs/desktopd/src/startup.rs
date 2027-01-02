@@ -184,7 +184,7 @@ pub struct Startup {
     found: Option<Found>,
     /// Whether the apps it names may still come back by themselves.
     returns: bool,
-    queue: VecDeque<String>,
+    queue: VecDeque<Next>,
     started: HashSet<String>,
     /// The mark's file, and its first lines: the start, and what kind of
     /// sign-in it found.
@@ -208,6 +208,17 @@ pub struct Startup {
     /// The number of the last that was made.
     number: u64,
     written: Arc<Mutex<u64>>,
+}
+
+/// An app to start.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Next {
+    /// The ID of its launcher.
+    pub id: String,
+    /// Whether it is a startup app that was not open: its manifest may say
+    /// how it starts by itself, such as without a window. One that was open
+    /// comes back as the person had it.
+    pub by_itself: bool,
 }
 
 /// The first [`APPS_MOST`] of `ids`, each once.
@@ -335,10 +346,11 @@ impl Startup {
     /// Has `open` and then `apps` be started, none that has been.
     pub fn line_up(&mut self, open: &[String], apps: &[&str]) {
         self.timed.extend(apps.iter().take(APPS_MOST).map(|&id| id.to_owned()));
-        for id in open.iter().map(String::as_str).chain(apps.iter().copied()) {
-            let there = self.queue.iter().any(|queued| queued == id);
+        let open = open.iter().map(|id| (id.as_str(), false));
+        for (id, by_itself) in open.chain(apps.iter().map(|&id| (id, true))) {
+            let there = self.queue.iter().any(|queued| queued.id == id);
             if !there && !self.started.contains(id) && self.queue.len() < 2 * APPS_MOST {
-                self.queue.push_back(id.to_owned());
+                self.queue.push_back(Next { id: id.to_owned(), by_itself });
             }
         }
         self.mark_progress();
@@ -351,15 +363,15 @@ impl Startup {
     }
 
     /// The next app to start, at `now`.
-    pub fn next(&mut self, now: Instant) -> Option<String> {
-        let id = self.queue.pop_front()?;
-        self.started.insert(id.clone());
+    pub fn next(&mut self, now: Instant) -> Option<Next> {
+        let next = self.queue.pop_front()?;
+        self.started.insert(next.id.clone());
         // Before it starts, so that it is not started again.
         self.mark_progress();
-        if self.timed.contains(&id) {
-            self.waits.insert(id.clone(), now);
+        if self.timed.contains(&next.id) {
+            self.waits.insert(next.id.clone(), now);
         }
-        Some(id)
+        Some(next)
     }
 
     /// Takes in that the windows are of the launchers `open`, at `now`:
@@ -486,7 +498,7 @@ mod tests {
     }
 
     fn drain(startup: &mut Startup) -> Vec<String> {
-        std::iter::from_fn(|| startup.next(Instant::now())).collect()
+        std::iter::from_fn(|| startup.next(Instant::now())).map(|next| next.id).collect()
     }
 
     #[test]
@@ -565,7 +577,7 @@ mod tests {
         writes(&mut first);
         let found = first.found().unwrap();
         first.line_up(&found.open, &["c"]);
-        assert_eq!(first.next(Instant::now()).as_deref(), Some("a"));
+        assert_eq!(first.next(Instant::now()).unwrap().id, "a");
         writes(&mut first);
         let mut second = starts(&home, 2, 2);
         let found = Found { open: ids(&["b"]), crashed: false, signed_in: true };
@@ -630,6 +642,8 @@ mod tests {
     fn open_apps_go_first_then_startup_apps_and_none_twice_and_at_most_thirty_two() {
         let mut startup = Startup::default();
         startup.line_up(&ids(&["b", "a"]), &["a", "c"]);
+        let by_itself: Vec<bool> = startup.queue.iter().map(|next| next.by_itself).collect();
+        assert_eq!(by_itself, [false, false, true], "one that was open comes back as it was");
         assert_eq!(drain(&mut startup), ["b", "a", "c"]);
         startup.line_up(&ids(&["a", "d"]), &[]);
         assert_eq!(drain(&mut startup), ["d"]);

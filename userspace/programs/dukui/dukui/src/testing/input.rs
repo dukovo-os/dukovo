@@ -300,6 +300,27 @@ impl TestApp {
         self.show();
     }
 
+    /// Turns the wheel by `notches`, down above zero, over the element of
+    /// `role` named `name`, with `modifiers` held: Ctrl zooms what zooms, and
+    /// Shift scrolls sideways.
+    ///
+    /// # Panics
+    ///
+    /// As [`TestApp::click`].
+    pub fn turn_wheel(&mut self, role: Role, name: &str, notches: f64, modifiers: Modifiers) {
+        let at = self.middle_of(role, name);
+        self.turn_wheel_at(at, notches, modifiers);
+    }
+
+    /// Turns the wheel with the pointer at the place `at` of the window.
+    pub(crate) fn turn_wheel_at(&mut self, at: (f64, f64), notches: f64, modifiers: Modifiers) {
+        self.pointer(PointerKind::Move, at, modifiers);
+        let phase = ScrollPhase::Update;
+        let turn = PointerKind::Scroll { x: 0.0, y: notches, precise: false, phase };
+        self.pointer(turn, at, modifiers);
+        self.show();
+    }
+
     /// Presses the chords `keys` and lets each go, as the person does:
     /// `"Delete"`, `"Ctrl+Z"`, `"Ctrl+Shift+Up"`, `"Ctrl++"`, and a
     /// sequence of chords written with a space, `"Ctrl+K Ctrl+C"`. The
@@ -387,15 +408,21 @@ impl TestApp {
     /// Sends the key of `chord` down, `repeats` times again as it repeats
     /// while held, and up, with the modifiers held.
     fn send_held(&mut self, chord: Chord, repeats: usize) {
+        let presses = std::iter::once((true, false))
+            .chain(std::iter::repeat_n((true, true), repeats))
+            .chain([(false, false)]);
+        self.send_presses(chord, presses);
+    }
+
+    /// Sends the key of `chord` as each of `presses` says: down or up, and
+    /// whether it is a repeat.
+    fn send_presses(&mut self, chord: Chord, presses: impl IntoIterator<Item = (bool, bool)>) {
         self.start();
         let time = self.input_time();
         let layout = self.layout;
         let engine = self.engine_mut();
         let window = engine.window();
         let Pressed { key, text, code, latin } = pressed(chord.key, chord.text, layout);
-        let presses = std::iter::once((true, false))
-            .chain(std::iter::repeat_n((true, true), repeats))
-            .chain([(false, false)]);
         for (pressed, repeat) in presses {
             let key = KeyEvent {
                 window,
@@ -410,6 +437,30 @@ impl TestApp {
             };
             engine.host.platform_mut().push(Event::Key(key));
         }
+    }
+
+    /// Presses the chord `keys` and keeps it down, as a person holds a
+    /// button that must be held: the test moves the clock on and then lets
+    /// it go with [`TestApp::key_up`].
+    ///
+    /// # Panics
+    ///
+    /// When `keys` names no one chord.
+    pub fn key_down(&mut self, keys: &str) {
+        let Some(chord) = chord(keys) else { panic!("{keys:?} names no chord") };
+        self.send_presses(chord, [(true, false)]);
+        self.show();
+    }
+
+    /// Lets go of the chord `keys` that [`TestApp::key_down`] holds.
+    ///
+    /// # Panics
+    ///
+    /// When `keys` names no one chord.
+    pub fn key_up(&mut self, keys: &str) {
+        let Some(chord) = chord(keys) else { panic!("{keys:?} names no chord") };
+        self.send_presses(chord, [(false, false)]);
+        self.show();
     }
 
     /// Holds the chord `keys` down long enough for it to repeat `repeats`

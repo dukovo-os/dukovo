@@ -30,6 +30,9 @@ pub(crate) struct Look {
     pub(crate) inset: Option<Gap>,
     /// Whether a line runs under each row.
     pub(crate) ruled: bool,
+    /// Whether the rows keep their width in a narrower view, which then
+    /// scrolls sideways (`wide.rs`).
+    pub(crate) wide: bool,
 }
 
 impl<T, I, K, S> List<T, I, K, S>
@@ -165,6 +168,18 @@ where
     #[must_use]
     pub fn ruled(mut self) -> Self {
         self.look.ruled = true;
+        self
+    }
+
+    /// Lets rows be wider than the view, which then scrolls sideways too, as
+    /// the lines of a log do: each row is as wide as what it holds, and all
+    /// of them move as one, by Shift with the wheel, a touchpad, Left and
+    /// Right and the bar under them. A row's text needs `.single_line()`, or
+    /// its own lines, to be as long as it is; a stack that fills its row
+    /// fills the view at least.
+    #[must_use]
+    pub fn wide(mut self) -> Self {
+        self.look.wide = true;
         self
     }
 }

@@ -190,6 +190,14 @@ names it has, *links*: on Btrfs at most 65,535, and one more fails with
 file that a view shows for reading alone gets no other name in it: *link*
 fails with *cross_mount* (EXDEV), as between two filesystems.
 
+A *socket's name* is a way to the program that listens there, whatever it may
+do with the folder. A directory capability made with *without_sockets*
+(*radix-directory*(2)) reaches none: *connect_socket* and *send_datagram* fail
+with *denied* (EACCES), through what is opened by it or attached by it to a
+view too. No *link* or *rename* takes a socket's name from such a place to one
+that reaches sockets, nor a *rename* a directory: *cross_mount* (EXDEV). The
+folders that an app is given are so (*bundle*(1), ADR 1482).
+
 *make_node* makes a *named pipe*, a *device node* or a *socket's name*.
 Opening one opens what it stands for, on a read-only mount too:
 

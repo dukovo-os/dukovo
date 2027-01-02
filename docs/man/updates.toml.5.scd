@@ -36,8 +36,10 @@ system = "2026.3.1"
 *check*
 	What *updated*(8) does when it finds an update: *"notify"*, the
 	default, tells whoever is signed in; *"download"* fetches the
-	system update's files too, then tells; *"off"* checks nothing.
-	*update set --check* writes it.
+	system update's files too, then tells; *"off"* checks nothing, and
+	*bundled*(8) then asks no catalog and no app's maker by itself
+	either, whatever *apps* says. What you run yourself, as *update*(8)
+	and *bundle update*, still asks. *update set --check* writes it.
 
 *apps*
 	*"notify"*, the default, tells of app updates; *"auto"* has
@@ -95,7 +97,7 @@ system = "2026.3.1"
 	*notify*, the default, tells whoever is signed in that an update
 	is ready, and changes nothing; *download* fetches the system
 	update as well, so that staging it needs no network; *off* checks
-	nothing.
+	nothing, and keeps *bundled*(8) from looking by itself too.
 
 *apps*
 	*notify*, the default, tells of the apps' updates; *auto* updates

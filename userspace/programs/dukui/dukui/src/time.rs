@@ -70,11 +70,14 @@ macro_rules! as_text {
     };
 }
 
+pub(crate) use as_text;
+
 mod date;
 mod frame;
 mod instant;
 mod of_day;
 pub(crate) mod settings;
+pub(crate) mod steps;
 mod zone;
 
 pub use date::{Date, Weekday};

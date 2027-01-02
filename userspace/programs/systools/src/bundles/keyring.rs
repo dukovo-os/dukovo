@@ -35,7 +35,7 @@ use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::mpsc::{self, Sender};
 
-use accounts::request::{Answer, REQUEST_MAX, Request};
+use accounts::request::{Answer, REQUEST_MAX, Request, keyring_of_app};
 use accounts::wipe;
 use manifest::bundle::FromFolder;
 
@@ -104,7 +104,7 @@ pub fn serve(folder: String, id: &str, shared: bool) -> Result<Served, String> {
     // One left by a run that ended without removing it.
     let _ = std::fs::remove_file(&path);
     let listener = UnixListener::bind(&path).map_err(|err| format!("{path}: {err}"))?;
-    let names = Names { prefix: format!("app {id} "), shared };
+    let names = Names { prefix: keyring_of_app(id), shared };
     let (open, opened) = mpsc::channel();
     std::thread::Builder::new()
         .name("keyring".into())
@@ -203,7 +203,7 @@ mod tests {
     use super::*;
 
     fn names(shared: bool) -> Names {
-        Names { prefix: "app org.example.notes ".into(), shared }
+        Names { prefix: keyring_of_app("org.example.notes"), shared }
     }
 
     #[test]

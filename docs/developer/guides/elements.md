@@ -70,6 +70,7 @@ it is a picture, and `.ground(Ground::Chosen)` under it if it is a row of words.
 | `.tooltip(t!("..."))` | A word after the pointer rests, or the focus comes. A control with a command has one already, unless it would only repeat what the control shows |
 | `.accessible_name(..)` | What the screen reader says where nothing on the element says it |
 | `.description(..)` | What it reads after the name |
+| `.live(Politeness::Polite)` | Words that the screen reader says as they change |
 | `.read_as_one()` | Parts that mean one thing, such as a number with its unit, read together |
 | `.heading_level(2)` | The outline of a long page, by which a screen reader jumps |
 

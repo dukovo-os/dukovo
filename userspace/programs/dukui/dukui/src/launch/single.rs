@@ -172,7 +172,7 @@ pub(super) enum Whose {
 
 /// A connection, once it is known whose it is.
 enum Heard {
-    Launch(HandedOver),
+    Launch(Box<HandedOver>),
     Service(UnixStream),
 }
 
@@ -189,6 +189,20 @@ impl HandedOver {
         // A launch that was ended meanwhile wants no answer.
         let _ = self.launch.write_all(&[TAKEN]);
         self.request
+    }
+}
+
+/// A launch that ends when this goes: with the windows it opened, or with
+/// the app, however that ends.
+#[derive(Debug)]
+pub(crate) struct Waiting(#[expect(dead_code, reason = "its end is what tells")] UnixStream);
+
+impl HandedOver {
+    /// Tells the launch that its request was taken, and has it wait until
+    /// what this gives goes.
+    pub(crate) fn taken_and_waits(mut self) -> Waiting {
+        let _ = self.launch.write_all(&[TAKEN]);
+        Waiting(self.launch)
     }
 }
 
@@ -317,8 +331,59 @@ pub(crate) fn join(
     }
 }
 
+/// Has the app `id` take `request`, whose windows this launch waits for.
+/// This process is never the app: it would end with the last of its windows,
+/// whichever that is. So where the app does not run, `start` starts it as a
+/// process of its own.
+///
+/// # Errors
+///
+/// What [`join`] and `start` fail with.
+pub(crate) fn join_and_wait(
+    folder: &Path,
+    id: &str,
+    request: &Request,
+    patience: Duration,
+    start: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    let until = Instant::now() + patience;
+    let name = file_name(id);
+    let socket = folder.join(format!("{name}.sock"));
+    let held = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(folder.join(format!("{name}.lock")))?;
+    let runs = match lock(&held, Lock::Exclusive, false) {
+        Ok(()) => false,
+        Err(error) if error.kind() == ErrorKind::WouldBlock => true,
+        Err(error) => return Err(error),
+    };
+    // With the file goes the lock, which is the app's to have.
+    drop(held);
+    if !runs {
+        start()?;
+    }
+    let mut last = String::from("it takes no request");
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            let why = format!("the app does not answer: {last}");
+            return Err(io::Error::new(ErrorKind::TimedOut, why));
+        }
+        match hand_over(&socket, request, left) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(error) => last = error.to_string(),
+        }
+        thread::sleep(BETWEEN);
+    }
+}
+
 /// Sends `request` to the app that listens at `socket`, and waits up to
-/// `patience` for the word that it was taken. Returns whether it was.
+/// `patience` for the word that it was taken, and for its windows to close
+/// if it [waits](Request::waits). Returns whether it was taken.
 fn hand_over(socket: &Path, request: &Request, patience: Duration) -> io::Result<bool> {
     let stream = UnixStream::connect(socket)?;
     let mut to_app = Deadline::new(&stream, patience)?;
@@ -329,6 +394,13 @@ fn hand_over(socket: &Path, request: &Request, patience: Duration) -> io::Result
     stream.shutdown(Shutdown::Write)?;
     let mut word = [0];
     to_app.read_exact(&mut word)?;
+    if word == [TAKEN] && request.waits {
+        // The person takes as long as they like. The app says nothing more:
+        // the connection ends.
+        stream.set_nonblocking(false)?;
+        while (&stream).read(&mut word).or_else(again)? > 0 {}
+        return Ok(true);
+    }
     Ok(word == [TAKEN])
 }
 
@@ -338,6 +410,16 @@ fn hand_over(socket: &Path, request: &Request, patience: Duration) -> io::Result
 /// own.
 fn handle_for_app(file: &FileRef) -> Option<Arc<File>> {
     file.handle().filter(|_| file.served_by().is_none())
+}
+
+/// A read that a signal ended is made again; one that the app's end broke
+/// is at the end.
+fn again(error: io::Error) -> io::Result<usize> {
+    match error.kind() {
+        ErrorKind::Interrupted => Ok(1),
+        ErrorKind::ConnectionReset => Ok(0),
+        _ => Err(error),
+    }
 }
 
 /// `request` as it goes to the app: fields that end in a zero byte, which
@@ -356,6 +438,10 @@ fn written<'a>(request: &Request, handles: &'a [Option<Arc<File>>]) -> (Vec<u8>,
     if let Some(token) = &request.token {
         field(b"T", token.as_bytes());
     }
+    // The app asks docd itself what the number says.
+    if let Some(sent) = &request.sent {
+        field(b"S", sent.as_bytes());
+    }
     for (file, handle) in request.opened.files.iter().zip(handles) {
         let kind = match handle.as_deref().filter(|_| sent.len() < FDS_MAX) {
             Some(handle) => {
@@ -371,6 +457,12 @@ fn written<'a>(request: &Request, handles: &'a [Option<Arc<File>>]) -> (Vec<u8>,
     }
     if request.quiet {
         field(b"Q", b"");
+    }
+    if let Some(line) = request.line {
+        field(b"N", line.to_string().as_bytes());
+    }
+    if request.waits {
+        field(b"W", b"");
     }
     field(b"", ENDS);
     (bytes, sent)
@@ -392,10 +484,15 @@ fn read(bytes: &[u8], descriptors: Vec<OwnedFd>) -> Option<Request> {
         let text = || std::str::from_utf8(value).ok();
         match kind {
             b'T' => request.token = Some(text()?.to_owned()),
+            b'S' => request.sent = Some(text()?.to_owned()),
             b'H' => files.push(FileRef::passed(path(), File::from(descriptors.next()?))),
             b'F' => files.push(FileRef::chosen(path())),
-            b'L' => links.push(text()?.parse().ok()?),
+            b'L' if file_work::links::arriving(text()?).is_some() => {
+                links.push(text()?.parse().ok()?);
+            }
             b'Q' if value.is_empty() => request.quiet = true,
+            b'N' => request.line = Some(text()?.parse().ok()?),
+            b'W' if value.is_empty() => request.waits = true,
             _ => return None,
         }
     }
@@ -421,7 +518,7 @@ fn serve(socket: PathBuf, held: File, (id, service): (&str, &Service)) -> io::Re
                 Ok(heard) => {
                     let mut came = to.locked();
                     match heard {
-                        Heard::Launch(handed) => came.launches.push(handed),
+                        Heard::Launch(handed) => came.launches.push(*handed),
                         Heard::Service(stream) => came.service = Some(stream),
                     }
                     if let Some(waker) = &came.waker {
@@ -455,7 +552,7 @@ fn received(stream: UnixStream, id: &str, service: &Service) -> io::Result<Heard
     match who(peer_user(&stream)?, sysapi::process::euid()) {
         #[cfg(feature = "measure")]
         Some(Whose::Launch) if crate::measure::called_by_own() => Ok(Heard::Service(stream)),
-        Some(Whose::Launch) => request_of(stream).map(Heard::Launch),
+        Some(Whose::Launch) => request_of(stream).map(|handed| Heard::Launch(Box::new(handed))),
         Some(Whose::Service) => service.comes(stream, id).map(Heard::Service),
         None => Err(io::Error::new(ErrorKind::InvalidData, "another user's program sent it")),
     }

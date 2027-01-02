@@ -15,14 +15,22 @@ pub(crate) mod frame;
 mod input;
 mod line;
 mod number;
+mod pattern;
 mod steps;
 mod suggestions;
 mod token_field;
 
 pub(crate) use draft::{Draft, draft_field};
-pub use editor::{Editor, text_editor};
+pub(crate) use editor::AboutAsk;
+pub use editor::{
+    CodeEditor, Decoration, Decorations, Diagnostic, Diagnostics, Editor, Folds, GutterMark,
+    GutterMarks, Indent, Severity, code_editor, text_editor,
+};
+pub(crate) use input::Clicks;
 pub use line::{Field, combo_field, password_field, search_field, text_area, text_field};
+pub(crate) use number::Glyphs;
 pub use number::{NumberField, number_field, stepper};
+pub use pattern::{Groups, InputPattern, Template};
 pub use suggestions::Suggestion;
 pub(crate) use suggestions::{Offered, SuggestionsAsk};
 pub use token_field::{TokenField, TokenLook, token_field};

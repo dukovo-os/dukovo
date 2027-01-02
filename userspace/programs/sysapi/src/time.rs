@@ -8,6 +8,7 @@
 
 use std::ffi::CString;
 use std::io;
+use std::time::Duration;
 
 use crate::checked;
 
@@ -175,16 +176,29 @@ const FORMATTED_MAX: usize = 16 << 10;
 
 /// The monotonic clock (CLOCK_MONOTONIC) in nanoseconds: the time since
 /// the system started, which no change to the wall clock moves, as the
-/// kernel's own records count it.
+/// kernel's own records count it. It stands still while the computer sleeps,
+/// unlike [`since_start`].
 #[must_use]
 pub fn monotonic_ns() -> u64 {
+    // No more than a u64 holds for 584 years.
+    u64::try_from(read(libc::CLOCK_MONOTONIC).as_nanos()).unwrap_or(u64::MAX)
+}
+
+/// How long ago the system started (CLOCK_BOOTTIME), the time that the
+/// computer slept counted: for what is over after a while, whoever was there.
+/// No change to the wall clock moves it.
+#[must_use]
+pub fn since_start() -> Duration {
+    read(libc::CLOCK_BOOTTIME)
+}
+
+/// What `clock` says, one that is always there.
+fn read(clock: libc::clockid_t) -> Duration {
     let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    // SAFETY: clock_gettime fills the timespec it is given; the monotonic
-    // clock is always there.
-    let _ = checked(unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut now) });
+    // SAFETY: clock_gettime fills the timespec it is given.
+    let _ = checked(unsafe { libc::clock_gettime(clock, &raw mut now) });
     let seconds = u64::try_from(now.tv_sec).unwrap_or(0);
-    let nanoseconds = u64::try_from(now.tv_nsec).unwrap_or(0);
-    seconds * 1_000_000_000 + nanoseconds
+    Duration::new(seconds, u32::try_from(now.tv_nsec).unwrap_or(0))
 }
 
 /// The processor time the calling thread has used, in nanoseconds
@@ -193,18 +207,14 @@ pub fn monotonic_ns() -> u64 {
 #[must_use]
 #[inline]
 pub fn thread_cpu_ns() -> u64 {
-    let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    // SAFETY: clock_gettime fills the timespec it is given; a thread's
-    // own clock is always there.
-    let _ = checked(unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &raw mut now) });
-    let seconds = u64::try_from(now.tv_sec).unwrap_or(0);
-    let nanoseconds = u64::try_from(now.tv_nsec).unwrap_or(0);
-    seconds * 1_000_000_000 + nanoseconds
+    u64::try_from(read(libc::CLOCK_THREAD_CPUTIME_ID).as_nanos()).unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Civil, format, from_local, monotonic_ns, thread_cpu_ns, utc, utc_offset};
+    use super::{
+        Civil, format, from_local, monotonic_ns, since_start, thread_cpu_ns, utc, utc_offset,
+    };
 
     #[test]
     fn a_thread_that_sleeps_uses_no_processor_time() {
@@ -271,5 +281,12 @@ mod tests {
         let before = monotonic_ns();
         std::thread::sleep(std::time::Duration::from_millis(2));
         assert!(monotonic_ns() >= before + 2_000_000);
+    }
+
+    #[test]
+    fn the_time_since_the_start_is_never_behind_the_time_awake() {
+        // How far it is ahead shows only where the computer slept.
+        let awake = monotonic_ns();
+        assert!(since_start().as_nanos() >= u128::from(awake));
     }
 }

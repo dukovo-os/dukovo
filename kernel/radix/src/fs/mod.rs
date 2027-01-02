@@ -502,8 +502,21 @@ impl FileObject {
     /// opened, acting for `name` (radix-names(2)'s `stamp`), in whoever's
     /// process it is used.
     pub fn stamped(of: &FileObject, name: Identity) -> Option<FileRef> {
+        FileObject::again(of, of.at.clone(), name)
+    }
+
+    /// An object for the place `of` is, as [`FileObject::stamped`] makes
+    /// one for the same name, through which no socket is reached by its name
+    /// ([`Location::without_sockets`]).
+    pub fn without_sockets(of: &FileObject) -> Option<FileRef> {
+        FileObject::again(of, of.at.without_sockets(), of.name.clone())
+    }
+
+    /// An object for `at`, the place `of` is, with its flags and where it was
+    /// opened, acting for `name`.
+    fn again(of: &FileObject, at: Location, name: Identity) -> Option<FileRef> {
         let description = Description { writes_by_user: false, ..of.description() };
-        let mut made = FileObject::opened(of.at.clone(), description, None, name)?;
+        let mut made = FileObject::opened(at, description, None, name)?;
         // Nothing else refers to it yet.
         alloc::sync::Arc::get_mut(&mut made)?.opened = of.opened;
         Some(made)

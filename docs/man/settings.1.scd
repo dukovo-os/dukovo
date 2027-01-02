@@ -9,11 +9,15 @@ settings - set how the desktop looks and works
 
 # SYNOPSIS
 
-*settings* [_page_]
+*settings* [_page_ [_setting_]]
 
 *settings* *added-by-you* _program_ | *new*
 
 *settings* *wallpaper* _screen_-_number_
+
+*settings* *installed-apps* _app_ [_its-page_]
+
+*settings* *permissions* _kind_
 
 *settings* *--list* | *--search-list*
 
@@ -23,13 +27,36 @@ settings shows a window in the desktop (*desktop*(1)) with the settings
 of your account, a page for each part of the desktop. The pages are in
 the tree on the left, and the page that is chosen is on the right.
 
-It opens on the page you used last, or on _page_, by its ID. There is
-one window: started again with a page while it is open, the window that
-is there goes to that page and comes to the front.
+It opens on the page you used last, or on _page_, by its ID. Started again
+with a page while it is open, the window that is there goes to that page
+and comes to the front. A press of the middle button on a page of the tree
+opens it in a second window, and *Ctrl+Shift+N* opens a new one; a change
+in one window shows in the others.
+A _page_ of small letters, digits and *-* that there is not opens the first
+page, *home*, with a line that says there is no such page. Before you
+used any page it opens on *home* too.
+
+With a _setting_ after the page it opens there, with the setting's row lit for
+a moment and the keyboard on it, as from the search below. *--search-list* has
+their names: that of the clock's seconds is _taskbar-seconds_, on the page
+*taskbar*. Where the page does not have the setting it opens all the same, and a
+line says so: this computer may lack what the setting is for, as a touchpad, or
+another setting may turn it off.
 
 It is a program of the system, _/system/commands/settings_, and is
 updated with it. The desktop knows its window as the app
 *org.dukovo.settings*.
+
+*Home* says what the computer is, and what needs you: an update that waits
+for a restart, a disk that is nearly full or one that is failing. It lists
+what was changed lately, by whom, with *Put back*, and the pages you used
+last, until you choose *Forget what I did*. An administrator has *Restart
+now* beside an update that waits. After a question it does what *Update and
+restart* in the desktop's power menu does (*update*(8)), for which the system
+asks for the administrator's password.
+
+The list opens one group at a time: a press on a group opens it and closes
+the one opened before, and its arrow, or *Right*, keeps it open.
 
 # CHANGES
 
@@ -72,13 +99,80 @@ built. "Put back." shows,
 and a screen reader says it, once the change is written, and *Undo* is
 there until you leave the page or change something else.
 
+Each change is noted for 30 days with the time, who made it, and what the
+setting was and is, in _~/.local/state/settings-file/changed.json_. A
+change that another program made without noting it is noted as nobody's:
+settings does not guess who made it. It finds one while it runs, and as it
+starts one of a setting that has a note.
+
+What you change here for the whole computer is noted for you too, as *You, as
+administrator*, or as *An administrator* where somebody else gave their
+password for it. An AI client that had it changed is named. Its *Put back* is
+gray and says why: the setting goes back on its page, where an administrator is
+asked again. The time zone, the clock, the keyboard's layout, power and sleep,
+the screen reader's voice and how long earlier versions are kept are such
+settings.
+
+# AI CLIENTS
+
+An AI client that you let use Settings (*actionsd*(8)) has six actions:
+
+*settings.find*
+	Finds settings by words: what each can be, what the client may do with
+	it, and what it is.
+
+*settings.get*
+	What settings are. You are asked before a client hears which aids for
+	seeing, reading and typing you use, and how you write the time and the
+	date.
+
+*settings.set*
+	Changes up to 20 settings, all or none. One card lists each with what it
+	is and what it becomes. If somebody changed one of them while the card
+	was open, nothing is changed.
+
+*settings.set-for-everyone*
+	Changes up to 4 settings of the whole computer, all or none: the layout
+	of the keyboard, the time zone and whether the network sets the clock,
+	when the screen turns off and the computer sleeps, what the lid, the
+	power button and an almost empty battery do, the voice and the speed of
+	the screen reader, and how many copies of files are kept from each day and
+	each week. No card asks about it, but the system itself, for an
+	administrator's password (*authd*(8)): it names the client and has a line
+	for each setting with what it is and what it becomes. That is so each
+	time, also while you have a page unlocked.
+
+*settings.show*
+	Opens the page of a setting, for you to change it.
+
+*settings.undo*
+	Takes back what this client changed, unless somebody changed it since.
+
+Each setting has a class. How things look, move and are arranged a client
+may change once you let it, without a card if you chose that. You are asked
+each time about what could leave you unable to go on, and about what
+loses something: an aid that goes off or gets weaker, the keys of the
+keyboard that do something else, a touchpad that goes off, files kept
+for a shorter time, and more kept of what you copy and look for. Pages that
+have lists and pictures of their own, such as the screens and the
+shortcuts, a client can only show you.
+
+The startup apps, the programs you added, the page For developers, whether
+apps that nobody checked may start, and when the screen locks are not there for a client: it hears that there is no such
+setting, as of a name that never was one. A setting that a manager
+fixed cannot be changed.
+
 # SEARCH
 
 The box at the top right finds a row by its label and by other words for
-it. *Down* goes to what was found and *Enter* opens it: the page scrolls
-to the row, which is lit for a moment, and the keyboard goes to the row's
-first control. Accents make no difference, and a search that finds
+it. What is found takes the place of the page: each setting with the page
+it is on and its own control, so that it can be changed right there. A
+setting whose control only its page holds has a link to it. *Enter* in the
+box opens the first: the page scrolls to the row, which is lit for a
+moment, and the keyboard goes to the row's first control. Accents make no difference, and a search that finds
 nothing says so. A row that this computer does not have is not found.
+Under the settings are up to three answers of *help*(1) to the same words;
+*Open* shows one in Help.
 A screen reader says the title of a page that Back, Forward
 or a second start of settings goes to, and of a page that a search finds
 with no row.
@@ -112,12 +206,18 @@ with no row.
 	Print the ID and the title of each page, a line each, and exit.
 
 *--search-list*
-	Print what the search finds, as JSON, and exit. The desktop's own
-	search reads it from _/system/resources/settings/search.json_: a
-	list with an object for each page: its _id_, its _title_, the _group_
-	it is in, and the _words_ that find it or one of its rows.
+	Print what the desktop's search finds of settings, as JSON, and exit. It
+	reads that from _/system/resources/settings/search.json_: a list with an
+	object for each page: its _id_, its _title_, the _group_ it is in, the
+	_words_ that find it, as a list of sentences, and its _rows_. Each of those
+	is a setting, from the top of the page, with the _id_ that *settings* takes
+	after the page, its _title_ and its _words_. The settings of every computer
+	are there, with those that this one does not have.
 
 # PAGES
+
+*home*
+	What needs you, what was changed lately and the pages used last.
 
 *display*
 	The screens, as pictures that are dragged to where they stand on the
@@ -133,11 +233,12 @@ with no row.
 
 *notifications*
 	Do not disturb, its schedule and whether it is on while a window fills
-	a screen; how long notifications are kept; how each app's show, and
-	whether its critical ones come through; and the tiles of the quick
+	a screen; how long notifications are kept; how each app's show, which
+	of the kinds that its manifest names come, and whether its critical
+	ones come through; and the tiles of the quick
 	settings. All but the tiles is kept by notifyd (*notifyd*(8)), which
-	the page asks again every few seconds. While it does not answer, that
-	part is dimmed and says why. Putting the page back turns the schedule
+	tells the page of each change that is made elsewhere. While it does not
+	answer, that part is dimmed and says why. Putting the page back turns the schedule
 	off, keeps notifications for two weeks again and leaves do not disturb
 	as it is; the apps' choices stay unless you tick _And the apps' choices
 	too_.
@@ -241,7 +342,8 @@ with no row.
 
 *shortcuts*
 	Every key of the desktop's by what it does, the keys that open what
-	you chose, and those you allowed apps. Press a key, then the new ones:
+	you chose, and those you allowed apps or that an app's manifest asks
+	for. Press a key, then the new ones:
 	*Escape* keeps what it had, and *Backspace* leaves none. Keys that
 	something has already are said with what has them, and "Use it here
 	instead" gives them here and takes them there. "As built" puts a changed
@@ -286,6 +388,43 @@ with no row.
 	above it, with a box at each that can be taken out. Lines that you took
 	out of the desktop's own menus stay out when the page is put back.
 
+*installed-apps*
+	The apps that you installed, by name. The page of one has its icon, its
+	name and its version, who published it, the day it was installed and
+	when you opened it last,
+	and the pages of its own settings where it has any: rows that Settings
+	draws from what the app's signed manifest says, so an app draws nothing
+	here. The way at the top of the window leads back to the app and to the
+	list, and Back and Forward go through these pages too. A page of an app
+	that is called as one of this window's own has the app's name instead.
+	With _app_, an app's ID, Settings opens on the page of that app, and
+	with _its-page_, the ID of a page in the app's manifest, on that page.
+	A change shows at once.
+
+	"May use" has every permission that the app asks for, with the app's
+	reason in its own words, when it used it last, and a check box, as on
+	*permissions*. "What it keeps" says how much room the app's own files
+	take, where *bundled*(8) measured it. "Clear..." beside it deletes them,
+	once you were told how many they are and how large: the app closes
+	first, and what it may use stays as it is. What it keeps in your
+	keyring stays too, unless you tick that it goes. The numbers change
+	once *bundled* says that the files are gone. What the services of an
+	app keep for everyone is an administrator's to delete. No AI client is
+	offered the page.
+
+	"Also" has what else the app adds to the system, as far as you have a
+	say in it: how its notifications show, with a tick for each kind of
+	them; whether it starts by itself when you sign in; and the keys
+	it asks to have everywhere, each off until you tick it. Keys that
+	something has already stay with that, and the page says what has them.
+	*bundled*(8) writes it into the app's file, and the app hears it while
+	it runs or finds it as it starts. A number or a text that the app would
+	not take is not written, and what the app changes in its own window
+	shows here a few seconds later. A search finds the settings of the apps
+	too, each with the name of its app. A Settings that something else than
+	the desktop started, such as a terminal, gets no app's settings, and says
+	so.
+
 *default-apps*
 	Which app opens what by itself. The boxes at the top are for all that
 	you do with web pages, mail, pictures, music, videos, text or
@@ -316,8 +455,9 @@ with no row.
 	What starts when you sign in: each app with a switch, how long it
 	took to show its first window last, and a button that removes it.
 	An app that is not on the computer any more says so and has no
-	switch. "Add an app..." lists the apps, with a search. An app cannot add
-	itself. "Open my apps again" starts, at a sign-in, what had windows
+	switch. An app whose manifest says that it can start by itself is in
+	the list too, with its switch off: no app turns itself on. "Add an
+	app..." lists the apps, with a search. "Open my apps again" starts, at a sign-in, what had windows
 	when you signed out (*desktop*(1)).
 
 *added-by-you*
@@ -333,6 +473,14 @@ with no row.
 	row is open and the keyboard is in its first field, unless a program's
 	file is named so, whose row is open instead.
 
+*screen-capture*
+	Pictures of the screen, which *Print* or *Super+Shift+S* takes
+	(*windowd*(1)): the folder they are saved in, whether the bar begins
+	with an area each time or with what was taken last, whether the frame
+	around an area stays until *Enter*, and whether a window has its
+	shadow and the pointer is in the picture. The gear on the bar opens
+	this page.
+
 *search*
 	Whether the Super menu finds files as well as apps, whether search
 	looks at what is inside files and works on battery, and whether your
@@ -346,11 +494,73 @@ with no row.
 	of it stays on the computer (*findd*(8), *files.json*(5)).
 
 *date-and-time*
-	The time zone, and whether the clock is set over the network, which
-	ask for an administrator's password; then the hours of the clock, the
+	The time zone, and whether the clock is set over the network, for
+	everyone here. *Change these settings...* has the system ask for an
+	administrator's password once, and unlocks them until *Lock now* is
+	pressed, another page shows, the window closes, the session locks, or
+	nothing was changed for five minutes. A Settings that a terminal or
+	an app started has each change asked about, and so has a time that is
+	set by hand. Then the hours of the clock, the
 	order of a date and the day the week starts on, and whether the clock
 	on the taskbar shows the date and the seconds. A zone is found by a
 	city, a country or its name, with or without accents.
+
+*overview*
+	What Dukovo keeps to, each with what shows it: how often the clock, the
+	updater and what looks after the apps went to the internet by themselves
+	this month, with each day and server under "See each" (*timed*(8),
+	*updated*(8), *bundled*(8)); the makers' servers of the apps that you
+	alone have are shown to you alone; that the search has no
+	connection; that your account is one of this computer's; and how many
+	AI clients you let in. "kept" stands beside what was looked at just now
+	or holds by how Dukovo is built, and says which of them it is. Then the
+	points of the security check that are open, and what this computer
+	remembers: the files you opened, for 30 days or not at all, what you
+	copied, and what you looked for in Atlas, with *Clear* for the first
+	and the last. No AI client is offered the page.
+
+*permissions*
+	What each app may do, by kind: a list of the kinds with how many
+	apps have each, and the apps that ask for the chosen one, with a check
+	box each and the day the app used it last. *bundled*(8) counts the use of
+	the screen and of the mouse and keys; for the rest the page says when
+	you opened the app. Clearing a box takes the permission back, and
+	setting it gives back what you had refused or taken back. What was not
+	asked for yet has its box dimmed, as the app asks when it needs it, and
+	what nobody can give has a lock and says why.
+
+	What an app was given as it started, such as the internet and folders,
+	ends only with the app: the page asks whether to close it now or to take
+	it back when it closes. "Take all of these back" does that for each app
+	that has the kind. The box at the foot is whether an app that you did
+	not open for 90 days loses what it had asked for while it ran.
+
+	In a window 600 points wide or less the kinds are a page of their own,
+	and Back leads to it. With _kind_, such as _screen_ or _files_, Settings
+	opens on that kind. Only your own press changes anything here: no AI
+	client is offered the page, and no program can press a box of it.
+
+*ai-assistants*
+	The AI clients that use your apps, as *actionsd*(8) has them: what each
+	works in now, the apps that it may use, and how much it did today.
+	*Stop* ends what one does, *Stop all AI clients* all of them, and *Take
+	back* what one may do, in all apps or in the one that shows. Below stand
+	how the chosen client is asked about what there is to do in the chosen
+	app, since when and until when, and what it did, with who said yes.
+	*Don't ask again*, and the end of *Ask about every change*, count only
+	for a press of yours that the window server saw, so nothing that drives
+	this window lets a client do more. A setting that a client changed goes
+	back from here. No AI client is offered the page.
+
+*security-check*
+	Every point that *dukovo-check*(8) looks at each morning, with what it
+	found and why it matters: those that are open first. A point has a
+	button where Settings can mend it, such as *Turn it on* for the
+	firewall, and *What to do* says it in words, with the commands. *Keep
+	it* leaves a warning as it is: it no longer counts as open until it
+	is another or you take it up again. What failed cannot be kept.
+	*Check again* has the system ask for an administrator and looks now.
+	Only an administrator sees the points, and no AI client is offered them.
 
 *accessibility*
 	The size of bars and words, contrast, transparency and motion,
@@ -370,6 +580,14 @@ _~/.config/desktop.json_, _~/.config/windowd.json_, _~/.config/files.json_
 _/system/settings/desktop.json_, _/system/settings/windowd.json_, _/system/settings/files.json_
 	The system's, which yours are laid over, with the keys that are fixed.
 
+_~/.local/state/settings-file/changed.json_
+	What was changed in these files, and by you for the whole computer, in
+	the last 30 days, and by whom.
+
+_/system/resources/settings/leases/_
+	What each page may change of the whole computer once it is unlocked
+	(*authd*(8)).
+
 _/system/resources/settings/search.json_
 	What *--search-list* prints, as the system was built.
 
@@ -380,7 +598,7 @@ wrong.
 
 # SEE ALSO
 
-*brightness*(1), *desktop*(1), *elevate*(8), *hardware*(8), *notifyd*(8), *power*(8),
+*actionsd*(8), *brightness*(1), *desktop*(1), *elevate*(8), *hardware*(8), *notifyd*(8), *power*(8),
 *reader*(1),
 *session*(1), *desktop.json*(5), *files.json*(5),
 *windowd.json*(5)

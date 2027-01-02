@@ -8,6 +8,8 @@ use std::any::{Any, TypeId};
 use std::marker::PhantomData;
 use std::rc::Rc;
 
+use dukui_actions_protocol::Arguments;
+
 use crate::actions::ActsOn;
 use crate::command::{AnyCommand, downcast};
 use crate::cx::{Cx, CxCore};
@@ -35,6 +37,10 @@ pub trait Component: Sized + 'static {
 
     /// Whether a command can run now. Every command is available unless
     /// this says otherwise.
+    ///
+    /// What the app's own code sends is not held to it where the command is
+    /// `internal`; a control that shows such a command, as a text editor
+    /// does, is.
     fn command_state(&self, command: &Self::Command) -> CommandState {
         let _ = command;
         CommandState::available()
@@ -102,6 +108,17 @@ pub trait Component: Sized + 'static {
     /// ```
     fn acts_on(&self, command: &Self::Command, on: &mut ActsOn) {
         let _ = (command, on);
+    }
+
+    /// What the card of an AI client's query is to say besides its
+    /// arguments, as [`Component::acts_on`] does for a command: a line for
+    /// each part it adds. A query whose arguments reach something more
+    /// private than the rest says so with [`ActsOn::stricter`], and the
+    /// person is asked before it is answered. `query` is the query's ID as a
+    /// client calls it, and `arguments` are what it was given, which nothing
+    /// has read yet. Nothing unless this says otherwise.
+    fn reads(&self, query: &str, arguments: &Arguments, on: &mut ActsOn) {
+        let _ = (query, arguments, on);
     }
 
     /// Inputs that last as long as the state says. None unless this says
@@ -281,6 +298,7 @@ pub(crate) trait AnyComponent: 'static {
     fn command_state(&self, command: &dyn AnyCommand) -> CommandState;
     fn describe(&self, command: &dyn AnyCommand) -> Option<Text>;
     fn acts_on(&self, command: &dyn AnyCommand, on: &mut ActsOn);
+    fn reads(&self, query: &str, arguments: &Arguments, on: &mut ActsOn);
     fn offering(&self) -> Offering;
     fn as_any(&self) -> &dyn Any;
     fn subscriptions(&self) -> Vec<ErasedSubscription>;
@@ -288,6 +306,9 @@ pub(crate) trait AnyComponent: 'static {
     fn trim(&mut self, level: TrimLevel);
     /// The commands of its group a key reaches without an offer.
     fn keyed(&self) -> Vec<crate::command::ErasedKeyed>;
+
+    /// The group's commands that take a value a query lists.
+    fn asked(&self) -> Vec<crate::command::ErasedAsked>;
     /// The type of its command group, which a test's `run` and a
     /// notification's button are sent by.
     fn group(&self) -> std::any::TypeId;
@@ -345,6 +366,10 @@ impl<T: Component> AnyComponent for T {
         }
     }
 
+    fn reads(&self, query: &str, arguments: &Arguments, on: &mut ActsOn) {
+        Component::reads(self, query, arguments, on);
+    }
+
     fn offering(&self) -> Offering {
         let mut declare = Declare::of_type();
         T::declare(&mut declare);
@@ -365,6 +390,10 @@ impl<T: Component> AnyComponent for T {
 
     fn keyed(&self) -> Vec<crate::command::ErasedKeyed> {
         crate::command::erased_keyed::<T::Command>()
+    }
+
+    fn asked(&self) -> Vec<crate::command::ErasedAsked> {
+        crate::command::erased_asked::<T::Command>()
     }
 
     fn start(&self, core: CxCore) -> CxCore {

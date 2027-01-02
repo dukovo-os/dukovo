@@ -22,8 +22,8 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use notifications::{
-    BURST, Item, KEPT, Kind, Lines, List, NAME_MAX, PICTURE_MAX, ROOT, Request, Send, Told,
-    Urgency, WINDOW, clean,
+    BURST, Item, KEPT, Kind, Lines, List, NAME_MAX, PICTURE_MAX, ROOT, Request, Send, Settings,
+    Told, Urgency, WINDOW, clean,
 };
 use serde::Serialize;
 use sysapi::lineage;
@@ -212,6 +212,8 @@ enum Stage {
     Desktop(Desktop, Vec<String>),
     /// It is told of what comes.
     Follows(Reader),
+    /// It is told of the settings of this account, which were these last.
+    Settings(u32, Box<Settings>),
     /// It ends once it has read what it was told.
     Ending,
 }
@@ -280,7 +282,8 @@ impl Client {
 
     /// Whether what it sent is a request.
     fn asks(&self) -> bool {
-        self.is_read() && !matches!(self.stage, Stage::Follows(_) | Stage::Ending)
+        let is_told = matches!(self.stage, Stage::Follows(_) | Stage::Settings(..) | Stage::Ending);
+        self.is_read() && !is_told
     }
 
     fn desktop(&self) -> Option<Desktop> {
@@ -458,7 +461,10 @@ impl Notifyd {
             match Answer::read(&mut line.as_slice()) {
                 Ok(Some(Answer::Run(run))) => {
                     // An app's lines (ADR 0387) are one app.
-                    let id = run.id.split_once('@').map_or(run.id.as_str(), |(id, _)| id).into();
+                    let id = run.id.split_once('@').map_or(run.id.as_str(), |(id, _)| id);
+                    // What the person said of an app of another maker with its
+                    // ID is not said of it (ADR 1291).
+                    let id = manifest::bundle::said_of(id, run.maker);
                     return self.named(i, Some(App { id, may_be_critical: run.critical }), clock);
                 }
                 Ok(Some(Answer::Error(_))) => naming.left = naming.left.saturating_sub(1),
@@ -586,6 +592,7 @@ impl Notifyd {
                 self.be_desktop(i, Desktop { account, session }, clock);
             }
             Request::Settings | Request::Set { .. } => self.settings(i, request, clock),
+            Request::FollowSettings => self.follow_settings(i, clock),
             Request::Forget { account } => self.forget(i, account, clock),
             Request::Press { .. }
             | Request::Reply { .. }
@@ -807,6 +814,34 @@ impl Notifyd {
         self.answers_with(i, clock, |accounts| accounts.set(account, change, clock));
     }
 
+    /// Tells client `i` the settings of its account, from here on each time that
+    /// they change.
+    fn follow_settings(&mut self, i: usize, clock: Clock) {
+        let client = &self.clients[i];
+        let account = client.sender.user.filter(|_| matches!(client.stage, Stage::Asking));
+        let Some(account) = account else {
+            return self.refuse(i, "who follows the settings needs a connection of its own");
+        };
+        let settings = self.accounts.settings(account, clock);
+        let client = &mut self.clients[i];
+        client.out.line(&Told::Settings(Box::new(settings.clone())));
+        (client.stage, client.send_by) = (Stage::Settings(account, Box::new(settings)), None);
+    }
+
+    /// Tells who follows the settings of an account, if they are others than it
+    /// was told.
+    fn tell_who_follows_settings(&mut self, clock: Clock) {
+        for client in self.clients.iter_mut().filter(|client| !client.done) {
+            let Stage::Settings(account, told) = &mut client.stage else { continue };
+            let settings = self.accounts.settings(*account, clock);
+            if **told != settings {
+                **told = settings.clone();
+                client.out.line(&Told::Settings(Box::new(settings)));
+                client.flush(&self.accounts, clock.now);
+            }
+        }
+    }
+
     /// Answers client `i` with whether `what` was done, and tells of what
     /// came of it.
     fn answers_with(
@@ -901,6 +936,7 @@ impl Notifyd {
         for event in due.into_iter().chain(events) {
             self.tell(event, clock);
         }
+        self.tell_who_follows_settings(clock);
     }
 
     fn tell(&mut self, event: Event, clock: Clock) {

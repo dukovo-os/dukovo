@@ -15,12 +15,14 @@
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
+use std::fmt;
 use std::marker::PhantomData;
 use std::rc::Rc;
 use std::time::Duration;
 
 use super::rolls::Rolls;
 use crate::command::label_message;
+use crate::controls::slider::Scale;
 use crate::element::Act;
 use crate::i18n::Translations;
 use crate::ids::InstanceId;
@@ -45,6 +47,28 @@ pub(crate) enum Check {
     /// Its command's icon alone, in a row with those beside it that are so
     /// too. The label is its tooltip.
     Tile,
+    /// Its command's icon, and a track at the item's end that sets a value
+    /// of the command.
+    Slider(Rc<Track>),
+}
+
+/// The track of an item that is a slider. The item's act is the command for
+/// the value it shows.
+#[derive(Clone)]
+pub(crate) struct Track {
+    /// The value's place on the scale.
+    pub(crate) place: f64,
+    pub(crate) scale: Scale,
+    /// The command that sets the value at a place.
+    pub(crate) make: Rc<dyn Fn(f64) -> Act>,
+    /// The value at a place, as a person reads it.
+    pub(crate) words: fn(f64) -> Text,
+}
+
+impl fmt::Debug for Track {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Track").field("place", &self.place).finish_non_exhaustive()
+    }
 }
 
 /// What a submenu shows before its label.

@@ -20,15 +20,18 @@ use std::io;
 use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use wayland_client::backend::Backend;
+use wayland_client::backend::{Backend, ObjectId};
 use wayland_client::protocol::wl_surface;
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1;
 use wayland_protocols::wp::viewporter::client::wp_viewport;
 use wayland_protocols::xdg::dialog::v1::client::xdg_dialog_v1;
 use wayland_protocols::xdg::shell::client::{xdg_popup, xdg_surface, xdg_toplevel};
-use window_protocols::client::{self, FrameClock, ShellSurface, Taskbar, TitleBar, TitlePressed};
+use window_protocols::client::{
+    self, Among, FrameClock, ShellSurface, Tabs, TabsTold, Taskbar, TitleBar, TitlePressed,
+};
 use window_protocols::shell::{Progress, WHOLE};
+use window_protocols::tabs::{self, Mode};
 use window_protocols::title_bar::{self, bar};
 
 use super::Told;
@@ -38,8 +41,9 @@ use super::present::{Acks, Configures, Surfaces, Turn, WaylandPresenter};
 use crate::ledger::damaged_rows;
 use crate::present::{Commit, PIXEL, Presenter};
 use crate::{
-    Area, BarRoom, CursorShape, Event, Frame, FrameAct, FrameState, HintKind, Hints, Limits,
-    NAME_MOST, OverFrame, PlatformError, Role, Size, WindowId, WindowOptions, WindowState,
+    Area, Around, BarRoom, CursorShape, Event, Frame, FrameAct, FrameState, HintKind, Hints,
+    Limits, NAME_MOST, OverFrame, PlatformError, Role, Size, TabAct, TabGroup, TabPlace, Tabbing,
+    WindowId, WindowOptions, WindowState,
 };
 
 /// The scale of a window that was told none, as a number of 120ths:
@@ -64,6 +68,8 @@ pub(super) enum Shell {
         parent: WindowId,
         /// Whether it grabs.
         grab: bool,
+        /// Whether it takes the pointer.
+        takes: bool,
     },
     /// A panel of the desktop's, whose object the window has beside this.
     Panel,
@@ -89,9 +95,13 @@ pub(super) struct Window {
     /// Its title bar object, which draws no part of the bar, where
     /// windowd keeps a window's hints and shape.
     pub(super) title_bar: Option<TitleBar>,
+    /// Its tabs object, for a window that goes with others.
+    pub(super) tabs: Option<Tabs>,
     /// Whether windowd last said it keeps the window above, and what was
     /// last taken of that.
     pub(super) above_said: Option<bool>,
+    /// What windowd last said covers the window.
+    covered: (i32, i32, i32, i32),
     above: bool,
     /// Its accessible object, where windowd asks what windows hold.
     pub(super) access: Option<Access>,
@@ -103,7 +113,7 @@ pub(super) struct Window {
     acks: Arc<Mutex<Acks>>,
     /// Whose turn it is to commit the surface, the presenter's or this
     /// thread's.
-    turn: Turn,
+    pub(super) turn: Turn,
     /// What the toplevel or the popup said since the surface last
     /// configured.
     pub(super) wish: Wish,
@@ -116,6 +126,8 @@ pub(super) struct Window {
     /// Where a popup is against its parent, in points, as its last
     /// configure said.
     pub(super) place: Option<Area>,
+    /// The room around a popup in its surface, which its shadow falls in.
+    pub(super) around: Around,
 }
 
 impl Window {
@@ -148,6 +160,9 @@ impl Drop for Window {
         }
         if let Some(object) = self.title_bar.take() {
             let _ = object.give_back();
+        }
+        if let Some(tabs) = self.tabs.take() {
+            let _ = tabs.destroy();
         }
         drop(self.exported.take());
         drop(self.over.take());
@@ -271,6 +286,12 @@ impl Told {
             let _ = object.set_above(options.above);
             let _ = say_hints(object, options.hints);
         }
+        let tabs = match (&shell, &options.tabs) {
+            (Shell::Toplevel(toplevel, None), Some(group)) => {
+                self.tabs_of(&toplevel.id(), group, backend)
+            }
+            _ => None,
+        };
         if let (Shell::Toplevel(toplevel, _), Some(name)) = (&shell, &options.name) {
             // Named before its first commit, a window the window server
             // knows shows where it was.
@@ -315,13 +336,19 @@ impl Told {
             timed: 0,
             hints: (0, 0),
             title_bar,
+            tabs,
             above_said: None,
+            covered: (0, 0, 0, 0),
             above: false,
             access,
             exported: None,
             over,
             acks,
             turn,
+            around: match options.role {
+                Role::Popup { placement, .. } => placement.around,
+                _ => Around::default(),
+            },
             wish: (None, WindowState::default()),
             configured: None,
             scale_120: UNSCALED,
@@ -389,7 +416,7 @@ impl Told {
             Role::Popup { parent, placement, grab, pointer } => {
                 let inputs = (grab, pointer);
                 let popup = self.popup_of(id, surface, role, parent, &placement, inputs, handle)?;
-                Ok(Shell::Popup { popup, parent, grab })
+                Ok(Shell::Popup { popup, parent, grab, takes: grab || pointer })
             }
             Role::Panel(_) => Err(refused("a panel is no window of xdg-shell's")),
         }
@@ -501,6 +528,52 @@ impl Told {
         let object = TitleBar::of(backend, &registry, global, &toplevel.id()).ok()?;
         object.keep_full().ok()?;
         Some(object)
+    }
+
+    /// The tabs object of `toplevel`, which goes with the windows `group`
+    /// says, where windowd offers tabs.
+    fn tabs_of(&self, toplevel: &ObjectId, group: &TabGroup, backend: &Backend) -> Option<Tabs> {
+        let registry = self.registry.as_ref()?.id();
+        let object = Tabs::of(backend, &registry, self.tab_bars?, toplevel).ok()?;
+        let mode = match group.tabbing {
+            Tabbing::Never => Mode::Never,
+            Tabbing::Automatic => Mode::Automatic,
+            Tabbing::Preferred => Mode::Preferred,
+        };
+        let makes = if group.makes { tabs::object::MAKES_TABS } else { 0 };
+        let flags = makes | if group.always { tabs::object::ALWAYS } else { 0 };
+        object.set_group(mode, flags, &group.name).ok()?;
+        let beside = group.beside.and_then(|beside| self.toplevel_window(beside).ok());
+        if let Some((_, beside)) = beside {
+            object.open_beside(&beside.id()).ok()?;
+        }
+        Some(object)
+    }
+
+    /// Asks `act` of the tabs of the frame of the window `id`.
+    pub(super) fn ask_of_tabs(&self, id: WindowId, act: TabAct) -> Result<(), PlatformError> {
+        let (window, _) = self.toplevel_window(id)?;
+        let tabs = window.tabs.as_ref().ok_or(PlatformError::Lacks("dukovo_tabs_v1"))?;
+        let asked = match act {
+            TabAct::ShowNext => tabs.show_next(),
+            TabAct::ShowPrevious => tabs.show_previous(),
+            TabAct::MoveOut => tabs.move_out(),
+            TabAct::MergeAll => tabs.merge_all(),
+        };
+        asked.map_err(|_| PlatformError::Gone)
+    }
+
+    /// Takes what windowd said of the windows' tabs.
+    pub(super) fn hear_tabs(&mut self) {
+        for (id, window) in &self.windows {
+            let told = window.tabs.as_ref().map_or_default(Tabs::told);
+            self.events.extend(told.into_iter().map(|told| match told {
+                TabsTold::NewTab => Event::NewTab(*id),
+                TabsTold::Tabs(Among { place, count, others }) => {
+                    Event::Tabs { window: *id, place: TabPlace { place, count, others } }
+                }
+            }));
+        }
     }
 
     /// The window `id`, which is a toplevel or a dialog, with its
@@ -688,6 +761,20 @@ impl Told {
             .collect();
         for (id, _) in heard {
             self.configured(id, None, None);
+        }
+    }
+
+    /// Takes what windowd said covers each window, and tells of a window
+    /// whose cover that changes.
+    pub(super) fn hear_covered(&mut self) {
+        for (id, window) in &mut self.windows {
+            let said = window.title_bar.as_ref().and_then(TitleBar::covered);
+            let Some(said) = said.filter(|said| *said != window.covered) else { continue };
+            window.covered = said;
+            let (x, y, width, height) = said;
+            let side = |length: i32| u32::try_from(length).unwrap_or_default();
+            let area = Area { x, y, width: side(width), height: side(height) };
+            self.events.push_back(Event::Covered { window: *id, area });
         }
     }
 

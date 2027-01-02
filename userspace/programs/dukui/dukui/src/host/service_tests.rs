@@ -24,6 +24,7 @@ use super::first::FirstFrame;
 use super::opening::Opens;
 use super::windows::Opening;
 use super::{AppHost, OwnWindow, OwnWindows};
+use crate::actions::calls::OLDER_SYSTEM;
 use crate::actions::link::Far;
 use crate::actions::memos_app::{
     HELP, MemoCommand, MemoId, Memos, Page, Post, arguments, started, started_in,
@@ -80,7 +81,12 @@ fn page() -> Window<Page> {
 
 /// The service connects to `host`, and what it hears first.
 pub(super) fn connect(host: &mut AppHost<Headless>) -> (Far, FromApp) {
-    let (link, mut far) = Far::pair(host.app.event_loop.waker());
+    connect_older(host, VERSION)
+}
+
+/// The same with a service that speaks `version`.
+fn connect_older(host: &mut AppHost<Headless>, version: u32) -> (Far, FromApp) {
+    let (link, mut far) = Far::pair(host.app.event_loop.waker(), version);
     host.greet(link);
     let hello = far.hears().remove(0);
     (far, hello)
@@ -129,7 +135,12 @@ fn heard(host: &mut AppHost<Headless>, far: &mut Far) -> Vec<FromApp> {
 pub(super) fn call(call: u64, action: &str, with: Value) -> ToApp {
     ToApp::Call(Call {
         call,
-        client: Client { number: 1, name: "Terminal's client".to_owned(), app: None },
+        client: Client {
+            number: 1,
+            name: "Terminal's client".to_owned(),
+            app: None,
+            key: "7f".into(),
+        },
         action: action.to_owned(),
         arguments: arguments(with),
         window: None,
@@ -427,7 +438,8 @@ fn a_card_that_no_message_holds_is_answered_no() {
     // The words of a card are far shorter: this stands for whatever else a
     // connection does not take.
     let address = "a".repeat(5 << 20);
-    let client = Client { number: 1, name: "Terminal's client".to_owned(), app: None };
+    let client =
+        Client { number: 1, name: "Terminal's client".to_owned(), app: None, key: "7f".into() };
     let held = Held::Link { client, call: 1, address };
     host.say(FromApp::Ask(Ask { ask, follows: None, held }));
     host.turn().unwrap();
@@ -794,4 +806,98 @@ fn an_app_started_for_a_client_ends_as_the_person_signs_out() {
     host.turn().unwrap();
     assert!(host.leaving.is_some());
     assert_eq!(host.app.platform.signed_out_told(), [4]);
+}
+
+/// The app with one window, and a service of version 1 of the protocol.
+fn connected_to_older() -> (AppHost<Headless>, Far) {
+    let mut host = app();
+    open(&mut host, page());
+    let (mut far, _) = connect_older(&mut host, 1);
+    settle(&mut host);
+    far.hears();
+    (host, far)
+}
+
+/// The call that `rename` is, as such a service says it.
+fn older(call: ToApp, go: Go) -> ToApp {
+    match call.in_version(1) {
+        ToApp::Call(call) => ToApp::Call(Call { go, ..call }),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Why the call `of` was refused, in what the service of version 1 `heard`.
+#[track_caller]
+fn why_refused(heard: &[FromApp], of: u64) -> &str {
+    let why = heard.iter().find_map(|said| match said {
+        FromApp::Ended { call, end: End::Refused { why }, .. } if *call == of => Some(why),
+        _ => None,
+    });
+    why.unwrap_or_else(|| panic!("{heard:?}"))
+}
+
+#[test]
+fn an_older_service_shows_the_card_of_a_stricter_call_and_its_yes_counts() {
+    let (mut host, mut far) = connected_to_older();
+    far.say(&older(rename(1, "Diary"), Go::Ask));
+    let heard = heard(&mut host, &mut far);
+    let ready = heard.iter().find_map(|said| match said {
+        FromApp::Ready { call: 1, shown } => Some(shown.clone()),
+        _ => None,
+    });
+    let shown = ready.unwrap_or_else(|| panic!("{heard:?}"));
+    assert_eq!(shown.stricter, None, "it does not know the word");
+    far.say(&ToApp::Run { call: 1, said_yes_to: shown.digest(), may_act: None });
+    let heard = until_end(&mut host, &mut far, 1);
+    assert_eq!(Memos::title(1).as_deref(), Some("Diary"));
+    for said in heard {
+        assert_eq!(said.clone().in_version(1), said);
+    }
+}
+
+#[test]
+fn a_call_that_an_older_service_lets_run_unasked_is_refused_where_the_person_is_to_be_asked() {
+    let (mut host, mut far) = connected_to_older();
+    far.say(&older(rename(1, "Diary"), Go::Run));
+    let heard = until_end(&mut host, &mut far, 1);
+    assert_eq!(why_refused(&heard, 1), OLDER_SYSTEM);
+    assert_eq!(Memos::title(1).as_deref(), Some("Plans"));
+    // One that its class covers runs as ever.
+    far.say(&older(rename(2, "Trip"), Go::Run));
+    until_end(&mut host, &mut far, 2);
+    assert_eq!(Memos::title(1).as_deref(), Some("Trip"));
+}
+
+#[test]
+fn what_the_desktop_would_do_is_refused_where_the_service_has_no_leave_for_it() {
+    let (mut host, mut far) = connected_to_older();
+    for (call, go) in [(1, Go::Ask), (2, Go::Run)] {
+        far.say(&older(rename(call, "Front"), go));
+        let heard = until_end(&mut host, &mut far, call);
+        assert_eq!(why_refused(&heard, call), OLDER_SYSTEM);
+    }
+    assert_eq!(Memos::title(1).as_deref(), Some("Plans"));
+}
+
+#[test]
+fn work_that_is_held_for_a_client_of_an_older_service_names_no_key() {
+    let (mut host, mut far) = connected_to_older();
+    far.say(&older(call(1, "memo.file", json!({ "memo": 1 })), Go::Run));
+    let mut heard = Vec::new();
+    let client = loop {
+        heard.extend(self::heard(&mut host, &mut far));
+        let held = heard.iter().find_map(|said| match said {
+            FromApp::Ask(Ask { held: Held::Command { client, .. }, .. }) => Some(client.clone()),
+            _ => None,
+        });
+        if let Some(client) = held {
+            break client;
+        }
+    };
+    assert_eq!(client.key, "");
+    // A newer service that takes its place is told in its own version.
+    let (_, hello) = connect(&mut host);
+    assert!(matches!(hello, FromApp::Hello { version: VERSION, .. }));
+    settle(&mut host);
+    assert_eq!(host.app.runtime.version_spoken(), VERSION);
 }

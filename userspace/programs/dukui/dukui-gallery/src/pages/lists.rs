@@ -3,10 +3,15 @@
 
 //! The Lists page.
 
-use dukui::Sorts;
+use std::cmp::Reverse;
+use std::time::Duration;
+
 use dukui::icon;
 use dukui::prelude::*;
 use dukui::serde::{Deserialize, Serialize};
+use dukui::{Need, Paged, Ranges, Sorts, TableColumn, paged_list, paged_table, table_copy};
+
+use crate::code::LookCommand;
 
 use super::shown;
 
@@ -18,13 +23,27 @@ pub struct Lists {
     open: Keys<u32>,
     files: Keys<u32>,
     sorts: Sorts<Column>,
+    /// Which reading of the programs' load is shown.
+    reading: u32,
+    /// Whether the load is read again and a line comes each second.
+    reads: bool,
+    /// The lines of the record that are here.
+    record: Paged<u64>,
+    marked: Ranges,
+    /// The names that the person can change.
+    names: Vec<String>,
 }
+
+/// How many lines the record has.
+const RECORD: u64 = 10_000_000;
 
 impl Default for Lists {
     /// One row of the list is selected, to show how a selection looks.
     fn default() -> Lists {
         let mut listed = Selection::default();
         listed.select(2);
+        let mut record = Paged::new();
+        record.set_positions(0..RECORD);
         Lists {
             listed,
             gridded: Selection::default(),
@@ -33,11 +52,17 @@ impl Default for Lists {
             open: [1].into_iter().collect(),
             files: [3, 0, 2, 1].into_iter().collect(),
             sorts: Sorts::by(Column::Name),
+            reading: 0,
+            reads: false,
+            record,
+            marked: Ranges::new(),
+            names: FILES.map(|file| file.name.to_owned()).to_vec(),
         }
     }
 }
 
 #[derive(Commands)]
+#[commands(uses(LookCommand))]
 pub enum ListsCommand {
     /// Selects in the list.
     #[command(internal)]
@@ -57,6 +82,27 @@ pub enum ListsCommand {
     /// Sorts the table.
     #[command(internal)]
     Sort(Sorts<Column>),
+    /// Has the load of the programs read, and a line come, each second.
+    Read(bool),
+    /// Reads the load of the programs.
+    #[command(internal)]
+    Reading,
+    /// Reads lines of the record.
+    #[command(internal)]
+    Need(Need),
+    /// Selects in the record.
+    #[command(internal)]
+    Marked(Ranges),
+    /// Gives a file another name.
+    #[command(internal)]
+    Rename {
+        /// The file's number.
+        file: u32,
+        /// Its new name.
+        name: String,
+    },
+    /// Copies the files as a table.
+    Copy,
 }
 
 /// A file of the small app: its icon, name, caption, size and date.
@@ -117,6 +163,25 @@ fn cell_of(n: u32) -> Element<ListsCommand> {
         .padding(Space::Related)
 }
 
+/// How busy a program is, from 0 to 100, as the person writes a percentage.
+fn busy(load: u32) -> Text {
+    format::percent(f64::from(load) / 100.0)
+}
+
+/// A program's name, and how busy it was in each hour of a day: more columns
+/// than a window has room for.
+fn hours() -> Vec<TableColumn<Lists, u32>> {
+    let name = table_column(t!("lists-program"), |_: &Lists, n: &u32| text(program_name(*n)));
+    let hour = |hour: u32| {
+        table_column(t!("lists-hour", hour = hour), move |_: &Lists, n: &u32| {
+            text(busy((hour * 37 + 17) * (n + 3) % 100))
+        })
+        .cell_align(Align::End)
+        .id(hour)
+    };
+    std::iter::once(name).chain((0..24).map(hour)).collect()
+}
+
 /// The columns the table sorts by.
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(crate = "dukui::serde")]
@@ -124,6 +189,13 @@ pub enum Column {
     Name,
     Size,
     Date,
+}
+
+/// The programs whose load changes with each reading.
+const PROGRAMS: [&str; 6] = ["Desk", "Tracks", "Notes", "Atlas", "Mail", "Clock"];
+
+fn program_name(n: u32) -> Text {
+    Text::data(PROGRAMS[n as usize % PROGRAMS.len()])
 }
 
 fn branch_name(n: u32) -> Text {
@@ -134,6 +206,12 @@ fn branch_name(n: u32) -> Text {
         11 => "Receipts",
         _ => "Old notes",
     })
+}
+
+/// The folders of one column.
+fn folders(numbers: [u32; 2]) -> Element<ListsCommand> {
+    let folder = |n: u32| row![icon::decorative("folder"), text(branch_name(n))].key(n);
+    col(numbers.map(folder)).padding(Space::Related)
 }
 
 #[allow(
@@ -150,6 +228,23 @@ impl Lists {
         self.files.clone()
     }
 
+    /// How busy a program is, in percent.
+    fn load(&self, program: u32) -> u32 {
+        (self.reading * 37 + 17) * (program + 3) % 100
+    }
+
+    /// The programs, the busiest first.
+    fn programs(&self) -> Keys<u32> {
+        let mut programs: Vec<u32> = (0..6).collect();
+        programs.sort_by_key(|program| Reverse(self.load(*program)));
+        programs.into_iter().collect()
+    }
+
+    /// The numbers of the log's lines, the newest last.
+    fn lines(&self) -> Keys<u32> {
+        (1..=20 + self.reading).collect()
+    }
+
     fn roots(&self) -> Keys<u32> {
         (1..=2).collect()
     }
@@ -160,6 +255,20 @@ impl Lists {
         } else {
             TreeChildren::None
         }
+    }
+
+    fn renamed(&self) -> Keys<u32> {
+        (0..4).collect()
+    }
+
+    fn name(&self, n: &u32) -> Text {
+        Text::data(&self.names[*n as usize])
+    }
+
+    /// Copies the files with their sizes, to paste as a table.
+    fn copy(&self, cx: &mut Cx<Lists>) {
+        let rows = self.names.iter().zip(FILES);
+        cx.copy(table_copy(rows.map(|(name, file)| [name.clone(), file.kilobytes.to_string()])));
     }
 
     fn nothing(&self) -> Keys<u32> {
@@ -212,6 +321,102 @@ impl Component for Lists {
                 .height(Length::Fixed(112.0)),
             ),
             shown(
+                t!("caption-steady"),
+                col![
+                    toggle(self.reads, ListsCommand::Read),
+                    table(
+                        Lists::programs,
+                        [
+                            table_column(t!("lists-program"), |_: &Lists, n: &u32| {
+                                text(program_name(*n))
+                            }),
+                            table_column(t!("lists-load"), |page: &Lists, n: &u32| {
+                                text(busy(page.load(*n)))
+                            })
+                            .cell_align(Align::End),
+                        ]
+                    )
+                    .steady()
+                    .row_name(|_: &Lists, n: &u32| program_name(*n))
+                    .accessible_name(t!("lists-programs"))
+                    .height(Length::Fixed(144.0)),
+                ],
+            ),
+            shown(
+                t!("caption-wide"),
+                // ANCHOR: wide
+                table(Lists::programs, hours())
+                    .wide()
+                    .row_name(|_: &Lists, n: &u32| program_name(*n))
+                    .accessible_name(t!("lists-hours"))
+                    .height(Length::Fixed(144.0)),
+                // ANCHOR_END: wide
+            ),
+            shown(
+                t!("caption-log"),
+                list(Lists::lines, |_: &Lists, n: &u32| {
+                    text(t!("lists-line", program = program_name(*n), line = *n))
+                })
+                .tells_new(|lines| t!("lists-new-lines", count = lines))
+                .accessible_name(t!("lists-log"))
+                .height(Length::Fixed(112.0)),
+            ),
+            shown(
+                t!("caption-record"),
+                paged_list(&self.record, |_: &Lists, line: &u64| {
+                    text(t!("lists-record-line", line = *line + 1))
+                })
+                .on_need(ListsCommand::Need)
+                .selection(&self.marked, ListsCommand::Marked)
+                .accessible_name(t!("lists-record"))
+                .height(Length::Fixed(112.0)),
+            ),
+            shown(
+                t!("caption-paged-table"),
+                paged_table(
+                    &self.record,
+                    [
+                        table_column(t!("lists-record"), |_: &Lists, line: &u64| {
+                            text(t!("lists-record-line", line = *line + 1))
+                        }),
+                        table_column(t!("lists-size"), |_: &Lists, line: &u64| {
+                            text(t!("lists-kilobytes", size = *line % 90 + 1))
+                        })
+                        .cell_align(Align::End),
+                    ]
+                )
+                .on_need(ListsCommand::Need)
+                .accessible_name(t!("lists-record-table"))
+                .height(Length::Fixed(112.0)),
+            ),
+            shown(
+                t!("caption-rename"),
+                col![
+                    list(Lists::renamed, |page: &Lists, n: &u32| text(page.name(n)))
+                        .selection(&self.gridded, ListsCommand::Gridded)
+                        .row_name(Lists::name)
+                        .edit_row_with(
+                            row_edit(Lists::name, |file, name| ListsCommand::Rename { file, name })
+                                .check(|_: &Lists, _: &u32, name: &str| {
+                                    name.contains('/').then(|| t!("lists-no-slash"))
+                                })
+                                .tab_goes_on(),
+                        )
+                        .accessible_name(t!("lists-names"))
+                        .height(Length::Fixed(112.0)),
+                    button(ListsCommand::Copy),
+                ],
+            ),
+            shown(
+                t!("caption-columns"),
+                column_browser([
+                    browser_column(0u32, folders([1, 2])).label(t!("lists-tree")).width(160.0),
+                    browser_column(1, folders([10, 11])).label(branch_name(1)).width(160.0),
+                ])
+                .into_element()
+                .height(Length::Fixed(72.0)),
+            ),
+            shown(
                 t!("caption-tree"),
                 tree(Lists::roots, Lists::children, |_: &Lists, n: &u32| {
                     row![icon::decorative("folder"), text(branch_name(*n))]
@@ -221,6 +426,24 @@ impl Component for Lists {
                 .row_name(|_: &Lists, n: &u32| branch_name(*n))
                 .accessible_name(t!("lists-tree"))
                 .height(Length::Fixed(104.0)),
+            ),
+            shown(
+                t!("caption-tree-table"),
+                table(
+                    Lists::roots,
+                    [
+                        table_column(t!("lists-tree"), |_: &Lists, n: &u32| text(branch_name(*n))),
+                        table_column(t!("lists-size"), |_: &Lists, n: &u32| {
+                            text(t!("lists-kilobytes", size = *n * 4))
+                        })
+                        .cell_align(Align::End),
+                    ]
+                )
+                .row_name(|_: &Lists, n: &u32| branch_name(*n))
+                .children(Lists::children)
+                .expanded(&self.open, ListsCommand::Opened)
+                .accessible_name(t!("lists-tree-table"))
+                .height(Length::Fixed(112.0)),
             ),
             shown(
                 t!("caption-empty"),
@@ -233,13 +456,25 @@ impl Component for Lists {
         ]
     }
 
-    fn run(&mut self, command: ListsCommand, _cx: &mut Cx<Lists>) {
+    fn subscriptions(&self) -> Subscriptions<ListsCommand> {
+        subscriptions![self.reads.then(|| every(Duration::from_secs(1), |_| ListsCommand::Reading)),]
+    }
+
+    fn run(&mut self, command: ListsCommand, cx: &mut Cx<Lists>) {
         match command {
             ListsCommand::Listed(change) => self.listed.apply(change),
             ListsCommand::Gridded(change) => self.gridded.apply(change),
             ListsCommand::Rowed(change) => self.rowed.apply(change),
             ListsCommand::Treed(change) => self.treed.apply(change),
             ListsCommand::Opened(open) => self.open = open,
+            ListsCommand::Read(reads) => self.reads = reads,
+            ListsCommand::Reading => self.reading = (self.reading + 1) % 100,
+            ListsCommand::Need(need) => {
+                self.record.take(&need, need.range());
+            }
+            ListsCommand::Marked(marked) => self.marked = marked,
+            ListsCommand::Rename { file, name } => self.names[file as usize] = name,
+            ListsCommand::Copy => self.copy(cx),
             ListsCommand::Sort(sorts) => {
                 self.sorts = sorts;
                 let mut files: Vec<u32> = self.files.iter().copied().collect();

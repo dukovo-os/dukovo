@@ -97,6 +97,10 @@ impl UiCall {
     /// What the call uses of `dukui::command::uses`, which the command that
     /// made it answers for.
     pub(crate) fn uses(&self) -> Option<&'static str> {
-        matches!(self, UiCall::Print(_)).then_some(uses::PRINT)
+        match self {
+            UiCall::Print(_) => Some(uses::PRINT),
+            UiCall::Capture(_) => Some(uses::SCREEN_CAPTURE),
+            _ => None,
+        }
     }
 }

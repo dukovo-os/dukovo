@@ -32,7 +32,7 @@ use crate::Text;
 use crate::access::{self, Action, Role};
 use crate::command::AnyCommand;
 use crate::controls::look::{
-    Touch, control_height, from_start, paint_cross, text_options, two_stops,
+    Emphasis, Touch, control_height, from_start, paint_cross, text_options, two_stops,
 };
 use crate::dialog::{Press, own_button};
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind};
@@ -102,7 +102,7 @@ pub(crate) struct BarKind {
 /// long as the person may want the button.
 pub(crate) fn bar<C>(text: Text, button: Option<(Text, Press)>) -> Element<C> {
     let has_button = button.is_some();
-    let button = button.map(|(label, press)| own_button::<C>(label, press, false));
+    let button = button.map(|(label, press)| own_button::<C>(label, press, Emphasis::Plain));
     let close =
         has_button.then(|| Element::new(Kind::Widget(Rc::new(CloseKind(None))), Vec::new(), false));
     let children = button.into_iter().chain(close).collect();

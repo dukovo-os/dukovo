@@ -35,6 +35,13 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     serial that is good opens its window behind the others, and a request
     to raise or close a window without one is passed over.
 
+    What an AI client has the desktop do has no input event. The person
+    said yes to it on a card that the window server drew, or before, and
+    the window server knows what it is by a serial that is no event's: the
+    desktop names that serial with the request act and nothing else, and
+    the window server does what was said yes to. Every other request with
+    such a serial is as one with none.
+
     The desktop and the window server ship in one image and neither
     speaks with an older one of the other, so a version of this protocol
     may change in any way from the last. All lengths are in logical
@@ -150,6 +157,21 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <entry name="window" value="1" summary="the window worked in"/>
       <entry name="screen" value="2"
              summary="the screen the pointer is on"/>
+    </enum>
+
+    <enum name="outcome">
+      <description summary="what came of the acts of a serial"/>
+      <entry name="done" value="0" summary="all of them were done"/>
+      <entry name="refused" value="1"
+             summary="the system does not allow them, or no longer: none was done"/>
+      <entry name="yours" value="2"
+             summary="the window server did its part and the rest is the desktop's: it names the desktop, or asks sessiond as its power menu does"/>
+      <entry name="not_opened" value="3"
+             summary="an app did not open; what came before it was done"/>
+      <entry name="declined" value="4"
+             summary="the person was to choose a picture, and gave none"/>
+      <entry name="busy" value="5"
+             summary="the person has a hand on the pointer and was not asked: none was done, and in a moment they may be"/>
     </enum>
 
     <request name="destroy" type="destructor">
@@ -353,6 +375,60 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <arg name="serial" type="uint"/>
     </request>
 
+    <request name="open_for">
+      <description summary="say how what another program asks for opens">
+        The desktop is about to start the launcher `launcher` itself, with a
+        file or a link that a program has it open: the app in a sandbox with
+        the ID `app`, or with none a program outside a sandbox. `press` is
+        the activation token that came with it (xdg-activation-v1), of at
+        most 256 bytes, or nothing. It counts when it was made by a program of that app in
+        answer to the person's input there and is still good, and once. The
+        answer is `opens_for` with the same token. Where the press does not
+        count, the next window of an app in a sandbox that names no token
+        opens behind the person's work. The first program outside a sandbox
+        that names the token of the answer for a window is known as
+        `launcher`, if that is one of the system's.
+      </description>
+      <arg name="token" type="uint"/>
+      <arg name="launcher" type="string"/>
+      <arg name="app" type="string"/>
+      <arg name="press" type="string"/>
+    </request>
+
+    <request name="get_shots">
+      <description summary="have the bar of the pictures of the screen">
+        Until it is made, and after it is destroyed, the window server
+        draws a bar of its own while the person marks a picture. A second
+        one while the first lives is the error `already`.
+      </description>
+      <arg name="id" type="new_id" interface="dukovo_shell_shots_v1"/>
+    </request>
+
+    <request name="act">
+      <description summary="do what an AI client may have the desktop do">
+        Has the window server do the acts that the person said yes to under
+        this serial, which came with the client's call over the connection
+        that `calls` gave: all of them, or none when one cannot be done
+        any more. A serial is good once, for ten seconds from the yes.
+        `acted` with the same serial answers, once an app that is opened
+        runs or could not be started.
+      </description>
+      <arg name="serial" type="uint"/>
+    </request>
+
+    <request name="open_here">
+      <description summary="say how what the person opens in the desktop opens">
+        The desktop is about to start the launcher `launcher` itself, with a
+        file or with words that the person chose in the desktop, which `launch`
+        takes none of. `serial` is that of the input event that led to it, and
+        counts as for `launch`. The answer is `opens_for` with the same token,
+        with no `activation` where the serial does not count.
+      </description>
+      <arg name="token" type="uint"/>
+      <arg name="launcher" type="string"/>
+      <arg name="serial" type="uint"/>
+    </request>
+
     <event name="ping">
       <description summary="ask whether the desktop runs">
         The desktop answers with `pong` at once. One that has not
@@ -419,6 +495,36 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <arg name="width" type="uint"/>
       <arg name="height" type="uint"/>
     </event>
+
+    <event name="opens_for">
+      <description summary="how what a program asked for opens">
+        The answer to `open_for` and to `open_here`. `pressed` is 1 where the
+        press counted.
+        `activation` is an activation token for the program that is started,
+        which brings its window in front for a press and behind the person's
+        work without one.
+      </description>
+      <arg name="token" type="uint"/>
+      <arg name="pressed" type="uint"/>
+      <arg name="activation" type="string"/>
+    </event>
+
+    <event name="acted">
+      <description summary="the answer to act"/>
+      <arg name="serial" type="uint"/>
+      <arg name="outcome" type="uint" enum="outcome"/>
+    </event>
+
+    <event name="calls">
+      <description summary="the AI clients' calls to the desktop">
+        One end of a pair of sockets whose other end the service for the AI
+        clients has, actionsd(8): on it the desktop answers as every app
+        does. Sent once the global is bound and that service runs, and
+        again when the service was started anew: the connection given
+        before is over then.
+      </description>
+      <arg name="connection" type="fd"/>
+    </event>
   </interface>
 
   <interface name="dukovo_shell_surface_v1" version="1">
@@ -465,6 +571,16 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
              summary="what lies behind shows as it is"/>
       <entry name="glass" value="1"
              summary="what lies behind shows blurred"/>
+    </enum>
+
+    <enum name="when">
+      <description summary="when a part of a surface is in no picture"/>
+      <entry name="always" value="0" summary="in none that is taken"/>
+      <entry name="secret" value="1"
+             summary="in none that is taken while what is typed is secret,
+                      or may be"/>
+      <entry name="shared" value="2"
+             summary="in none that a program is given"/>
     </enum>
 
     <request name="destroy" type="destructor">
@@ -633,6 +749,37 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
         says, and while it is away it is `suspended`.
       </description>
       <arg name="hide" type="uint"/>
+    </request>
+
+    <request name="clear_left_out">
+      <description summary="leave nothing out of pictures">
+        Takes away the boxes that `leave_out` gave the surface.
+      </description>
+    </request>
+
+    <request name="leave_out">
+      <description summary="leave a part out of pictures">
+        A plain plate stands in the box at that place of the surface in
+        every picture that is taken of the screen or that a program
+        captures. The screen itself shows the surface as it is. A box as
+        large as the surface leaves all of it out.
+
+        With `always` that holds for as long as the box is there, as for
+        a notification that names the managers of the account. With
+        `secret` it holds while the field that is typed into is a
+        password's, or while the window server cannot tell what it is:
+        the desktop says so of the keys of its keyboard on the screen.
+        With `shared` it holds in what a program captures, which it may show
+        to anybody, and not in the pictures the person takes for themselves,
+        as for what a notification says.
+
+        A surface has at most 64 boxes. One with more is left out whole.
+      </description>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="uint"/>
+      <arg name="height" type="uint"/>
+      <arg name="when" type="uint" enum="when"/>
     </request>
 
     <event name="configure">
@@ -903,6 +1050,12 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
              summary="it is on all desktops of its screen"/>
       <entry name="fixed" value="1024"
              summary="its size is not to be changed"/>
+      <entry name="behind" value="2048"
+             summary="another tab of its frame shows in its place"/>
+      <entry name="paused" value="4096"
+             summary="it is stuck because the person paused its program"/>
+      <entry name="kept_out" value="8192"
+             summary="the person keeps it out of recordings and of what is shared"/>
     </enum>
 
     <request name="destroy" type="destructor">
@@ -1035,6 +1188,17 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
         The desktop destroys the object.
       </description>
     </event>
+  
+    <event name="number">
+      <description summary="the window's number">
+        By which an AI client names it (the crate consent): no other window
+        of the session has the number, before or after it. Sent once, before
+        everything else that is said of the window. A number of 64 bits is
+        two arguments, its high half first.
+      </description>
+      <arg name="high" type="uint"/>
+      <arg name="low" type="uint"/>
+    </event>
   </interface>
 
   <interface name="dukovo_shell_area_v1" version="1">
@@ -1043,6 +1207,13 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       server leaves the notifications to it, and the mark of the AI
       clients as `set_mark` says.
     </description>
+
+    <enum name="sees">
+      <description summary="what an app captures"/>
+      <entry name="window" value="1" summary="a window"/>
+      <entry name="screen" value="2" summary="a screen"/>
+      <entry name="things" value="3" summary="more than one of them"/>
+    </enum>
 
     <request name="destroy" type="destructor">
       <description summary="have the window server show them again"/>
@@ -1076,6 +1247,16 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <arg name="serial" type="uint"/>
     </request>
 
+    <request name="stop_capture">
+      <description summary="end what an app captures">
+        Ends all that the app of this ID streams, as the button Stop of the
+        window server's own sign does. Passed over without a person's
+        serial, and for an app that streams nothing.
+      </description>
+      <arg name="app" type="string"/>
+      <arg name="serial" type="uint"/>
+    </request>
+
     <event name="notifications">
       <description summary="a connection to the notifications service">
         A connection to notifyd(8) that speaks for the account and its
@@ -1100,6 +1281,156 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       </description>
       <arg name="names" type="string"/>
       <arg name="more" type="uint"/>
+    </event>
+
+    <event name="capture">
+      <description summary="an app sees a screen or a window">
+        One of the apps that stream what is on the screen, by its ID and
+        its name, and what it sees. The number is a screen's place among the
+        screens, from 1 on, or 0 where it is the only one, and of things how
+        many they are. The title is a window's, of at most 1024 bytes, and
+        empty for one without a title and for all else. The words for the person are the desktop's.
+        All of the apps are told anew at each change, the one that began
+        first first, and `captures` ends them. There are at most 16.
+      </description>
+      <arg name="app" type="string"/>
+      <arg name="name" type="string"/>
+      <arg name="sees" type="uint" enum="sees"/>
+      <arg name="number" type="uint"/>
+      <arg name="title" type="string"/>
+    </event>
+
+    <event name="captures">
+      <description summary="those were all that capture">
+        Every app that streams was named by a `capture` since the last one
+        of these: none was when nothing is captured any more.
+      </description>
+    </event>
+  </interface>
+
+  <interface name="dukovo_shell_shots_v1" version="1">
+    <description summary="the person's pictures of the screen">
+      While the person marks what a picture is of, the window server dims
+      the screens, draws the frame, and has the pointer and the keys; the
+      desktop draws the bar with the choices. The bar is a shell surface in
+      the layer `top` with the name `shot-bar`. It alone hears the pointer
+      where it is, and it has the keyboard once it shows, but for the keys
+      that mark. It is in no picture, not even in the person's own.
+
+      The desktop cannot start a picture with this object. The bar opens at
+      a key of the person's, or at `take_picture` with a serial of theirs.
+      Every request here needs a person's serial and is passed over without
+      one, and so is one for what a program that drives the desktop
+      pressed.
+
+      A picture that was taken is on the clipboard at once. The desktop
+      shows it small for a while, in a shell surface with the name
+      `shot-taken`, which is in no picture either. The window server holds
+      it meanwhile, and writes its file when that time is over, whatever
+      the desktop does.
+    </description>
+
+    <enum name="choice">
+      <description summary="what is chosen on the bar"/>
+      <entry name="of" value="0"
+             summary="what the picture is of, as `shot` of the manager"/>
+      <entry name="delay" value="1"
+             summary="the seconds until it is taken: 0, 3 or 10"/>
+      <entry name="pointer" value="2"
+             summary="whether the pointer is in it: 0 or 1"/>
+      <entry name="shadow" value="3"
+             summary="whether a window has its shadow in it: 0 or 1"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="have the window server draw its own bar"/>
+    </request>
+
+    <request name="choose">
+      <description summary="the person chose something on the bar">
+        The answer is `bar`. A choice or a value there is not is passed over,
+        and so is all of it while there is no bar.
+      </description>
+      <arg name="choice" type="uint" enum="choice"/>
+      <arg name="value" type="uint"/>
+      <arg name="serial" type="uint"/>
+    </request>
+
+    <request name="take">
+      <description summary="take the picture, as Enter does"/>
+      <arg name="serial" type="uint"/>
+    </request>
+
+    <request name="leave">
+      <description summary="take no picture, as Escape does">
+        The serial stays good for `launch` once, for a press that opens
+        the settings of the pictures.
+      </description>
+      <arg name="serial" type="uint"/>
+    </request>
+
+    <request name="save">
+      <description summary="write the file of a picture now">
+        For what the person does with it that needs the file. The answer is
+        `saved`. Passed over for a picture that is put away.
+      </description>
+      <arg name="number" type="uint" summary="as `taken` gave it"/>
+      <arg name="serial" type="uint"/>
+    </request>
+
+    <event name="bar">
+      <description summary="the person marks a picture, with these choices">
+        Sent when the marking begins, at each change of a choice, and when
+        the pointer goes to another screen, which has the bar then.
+      </description>
+      <arg name="output" type="object" interface="wl_output"/>
+      <arg name="of" type="uint"/>
+      <arg name="delay" type="uint"/>
+      <arg name="pointer" type="uint"/>
+      <arg name="shadow" type="uint"/>
+      <arg name="stays" type="uint"
+           summary="1 where the frame stays until Enter, as the person set it"/>
+    </event>
+
+    <event name="no_bar">
+      <description summary="the person marks no more">
+        The picture is taken or counted down to, or there is none.
+      </description>
+    </event>
+
+    <event name="taken">
+      <description summary="a picture was taken, to be shown small">
+        It takes the place of the one before. Its file is written later,
+        when the picture is put away or `save` asks for it.
+      </description>
+      <arg name="number" type="uint" summary="tells it from the others"/>
+      <arg name="output" type="object" interface="wl_output"
+           summary="the screen it shows on"/>
+      <arg name="width" type="uint" summary="of the picture, in pixels"/>
+      <arg name="height" type="uint"/>
+      <arg name="small" type="fd"
+           summary="a sealed memory file, a PNG of at most 480 pixels wide"/>
+      <arg name="picture" type="fd"
+           summary="a sealed memory file, the PNG that the file will hold"/>
+      <arg name="path" type="string" summary="where the file will be"/>
+    </event>
+
+    <event name="saved">
+      <description summary="the file of a picture is written">
+        Sent once for each picture that was shown, if it was put away by then
+        too.
+      </description>
+      <arg name="number" type="uint"/>
+      <arg name="path" type="string"
+           summary="where the file is, empty when it could not be written"/>
+    </event>
+
+    <event name="put_away">
+      <description summary="the small picture goes">
+        Five seconds after `taken`, or later while the pointer is on the
+        surface, a menu of it is open or something is dragged from it.
+      </description>
+      <arg name="number" type="uint"/>
     </event>
   </interface>
 

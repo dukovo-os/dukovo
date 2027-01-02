@@ -8,6 +8,8 @@ use std::path::Path;
 use super::StoredFile;
 use super::disk::Disk;
 use super::encode::Tree;
+use super::held;
+use super::store::OWN;
 use crate::chain::SavedMark;
 use crate::time::Date;
 use crate::{FileError, FileErrorKind, log, system};
@@ -42,7 +44,7 @@ pub fn read<T: StoredFile>(folder: &Path) -> Result<Found<T>, FileError> {
     match disk.why_left_alone() {
         Some(error) => Err(error),
         None => Ok(Found {
-            value: loaded.value,
+            value: loaded.value.map(within),
             set_aside: loaded.set_aside,
             yesterday: loaded.yesterday,
         }),
@@ -52,7 +54,16 @@ pub fn read<T: StoredFile>(folder: &Path) -> Result<Found<T>, FileError> {
 /// [`read`] for a folder that another program may write: nothing on the disk
 /// changes, whatever is found.
 pub(super) fn peek<T: StoredFile>(folder: &Path) -> Result<Option<T>, FileError> {
-    Disk::of::<T>(folder).peek()
+    Disk::of::<T>(folder).peek().map(|value| value.map(within))
+}
+
+/// `value` with each setting that is outside its range at its default, as an
+/// app that runs takes it.
+fn within<T: StoredFile>(mut value: T) -> T {
+    for key in value.__hold() {
+        log::info(format_args!("{}.toml: {key} is outside its range, and is its default", T::NAME));
+    }
+    value
 }
 
 /// Writes `value` as the whole of its type's file in `folder`, which is made
@@ -86,6 +97,10 @@ pub(crate) fn write_on<T: StoredFile>(
         log::info(format_args!("{}.toml was not written: {why}", T::NAME));
         FileError::of(FileErrorKind::Other)
     })?;
+    // Only the app's data folder has one, where its models are and where
+    // Settings changes them.
+    let has_lock = folder.join(OWN).is_dir();
+    let _held = if has_lock { held::hold(folder)? } else { None };
     let disk = Disk::of::<T>(folder);
     let loaded = disk.load_replaced(tree_of::<T>);
     if let Some(error) = disk.why_left_alone() {

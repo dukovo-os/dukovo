@@ -1295,3 +1295,58 @@ fn a_choice_that_shows_words_takes_no_description() {
     let described = choice(Lid::Sleep, Prefs::Lid).describe(|_| Text::verbatim("Quiet"));
     let _: Element<Prefs> = described.segmented().into_element();
 }
+
+/// What a pen may write with, in a box, with how much there is of each.
+#[derive(Default)]
+struct Pens(u32);
+
+impl Component for Pens {
+    type Command = Prefs;
+
+    fn view(&self) -> Element<Prefs> {
+        let pens = choice(self.0, Prefs::Ink)
+            .of([0, 1, 2])
+            .label(|ink| Text::verbatim(["Black", "Red", "Blue"][*ink as usize]))
+            .listed()
+            .icon(|ink| ["folder", "edit-copy", "edit-delete"][*ink as usize])
+            .trailing(|ink| Text::verbatim(["6 pens", "nobody", "System only"][*ink as usize]));
+        col![button(Prefs::Before), pens, button(Prefs::After)].into_element()
+    }
+
+    fn run(&mut self, command: Prefs, _: &mut Cx<Pens>) {
+        if let Prefs::Ink(ink) = command {
+            self.0 = ink;
+        }
+    }
+}
+
+#[test]
+fn a_listed_choice_is_a_radio_group_of_lines_whose_arrows_choose() {
+    let mut app = TestApp::showing(Pens(1));
+    app.expect(Role::RadioGroup, "Ink");
+    assert!(app.find(Role::RadioButton, "Red").is_checked());
+    app.press("Tab");
+    assert_eq!(focused(&mut app), "Red", "Tab lands on the chosen line");
+    app.press("Down");
+    assert!(app.find(Role::RadioButton, "Blue").is_checked());
+    app.click(Role::RadioButton, "Black");
+    assert!(app.find(Role::RadioButton, "Black").is_checked());
+    app.press("Tab");
+    assert_eq!(focused(&mut app), "After");
+    app.check_accessibility();
+}
+
+#[test]
+fn the_reader_says_what_is_at_the_end_of_a_listed_line_after_its_name_and_once() {
+    let mut app = TestApp::showing(Pens(1));
+    let id = app.find(Role::RadioButton, "Red").id();
+    let said = app.tree().node(id).map(|node| node.description.clone());
+    assert_eq!(said.as_deref(), Some("nobody"));
+    app.expect_none(Role::Label, "nobody");
+}
+
+#[test]
+fn a_listed_choice_in_its_variants() {
+    let view = col![Pens(1).view()].padding(8.0);
+    crate::controls::golden::sheets("choice_listed", Size::new(240.0, 170.0), &view);
+}

@@ -54,7 +54,7 @@ impl Starts {
 
     /// The app that docd handed files to.
     pub(super) fn handed(start: Start) -> Starts {
-        let Start { with, name, terminal, files } = start;
+        let Start { with, name, terminal, files, asked: _ } = start;
         Starts { name, what: What::App(with), terminal, things: files }
     }
 
@@ -62,12 +62,13 @@ impl Starts {
     fn words(&self) -> Result<Vec<String>, String> {
         let mut words = match &self.what {
             What::Atlas => vec![ATLAS.to_owned()],
-            What::App(With { app, launcher: Some(launcher) }) => {
-                [BUNDLE, "run", "--launcher", launcher, app].map(str::to_owned).to_vec()
-            }
-            What::App(With { app, launcher: None }) => {
-                let own = launchers::system_launcher(Path::new(launchers::DIR), app)?;
-                [vec![own.program], own.arguments].concat()
+            What::App(with) => {
+                if let Some(run) = with.run_words() {
+                    [vec![BUNDLE.to_owned()], run].concat()
+                } else {
+                    let own = launchers::system_launcher(Path::new(launchers::DIR), &with.app)?;
+                    own.command(None).ok_or_else(|| format!("{} is not started", with.app))?
+                }
             }
         };
         words.extend(self.things.iter().cloned());
@@ -131,10 +132,11 @@ mod tests {
     #[test]
     fn an_app_is_started_as_its_bundle_and_with_whole_paths() {
         let start = Start {
-            with: With { app: "org.example.notes".into(), launcher: Some("main".into()) },
+            with: With::of("org.example.notes/main"),
             name: "Notes".into(),
             terminal: false,
             files: vec!["/documents/3/a b.txt".into()],
+            asked: None,
         };
         assert_eq!(
             Starts::handed(start).words().unwrap(),

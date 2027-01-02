@@ -14,9 +14,10 @@ use super::{Ending, TestApp};
 use crate::access::Role;
 use crate::element::Element;
 use crate::layout::spacer;
+use crate::subscription::changes;
 use crate::{
     App, Attributes, Commands, Component, Cx, FileErrorKind, Model, ModelCommands, ModelCx, Shared,
-    Stored, StoredStatus, Text, app, button, col, stored, text,
+    Stored, StoredStatus, Subscriptions, Text, app, button, col, stored, text,
 };
 
 thread_local! {
@@ -318,6 +319,61 @@ fn what_another_program_of_the_app_wrote_is_there_when_the_person_comes_back() {
     app.expect(Role::Label, "The size is 20");
     assert!(marked(&mut app).is_empty(), "the app's own program leaves no mark");
     assert_eq!(app.stored::<Prefs>(), Prefs { size: 20 });
+}
+
+/// Has the system's Settings set `keys` of the file that holds `prefs` now.
+fn set_in_settings(app: &TestApp, prefs: &Prefs, keys: &str) {
+    write_elsewhere(app, prefs);
+    let file = fs::File::open(app.data_folder().join("prefs.toml")).unwrap();
+    sysapi::fs::set_xattr_of(&file, "user.dukui.set", Some(keys.as_bytes())).unwrap();
+}
+
+#[test]
+fn what_settings_wrote_is_a_change_of_the_person_s_and_what_others_wrote_is_not() {
+    let hears = || {
+        App::new("org.dukovo.test").stored::<Prefs>().window(|| Hears { prefs: Shared::of_app() })
+    };
+    let mut app = TestApp::new(hears());
+    app.expect(Role::Label, "12");
+    seen();
+    for (keys, whose) in [("size", "Person"), ("other", "App"), ("size other", "Person")] {
+        let size = app.stored::<Prefs>().size + 1;
+        set_in_settings(&app, &Prefs { size }, keys);
+        app.go_and_come_back();
+        assert_eq!(seen(), [format!("{size} by {whose}")], "{keys}");
+    }
+    // Written again by the app the file says nothing of Settings.
+    app.click(Role::Button, "Size 14");
+    assert_eq!(app.stored::<Prefs>(), Prefs { size: 14 });
+    seen();
+    write_elsewhere(&app, &Prefs { size: 30 });
+    app.go_and_come_back();
+    assert_eq!(seen(), ["30 by App"]);
+}
+
+/// Notes who changed the size.
+struct Hears {
+    prefs: Shared<Prefs>,
+}
+
+impl Component for Hears {
+    type Command = Choose;
+
+    fn view(&self) -> Element<Choose> {
+        col![text(Text::data(&format!("{}", self.prefs.get().size))), button(Choose(14))]
+    }
+
+    fn subscriptions(&self) -> Subscriptions<Choose> {
+        Subscriptions::none().add(changes(&self.prefs, Choose(0)))
+    }
+
+    fn run(&mut self, Choose(size): Choose, cx: &mut Cx<Hears>) {
+        if size == 0 {
+            note(format!("{} by {:?}", self.prefs.get().size, cx.origin()));
+        } else {
+            cx.send(&self.prefs, SetSize(size));
+        }
+    }
 }
 
 #[test]

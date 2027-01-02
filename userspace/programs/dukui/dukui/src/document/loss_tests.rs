@@ -18,7 +18,7 @@ use crate::access::Role;
 use crate::file::service::stand_in::{Fails, StandIn};
 use crate::stored::store::OWN;
 use crate::testing::{DialogKind, Ending, TestApp};
-use crate::{DocState, FileRef};
+use crate::{DocState, FileRef, Origin};
 
 /// Past the pause after which a change is written.
 const PAUSE: Duration = Duration::from_secs(3);
@@ -454,6 +454,27 @@ fn save_writes_a_file_that_is_gone_where_it_was() {
         }
         assert_eq!(trip.bytes(), b"Dear lake!");
     }
+}
+
+#[test]
+fn a_file_that_is_gone_does_not_come_back_for_a_client() {
+    let mut app = TestApp::new(app());
+    let trip = app.open_document("Trip.letter", "Dear lake");
+    trip.remove();
+    app.settle();
+    write(&mut app, "!");
+    app.send_as(Shell::Save, Origin::client("Terminal"));
+    app.settle();
+    assert_eq!(app.window(0).doc_state(), DocState::Edited);
+    assert!(!trip.path().exists());
+    // After a restart the document has no stamp of the file to tell by.
+    let mut app = app.restarted(Ending::Crash, self::app());
+    assert_eq!(app.window(0).document_bytes(), b"Dear lake!");
+    app.send_as(Shell::Save, Origin::client("Terminal"));
+    app.settle();
+    assert!(!trip.path().exists());
+    press(&mut app, "Ctrl+S");
+    assert_eq!(trip.bytes(), b"Dear lake!");
 }
 
 #[test]

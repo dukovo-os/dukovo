@@ -19,7 +19,7 @@ use std::rc::Rc;
 
 use dukui_platform::Platform;
 
-use super::keys::{Reachable, Reached, named_path};
+use super::keys::{Own, Reachable, Reached, named_path};
 use super::{Common, WindowHost, surfaces};
 use crate::command::AnyCommand;
 use crate::controls::menu::{Ask, Group, MenuSource, Need, Spec};
@@ -184,7 +184,7 @@ impl WindowHost {
                 }
                 Reached::Own(own) => {
                     let Some(standard) = Standard::from_id(own.id()) else { continue };
-                    self.own_entry(app, standard)
+                    self.own_entry(app, own, standard)
                 }
             };
             let is_first = found.iter().all(|seen| seen.standard != entry.standard);
@@ -209,19 +209,14 @@ impl WindowHost {
 
     /// Undo and Redo, which the window answers itself: they read the
     /// next step's name and can run while there is one.
-    fn own_entry<P: Platform>(&self, app: &Common<P>, standard: Standard) -> Handled {
+    fn own_entry<P: Platform>(&self, app: &Common<P>, own: Own, standard: Standard) -> Handled {
         let redo = standard == Standard::Redo;
         if standard == Standard::Undo || redo {
-            let steps = !self.undo_names(app, redo).is_empty();
-            let state = if steps {
-                CommandState::available()
-            } else {
-                CommandState::unavailable(crate::text::nothing_to_undo(redo))
-            };
+            let state = self.undo_state(app, redo);
             let label = Some(self.undo_label(app, redo));
             return Handled { label, ..Handled::new(standard, state) };
         }
-        Handled::new(standard, CommandState::available())
+        Handled::new(standard, self.tabs.state_of(own))
     }
 
     /// `specs` with the standard commands and menus settled, and each
@@ -284,6 +279,13 @@ impl WindowHost {
         out
     }
 
+    /// Has `standard` run once the focus is where the app put it, for a
+    /// component that asked with `cx.run_standard`.
+    pub(super) fn choose_standard(&mut self, standard: Standard) {
+        self.surfaces.chosen = Some(standard);
+        self.tree.relayout_at(&[]);
+    }
+
     /// Runs the standard command a menu item chose, if the menus have
     /// closed and the focus is back: its nearest offer, as its key would.
     pub(super) fn run_chosen_standard<P: Platform>(&mut self, app: &mut Common<P>) {
@@ -302,6 +304,33 @@ impl WindowHost {
         }
     }
 
+    /// Runs `standard` where the focus is, as the person's choice of it in a
+    /// menu does.
+    ///
+    /// # Errors
+    ///
+    /// When nothing there handles it, or it cannot run now: why, in the
+    /// window's language.
+    #[cfg(feature = "testing")]
+    pub(super) fn run_standard<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        standard: Standard,
+    ) -> Result<(), String> {
+        let view = self.view.clone().ok_or("the window shows nothing yet")?;
+        let focus = self.tree.focus().map_or_else(Vec::new, <[usize]>::to_vec);
+        let handled = self.handled(app, &view, &focus);
+        let of_it = |found: &&Handled| found.standard == standard;
+        let state = &handled.iter().find(of_it).ok_or("nothing here handles it")?.state;
+        if !state.is_available() {
+            let reason = state.reason().map(|reason| self.tree.env().text(reason));
+            return Err(reason.unwrap_or_else(|| "it gave no reason".to_owned()));
+        }
+        self.surfaces.chosen = Some(standard);
+        self.run_chosen_standard(app);
+        Ok(())
+    }
+
     /// Opens the hover card a menu's Show Details item chose, once the
     /// menus have closed and the focus is back, since the card takes the
     /// focus.
@@ -313,6 +342,8 @@ impl WindowHost {
             return;
         }
         if let Some(path) = self.details_chosen.take() {
+            // The word an editor's card is about may still be unasked.
+            self.answer_about(app);
             self.show_details(app, &path);
         }
     }

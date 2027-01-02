@@ -426,6 +426,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "text-checks",
  "toml 0.9.12+spec-1.1.0",
 ]
 
@@ -543,6 +544,12 @@ name = "array-init"
 version = "2.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d62b7694a562cdf5a74227903507c56ab2cc8bdd1f781ed5cb4cf9c9f810bfc"
+
+[[package]]
+name = "arraydeque"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7d902e3d592a523def97af8f317b08ce16b7ab854c1985a0c671e6f15cebc236"
 
 [[package]]
 name = "arrayref"
@@ -739,6 +746,7 @@ dependencies = [
  "accounts",
  "acl",
  "dukui",
+ "dukui-shared",
  "file-kit",
  "file-types",
  "file-versions",
@@ -1447,6 +1455,49 @@ name = "cmov"
 version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
+
+[[package]]
+name = "code-parser"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "coded",
+ "dukui",
+ "dukui-code",
+ "dukui-code-protocol",
+ "libc",
+ "sysapi",
+ "tree-sitter",
+ "tree-sitter-bash",
+ "tree-sitter-css",
+ "tree-sitter-diff",
+ "tree-sitter-html",
+ "tree-sitter-ini",
+ "tree-sitter-json",
+ "tree-sitter-md",
+ "tree-sitter-python",
+ "tree-sitter-rust",
+ "tree-sitter-toml-ng",
+ "tree-sitter-yaml",
+]
+
+[[package]]
+name = "code-test"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "dukui",
+ "dukui-code",
+ "dukui-shared",
+]
+
+[[package]]
+name = "coded"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "dukui-code-protocol",
+ "libc",
+ "radix-abi",
+ "sysapi",
+]
 
 [[package]]
 name = "color"
@@ -2171,6 +2222,7 @@ dependencies = [
  "desktop-keys",
  "dukui",
  "dukui-render",
+ "dukui-shared",
  "file-kit",
  "file-work",
  "finding",
@@ -2184,6 +2236,7 @@ dependencies = [
  "libc",
  "notifications",
  "nukesh",
+ "processes",
  "serde",
  "serde_json",
  "settings-file",
@@ -2314,6 +2367,7 @@ version = "1.0.0-alpha.2"
 dependencies = [
  "blake2 0.10.6",
  "ed25519-compact",
+ "font-index",
  "libc",
  "manifest",
  "miniz_oxide 0.9.1",
@@ -2403,6 +2457,7 @@ dependencies = [
  "dukui-platform",
  "dukui-render",
  "fluent-syntax 0.12.0",
+ "function-names",
  "futures-core",
  "getrandom 0.4.3",
  "gimli",
@@ -2428,6 +2483,7 @@ dependencies = [
  "trace-model",
  "tuf",
  "unic-langid",
+ "web-picture",
  "zeroize",
 ]
 
@@ -2499,6 +2555,7 @@ dependencies = [
  "dukui-text",
  "dukui-tokens",
  "encoding_rs",
+ "file-inside",
  "file-work",
  "fixed_decimal",
  "fluent-bundle 0.16.0",
@@ -2522,7 +2579,10 @@ dependencies = [
  "libc",
  "manifest",
  "notifications",
+ "pulldown-cmark",
  "reading",
+ "regex-automata",
+ "regex-syntax",
  "ropey",
  "screen-colors",
  "serde",
@@ -2545,6 +2605,23 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "dukui-code"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "dukui",
+ "dukui-code-protocol",
+ "libc",
+ "sysapi",
+]
+
+[[package]]
+name = "dukui-code-protocol"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "sysapi",
 ]
 
 [[package]]
@@ -2674,6 +2751,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "dukui-shared"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "dukui",
+]
+
+[[package]]
 name = "dukui-speed"
 version = "1.0.0-alpha.2"
 dependencies = [
@@ -2687,6 +2771,7 @@ dependencies = [
  "dukui-actions-protocol",
  "dukui-driver",
  "dukui-notes",
+ "dukui-shared",
  "file-inside",
  "file-kit",
  "file-work",
@@ -3135,8 +3220,6 @@ dependencies = [
  "finding",
  "futures-core",
  "icu_casemap",
- "icu_collator",
- "icu_locale_core",
  "icu_normalizer",
  "icu_properties",
  "launchers",
@@ -3167,6 +3250,7 @@ dependencies = [
  "file-work",
  "serde",
  "sysapi",
+ "text-checks",
  "toml 0.9.12+spec-1.1.0",
 ]
 
@@ -3505,6 +3589,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
 dependencies = [
  "percent-encoding",
+]
+
+[[package]]
+name = "function-names"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "zstd",
 ]
 
 [[package]]
@@ -3912,6 +4003,25 @@ name = "heck"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
+
+[[package]]
+name = "help"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "dukui",
+ "dukui-shared",
+ "help-pack",
+ "serde_json",
+]
+
+[[package]]
+name = "help-pack"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "miniz_oxide 0.9.1",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "hermit-abi"
@@ -5134,6 +5244,7 @@ dependencies = [
 name = "launchers"
 version = "1.0.0-alpha.2"
 dependencies = [
+ "libc",
  "manifest",
  "serde_json",
  "settings-file",
@@ -5522,6 +5633,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "monitor"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "dukui",
+ "dukui-shared",
+ "launchers",
+ "libc",
+ "processes",
+ "serde_json",
+ "sysapi",
+]
+
+[[package]]
 name = "monitoring-test"
 version = "1.0.0-alpha.2"
 dependencies = [
@@ -5668,6 +5792,7 @@ dependencies = [
 name = "notifications"
 version = "1.0.0-alpha.2"
 dependencies = [
+ "consent",
  "libc",
  "manifest",
  "serde",
@@ -5724,6 +5849,7 @@ dependencies = [
  "radix-elf",
  "reedline",
  "sysapi",
+ "text-checks",
  "toml 0.9.12+spec-1.1.0",
 ]
 
@@ -6876,6 +7002,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "processes"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "radix-abi",
+ "sysapi",
+]
+
+[[package]]
 name = "profiling"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7521,6 +7655,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "regex"
+version = "1.13.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f020237b6c8eed93db2e2cb53c00c60a8e1bc73da7d073199a1180401450218d"
+dependencies = [
+ "aho-corasick",
+ "memchr",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
 name = "regex-automata"
 version = "0.4.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8112,6 +8258,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "saphyr-parser"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8af5472a0fd13242ab1e30a2ae6290d5b875a095dd17b21c26d01d556cf766bd"
+dependencies = [
+ "arraydeque",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "schannel"
 version = "0.1.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8483,6 +8639,7 @@ dependencies = [
  "aids",
  "display",
  "file-work",
+ "font-index",
  "input",
  "keymap",
  "launchers",
@@ -8496,6 +8653,7 @@ dependencies = [
  "spark-api",
  "supplies",
  "sysapi",
+ "text-checks",
  "toml 0.9.12+spec-1.1.0",
  "window-frame",
  "window-pointers",
@@ -8507,14 +8665,18 @@ version = "1.0.0-alpha.2"
 dependencies = [
  "accounts",
  "acl",
+ "actions",
  "app-icon",
+ "consent",
  "desktop-keys",
  "dukui",
+ "dukui-shared",
  "file-kit",
  "file-types",
  "file-versions",
  "file-work",
  "finding",
+ "help-pack",
  "icu_normalizer",
  "input",
  "keymap",
@@ -8527,6 +8689,7 @@ dependencies = [
  "settings-file",
  "supplies",
  "sysapi",
+ "toml 0.9.12+spec-1.1.0",
  "wayland-client",
  "window-protocols",
 ]
@@ -8540,6 +8703,7 @@ dependencies = [
  "libc",
  "serde_json",
  "sysapi",
+ "text-checks",
 ]
 
 [[package]]
@@ -9145,6 +9309,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d08889ec5408683408db66ad89e0e1f93dff55c73a4ccc71c427d5b277ee47e6"
 
 [[package]]
+name = "streaming-iterator"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b2231b7c3057d5e4ad0156fb3dc807d900806020c5ffa3ee6ff2c8c76fb8520"
+
+[[package]]
 name = "strict-num"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9211,6 +9381,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 name = "supplies"
 version = "1.0.0-alpha.2"
 dependencies = [
+ "consent",
  "serde",
  "serde_json",
 ]
@@ -9336,6 +9507,7 @@ version = "1.0.0-alpha.2"
 dependencies = [
  "accounts",
  "acl",
+ "actions",
  "age",
  "audio",
  "authenticode",
@@ -9352,6 +9524,8 @@ dependencies = [
  "file-versions",
  "file-work",
  "finding",
+ "font-index",
+ "function-names",
  "getrandom 0.4.3",
  "gimli",
  "http",
@@ -9379,6 +9553,7 @@ dependencies = [
  "netproto",
  "notifications",
  "object",
+ "processes",
  "qrcodegen",
  "radix-abi",
  "radix-bitlocker",
@@ -9415,6 +9590,7 @@ dependencies = [
  "supplies",
  "sysapi",
  "system-release",
+ "text-checks",
  "time",
  "tokio",
  "tokio-rustls",
@@ -9457,6 +9633,7 @@ version = "1.1.0"
 dependencies = [
  "alacritty_terminal",
  "cosmic-text",
+ "font-index",
  "keymap",
  "libc",
  "reading",
@@ -9476,6 +9653,33 @@ dependencies = [
  "manifest",
  "radix-abi",
  "sysapi",
+]
+
+[[package]]
+name = "text-checks"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "fluent-bundle 0.16.0",
+ "manifest",
+ "regex",
+ "saphyr-parser",
+ "serde_json",
+ "text-checks",
+ "toml 0.9.12+spec-1.1.0",
+ "toml_datetime 0.7.5+spec-1.1.0",
+ "toml_parser",
+]
+
+[[package]]
+name = "text-editor"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "dukui",
+ "dukui-code",
+ "dukui-shared",
+ "file-kit",
+ "serde_json",
+ "text-checks",
 ]
 
 [[package]]
@@ -9902,6 +10106,134 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
 dependencies = [
  "once_cell",
+]
+
+[[package]]
+name = "tree-sitter"
+version = "0.27.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8221f172d73e6d0f86fda99359d832340b3d96fa9e7a16893dd3dba485621efc"
+dependencies = [
+ "cc",
+ "regex",
+ "streaming-iterator",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-bash"
+version = "0.25.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9e5ec769279cc91b561d3df0d8a5deb26b0ad40d183127f409494d6d8fc53062"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-css"
+version = "0.25.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a5cbc5e18f29a2c6d6435891f42569525cf95435a3e01c2f1947abcde178686f"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-diff"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dfe1e5ca280a65dfe5ba4205c1bcc84edf486464fed315db53dee6da9a335889"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-html"
+version = "0.23.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "261b708e5d92061ede329babaaa427b819329a9d427a1d710abb0f67bbef63ee"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-ini"
+version = "1.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "387f79682cd53b7c0a5777c96e601a02b9965a787984ef86dbb8952bdab2d62f"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-json"
+version = "0.24.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4d727acca406c0020cffc6cf35516764f36c8e3dc4408e5ebe2cb35a947ec471"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-language"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d0af592be68c579aa78a16846bd19422978c3c52e438523d45ff5d1bff1f9d4a"
+
+[[package]]
+name = "tree-sitter-md"
+version = "0.5.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8ed661bfe3c264961425f77cd89ad2998bf5d629e71ce8bab1e5d7e940d6246e"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-python"
+version = "0.25.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6bf85fd39652e740bf60f46f4cda9492c3a9ad75880575bf14960f775cb74a1c"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-rust"
+version = "0.24.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "439e577dbe07423ec2582ac62c7531120dbfccfa6e5f92406f93dd271a120e45"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-toml-ng"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e9adc2c898ae49730e857d75be403da3f92bb81d8e37a2f918a08dd10de5ebb1"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-yaml"
+version = "0.7.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "53c223db85f05e34794f065454843b0668ebc15d240ada63e2b5939f43ce7c97"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
 ]
 
 [[package]]
@@ -10482,6 +10814,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "web-picture"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "netproto",
+ "sysapi",
+ "tuf",
+]
+
+[[package]]
 name = "web-sys"
 version = "0.3.106"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10553,6 +10894,7 @@ version = "1.0.0-alpha.2"
 dependencies = [
  "cosmic-text",
  "dukui-tokens",
+ "font-index",
  "radix-fbcon",
  "serde",
  "toml 0.9.12+spec-1.1.0",
@@ -10608,6 +10950,7 @@ dependencies = [
 name = "windowd"
 version = "1.0.0-alpha.2"
 dependencies = [
+ "accounts",
  "aids",
  "consent",
  "desktop-keys",
@@ -10617,6 +10960,7 @@ dependencies = [
  "dukui-driver",
  "dukui-platform",
  "dukui-tokens",
+ "font-index",
  "input",
  "keymap",
  "launchers",
@@ -10624,6 +10968,7 @@ dependencies = [
  "manifest",
  "notifications",
  "png",
+ "processes",
  "radix-abi",
  "radix-display",
  "reading",
@@ -10635,6 +10980,7 @@ dependencies = [
  "smithay",
  "supplies",
  "sysapi",
+ "text-checks",
  "touchpad",
  "window-frame",
  "window-pointers",
@@ -11470,3 +11816,7 @@ dependencies = [
  "syn 3.0.9",
  "winnow 1.0.4",
 ]
+
+[[patch.unused]]
+name = "libloading"
+version = "0.9.0"

@@ -61,10 +61,15 @@ impl World {
         taken.remove(0)
     }
 
-    /// Fails if any picture was taken or the person marks one.
-    fn takes_nothing(&mut self) {
+    /// Fails if any picture was taken.
+    pub(super) fn takes_none_yet(&mut self) {
         self.settle();
         assert!(self.desktop.take_pictures().is_empty());
+    }
+
+    /// Fails if any picture was taken or the person marks one.
+    pub(super) fn takes_nothing(&mut self) {
+        self.takes_none_yet();
         assert!(self.desktop.picturing().0.is_none());
     }
 
@@ -74,7 +79,7 @@ impl World {
 }
 
 /// Has `program` say that its window's contents are private.
-fn hide(world: &mut World, program: &Program) {
+pub(super) fn hide(world: &mut World, program: &Program) {
     world.ask(program, |client| {
         let private = window_protocols::title_bar::bar::PRIVATE;
         let kind = window_protocols::title_bar::Kind::Normal;
@@ -107,23 +112,75 @@ fn print_dims_the_screen_and_enter_takes_all_of_it_as_it_was() {
     assert_eq!(world.colour(5, 700), BACKGROUND);
 }
 
+/// Where a place of the window in front is, from the corner of its own pixels.
+const IN_FRONT: (u32, u32) = (OVER.0 as u32, 90);
+
+/// How far the window in front lies from the one it covers a part of.
+const OVER: (i32, i32) = (100, 30);
+
+/// Two windows, the one in front over a part of the other.
+struct Overlapping {
+    behind: Program,
+    _front: Program,
+    /// A place of the one behind that shows, and the one [`IN_FRONT`] names.
+    places: [(u32, u32); 2],
+    /// Where that is from the corner of the one behind.
+    under: (u32, u32),
+}
+
+fn overlapping(world: &mut World) -> Overlapping {
+    let (behind, front) = ((40, 40), (40 + OVER.0, 40 + OVER.1));
+    let (program, other) = (window_at(world, behind, 7), window_at(world, front, 8));
+    let [own, over] = [behind, front].map(own_corner).map(|at| (at.0 as u32, at.1 as u32));
+    let place = (over.0 + IN_FRONT.0, over.1 + IN_FRONT.1);
+    Overlapping {
+        behind: program,
+        _front: other,
+        places: [(own.0 + 9, own.1 + 9), place],
+        under: (place.0 - own.0, place.1 - own.1),
+    }
+}
+
 #[test]
-fn of_a_window_that_another_covers_a_part_of_the_edge_alone_is_lit() {
+fn a_window_that_another_covers_is_lit_whole_and_its_picture_is_what_the_person_saw() {
     let mut world = World::one_screen();
-    let (behind, front) = ((40, 40), (140, 100));
-    let _programs = [window_at(&mut world, behind, 7), window_at(&mut world, front, 8)];
-    let inside = |(left, top): (i32, i32)| {
-        let own = own_corner((left, top));
-        (own.0 as u32 + 9, own.1 as u32 + 9)
-    };
+    let Overlapping { behind, places: [first, second], under, .. } = &overlapping(&mut world);
+    let (first, second, under) = (*first, *second, *under);
     world.tap(KEY_SYSRQ);
-    for (corner, seed, lit) in [(behind, 7, false), (front, 8, true)] {
-        let (x, y) = inside(corner);
+    let (raised, in_front) =
+        (pattern::colour(7, under.0, under.1), pattern::colour(8, IN_FRONT.0, IN_FRONT.1));
+    for ((x, y), shows) in [(first, raised), (second, in_front)] {
         world.point(x as i32, y as i32);
         world.settle();
-        let is_lit = world.colour(x, y) == pattern::colour(seed, 9, 9);
-        assert_eq!(is_lit, lit, "{seed}");
+        assert_eq!(world.colour(second.0, second.1), shows);
     }
+    // Its program draws on while the person looks at what they take.
+    world.point(first.0 as i32, first.1 as i32);
+    world.settle();
+    world.ask(behind, |client| client.show(SIZE, 9).unwrap());
+    world.click(first.0 as i32, first.1 as i32);
+    let taken = world.picture();
+    let (layout, _) = framed(SIZE);
+    let own = (layout.surface.x - layout.frame.x, layout.surface.y - layout.frame.y);
+    let place = (own.0 as u32 + under.0, own.1 as u32 + under.1);
+    assert_eq!(at(&taken.pixels, place), (pattern::colour(7, under.0, under.1), 255));
+}
+
+#[test]
+fn a_private_window_that_another_covers_is_not_raised_over_it() {
+    let mut world = World::one_screen();
+    let Overlapping { behind, places: [first, second], under, .. } = &overlapping(&mut world);
+    let (first, second, under) = (*first, *second, *under);
+    hide(&mut world, behind);
+    world.tap(KEY_SYSRQ);
+    world.point(first.0 as i32, first.1 as i32);
+    world.settle();
+    let shows = world.colour(second.0, second.1);
+    assert_ne!(shows, pattern::colour(7, under.0, under.1));
+    assert!(
+        shows.iter().zip(pattern::colour(8, IN_FRONT.0, IN_FRONT.1)).all(|(now, was)| *now <= was),
+        "{shows:?}"
+    );
 }
 
 #[test]
@@ -277,7 +334,7 @@ fn the_glass_of_a_frame_over_a_window_that_is_left_out_shows_nothing_of_it() {
 }
 
 #[test]
-fn a_panel_over_a_window_is_dimmed_as_the_person_marks_it_and_not_in_its_picture() {
+fn a_panel_over_a_window_is_neither_in_front_as_the_person_marks_it_nor_in_its_picture() {
     let (mut world, _program) = World::with_window(Kind::Own);
     let (left, top) = middle(SIZE);
     let desktopd = Desktopd::on(&mut world);
@@ -292,7 +349,7 @@ fn a_panel_over_a_window_is_dimmed_as_the_person_marks_it_and_not_in_its_picture
     world.tap(KEY_SYSRQ);
     world.tap(KEY_TAB);
     world.settle();
-    assert_ne!(world.colour(left + 9, top + 9), pattern::colour(3, 9, 9));
+    assert_eq!(world.colour(left + 9, top + 9), pattern::colour(7, 9, 9));
     world.tap(KEY_ENTER);
     let taken = world.picture();
     let (layout, _) = framed(SIZE);
@@ -392,6 +449,73 @@ fn no_more_pictures_wait_to_be_saved_than_may() {
         world.chord(KEY_LEFTMETA, KEY_SYSRQ);
     }
     assert_eq!(world.desktop.take_pictures().len(), WAITING_MOST);
+}
+
+/// Has a program that drives the desktop press each of `keys`, and let go.
+#[cfg(feature = "test-input")]
+pub(super) fn drives_keys(
+    world: &mut World,
+    tester: &super::test_input::Tester,
+    keys: &'static [u16],
+) {
+    let done = super::test_input::send(world, tester, move |driver| {
+        for key in keys {
+            driver.input().key(u32::from(*key), true).unwrap();
+            driver.input().key(u32::from(*key), false).unwrap();
+        }
+    });
+    done.unwrap();
+    world.settle();
+}
+
+#[cfg(feature = "test-input")]
+#[test]
+fn what_the_person_marks_no_program_that_drives_the_desktop_takes_or_ends() {
+    use input::abi::KEY_RIGHT;
+
+    let (mut world, _program, tester) = super::test_input::with_window();
+    world.tap(KEY_SYSRQ);
+    world.settle();
+    let says = world.desktop.picturing().0.unwrap().says();
+    drives_keys(&mut world, &tester, &[KEY_RIGHT, KEY_TAB, KEY_ENTER, KEY_ESC]);
+    let done = super::test_input::send(&mut world, &tester, |driver| {
+        for (x, down) in [(100.0, true), (300.0, false)] {
+            driver.input().pointer_to(x, x).unwrap();
+            driver.input().button(BTN_LEFT.into(), down).unwrap();
+        }
+    });
+    done.unwrap();
+    world.settle();
+    assert!(world.desktop.take_pictures().is_empty());
+    assert_eq!(world.desktop.picturing().0.unwrap().says(), says);
+    world.tap(KEY_ENTER);
+    assert_eq!(world.picture().pixels.size, (1024, 768));
+}
+
+#[cfg(feature = "test-input")]
+#[test]
+fn desktopd_has_no_picture_taken_with_the_serial_of_a_key_that_a_program_pressed() {
+    use input::abi::KEY_X;
+
+    let (mut world, _program, tester) = super::test_input::with_window();
+    let desktopd = Desktopd::on(&mut world);
+    desktopd.pressed(&mut world);
+    let done = super::test_input::send(&mut world, &tester, |driver| {
+        for (key, down) in
+            [(KEY_LEFTMETA, true), (KEY_X, true), (KEY_X, false), (KEY_LEFTMETA, false)]
+        {
+            driver.input().key(u32::from(key), down).unwrap();
+        }
+    });
+    done.unwrap();
+    let serial = desktopd.pressed(&mut world)[0].serial;
+    desktopd.shell.take_picture(Shot::Screen, serial).unwrap();
+    desktopd.catches_up(&mut world);
+    world.takes_nothing();
+    let serial = desktopd.serial(&mut world);
+    desktopd.shell.take_picture(Shot::Screen, serial).unwrap();
+    desktopd.catches_up(&mut world);
+    assert_eq!(world.picture().pixels.size, (1024, 768));
 }
 
 #[cfg(feature = "test-input")]

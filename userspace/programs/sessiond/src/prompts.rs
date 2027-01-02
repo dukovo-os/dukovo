@@ -20,7 +20,7 @@
 
 use std::fmt;
 
-use accounts::request::{FileWork, Prompt, Prompted, Question};
+use accounts::request::{PlanWords, Prompt, Prompted, Question};
 use display::screen_link::Behind;
 use file_work::allow::Running;
 use session_screens::view::Leaving;
@@ -97,7 +97,7 @@ pub enum What {
     },
     /// The password of `name`, to have `work` done with files as root (ADR
     /// 1222); `again` when the one they typed before was wrong.
-    Files { name: String, again: bool, work: FileWork, by_key: bool },
+    Files { name: String, again: bool, work: PlanWords, by_key: bool },
     /// What opens a locked drive (ADR 1223).
     Drive(Drive),
     /// One of bundled's questions about an app's permission, for `name`.
@@ -226,7 +226,7 @@ impl Prompts {
                     by_key: by_key == Some(id),
                 },
             },
-            Prompt::ScreenFiles { id, session, name, again, work } => {
+            Prompt::ScreenPlan { id, session, name, again, work } => {
                 let by_key = by_key == Some(id);
                 Asked {
                     id: Key::Authd(id),

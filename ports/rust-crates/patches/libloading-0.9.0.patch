@@ -1,0 +1,53 @@
+SPDX-FileCopyrightText: The libloading authors
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: ISC
+
+The flags of dlopen have Linux's values on Radix, and dlsym clears and
+sets dlerror's message, as its C library is mlibc.
+
+diff --git a/libloading-0.9.0/src/os/unix/consts.rs b/libloading-0.9.0/src/os/unix/consts.rs
+--- a/libloading-0.9.0/src/os/unix/consts.rs
++++ b/libloading-0.9.0/src/os/unix/consts.rs
+@@ -87,6 +87,7 @@
+             target_os = "redox",
+             target_os = "nto",
+             target_os = "hurd",
++            target_os = "radix",
+             target_os = "cygwin",
+         ))] {
+             pub(super) const RTLD_LAZY: c_int = 1;
+@@ -127,6 +128,7 @@
+             target_os = "redox",
+             target_os = "nto",
+             target_os = "hurd",
++            target_os = "radix",
+             target_os = "cygwin",
+         ))] {
+             pub(super) const RTLD_NOW: c_int = 2;
+@@ -181,6 +183,7 @@
+             target_os = "redox",
+             target_os = "nto",
+             target_os = "hurd",
++            target_os = "radix",
+         ))] {
+             pub(super) const RTLD_GLOBAL: c_int = 0x100;
+         } else {
+@@ -226,6 +229,7 @@
+             target_os = "fuchsia",
+             target_os = "redox",
+             target_os = "hurd",
++            target_os = "radix",
+             target_os = "cygwin",
+         ))] {
+             pub(super) const RTLD_LOCAL: c_int = 0;
+diff --git a/libloading-0.9.0/src/os/unix/mod.rs b/libloading-0.9.0/src/os/unix/mod.rs
+--- a/libloading-0.9.0/src/os/unix/mod.rs
++++ b/libloading-0.9.0/src/os/unix/mod.rs
+@@ -286,6 +286,7 @@
+                 target_os = "solaris",
+                 target_os = "illumos",
+                 target_os = "redox",
++                target_os = "radix",
+                 target_os = "fuchsia",
+                 target_os = "cygwin",
+             ))] {

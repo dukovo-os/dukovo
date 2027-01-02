@@ -5,7 +5,7 @@
 
 use std::cmp::Ordering;
 
-use super::{SortKey, compare, fold, is_mark};
+use super::{SortKey, compare, fold, is_mark, sort_key, sort_key_in};
 use crate::i18n::set_person;
 
 fn read_in(tag: &str) {
@@ -24,6 +24,26 @@ fn text_sorts_by_letter_before_case() {
         sorted_by_compare(vec!["banana", "Apple", "apple", "Banana", "cherry"]),
         ["apple", "Apple", "banana", "Banana", "cherry"]
     );
+}
+
+#[test]
+fn a_name_sorts_by_the_value_of_its_numbers() {
+    read_in("en-US");
+    let mut names = vec!["page 10", "Page 2", "page 9b", "letter", "page 2"];
+    names.sort_by_cached_key(|name| sort_key(name));
+    assert_eq!(names, ["letter", "page 2", "Page 2", "page 9b", "page 10"]);
+    // Words as such have their digits read as letters.
+    assert_eq!(compare("page 10", "page 2"), Ordering::Less);
+}
+
+#[test]
+fn a_name_sorts_in_the_language_it_is_told() {
+    read_in("en-US");
+    let is_before = |language: &str| sort_key_in("ä", language) < sort_key_in("z", language);
+    assert!(is_before("de"));
+    assert!(!is_before("sv"));
+    assert!(is_before("no language at all"));
+    assert_eq!(sort_key_in("ä 2", "en-US"), sort_key("ä 2"));
 }
 
 #[test]

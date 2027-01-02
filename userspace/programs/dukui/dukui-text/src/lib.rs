@@ -42,19 +42,22 @@ mod laid;
 pub mod measure;
 mod setting;
 mod shaper;
+mod signs;
 mod style;
 mod trim;
 #[cfg(feature = "testing")]
 mod words;
 
 pub use direction::first_strong;
-pub use fonts::{Fonts, IndexProblem};
+pub use fonts::{Family, Fonts, IndexProblem, LeftOut, scripts};
 pub use laid::{Laid, Line};
 pub use shaper::{Request, Shaper};
 pub use style::{
-    BRAND_FAMILY, Direction, MONO_FAMILY, Numerals, Options, TextAlign, TextStyle, Truncate,
+    BRAND_FAMILY, Direction, MONO_FAMILY, Numerals, Options, Parts, TextAlign, TextStyle, Truncate,
     UI_FAMILY, Weight,
 };
 
+#[cfg(test)]
+mod emoji_tests;
 #[cfg(test)]
 mod tests;

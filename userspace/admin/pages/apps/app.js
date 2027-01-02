@@ -5,16 +5,16 @@
 // from, the update or the flaws that wait, its services, what it may use and
 // what uses it, its data, its versions, and the buttons that update, hold,
 // go back and remove it, or ask for its update tonight. A reader sees every
-// fact and no button. What is drawn changes only when what it says does, and a
-// button in hand is found again after a redraw, so that the keyboard stays
-// where it was.
+// fact, and no button but those for their own permissions. What is drawn
+// changes only when what it says does, and a button in hand is found again
+// after a redraw, so that the keyboard stays where it was.
 
 import { fill, h, icon } from '../../dom.js';
 import { windowWords } from '../../lib/tonight-model.js';
 import { copyBox } from '../snapshots/copy-box.js';
 import {
   ASKED_WORDS, bannerOf, byline, dataFolders, fixedWords, flawLine, heldWords, holdRow, linksOf, manageOf, mayUseOf, noFlawsWords,
-  READER_LINE, RISK_WORDS, ruleWords, runsAs, serviceLines, servicesOf, sizeWords, usedByOf, withdrawnRow,
+  reachesAll, READER_LINE, RISK_WORDS, ruleWords, runsAs, serviceLines, servicesOf, sizeWords, usedByOf, withdrawnRow,
 } from './app-model.js';
 import { ownCommands } from './list-model.js';
 import { onPress } from './list.js';
@@ -22,6 +22,7 @@ import { square } from './mark.js';
 import {
   jobWords, notTonightCall, tonightCall, updateCall,
 } from './run-model.js';
+import { makePermissions } from './permissions.js';
 import { versionsTable } from './versions.js';
 
 const capital = (words) => words.charAt(0).toUpperCase() + words.slice(1);
@@ -35,7 +36,8 @@ const lines = (items) => h('ul', { class: 'apps-lines' }, items.map((item) => h(
 /**
  * The panel. `act` is what the buttons do: `update(button, {yes})`,
  * `tonight(button, {yes})`, `notTonight(button)`, `hold(button, held)`,
- * `back(button)` and `remove(button)`. Gives
+ * `back(button)` and `remove(button)`, and for the permissions `reread()`,
+ * `unlock(words)` and `run(call, button, words)`. Gives
  * `{element, set, paint, focus}`: `set(data)` draws the app of `data.info`
  * (`bundle info --json`) with its list row `data.row`, Spark's list of
  * services `data.show` (or null), `updates.settings` as `data.settings` (or
@@ -51,6 +53,7 @@ export function makeApp(view, act) {
   let drawn = null;
   let current = null;
   let jobs = null;
+  const permissions = makePermissions(view, act, (action) => focus(action));
 
   /** The banner over the facts: the update that waits and the flaws of the version installed. */
   function bannerNode(banner) {
@@ -79,7 +82,7 @@ export function makeApp(view, act) {
 
   /** The rows of facts, from `bundle info`. */
   function facts({
-    info, show, settings, managed, links, hold, names,
+    info, show, settings, managed, links, hold, names, admin,
   }) {
     const services = servicesOf(info, show);
     const used = usedByOf(info);
@@ -98,12 +101,13 @@ export function makeApp(view, act) {
           one.state ? [h('span', { class: `st ${one.state.kind}` }, one.state.word), `, ${one.boot}`] : capital(one.boot)))),
       services && services.length > 0 && fact('Runs as', runsAs(services)),
       manage && fact(manage.name, manage.count === null ? null : `${manage.count} · `, h('a', { href: manage.href }, 'Manage')),
-      fact('May use', lines([...may, may.length > 0 ? 'nothing else' : 'nothing'])),
+      fact('May use', lines(reachesAll(info) ? may : [...may, may.length > 0 ? 'nothing else' : 'nothing'])),
       fact('Provides', provides && lines(provides)),
       fact('Uses', uses && lines(uses)),
       used !== null && fact('Used by', used.length === 0
         ? 'Nothing installed uses it.'
         : lines(used.map((one) => [h('a', { href: one.href }, one.name), one.what && ` (${one.what})`]))),
+      fact('Permissions', permissions(info, admin)),
       fact('Data', folders.length > 0
         ? [lines(folders.map((folder) => h('code', {}, folder))),
           h('small', { class: 'muted' }, 'A bundle keeps its settings in its data folder; edits made by hand stay through updates.')]
@@ -185,7 +189,7 @@ export function makeApp(view, act) {
       banner && bannerNode(banner),
       row.tonight && h('p', { role: 'note' }, row.tonight.missed || !settings ? row.tonight.words : windowWords(settings.restart)),
       facts({
-        info, show, settings, managed, links, hold: row.hold, names,
+        info, show, settings, managed, links, hold: row.hold, names, admin,
       }),
       h('h3', {}, 'Versions'),
       versionsTable(view, {

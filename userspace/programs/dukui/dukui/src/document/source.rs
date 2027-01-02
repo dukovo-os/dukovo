@@ -10,7 +10,7 @@ use std::ops::Range;
 
 use dukui_text::edit::Source;
 
-use super::{TextDocument, break_len};
+use super::{TextDocument, breaks};
 
 impl Source for TextDocument {
     fn len(&self) -> usize {
@@ -27,25 +27,25 @@ impl Source for TextDocument {
 
     fn floor_char(&self, offset: usize) -> usize {
         let offset = offset.min(self.len());
-        self.rope.char_to_byte(self.rope.byte_to_char(offset))
+        let (chunk, start, ..) = self.rope.chunk_at_byte(offset);
+        start + chunk.floor_char_boundary(offset - start)
     }
 
     fn break_at(&self, at: usize) -> usize {
-        let at = at.min(self.len());
-        let line = self.rope.byte_to_line(at);
-        let text = self.rope.line(line);
-        let gap = break_len(text);
-        let end = self.rope.line_to_byte(line) + text.len_bytes() - gap;
-        if at == end { gap } else { 0 }
+        // A carriage return and its line feed are always in one piece.
+        let (chunk, from, ..) = self.rope.chunk_at_byte(at.min(self.len()));
+        let at = chunk.floor_char_boundary(at.min(self.len()) - from);
+        let bytes = chunk.as_bytes();
+        let inside = at > 0 && bytes[at - 1..].starts_with(b"\r\n");
+        if inside { 0 } else { breaks::starting(&bytes[at..]) }
     }
 
     fn break_before(&self, at: usize) -> usize {
-        let at = at.min(self.len());
-        let line = self.rope.byte_to_line(at);
-        if line == 0 || self.rope.line_to_byte(line) != at {
-            return 0;
-        }
-        break_len(self.rope.line(line - 1))
+        let Some(last) = Source::floor_char(self, at).checked_sub(1) else { return 0 };
+        let (chunk, from, ..) = self.rope.chunk_at_byte(last);
+        let (bytes, last) = (chunk.as_bytes(), last - from);
+        let inside = bytes[last..].starts_with(b"\r\n");
+        if inside { 0 } else { breaks::ending(&bytes[..=last]) }
     }
 
     fn paragraph_index(&self, offset: usize) -> usize {
@@ -74,19 +74,51 @@ mod tests {
     ];
 
     #[test]
+    fn a_line_is_found_in_every_piece_of_a_large_document() {
+        // The rope keeps some thousand bytes in a piece: lines of every
+        // length lie in one, across two, and over several.
+        let mut text = String::new();
+        for line in 0..400 {
+            text.push_str(&"ä€b".repeat(line * 7 % 50 + usize::from(line % 90 == 0) * 2000));
+            text.push_str(["\n", "\r\n", "\u{85}", "\u{2028}", "\r", "\n\n"][line % 6]);
+        }
+        let document = TextDocument::from(text.as_str());
+        let mut start = 0;
+        while start < text.len() {
+            let end = text.paragraph(start).end;
+            let gap = text.break_at(end);
+            for offset in [start, usize::midpoint(start, end), end] {
+                assert_eq!(Source::paragraph(&document, offset), start..end);
+            }
+            assert_eq!(document.break_at(end), gap);
+            assert_eq!(document.break_before(end + gap), gap);
+            start = end + gap;
+        }
+        assert_eq!(Source::paragraph(&document, text.len()), text.len()..text.len());
+    }
+
+    #[test]
     fn a_document_reads_as_its_text_does() {
         for text in TEXTS {
             let document = TextDocument::from(text);
             assert_eq!(Source::len(&document), text.len());
             // The core never asks inside a carriage return and line feed.
-            let inside = |at: usize| text[..at].ends_with('\r') && text[at..].starts_with('\n');
-            for offset in (0..=text.len()).filter(|&at| text.is_char_boundary(at) && !inside(at)) {
+            let inside = |at: usize| {
+                text.as_bytes()[..at].ends_with(b"\r") && text.as_bytes()[at..].starts_with(b"\n")
+            };
+            for offset in (0..=text.len()).filter(|&at| !inside(at)) {
                 assert_eq!(
                     Source::paragraph(&document, offset),
                     text.paragraph(offset),
                     "{text:?} at {offset}"
                 );
                 assert_eq!(document.paragraph_index(offset), text.paragraph_index(offset));
+                assert_eq!(
+                    document.break_at(offset),
+                    text.break_at(offset),
+                    "{text:?} at {offset}"
+                );
+                assert_eq!(document.break_before(offset), text.break_before(offset));
                 let paragraph = text.paragraph(offset);
                 assert_eq!(document.break_at(paragraph.end), text.break_at(paragraph.end));
                 assert_eq!(

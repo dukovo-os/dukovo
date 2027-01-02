@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "processes"
+description = "What the kernel's /processes says: each process, and the counters of the processors, the memory and the disks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The kinds of a login session.
+radix-abi = { path = "../../../kernel/abi" }
+# The reader of `mounts`, whose escapes the other files have too.
+sysapi = { path = "../sysapi" }
+
+[lints]
+workspace = true

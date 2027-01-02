@@ -3,9 +3,10 @@
 
 //! What an account chose about its notifications, which notifyd keeps.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use consent::Asker;
 use serde::{Deserialize, Serialize};
 
 use crate::note::Group;
@@ -34,11 +35,27 @@ pub struct DoNotDisturb {
     pub schedule: Option<Schedule>,
     /// Whether it is on while a window fills a screen.
     pub full_screen: bool,
+    /// The last time it was turned on or off by hand, while that holds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turned: Option<Turned>,
+}
+
+/// Do not disturb was turned on or off by hand.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Turned {
+    /// When, in seconds since 1970, UTC.
+    pub at: i64,
+    /// Whether it was turned from on to off. A choice that has it stay on,
+    /// where the schedule or a full screen had it on, is told as from off.
+    pub was_on: bool,
+    /// The AI client that asked for it, unless the person did it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<Asker>,
 }
 
 impl Default for DoNotDisturb {
     fn default() -> DoNotDisturb {
-        DoNotDisturb { now: None, schedule: None, full_screen: true }
+        DoNotDisturb { now: None, schedule: None, full_screen: true, turned: None }
     }
 }
 
@@ -171,11 +188,16 @@ pub struct App {
     /// Whether it can send critical ones.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub may_be_critical: bool,
+    /// Its kinds of notices that the person turned off, by the IDs that its
+    /// manifest has for them. They stay while the app is gone and through its
+    /// versions, also one that lacks the kind for a while.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub kinds_off: BTreeSet<String>,
 }
 
 impl Default for App {
     fn default() -> App {
-        App { show: None, critical: true, may_be_critical: false }
+        App { show: None, critical: true, may_be_critical: false, kinds_off: BTreeSet::new() }
     }
 }
 
@@ -197,6 +219,16 @@ pub enum Show {
 pub enum Change {
     /// Do not disturb, on or off.
     DoNotDisturb(Switch),
+    /// The same, as an AI client asked, which [`DoNotDisturb::turned`] says
+    /// then.
+    DoNotDisturbFor {
+        /// On or off.
+        to: Switch,
+        /// Who asked.
+        client: Asker,
+    },
+    /// Do not disturb as it was before it was turned by hand the last time.
+    DoNotDisturbBack,
     /// When do not disturb is on by itself; none for never.
     Schedule(Option<Schedule>),
     /// Whether do not disturb is on while a window fills a screen.
@@ -214,6 +246,15 @@ pub enum Change {
     Critical {
         /// Whose.
         app: Group,
+        /// They do.
+        on: bool,
+    },
+    /// Whether one sender's notices of a kind come at all.
+    Kind {
+        /// Whose.
+        app: Group,
+        /// Which, by its ID.
+        kind: String,
         /// They do.
         on: bool,
     },

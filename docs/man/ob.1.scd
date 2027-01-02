@@ -134,7 +134,7 @@ _target/userspace/_).
 		If it fails, the build must not be used; CI then builds from
 		nothing.
 
-*ports* [*--rebuild* _name_]... [*--no-python-apps*]
+*ports* [*--rebuild* _name_]... [*--no-python-apps*] [*--compilers*]
 	Build the ports in _ports/_, software from elsewhere built for Radix,
 	each after the ports it needs: the C library (mlibc) and the
 	C++ headers it is built with, Rust's standard library, the C.UTF-8
@@ -187,6 +187,12 @@ _target/userspace/_).
 		removed. CI's Ports job builds the ports so, and its wheels job
 		builds the rest after the wheels.
 
+	*--compilers*
+		Take the compilers that run on Dukovo too: the ports whose recipe
+		says _compiler = true_, and every port that needs one. They take
+		hours to build, so that every other build of the ports leaves
+		them out, as it says for each.
+
 *ports outdated* [*--tsv*]
 	Ask each port's git repository for its tags and list, for each port,
 	whether its upstream has released a newer version of the same series
@@ -208,14 +214,14 @@ _target/userspace/_).
 	cargo-audit --locked*). A vulnerability fails it; crates that are only
 	unmaintained or unsound are shown. CI runs it each day.
 
-*ports stamps* [*--no-python-apps*]
+*ports stamps* [*--no-python-apps*] [*--compilers*]
 	Print each port's name and the stamp a build of it would have, a
 	port a line, without fetching or building anything. A stamp counts
 	what *ports* compares to decide whether to build a port again: its
 	directory, the toolchain, the system call headers and the stamps of
 	the ports it needs. CI names its cache of the built ports by them
-	(ADR 0920). With *--no-python-apps*, only those of the ports that
-	*ports --no-python-apps* builds are printed.
+	(ADR 0920). Only those of the ports that *ports* builds with the
+	same options are printed.
 
 *crates*
 	Fetch each crate from crates.io that _kernel/patches/crates.toml_
@@ -342,7 +348,9 @@ _target/userspace/_).
 	El Torito starts under either firmware, and which carries the same
 	release in its _release_ directory, on a disc labelled
 	*DUKOVO_LIVE* (ADR 0433). *dukovo-boot*(7) lists what the image
-	contains.
+	contains. The programs that test the system are not among it, and
+	_/system/tests_ is empty (ADR 1361), but with *--lab* and
+	*--disk-check*; *run* and *test boot* have them.
 
 	Both start Dukovo's boot manager under UEFI, which *ob* builds from
 	_boot/_ (ADR 0960), and GRUB 2.12 under a BIOS, which *ob* builds
@@ -777,6 +785,7 @@ _target/userspace/_).
 	SVG), *dukui-value* (a command sent by its ID, with its arguments
 	encoded), *dukui-clipboard* (what another program put on the
 	clipboard),
+	*font-file* (a font that a bundle brings for every program),
 	*font-index* (the index of the system's fonts that text is set in),
 	*fluent-args* (a Fluent file and the arguments a DukUI message is
 	formatted with), *shortcut-parse* (a command's shortcut or two-chord
@@ -790,8 +799,10 @@ _target/userspace/_).
 	settings file, read and changed one key at a time), *launchers* (the
 	apps in the desktop's menus, as bundles name them and as
 	*bundled*(8) lists them), *own-launcher* (a person's own launcher,
-	as its file and as the command it starts) and *rubble-wall* (a wall
-	of the game Rubble Rebound, as people send each other).
+	as its file and as the command it starts), *rubble-wall* (a wall
+	of the game Rubble Rebound, as people send each other),
+	*text-checks* (the Text editor's checks and tidying of a file) and
+	*text-schema* (a JSON Schema held against a file).
 	The TUF targets feed mutated metadata through the trusted-metadata
 	update with a fixed root, so that its signature checks run; a target
 	with an encoder checks that what it reads, it writes back and reads
@@ -2796,21 +2807,22 @@ _target/userspace/_).
 	are changed with *release canary* (ADR 0533), and *rollout canary*
 	is refused. *bundle*(1) says what a computer does with one.
 
-*release* *status* [*--json*] | *start* _version_ | *rerun* _version_ | *build* [*--out* _dir_] | *sign* _version_ [*--channel* _channel_] [*--serial* _n_] [*--preview* | *--expect* _digest_] | *record* _version_ | *images* _version_ [*--serial* _n_] [*--expect* _sha256_] | *publish* _version_ [*--notes-from* *main*] | *notes* _version_ | *verify-build* _version_ | *key* (*yubikey* [*--serial* _n_] | *secure-boot* [*--replace*]) | *root* [*--repo* _repository_] | *server* *setup* [*--dukovo*] | *channel* _repository_ (_channel_ _version_ | *--firmware* _version_|*none* _channel_) | *advisories* _repository_ | *deploy* _repository_ | *send* [*--copy-only*] _repository_ | *check* [*--root* _file_] [_url_] | *rollout* (*pause* _version_ _reason_ | *resume* _version_) | *canaries* [*--json*] | *canary* (*add* _name_ _key_ | *remove* _name_ | _name_ *red*|*green* _reason_ | _name_ *auto*)
+*release* *status* [*--json*] | *start* _version_ | *rerun* _version_ | *build* [*--out* _dir_] | *sign* _version_ [*--channel* _channel_] [*--serial* _n_] [*--preview* | *--expect* _digest_] | *record* _version_ | *images* _version_ [*--serial* _n_] [*--expect* _sha256_] [*--unsigned*] | *publish* _version_ [*--notes-from* *main*] | *notes* _version_ | *verify-build* _version_ | *key* (*yubikey* [*--serial* _n_] | *secure-boot* [*--replace*]) | *root* [*--repo* _repository_] | *server* *setup* [*--dukovo*] | *channel* _repository_ (_channel_ _version_ | *--firmware* _version_|*none* _channel_) | *advisories* _repository_ | *deploy* _repository_ | *send* [*--copy-only*] _repository_ | *check* [*--root* _file_] [_url_] | *rollout* (*pause* _version_ _reason_ | *resume* _version_) | *canaries* [*--json*] | *canary* (*add* _name_ _key_ | *remove* _name_ | _name_ *red*|*green* _reason_ | _name_ *auto*)
 	Build the system's release, and deploy the system's releases to the
 	update server and check what it serves (ADR 0467), over the same SSH
 	login as *catalog*.
 
 	A release is made in Dukovo Ops' release card, which runs these
 	commands in order (ADR 0783), or by hand with them. *status* says
-	where the release of the version main builds is: the checkout, the
+	where the release of the version main builds is, or the release
+	branch that the checkout is on: the checkout, the
 	three gates on its commit, read with *gh*, this machine's build beside
 	CI's, what is signed and made in _out/_, the version updates.dukovo.org
 	serves on beta, and the release's tag and GitHub page. Its last line
 	is what moves the release on, and the command that does it; with
 	*--json*, it prints all of it as one line of JSON, the format Dukovo
 	Ops reads. It writes nothing but CI's lists of the commit, which it
-	downloads once the reproducible run has passed. *start* pulls main,
+	downloads once the reproducible run has passed. *start* pulls that branch,
 	refuses unless it builds _version_, has its notes in
 	_releases/notes/VERSION.md_ and this machine can build it, starts each
 	gate that has not run on the commit, and waits until GitHub shows a
@@ -2839,7 +2851,10 @@ _target/userspace/_).
 	whose keys were thrown away, until then. The tree is left in
 	_out/release-build-tree_, for reading a file that differs. It takes
 	as long as *ob build*, and *SOURCE_DATE_EPOCH* is the commit's time
-	unless it is set. CI runs *build* twice in different
+	unless it is set. On a system that is not Ubuntu 24.04 or made from
+	it, as CI's are, it runs in the pinned container (*--container*), as
+	the builds of *sign*, *images* and *verify-build* do, and _dir_ is in
+	the checkout (ADR 1484). CI runs *build* twice in different
 	places and compares the results (_.github/workflows/reproducible.yml_).
 
 	*sign* signs the release of this checkout's commit on a YubiKey
@@ -2906,7 +2921,8 @@ _target/userspace/_).
 	it is left in _out/release-images/version_. With *--expect* _sha256_,
 	the release built must be the one whose list has that SHA-256, the
 	one reviewed and signed, and the checksums are signed without the
-	version typed.
+	version typed. With *--unsigned*, it makes the images and stops before
+	the checksums, as the run in the container does.
 
 	*publish* puts the release on GitHub: it checks the images as a
 	tester does, with *openssl* and *sha256sum*, sends a signature the

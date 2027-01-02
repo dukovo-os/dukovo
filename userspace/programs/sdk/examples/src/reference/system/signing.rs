@@ -20,7 +20,6 @@ struct Account {
 #[derive(Commands)]
 enum AccountCommand {
     /// Types the password.
-    #[command(internal)]
     Password(Secret),
     /// Signs in on the service's own page.
     #[command(uses("network.outbound"))]
@@ -68,9 +67,7 @@ impl Component for Account {
 impl Account {
     // ANCHOR: Secret
     fn password_row(&self) -> impl IntoElement<AccountCommand> {
-        password_field(&self.password, AccountCommand::Password)
-            .placeholder(t!("account-password-field"))
-            .accessible_name(t!("account-password-field"))
+        password_field(&self.password, AccountCommand::Password).placeholder(t!("account-password"))
     }
     // ANCHOR_END: Secret
 }

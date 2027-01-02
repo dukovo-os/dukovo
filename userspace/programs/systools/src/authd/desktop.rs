@@ -488,7 +488,7 @@ mod tests {
         assert_eq!(bundle_of(99, tree, |_| None), Err(Vec::new()));
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../launchers");
         let (launchers, _) = launchers::system(&folder);
-        assert_eq!(launcher_of(&launchers, "man"), Some("Help".to_string()));
+        assert_eq!(launcher_of(&launchers, "help"), Some("Help".to_string()));
         // Two launchers start watch.
         assert_eq!(launcher_of(&launchers, "watch"), None);
     }

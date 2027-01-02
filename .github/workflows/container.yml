@@ -27,7 +27,7 @@ jobs:
   test:
     name: ./ob --container test
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@v4
 

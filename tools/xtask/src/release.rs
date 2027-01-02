@@ -23,7 +23,7 @@
 
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
 use sha2::{Digest, Sha256};
@@ -651,7 +651,8 @@ pub(crate) const BUILD_TREE: &str = "release-build-tree";
 ///
 /// Nothing is signed, since a build machine's keys differ, and the tree
 /// trusts [`build_root`], not this machine's keys, so that it is the tree
-/// every machine makes.
+/// every machine makes. Where this machine is not of the kind CI's are, the
+/// build runs in the pinned container ([`in_container`]).
 fn build(ctx: &Ctx, args: &[&str]) -> Result<()> {
     let out = match args {
         [] => ctx.out.join("release-build"),
@@ -664,10 +665,73 @@ fn build(ctx: &Ctx, args: &[&str]) -> Result<()> {
     Ok(())
 }
 
+/// The Ubuntu release whose packages build a release, by its code name: that
+/// of CI's runners and of tools/container/Containerfile. What another one's
+/// compiler and tools make of the same sources differs.
+const BUILD_UBUNTU: &str = "noble";
+
+/// Whether the release is built in the pinned container on this machine, whose
+/// system is no [`BUILD_UBUNTU`] nor made from one.
+pub(crate) fn needs_container() -> bool {
+    !is_build_system(&std::fs::read_to_string("/etc/os-release").unwrap_or_default())
+}
+
+fn is_build_system(os_release: &str) -> bool {
+    os_release
+        .lines()
+        .filter_map(|line| line.strip_prefix("UBUNTU_CODENAME="))
+        .any(|name| name.trim().trim_matches('"') == BUILD_UBUNTU)
+}
+
+/// Runs `./ob release ARGS` in the pinned container, which has the checkout
+/// and its `out/` at a place of its own: a path in `args` is one from the
+/// checkout's top.
+pub(crate) fn in_container(ctx: &Ctx, args: &[&str]) -> Result<()> {
+    step("Building in the container, as this machine is not of the kind CI builds on");
+    let mut cmd = Command::new("./ob");
+    cmd.current_dir(&ctx.root).args(["--container", "release"]).args(args);
+    process::run(ctx, cmd.stdin(Stdio::null()))
+}
+
+/// What builds the release here: this machine's [`toolchain_lines`], or where
+/// it builds in the container, those of the build in `built`, and none before
+/// the first.
+///
+/// # Errors
+///
+/// If this machine cannot build the release.
+pub(crate) fn build_toolchain(ctx: &Ctx, built: &Path) -> Result<Vec<String>> {
+    if !needs_container() {
+        return toolchain_lines(ctx);
+    }
+    if !["podman", "docker"].iter().any(|engine| process::find_program(engine).is_some()) {
+        return Err(crate::Error::new(
+            "a release is built in a container on this system, and neither Podman nor Docker is \
+             installed",
+        ));
+    }
+    let text = std::fs::read_to_string(built.join(TOOLCHAIN_FILE)).unwrap_or_default();
+    Ok(text.lines().map(str::to_string).collect())
+}
+
 /// [`build`] into `out`, which gives the release list's SHA-256 and
 /// leaves the tree in `out/`[`BUILD_TREE`]; `./ob release sign` builds
 /// the third time with it.
 pub(crate) fn build_release(ctx: &Ctx, out: &Path) -> Result<String> {
+    if needs_container() {
+        let Some(from_top) = out.strip_prefix(&ctx.root).ok().and_then(Path::to_str) else {
+            bail!(
+                "{} is outside the checkout, where the container does not write: name a folder \
+                 in it",
+                out.display()
+            );
+        };
+        in_container(ctx, &["build", "--out", from_top])?;
+        let sum = out.join(BUILD_FILES[2]);
+        let text =
+            std::fs::read_to_string(&sum).context(|| format!("reading {}", sum.display()))?;
+        return Ok(text.split_whitespace().next().unwrap_or_default().to_string());
+    }
     if image::source_date_epoch(ctx).is_none() {
         bail!(
             "a release is built at the time of its commit: run this in a git checkout, or set \
@@ -681,7 +745,7 @@ pub(crate) fn build_release(ctx: &Ctx, out: &Path) -> Result<String> {
     pin_root(&root);
     step(&format!("Building the release of this commit, trusting {}", ctx.display(&root)));
     let kernel = kernel::build(ctx, Profile::Release)?;
-    let programs = userspace::build(ctx, Profile::Release)?;
+    let programs = userspace::build_for(ctx, Profile::Release, userspace::For::People)?;
     let tree = ctx.out.join(BUILD_TREE);
     build_in(ctx, &kernel, &programs, &tree, out)
 }
@@ -933,6 +997,30 @@ pub(crate) fn toolchain(ctx: &Ctx) -> Result<String> {
 mod tests {
     use super::canary_words_are_valid as valid;
     use super::*;
+
+    #[test]
+    fn a_release_is_built_here_on_the_system_ci_and_the_container_have() {
+        let ubuntu = "NAME=\"Ubuntu\"\nVERSION_ID=\"24.04\"\nUBUNTU_CODENAME=noble\n";
+        let mint = "ID=linuxmint\nVERSION_ID=\"22.3\"\nUBUNTU_CODENAME=\"noble\"\n";
+        assert!(is_build_system(ubuntu) && is_build_system(mint));
+        let newer = "ID=linuxmint\nVERSION_CODENAME=noble-like\nUBUNTU_CODENAME=resolute\n";
+        for other in [newer, "ID=fedora\nVERSION_ID=43\n", ""] {
+            assert!(!is_build_system(other), "{other}");
+        }
+        let container = include_str!("../../container/Containerfile");
+        assert!(container.contains("\nFROM docker.io/library/ubuntu:24.04\n"), "noble's number");
+    }
+
+    #[test]
+    fn the_container_has_the_checkout_under_the_name_a_build_writes_down() {
+        let root = crate::repro::ROOT;
+        let container = include_str!("../../container/Containerfile");
+        assert!(container.contains(&format!("\nWORKDIR {root}\n")), "{root}");
+        let ob = include_str!("../../../ob");
+        for mount in [format!("$root:{root}:"), format!("$root/target/container:{root}/target:")] {
+            assert!(ob.contains(&mount), "{mount}");
+        }
+    }
 
     #[test]
     fn the_next_root_is_one_version_after_the_last_the_tree_holds() {

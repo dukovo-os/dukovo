@@ -67,6 +67,12 @@ fn requests_read_as_people_write_them() {
     let set = Request::Set { change: Change::DoNotDisturb(Switch::Hour) };
     assert_eq!(round(&set), r#"{"ask":"set","change":{"do-not-disturb":"hour"}}"#);
     round(&Request::Set { change: Change::Schedule(None) });
+    let asked = Change::DoNotDisturbFor { to: Switch::On, client: Asker::new("0f", "Helper") };
+    assert_eq!(
+        round(&Request::Set { change: asked }),
+        r#"{"ask":"set","change":{"do-not-disturb-for":{"to":"on","client":{"key":"0f","name":"Helper"}}}}"#
+    );
+    round(&Request::Set { change: Change::DoNotDisturbBack });
     let listening = Told::Listening(vec!["org.dukovo.mosaic".into()]);
     assert_eq!(round(&listening), r#"{"listening":["org.dukovo.mosaic"]}"#);
 }

@@ -1,0 +1,21 @@
+format = 1
+prefix = "charts"
+uses = ["look"]
+
+[commands.at]
+flags = ["view"]
+description = "Chooses a time of the chart of lines."
+args = [{ name = "value", type = "option", of = "duration" }]
+value = "value"
+
+[commands.span]
+flags = ["view"]
+description = "Chooses a range of the chart of lines."
+args = [{ name = "value", type = "option", of = { type = "tuple", of = ["duration", "duration"] } }]
+value = "value"
+
+[commands.part]
+flags = ["view"]
+description = "Shows a part of the long chart."
+args = [{ name = "value", type = "tuple", of = ["u32", "u32"] }]
+value = "value"

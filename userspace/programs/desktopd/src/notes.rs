@@ -10,7 +10,7 @@
 //! it is asked for again after a second, then after twice as long, up to a
 //! minute.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
@@ -28,7 +28,6 @@ use notifications::{
     Switch, Told, Urgency,
 };
 use settings_file::files::Plugged;
-use uninstall::bundle_of;
 
 use crate::apps::Apps;
 use crate::desk::{Desk, DeskCommand};
@@ -38,6 +37,7 @@ use crate::log;
 use crate::menus::Icon;
 use crate::pictures::Portrait;
 use crate::preferences::banner_seconds;
+use crate::slot::Slot;
 use crate::steady::Steady;
 use crate::text::english;
 
@@ -70,6 +70,9 @@ const RETRY_MOST: Duration = Duration::from_secs(60);
 /// rather than asking for one more.
 const SOON: Duration = Duration::from_millis(1);
 
+/// Where notifyd's answer to one request is put: done, or why not.
+pub type Answer = Slot<Result<(), Text>>;
+
 /// What reaches the model.
 #[derive(Clone, Debug, PartialEq)]
 pub enum NotesCommand {
@@ -85,6 +88,8 @@ pub enum NotesCommand {
     Ended(u64),
     /// Ask notifyd.
     Ask(Request),
+    /// Ask notifyd, and put there what it answers, or why it cannot be asked.
+    AskFor(Request, Answer),
     /// Time passed.
     Tick,
     /// The system told of a change.
@@ -113,6 +118,7 @@ impl Commands for NotesCommand {
             NotesCommand::Seconds(_) => "notes.seconds",
             NotesCommand::Ended(_) => "notes.ended",
             NotesCommand::Ask(_) => "notes.ask",
+            NotesCommand::AskFor(..) => "notes.ask-for",
             NotesCommand::Tick => "notes.tick",
             NotesCommand::System(_) => "notes.system",
             NotesCommand::Held(..) => "notes.held",
@@ -172,6 +178,11 @@ pub struct Notes {
     missed: u32,
     /// The requests go to the thread that writes.
     link: Option<mpsc::Sender<Request>>,
+    /// What notifyd was asked on this connection and has not answered. It
+    /// answers each request in its turn: a picture's with the picture, every
+    /// other with "done" or an error. One that somebody waits for has them
+    /// beside it.
+    unanswered: VecDeque<Option<(Request, Answer)>>,
     /// What the person asked while there was no connection.
     waiting: Vec<Request>,
     /// Which connection this is, so that an old one is not heard.
@@ -302,7 +313,7 @@ impl Notes {
     pub fn launcher<'a>(note: &Notification, apps: &'a Apps) -> Option<&'a str> {
         let mut all = apps.all();
         let app = match note.group() {
-            Group::App(bundle) => all.find(|app| bundle_of(&app.launcher.id) == Some(&*bundle)),
+            Group::App(said) => all.find(|app| app.launcher.said_bundle().as_ref() == Some(&said)),
             Group::Program(name) => apps.get(&name).filter(|app| app.systems),
             Group::System => None,
         };
@@ -378,9 +389,10 @@ impl Notes {
     }
 
     /// The newest window of the sender of `note`.
-    fn window(note: &Notification, windows: &[ShellWindow]) -> Option<u64> {
+    fn window(note: &Notification, apps: &Apps, windows: &[ShellWindow]) -> Option<u64> {
+        let said = |id: &str| apps.get(id)?.launcher.said_bundle();
         let its = |window: &&ShellWindow| match &note.bundle {
-            Some(bundle) => window.launcher.as_deref().and_then(bundle_of) == Some(bundle),
+            Some(bundle) => window.launcher.as_deref().and_then(said).as_ref() == Some(bundle),
             None => window.program == note.name,
         };
         windows.iter().filter(its).max_by_key(|window| window.used).map(|window| window.id)
@@ -428,7 +440,7 @@ impl Notes {
                 plan.does = Some(Does::ShowWork);
                 return Some(plan);
             }
-            plan.raise = Notes::window(note, windows);
+            plan.raise = Notes::window(note, apps, windows);
             if plan.raise.is_none() {
                 plan.start = Notes::launcher(note, apps).map(str::to_owned);
             }
@@ -703,6 +715,7 @@ impl Notes {
                 }
             }
         })?;
+        self.give_up();
         self.link = Some(requests);
         self.loading = Some(Vec::new());
         self.told_full = None;
@@ -712,11 +725,38 @@ impl Notes {
         Ok(())
     }
 
-    fn ask(&self, request: Request) {
+    fn ask(&mut self, request: Request) {
         if let Some(link) = &self.link {
             // A connection that ended is asked for again by its reader.
             let _ = link.send(request);
+            self.unanswered.push_back(None);
         }
+    }
+
+    /// Asks notifyd for `request`, whose answer goes to `slot`. Nothing shows of
+    /// it before that, and nothing waits for a connection: whoever asks hears
+    /// that it did not happen.
+    fn ask_for(&mut self, request: Request, slot: Answer) {
+        match &self.link {
+            Some(link) if link.send(request.clone()).is_ok() => {
+                self.unanswered.push_back(Some((request, slot)));
+            }
+            _ => slot.fill(Err(t!("notes-not-there"))),
+        }
+    }
+
+    /// Takes in `told`, if it answers the request whose turn it is.
+    fn answered(&mut self, told: &Told) {
+        let answer = match told {
+            Told::Done | Told::Picture { .. } => Ok(()),
+            Told::Error(why) => Err(t!("notes-refused", why = Text::data(why))),
+            _ => return,
+        };
+        let Some(Some((request, slot))) = self.unanswered.pop_front() else { return };
+        if answer.is_ok() {
+            self.asked(&request);
+        }
+        slot.fill(answer);
     }
 
     /// Asks what the person did, which waits for the next connection while
@@ -740,9 +780,17 @@ impl Notes {
         self.kept.iter().filter(|note| note.progress.is_none()).map(|note| note.id).collect()
     }
 
+    /// Nothing answers any more what was asked on the last connection.
+    fn give_up(&mut self) {
+        for (_, slot) in self.unanswered.drain(..).flatten() {
+            slot.fill(Err(t!("notes-no-answer")));
+        }
+    }
+
     /// Lets the connection go, and asks for another after a while.
     fn lost(&mut self, cx: &mut ModelCx<Notes>) {
         self.link = None;
+        self.give_up();
         self.loading = None;
         self.number += 1;
         self.retry = (self.retry * 2).clamp(Duration::from_secs(1), RETRY_MOST);
@@ -885,6 +933,7 @@ impl Notes {
             NotesCommand::Told(event) => self.told(event, cx),
             NotesCommand::Heard(number, heard) if number == self.number => {
                 self.retry = Duration::ZERO;
+                self.answered(&heard.told);
                 if let Told::Picture { id, .. } = heard.told
                     && !heard.picture.is_empty()
                     && self.pictures.contains_key(&id)
@@ -921,6 +970,7 @@ impl Notes {
                 }
             }
             NotesCommand::Ask(request) => self.ask_or_wait(request),
+            NotesCommand::AskFor(request, slot) => self.ask_for(request, slot),
             // The time was counted off above.
             NotesCommand::Tick => {}
             // The timer of a retry is one of the wall clock.

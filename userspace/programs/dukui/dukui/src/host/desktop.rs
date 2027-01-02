@@ -18,7 +18,7 @@ use dukui_platform::{Area, Edge, Placement, Platform, Size};
 
 use super::input::Lent;
 use super::opening::MadeWindow;
-use super::windows::or_logged;
+use super::windows::{Opening, or_logged};
 use super::{AppHost, Common, WindowHost};
 use crate::access::Politeness;
 use crate::clipboard::with_ticket;
@@ -154,6 +154,14 @@ impl<P: Platform> AppHost<P> {
 
     /// The window server told the desktop `event`.
     pub(super) fn shell_told(&mut self, event: ShellEvent) {
+        // The desktop is called by the service for AI clients over a
+        // connection that the window server made, not one it listens for.
+        if let ShellEvent::Calls(handed) = &event {
+            if let Some(connection) = handed.take() {
+                self.meet_handed(connection);
+            }
+            return;
+        }
         self.tell_look();
         let screens = match &event {
             ShellEvent::Screens(screens) => Some(screens.clone()),
@@ -181,7 +189,7 @@ impl<P: Platform> AppHost<P> {
         let made: Vec<MadeWindow> =
             new.flat_map(|screen| desktop.panels.iter().map(|make| make(screen))).collect();
         for panel in made {
-            or_logged(self.open_made(panel, None, None));
+            or_logged(self.open_made(panel, Opening::default(), None).map(drop));
         }
     }
 

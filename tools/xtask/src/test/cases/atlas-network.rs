@@ -27,11 +27,11 @@
 
 use super::super::*;
 use super::atlas_files::{comes_up, goes_to, keys, on_the_disk, opens_atlas, to_the_terminal};
-use super::desktop_glance::changed;
 use super::desktop_start::{alice_has_a_desktop, boot_untouched, has_a_desktop};
 use super::help_session::as_root;
 use super::session_prompts::{alice_signs_in, next_terminal, rest_of_line, terminal};
 use super::session_sign_in::powers_off;
+use crate::screen::Image;
 
 /// What the other machine runs.
 const PEER_CMDLINE: &str =
@@ -96,9 +96,6 @@ const BY_NFS: &str = "/network/nas:/media";
 /// is looked for by two names, of which the first takes 4 s, as no name
 /// server is there to answer, and shows a sheet for each answer.
 const ANSWERED: Duration = Duration::from_secs(7);
-
-/// How long Atlas may look for the other machine before it asks who she is.
-const CONNECTED: Duration = Duration::from_secs(30);
 
 /// How long Atlas may take for what has nothing to do with a computer that
 /// does not answer, with the time that a test's keys take.
@@ -165,25 +162,22 @@ fn answers(vm: &mut Vm) -> Result<(), String> {
         }
         std::thread::sleep(Duration::from_millis(500));
         let now = vm.screenshot()?;
-        // A caret may blink meanwhile.
-        if changed(&last, &now) > 0 {
-            (last, since) = (now, Instant::now());
+        if moves(&last, &now) {
+            since = Instant::now();
         }
+        last = now;
     }
     Ok(())
 }
 
-/// Waits until the sheet that came up no longer says that it connects. It
-/// stands still meanwhile: for as long as the name server, which is off the
-/// hub, is waited for.
-fn connected(vm: &mut Vm) -> Result<(), String> {
-    let until = Instant::now() + CONNECTED;
-    let connects = vm.screenshot()?;
-    // One that came to its answer sooner does not change any more.
-    while Instant::now() < until && changed(&connects, &vm.screenshot()?) == 0 {
-        std::thread::sleep(Duration::from_millis(500));
-    }
-    answers(vm)
+/// Whether more differs between two pictures of the screen than a caret that
+/// blinks: the bar of the sheet that says it connects sweeps until the other
+/// machine has answered. The taskbar is left out, whose clock goes on.
+fn moves(last: &Image, now: &Image) -> bool {
+    const CARET: usize = 200;
+    const TASKBAR: usize = 48;
+    let points = (0..now.height - TASKBAR).flat_map(|y| (0..now.width).map(move |x| (x, y)));
+    points.filter(|&(x, y)| last.pixel(x, y) != now.pixel(x, y)).nth(CARET).is_some()
 }
 
 /// Network shows the computer. Enter opens it, and it asks who she is: her
@@ -198,7 +192,7 @@ fn is_found(vm: &mut Vm) -> Result<(), String> {
     goes_to(vm, "network")?;
     vm.type_text("nas")?;
     comes_up(vm, |vm| vm.press(&["ret"]))?;
-    connected(vm)?;
+    answers(vm)?;
     keys(vm, &["shift-tab", "ctrl-a"])?;
     vm.type_text("dana\t")?;
     vm.type_text("not the password\n")?;

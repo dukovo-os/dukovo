@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
+use dukui_platform::Around;
 use dukui_platform::shell::{Backdrop, Layer, PanelKeyboard};
 
 use super::*;
@@ -21,6 +22,7 @@ fn panel(edges: u32, reserve: u32) -> Placed {
         backdrop: Backdrop::Glass,
         dismiss: false,
         lent: false,
+        unshared: false,
     })
 }
 
@@ -34,6 +36,7 @@ fn asked(anchor: Area) -> Placement {
         offset: (3, 4),
         flip: true,
         slide: true,
+        around: Around::default(),
     }
 }
 

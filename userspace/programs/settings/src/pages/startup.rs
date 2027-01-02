@@ -3,21 +3,25 @@
 
 //! Startup apps: what starts at a sign-in, each with a switch and the time
 //! it took last, and whether the apps that were open start again. The
-//! desktop starts them (desktopd(8)); an app cannot add itself. One that
-//! was removed since is passed over at a sign-in, which its row says.
+//! desktop starts them (desktopd(8)). An app that says in its manifest that
+//! it can start by itself is in the list too, off until the person turns it
+//! on: no app does that. One that was removed since is passed over at a
+//! sign-in, which its row says.
 
 use dukui::Attributes;
 use dukui::icon::decorative;
 use dukui::prelude::*;
 use dukui::text::contains;
+use launchers::id_in;
 use serde_json::Value;
 
 use super::added::{STARTUP_MOST, in_list};
-use super::{Group, Page};
+use super::{Group, Page, installed};
+use crate::ai::Ai;
 use crate::key::Key::{self, Desktop};
 use crate::look::Ground;
 use crate::rows::{Row, note, own, switch};
-use crate::store::{App, Store};
+use crate::store::{App, Store, StoreCommand};
 
 const STARTUP: Key = Desktop("session.startup");
 const OFF: Key = Desktop("session.startup_off");
@@ -41,8 +45,9 @@ fn rows() -> Vec<Row> {
         note(t!("startup-apps-note")),
         own("startup-apps", [STARTUP, OFF], List::new)
             .words(t!("startup-apps"))
-            .words(t!("startup-apps-words")),
-        switch(Desktop("session.open_again"), t!("open-again")).label(t!("sign-in")),
+            .words(t!("startup-apps-words"))
+            .ai(Ai::Never),
+        switch(Desktop("session.open_again"), t!("open-again")).label(t!("sign-in")).ai(Ai::Never),
     ]
 }
 
@@ -124,6 +129,45 @@ fn ids(store: &Store, key: Key) -> Vec<String> {
     serde_json::from_value(store.value(key)).unwrap_or_default()
 }
 
+/// Whether the launcher that the settings call `id` ([`App::said`]) is one that
+/// the person has had start.
+pub(super) fn is_listed(store: &Store, id: &str) -> bool {
+    ids(store, STARTUP).iter().any(|its| its == id)
+}
+
+/// Whether the launcher `id` starts at a sign-in.
+pub(super) fn starts(store: &Store, id: &str) -> bool {
+    is_listed(store, id) && !ids(store, OFF).iter().any(|its| its == id)
+}
+
+/// The changes that have the launcher `id` start at a sign-in, or not. One
+/// that does not start any more stays in the list, with its switch off.
+pub(super) fn have_start(store: &Store, id: &str, on: bool) -> Vec<StoreCommand> {
+    let off = ids(store, OFF).iter().any(|its| its == id);
+    let add =
+        (on && !is_listed(store, id)).then(|| in_list(STARTUP, id.to_owned(), true, STARTUP_MOST));
+    let turn = (on == off).then(|| in_list(OFF, id.to_owned(), !on, STARTUP_MOST));
+    add.into_iter().chain(turn).collect()
+}
+
+/// Whether the person can say if the launcher `id` starts, and why not.
+pub(super) fn state(store: &Store, id: &str) -> CommandState {
+    if store.is_fixed(STARTUP) || store.is_fixed(OFF) {
+        return CommandState::unavailable(t!("fixed")).managed();
+    }
+    if !is_listed(store, id) && ids(store, STARTUP).len() >= STARTUP_MOST {
+        return CommandState::unavailable(t!("startup-full", most = STARTUP_MOST));
+    }
+    CommandState::available()
+}
+
+/// The launchers of the apps that say they can start by themselves and that
+/// are not among `marked`, those in the list.
+fn can_start(store: &Store, marked: &[String]) -> Vec<String> {
+    let its = store.adds().iter().filter_map(|adds| installed::starter(store, adds));
+    its.filter(|id| !marked.contains(id)).collect()
+}
+
 /// The icon of the set that stands for the launcher `id`, one of the
 /// person's own if `own`.
 pub(super) fn icon(id: &str, own: bool) -> &'static str {
@@ -146,28 +190,33 @@ impl List {
         List { store, picks: false, asked: String::new() }
     }
 
-    fn row(store: &Store, apps: &[App], id: &str, off: bool) -> Element<ListCommand> {
-        let app = apps.iter().find(|app| app.id == id);
+    /// The row of the launcher that the settings call `id`, whose switch is `off` or not. One that
+    /// only its app put here has nothing to be removed by.
+    fn row(store: &Store, apps: &[App], id: &str, off: bool, listed: bool) -> Element<ListCommand> {
+        let app = apps.iter().find(|app| app.said == id);
         let name = app.map_or(id, |app| &app.name);
         // One of the person's own is a file of theirs; of another it is only
         // sure that it is gone once the installed apps are known.
         let sure = id.starts_with("own/") || store.knows_installed() == Some(true);
-        if app.is_none() && sure && !store.has_app(id) {
+        if app.is_none() && sure && !store.has_said(id) {
             return Self::gone(id);
         }
-        let picture = icon(id, app.is_some_and(|app| app.own));
+        let of = app.map_or(id, |app| &app.id);
+        let picture = icon(of, app.is_some_and(|app| app.own));
         let its = id.to_owned();
         let tick = toggle(!off, move |on| ListCommand::Starts(its.clone(), on))
             .switch()
             .accessible_name(Text::data(name));
-        let time = store.took(id).filter(|_| !off).map(|ms| text(took(ms)).caption());
+        let time = store.took(of).filter(|_| !off).map(|ms| text(took(ms)).caption());
         let row = row![
             tick,
             decorative(picture).width(Length::Fixed(22.0)).height(Length::Fixed(22.0)),
             text(Text::data(name)).single_line().width(Length::Fill),
             time,
-            button(ListCommand::Remove(id.to_owned()))
-                .accessible_name(t!("startup-remove-app", name = Text::data(name))),
+            listed.then(|| {
+                button(ListCommand::Remove(id.to_owned()))
+                    .accessible_name(t!("startup-remove-app", name = Text::data(name)))
+            }),
         ]
         .spacing(12.0)
         .align(Align::Center)
@@ -178,13 +227,14 @@ impl List {
     /// The row of an app that is not on the computer: nothing of it can
     /// start, so it has no switch.
     fn gone(id: &str) -> Element<ListCommand> {
+        let name = id_in(id);
         let row = row![
             Element::empty().width(Length::Fixed(SWITCH)),
-            decorative(icon(id, false)).width(Length::Fixed(22.0)).height(Length::Fixed(22.0)),
-            text(Text::data(id)).single_line().width(Length::Fill),
+            decorative(icon(&name, false)).width(Length::Fixed(22.0)).height(Length::Fixed(22.0)),
+            text(Text::data(&name)).single_line().width(Length::Fill),
             text(t!("startup-gone")).caption(),
             button(ListCommand::Remove(id.to_owned()))
-                .accessible_name(t!("startup-remove-app", name = Text::data(id))),
+                .accessible_name(t!("startup-remove-app", name = Text::data(&name))),
         ]
         .spacing(12.0)
         .align(Align::Center)
@@ -212,14 +262,14 @@ impl List {
         let asked = self.asked.trim();
         apps.iter()
             // One in the making is started from its folder's terminal.
-            .filter(|app| !marked.contains(&app.id) && !app.is_developed())
+            .filter(|app| !marked.contains(&app.said) && !app.is_developed())
             .filter(move |app| contains(&app.name, asked))
     }
 
     /// The apps that can be added and are called by what was typed.
     fn offers(&self, apps: &[App], marked: &[String]) -> Element<ListCommand> {
         let found = self.matching(apps, marked).map(|app| {
-            let add = button(ListCommand::Add(app.id.clone()))
+            let add = button(ListCommand::Add(app.said.clone()))
                 .content(text(Text::data(&app.name)).single_line())
                 .accessible_name(Text::data(&app.name))
                 .width(Length::Fill);
@@ -245,9 +295,13 @@ impl Component for List {
         let store = self.store.get();
         let apps = store.apps();
         let (marked, off) = (ids(&store, STARTUP), ids(&store, OFF));
+        let others = can_start(&store, &marked);
+        let is_empty = marked.is_empty() && others.is_empty();
+        let rows = marked.iter().map(|id| (id, off.contains(id), true));
+        let rows = rows.chain(others.iter().map(|id| (id, true, false)));
         let rows =
-            marked.iter().map(|id| Self::row(&store, &apps, id, off.contains(id)).key(id.clone()));
-        let list = if marked.is_empty() {
+            rows.map(|(id, off, listed)| Self::row(&store, &apps, id, off, listed).key(id.clone()));
+        let list = if is_empty {
             text(t!("startup-none")).into_element()
         } else {
             Ground::Edge.under(dukui::col(rows).spacing(0.0)).max_width(LIST)
@@ -259,8 +313,10 @@ impl Component for List {
 
     fn command_state(&self, command: &ListCommand) -> CommandState {
         let store = self.store.get();
-        let switches = matches!(command, ListCommand::Starts(..));
-        if store.is_fixed(STARTUP) || switches && store.is_fixed(OFF) {
+        if let ListCommand::Starts(id, _) = command {
+            return state(&store, id);
+        }
+        if store.is_fixed(STARTUP) {
             return CommandState::unavailable(t!("fixed")).managed();
         }
         match command {
@@ -278,7 +334,10 @@ impl Component for List {
     fn run(&mut self, command: ListCommand, cx: &mut Cx<List>) {
         match command {
             ListCommand::Starts(id, on) => {
-                cx.send(&self.store, in_list(OFF, id, !on, STARTUP_MOST));
+                let changes = have_start(&self.store.get(), &id, on);
+                for change in changes {
+                    cx.send(&self.store, change);
+                }
             }
             ListCommand::Remove(id) => {
                 cx.send(&self.store, in_list(STARTUP, id.clone(), false, STARTUP_MOST));

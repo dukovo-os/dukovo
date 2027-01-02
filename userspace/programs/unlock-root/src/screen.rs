@@ -70,7 +70,7 @@ fn theme(root: &tokens::Root) -> Theme {
 
 /// The theme's fonts, or the consoles' letters if they are not there.
 fn letters(folder: &Path) -> Box<dyn Letters> {
-    match Fonts::load(folder, &Source::built_in().fonts()) {
+    match Fonts::load(&[folder.to_path_buf()], &Source::built_in().fonts()) {
         Ok(fonts) => Box::new(fonts),
         Err(why) => {
             println!("unlock-root: {why}; words are written in the consoles' letters");

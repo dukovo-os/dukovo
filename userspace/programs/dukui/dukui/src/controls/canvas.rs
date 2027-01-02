@@ -92,11 +92,11 @@ pub(super) const MOST_NODES: usize = 4096;
 const GIVEN_KEY: u64 = 1 << 63;
 
 /// How long after a tap another is a double tap.
-const DOUBLE_TAP: Duration = Duration::from_millis(400);
+pub(super) const DOUBLE_TAP: Duration = Duration::from_millis(400);
 
 /// How far, in logical pixels, the second tap of a double tap may be from
 /// the first.
-const DOUBLE_TAP_REACH: f64 = 8.0;
+pub(super) const DOUBLE_TAP_REACH: f64 = 8.0;
 
 /// Gives a canvas's drawing function what it reads of the window it draws in.
 pub struct CanvasCx<'a, 'b> {

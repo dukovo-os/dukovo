@@ -492,6 +492,21 @@ impl Saving {
         }
     }
 
+    /// What failed is not tried again but as the person saves.
+    pub(super) fn gives_up(&mut self) {
+        self.again = None;
+    }
+
+    /// The write under way ended before anything was written, since the
+    /// person has something to say first, or said no.
+    pub(super) fn stopped(&mut self) {
+        let Some(tried) = self.under_way.take() else { return };
+        self.wanted = false;
+        if tried.counts {
+            self.since = tried.since.or(self.since);
+        }
+    }
+
     fn wanted(&mut self) -> Option<To> {
         match std::mem::take(&mut self.wanted).then(|| self.save()) {
             Some(Save::Write(to)) => Some(to),
@@ -758,6 +773,17 @@ mod tests {
         assert_eq!(saving.due(at(42_000)), Some(To::Draft));
         saving.wrote(false);
         assert_eq!(saving.next(), None);
+    }
+
+    #[test]
+    fn what_only_an_administrator_saves_is_not_tried_again_by_itself() {
+        let mut saving = Saving::new(BY_HAND, true);
+        saving.changed(at(0));
+        assert_eq!(saving.save(), Save::Write(SAVED));
+        saving.failed(Some(Hold::Failed), true, at(100));
+        saving.gives_up();
+        assert_eq!((saving.next(), saving.due(at(90_000))), (None, None));
+        assert_eq!(saving.save(), Save::Write(SAVED), "only as the person says so");
     }
 
     #[test]

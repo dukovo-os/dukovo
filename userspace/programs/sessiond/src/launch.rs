@@ -16,7 +16,8 @@ use launchers::run::Command;
 use crate::sessions::Number;
 
 /// What asks authd for `launcher`, or its task `task`, in session `number`,
-/// to start as `how` says, in `folder` if one was chosen.
+/// to start as `how` says, in `folder` if one was chosen, and to come forward
+/// by the token `activation` if the window server gave one.
 ///
 /// # Errors
 ///
@@ -28,6 +29,7 @@ pub fn request(
     task: Option<String>,
     folder: Option<String>,
     how: Launches,
+    activation: Option<String>,
 ) -> Result<Request, &'static str> {
     let Some((id, launcher)) = launcher.split_once('/') else {
         let whom = match how {
@@ -36,7 +38,7 @@ pub fn request(
             Launches::InFront | Launches::Behind | Launches::InTerminal => StartedFor::Person,
         };
         let name = launcher.to_owned();
-        return Ok(Request::ScreenProgram { number, name, task, folder, whom });
+        return Ok(Request::ScreenProgram { number, name, task, folder, whom, activation });
     };
     if folder.is_some() {
         return Err("An app does not start in a folder.");
@@ -49,15 +51,21 @@ pub fn request(
         Launches::Administrator => return Err("An app does not run as the administrator."),
     };
     let launched = Some(Launched { launcher: launcher.to_owned(), task });
-    Ok(Request::ScreenApp { number, id: id.to_owned(), opens, launched })
+    Ok(Request::ScreenApp { number, id: id.to_owned(), opens, launched, activation })
 }
 
 /// What asks authd for `command`, one of the person's own, in session
 /// `number`: in a terminal and as the administrator as asked. The person
-/// asked for it, so its window opens in front.
-pub fn run(number: Number, command: Command, terminal: bool, administrator: bool) -> Request {
+/// asked for it, so its window opens in front, by the token `activation` if
+/// the window server gave one.
+pub fn run(
+    number: Number,
+    command: Command,
+    (terminal, administrator): (bool, bool),
+    activation: Option<String>,
+) -> Request {
     let Command { folder, words } = command;
-    Request::ScreenRun { number, shown: true, terminal, administrator, folder, words }
+    Request::ScreenRun { number, shown: true, terminal, administrator, activation, folder, words }
 }
 
 /// What authd answered for a program it started: the number of its process,
@@ -75,17 +83,21 @@ mod tests {
 
     #[test]
     fn a_launcher_of_an_app_s_and_one_of_the_system_s_are_asked_for_by_their_own_requests() {
-        let asked =
-            request(40, "org.dukovo.notes@2/main", Some("today".into()), None, Launches::Behind);
-        let launched = Launched { launcher: "main".into(), task: Some("today".into()) };
-        let id = "org.dukovo.notes@2".to_owned();
-        let app =
-            Request::ScreenApp { number: 40, id, opens: Opens::Behind, launched: Some(launched) };
-        assert_eq!(asked, Ok(app));
-        for (how, whom) in [
-            (Launches::InFront, StartedFor::Person),
-            (Launches::Administrator, StartedFor::Administrator),
-            (Launches::Windowless, StartedFor::Client),
+        for (how, opens, activation) in [
+            (Launches::Behind, Opens::Behind, None),
+            (Launches::InFront, Opens::InFront, Some("a1".to_owned())),
+        ] {
+            let (launcher, task) = ("org.dukovo.notes@2/main", Some("today".to_owned()));
+            let asked = request(40, launcher, task.clone(), None, how, activation.clone());
+            let launched = Some(Launched { launcher: "main".into(), task });
+            let id = "org.dukovo.notes@2".to_owned();
+            let app = Request::ScreenApp { number: 40, id, opens, launched, activation };
+            assert_eq!(asked, Ok(app));
+        }
+        for (how, whom, activation) in [
+            (Launches::InFront, StartedFor::Person, Some("a1".to_owned())),
+            (Launches::Administrator, StartedFor::Administrator, None),
+            (Launches::Windowless, StartedFor::Client, None),
         ] {
             let (name, folder) = ("logs".to_owned(), Some("/volumes/stick".to_owned()));
             let program = Request::ScreenProgram {
@@ -94,12 +106,13 @@ mod tests {
                 task: None,
                 folder: folder.clone(),
                 whom,
+                activation: activation.clone(),
             };
-            assert_eq!(request(40, "logs", None, folder, how), Ok(program));
+            assert_eq!(request(40, "logs", None, folder, how, activation), Ok(program));
         }
         let app = "org.dukovo.notes/main";
-        assert!(request(40, app, None, None, Launches::Administrator).is_err());
-        assert!(request(40, app, None, Some("/".to_owned()), Launches::InFront).is_err());
+        assert!(request(40, app, None, None, Launches::Administrator, None).is_err());
+        assert!(request(40, app, None, Some("/".to_owned()), Launches::InFront, None).is_err());
     }
 
     #[test]
@@ -107,15 +120,18 @@ mod tests {
         let words = vec!["./back up.sh".to_owned(), "--to=a b".to_owned()];
         let folder = "/users/ana".to_owned();
         let command = Command { folder: folder.clone(), words: words.clone() };
-        let asked = Request::ScreenRun {
-            number: 40,
-            shown: true,
-            terminal: true,
-            administrator: false,
-            folder,
-            words,
-        };
-        assert_eq!(run(40, command, true, false), asked);
+        for (terminal, activation) in [(true, None), (false, Some("a1".to_owned()))] {
+            let asked = Request::ScreenRun {
+                number: 40,
+                shown: true,
+                terminal,
+                administrator: false,
+                activation: activation.clone(),
+                folder: folder.clone(),
+                words: words.clone(),
+            };
+            assert_eq!(run(40, command.clone(), (terminal, false), activation), asked);
+        }
     }
 
     #[test]

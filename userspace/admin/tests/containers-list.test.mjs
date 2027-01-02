@@ -8,6 +8,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { usePage } from './fake-dom.mjs';
+
 import { setUnlockSeconds } from '../unlock.js';
 import {
   idOf, listed, machine, stat,
@@ -232,13 +234,13 @@ test('Podman that is not installed is said once, with the way to install it', as
   assert.doesNotMatch(view.main.textContent, /No containers yet/);
 });
 
-test('an account that may not run Podman is told the command for the machine\'s own console', async (context) => {
+test('an account that may not run Podman is offered the question', async (context) => {
   const { view } = await openContainers(context, {
     session: { admin: false }, world: { reads: { '/api/1/containers/mine': refusal('CTR-102', 'Podman is not allowed') } },
   });
   assert.equal(view.headed.buttons[0].hidden, true, 'nothing is offered that can only fail');
-  assert.match(view.main.textContent, /only at the machine's own console/);
-  assert.equal(view.main.querySelector('pre').textContent, 'bundle grant io.podman.podman runs-with-your-access');
+  assert.match(view.main.textContent, /Podman needs your permission before it first runs with your access\./);
+  assert.equal(view.main.querySelector('.ct-podman button').textContent, 'Allow Podman…');
 });
 
 test('another failure is said in its owner\'s group, and what was drawn of it stays', async (context) => {
@@ -280,4 +282,14 @@ test('the Unlock button of the machine\'s line keeps the focus when the list is 
   await world.emit('change');
   assert.ok(buttonOf(world.view.main, 'Unlock') !== before, 'the table was drawn again');
   assert.ok(world.document.activeElement === buttonOf(world.view.main, 'Unlock'));
+});
+
+test('the machine\'s Podman is an administrator\'s to allow', async (context) => {
+  usePage(context);
+  const { podmanWords } = await import('../pages/containers/gate.js');
+  const error = refusal('CTR-102', 'Podman is not allowed');
+  const admin = podmanWords(error, { session: { admin: true } }, 'machine');
+  assert.match(admin.textContent, /first runs with the machine's access\./);
+  assert.equal(admin.querySelector('button').textContent, 'Allow Podman…');
+  assert.equal(podmanWords(error, { session: { admin: false } }, 'machine').querySelector('button'), null);
 });

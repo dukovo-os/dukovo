@@ -20,10 +20,11 @@
 //! to call by then: the check runs here, when the view builds the element,
 //! with a value of the probe's choosing. It runs in debug builds only.
 
+use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use crate::command::{Commands, SetsValue};
-use crate::time::Date;
+use crate::time::{Date, Time};
 
 /// A value the debug check of [`value_command`] can find another of.
 pub trait Probe: Clone + PartialEq {
@@ -77,6 +78,48 @@ impl Probe for Duration {
 impl Probe for Date {
     fn other(&self) -> Option<Date> {
         [self.plus_days(1), self.plus_days(-1)].into_iter().find(|other| other != self)
+    }
+}
+
+impl Probe for Time {
+    fn other(&self) -> Option<Time> {
+        let hour = (self.hour() + 1) % 24;
+        Some(Time::new(hour, self.minute()).with_second(self.second()))
+    }
+}
+
+/// Another range with the same first value.
+impl<T: Probe> Probe for RangeInclusive<T> {
+    fn other(&self) -> Option<RangeInclusive<T>> {
+        self.end().other().map(|end| self.start().clone()..=end)
+    }
+}
+
+/// Moved by a logical pixel more.
+impl Probe for crate::layout::Transform {
+    fn other(&self) -> Option<crate::layout::Transform> {
+        let x = self.offset.x.other()?;
+        Some(crate::layout::Transform {
+            offset: crate::layout::Vector::new(x, self.offset.y),
+            ..*self
+        })
+    }
+}
+
+/// A logical pixel further on.
+impl Probe for crate::layout::Rect {
+    fn other(&self) -> Option<crate::layout::Rect> {
+        let x = self.origin.x.other()?;
+        let origin = crate::layout::Point::new(x, self.origin.y);
+        Some(crate::layout::Rect::new(origin, self.size))
+    }
+}
+
+/// The color opposite on a screen.
+impl Probe for crate::style::Color {
+    fn other(&self) -> Option<crate::style::Color> {
+        let [red, green, blue] = self.srgb_channels();
+        Some(crate::style::Color::srgb(1.0 - red, 1.0 - green, if blue < 0.5 { 1.0 } else { 0.0 }))
     }
 }
 

@@ -22,9 +22,11 @@
 use std::rc::Rc;
 
 use dukui_render::icon::Icon;
+use dukui_tokens::Token;
 
 use crate::FileKind;
 use crate::access::{self, Role};
+use crate::controls::look::apart;
 use crate::element::{Element, ElementKind, Kind};
 use crate::layout::Size;
 use crate::render::Painter;
@@ -34,7 +36,7 @@ use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx,
 };
 use crate::window_tree::drawings::Stamp;
-use crate::window_tree::env::{Direction, Env};
+use crate::window_tree::env::{Direction, Env, Under};
 
 /// The side of an icon whose place gives it no size, beside controls of
 /// `size`: the set's smallest drawing size, 16 pixels, sits in the spec's
@@ -166,6 +168,18 @@ impl AnyWidget for IconWidget {
         let Some(icon) = self.icon(cx.walk.env) else { return };
         let place = cx.bounds();
         let mirrored = cx.direction() == Direction::RightToLeft && icon.mirrors();
+        // A color of the data keeps 3:1 against what it lies on. It is
+        // not stamped: a stamp is shared by every icon of one name.
+        if let Some(tint) = cx.inherited.tint {
+            let ground = match cx.inherited.under {
+                Under::Region => cx.color(Token::Background),
+                Under::Selected => cx.color_named("selection"),
+                Under::Highlight => cx.color_named("highlight"),
+            };
+            let ink = apart(tint.in_scheme(cx.inherited.tokens), ground, 3.0);
+            painter.icon_in(icon, place, ink, mirrored);
+            return;
+        }
         cx.stamp(Stamp::Icon { icon, mirrored }, place, painter, |painter| {
             if mirrored {
                 painter.icon_mirrored(icon, place);

@@ -96,6 +96,9 @@ desktop style, which an app cannot change. Horizon's include:
 - _Ctrl+Q_ quits the app.
 - _Ctrl+?_ shows the keyboard shortcuts.
 - _Ctrl+Shift+P_ opens the command palette.
+- _Ctrl+T_ opens a new tab beside the window, in an app whose windows can
+  share a frame, and _Ctrl+Tab_ and _Ctrl+Shift+Tab_ show the next tab and
+  the one before. See windowd(1).
 
 The person's own bindings replace every key a command had, by the
 command's ID (ADR 1031). The person's settings will hold them, and

@@ -17,8 +17,12 @@
 # with Keep its data (`POST /api/1/apps/{id}/remove`, a task) takes nginx away
 # and the page leaves its panel for the list, and this test finds the data
 # folder where it was. An app that is not installed says so, a reader sees every fact and no
-# button, and a phone at 390 by 844 shows the list and an app alone. Each look
+# button but the one for their own permission, and a phone at 390 by 844 shows the list and an app alone. Each look
 # is dark, light, high contrast, forced colours and less motion, checked by axe.
+#
+# Python's command runs with a person's access: an administrator allows it
+# with their password, for themself and for the machine, and takes both away
+# (apps.revoke, apps.revoke-machine).
 #
 # The apps are nginx, which has a service and a data folder, and Python, which
 # has neither, from the test catalog `labtest` (below), installed for everyone. The browser script
@@ -31,7 +35,8 @@
 #
 # The console's actions (lab/actions.toml) that this test uses through its
 # page, by id: apps.list, apps.show, apps.tonight, apps.tonight-all,
-# apps.not-tonight, apps.hold, apps.unhold, apps.remove.
+# apps.not-tonight, apps.hold, apps.unhold, apps.remove, apps.revoke,
+# apps.revoke-machine.
 about = "The web console's Apps pages in each engine: the apps from what bundle list says, an app's facts and size from bundle info, Hold with its reason and Release the hold, Tonight and Not tonight where an app has an update, Remove asks to unlock, says what uses the app and asks for its name before the data goes, nginx removed with its data kept, an app that is not there, a reader, and the phone"
 time = "20m"
 host_needs = ["curl", "scp", "ssh"]

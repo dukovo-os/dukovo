@@ -30,6 +30,8 @@ fn apps_in(language: &str, names: &[&str]) -> Apps {
         pages: Vec::new(),
         links: None,
         app: None,
+        starts: true,
+        administrator: Vec::new(),
     };
     let bundles: Vec<Launcher> =
         names.iter().enumerate().map(|(at, name)| launcher(&format!("b{at}/x"), name)).collect();
@@ -349,6 +351,28 @@ fn three_files_show_beside_other_results_five_alone_and_all_when_they_are_asked_
 }
 
 #[test]
+fn five_of_settings_show_beside_other_results_and_all_alone_or_when_they_are_asked_for() {
+    let setting = |at: usize| Hit {
+        target: Target::Setting(format!("taskbar/{at}")),
+        name: format!("{at}"),
+        kind: crate::search::Kind::Start,
+        matched: Vec::new(),
+    };
+    let settings: Vec<Hit> = (0..70).map(setting).collect();
+    let mut shown = menu(1920);
+    let found = Results { settings, ..found("lockpick") };
+    shown.typed("lockpick", &found);
+    assert_eq!(listed(&shown), ["Best: Lockpick", "Settings: 0", "1", "2", "3", "4"]);
+    shown.press(&Item::Group(Some(Group::Settings)), Key::Enter);
+    assert_eq!(shown.results().len(), RESULTS_MOST);
+    // No button shows them alone where nothing else was found.
+    shown.typed("x", &Results { best: None, ..found });
+    assert_eq!((shown.groups(), shown.results().len()), (Vec::new(), RESULTS_MOST));
+    let opens = Outcome::Settings("taskbar/6".into());
+    assert_eq!(shown.press(&Item::Result(6), Key::Enter), opens);
+}
+
+#[test]
 fn files_that_come_leave_the_choice_to_whoever_made_one() {
     let near = found("lokcpick");
     assert_eq!(near.best.as_ref().unwrap().kind, crate::search::Kind::Near);
@@ -498,6 +522,8 @@ fn systems() -> Apps {
         pages: Vec::new(),
         links: None,
         app: None,
+        starts: true,
+        administrator: Vec::new(),
     };
     Apps::join(&[], &["atlas", "settings", "help"].map(system), &[], &Language::new("en"))
 }

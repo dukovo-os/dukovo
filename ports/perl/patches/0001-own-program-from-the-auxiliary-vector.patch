@@ -1,0 +1,67 @@
+SPDX-FileCopyrightText: 1987-2026 Larry Wall and others
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Artistic-1.0-Perl OR GPL-1.0-or-later
+
+Perl's own program on Radix, from the auxiliary vector. This Perl finds
+its library from where its program is ($^X; -Duserelocatableinc). A
+command of a Dukovo bundle is run by the program's path in the bundle's
+folder, which may be in /applications or in a person's own applications
+folder, with only the command's name as argv[0], which is what Perl takes
+on a system without /proc. The kernel gives the path a program was run as
+in the auxiliary vector (AT_EXECFN), as Linux does: this takes it when it
+is absolute. For a script whose #! line names Perl, AT_EXECFN is the
+script's path, as on Linux, so a file that starts with "#!" is not taken:
+argv[0], the interpreter's path from the #! line, is.
+
+--- a/caretx.c
++++ b/caretx.c
+@@ -40,6 +40,35 @@
+ # include <mach-o/dyld.h>
+ #endif
+ 
++#ifdef __radix__
++#  include <fcntl.h>
++#  include <sys/auxv.h>
++#  include <unistd.h>
++
++/* The path this program was started as, which the kernel gives in the
++ * auxiliary vector, or NULL if that is not an absolute path to a program:
++ * for a script whose #! line names perl, it is the script's path. */
++static const char *
++S_radix_program_path(void)
++{
++    const char *const path = (const char *)getauxval(AT_EXECFN);
++    char head[2];
++    int fd;
++    ssize_t got;
++
++    if (path == NULL || path[0] != '/')
++        return NULL;
++    fd = open(path, O_RDONLY | O_CLOEXEC);
++    if (fd < 0)
++        return NULL;
++    got = read(fd, head, sizeof(head));
++    close(fd);
++    if (got != (ssize_t)sizeof(head) || (head[0] == '#' && head[1] == '!'))
++        return NULL;
++    return path;
++}
++#endif
++
+ void
+ Perl_set_caret_X(pTHX)
+ {
+@@ -100,6 +129,13 @@
+             return;
+         }
+     }
++# elif defined(__radix__)
++    const char *const path = S_radix_program_path();
++
++    if (path != NULL) {
++        sv_setpv(caret_x, path);
++        return;
++    }
+ # elif defined(HAS_PROCSELFEXE)
+     char buf[MAXPATHLEN];
+     SSize_t len = readlink(PROCSELFEXE_PATH, buf, sizeof(buf) - 1);

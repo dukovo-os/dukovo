@@ -17,8 +17,8 @@ use crate::clipboard::ClipboardData;
 use crate::layout::Vector;
 use crate::testing::{TestApp, budget};
 use crate::{
-    Attributes, Commands, Component, Cx, Edit, EditKind, Element, IntoElement, SetsValue, Text,
-    TextDocument, col, text_editor,
+    Attributes, CommandState, Commands, Component, Cx, Edit, EditKind, Element, IntoElement,
+    SetsValue, Text, TextDocument, col, text_editor,
 };
 
 use super::node;
@@ -422,6 +422,48 @@ fn a_read_only_editor_selects_and_copies_and_changes_nothing() {
     let read = node(&mut app, Role::TextField, "Log");
     assert!(read.states.contains(&reading::tree::State::ReadOnly));
     assert_eq!(app.undo_label(), "Undo");
+}
+
+/// A text whose edits cannot run now, as in a log that an app follows.
+struct Kept {
+    text: TextDocument,
+    read_only: bool,
+}
+
+impl Component for Kept {
+    type Command = Note;
+
+    fn view(&self) -> Element<Note> {
+        text_editor(&self.text, Note::Edit)
+            .accessible_name(Text::verbatim("Log"))
+            .read_only(self.read_only)
+            .into_element()
+    }
+
+    fn command_state(&self, _: &Note) -> CommandState {
+        CommandState::unavailable(Text::verbatim("The file cannot be written."))
+    }
+
+    fn run(&mut self, _: Note, _: &mut Cx<Kept>) {}
+}
+
+#[test]
+fn a_text_that_is_only_read_is_not_locked_with_its_edits() {
+    let kept = |read_only| Kept { text: TextDocument::from("ready".to_owned()), read_only };
+    let mut app = TestApp::showing(kept(true));
+    let is_locked =
+        |read: &reading::tree::Node| read.states.contains(&reading::tree::State::Disabled);
+    assert!(!is_locked(&node(&mut app, Role::TextField, "Log")));
+    app.click(Role::TextField, "Log");
+    app.press("Ctrl+a");
+    app.press("Ctrl+c");
+    let clipboard = app.clipboard().and_then(|data| data.as_text().map(str::to_owned));
+    assert_eq!(clipboard.as_deref(), Some("ready"));
+
+    drop(app);
+    let mut app = TestApp::showing(kept(false));
+    let read = node(&mut app, Role::TextField, "Log");
+    assert!(is_locked(&read));
 }
 
 /// A script, colored as a preview shows it.

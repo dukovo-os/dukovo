@@ -15,8 +15,8 @@ use dukui_render::tiles::TileWorkers;
 
 use crate::cache::Key;
 use crate::{
-    BRAND_FAMILY, Direction, Fonts, Laid, Numerals, Options, Request, Shaper, TextAlign, TextStyle,
-    Truncate,
+    BRAND_FAMILY, Direction, Fonts, Laid, MONO_FAMILY, Numerals, Options, Parts, Request, Shaper,
+    TextAlign, TextStyle, Truncate, UI_FAMILY,
 };
 
 /// Lengths agree to a thousandth of a logical pixel: Parley's positions
@@ -899,4 +899,36 @@ fn a_paragraph_of_a_document_starts_where_its_letters_do() {
     let laid = lay(text, &TextStyle::body(), &options.for_paragraph(text), Some(300.0));
     assert_close(left(&laid, 0..1), 0.0);
     assert_eq!(*options.for_paragraph("3."), options);
+}
+
+#[test]
+fn code_in_a_sentence_is_in_the_fixed_width_family_with_room_beside_it() {
+    let text = "Type ls now";
+    let plain = lay(text, &TextStyle::body(), &Options::default(), None);
+    assert_eq!(plain.families.iter().map(|name| &**name).collect::<Vec<_>>(), [UI_FAMILY]);
+    // The room is behind the blank before the code and behind its last letter.
+    let parts = Parts {
+        mono: std::iter::once(5..7).collect(),
+        room: vec![(4, 5), (6, 5)],
+        ..Parts::default()
+    };
+    let laid = lay(text, &TextStyle::body(), &Options { parts, ..Options::default() }, None);
+    let families: Vec<&str> = laid.families.iter().map(|name| &**name).collect();
+    assert_eq!(families, [UI_FAMILY, MONO_FAMILY, UI_FAMILY]);
+    let start = |laid: &Laid, range| laid.range_rects(range)[0].left();
+    assert!((start(&laid, 5..6) - start(&plain, 5..6) - 5.0).abs() < 0.1);
+    let code = laid.range_rects(5..7)[0];
+    assert!((code.right() - start(&laid, 7..8)).abs() < 0.1, "the room is the last letter's");
+}
+
+#[test]
+fn slanted_letters_lean_where_the_family_has_no_italics() {
+    let text = "l and l";
+    let parts = Parts { slanted: std::iter::once(6..7).collect(), ..Parts::default() };
+    let laid = lay(text, &TextStyle::body(), &Options { parts, ..Options::default() }, None);
+    let plain = lay(text, &TextStyle::body(), &Options::default(), None);
+    let ends = |laid: &Laid| laid.range_rects(0..text.len())[0].right();
+    assert!((ends(&laid) - ends(&plain)).abs() < 0.1, "the letters are as wide");
+    assert_eq!(laid.runs().len(), 2);
+    assert_ne!(picture(&laid), picture(&plain));
 }

@@ -21,7 +21,7 @@ use dukui::{DateTime, Text};
 use serde_json::Value;
 use sysapi::deadline::Deadline;
 
-use crate::bundled::{Told, as_administrator, away, next, unread};
+use crate::bundled::{Told, as_administrator, away, next, sentence, unread};
 
 /// How long bundled may take to unpack and check an app, or to put it in its
 /// place.
@@ -30,6 +30,9 @@ const WAIT: Duration = Duration::from_mins(15);
 const TOLD_MOST: usize = 64;
 /// The most permissions that are shown.
 const MAY_MOST: usize = 256;
+/// The most of each kind of what an app adds that is shown: a manifest has no
+/// more of any but the schemes of links, whose line would not end.
+const ADDS_MOST: usize = 32;
 
 /// What is in bundled's words for a file with other things in it than its
 /// maker signed.
@@ -58,6 +61,8 @@ pub struct Offer {
     pub sha256: String,
     /// What it may do.
     pub may: Vec<May>,
+    /// What it adds to the system.
+    pub adds: Adds,
     /// The version that is installed now.
     pub installed: Option<String>,
     /// Whether it has services, which run for everyone or not at all.
@@ -93,6 +98,45 @@ pub struct May {
     pub why: Option<String>,
 }
 
+/// What an app adds to the system (ADR 1291), in the app's own words.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Adds {
+    /// The titles of its pages in Settings.
+    pub settings: Vec<String>,
+    /// Its lines in the menu of files.
+    pub file_actions: Vec<String>,
+    /// The schemes of the links it opens.
+    pub links: Vec<String>,
+    /// Whether it can start when the person signs in.
+    pub start: bool,
+    /// The word after which it answers in the search.
+    pub search: Option<String>,
+    /// Its kinds of notices.
+    pub notices: Vec<String>,
+    /// The keys that work everywhere, each with what it does.
+    pub shortcuts: Vec<(String, String)>,
+}
+
+impl Adds {
+    /// What bundled `said` of it, or nothing where it said nothing.
+    fn read(said: &Value) -> Adds {
+        let all = |key: &str| said[key].as_array().into_iter().flatten().take(ADDS_MOST);
+        let words = |key: &str| all(key).filter_map(Value::as_str).map(shown).collect();
+        let keys = |its: &Value| Some((shown(its["keys"].as_str()?), shown(its["name"].as_str()?)));
+        Adds {
+            settings: words("settings"),
+            file_actions: all("file_actions")
+                .filter_map(|its| its["name"].as_str().map(shown))
+                .collect(),
+            links: words("links"),
+            start: said["start"] == true,
+            search: said["search"].as_str().map(shown),
+            notices: words("notices"),
+            shortcuts: all("shortcuts").filter_map(keys).collect(),
+        }
+    }
+}
+
 impl Offer {
     /// The offer that bundled's document `facts` says.
     fn read(facts: &[u8]) -> Option<Offer> {
@@ -112,9 +156,10 @@ impl Offer {
             size: facts["bytes"].as_u64()?,
             sha256: words(&facts["sha256"])?,
             may: asked.iter().take(MAY_MOST).map(may).collect::<Option<_>>()?,
+            adds: Adds::read(&facts["adds"]),
             installed: words(&facts["installed"]),
             everyone_alone: facts["services_need_everyone"] == true,
-            refusal: words(&facts["refusal"]).map(|why| sentence(&why)),
+            refusal: words(&facts["refusal"]).map(|why| sentence(&why).into()),
         })
     }
 }
@@ -164,7 +209,7 @@ impl Refusal {
         if CHANGED.iter().any(|words| why.contains(words)) {
             Refusal::Changed(why.to_owned().into())
         } else {
-            Refusal::For(sentence(why))
+            Refusal::For(sentence(why).into())
         }
     }
 }
@@ -173,18 +218,6 @@ impl From<Text> for Refusal {
     fn from(why: Text) -> Refusal {
         Refusal::For(why)
     }
-}
-
-/// `why`, which bundled says after a name in a terminal, as a sentence that
-/// stands alone. What begins with a path or an ID stays as it is.
-fn sentence(why: &str) -> Text {
-    let word = why.split(' ').next().unwrap_or_default();
-    if word.is_empty() || !word.chars().all(char::is_alphabetic) {
-        return why.to_owned().into();
-    }
-    let (first, rest) = why.split_at(word.chars().next().map_or(0, char::len_utf8));
-    let end = if why.ends_with('.') { "" } else { "." };
-    format!("{}{rest}{end}", first.to_uppercase()).into()
 }
 
 impl Question {
@@ -200,7 +233,7 @@ impl Question {
         for _ in 0..TOLD_MOST {
             match next(&mut input)? {
                 Told::Done => return Ok(()),
-                Told::Refused(why) => return Err(sentence(&why)),
+                Told::Refused(why) => return Err(sentence(&why).into()),
                 Told::Document(_) | Told::Asks | Told::Else => {}
             }
         }
@@ -332,6 +365,25 @@ mod tests {
     }
 
     #[test]
+    fn what_an_app_adds_is_read_with_its_names_and_nothing_where_nothing_is_said() {
+        let said = r#"{"settings": ["General"], "file_actions": [{"name": "Count\nwords",
+            "types": ["text/*"]}], "links": ["words"], "start": true, "search": "wc",
+            "notices": ["Done"], "shortcuts": [{"name": "Count", "keys": "Ctrl+Alt+C"}, 7]}"#;
+        let adds = Adds::read(&serde_json::from_str(said).unwrap());
+        let expected = Adds {
+            settings: vec!["General".into()],
+            file_actions: vec!["Count words".into()],
+            links: vec!["words".into()],
+            start: true,
+            search: Some("wc".into()),
+            notices: vec!["Done".into()],
+            shortcuts: vec![("Ctrl+Alt+C".into(), "Count".into())],
+        };
+        assert_eq!(adds, expected);
+        assert_eq!(Offer::read(FACTS.as_bytes()).unwrap().adds, Adds::default());
+    }
+
+    #[test]
     fn a_sheet_that_closed_says_no() {
         let (socket, heard) = bundled("closed", offers(FACTS), "");
         drop(asked(&socket).unwrap());
@@ -384,9 +436,9 @@ mod tests {
         for words in CHANGED {
             assert!(checks.iter().any(|check| check.contains(words)), "{words}");
         }
-        // An app's ID begins no sentence.
+        // An app's ID keeps its letters at the start of a sentence.
         let taken = "org.example.meander is somebody else's";
-        assert_eq!(Refusal::of(taken), Refusal::For(taken.to_owned().into()));
+        assert_eq!(Refusal::of(taken), Refusal::For(format!("{taken}.").into()));
     }
 
     #[test]

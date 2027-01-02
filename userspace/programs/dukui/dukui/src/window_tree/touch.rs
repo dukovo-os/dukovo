@@ -12,7 +12,7 @@
 use dukui_render::geometry::{Point, Rect, Size};
 
 use super::focus::{self, Focus};
-use super::{WindowTree, window_place};
+use super::{Retained, WindowTree, window_place};
 
 /// The least width and height of a control's touch target, in logical
 /// pixels.
@@ -33,7 +33,7 @@ impl WindowTree {
     ) -> (Vec<Vec<usize>>, Point) {
         let under = self.hit_within(point, within);
         // A touch on a control lands on it, as a click does.
-        if under.iter().any(|path| self.takes_focus(path)) {
+        if under.iter().any(|path| self.takes_touch(path)) {
             return (under, point);
         }
         let mut near: Vec<(f64, Point, Vec<usize>)> = Vec::new();
@@ -79,11 +79,11 @@ impl WindowTree {
     }
 
     /// Calls `each` with the path and the place in the window of every
-    /// widget that takes the keyboard's focus.
+    /// widget that takes the keyboard's focus and touches.
     fn each_control(&self, each: &mut dyn FnMut(&[usize], Rect)) {
         let Some(root) = &self.root else { return };
         focus::walk(root, &mut Vec::new(), &mut |node, path| {
-            if focus::focusable(node) == Focus::Stop
+            if takes_touches(node)
                 && let Some(place) = window_place(root, path)
             {
                 each(path, place);
@@ -98,10 +98,17 @@ impl WindowTree {
         path.first().copied().filter(|index| *index >= first)
     }
 
-    /// Whether the widget at `path` takes the keyboard's focus.
-    fn takes_focus(&self, path: &[usize]) -> bool {
-        self.node(path).is_some_and(|node| focus::focusable(node) == Focus::Stop)
+    /// Whether the widget at `path` takes the touches on it.
+    fn takes_touch(&self, path: &[usize]) -> bool {
+        self.node(path).is_some_and(takes_touches)
     }
+}
+
+/// Whether a touch on the widget of `node` is for it: it takes the keyboard's
+/// focus, and not for what is in it alone.
+fn takes_touches(node: &Retained) -> bool {
+    focus::focusable(node) == Focus::Stop
+        && !node.state.as_ref().is_some_and(|widget| widget.leaves_touches())
 }
 
 /// The touch target of a control of `size`.

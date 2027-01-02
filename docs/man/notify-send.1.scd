@@ -97,6 +97,10 @@ shows joined on its one line and *notifications*(1) shows in full.
 *--thread* _name_
 	What it belongs to: those of one thread are shown together.
 
+*--kind* _id_
+	Which of the kinds of notices it is that the manifest of the app that
+	runs notify-send names (*manifest.json*(5)).
+
 *-i*, *--icon* _icon_, *-c*, *--category* _type_, *-h*, *--hint* _hint_, *-e*, *--transient*
 	Taken and ignored.
 

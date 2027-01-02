@@ -34,6 +34,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use dukui_platform::Platform;
+use dukui_render::geometry::Rect;
 
 use super::keys::node_at;
 use super::{Common, WindowHost};
@@ -72,17 +73,22 @@ enum Tip {
     /// each on lines of its own.
     Words(Vec<String>),
     Card(Rc<Node>),
+    /// The card of a part of the element, and the part's place in the
+    /// window: a word of an editor's.
+    Part(Rc<Node>, Rect),
 }
 
 impl Tip {
     fn is_card(&self) -> bool {
-        matches!(self, Tip::Card(_))
+        matches!(self, Tip::Card(_) | Tip::Part(..))
     }
 
     fn same(&self, other: &Tip) -> bool {
         match (self, other) {
             (Tip::Words(one), Tip::Words(other)) => one == other,
-            (Tip::Card(one), Tip::Card(other)) => Rc::ptr_eq(one, other),
+            (Tip::Card(one), Tip::Card(other)) | (Tip::Part(one, _), Tip::Part(other, _)) => {
+                Rc::ptr_eq(one, other)
+            }
             _ => false,
         }
     }
@@ -134,10 +140,11 @@ pub(super) struct Tips {
     /// When the last tooltip left, for the next one to show at once.
     gone: Option<u64>,
     /// The element whose tip a press hid, which stays hidden until the
-    /// pointer or the focus is on another.
-    pressed: Option<NodeRef>,
-    /// The element whose hover card is open as details.
-    details: Option<(NodeRef, Rc<Node>)>,
+    /// pointer or the focus is on another, or on another part of it.
+    pressed: Option<(NodeRef, Tip)>,
+    /// The element whose hover card is open as details, and the part of it
+    /// the card is about.
+    details: Option<(NodeRef, Rc<Node>, Option<Rect>)>,
     version: u64,
 }
 
@@ -172,6 +179,9 @@ impl WindowHost {
     /// The tip the element at `path` was given: its hover card, or its
     /// tooltip, or its kind's own (a meter's, a Retry button's).
     fn tip_given(&self, path: &[usize]) -> Option<Tip> {
+        if let Some((card, part)) = self.tree.part_card(path, false) {
+            return Some(Tip::Part(card, part));
+        }
         let node = node_at(self.view.as_ref()?, path)?;
         if let Some(card) = &node.modifiers.hover_card {
             return Some(Tip::Card(Rc::clone(&card.content)));
@@ -229,7 +239,7 @@ impl WindowHost {
         };
         match self.tip_given(at) {
             Some(Tip::Words(tip)) => tip.iter().any(|line| line.contains(words)),
-            Some(Tip::Card(card)) => {
+            Some(Tip::Card(card) | Tip::Part(card, _)) => {
                 let mut texts = Vec::new();
                 content_words(&card, &mut texts);
                 texts.iter().any(|text| env.text(text).contains(words))
@@ -289,10 +299,11 @@ impl WindowHost {
         }
         if let Some(shown) = &self.tips.shown
             && self.hovers_card(shown)
+            && self.still_said(shown)
         {
             return Some((shown.element.clone(), shown.tip.clone()));
         }
-        let details = self.tips.details.as_ref().and_then(|(element, _)| self.tree.find(element));
+        let details = self.tips.details.as_ref().and_then(|(element, ..)| self.tree.find(element));
         let open = |path: &[usize]| {
             self.view
                 .as_ref()
@@ -318,8 +329,11 @@ impl WindowHost {
     /// element was left. Returns whether what shows changed.
     pub(super) fn tick_tips<P: Platform>(&mut self, app: &mut Common<P>, now: u64) -> bool {
         let mut wanted = self.tip_wanted();
-        if let Some(pressed) = &self.tips.pressed {
-            if wanted.as_ref().is_some_and(|(element, _)| element == pressed) {
+        if let Some((pressed, hidden)) = &self.tips.pressed {
+            let same = |(element, tip): &(NodeRef, Tip)| {
+                element == pressed && (!matches!(tip, Tip::Part(..)) || tip.same(hidden))
+            };
+            if wanted.as_ref().is_some_and(same) {
                 wanted = None;
             } else {
                 self.tips.pressed = None;
@@ -370,6 +384,14 @@ impl WindowHost {
         let card = shown.tip.is_card().then(|| self.tip_layer_of(shown));
         card.flatten()
             .is_some_and(|card| self.hovered().iter().any(|path| path.first() == Some(&card)))
+    }
+
+    /// Whether what `shown` says of a part of its element is still so: the
+    /// button on a mistake's card that mends it ends the card.
+    fn still_said(&self, shown: &Shown) -> bool {
+        let Tip::Part(card, _) = &shown.tip else { return true };
+        let said = self.tree.find(&shown.element).and_then(|path| self.tree.part_card(&path, true));
+        said.is_some_and(|(said, _)| Rc::ptr_eq(&said, card))
     }
 
     /// Whether the pointer event being handled is over the hover card that
@@ -426,8 +448,11 @@ impl WindowHost {
             .tips
             .shown
             .as_ref()
-            .map(|shown| shown.element.clone())
-            .or_else(|| self.tips.target.as_ref().map(|target| target.element.clone()));
+            .map(|shown| (shown.element.clone(), shown.tip.clone()))
+            .or_else(|| {
+                let target = self.tips.target.as_ref()?;
+                Some((target.element.clone(), target.tip.clone()))
+            });
         let now = self.tip_now(app);
         self.tips.target = None;
         if self.hide_tip(now) {
@@ -483,18 +508,21 @@ impl WindowHost {
     pub(super) fn tip_declared(&mut self) -> Vec<Declared> {
         let mut found = Vec::new();
         let tree = &self.tree;
-        self.tips.details.take_if(|(element, _)| tree.find(element).is_none());
+        self.tips.details.take_if(|(element, ..)| tree.find(element).is_none());
         self.tips.shown.take_if(|shown| tree.find(&shown.element).is_none());
-        if let Some((element, content)) = &self.tips.details {
+        if let Some((element, content, part)) = &self.tips.details {
             let content = details(content);
-            found.extend(self.declared(element, content, Grab::Yes, self.tips.version));
+            found.extend(self.declared(element, content, *part, Grab::Yes, self.tips.version));
         }
         if let Some(shown) = &self.tips.shown {
+            let part = if let Tip::Part(_, part) = &shown.tip { Some(*part) } else { None };
             let (content, grab) = match &shown.tip {
                 Tip::Words(lines) => (bubble(Ground::Tip, words(lines)), Grab::No),
-                Tip::Card(card) => (bubble(Ground::Card, Rc::clone(card)), Grab::Pointer),
+                Tip::Card(card) | Tip::Part(card, _) => {
+                    (bubble(Ground::Card, Rc::clone(card)), Grab::Pointer)
+                }
             };
-            found.extend(self.declared(&shown.element, content, grab, shown.version));
+            found.extend(self.declared(&shown.element, content, part, grab, shown.version));
         }
         found
     }
@@ -504,7 +532,7 @@ impl WindowHost {
     pub(super) fn dismiss_tip(&mut self, owner: &[usize], kind: SurfaceKind) -> bool {
         let Some(owner) = self.tree.node_ref(owner) else { return false };
         let grabbed = matches!(kind, SurfaceKind::Popup { grab: true, .. });
-        if grabbed && self.tips.details.as_ref().is_some_and(|(element, _)| *element == owner) {
+        if grabbed && self.tips.details.as_ref().is_some_and(|(element, ..)| *element == owner) {
             self.tips.details = None;
             return true;
         }
@@ -533,16 +561,13 @@ impl WindowHost {
         app: &mut Common<P>,
         path: &[usize],
     ) -> bool {
-        let Some(card) = self
-            .view
-            .as_ref()
-            .and_then(|view| node_at(view, path))
-            .and_then(|node| node.modifiers.hover_card.as_ref())
-        else {
-            return false;
+        let (card, part) = match self.tip_given(path) {
+            Some(Tip::Card(card)) => (card, None),
+            Some(Tip::Part(card, part)) => (card, Some(part)),
+            _ => return false,
         };
         let Some(element) = self.tree.node_ref(path) else { return false };
-        self.tips.details = Some((element, Rc::clone(&card.content)));
+        self.tips.details = Some((element, card, part));
         self.tips.version += 1;
         self.tips.shown = None;
         self.lay_out(app);
@@ -565,11 +590,13 @@ impl WindowHost {
         if node.is_some_and(over) { Edge::Top } else { Edge::Bottom }
     }
 
-    /// The surface of the tip or the details of `element`, beside it.
+    /// The surface of the tip or the details of `element`, beside it or
+    /// beside `part` of it.
     fn declared(
         &self,
         element: &NodeRef,
         content: Rc<Node>,
+        part: Option<Rect>,
         grab: Grab,
         version: u64,
     ) -> Option<Declared> {
@@ -577,7 +604,7 @@ impl WindowHost {
         let side = self.side_of(&owner);
         Some(Declared {
             // The gap is in the anchor, as the emoji picker's is.
-            anchor: with_gap(self.tree.place_of(&owner)?, side, GAP),
+            anchor: with_gap(part.or_else(|| self.tree.place_of(&owner))?, side, GAP),
             serial: self.tree.serial_at(&owner)?,
             owner,
             surface: Surface {

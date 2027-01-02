@@ -256,10 +256,9 @@ fn formatted(
     (errors.is_empty() && (written.is_ok() || out.full)).then_some(out.text)
 }
 
-/// What `work`, of the Fluent crates, gives, or nothing when it panics: they
-/// do on some files, and a file is the app's. The parser slices a character
-/// apart after a short `\u` escape, and the resolver gives up on a placeable
-/// in a placeable once it followed 100.
+/// What `work`, of the Fluent crates, gives, or nothing when it panics: a
+/// file is the app's, and no app may end the service. The panics that were
+/// found are mended (patches/crates.toml); this is for those that were not.
 fn unpanicked<T>(work: impl FnOnce() -> T) -> Option<T> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).ok()
 }
@@ -415,6 +414,7 @@ pub(super) fn texts(
 
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
     use std::time::Instant;
 
     use super::*;
@@ -462,6 +462,27 @@ mod tests {
         ] {
             assert!(checked(text).is_ok(), "{text}");
         }
+    }
+
+    #[test]
+    fn what_the_programs_of_the_system_say_is_taken() {
+        let programs = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let inside = |folder: &Path| -> Vec<PathBuf> {
+            let entries = std::fs::read_dir(folder).into_iter().flatten();
+            entries.map(|entry| entry.unwrap().path()).collect()
+        };
+        // The text editor's is a folder deeper.
+        let mut folders = inside(&programs);
+        folders.push(programs.join("text/app"));
+        let mut offering = 0;
+        for folder in folders.iter().filter(|folder| folder.join("actions.toml").is_file()) {
+            offering += 1;
+            for file in inside(&folder.join("i18n")).iter().flat_map(|one| inside(one)) {
+                let text = std::fs::read_to_string(&file).unwrap();
+                assert_eq!(checked(&text).as_deref(), Ok(text.as_str()), "{}", file.display());
+            }
+        }
+        assert!(offering >= 6, "{offering}");
     }
 
     #[test]
@@ -548,8 +569,8 @@ mod tests {
     }
 
     #[test]
-    fn a_file_on_which_the_fluent_crates_panic_says_nothing() {
-        // A character cut apart, and a nested placeable after 100 others.
+    fn a_file_on_which_the_fluent_crates_panicked_says_nothing() {
+        // An escape cut short, and a nested placeable after 100 others.
         let short = "a = {\"\\u0\u{e9}\"}\n";
         let many = format!("big = {}\na = {{{{ big }}}}\n", "{\"x\"}\n ".repeat(100));
         for text in [short.to_owned(), many] {

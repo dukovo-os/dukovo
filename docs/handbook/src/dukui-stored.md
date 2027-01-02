@@ -9,7 +9,7 @@ Settings, results, a game under way: `#[derive(Stored)]` gives a type a file of
 its own in the app's data folder, and DukUI keeps it whole. This page is about
 values that the app reads and writes when it says so, with a window or in a
 terminal. For a model that DukUI reads at the start and writes after each
-change, all by itself, see [Settings in DukUI apps](dukui-settings.md).
+change, all by itself, see [Settings pages](dukui-settings.md).
 
 Its example counts the points of a card evening, in a window or as `tally 12`
 in a terminal. The whole of it is
@@ -104,10 +104,12 @@ have the turn: what was read before may be old. `Folder` does both in that
 order, and a preview shows the window of a folder that another program has with
 `Folder::held_by("terminal")`.
 
-A model of `App::stored` needs no turn. DukUI looks before each write, and when
-the person comes back to the app, whether another program wrote the file, and
-takes what is new in it. Of a field that both changed, the app's own value
-stays. After `Turn::take`, `cx.read_stored_again()` has it look at once.
+A model of `App::stored` needs no turn. DukUI looks as soon as the system says
+that the file changed, before each write, and when the person comes back to the
+app, and takes what is new in it. What the person changed in Settings is one
+such change ([Settings pages](dukui-settings.md)). Of a field that both changed,
+the app's own value stays. After `Turn::take`, `cx.read_stored_again()` has it
+look at once.
 
 ## Tests
 

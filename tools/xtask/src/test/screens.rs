@@ -324,7 +324,7 @@ impl Watch {
     /// the image has not the theme's family, as windowd does then.
     pub(super) fn of_desktop(vm: &Vm) -> Watch {
         let named = Source::built_in().fonts();
-        let letters: Box<dyn Letters> = match Fonts::load(vm.fonts(), &named) {
+        let letters: Box<dyn Letters> = match Fonts::load(&[vm.fonts().into()], &named) {
             Ok(fonts) => Box::new(fonts),
             Err(_) => Box::new(Fixed::new()),
         };
@@ -509,6 +509,7 @@ impl Watch {
                     kept: false,
                     // The test's own program has no launcher.
                     icon: None,
+                    tabs: None,
                 };
                 self.frame(screen, rect, shape, &look)?;
                 self.windows.insert(title.clone(), (*rect, *maximized));

@@ -16,6 +16,7 @@ accounts = { path = "../accounts" }
 aids = { path = "../aids" }
 display = { path = "../display" }
 file-work = { path = "../file-work" }
+font-index = { path = "../font-index" }
 input = { path = "../input" }
 keymap = { path = "../keymap" }
 # The person's own command as the window server gives it, in a sealed memory
@@ -41,3 +42,6 @@ workspace = true
 
 [dev-dependencies]
 png = "0.18"
+# The Text editor's checks, which src/settings/known.rs holds its schema of
+# session.toml to the reader with (design section 8).
+text-checks = { path = "../text/checks", features = ["testing"] }

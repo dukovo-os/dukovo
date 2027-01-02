@@ -186,6 +186,8 @@ pub enum Action {
     Play,
     /// Stop playing what it shows.
     Pause,
+    /// Show its data as a table, as a chart does.
+    ShowTable,
 }
 
 /// The named action that offers [`Action::Play`], which AccessKit has no
@@ -194,6 +196,16 @@ pub(crate) const PLAY_ID: &str = "dukui.image.play";
 
 /// The named action that offers [`Action::Pause`].
 pub(crate) const PAUSE_ID: &str = "dukui.image.pause";
+
+/// The named action that offers [`Action::ShowTable`].
+pub(crate) const TABLE_ID: &str = "dukui.chart.table";
+
+/// The named action of what zooms that offers [`Action::Increment`], which
+/// a reader offers without saying what it does.
+pub(crate) const CLOSER_ID: &str = "dukui.zoom.in";
+
+/// The named action of what zooms that offers [`Action::Decrement`].
+pub(crate) const FARTHER_ID: &str = "dukui.zoom.out";
 
 /// A state an element is in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -342,6 +354,8 @@ pub struct Node {
     /// Whether it is a list's row, which, read as one, is named by its
     /// first text and described by the rest of what it shows.
     row: bool,
+    /// Whether it stands in a line of text, and is as tall as the line.
+    in_line: bool,
     /// For a node with no description of its own: the words it is
     /// described by, which the adapter joins in the person's language.
     description_parts: Vec<Text>,
@@ -660,6 +674,18 @@ impl Node {
     /// it shows (section 13.1).
     pub(crate) fn set_row(&mut self) {
         self.row = true;
+    }
+
+    /// Says that it stands in a line of text, as a sign beside a line of
+    /// code: it is as tall as the line, however small that is for a finger,
+    /// and a command does what it does.
+    pub(crate) fn set_in_line(&mut self) {
+        self.in_line = true;
+    }
+
+    /// Whether it stands in a line of text.
+    pub(crate) fn is_in_line(&self) -> bool {
+        self.in_line
     }
 
     /// Whether it is a list's row.

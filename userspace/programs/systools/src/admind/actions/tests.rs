@@ -663,6 +663,7 @@ fn the_list_says_which_changes_compare_a_probe_and_which_always_changed() {
             "apps.unhold",
             "apps.remove",
             "apps.install",
+            "apps.revoke",
             "databases.add",
             "databases.allow",
             "databases.deny",

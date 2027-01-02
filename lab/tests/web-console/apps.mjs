@@ -31,7 +31,8 @@
 // Keep its data takes nginx away as a task, the page leaves its panel for the
 // list when the task is done, and apps.toml finds the data folder where it was.
 // An app that is not installed says so and leads back to the list. A reader
-// sees every fact and no button, is told who may change an app, and is refused
+// sees every fact and no button but the one that allows nginx's command for
+// themself, is told who may change an app, and is refused
 // when the route is asked. A phone at 390 by 844 shows the list, and an app
 // alone, with no sideways scroll and every control 44 px tall. Each look is the
 // console's own: dark, light, high contrast, forced colours and less motion,
@@ -79,7 +80,14 @@ const ROUTES = {
   tonightAll: "POST /api/1/apps/tonight",
   notTonight: "POST /api/1/apps/{id}/not-tonight",
   remove: "POST /api/1/apps/{id}/remove",
+  revoke: "POST /api/1/apps/{id}/revoke", // apps.revoke
+  revokeMachine: "POST /api/1/apps/{id}/revoke-machine", // apps.revoke-machine
 };
+
+// The question whether an app may have a permission, and its answer: routes
+// of a session alone, and no actions.
+const QUESTION = "POST /api/1/permissions/question";
+const ANSWER = "POST /api/1/permissions/answer";
 
 // What the hold is asked with, and what the page says of it.
 const REASON = "lab: the client needs this version";
@@ -155,6 +163,14 @@ const rowOf = (page, id) => page.locator(".apps-list tbody tr").filter({ has: pa
 
 /** What the key in hand does, by its `data-action`: the panel's buttons say what they do. */
 const focusedAction = (page) => page.evaluate(() => document.activeElement?.getAttribute("data-action") ?? "");
+
+/** Waits until the keyboard is on the button that does `action`: the page puts it there a moment after the dialog is gone or the panel is drawn again. */
+async function keyboardOn(page, action, after) {
+  const there = await page
+    .waitForFunction((wanted) => document.activeElement?.getAttribute("data-action") === wanted, action, { timeout: 5_000 })
+    .then(() => true, () => false);
+  ensure(there, `the keyboard is on ${JSON.stringify(await focusedAction(page))} after ${after}`);
+}
 
 /** The panel's rows of facts, by their names: `{Service: "nginx · Running, starts at boot", ...}`; a fact that is not there is not a member. */
 const factsOf = (page) =>
@@ -270,12 +286,18 @@ async function factsAsAnswered(t, page, info) {
     ensure(facts["Runs as"] === runsAs, `${where} says ${JSON.stringify(facts["Runs as"])} of the account, not ${runsAs}`);
   }
 
-  // May use: a line for each permission, then what is left out.
+  // May use: a line for each permission, then what is left out. Commands that
+  // run with a person's access reach everything, so nothing is left out then.
   const wordsOf = (permission) => (isText(permission?.lets) ? permission.lets : isText(permission?.name) ? permission.name : null);
   const may = (info.permissions ?? []).filter((permission) => wordsOf(permission) !== null);
   const lines = (facts["May use"] ?? "").split("\n").map((line) => line.trim()).filter(Boolean);
-  ensure(lines.length === may.length + 1 && lines.at(-1) === (may.length > 0 ? "nothing else" : "nothing"), `${where} lists what it may use as ${JSON.stringify(lines)}`);
-  may.forEach((permission, at) => ensure(lines[at].startsWith(wordsOf(permission)), `${where} does not say ${wordsOf(permission)} first`));
+  if ((info.commands_with_your_access ?? []).length > 0) {
+    ensure(lines[0]?.startsWith("run with your access:") || lines.some((line) => /without a sandbox/i.test(line)), `${where} does not say that it runs with your access: ${JSON.stringify(lines)}`);
+    ensure(!lines.some((line) => line.startsWith("nothing")), `${where} says of an app that reaches everything ${JSON.stringify(lines)}`);
+  } else {
+    ensure(lines.length === may.length + 1 && lines.at(-1) === (may.length > 0 ? "nothing else" : "nothing"), `${where} lists what it may use as ${JSON.stringify(lines)}`);
+    may.forEach((permission, at) => ensure(lines[at].startsWith(wordsOf(permission)), `${where} does not say ${wordsOf(permission)} first`));
+  }
 
   // Provides and uses: a row when there is something, and none when there is not.
   for (const [name, key] of [["Provides", "provides"], ["Uses", "uses"]]) {
@@ -357,7 +379,7 @@ async function removeIsAsked(t, page, info) {
   await lookAll(t, page, "apps-remove");
   await cancelOf(dialog).click();
   await t.gone(dialog);
-  ensure((await focusedAction(page)) === "remove", `the keyboard is on ${JSON.stringify(await focusedAction(page))} after Cancel, not on Remove…`);
+  await keyboardOn(page, "remove", "Cancel, not on Remove…");
 }
 
 /** The data goes only when the app's name is typed: with none and with a wrong one, nothing is sent. */
@@ -410,7 +432,7 @@ async function holdAndRelease(t, page, info) {
   await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
   await t.gone(dialog);
   ensure((await readApp(page, info.id)).held !== true, `${info.id} was held by Cancel`);
-  ensure((await focusedAction(page)) === "hold", `the keyboard is on ${JSON.stringify(await focusedAction(page))} after Cancel, not on Hold`);
+  await keyboardOn(page, "hold", "Cancel, not on Hold");
 
   // The reason goes with the hold.
   dialog = await opensDialog(t, page, button(page, `Hold at ${info.version}`), title);
@@ -427,7 +449,7 @@ async function holdAndRelease(t, page, info) {
   ensure((await readApp(page, info.id)).held === true, `${info.id} is not held on the machine`);
   const listed = (await readApps(page)).find((bundle) => bundle.id === info.id);
   ensure(listed?.held_reason === REASON, `${ROUTES.list} says ${JSON.stringify(listed?.held_reason)} of why ${info.id} is held`);
-  ensure((await focusedAction(page)) === "hold", `the keyboard is on ${JSON.stringify(await focusedAction(page))} after Hold, not on the button that now releases`);
+  await keyboardOn(page, "hold", "Hold, not on the button that now releases");
   // The Hold row says since when, by whom and why.
   const facts = await factsOf(page);
   ensure(new RegExp(`^Held at ${info.version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} since .+ by \\S+: "${REASON}"$`).test(facts.Hold ?? ""), `the Hold row says ${JSON.stringify(facts.Hold)}`);
@@ -477,7 +499,7 @@ async function tonightAndNot(t, page, bundles) {
   await t.see(panel(page).getByText(/^Installs tonight, between /));
   await pressAndAnswer(t, page, button(page, "Not tonight"), pathOf(ROUTES.notTonight, info.id));
   await t.see(button(page, "Tonight"));
-  ensure((await focusedAction(page)) === "tonight", `the keyboard is on ${JSON.stringify(await focusedAction(page))} after Not tonight, not on Tonight`);
+  await keyboardOn(page, "tonight", "Not tonight, not on Tonight");
   const taken = (await readApps(page)).find((one) => one.id === info.id);
   ensure(taken.tonight == null, `${info.id} still installs tonight after Not tonight`);
   // Every update at once is the route of the Updates page's Install tonight.
@@ -518,6 +540,34 @@ async function notInstalled(t, page) {
 
 // --- The people and the phone ---
 
+/**
+ * A command-line tool's runs-with-your-access is allowed with the password,
+ * for the person and for the machine, and taken away again: the person's by
+ * apps.revoke and the machine's by apps.revoke-machine.
+ */
+async function permissions(t, page, info) {
+  ensure(info.commands_with_your_access.length > 0, `${info.id} has no command that runs with your access`);
+  const row = panel(page).locator('dt:text-is("Permissions") + dd');
+  for (const [whose, who, access, route] of [
+    ["mine", `You (${ADMIN})`, "your", ROUTES.revoke],
+    ["machine", "The machine (root)", "the machine's", ROUTES.revokeMachine],
+  ]) {
+    const allow = row.locator(`[data-action="allow-${whose}-runs-with-your-access"]`);
+    await allow.click();
+    const question = page.getByRole("dialog", { name: `Let ${info.name} run with ${access} access?`, exact: true });
+    await t.see(question.getByText(`(${info.id}) asks to:`, { exact: false }));
+    await lookAll(t, page, `apps-question-${whose}`);
+    await question.getByLabel("Your password, to show that it is you", { exact: true }).fill(PASSWORD);
+    await pressAndAnswer(t, page, question.getByRole("button", { name: "Allow", exact: true }), pathOf(ANSWER));
+    await t.gone(question);
+    await t.see(row.getByText(`${who}: allowed today`, { exact: false }));
+    await lookAll(t, page, `apps-allowed-${whose}`);
+    await pressAndAnswer(t, page, row.locator(`[data-action="take-${whose}-runs-with-your-access"]`), pathOf(route, info.id));
+    await t.see(row.getByText(`${who}: not allowed since`, { exact: false }));
+    await t.see(allow);
+  }
+}
+
 /** An administrator: the list, the facts of two apps, Remove… asked of a locked console, Hold and Release, the name typed for the data, and nginx removed with its data kept. */
 async function administrator(t) {
   const a = await signedIn(t, ADMIN);
@@ -549,6 +599,8 @@ async function administrator(t) {
   const settingsOfPython = await panel(page).getByRole("link", { name: "Settings…", exact: true }).count();
   ensure(settingsOfPython === (python.service_list.length > 0 ? 1 : 0), `${PYTHON} has ${python.service_list.length} services and ${settingsOfPython} Settings…`);
   await lookAll(t, page, "apps-plain");
+  await permissions(t, page, python);
+  await openApp(t, page, PYTHON);
   await purgeNeedsTheName(t, page, python);
 
   await openApp(t, page, NGINX);
@@ -565,13 +617,17 @@ async function administrator(t) {
     routeFor(ROUTES.hold, NGINX),
     routeFor(ROUTES.unhold, NGINX),
     routeFor(ROUTES.remove, NGINX),
+    QUESTION,
+    ANSWER,
+    routeFor(ROUTES.revoke, PYTHON),
+    routeFor(ROUTES.revokeMachine, PYTHON),
     ...asked,
   ]);
   await signOut(t, page);
   await page.context().close();
 }
 
-/** A reader sees the list and every fact of an app and no button, is told who may change it, and is refused when the route is asked. */
+/** A reader sees the list and every fact of an app and no button but the one for their own permission, is told who may change it, and is refused when the route is asked. */
 async function reader(t) {
   const { page } = await signedIn(t, READER);
   const bundles = await openList(t, page);
@@ -580,8 +636,10 @@ async function reader(t) {
   const info = await openApp(t, page, NGINX);
   await factsAsAnswered(t, page, info);
   await t.see(panel(page).getByText(READER_LINE, { exact: true }));
-  const controls = await panel(page).locator("button, a.btn").count();
-  ensure(controls === 0, `a reader's page of ${NGINX} has ${controls} buttons`);
+  // Their own answer to nginx's command is theirs to give, and the folders
+  // that only its service reads are no question of theirs.
+  const controls = await panel(page).locator("button, a.btn").evaluateAll((all) => all.map((one) => one.dataset.action ?? one.textContent));
+  ensure(String(controls) === "allow-mine-runs-with-your-access", `a reader's page of ${NGINX} has the buttons ${JSON.stringify(controls)}`);
   mustBe(await fetchAsPage(page, "POST", pathOf(ROUTES.hold, NGINX), {}), 403, "ADM-122", "a reader's hold of nginx");
   mustBe(await fetchAsPage(page, "POST", pathOf(ROUTES.remove, NGINX), { data: "keep" }), 403, "ADM-122", "a reader's removal of nginx");
   await lookAll(t, page, "apps-reader");

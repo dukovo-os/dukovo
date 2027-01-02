@@ -45,6 +45,7 @@ use dukui_platform::{
 };
 use dukui_render::scene::Scene;
 
+use crate::Verified;
 use crate::app::{Begin, Folders};
 use crate::document::Keep;
 use crate::feedback::{Feedback, Haptic, Sound};
@@ -57,7 +58,7 @@ use crate::render::Record;
 use crate::rng::Rng;
 use crate::style::Scheme;
 use crate::system::Feature;
-use crate::time::{HourCycle, TimeZone, settings};
+use crate::time::{HourCycle, Measurement, Temperature, TimeZone, settings};
 use crate::window_tree::env::Shared;
 use crate::{App, Commands, Component, DateTime};
 #[cfg(any(test, feature = "unstable-dynamic"))]
@@ -67,7 +68,9 @@ use crate::{
     dynamic::{self, SendError},
     ids::Address,
 };
+use dukui_platform::VerifyResult;
 
+use super::capture::Captures;
 use super::documents::TestVersions;
 use super::service::Stand;
 use super::{Direction, KeyboardLayout, SEED, TestFolder, fixed_clock};
@@ -173,6 +176,8 @@ pub struct TestApp {
     pub(super) asked: Option<Request>,
     /// The keys of the streams the test drives, until the app starts.
     pub(super) streams: Vec<crate::key::ElementKey>,
+    /// The administrator's work there is, until the app starts.
+    pub(super) work: Vec<crate::AdministratorsWork>,
     pub(super) engine: Option<Engine>,
     /// The test's clock, which `cx.now()` reads.
     pub(super) clock: Rc<Cell<DateTime>>,
@@ -185,6 +190,8 @@ pub struct TestApp {
     pub(super) direction: Option<Direction>,
     /// The window's size in points.
     pub(super) size: (u32, u32),
+    /// Whether the test said the size before the window opened.
+    sized: bool,
     workers: Option<usize>,
     /// How long `settle` waits for the app's tasks.
     pub(super) settle_most: Duration,
@@ -228,13 +235,15 @@ impl Engine {
 /// The running app.
 pub(super) struct Engine {
     pub(super) host: AppHost<Headless>,
+    /// What the app captures of the screen.
+    pub(super) captures: Captures,
     /// How far the frames' clock is ahead of the monotonic clock.
     ahead: u64,
     /// The frames' clock as the app started, which the times of the person's
     /// input are counted from.
     began: u64,
     /// How far the test has moved this app's clock since then.
-    advanced: u64,
+    pub(super) advanced: u64,
     /// The scene of the last frame built, by which a new one is counted.
     seen: Option<Arc<Scene>>,
     /// The refresh at which the screen last showed what it was handed.
@@ -266,6 +275,7 @@ impl TestApp {
             goes_on: GoesOn::InTest,
             asked: None,
             streams: Vec::new(),
+            work: Vec::new(),
             engine: None,
             data: TestFolder::new(Rc::clone(&clock)),
             versions: Arc::new(TestVersions::new(clock.get())),
@@ -273,6 +283,7 @@ impl TestApp {
             look: Look { text_size: 100, ..Look::default() },
             direction: None,
             size: DEFAULT_SIZE,
+            sized: false,
             workers: None,
             settle_most: SETTLE_MOST,
             idle: None,
@@ -315,6 +326,39 @@ impl TestApp {
     pub fn frames(mut self) -> TestApp {
         self.real_frames = true;
         self
+    }
+
+    /// The `cx.verify_person` requests that wait, each with the reason the
+    /// prompt shows and the milliseconds a yes may be old.
+    pub fn verifications(&mut self) -> Vec<(String, u32)> {
+        let waiting = self.engine_mut().host.platform_mut().verifications();
+        waiting.iter().map(|(_, _, why, within)| (why.clone(), *within)).collect()
+    }
+
+    /// Answers the oldest `cx.verify_person` that waits, as the person at
+    /// the system's prompt does.
+    ///
+    /// # Panics
+    ///
+    /// If the app asked nothing.
+    #[track_caller]
+    #[allow(clippy::needless_pass_by_value, reason = "the design passes the answer itself")]
+    pub fn answer_verify(&mut self, said: Verified) {
+        let result = match said {
+            Verified::Yes => VerifyResult::Yes,
+            Verified::Canceled => VerifyResult::Canceled,
+            Verified::Unavailable(_) => VerifyResult::Unavailable(String::new()),
+        };
+        let platform = self.engine_mut().host.platform_mut();
+        let id = platform.take_verification().expect("the app asked to confirm nothing");
+        if matches!(said, Verified::Unavailable(_)) {
+            // The window server tells a reason as words of its own, and a
+            // test's reason reaches the app as the test made it.
+            self.engine_mut().host.runtime_mut().verified(id, said);
+        } else {
+            platform.push(Event::Verified { id, result });
+        }
+        self.settle();
     }
 
     /// Runs the app until nothing is left to do: the commands its input
@@ -403,12 +447,18 @@ impl TestApp {
             if engine.host.runtime().has_input() {
                 continue;
             }
-            let tasks = engine.host.tasks_left().saturating_sub(idle);
+            engine.host.runtime_mut().lock_dropped_page();
+            // A task that waits for the test's administrator has done its part.
+            let waits = engine.host.runtime().asks_awaited();
+            let left = engine.host.tasks_left();
+            let tasks = left.saturating_sub(idle + waits);
             if tasks == 0 && engine.host.runtime().has_arrivals() {
                 continue;
             }
-            if tasks == 0 {
-                if self.pass_to_call() {
+            // One that was canceled and waited for the page to be locked lets
+            // go of that on another thread.
+            if tasks == 0 && (waits <= left || Instant::now() >= deadline) {
+                if self.pass_to_call() || self.restore_captures() {
                     continue;
                 }
                 self.check_chains();
@@ -532,6 +582,21 @@ impl TestApp {
         self.settle_if_started();
     }
 
+    /// Sets the units the person measures in and reads temperatures in, which
+    /// `format::measure` follows, and has every view built again.
+    pub fn set_units(&mut self, measurement: Measurement, temperature: Temperature) {
+        settings::set_units_for_test(measurement, temperature);
+        self.settle_if_started();
+    }
+
+    /// Sets whether the person counts sizes of data in steps of 1,024, which
+    /// `format::bytes` and `format::file_size` follow, and has every view
+    /// built again.
+    pub fn set_binary_sizes(&mut self, binary: bool) {
+        settings::set_binary_sizes_for_test(binary);
+        self.settle_if_started();
+    }
+
     /// Moves the test's clock on by `by`, and with it the time the next
     /// input comes at and every wait of the app's, such as the one for a
     /// save, so a test sets two clicks apart, and the animation clock, so
@@ -549,6 +614,7 @@ impl TestApp {
     /// When the clock would pass the last instant it can hold, or stops
     /// more than 100,000 times.
     pub fn advance(&mut self, by: Duration) {
+        self.move_captures();
         let end = self.clock.get().checked_add(by);
         let end = end.expect("the test's clock moves on within the instants it holds");
         for _ in 0..STOPS_MOST {
@@ -659,12 +725,33 @@ impl TestApp {
     /// Has the person ask for `factor` times the time DukUI gives what goes
     /// by itself (`system::accessibility().timeout(..)`); 1 is no asking.
     pub fn set_more_time(&mut self, factor: f64) {
-        crate::system::set_more_time(factor);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a percent")]
+        let percent = (factor * 100.0).round() as u32;
+        self.look.reading_time = percent;
+        self.apply_look();
+    }
+
+    /// Has Left and Right move the text cursor through the text's order,
+    /// as the person may choose, or the way the arrow points.
+    pub fn set_logical_cursor(&mut self, logical: bool) {
+        self.look.logical_cursor = logical;
+        self.apply_look();
     }
 
     /// Sets the person's text size, in percent: 100, 125, 150 or 200.
     pub fn set_text_size(&mut self, percent: u32) {
         self.look.text_size = percent;
+        self.apply_look();
+    }
+
+    /// Has the person give the command `command`, by its ID, the keys
+    /// `keys` in place of the ones it has, or none for an empty list, as
+    /// Settings does (dukovo-look(7)). A key the desktop has never comes:
+    /// the window server passes it over.
+    pub fn set_command_keys(&mut self, command: &str, keys: &[&str]) {
+        self.look.app_keys.retain(|(id, _)| id != command);
+        let keys = keys.iter().map(|key| (*key).to_owned()).collect();
+        self.look.app_keys.push((command.to_owned(), keys));
         self.apply_look();
     }
 
@@ -686,7 +773,25 @@ impl TestApp {
     /// Has the window server make the window `width` by `height` points.
     pub fn resize(&mut self, width: u32, height: u32) {
         self.size = (width, height);
+        self.sized = self.engine.is_none();
         self.apply_look();
+    }
+
+    /// Has the keyboard on the screen cover `height` points at the foot of
+    /// the window, or leave it with 0, as the window server says it.
+    pub fn set_keyboard_inset(&mut self, height: u32) {
+        let (width, full) = self.size;
+        let engine = self.engine_mut();
+        let window = engine.window();
+        let height = height.min(full);
+        let area = if height == 0 {
+            Area::default()
+        } else {
+            let y = i32::try_from(full - height).unwrap_or(i32::MAX);
+            Area { x: 0, y, width, height }
+        };
+        engine.host.platform_mut().push(Event::Covered { window, area });
+        self.settle();
     }
 
     /// Has the screen the window is on be `width` by `height` points, with
@@ -853,6 +958,21 @@ impl TestApp {
         self.run_from(crate::Origin::Person, command);
     }
 
+    /// Runs `command` in `model`, as [`TestApp::run`] does in the app's one
+    /// model of a group: for a document, or for a model of which a window
+    /// has its own. A model that the test made before the app ran is the app's
+    /// from here on, with its `start` and its subscriptions.
+    ///
+    /// # Panics
+    ///
+    /// When the value the command carries is outside its `range`, and when
+    /// `command_state` refuses it, naming the reason.
+    pub fn run_in<M: crate::Model>(&mut self, model: &crate::Shared<M>, command: M::Command) {
+        self.start();
+        self.engine_mut().host.runtime_mut().has_model(&model.untyped());
+        self.run_at(Address::Model(model.id()), crate::Origin::Person, command);
+    }
+
     /// As [`TestApp::run`], for a command that the app sends by itself, as
     /// when another program told it something: a panel that opens from it is
     /// not given the keyboard.
@@ -863,6 +983,23 @@ impl TestApp {
     #[cfg(any(test, feature = "shell"))]
     pub fn run_unasked<C: Commands>(&mut self, command: C) {
         self.run_from(crate::Origin::App, command);
+    }
+
+    /// Runs the standard command `standard` as the person does from a menu:
+    /// what is nearest the focus and handles it runs it, or DukUI does for
+    /// its own, as those of the Window group.
+    ///
+    /// # Panics
+    ///
+    /// When nothing in the window handles it, and when it cannot run now,
+    /// naming the reason.
+    pub fn run_standard(&mut self, standard: crate::Standard) {
+        self.start();
+        self.show();
+        if let Err(why) = self.engine_mut().host.run_standard(standard) {
+            panic!("{} does not run: {why}", Commands::id(&standard));
+        }
+        self.settle();
     }
 
     fn run_from<C: Commands>(&mut self, origin: crate::Origin, command: C) {
@@ -878,9 +1015,16 @@ impl TestApp {
                 std::any::type_name::<C>()
             );
         };
+        self.run_at(to, origin, command);
+    }
+
+    /// Runs `command` in `to` as `origin` sends it.
+    fn run_at<C: Commands>(&mut self, to: Address, origin: crate::Origin, command: C) {
         assert!(command.in_range(), "{}", super::out_of_range(command.id()));
+        let engine = self.engine_mut();
         let attributes = command.attributes();
         if !attributes.internal {
+            let runtime = engine.host.runtime_mut();
             let state =
                 runtime.state_at(to, &command).unwrap_or_else(crate::CommandState::available);
             if !state.is_available() {
@@ -994,6 +1138,8 @@ impl TestApp {
             desk.keep_by(Some(Arc::clone(&self.versions) as Arc<dyn Keep>));
         }
         runtime.use_test_permissions();
+        runtime.asks_for_test = Some(Vec::new());
+        runtime.work_for_test = std::mem::take(&mut self.work);
         runtime.look_by_hand();
         for key in self.streams.drain(..) {
             runtime.stand_in(key);
@@ -1038,7 +1184,7 @@ impl TestApp {
                 host.take_over(rehearsed, self.goes_on).map(|how| played = Some(how))
             }
             Some(windows) if panels.is_empty() => {
-                host.open_first(windows, self.asked.take().unwrap_or_default())
+                host.open_first(windows, self.asked.take().unwrap_or_default()).map(drop)
             }
             _ => {
                 host.start_motion_clock();
@@ -1059,6 +1205,7 @@ impl TestApp {
         self.stand.connect(host.play_service());
         self.engine = Some(Engine {
             host,
+            captures: Captures::default(),
             ahead: 0,
             began: frames_clock(),
             advanced: 0,
@@ -1069,6 +1216,10 @@ impl TestApp {
             recording: None,
             played,
         });
+        if self.sized {
+            // The window opened at the size that the app gives it.
+            self.give_look();
+        }
         self.show();
     }
 
@@ -1178,6 +1329,7 @@ impl TestApp {
             if engine.host.behind()
                 || engine.host.platform().has_said()
                 || engine.host.runtime().has_first_ticks()
+                || engine.host.has_widget_due()
             {
                 continue;
             }
@@ -1475,6 +1627,17 @@ impl TestWindow<'_> {
     pub fn is_above(&self) -> bool {
         let engine = self.app.engine();
         engine.host.platform().is_above(engine.window())
+    }
+
+    /// The windows that share its frame as tabs, in the order of their tabs,
+    /// each by the number [`TestApp::window`] has it by. A window with a
+    /// frame of its own gives itself alone.
+    #[must_use]
+    pub fn tabs(&self) -> Vec<usize> {
+        let engine = self.app.engine();
+        let windows = engine.host.windows();
+        let place = |id| windows.iter().position(|window| window.window() == id);
+        engine.host.platform().tabs(engine.window()).into_iter().filter_map(place).collect()
     }
 
     /// Whether a game's view in it holds the pointer

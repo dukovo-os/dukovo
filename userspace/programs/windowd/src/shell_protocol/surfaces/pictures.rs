@@ -52,7 +52,7 @@ pub struct Pictures {
 
 /// The box `place` as a rectangle, if anything can show in it: a surface
 /// is no larger than [`LENGTH_MOST`] and has nothing before its corner.
-fn box_of((x, y, width, height): Place) -> Option<Rectangle<i32, Logical>> {
+pub(super) fn box_of((x, y, width, height): Place) -> Option<Rectangle<i32, Logical>> {
     let most = LENGTH_MOST as i32;
     let length = |length: u32| (1..=LENGTH_MOST).contains(&length).then_some(length as i32);
     let size = (length(width)?, length(height)?);
@@ -79,7 +79,7 @@ impl Pictures {
     fn refresh(&mut self, windows: &Windows) {
         let there = |pictured: &Pictured| match &pictured.of {
             Of::Window(window) => windows.framed(window).is_some(),
-            Of::Desktop(_) => true,
+            Of::Desktop(_) | Of::Screen(_) => true,
         };
         self.pending.retain(there);
         self.now.retain(there);

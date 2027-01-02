@@ -76,11 +76,6 @@ pub fn allow(path: &str) -> Result<(), Text> {
     give().map_err(|why| t!("atlas-not-allowed-to-run", why = why.to_string()))
 }
 
-/// Opens the page `name` of the manual.
-pub fn manual(name: &str) -> Result<(), Text> {
-    terminal("/", &["man", name])
-}
-
 /// Starts `app`, or says how it is used if it has nothing to show.
 pub fn app(app: &Installed) -> Result<(), Text> {
     let name = Text::data(&app.name);
@@ -105,13 +100,6 @@ pub const STORAGE_PAGE: &str = "storage";
 
 /// The page of the settings that says whether files opened lately are listed.
 pub const SUPER_MENU_PAGE: &str = "super-menu";
-
-/// Opens the page `page` of the settings.
-pub fn settings(page: &str) -> Result<(), Text> {
-    let mut settings = Command::new("settings");
-    settings.arg(page);
-    start(settings, |why| t!("atlas-no-settings", why = why))
-}
 
 /// Starts the app of `start` with the files that docd handed it.
 pub fn open(app: &Start) -> Result<(), Text> {

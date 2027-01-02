@@ -10,14 +10,16 @@
 //! are hearing the person's look (`dukovo_look_v1`, ADR 1024) and when
 //! a window's frames must arrive (`dukovo_frame_clock_v1`, ADR 1078),
 //! proposing shortcuts that work from anywhere
-//! (`dukovo_global_shortcuts_v1`, ADR 1087), a terminal's word of the
-//! shell each Enter went to (`dukovo_typed_v1`), hearing of the
+//! (`dukovo_global_shortcuts_v1`, ADR 1087), the permissions an app asks
+//! for while it runs (`dukovo_permissions_v1`, ADR 1270), a terminal's
+//! word of the shell each Enter went to (`dukovo_typed_v1`), hearing of the
 //! machine's power (`dukovo_power_v1`, ADR 1183), saying what a
 //! program's taskbar button shows (`dukovo_taskbar_v1`), having the
 //! screens show their numbers (`dukovo_screens_v1`), showing the window
-//! of another process (`dukovo_find_window_v1`, ADR 1239), and what a
+//! of another process (`dukovo_find_window_v1`, ADR 1239), what a
 //! window needs to know of a drag from another program
-//! (`dukovo_drag_v1`, ADR 1227).
+//! (`dukovo_drag_v1`, ADR 1227), and which windows go together as tabs
+//! (`dukovo_tabs_v1`).
 //! actionsd's side of `dukovo_consent_v1` (ADR 1048) is in
 //! `client/consent.rs`, with an app's of `dukovo_app_actions_v1`,
 //! desktopd's side of `dukovo_shell_v1` (ADR 1202) in `client/shell.rs`,
@@ -49,35 +51,42 @@ use crate::reader::{self, HELD_SHIFT, HOW_AFTER, HOW_NOW, Kind, Typed, event, re
 use crate::session;
 use crate::title_bar::{self, Mode, Scheme, bar};
 
+mod capture;
 mod consent;
 mod drag;
 mod find_window;
 mod global_shortcuts;
 mod held_key;
+mod permissions;
 mod power;
 mod screens;
 mod session_object;
 mod shell;
+mod tabs;
 mod taskbar;
 mod test_input;
 mod typed;
 
+pub use capture::{Capture, Captures, Frame as CaptureFrame, PickedColor, Told as CaptureTold};
 pub use consent::{AppActions, Card as ConsentCard, CardTold, Consent, Told as ConsentTold};
 pub use drag::{Drag, Told as DragTold};
 pub use find_window::{FindWindow, Found};
 pub use global_shortcuts::{GlobalShortcuts, Told as ShortcutTold};
 pub use held_key::HeldKey;
+pub use permissions::{Permissions, Told as PermissionTold};
 pub use power::{Power, Told as PowerTold};
 pub use screens::ScreenNumbers;
 pub use session_object::{Session, Told as SessionTold};
 pub use shell::{
-    Area as ShellArea, AreaTold as ShellAreaTold, Caret as ShellCaret, Copy as ShellCopy,
-    Desktops as ShellDesktops, IconWanted, Keys as ShellKeys, Lies, List as ShellList,
-    Picture as Wallpaper, PictureOf, Pictured, Pressed as ShellPressed, Run as ShellRun,
-    Scene as ShellScene, SceneTold, Session as ShellSession, Shell, Surface as ShellSurface,
-    SurfaceAcks, SurfaceTold, Target as SceneTarget, Told as ShellTold, Window as ShellWindow,
-    Windows as ShellWindows,
+    Area as ShellArea, AreaTold as ShellAreaTold, Boxed, Capturing as ShellCapturing,
+    Caret as ShellCaret, Copy as ShellCopy, Desktops as ShellDesktops, IconWanted,
+    Keys as ShellKeys, Lies, List as ShellList, Picture as Wallpaper, PictureOf, Pictured,
+    Pressed as ShellPressed, Run as ShellRun, Scene as ShellScene, SceneTold, Sees as ShellSees,
+    Session as ShellSession, Shell, ShotChoice, ShotChoices, ShotTaken, Shots as ShellShots,
+    ShotsTold, Surface as ShellSurface, SurfaceAcks, SurfaceTold, Target as SceneTarget,
+    Told as ShellTold, Window as ShellWindow, Windows as ShellWindows,
 };
+pub use tabs::{Among, Tabs, Told as TabsTold};
 pub use taskbar::Taskbar;
 pub use test_input::{FramesSaid, TestInput, TextInputSaid, TreeSaid, WindowSaid, WindowsSaid};
 pub use typed::TypedEnter;
@@ -117,6 +126,33 @@ impl From<NotSent> for String {
         why.to_string()
     }
 }
+
+/// A connection that came with an event. Whoever hears of it first takes it.
+#[derive(Clone, Debug)]
+pub struct Connection(Arc<Mutex<Option<OwnedFd>>>);
+
+impl Connection {
+    /// The connection `given`, which goes with its event: one of its own
+    /// stays, unless this program has as many descriptors as it may.
+    fn of(given: &OwnedFd) -> Connection {
+        Connection(Arc::new(Mutex::new(given.try_clone().ok())))
+    }
+
+    /// The connection, if nobody took it.
+    #[must_use]
+    pub fn take(&self) -> Option<OwnedFd> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+}
+
+impl PartialEq for Connection {
+    /// Two are the same when they came with one event.
+    fn eq(&self, other: &Connection) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for Connection {}
 
 /// What the window server said of a window's title bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -164,6 +200,7 @@ struct Heard {
     tone: Option<ToneSaid>,
     above: Option<bool>,
     pressed: Option<TitlePressed>,
+    covered: Option<(i32, i32, i32, i32)>,
 }
 
 impl ObjectData for Hears {
@@ -208,6 +245,10 @@ impl ObjectData for Hears {
                     Argument::Int(height),
                 ],
             ) => heard.pressed = Some(TitlePressed { serial, at: (x, y, width, height) }),
+            (
+                bar::COVERED,
+                &[Argument::Int(x), Argument::Int(y), Argument::Int(width), Argument::Int(height)],
+            ) => heard.covered = Some((x, y, width, height)),
             _ => {}
         }
         None
@@ -357,6 +398,12 @@ impl TitleBar {
     /// The press on the title that came since this was last asked.
     pub fn take_pressed(&self) -> Option<TitlePressed> {
         self.hears.0.lock().unwrap_or_else(PoisonError::into_inner).pressed.take()
+    }
+
+    /// What the window server last said covers the window, from its
+    /// corner: nothing, from one that never said.
+    pub fn covered(&self) -> Option<(i32, i32, i32, i32)> {
+        self.hears.0.lock().unwrap_or_else(PoisonError::into_inner).covered
     }
 
     /// Names the part of the bar the program draws, from the corner of
@@ -1038,6 +1085,10 @@ pub struct LookSaid {
     pub text_size: u32,
     /// What is reduced: the bits of [`look::reduce`].
     pub reduce: u32,
+    /// The percent of its usual time that what goes away by itself stays.
+    pub reading_time: u32,
+    /// Whether Left and Right move the cursor through the text's order.
+    pub logical_cursor: bool,
     /// How frames are drawn.
     pub renderer: Renderer,
     /// The desktop style's name.
@@ -1054,6 +1105,8 @@ pub struct LookSaid {
     pub tokens_size: Option<u32>,
     /// The last order said for each `wl_output`, by the object's ID.
     pub subpixels: Vec<(ObjectId, Subpixel)>,
+    /// How many bytes the file of the app's keys has, if one came.
+    pub app_keys_size: Option<u32>,
     /// How many batches of events ended in `done`.
     pub batches: u32,
 }
@@ -1065,6 +1118,8 @@ impl Default for LookSaid {
             window_color: WindowColor::default(),
             text_size: 100,
             reduce: 0,
+            reading_time: 100,
+            logical_cursor: false,
             renderer: Renderer::Glass,
             desktop_style: String::new(),
             languages: Vec::new(),
@@ -1073,6 +1128,7 @@ impl Default for LookSaid {
             temperature: Temperature::Celsius,
             tokens_size: None,
             subpixels: Vec::new(),
+            app_keys_size: None,
             batches: 0,
         }
     }
@@ -1086,12 +1142,15 @@ enum Change {
     WindowColor(WindowColor),
     TextSize(u32),
     Reduce(u32),
+    ReadingTime(u32),
+    CursorMovement(u32),
     Renderer(Renderer),
     DesktopStyle(String),
     Languages(Vec<String>),
     Formats(String),
     Units(Measurement, Temperature),
     Subpixel(ObjectId, Subpixel),
+    AppKeys(OwnedFd, u32),
 }
 
 /// What the look object heard, behind a lock for the program to look
@@ -1104,6 +1163,7 @@ struct Sees(Mutex<Seen>);
 struct Seen {
     said: LookSaid,
     file: Option<OwnedFd>,
+    keys: Option<OwnedFd>,
     batch: Vec<Change>,
 }
 
@@ -1116,10 +1176,16 @@ impl Seen {
                     self.said.tokens_size = Some(size);
                     self.file = Some(file);
                 }
+                Change::AppKeys(file, size) => {
+                    self.said.app_keys_size = Some(size);
+                    self.keys = Some(file);
+                }
                 Change::Scheme(scheme) => self.said.scheme = scheme,
                 Change::WindowColor(color) => self.said.window_color = color,
                 Change::TextSize(percent) => self.said.text_size = percent,
                 Change::Reduce(bits) => self.said.reduce = bits,
+                Change::ReadingTime(percent) => self.said.reading_time = percent,
+                Change::CursorMovement(logical) => self.said.logical_cursor = logical != 0,
                 Change::Renderer(renderer) => self.said.renderer = renderer,
                 Change::DesktopStyle(style) => self.said.desktop_style = style,
                 Change::Languages(tags) => self.said.languages = tags,
@@ -1154,6 +1220,13 @@ impl ObjectData for Sees {
                     _ => None,
                 }
             }
+            (look::object::APP_KEYS, [_, Argument::Uint(size)]) if *size <= TOKENS_MOST => {
+                let size = *size;
+                match event.args.swap_remove(0) {
+                    Argument::Fd(file) => Some(Change::AppKeys(file, size)),
+                    _ => None,
+                }
+            }
             (look::object::SCHEME, [Argument::Uint(scheme)]) => {
                 Some(Change::Scheme(look::Scheme::of(*scheme)))
             }
@@ -1169,6 +1242,12 @@ impl ObjectData for Sees {
                 Some(Change::TextSize(*percent))
             }
             (look::object::REDUCE, [Argument::Uint(bits)]) => Some(Change::Reduce(*bits)),
+            (look::object::READING_TIME, [Argument::Uint(percent)]) => {
+                Some(Change::ReadingTime(*percent))
+            }
+            (look::object::CURSOR_MOVEMENT, [Argument::Uint(logical)]) => {
+                Some(Change::CursorMovement(*logical))
+            }
             (look::object::RENDERER, [Argument::Uint(renderer)]) => {
                 Some(Change::Renderer(Renderer::of(*renderer)))
             }
@@ -1265,6 +1344,25 @@ impl Look {
     pub fn tokens(&self) -> io::Result<Option<Vec<u8>>> {
         let seen = self.sees.0.lock().unwrap_or_else(PoisonError::into_inner);
         let (Some(file), Some(size)) = (&seen.file, seen.said.tokens_size) else {
+            return Ok(None);
+        };
+        let file = File::from(file.try_clone()?);
+        let mut bytes = vec![0; size as usize];
+        file.read_exact_at(&mut bytes, 0)?;
+        Ok(Some(bytes))
+    }
+
+    /// The file of the app's keys the window server last sent, as of the
+    /// last `done`, in the form dukovo-look(7) describes. `None` before one
+    /// came.
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be read, or has fewer bytes than the event
+    /// said.
+    pub fn app_keys(&self) -> io::Result<Option<Vec<u8>>> {
+        let seen = self.sees.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (Some(file), Some(size)) = (&seen.keys, seen.said.app_keys_size) else {
             return Ok(None);
         };
         let file = File::from(file.try_clone()?);

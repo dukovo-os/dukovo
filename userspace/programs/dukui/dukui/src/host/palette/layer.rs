@@ -34,6 +34,7 @@ use crate::widget::{
     UpdateCx,
 };
 use crate::window_tree::env::Direction;
+use crate::window_tree::floating::paint_shadow;
 
 /// The widest the dialog is, in logical pixels.
 const DIALOG_WIDTH: f64 = 560.0;
@@ -101,7 +102,7 @@ pub(super) enum Piece {
     /// nothing is.
     Field { name: String, query: String, placeholder: String },
     /// The entries' list.
-    List,
+    List(Text),
     /// One command.
     Entry(Entry),
     /// The title of a group of entries.
@@ -136,7 +137,10 @@ pub(in crate::host) fn field(name: String, query: String, placeholder: String) -
 /// child's first child, which the surface gives the focus; the list's
 /// children are `rows`.
 pub(super) fn overlay(window: f64, dialog: String, field: Piece, rows: Vec<Piece>) -> Rc<Node> {
-    let list = node(Piece::List, rows.into_iter().map(|row| node(row, Vec::new())).collect());
+    let list = node(
+        Piece::List(Text::message("dukui-palette-results")),
+        rows.into_iter().map(|row| node(row, Vec::new())).collect(),
+    );
     let dialog = node(Piece::Dialog(dialog), vec![node(field, Vec::new()), list]);
     node(Piece::Sheet { width: width(window) }, vec![dialog]).into_element().node
 }
@@ -302,7 +306,7 @@ impl AnyWidget for PieceWidget {
         match self.piece.clone() {
             Piece::Sheet { width } => lay_out_sheet(cx, room, width),
             Piece::Dialog(_) => column(cx, room, PADDING, PADDING),
-            Piece::List => column(cx, room, 0.0, 2.0),
+            Piece::List(_) => column(cx, room, 0.0, 2.0),
             Piece::Field { query, placeholder, .. } => {
                 let words = if query.is_empty() { &placeholder } else { &query };
                 let width = (room.max.width - 2.0 * ENTRY_ACROSS - CARET).max(0.0);
@@ -334,6 +338,7 @@ impl AnyWidget for PieceWidget {
             Piece::Sheet { .. } => cx.paint_children(painter),
             Piece::Dialog(_) => {
                 let shape = RoundedRect::new(bounds, RADIUS);
+                paint_shadow(cx, painter, bounds, RADIUS);
                 painter.fill(&shape, cx.color(Token::Area));
                 painter.stroke(
                     &RoundedRect::new(bounds.inset(0.5), RADIUS),
@@ -342,7 +347,7 @@ impl AnyWidget for PieceWidget {
                 );
                 cx.paint_children(painter);
             }
-            Piece::List | Piece::Empty(_) | Piece::Group(_) => {
+            Piece::List(_) | Piece::Empty(_) | Piece::Group(_) => {
                 self.paint_plain(cx, painter, bounds);
             }
             Piece::Field { query, .. } => self.paint_field(cx, painter, bounds, query.is_empty()),
@@ -368,7 +373,10 @@ impl AnyWidget for PieceWidget {
                 node.set_role(Role::Dialog);
                 node.set_name(Text::data(name));
             }
-            Piece::List => node.set_role(Role::List),
+            Piece::List(name) => {
+                node.set_role(Role::List);
+                node.set_name(name.clone());
+            }
             Piece::Field { name, query, .. } => {
                 node.set_role(Role::SearchField);
                 node.set_name(Text::data(name));

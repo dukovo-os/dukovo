@@ -3,11 +3,14 @@
 
 //! The Sliders page.
 
+use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use dukui::prelude::*;
 use dukui::style::NamedColor;
 use dukui::{CanvasCx, progress};
+
+use crate::code::LookCommand;
 
 use super::{beside, shown};
 
@@ -15,6 +18,8 @@ pub struct Sliders {
     level: u32,
     /// The size that the slider with a mark sets.
     size: u32,
+    /// The years the range slider keeps.
+    years: RangeInclusive<u32>,
 }
 
 /// The size the marked slider is built with.
@@ -39,16 +44,19 @@ fn draw_chapters(painter: &mut Painter<'_>, cx: &CanvasCx<'_, '_>) {
 
 impl Default for Sliders {
     fn default() -> Sliders {
-        Sliders { level: 40, size: BUILT }
+        Sliders { level: 40, size: BUILT, years: 2014..=2022 }
     }
 }
 
 #[derive(Commands)]
+#[commands(uses(LookCommand))]
 pub enum SlidersCommand {
     /// Sets the level the slider, meter and bar show.
     Level(u32),
     /// Sets the size, which has a mark where it is built.
     Size(u32),
+    /// Keeps the years between two thumbs.
+    Years(RangeInclusive<u32>),
     /// Shows an unavailable slider.
     Locked(u32),
 }
@@ -88,6 +96,17 @@ impl Component for Sliders {
                     .track_drawn(&(), draw_chapters)
             ),
             shown(
+                t!("caption-range"),
+                range_slider(self.years.clone(), SlidersCommand::Years)
+                    .range(2010..=2026)
+                    .gap(1)
+                    .ends(t!("sliders-first-year"), t!("sliders-last-year"))
+            ),
+            shown(
+                t!("caption-slider-field"),
+                slider(self.level, SlidersCommand::Level).range(0..=100).field()
+            ),
+            shown(
                 t!("caption-meter"),
                 meter(f64::from(self.level), 0.0..=100.0)
                     .high(80.0)
@@ -118,6 +137,7 @@ impl Component for Sliders {
         match command {
             SlidersCommand::Level(level) => self.level = level,
             SlidersCommand::Size(size) => self.size = size,
+            SlidersCommand::Years(years) => self.years = years,
             SlidersCommand::Locked(_) => {}
         }
     }

@@ -33,8 +33,8 @@ pub const NEW: Command = Command {
     brief: "write a project that runs",
     help: "Writes a project in the folder NAME, which builds, runs and passes its test.\n\
            With no --kind it is an app with a window. --from begins with a sample:\n\
-           clock, comet, counter, hello-http, markdown, notes, pictures, preferences,\n\
-           tasks or wordcount. `dukovo new --list` says what each is.",
+           clock, comet, counter, greenhouse, hello-http, markdown, notes, pictures,\n\
+           preferences, tasks or wordcount. `dukovo new --list` says what each is.",
     flags: &[
         KIND,
         flag("from", Some("SAMPLE"), "begin with a copy of a sample"),
@@ -276,13 +276,17 @@ const NEXT_COLUMN: usize = 25;
 
 fn ending(say: Say, asked: &Asked, files: &[(String, String)]) -> String {
     let (name, kind) = (&asked.words.name, asked.kind);
-    if kind == Kind::Game && asked.from.is_none() {
-        return game_ending(say, name);
+    if asked.from.is_none() {
+        match kind {
+            Kind::Tool => return whole_ending(say, name, &TOOL),
+            Kind::Game => return whole_ending(say, name, &GAME),
+            _ => {}
+        }
     }
     let run_line = templates::run_line(kind, asked.from);
     let main = match kind {
-        // A game ends with words of its own, above.
-        Kind::App | Kind::Game => "the app, and its first test",
+        // A new tool and a new game end with words of their own, above.
+        Kind::App | Kind::Tool | Kind::Game => "the app, and its first test",
         Kind::Command => "the command, and its tests",
         Kind::Service => "the service, and its tests",
         Kind::Files => "",
@@ -313,21 +317,46 @@ fn ending(say: Say, asked: &Asked, files: &[(String, String)]) -> String {
     text
 }
 
-/// The lines that end `new --kind game`: how the game is cut, and the one
-/// line that plays it.
-fn game_ending(say: Say, name: &str) -> String {
-    let made = say.tone(Tone::Good, &format!("Made {name}"));
-    let mut text = format!("\n{made}, a game in a window.\n");
-    for (file, what) in [
+/// What `new` says of a program that is whole from the start: what it is,
+/// how it is cut, and what to type next.
+struct Whole {
+    what: &'static str,
+    parts: &'static [(&'static str, &'static str)],
+    next: &'static str,
+}
+
+const TOOL: Whole = Whole {
+    what: "a tool with pages beside a list",
+    parts: &[
+        ("src/house.rs", "what it is about: your own goes here"),
+        ("src/main.rs", "the window and its pages"),
+        ("src/prefs.rs", "the settings"),
+        ("previews/", "the made-up rows it shows"),
+        ("src/tests.rs", "presses the buttons, also as an AI client"),
+        ("bundle.toml", "its name, icon and permissions"),
+    ],
+    next: "dukovo preview",
+};
+
+const GAME: Whole = Whole {
+    what: "a game in a window",
+    parts: &[
         ("src/rules.rs", "what happens, with no window in it"),
         ("src/world.rs", "draws it, 60 times a second"),
         ("src/main.rs", "the home page, the strip, the commands"),
         ("src/tests.rs", "plays 1,000 games in a second"),
         ("bundle.toml", "needs: Show windows"),
-    ] {
+    ],
+    next: "dukovo run --watch",
+};
+
+fn whole_ending(say: Say, name: &str, whole: &Whole) -> String {
+    let made = say.tone(Tone::Good, &format!("Made {name}"));
+    let mut text = format!("\n{made}, {}.\n", whole.what);
+    for (file, what) in whole.parts {
         text.push_str(&format!("  {file:17}{what}\n"));
     }
-    text.push_str(&format!("\n  cd {name} && dukovo run --watch"));
+    text.push_str(&format!("\n  cd {name} && {}", whole.next));
     text
 }
 
@@ -358,7 +387,7 @@ mod tests {
     #[test]
     fn each_kind_of_project_is_written_whole() {
         let here = scratch("kinds");
-        let folders: Vec<Vec<String>> = ["app", "command", "service", "files", "game"]
+        let folders: Vec<Vec<String>> = ["app", "command", "service", "files", "tool"]
             .iter()
             .map(|kind| listing(&written(&here, &format!("new {kind}-one --kind {kind}"))))
             .collect();
@@ -441,6 +470,38 @@ mod tests {
         }
         assert!(!files.iter().any(|path| path.contains("comet")), "{files:?}");
         assert!(!main.contains("struct Comet") && !main.contains("enum Comet"), "{main}");
+    }
+
+    #[test]
+    fn the_help_names_every_sample() {
+        for sample in SAMPLES {
+            assert!(NEW.help.contains(sample.name), "{} is not in the help", sample.name);
+        }
+    }
+
+    #[test]
+    fn a_tool_is_written_with_its_rows_and_its_help_and_takes_its_name() {
+        let here = scratch("tool");
+        let folder = written(&here, "new my-tool --kind tool");
+        let files = listing(&folder);
+        let read = |path: &str| fs::read_to_string(folder.join(path)).unwrap();
+        let (main, bundle, words) =
+            (read("src/main.rs"), read("bundle.toml"), read("i18n/en-US/main.ftl"));
+        let said = ending(
+            Say::new(Form::Json, false),
+            &asked(&line("new my-tool --kind tool"), "1.0").unwrap(),
+            &[],
+        );
+        let _ = fs::remove_dir_all(&here);
+        assert!(main.contains("App::new(\"org.example.my-tool\")"), "{main}");
+        assert!(bundle.contains("name = \"My Tool\""), "{bundle}");
+        assert!(words.starts_with("app-name = My Tool\n"), "{words}");
+        for (path, _) in TOOL.parts {
+            assert!(files.iter().any(|known| known == path), "{path} is missing: {files:?}");
+        }
+        assert!(files.iter().any(|known| known == "help/en-US.md"), "{files:?}");
+        assert!(said.starts_with("\nMade my-tool, a tool with pages beside a list.\n"), "{said}");
+        assert!(said.ends_with("\n  cd my-tool && dukovo preview"), "{said}");
     }
 
     #[test]

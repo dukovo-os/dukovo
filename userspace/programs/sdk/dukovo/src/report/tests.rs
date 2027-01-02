@@ -70,7 +70,7 @@ fn the_report_is_the_drawing_s() {
              \"Reminds you of a note on its day.\"",
             "",
         ),
-        row("🟢", "Size", "6.1 MB, 300 kB more than on main", ""),
+        row("🟢", "Size", "6.1 MB, 300 KB more than on main", ""),
     ];
     assert_eq!(
         text,

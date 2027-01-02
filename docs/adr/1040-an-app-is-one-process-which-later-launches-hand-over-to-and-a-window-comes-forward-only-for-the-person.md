@@ -50,7 +50,9 @@ password.
   got what the person did in another way: its global shortcut, a drop, a
   close from the taskbar, an action of the screen reader. It works once, for 30
   seconds, and no longer after the person presses something in a third
-  program or goes to a window of one, as with Alt+Tab. An event from
+  program or goes to a window of one, as with Alt+Tab, whatever they press
+  then. A menu of the desktop's that they type in keeps the keyboard, and the
+  window has it once that is closed. An event from
   before they went is no reason for a new token: the window with a long
   copy's progress, which comes a moment after the paste, does not take the
   keyboard from the app they went to. A window shown with any other token opens behind the active one
@@ -64,7 +66,15 @@ password.
 
 - A stored file has one writer, and needs no lock of its own.
 - A link followed in one app opens in another in front, since the first
-  passes on the token of the press.
+  passes on the token of the press. An app in a sandbox passes it to docd(8),
+  and the desktop asks the window server what it is worth before it starts
+  the other app (`open_for`): only a token that was given to that very app
+  counts, so that no app opens windows in front with the press in another.
+- What the person starts in the desktop has a token as well, which the window
+  server makes for that press and hands down with the start (`launch`, `run`,
+  and `open_here` for what the desktop starts itself): the process that is
+  started may only hand over to the app that runs, whose window the press was
+  for. A terminal gets none, as all that is typed in it would find it.
 - A program can still open a new window in front by naming no token, as
   any Wayland program can. Taking that away waits until every toolkit in
   the catalog names one.

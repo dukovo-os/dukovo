@@ -24,13 +24,16 @@ use file_work::lines::grouped;
 use file_work::said::{Group, Why};
 use file_work::versions::is_store;
 use file_work::wire::BESIDE_MAX;
+use file_work::write::Saving;
 use file_work::{is_in, join, split};
 use sysapi::dir::{Dir, c_name};
 use sysapi::fs::may_access;
 
 use crate::bundled::Bundled;
+use crate::checks::Checks;
 use crate::documents::{COPIES, COPY, Common, copy, is_new, open_file};
 use crate::hands::Entry;
+use crate::saving::Saves;
 use crate::tickets;
 use crate::versions::Versions;
 use crate::who::{App, AppKey, Who};
@@ -48,6 +51,10 @@ pub struct Handing {
     pub bundled: Arc<Bundled>,
     /// The earlier versions of files.
     pub versions: Versions,
+    /// What puts texts into files that the person may not change.
+    pub saves: Saves,
+    /// What has a text looked at before it is a file.
+    pub checks: Checks,
 }
 
 /// What a program is to have.
@@ -116,6 +123,7 @@ impl Given {
             copy: self.entry.copy,
             descriptor: false,
             owner: None,
+            saves: Saving::Freely,
         }
     }
 
@@ -254,12 +262,23 @@ impl Handing {
                     row.change = false;
                     row.owner = (owner != sysapi::process::uid()).then(|| called(owner));
                 }
-                let (Some(app), Some(number)) = (app, given.number) else { return row };
+                let saves = || {
+                    if given.entry.change && !given.entry.copy && !row.folder {
+                        self.saves.saving(&given.place())
+                    } else {
+                        Saving::Freely
+                    }
+                };
+                let (Some(app), Some(number)) = (app, given.number) else {
+                    row.saves = saves();
+                    return row;
+                };
                 if given.opens
                     && let Some(descriptor) = given.read(&self.common.home)
                 {
                     beside.push(descriptor);
                     row.descriptor = true;
+                    row.saves = saves();
                     self.common.hands.is_open(app, number);
                 }
                 row

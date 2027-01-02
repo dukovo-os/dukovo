@@ -79,7 +79,7 @@ export async function ownedPage(view, {
       if (mine !== latest || error?.name === 'AbortError') return;
       if (isPodmanError(error)) {
         offer(false);
-        set([asked.key, error.id], () => podmanWords(error, view.session));
+        set([asked.key, error.id], () => podmanWords(error, view, asked.key));
         return;
       }
       set(null);

@@ -45,6 +45,7 @@ macro_rules! measure {
 }
 
 mod access;
+pub mod capture;
 pub mod clipboard;
 pub mod drag;
 pub mod event_loop;
@@ -55,11 +56,13 @@ pub mod keys;
 mod ledger;
 #[cfg(feature = "measure")]
 pub mod measure;
+pub mod permissions;
 pub mod placement;
 mod pointer_lock;
 pub mod present;
 pub mod shell;
 mod stale;
+mod tabs;
 pub mod text_input;
 #[cfg(any(target_os = "radix", feature = "wayland"))]
 pub mod wayland;
@@ -68,6 +71,7 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::io;
 use std::sync::Arc;
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 pub use access::{AsRead, PIECE_MOST, WHOLE_MOST, as_read};
@@ -79,11 +83,13 @@ pub use event_loop::{Descriptor, EventLoop, Source, Timer, Wait, Waker, Woke};
 pub use global_shortcuts::{Shortcut, Why};
 pub use headless::Headless;
 pub use keys::{Key, KeyEvent, KeyPrints, Modifiers, Named};
-pub use placement::{Area, Edge, Placement};
+use permissions::Permission;
+pub use placement::{Area, Around, Edge, Placement};
 pub use pointer_lock::{PointerHold, PointerMotion};
 pub use present::{Canvas, Commit, Held, Presenter};
 use shell::{Panel, PanelManner, PanelPlace, ShellEvent, ShellRequest};
 pub use stale::Stale;
+pub use tabs::{GROUP_NAME_MOST, TabAct, TabGroup, TabPlace, Tabbing};
 pub use text_input::{
     ContentHints, ContentPurpose, SURROUNDING_MOST, TextInputEvent, TextInputState, around_caret,
 };
@@ -255,6 +261,9 @@ pub struct WindowOptions {
     /// server knows no such name, and shows by itself where that takes none
     /// from this program.
     pub over: Option<String>,
+    /// Which windows this toplevel goes with as tabs of one frame. With none
+    /// it is never a tab.
+    pub tabs: Option<TabGroup>,
 }
 
 /// What takes the answer to [`Platform::find_window`]: whether there is a
@@ -647,6 +656,10 @@ pub struct Look {
     pub reduce_motion: bool,
     /// Translucent surfaces are solid.
     pub reduce_transparency: bool,
+    /// The percent of its usual time that what goes away by itself stays.
+    pub reading_time: u32,
+    /// Whether Left and Right move the cursor through the text's order.
+    pub logical_cursor: bool,
     /// The person's languages, as BCP 47 tags, the first preferred.
     pub languages: Vec<String>,
     /// The locale numbers and dates are written in, as a BCP 47 tag. Its
@@ -660,6 +673,10 @@ pub struct Look {
     /// The latest subpixel order told for each output, by the protocol
     /// ID of the app's `wl_output` for it. [`Look::subpixel`] reads it.
     pub subpixels: Vec<(u32, Subpixel)>,
+    /// The keys the person gave to this app's commands, by the command's
+    /// ID: every key that reaches it, or none. A command that is not here
+    /// has the keys it is built with.
+    pub app_keys: Vec<(String, Vec<String>)>,
 }
 
 impl Look {
@@ -679,13 +696,25 @@ fn look_among(events: &VecDeque<Event>) -> Option<&Look> {
     })
 }
 
+/// What came of [`Platform::verify_person`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VerifyResult {
+    /// The person confirmed it is them.
+    Yes,
+    /// They closed the prompt.
+    Canceled,
+    /// Nobody could be asked, for this reason in a sentence.
+    Unavailable(String),
+}
+
 /// What the platform tells the app.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     /// The app is connected to a window server again, as it asked
     /// ([`Platform::reconnect`]). None of its windows is open there: it
     /// opens each again, takes the presenter and the clipboard's handles
-    /// anew, and proposes its global shortcuts again.
+    /// anew, and proposes its global shortcuts again. Nobody answers what it
+    /// asked before.
     Connected,
     /// The person's look, when the app starts and whenever it changes:
     /// the whole of it each time.
@@ -734,6 +763,25 @@ pub enum Event {
         window: WindowId,
         /// Where the title is, from the window's corner: over its first row.
         at: Area,
+    },
+    /// The keyboard on the screen lies over `area` of the window, in its
+    /// points, and within it. An area with no width or height is that
+    /// nothing covers the window.
+    Covered {
+        /// The window.
+        window: WindowId,
+        /// What is covered.
+        area: Area,
+    },
+    /// The person asked for a new tab after this window's.
+    NewTab(WindowId),
+    /// Where the window is among the tabs of its frame, as it shows for the
+    /// first time and whenever that changes.
+    Tabs {
+        /// The window.
+        window: WindowId,
+        /// Where it is.
+        place: TabPlace,
     },
     /// The window server placed the popup at `rect`, in its parent's
     /// points: where it is, which its placement may not have said once
@@ -803,6 +851,24 @@ pub enum Event {
     /// A command's global shortcut was decided, or its key was pressed
     /// or let go, in whatever program has the keyboard.
     Shortcut(Shortcut),
+    /// Where a permission stands that the app asks for while it runs, or
+    /// what became of its question ([`Platform::ask_permission`]).
+    Permission(Permission),
+    /// What came of a capture that the app asked for ([`Platform::capture`]).
+    Capture {
+        /// The number the app gave it.
+        id: u32,
+        /// What is told of it.
+        told: capture::Told,
+    },
+    /// What came of a color that the person was to point at
+    /// ([`Platform::pick_color`]).
+    ColorPicked {
+        /// The number the app gave it.
+        id: u32,
+        /// Its red, green and blue in sRGB, or why there is none.
+        color: Result<[u8; 3], capture::Reason>,
+    },
     /// How the window's frames are timed changed, or was first told.
     Timing {
         /// The window.
@@ -883,6 +949,14 @@ pub enum Event {
     SignOutCanceled {
         /// The sign-out's.
         serial: u32,
+    },
+    /// The answer to [`Platform::verify_person`] `id`
+    /// (`dukovo_session_v1`).
+    Verified {
+        /// The number the request was sent with.
+        id: u32,
+        /// What came of it.
+        result: VerifyResult,
     },
     /// A newer version of the app is installed.
     Updated {
@@ -1020,6 +1094,86 @@ pub trait Platform {
         Err(PlatformError::Gone)
     }
 
+    /// Asks the window server to have the person confirm it is them, for
+    /// the toplevel `window`, saying `reason`; a yes at most `within_ms`
+    /// old counts. The answer comes as [`Event::Verified`] with `id`.
+    ///
+    /// # Errors
+    ///
+    /// When the window server has no way to ask, or the window is gone.
+    fn verify_person(
+        &mut self,
+        window: WindowId,
+        id: u32,
+        reason: &str,
+        within_ms: u32,
+    ) -> Result<(), PlatformError> {
+        let _ = (window, id, reason, within_ms);
+        Err(PlatformError::Gone)
+    }
+
+    /// The serial of the last thing the person did in the app, by which the
+    /// window server knows that an administrator's work is asked for by them:
+    /// 0 for an act that reached it as no event, or none at all.
+    fn person_serial(&mut self) -> u32 {
+        0
+    }
+
+    /// Has the window server ask the person for `permission`, by its name in
+    /// the manifest, for `reason`, after the last thing they did in the app.
+    /// What became of it comes as [`Event::Permission`], once for each
+    /// question, on the connection that it was asked on.
+    ///
+    /// # Errors
+    ///
+    /// When the window server has no way to ask, or a text is none that it
+    /// takes.
+    fn ask_permission(&mut self, permission: &str, reason: &str) -> Result<(), PlatformError> {
+        let _ = (permission, reason);
+        Err(PlatformError::Lacks("permissions that are asked for at use"))
+    }
+
+    /// Has the window server capture what `wants` says, after the last thing
+    /// the person did in the app. What comes of it arrives as
+    /// [`Event::Capture`] with `id`, on the connection that it was asked on.
+    ///
+    /// # Errors
+    ///
+    /// When the window server has no way to capture, or is gone.
+    fn capture(
+        &mut self,
+        id: u32,
+        wants: &capture::Wants,
+    ) -> Result<Arc<dyn capture::Link>, PlatformError> {
+        let _ = (id, wants);
+        Err(PlatformError::Lacks("captures of the screen"))
+    }
+
+    /// Whether the window server lets the person point at a color of the
+    /// screen for the app.
+    fn picks_colors(&self) -> bool {
+        false
+    }
+
+    /// Has the person point at a color of the screen for `window`, after the
+    /// last thing they did in the app; `reason` tells them what it is for, in
+    /// their language. What comes of it arrives as [`Event::ColorPicked`]
+    /// with `id`, and nothing else of the screen does. The link's `stop`
+    /// takes the question back.
+    ///
+    /// # Errors
+    ///
+    /// When the window server has no way to ask, or is gone.
+    fn pick_color(
+        &mut self,
+        id: u32,
+        window: WindowId,
+        reason: &str,
+    ) -> Result<Arc<dyn capture::Link>, PlatformError> {
+        let _ = (id, window, reason);
+        Err(PlatformError::Lacks("colors of the screen"))
+    }
+
     /// Says that `window` has unsaved work, which holds the sign-out of
     /// `serial` back ([`Event::SigningOut`]). The window server ignores it
     /// for a forced sign-out and for a window that is not a toplevel.
@@ -1111,6 +1265,15 @@ pub trait Platform {
     fn open_link(&mut self, url: &str) -> bool {
         let _ = url;
         false
+    }
+
+    /// Asks the window server for a token of what the person pressed in the
+    /// app within the last second, for the program that opens what the app
+    /// asks to have opened. The token comes while the loop runs, so the
+    /// receiver is read on another thread. None where the window server gives
+    /// none. It alone judges what a token is worth.
+    fn press_token(&mut self) -> Option<Receiver<String>> {
+        None
     }
 
     /// Asks the window server for a window of `size` points. The server
@@ -1358,6 +1521,17 @@ pub trait Platform {
     /// As [`Platform::set_limits`].
     fn share_title_bar(&mut self, _window: WindowId, _share: bool) -> Result<(), PlatformError> {
         Err(PlatformError::Lacks("a title bar that is shared"))
+    }
+
+    /// Asks `act` of the tabs of the window's frame. The window server says
+    /// what came of it ([`Event::Tabs`]).
+    ///
+    /// # Errors
+    ///
+    /// When the window is not an open toplevel, or the platform keeps no
+    /// tabs.
+    fn act_on_tabs(&mut self, _window: WindowId, _act: TabAct) -> Result<(), PlatformError> {
+        Err(PlatformError::Lacks("windows as tabs"))
     }
 
     /// Says what the window draws over its frame from its next frame on.

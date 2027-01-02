@@ -70,7 +70,7 @@ use radix_hal::UserMode;
 use radix_mm::Kmalloc;
 use radix_sync::Mutex;
 use radix_tty::numbers::{self, Place};
-use radix_tty::{Ldisc, Received, Ring, Settings, TERMIOS_SIZE, termios_size};
+use radix_tty::{LINUX_TERMIOS2_SIZE, Ldisc, Received, Ring, Settings, TERMIOS_SIZE, termios_size};
 use radix_vfs::owners::OwnerRecord;
 use radix_vfs::synthetic::FixedDir;
 use radix_vfs::{
@@ -215,6 +215,17 @@ fn buffer(len: usize) -> Option<Vec<u8, Kmalloc>> {
         let _ = bytes.push_within_capacity(0);
     }
     Some(bytes)
+}
+
+/// When a request that sets the settings takes effect.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum When {
+    /// At once.
+    Now,
+    /// Once what was written has been sent.
+    Sent,
+    /// Then too, and the input not read yet is dropped.
+    SentAndFlushed,
 }
 
 /// The status of a terminal that has hung up.
@@ -753,7 +764,11 @@ impl Tty {
         if process.confinement().confined()
             && !matches!(
                 request,
-                abi::GET_ATTRIBUTES | abi::GET_WINDOW_SIZE | abi::READABLE | abi::DRAIN
+                abi::GET_ATTRIBUTES
+                    | abi::GET_LINUX_ATTRIBUTES
+                    | abi::GET_WINDOW_SIZE
+                    | abi::READABLE
+                    | abi::DRAIN
             )
         {
             return Err(Kernel::NotPermitted.status(0));
@@ -767,6 +782,11 @@ impl Tty {
                 let bytes = this.state.lock().ldisc.settings.to_bytes();
                 put(&bytes[..length])
             }
+            // Linux's kernel one with the speeds in bits per second.
+            abi::GET_LINUX_ATTRIBUTES => {
+                let bytes = this.state.lock().ldisc.settings.to_linux();
+                put(&bytes)
+            }
             abi::SET_ATTRIBUTES | abi::SET_ATTRIBUTES_DRAIN | abi::SET_ATTRIBUTES_FLUSH => {
                 let mut bytes = [0u8; TERMIOS_SIZE];
                 let Some(length) = termios_size(size) else {
@@ -775,25 +795,26 @@ impl Tty {
                 if !Arch::copy_from_user(&mut bytes[..length], buffer) {
                     return Err(Kernel::BadAddress.status(0));
                 }
-                if !master {
-                    this.job_control(user, SIGTTOU)?;
+                let when = match request {
+                    abi::SET_ATTRIBUTES => When::Now,
+                    abi::SET_ATTRIBUTES_DRAIN => When::Sent,
+                    _ => When::SentAndFlushed,
+                };
+                this.set_attributes(user, master, when, |old| old.with(&bytes[..length]))
+            }
+            abi::SET_LINUX_ATTRIBUTES
+            | abi::SET_LINUX_ATTRIBUTES_DRAIN
+            | abi::SET_LINUX_ATTRIBUTES_FLUSH => {
+                let mut bytes = [0u8; LINUX_TERMIOS2_SIZE];
+                if size < bytes.len() as u64 || !Arch::copy_from_user(&mut bytes, buffer) {
+                    return Err(Kernel::BadAddress.status(0));
                 }
-                if request != abi::SET_ATTRIBUTES {
-                    this.drain(Restart::Always)?;
-                }
-                let mut state = this.state.lock();
-                let settings = state.ldisc.settings.with(&bytes[..length]);
-                state.ldisc.set(settings);
-                if request == abi::SET_ATTRIBUTES_FLUSH {
-                    state.ldisc.flush_input();
-                }
-                if let Some(line) = &this.line {
-                    line.generation.fetch_add(1, Ordering::AcqRel);
-                }
-                this.mirror(&state);
-                drop(state);
-                this.changed();
-                Ok(0)
+                let when = match request {
+                    abi::SET_LINUX_ATTRIBUTES => When::Now,
+                    abi::SET_LINUX_ATTRIBUTES_DRAIN => When::Sent,
+                    _ => When::SentAndFlushed,
+                };
+                this.set_attributes(user, master, when, |old| old.with_linux(&bytes))
             }
             abi::FLOW => {
                 let mut state = this.state.lock();
@@ -1613,10 +1634,41 @@ impl Tty {
         }
     }
 
+    /// Makes the settings what `change` makes of the ones there are, `when`
+    /// the request says, for `user`'s thread on the master side or the
+    /// terminal side: the SET_ATTRIBUTES and SET_LINUX_ATTRIBUTES requests.
+    fn set_attributes(
+        &self,
+        user: &UserThread,
+        master: bool,
+        when: When,
+        change: impl FnOnce(&Settings) -> Settings,
+    ) -> Result<u64, Status> {
+        if !master {
+            self.job_control(user, SIGTTOU)?;
+        }
+        if when != When::Now {
+            self.drain(Restart::Always)?;
+        }
+        let mut state = self.state.lock();
+        let settings = change(&state.ldisc.settings);
+        state.ldisc.set(settings);
+        if when == When::SentAndFlushed {
+            state.ldisc.flush_input();
+        }
+        if let Some(line) = &self.line {
+            line.generation.fetch_add(1, Ordering::AcqRel);
+        }
+        self.mirror(&state);
+        drop(state);
+        self.changed();
+        Ok(0)
+    }
+
     /// Waits until what was written has been sent (DRAIN, and the
-    /// SET_ATTRIBUTES requests that wait for it): on a serial line, until
-    /// its output is empty and its driver has handed all it took to the
-    /// line, as a PC's serial port does only once the kernel log it owed
+    /// requests that set the settings and wait for it): on a serial line,
+    /// until its output is empty and its driver has handed all it took to
+    /// the line, as a PC's serial port does only once the kernel log it owed
     /// from before the opening has gone (ADR 0909); on a pseudo-terminal
     /// at once, as its output is the master's to read. Fails with io once
     /// the line is gone, and with interrupted, to run again as `restart`

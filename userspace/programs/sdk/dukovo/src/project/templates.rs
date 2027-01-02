@@ -36,8 +36,9 @@ const GITIGNORE: &str = include_str!("../../templates/common/gitignore.in");
 const WORKFLOW: &str = include_str!("../../templates/github/dukovo.yml.in");
 const DEPENDABOT: &str = include_str!("../../templates/github/dependabot.yml.in");
 
-/// The samples that a service and a game begin as.
+/// The samples that a service, a tool and a game begin as.
 const SERVICE: &str = "hello-http";
+const TOOL: &str = "greenhouse";
 const GAME: &str = "comet";
 
 /// What a project is written with.
@@ -131,6 +132,27 @@ pub const SAMPLES: &[Sample] = &[
             "src/main.rs",
         ]
     ),
+    sample!(
+        "greenhouse",
+        [
+            ".gitignore",
+            "Cargo.toml",
+            "README.md",
+            "bundle.toml",
+            "commands/greenhouse.toml",
+            "commands/house.toml",
+            "commands/prefs.toml",
+            "help/en-US.md",
+            "i18n/en-US/main.ftl",
+            "previews/beds.csv",
+            "previews/days.csv",
+            "src/house.rs",
+            "src/main.rs",
+            "src/prefs.rs",
+            "src/previews.rs",
+            "src/tests.rs",
+        ]
+    ),
     sample!("hello-http", [".gitignore", "Cargo.toml", "README.md", "bundle.toml", "src/main.rs"]),
     sample!(
         "markdown",
@@ -141,7 +163,6 @@ pub const SAMPLES: &[Sample] = &[
             "bundle.toml",
             "commands/markdown.toml",
             "i18n/en-US/main.ftl",
-            "src/look.rs",
             "src/main.rs",
             "src/page.rs",
             "src/previews.rs",
@@ -332,6 +353,7 @@ pub fn files(kind: Kind, words: &Words) -> Result<Vec<(String, String)>> {
     let mut files = match kind {
         Kind::App => app(words),
         Kind::Command => command(words),
+        Kind::Tool => sample(TOOL)?.files_as(words)?,
         Kind::Game => sample(GAME)?.files_as(words)?,
         Kind::Service => sample(SERVICE)?.files_as(words)?,
         Kind::Files => files_only(words),
@@ -430,8 +452,8 @@ fn readme(title: &str, about: &str, commands: &str) -> String {
 /// The `bundle.toml` of a project of `kind`.
 pub fn bundle(kind: Kind, words: &Words) -> String {
     let (thing, icon, extra) = match kind {
-        // A new game has the sample's file: this is what an app says.
-        Kind::App | Kind::Game => (
+        // A new tool or game has its sample's file: this is what an app says.
+        Kind::App | Kind::Tool | Kind::Game => (
             "app",
             "accessories-calculator",
             "\n# What the app asks of the person, each with the reason they read.\n\
@@ -711,7 +733,7 @@ mod tests {
             let has = |path: &str| files.iter().any(|(known, _)| known == path);
             assert_eq!(has("Cargo.toml"), kind.has_program(), "{kind:?}");
             assert_eq!(has("rust-toolchain.toml"), kind.has_program(), "{kind:?}");
-            let has_window = matches!(kind, Kind::App | Kind::Game);
+            let has_window = matches!(kind, Kind::App | Kind::Tool | Kind::Game);
             assert_eq!(has("i18n/en-US/main.ftl"), has_window, "{kind:?}");
             let bundle = files.iter().find(|(path, _)| path == "bundle.toml").unwrap();
             let bundle: DocumentMut = bundle.1.parse().unwrap();
@@ -734,7 +756,7 @@ mod tests {
 
     #[test]
     fn every_kinds_bundle_toml_is_one_dukovo_reads_and_files_say_their_version() {
-        for kind in Kind::ALL.into_iter().filter(|kind| *kind != Kind::Game) {
+        for kind in Kind::ALL.into_iter().filter(|kind| !kind.is_written_by_new_alone()) {
             let folder = crate::project::tests::scratch(&format!("bundle-{}", kind.name()));
             std::fs::write(folder.join("bundle.toml"), bundle(kind, &words("my-notes"))).unwrap();
             let read = app_build::bundle::Bundle::read(&folder);

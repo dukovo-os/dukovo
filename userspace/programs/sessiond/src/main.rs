@@ -71,7 +71,7 @@ use ::display::screen_link::{
     self, AiRule, LevelKind, Look, Opens, PICTURE_SIDE_MOST, Said, Says, Verdict, WITHIN_MOST_MS,
     Why,
 };
-use accounts::request::{self, Answer, Prompted, Request};
+use accounts::request::{self, Answer, Prompted, Request, TerminalShows};
 use accounts::screens::{Ended, KeptScreen, ScreenEvent, ScreenRefusal, Tile};
 use accounts::security_keys::{KeyUse, TICKET};
 use file_work::allow::Running;
@@ -117,9 +117,6 @@ use crate::volume::{Asker, Audiod};
 /// A second, in nanoseconds.
 const SECOND: u64 = 1_000_000_000;
 
-/// Where the theme's fonts are.
-const FONTS: &str = "/system/resources/fonts";
-
 /// The display layer's control file, opened once for each session's
 /// holder of the screens.
 const CONTROL: &str = "/devices/display/control";
@@ -145,6 +142,10 @@ const ASK_MINUTES: u32 = 30;
 
 const STOPPED: &str = "Your desktop stopped and could not start again. Sign in again, or use a \
                        text console with Ctrl+Alt+F2.";
+
+/// The file that says whether sessiond lived through drawing names with the
+/// fonts of bundles (`window_frame::letters::tried`).
+const FONTS_TRIED: &str = "/system/state/sessiond/fonts-tried";
 
 /// What a request that needs consoled answers while it is away.
 const CONSOLED_AWAY: &str = "consoled is not reachable now";
@@ -324,6 +325,8 @@ struct Sessiond {
     /// undoes the dim.
     dimmed_at: u64,
     power_check: Option<(PowerItem, Needs)>,
+    /// The last change of the power mode by a person here.
+    power_mode: Option<power_mode::Noted>,
     going: Option<Going>,
     /// The passwords and answers programs of the sessions ask for.
     prompts: Prompts,
@@ -378,8 +381,9 @@ impl Sessiond {
         let ui =
             Ui::new(settings.show_people, settings.secure_key_required, devices.layout_short());
         let source = Source::built_in();
-        let letters: Box<dyn Letters> = match Fonts::load(Path::new(FONTS), &source.fonts()) {
-            Ok(fonts) => Box::new(fonts),
+        let folders = font_index::folders::folders();
+        let letters: Box<dyn Letters> = match Fonts::load(&folders, &source.fonts()) {
+            Ok(fonts) => Box::new(fonts.minding(Path::new(FONTS_TRIED), &folders)),
             Err(why) => {
                 eprintln!("sessiond: {why}; words are written in the consoles' letters");
                 Box::new(Fixed::new())
@@ -429,6 +433,7 @@ impl Sessiond {
             last_input: 0,
             dimmed_at: 0,
             power_check: None,
+            power_mode: None,
             going: None,
             prompts: Prompts::default(),
             unfinished: Unfinished::default(),
@@ -755,13 +760,14 @@ impl Sessiond {
                 }
                 Do::LeaveFor(console) => self.leave_for(console, now),
                 Do::Terminal(number) => {
-                    let request = Request::ScreenTerminal { number, log: false };
+                    let request = Request::ScreenTerminal { number, shows: TerminalShows::Shell };
                     self.authd.ask(request, &[], For::Terminal(number), now);
                 }
                 // Answered as any terminal is, so that the window server
                 // hears that the system started it.
-                Do::ActionsLog(number) => {
-                    let request = Request::ScreenTerminal { number, log: true };
+                Do::ActionsLog(number, client) => {
+                    let shows = client.map_or(TerminalShows::Log, TerminalShows::LogOf);
+                    let request = Request::ScreenTerminal { number, shows };
                     self.authd.ask(request, &[], For::Terminal(number), now);
                 }
                 Do::App { number, serial, id, opens } => {
@@ -770,11 +776,12 @@ impl Sessiond {
                         Opens::Behind => request::Opens::Behind,
                         Opens::Nothing => request::Opens::Nothing,
                     };
-                    let request = Request::ScreenApp { number, id, opens, launched: None };
+                    let request =
+                        Request::ScreenApp { number, id, opens, launched: None, activation: None };
                     self.authd.ask(request, &[], For::App(number, serial, None), now);
                 }
-                Do::Launch { number, serial, launcher, task, folder, how } => {
-                    match launch::request(number, &launcher, task, folder, how) {
+                Do::Launch { number, serial, launcher, task, folder, how, activation } => {
+                    match launch::request(number, &launcher, task, folder, how, activation) {
                         Ok(request) => {
                             let asked = For::App(number, serial, Some(launcher));
                             self.authd.ask(request, &[], asked, now);
@@ -782,10 +789,11 @@ impl Sessiond {
                         Err(why) => self.app_started(number, serial, Err(why.to_owned())),
                     }
                 }
-                Do::Run { number, serial, terminal, administrator, launcher } => {
+                Do::Run { number, serial, terminal, administrator, launcher, activation } => {
                     match std::mem::replace(&mut self.command, NO_COMMAND) {
                         Ok(command) => {
-                            let request = launch::run(number, command, terminal, administrator);
+                            let how = (terminal, administrator);
+                            let request = launch::run(number, command, how, activation);
                             let asked = For::App(number, serial, launcher);
                             self.authd.ask(request, &[], asked, now);
                         }
@@ -795,6 +803,10 @@ impl Sessiond {
                 Do::EndProgram(number, process) => {
                     let request = Request::EndProgram { number, process };
                     self.authd.ask(request, &[], For::EndProgram(number, process), now);
+                }
+                Do::GoOnProgram(number, process) => {
+                    let request = Request::GoOnProgram { number, process };
+                    self.authd.ask(request, &[], For::GoOnProgram(number, process), now);
                 }
                 Do::AiService(number) => {
                     let request = Request::ScreenAiService { number };
@@ -1281,6 +1293,16 @@ impl Sessiond {
                     link.say(&Said::NotEnded { process, why });
                 }
             }
+            (For::GoOnProgram(number, process), Answer::Done(_)) => {
+                eprintln!("sessiond: session {number} has the program of process {process} go on");
+            }
+            (For::GoOnProgram(number, process), Answer::Refused(words)) => {
+                let why = refusal_words(&words);
+                eprintln!("sessiond: session {number}: {why}");
+                if let Some(link) = self.links.get_mut(&number) {
+                    link.say(&Said::NotGoneOn { process, why });
+                }
+            }
             (For::AiService(number), answer) => {
                 if let Answer::Refused(why) = answer {
                     eprintln!("sessiond: session {number} starts no service for AI clients: {why}");
@@ -1330,6 +1352,12 @@ impl Sessiond {
             }
             (For::Check(name), answer) => self.checked(&name, &answer, now),
             (For::Desktop(client), answer) => self.requests.answer(client, &answer),
+            (For::PowerMode(client, noted), answer) => {
+                if let (Answer::Done(_), Some(noted)) = (&answer, noted) {
+                    self.power_mode = Some(noted);
+                }
+                self.requests.answer(client, &answer);
+            }
             (For::Passwd(name), answer) => {
                 if self.ui.checking() != Some(Checking::ChangePassword(&name)) {
                     return;
@@ -1576,12 +1604,16 @@ impl Sessiond {
                 self.audiod.ask(&line, Asker::Client(id), now);
                 return None;
             }
-            Asking::PowerMode(Some(mode)) => {
+            Asking::PowerMode(Some((mode, client))) => {
                 if !self.may_change_power_mode(own) {
                     return Some(refused("only an administrator may change the power mode"));
                 }
                 let request = Request::PowerMode { profile: mode.profile().to_owned() };
-                self.authd.ask(request, &[], For::Desktop(id), now);
+                let noted = self.account(own).and_then(|account| {
+                    let at = u64::try_from(unix_seconds()).unwrap_or(0);
+                    power_mode::Noted::begun(account, mode, client, at, self.power_mode.as_ref())
+                });
+                self.authd.ask(request, &[], For::PowerMode(id, noted), now);
                 return None;
             }
             Asking::PowerMode(None) => refused("only a program in a screen session may ask that"),
@@ -1679,9 +1711,15 @@ impl Sessiond {
                 .is_none_or(|session| is_administrator(&session.name))
     }
 
+    /// The name of the account that the session `own` is of.
+    fn account(&self, own: Option<Number>) -> Option<&str> {
+        own.and_then(|number| self.sessions.get(number)).map(|session| &*session.name)
+    }
+
     /// Answers `power-mode`.
     fn power_mode_line(&self, own: Option<Number>) -> Answer {
-        match power_mode::line(self.may_change_power_mode(own)) {
+        let may = self.may_change_power_mode(own);
+        match power_mode::line(may, self.account(own), self.power_mode.as_ref()) {
             Some(line) => Answer::Done(line),
             None => Answer::Refused("tune(8) says no profile".to_owned()),
         }

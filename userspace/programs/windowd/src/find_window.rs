@@ -124,6 +124,9 @@ impl Shell {
         }
         if let Some(window) = self.window_of_process(process, asker).cloned() {
             self.go_to(&window);
+            // The program leads there, and may do so later than the person
+            // asked: a card that has the keyboard keeps it.
+            self.went_elsewhere = false;
         }
     }
 }

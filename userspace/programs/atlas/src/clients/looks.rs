@@ -7,6 +7,7 @@
 //! with each file ([`FileId`]). The name of a file may come from anybody: it
 //! is [`Quoted`], as is all else that Atlas has no words of its own for.
 
+use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -16,6 +17,7 @@ use file_kit::kinds::Kind;
 use file_kit::list::{self, Item, What, in_full, local_time};
 use file_kit::names::instant;
 use file_kit::places::Places;
+use file_kit::reach::{Beyond, Reach};
 use file_kit::search::Finder;
 use file_kit::work::words;
 use file_types::marks;
@@ -26,7 +28,6 @@ use file_work::{join, split};
 use sysapi::fs::Link;
 
 use super::numbers::{FileId, Known, Numbers, Thrown};
-use super::reach::Reach;
 
 /// How many rows an answer has at the most.
 pub const ROWS: usize = 200;
@@ -224,6 +225,20 @@ fn when(moment: Moment) -> DateTime {
     instant(moment)
 }
 
+/// Why a client does not reach a file, in words for the client.
+pub fn beyond(why: &Beyond) -> Text {
+    match why {
+        Beyond::Hidden => t!("atlas-client-hidden"),
+        Beyond::Far => t!("atlas-client-far"),
+        Beyond::Outside => t!("atlas-client-outside"),
+        Beyond::Elsewhere => t!("atlas-client-elsewhere"),
+        Beyond::Fails(error) if error.kind() == io::ErrorKind::NotADirectory => {
+            t!("atlas-client-no-folder")
+        }
+        Beyond::Fails(error) => words::error(error),
+    }
+}
+
 /// What `item` is, in words that are Atlas's own: an ending that nobody
 /// knows is part of its name.
 fn kind(item: &Item) -> String {
@@ -268,7 +283,7 @@ impl Desk {
     /// Why it cannot be used.
     pub fn find(&self, id: FileId) -> Result<(String, Item), Text> {
         let was = self.known(id)?;
-        let path = self.reach.file(&was.path).map_err(|why| why.words())?;
+        let path = self.reach.file(&was.path).map_err(|why| beyond(&why))?;
         // Else a folder on the way became a link to another.
         let item = (path == was.path).then(|| in_full(&path)).flatten();
         match item.filter(|item| was.is(&known(path.clone(), Some(item)))) {
@@ -308,7 +323,7 @@ impl Desk {
     /// Why it cannot be used.
     pub fn folder(&self, id: FileId) -> Result<String, Text> {
         let (path, _) = self.find(id)?;
-        self.reach.folder(&path).map_err(|why| why.words())
+        self.reach.folder(&path).map_err(|why| beyond(&why))
     }
 
     /// The places of the person that `places` knows, and how many `drives`
@@ -341,7 +356,7 @@ impl Desk {
     ///
     /// Why a client does not reach it.
     pub fn at(&self, said: &str) -> Result<ClientFile, Text> {
-        let path = self.reach.file(&self.reach.meant(said)).map_err(|why| why.words())?;
+        let path = self.reach.file(&self.reach.meant(said)).map_err(|why| beyond(&why))?;
         let item = in_full(&path).ok_or_else(|| t!("atlas-client-changed"))?;
         Ok(self.row(path, &item))
     }
@@ -416,7 +431,7 @@ impl Desk {
     ) -> Result<ClientMatches, Text> {
         let folder = match id {
             Some(id) => self.folder(id)?,
-            None => self.reach.folder(home).map_err(|why| why.words())?,
+            None => self.reach.folder(home).map_err(|why| beyond(&why))?,
         };
         let found = finder.first_in(&folder, looks_for, FOUND);
         let found = found.map_err(|_| t!("atlas-client-no-search"))?;

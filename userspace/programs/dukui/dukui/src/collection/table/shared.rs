@@ -10,17 +10,28 @@
 //! next layout. A view makes a new one, and the table's widget carries
 //! what is not the view's from one to the next (`widget.rs`): the person's
 //! widths, and a header being dragged.
+//!
+//! Where the columns keep their widths in a view too narrow for them
+//! (`.wide()`, `../wide.rs`), it also has how far the rows are moved
+//! sideways, by which the header's row and every other place the cell that
+//! names a row: that stays where the others pass under it.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use dukui_tokens::Token;
+
 use crate::element::Act;
 use crate::key::ElementKey;
-use crate::layout::Gap;
-use crate::widget::Length;
+use crate::layout::{Gap, Point, Rect, Size};
+use crate::render::Painter;
+use crate::widget::{Length, PaintCx};
 
-use super::columns::{ColumnLayout, LEAST_SHARED, LEAST_WIDTH, Meta};
-use super::fit::{Wish, fit, landing};
+use super::columns::{ColumnLayout, LEAST_SHARED, LEAST_WIDTH, MOST_WIDTH, Meta};
+use super::fit::{Wish, all_of, fit, landing};
+
+/// How thick the line is after a cell that others pass under.
+const LINE: f64 = 1.0;
 
 /// How a header shows that its column is a sort key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +66,77 @@ pub(super) struct Dragged {
     pub(super) by: f64,
 }
 
+/// The cell of a row that stays in view as the rows move sideways, once it
+/// is over those that pass under it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Still(Option<Over>);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Over {
+    /// The cell, as its place in the row.
+    cell: usize,
+    /// Where it ends, from the row's start.
+    end: f64,
+    /// How wide the row is, in which that is counted from the right where the
+    /// row is mirrored.
+    row: f64,
+    mirrored: bool,
+}
+
+impl Still {
+    /// The cell `cell` of a row `row` wide, `width` wide itself, whose place
+    /// among the others is `left` and which is at `at`.
+    pub(super) fn new(
+        cell: usize,
+        row: f64,
+        (left, at, width): (f64, f64, f64),
+        mirrored: bool,
+    ) -> Still {
+        Still((at > left).then_some(Over { cell, end: at + width, row, mirrored }))
+    }
+
+    /// Whether the cell `cell` shows at `at` of the row.
+    pub(super) fn shows_at(&self, cell: usize, at: Point) -> bool {
+        self.0.is_none_or(|over| {
+            let from_start = if over.mirrored { over.row - at.x } else { at.x };
+            cell == over.cell || from_start >= over.end
+        })
+    }
+
+    /// Draws the cells in view: those that move only where the one that stays
+    /// is not, and a line where it ends.
+    pub(super) fn paint_cells(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>) {
+        let seen = painter.visible();
+        let in_view = |cell: usize| {
+            let place = cx.child_place(cell);
+            place.is_some_and(|place| place.left() < seen.right() && place.right() > seen.left())
+        };
+        let shown = (0..cx.len()).filter(|cell| in_view(*cell));
+        let Some(over) = self.0 else {
+            return shown.for_each(|cell| cx.paint_child(cell, painter));
+        };
+        let bounds = cx.bounds();
+        // On whole device pixels, or the clip would be drawn apart.
+        let whole = |x: f64| (x * cx.scale()).round() / cx.scale();
+        let (from, to, line) = if over.mirrored {
+            let edge = whole(bounds.right() - over.end);
+            (seen.left(), edge, edge - LINE)
+        } else {
+            let edge = whole(bounds.left() + over.end);
+            (edge, seen.right(), edge)
+        };
+        let rest = Size::new((to - from).max(0.0), seen.height());
+        painter.only(Rect::new(Point::new(from, seen.top()), rest), |painter| {
+            for cell in shown.filter(|cell| *cell != over.cell) {
+                cx.paint_child(cell, painter);
+            }
+        });
+        cx.paint_child(over.cell, painter);
+        let line = Rect::new(Point::new(line, bounds.top()), Size::new(LINE, bounds.height()));
+        painter.fill(&line, cx.color(Token::Border));
+    }
+}
+
 /// What the table's widget found at its last layout.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Measured {
@@ -69,7 +151,7 @@ pub(super) struct Measured {
 }
 
 /// What a view of a table shares.
-pub(super) struct Shared {
+pub(in crate::collection) struct Shared {
     pub(super) columns: Vec<Meta>,
     layout: RefCell<ColumnLayout>,
     /// The app keeps the layout, and this makes the command a change of it
@@ -88,6 +170,15 @@ pub(super) struct Shared {
     /// cells out by.
     measured: RefCell<Measured>,
     dragged: Cell<Option<Dragged>>,
+    /// How far from the start of a row the cell that names it begins.
+    pub(super) names_from: Cell<f64>,
+    /// Whether the columns keep their widths in a view too narrow for them.
+    wide: Cell<bool>,
+    /// How far the rows are moved sideways, and the room of their view.
+    across: Cell<(f64, f64)>,
+    /// Whether the table is one of a tree, whose naming cell begins at its
+    /// start: the arrow is there.
+    pub(super) branches: Cell<bool>,
 }
 
 impl Shared {
@@ -103,6 +194,10 @@ impl Shared {
             inset: Cell::new(None),
             measured: RefCell::default(),
             dragged: Cell::new(None),
+            names_from: Cell::new(0.0),
+            wide: Cell::new(false),
+            across: Cell::new((0.0, 0.0)),
+            branches: Cell::new(false),
         })
     }
 
@@ -168,6 +263,46 @@ impl Shared {
         self.inset.get()
     }
 
+    pub(super) fn keep_widths(&self, wide: bool) {
+        self.wide.set(wide);
+    }
+
+    pub(super) fn is_wide(&self) -> bool {
+        self.wide.get()
+    }
+
+    /// How far the rows are moved sideways, and the room of their view.
+    pub(super) fn across(&self) -> (f64, f64) {
+        self.across.get()
+    }
+
+    /// Moves the rows sideways. Returns whether that is news.
+    pub(super) fn move_across(&self, across: f64, room: f64) -> bool {
+        self.across.replace((across, room)) != (across, room)
+    }
+
+    /// Which of `columns` names the rows, as its place among them: the one
+    /// declared first.
+    pub(super) fn naming(columns: &[usize]) -> Option<usize> {
+        (0..columns.len()).min_by_key(|at| columns[*at])
+    }
+
+    /// Where a cell that names a row, or its header, is along the row, whose
+    /// place among the others is `left` and which is `width` wide: it does
+    /// not leave the view at the start, unless it would take more than half
+    /// of that.
+    pub(super) fn stays_at(&self, left: f64, width: f64) -> f64 {
+        let (across, room) = self.across.get();
+        if self.wide.get() && width <= room / 2.0 { left.max(across) } else { left }
+    }
+
+    /// How wide the cell is that stays in view.
+    pub(super) fn stays(&self) -> f64 {
+        let widths = &self.measured.borrow().widths;
+        let naming = Self::naming(&self.arrange()).and_then(|at| *widths.get(at)?);
+        naming.filter(|width| self.wide.get() && *width <= self.across.get().1 / 2.0).unwrap_or(0.0)
+    }
+
     pub(super) fn measured(&self) -> Measured {
         self.measured.borrow().clone()
     }
@@ -213,8 +348,10 @@ impl Shared {
         let (meta, length) = (&self.columns[column], self.length_of(column));
         let shares = !matches!(meta.width, Length::Fixed(_));
         let some_leave = || self.columns.iter().any(|column| column.leaves.is_some());
-        let shared =
-            || meta.least.unwrap_or_else(|| if some_leave() { LEAST_SHARED } else { LEAST_WIDTH });
+        let shared = || {
+            let kept = self.wide.get() || some_leave();
+            meta.least.unwrap_or(if kept { LEAST_SHARED } else { LEAST_WIDTH })
+        };
         let least = match length {
             Length::Fixed(width) if shares => shared().min(width),
             Length::Fixed(width) => width,
@@ -224,9 +361,10 @@ impl Shared {
     }
 
     /// How wide each of `columns` is in a row with `room` for them; none
-    /// for one that leaves.
+    /// for one that leaves. A row that scrolls sideways has room for all.
     pub(super) fn widths_in(&self, columns: &[usize], room: f64) -> Vec<Option<f64>> {
         let wishes: Vec<Wish> = columns.iter().map(|column| self.wish(*column)).collect();
+        let room = if self.wide.get() { room.max(all_of(&wishes)) } else { room };
         fit(&wishes, room)
     }
 
@@ -245,7 +383,7 @@ impl Shared {
 
     /// The layout with `column` `width` pixels wide: at least
     /// [`LEAST_WIDTH`], and no wider than leaves the other columns that
-    /// show the least they need.
+    /// show the least they need, unless the rows scroll sideways.
     fn resized(&self, layout: &ColumnLayout, column: usize, width: f64) -> ColumnLayout {
         let measured = self.measured.borrow();
         let others: f64 = self
@@ -256,6 +394,7 @@ impl Shared {
             .map(|(other, _)| self.wish(other).least)
             .sum();
         let most = (measured.room - others).max(LEAST_WIDTH);
+        let most = if self.wide.get() { MOST_WIDTH } else { most };
         let width = width.round().clamp(LEAST_WIDTH, most);
         layout.widened(&self.columns[column].id, Length::Fixed(width))
     }

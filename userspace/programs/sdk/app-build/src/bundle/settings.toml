@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# ANCHOR: settings
+[[settings]]
+id = "general"
+title = "General"
+keys = ["# Reading", "wrap-lines", "font-size"]
+search = ["line length"]
+# ANCHOR_END: settings

@@ -6,6 +6,7 @@
 
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use dukui_platform::WindowColor;
 use dukui_render::color::Color;
@@ -701,7 +702,7 @@ fn only_the_primary_button_presses_a_control() {
             x: at.x,
             y: at.y,
             modifiers: dukui_platform::Modifiers::default(),
-            time: std::time::Duration::ZERO,
+            time: Duration::ZERO,
         };
         Event::from_platform(&event, 1.0)
     };
@@ -755,7 +756,7 @@ fn space_and_enter_press_the_focused_button() {
             pressed: true,
             repeat: false,
             modifiers: Modifiers::default(),
-            time: std::time::Duration::ZERO,
+            time: Duration::ZERO,
         };
         crate::widget::Event::from_platform_key(&press, crate::widget::KeySet::default())
     };
@@ -890,6 +891,34 @@ fn a_switch_and_a_toggle_button_have_roles_of_their_own() {
 }
 
 #[test]
+fn a_wrapped_label_takes_the_lines_it_needs_and_the_box_stays_at_the_first() {
+    let mut window =
+        shown(&col![toggle(true, Cmd::Pin), toggle(true, Cmd::Pin).width(Length::Fixed(60.0))]);
+    let (roomy, narrow) = (place(&window, &[0]), place(&window, &[1]));
+    assert!(narrow.height() > roomy.height(), "{narrow:?} {roomy:?}");
+    // All of it is the label's to press, below the first line too.
+    assert_eq!(click(&mut window, &[1]), [Cmd::Pin(false)]);
+}
+
+#[test]
+fn a_bare_toggle_shows_no_label_and_keeps_it_as_its_name() {
+    let mut window = shown(&col![
+        toggle(true, Cmd::Pin).bare(),
+        toggle(false, Cmd::Pin).bare().accessible_name(Text::verbatim("Pin the letter")),
+        toggle(false, Cmd::Pin).switch().bare(),
+    ]);
+    let found = nodes(&mut window);
+    assert_eq!(found[0].node.role(), Some(Role::CheckBox));
+    assert_eq!(found[0].node.name(), Some(&Text::message("note-pin")));
+    assert_eq!(found[1].node.name(), Some(&Text::verbatim("Pin the letter")));
+    // A finger hits it beside the box too.
+    let box_ = place(&window, &[0]);
+    assert_eq!((box_.width(), box_.height()), (24.0, 24.0));
+    assert_eq!(place(&window, &[2]).width(), 31.0);
+    assert_eq!(click(&mut window, &[0]), [Cmd::Pin(false)]);
+}
+
+#[test]
 #[should_panic(expected = "does more than place its argument")]
 fn a_make_that_does_more_than_place_the_value_is_refused_in_a_debug_build() {
     let _ =
@@ -916,6 +945,37 @@ fn a_toggle_button_keeps_the_pressed_colors_while_it_is_on() {
         token(tokens, "button.pressed.border")
     ));
     assert!(near(pixel(&pixels(&mut off, 120, 40), 120, left, 12), token(tokens, "button.border")));
+}
+
+#[test]
+fn an_option_is_lower_than_a_button_round_at_its_ends_and_filled_while_it_is_on() {
+    let tokens = Resolved::built_in();
+    let view = |on| col![toggle(on, Cmd::Pin).as_option()];
+    let mut on = shown_in(env(), &view(true), 120.0, 40.0);
+    let mut off = shown_in(env(), &view(false), 120.0, 40.0);
+    let found = nodes(&mut on);
+    assert_eq!(found[0].node.role(), Some(Role::ToggleButton));
+    assert!(found[0].node.has_state(State::Checked));
+    let place = place(&on, &[0]);
+    assert_eq!(place.height(), 20.0);
+    let (left, top) = (place.left() as u16, place.top() as u16);
+    let (on, off) = (pixels(&mut on, 120, 40), pixels(&mut off, 120, 40));
+    let at = |data: &[u8], x, y| pixel(data, 120, left + x, top + y);
+    let middle = (place.width() / 2.0) as u16;
+    assert!(near(at(&on, middle, 0), token(tokens, "item.selected.border")));
+    assert!(near(at(&off, middle, 0), token(tokens, "border")));
+    assert!(near(at(&off, 5, 10), token(tokens, "pane")));
+    assert_eq!(at(&on, 0, 0), at(&off, 0, 0), "nothing is drawn at the corner");
+}
+
+#[test]
+fn a_press_on_an_option_sends_the_other_value_and_a_locked_one_says_why() {
+    let mut window =
+        shown(&col![toggle(true, Cmd::Pin).as_option(), toggle(false, Cmd::Locked).as_option()]);
+    assert_eq!(click(&mut window, &[0]), [Cmd::Pin(false)]);
+    assert!(click(&mut window, &[1]).is_empty());
+    let found = nodes(&mut window);
+    assert_eq!(found[1].node.disabled_reason(), Some(&Text::verbatim("The note is locked")));
 }
 
 /// The switch of a toggle 120 px wide in a window 140 by 30, drawn.
@@ -1013,14 +1073,71 @@ fn a_ring_is_16_square() {
 }
 
 #[test]
-fn busy_ones_run_a_loop_on_the_render_thread_and_a_fraction_runs_none() {
+fn a_ring_turns_and_stands_for_a_person_who_has_less_motion() {
+    let view = col![progress::ring()];
+    let mut window = shown_in(env(), &view, 40.0, 40.0);
+    let before = pixels(&mut window, 40, 40);
+    assert_eq!(window.widgets_due(), Some(Duration::ZERO));
+    assert!(!window.tick_widgets(Duration::from_secs(1)), "it begins");
+    assert_eq!(pixels(&mut window, 40, 40), before);
+    let next = window.widgets_due().expect("it goes on");
+    assert!(next > Duration::from_secs(1) && next < Duration::from_millis(1200), "{next:?}");
+    assert!(window.tick_widgets(next));
+    assert_ne!(pixels(&mut window, 40, 40), before, "it is a step on");
+    let mut still = env();
+    still.reduce_motion = true;
+    assert_eq!(shown_in(still, &view, 40.0, 40.0).widgets_due(), None);
+    assert_eq!(shown(&col![progress(0.5)]).widgets_due(), None);
+}
+
+#[test]
+fn a_busy_bar_sweeps_by_the_window_s_clock_also_for_a_person_who_has_less_motion() {
+    let view = col![progress::busy().width(crate::layout::Length::Fixed(100.0))];
+    let mut less = env();
+    less.reduce_motion = true;
+    for env in [env(), less] {
+        let mut window = shown_in(env, &view, 120.0, 30.0);
+        let start = pixels(&mut window, 120, 30);
+        assert_eq!(window.widgets_due(), Some(Duration::ZERO));
+        let begun = Duration::from_secs(1);
+        assert!(!window.tick_widgets(begun), "it begins");
+        assert_eq!(pixels(&mut window, 120, 30), start);
+        let next = window.widgets_due().expect("it goes on");
+        assert!(next > begun && next < begun + Duration::from_millis(50), "{next:?}");
+        assert!(window.tick_widgets(begun + Duration::from_millis(700)));
+        assert_ne!(pixels(&mut window, 120, 30), start, "it is half a round on");
+        assert!(window.tick_widgets(begun + Duration::from_millis(2 * 1400)));
+        assert_eq!(pixels(&mut window, 120, 30), start, "each round is as the first");
+    }
+}
+
+#[test]
+fn a_busy_bar_sweeps_the_way_the_person_reads_and_has_a_place_also_where_it_has_no_width() {
+    let bar = |width| col![progress::busy().width(crate::layout::Length::Fixed(width))];
+    let mut window = shown_in(env(), &bar(100.0), 100.0, 14.0);
+    let mut mirrored = env();
+    mirrored.direction = Direction::RightToLeft;
+    let mut other = shown_in(mirrored, &bar(100.0), 100.0, 14.0);
+    let (ours, theirs) = (pixels(&mut window, 100, 14), pixels(&mut other, 100, 14));
+    for x in 0..100 {
+        let (one, two) = (pixel(&ours, 100, x, 7), pixel(&theirs, 100, 99 - x, 7));
+        assert!(
+            one.iter().zip(two).all(|(one, two)| one.abs_diff(two) < 4),
+            "{x}: {one:?} {two:?}"
+        );
+    }
+    let mut none = shown_in(env(), &bar(0.0), 100.0, 14.0);
+    pixels(&mut none, 100, 14);
+    assert!(none.loops().iter().all(|sweep| sweep.part.left().is_finite()));
+}
+
+#[test]
+fn a_busy_bar_runs_a_loop_on_the_render_thread_and_the_others_run_none() {
     let window = shown(&col![progress(0.5), progress::busy(), progress::ring()]);
     let loops = window.loops();
-    assert_eq!(loops.len(), 2);
+    assert_eq!(loops.len(), 1);
     assert_eq!(loops[0].property, Property::X);
     assert!(loops[0].to > loops[0].from);
-    assert_eq!(loops[1].property, Property::Rotation);
-    assert!((loops[1].to - std::f64::consts::TAU).abs() < 1e-9);
     assert!(loops.iter().all(|motion| !motion.period.is_zero()));
 }
 

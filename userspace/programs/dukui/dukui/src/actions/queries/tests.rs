@@ -3,11 +3,16 @@
 
 //! Queries, prompts and completions by their IDs, asked of the shelf.
 
+use std::rc::Rc;
+use std::sync::Arc;
+
 use dukui_actions_protocol::{Arguments, Message};
 use serde_json::{Value, json};
 
 use super::Answer;
-use crate::actions::words::tests::{app, said};
+use crate::actions::words::tests::{Mood, ShelfCommand, app, said};
+use crate::i18n::pieces::set_current;
+use crate::i18n::{Catalog, Translations};
 use crate::testing::TestApp;
 
 fn arguments(given: Value) -> Arguments {
@@ -96,6 +101,31 @@ fn the_card_of_a_read_names_what_is_read() {
     let bare = runtime.query_card(root, "shelf.books", &Arguments::new());
     assert_eq!(said(&bare.expect("a query of the shelf")), "shelf.books");
     assert!(runtime.query_card(root, "shelf.lost", &Arguments::new()).is_err());
+}
+
+/// A program of the system has no folder of messages beside it: what its
+/// cards say is the English that the macros wrote into the program.
+#[test]
+fn a_program_with_no_folder_of_messages_words_its_queries_prompts_and_choices() {
+    let mut app = app();
+    app.settle();
+    let (runtime, root) = app.runtime();
+    set_current(Rc::new(Translations::english()), Arc::new(Catalog::new()));
+    let card = runtime.query_card(root, "shelf.title", &arguments(json!({"book": 1})));
+    assert_eq!(said(&card.expect("a query of the shelf")), "Read the title of [Emma]");
+    let given = arguments(json!({"tag": "old", "mood": "busy"}));
+    let card = runtime.query_card(root, "shelf.tagged", &given).expect("a query of the shelf");
+    assert_eq!(said(&card), "Count the books of a tag");
+    let lines: Vec<_> =
+        card.lines.iter().map(|line| (line.label.as_str(), line.value.as_str())).collect();
+    assert_eq!(lines, [("Written on them", "old"), ("Mood", "Very busy")]);
+    let messages = runtime.prompt("shelf.count-up", &arguments(json!({"most": 3})));
+    assert_eq!(text(&messages.expect("built")[0]), "Count to 3.");
+    assert_eq!(runtime.complete("shelf.tagged", "mood", "very").0, ["busy"]);
+    let shown = runtime.card_of(root, &ShelfCommand::Cheer { mood: Mood::Busy });
+    let shown = shown.expect("a card holds it");
+    assert_eq!(said(&shown), "Cheer up");
+    assert_eq!(shown.lines[0].value, "Very busy");
 }
 
 #[test]

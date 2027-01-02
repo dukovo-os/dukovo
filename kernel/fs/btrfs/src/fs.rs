@@ -302,6 +302,12 @@ impl BtrfsFs {
         self.inner.reading()
     }
 
+    /// What its nodes share.
+    #[cfg(test)]
+    pub(crate) fn inner(&self) -> &Inner {
+        &self.inner
+    }
+
     /// How many nodes are kept after their last use (ADR 0772).
     #[cfg(test)]
     pub(crate) fn kept(&self) -> usize {
@@ -614,16 +620,28 @@ impl Inner {
         // metadata have the chunks that they may lack.
         let made = {
             let mut txn = tx.lock();
-            let made = self.make_room(&mut txn, Wants::Wait(total));
+            // What was written back meanwhile waits no more, and chunks are
+            // made only for what does.
+            let waits = total.min(self.data_reserved.load(Ordering::SeqCst));
+            txn.writer.waiting = waits;
+            let made = txn.writer.make_room(&self.volume, Wants::Wait(waits));
             self.count_data_room(&mut txn);
+            // Under the lock still: a write-back takes its room before it
+            // says that its data waits no more.
+            if self.has_room(waits) {
+                return Ok(());
+            }
             made
         };
-        if self.has_room(total) {
-            return Ok(());
-        }
         self.data_reserved.fetch_sub(bytes, Ordering::AcqRel);
         crate::quota::release(&self.volume, subvol, bytes);
         Err(made.err().unwrap_or(Error::NoSpace))
+    }
+
+    /// The bytes of data that hold room, or ask for it now.
+    #[cfg(test)]
+    pub(crate) fn reserved(&self) -> u64 {
+        self.data_reserved.load(Ordering::SeqCst)
     }
 
     /// Makes sure data has room for `len` bytes more than those that wait to

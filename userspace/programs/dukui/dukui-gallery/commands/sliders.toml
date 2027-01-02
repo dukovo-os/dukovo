@@ -1,5 +1,6 @@
 format = 1
 prefix = "sliders"
+uses = ["look"]
 
 [commands.level]
 description = "Sets the level the slider, meter and bar show."
@@ -9,6 +10,11 @@ value = "value"
 [commands.size]
 description = "Sets the size, which has a mark where it is built."
 args = [{ name = "value", type = "u32" }]
+value = "value"
+
+[commands.years]
+description = "Keeps the years between two thumbs."
+args = [{ name = "value", type = "tuple", of = ["u32", "u32"] }]
 value = "value"
 
 [commands.locked]

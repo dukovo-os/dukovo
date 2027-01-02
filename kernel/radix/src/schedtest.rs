@@ -1741,13 +1741,28 @@ pub fn oom() {
     for domain in [&other_app, &service] {
         domains::remove(domain);
     }
-    // Deleting the last capability to a domain takes it off the table.
+    // A domain whose last capability is deleted leaves the table with its
+    // last thread, so that the policy finds it until then.
+    let listed = || {
+        let mut listed = false;
+        domains::for_each(|domain| listed |= DomainRef::ptr_eq(domain, &apps));
+        listed
+    };
+    let last = sched::spawn("oom-last", sleeper, 0, Options::new().domain(apps.clone()));
     let destroyed = crate::caps::destroy_space(space);
-    let mut listed = false;
-    domains::for_each(|domain| listed |= DomainRef::ptr_eq(domain, &apps));
+    let kept = listed();
+    if let Ok(last) = &last {
+        last.request_stop();
+        sched::wake(last);
+        sched::join(last);
+    }
+    let gone = wait_for(|| !listed());
     outcome.check(
-        destroyed.is_ok() && !listed,
-        format_args!("the app's domain outlived its capability"),
+        last.is_ok() && destroyed.is_ok() && kept && gone,
+        format_args!(
+            "the app's domain without a capability: in the table with a thread {kept}, gone \
+             after it {gone}"
+        ),
     );
     outcome.finish(format_args!(
         "a 64-page domain refused its {}th thread; out of memory, the policy stopped the app \

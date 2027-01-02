@@ -126,8 +126,9 @@ asks, unless *--yes* answered. Then bundled seals the folder (each file
 root's, mode 0444, or 0555 for a program; each folder root's, 0555),
 renames it to its name in place of the same ID from the same key, records
 it, binds the ID to its key, and to its catalog if it came from one, at
-its first install there, links its commands, and writes a security event to the audit log. Anything that
-fails removes the folder it made, and nothing is recorded.
+its first install there, links its commands and its fonts, and writes a
+security event to the audit log. Anything that fails removes the folder it made, and nothing is recorded;
+the log has the reason, unless it is that the person said no.
 
 As no one may write a sealed file, the processes that run a bundle's
 programs share one copy of their pages, and opening one of its files to
@@ -149,6 +150,29 @@ Beside the links, _.arguments-reach-data_ lists the commands of the apps
 whose manifest says *arguments_reach_data*, a name a line. *nukesh*(1) reads
 it to know which lines it tells *actionsd*(8) of as typed (APPS' DATA), and
 nothing else goes by it. There is no such file when no app says so.
+
+# FONTS
+
+A bundle whose manifest has *fonts* among its *entries*
+(*bundle.toml*(5), FONTS) brings fonts for every program. bundled
+installs one for everyone only, as each program of the computer reads the
+same list of fonts, and refuses it for a person's own place with the
+command that an administrator runs instead.
+
+bundled opens no font. The confined unpacker, which holds only the
+archive, the folder it fills and a pipe, parses each font file, makes
+the index of the folder anew from what it unpacked, and refuses the
+bundle unless the index it brought is the same, byte for byte (ADR 1313).
+As a check of an installed bundle compares each file with the hash that
+its key signed, a font or an index changed after the install is found
+as any other changed file is.
+
+_/applications/.fonts_, root's, mode 0755, holds a symbolic link by the ID
+of each such bundle to its folder of fonts. bundled keeps it as it keeps
+the commands: after each install and removal, and at its start. Programs
+read these folders in the order of the IDs
+(*dukovo-font-index*(5), FOLDERS), and a sandboxed app's view holds them
+read-only, with nothing else of those bundles.
 
 # RUNNING
 
@@ -349,7 +373,8 @@ The service that answers AI clients on a person's desktop speaks to bundled
 on a connection that *authd*(8) opens for the account, on which it asks
 which app a process is (*run-of*, which *notifyd*(8) asks too, and whose
 answer ends in the word *critical* for an app that may send critical
-notifications), for a connection to an app that runs
+notifications, and in *maker-*_N_ for one of a later maker of its ID,
+_makers_ in FILES), for a connection to an app that runs
 (*reach*), and what a run that reaches an app's data asks (*asked* and
 *allow*, APPS' DATA). Asked *apps*, bundled answers with a line for each program
 of the system that AI clients use, then one for each bundle the
@@ -432,6 +457,56 @@ everyone's launcher _ID_, which only recvmsg(2) receives. _FILE_ is the
 icon the list gives that launcher, and no other file, and it is reached
 without following a link.
 
+# WHAT APPS ADD, AND THEIR SETTINGS
+
+*settings* answers with what each bundle the asker can run adds to the
+system, as its signed manifest has it (*manifest.json*(5), ENTRIES): for each,
+a line *document* _BYTES_ and as many bytes of JSON, then *ok*. A document has
+the bundle's _id_, _name_ and _version_, its _entries_, and the _translations_ of
+their words. A bundle that adds nothing Settings shows is not listed. A list
+holds at most 512 documents of at most 1 MiB, and 16 MiB together.
+
+*settings* _ID_ answers with the document of that bundle alone, which says
+too what its settings are: _values_, by model and key, for each row that is
+stored, or _fixed_, why nobody can change them now. A value that the row of
+the installed version does not take, as one that an older version wrote, is
+left out and counts as the row's default, with a line in the log. So is one that
+the file does not have.
+
+With *follow* after the ID the connection stays open, and the document comes
+again each time that it is another: after an update, and after a change that
+Settings or the bundle itself made. bundled watches the stored files that the
+bundle's pages show, and looks at them once a second at most, however often the
+bundle writes them. Each account can have eight such connections. A removal ends
+with *error*.
+
+*set-setting* _ID_ _MODEL_ _KEY_ _VALUE_ writes one value into the bundle's file
+_MODEL_*.toml* in its data folder: *true* or *false* for a switch, a whole number
+counted in the last of the row's places, a choice's ID, and a text as a
+string of JSON.
+
+bundled gives values to Settings alone and takes them from it alone: as
+*authd*(8) started it, where no other program of the person's can signal it.
+Nothing it says is believed. The row comes from the manifest of the version
+that is installed as the value is written, and the value must be one it takes;
+_MODEL_ and _KEY_ are one word each, and one that no page names is refused. The
+file is reached beneath the data folder without following a link, and what is
+no file of the person's is refused. The new file takes the old one's name
+whole, under the lock _.dukui/stored.lock_ that the app holds as it writes, and
+names the keys that were set in its extended attribute _user.dukui.set_ until the
+app writes the file again: DukUI hears by it that the person made the change. It
+is refused while the file has another form (_stored-version_) than the installed
+version's: the app brings it forward as it starts.
+
+*press-button* _ID_ _PAGE_ _ROW_ _COMMAND_ _SERIAL_ has a bundle's app run the
+command of a button on one of its pages. It is Settings' alone too, and the
+installed version has to have that button with that command, so that a press is
+never for another than the person saw. Whether they pressed it is not for
+Settings to say: bundled asks the window servers of the person's screen
+sessions, and the one whose window the press was in, by the serial of its event,
+tells the app or has it started (*windowd*(1), GLOBAL SHORTCUTS). Where none
+says so within three seconds, the app runs nothing.
+
 # WHAT OPENS FILES AND LINKS
 
 *openers* _AT_ _KIND_ _NAME_ answers with the asker's apps that open _KIND_, a
@@ -452,6 +527,15 @@ end
 In place of its *opener* lines a kind can have *as* and the kind before it that
 the same apps open, for the same reasons.
 
+*file-lines* answers in the same form with the lines that the asker's apps add
+to the menu of files (*file_actions* in *manifest.json*(5)): the *opener*s of a
+kind are the lines that its files have. Each _LAUNCHER_ has *@file-*_ID_ behind
+it, which *bundle run* takes as the _task_, and _NAME_ is what the line says.
+Behind the request can stand up to 8 languages, each after a tab, such as
+*pt-BR* and *de*, the one that the person likes best first: a line is called as
+the manifest's *translations* have it in the first of them that has it, and
+else in English.
+
 The first *opener* of a kind opens it by itself if it has a _STEP_, the one
 that chose it:
 
@@ -459,7 +543,10 @@ that chose it:
 - *everyone*, an administrator's choice for everyone;
 - *system*, a program of the system's that opens it;
 - *first*, of the apps that open it, the one installed first. No app that is
-  installed later takes a kind over.
+  installed later takes a kind over. Links go to a bundle by this step only
+  if it is the one bundle that opens them and nothing was chosen for them,
+  also when what was chosen is gone: whoever has a person's links learns where
+  they go. Else no app has them by itself.
 
 An app that opens the kind itself comes before one that opens what it is a
 kind of, in each step. On the desktop, a program that runs in a terminal
@@ -471,7 +558,9 @@ kinds, all of them or none, and *unchoose* *me*|*everyone* _KIND_... takes it
 back. An administrator chooses for everyone.
 No program chooses for a person: bundled takes the word of *atlas*(1) and of
 Settings, where the person chose, if *authd*(8) started them, by the program
-that the kernel says is at the other end. For anyone else, *open*(1) among
+that the kernel says is at the other end. For links it takes the word of
+*desktopd*(8) too, whose card asks the person, if the window server of their
+session started it. For anyone else, *open*(1) among
 them, it asks the person on the console's bottom line or the secure screen,
 as it asks about a permission. Each choice is a security event of the audit
 log.
@@ -504,7 +593,20 @@ its session's, from _/processes_, and asks *authd*(8) to have
 draws, reads or answers. *bundle grant* asks the same way, *Y* or *N*.
 An answer for good is recorded, and every answer is a security event of
 the audit log. A terminal that is not a console's is answered
-*elsewhere*, and nothing is given. Taking a permission away needs no
+*elsewhere*, and nothing is given.
+
+The web console asks the same questions for a server without a screen
+(ADR 1430). For it *authd*(8) starts, as root, a command that asks
+bundled for the words of a question (*permission-words*), or one that
+records a yes (*permission-give*). The words come from the sealed
+manifest, with the SHA-256 of the app's signed list. bundled records a
+yes only for the installed list with that SHA-256, and only once
+*authd* has answered that the process that asks was started for a yes
+that a person proved, for just that account, app, permission and list
+(*permission-proven*, *authd*(8)). Run by hand, the command gives
+nothing.
+
+Taking a permission away needs no
 question: bundled records it, and tells each run of the bundle that
 watches, on the *watch* connection its runner keeps, at once. It follows
 256 such connections of a person at most and drops the oldest past that, of
@@ -517,6 +619,109 @@ account, in its memory and its file, the apps it ran from folders and the
 keys it added for them: *authd*(8) asks it as it removes an account (ADR
 1252), and as it erases the guest's last session (ADR 1126), so that the
 next guest, who has another number, is asked again.
+
+# PERMISSIONS AT USE
+
+*screen.capture* and *input.control* are asked for while an app runs
+(*manifest.json*(5), AT USE; ADR 1270). *windowd*(1) asks the person
+and bundled keeps what they say, over a link that windowd opens with the
+line *permissions*. bundled takes the link only from the window server of
+a screen session, by what the kernel says of the process that connects and
+of what started it. To any other program it answers *error*.
+
+Each side then says lines, tab-separated. windowd says *follow* and the
+number of a process, and bundled answers which app of the person's that
+is (*run*, with its ID and name) and where it stands with each
+permission, now and each time that changes (*state*, with the
+permission and *undeclared*, *not-asked*, *granted*, *granted-once* or
+*denied*), or *no-run* for a process that is no app that *authd*(8)
+started. It says *answer* with what the person said, *used* as an app
+uses what it may, and *locked* as the session locks. An answer counts
+while the permission stands at *not-asked* and for nothing its question
+does not offer. Each is a security event of the audit log.
+
+A yes or a no that lasts is a grant as any other. "Only this time" is kept
+in memory, with the run, and ends with the link too, as nobody would say
+then that the session locks. *bundle revoke* takes either away at once, and the
+app runs on. *bundle grant* of what is never given for good, as
+*input.control*, takes back a no, so that the app may ask again.
+
+bundled notes the hour in which each app was last opened by the person,
+and in which it last used each of these, and nothing else of it. An app that
+is open is opened anew each day. As an app
+starts, each app that nobody has opened for 90 days loses what it was
+allowed in this way, which is in the audit log, and keeps each no. A person
+can keep that from happening to their apps, in Settings. Until a server gave
+the time since the computer started (*timed*(8)), nothing is taken back: by a
+clock that is wrong, any date is old.
+
+bundled says *did* with a number, a process of Settings and the serial of an
+event where Settings says that the person did something in its window, and
+windowd answers *ran* where they did: a press that windowd saw there and that
+nothing else counted yet. An AI client's press is none.
+
+# WHAT SETTINGS SHOWS OF PERMISSIONS
+
+Settings alone reads and changes what the person's apps may do, for the
+person who runs it, by these requests. bundled knows it as it does for a
+bundle's settings (WHAT APPS ADD, AND THEIR SETTINGS).
+
+*app-permissions* answers with a line *document* _BYTES_, as many bytes of JSON
+and *ok*. With *follow* behind it, the connection stays open and the document
+comes again each time that it is another: as the person answers an app, as an
+app uses what it may, as one is installed, removed, opened or closed. Each
+account can have eight such connections. The document has at most 512 apps and
+4 MiB:
+
+```
+{"takes-back-idle": true, "apps": [{
+  "id": ID, "name": NAME, "runs": BOOL, "opened": DAY,
+  "permissions": [{
+    "name": KIND, "stands": STANDS, "words": [WORD...], "why": TEXT,
+    "since": DAY, "used": DAY, "closes": BOOL, "keeps": BOOL, "fixed": TEXT
+  }...]
+}...]}
+```
+
+_STANDS_ is *installed*, for what the app has by being installed, *allowed*,
+*once*, *refused* or *not-asked*. _WORD_ is a folder and how it is used, or
+another app. A day is as _2026-12-29_, never the hour, and is *null* where
+bundled knows none: *used* is known for what is asked at use alone. *closes*
+says that the app runs and closes if this is taken back at once, and *keeps*
+that it was taken back and the app has it until it closes. *fixed* says why
+nobody can give it, or is *null*. A permission that an administrator alone
+gives is not listed.
+
+*give-permission* _ID_ _KIND_ _WORDS_ _SERIAL_ gives an app what the person had
+refused it or taken back. _WORDS_ is what the document said it gives, with
+commas between, or *-*: a version that asks for something else by now is
+refused, so that a yes is for what the person saw. The press is their yes, and
+windowd has to have seen it. What is never given for good may be asked for
+again. What the person was never asked is refused: the app asks them.
+_SERIAL_ is that of the event that Settings was told of the press by, or *0*
+where it was told by none, as of a press through a screen reader.
+
+*take-permission* _KIND_ *now*|*closes* _ID_|*-* takes a permission from an
+app, or from every app that has it. With *now* it ends at once, which closes
+an app that runs and has it from its start. With *closes*, such an app has it
+until it closes. What is asked at use ends at once either way, and the app goes
+on. It needs no press.
+
+*take-back-idle* *on*|*off* _SERIAL_ says whether an app that nobody opens for
+90 days loses what it was allowed at use. *off* needs the person's press.
+
+*clear-app-data* _ID_ _SERIAL_ closes an app and deletes what it keeps for the
+person: the files in its folder, the copies that its earlier versions left there
+and its _/tmp_. It needs their press, as *give-permission* does. No run of the
+app gets its folder until all is gone, and where the app does not close in 5
+seconds nothing is deleted. The answer comes once it is done. What the app may
+use stays, and so do its entries in the keyring, which Settings has *authd*(8)
+remove where the person ticks that, and what its services keep for everyone. An
+app that ran as bundled itself was started again cannot be told to close: the
+person closes it first, and until then nothing is deleted.
+
+Each of the four is answered with *ok*, or *error* and why, and is a security
+event of the audit log.
 
 # CATALOGS
 
@@ -663,7 +868,8 @@ holds the bundle there.
 
 A held bundle, in _held_, is left as it is by every update. Each place
 may update by itself (_automatic_): bundled's updater does so ten
-minutes after it starts, then daily, and at once when it is turned on.
+minutes after it starts, then daily, and at once when it is turned on,
+unless *check = "off"* in *updates.toml*(5) says otherwise (below).
 An update by itself that asks for more than the version it replaces is
 not installed; it waits for a person, and bundled writes so once for
 that version in the history and each time in its log.
@@ -677,6 +883,19 @@ sign-in in _/system/live/sign-in/bundled_, which the sign-in screens show
 under the issue text (*consoled*(8), ADR 0504), and when that list
 changes, the consoles are told at once (*notifyd*(8)). A catalog that
 could not be read leaves the list as it was.
+
+*Off.* *check = "off"* in *updates.toml*(5) is the switch of all that looks
+for updates by itself, *updated*(8)'s and bundled's alike: bundled then reads
+no catalog and no feed by itself, and no place updates by itself. The daily
+check goes by the lists of flaws that were read before, a version that was
+withdrawn since is not known of, and an index of Python packages goes as its
+metadata expires. A person's own *bundle search*, *install* and *update* ask
+the servers as ever, and so do the updates that they asked for tonight. While
+the file cannot be read, it is as if it said *off*, and the log says why.
+
+Before bundled asks a server by itself, for the daily check, an update by
+itself or *updated*(8)'s look at the apps, it notes that in
+_/system/state/went-out/apps_, by the server's name.
 
 Once a day, after the check, bundled measures what the data of the apps
 installed for everyone takes, so that *bundle info* can say it. It
@@ -917,6 +1136,16 @@ _/system/state/bundled/names_
 	Each ID's folder name: a line of ID, name and since when, separated by
 	tabs. It is kept after a purge, as _bound_ is.
 
+_/system/state/bundled/makers_
+	The makers that each ID had on this computer: a line of ID, number and
+	key, separated by tabs, kept for good. The first is 0. What a person says
+	of an app, such as that it starts at sign-in, the keys it has everywhere
+	and which of its notifications come, is kept in their settings by the ID,
+	and for a later maker with a number behind it, _~2_ for the second (ADR
+	1291). So the app of another key with the ID of a removed one starts with
+	nothing allowed, and the first maker's finds its own again. A key that the
+	old one vouched for (*bundle*(1), *key rollover*) has the old one's number.
+
 _/system/state/bundled/catalog-bound_
 	Each ID installed from a catalog, and which, for everyone and for
 	each person, since its first install from it.
@@ -950,6 +1179,17 @@ _/system/state/bundled/tonight.json_
 	The apps asked to update tonight: for each, the version asked
 	for, whether *--yes* was said, who asked and when, and when a
 	window first passed without it; mode 0600.
+
+_/system/state/went-out/apps_
+	The servers that bundled asked by itself for the apps: a line for each
+	day and server, with the time when it was last asked in seconds since
+	1970, the word _apps_, how often, and the server's name. 90 days are
+	kept, in at most 450 lines. Everyone can read it, and Settings shows it
+	(*settings*(1), *overview*).
+
+_/system/state/went-out/apps-UID_
+	The same, of the makers' servers for the apps that this person alone
+	has. It is theirs, mode 0600, and goes with their account.
 
 _/system/state/bundled/history_
 	What bundled did to bundles, a line of tab-separated fields each,
@@ -1004,6 +1244,13 @@ _/system/state/grants/UID_
 	cannot read is set aside as _UID.bad_, and its person is asked
 	again.
 
+_/system/state/permission-uses/UID.uses_
+	When a person's apps were last opened, and last used what they are
+	allowed at use, mode 0600: a line for each, with the app's ID, *opened*
+	or the permission, and the hour in seconds since 1970. The line
+	*keep-idle* says that an app which nobody opens keeps what it was
+	allowed. A line that does not read is passed over.
+
 _/system/state/defaults/UID_
 	What each person chose to open files and links with, by their user
 	number, mode 0600: a line for each kind with the launcher, the key
@@ -1031,7 +1278,10 @@ _/system/live/services/ACCOUNT_
 
 _/system/resources/actions/apps/ID/manifest.json_
 	What a program of the system offers AI clients (APPS THAT OFFER
-	ACTIONS): a manifest as a bundle has one, made with the image.
+	ACTIONS): a manifest as a bundle has one, made with the image. Beside
+	it are the program's translations, _i18n_, from which *actionsd*(8) has
+	the titles of its actions, and the list of these files,
+	_files.sha256_.
 
 _/system/live/bundled/socket_
 	Where it answers.

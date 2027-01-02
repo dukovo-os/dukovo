@@ -123,7 +123,7 @@ impl Component for Settings {
     type Command = Cmd;
 
     fn view(&self) -> Element<Cmd> {
-        pages(&self.path, Cmd::GoTo, Settings::page)
+        pages(&self.path, Cmd::GoTo, Settings::page).into_element()
     }
 
     fn run(&mut self, command: Cmd, _: &mut Cx<Settings>) {

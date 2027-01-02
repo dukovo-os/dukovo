@@ -436,10 +436,41 @@ impl<R: Reason + ?Sized> Reason for &R {
 /// "cafe" finds "Café", and in Swedish "o" does not find "ö", which is a
 /// letter of its own. An empty needle is in every text, so an empty search
 /// box lists everything.
+///
+/// Where one text is held against many, as each word of a search against each
+/// row of a list, keep them [`Folded`].
 #[must_use]
 pub fn contains(haystack: &str, needle: &str) -> bool {
-    let language = crate::i18n::locale();
-    collate::fold(haystack, &language).contains(&collate::fold(needle, &language))
+    Folded::new(haystack).contains(&Folded::new(needle))
+}
+
+/// A text as a search box matches it, for many looks at one text: folding is
+/// most of the work of [`contains`], and is done once here. It goes by the
+/// language the person has now, so it is made anew when that changes.
+///
+/// ```
+/// use dukui::text::Folded;
+///
+/// let typed: Vec<Folded> = "cafe zurich".split_whitespace().map(Folded::new).collect();
+/// let row = Folded::new("Café Odeon, Zürich");
+/// assert!(typed.iter().all(|word| row.contains(word)));
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Folded(String);
+
+impl Folded {
+    /// `text`, without its case and accents as the person's language has
+    /// them.
+    #[must_use]
+    pub fn new(text: &str) -> Folded {
+        Folded(collate::fold(text, &crate::i18n::locale()))
+    }
+
+    /// Whether `needle` is in it. An empty one is in every text.
+    #[must_use]
+    pub fn contains(&self, needle: &Folded) -> bool {
+        self.0.contains(&needle.0)
+    }
 }
 
 /// The characters that one letter of a [`safe_name`] is made of at most. The
@@ -650,6 +681,11 @@ mod tests {
 
     #[test]
     fn an_empty_search_finds_everything() {
+        let folded = super::Folded::new("Café Odeon, Zürich");
+        let typed = |words: &str| {
+            words.split_whitespace().all(|word| folded.contains(&super::Folded::new(word)))
+        };
+        assert!(typed("cafe ZURICH") && !typed("cafe bern"));
         assert!(super::contains("anything", ""));
         assert!(super::contains("", ""));
     }

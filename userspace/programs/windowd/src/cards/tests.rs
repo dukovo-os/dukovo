@@ -438,6 +438,20 @@ fn a_card_nobody_answers_goes_after_a_minute_and_the_next_has_its_own() {
 }
 
 #[test]
+fn a_person_who_needs_longer_has_it_from_the_next_card_on() {
+    let mut rig = Rig::new();
+    let first = rig.ask(1, simple());
+    rig.cards.show_for(3 * ASK_WITHIN_NS);
+    rig.pass(ASK_WITHIN_NS);
+    assert_eq!(rig.told(), [(first, Told::Shown), (first, Told::Unanswered)]);
+    let second = rig.ask(1, simple());
+    rig.pass(3 * ASK_WITHIN_NS - 1);
+    assert_eq!(rig.told(), [(second, Told::Shown)]);
+    rig.pass(1);
+    assert_eq!(rig.told(), [(second, Told::Unanswered)]);
+}
+
+#[test]
 fn a_card_waits_five_minutes_and_a_patient_one_for_as_long_as_it_takes() {
     let mut rig = Rig::new();
     let patient = Owner::App("org.example.notes".into());

@@ -723,3 +723,41 @@ fn fills_cover_the_glyphs_clip_and_the_strike_has_a_bound_on_all_of_them() {
     // A bound below what the glyph needs leaves it to its outline.
     assert!(!strike_within(0xf0e00, 100.0).0);
 }
+
+/// `data` cut short, and with bytes of its table list and tables changed.
+fn broken(data: &[u8]) -> impl Iterator<Item = Vec<u8>> {
+    let cuts = [0, 3, 12, 50, data.len() / 8, data.len() / 2, data.len() - 1];
+    let cut = cuts.into_iter().map(|end| data[..end].to_vec());
+    let changed = (1..64).map(|step| {
+        let mut bytes = data.to_vec();
+        // Every place in the list of tables, and places all over the rest.
+        for at in (step * 5..bytes.len()).step_by(step * 97 + 1) {
+            bytes[at] ^= 0xff;
+        }
+        bytes
+    });
+    let torn = (1..24).map(|step| {
+        let mut bytes = data.to_vec();
+        let at = step * data.len() / 24;
+        let end = (at + 2_000).min(bytes.len());
+        bytes[at..end].fill(0xff);
+        bytes
+    });
+    cut.chain(changed).chain(torn)
+}
+
+#[test]
+fn a_cut_or_hostile_font_draws_what_it_can_and_never_stops_the_program() {
+    let cache = cache();
+    for bytes in broken(COLOR_DATA) {
+        let Ok(font) = Font::new(Arc::new(bytes), 0) else { continue };
+        for code in [0xf0e00, 0xf0e01, 0xf0500, u32::from('a')] {
+            let mut run = color_run(0xf0e00, BLACK);
+            let id = char::from_u32(code).and_then(|code| font.face().charmap().map(code));
+            run.glyphs =
+                Arc::from([Glyph { id: id.map_or(1, skrifa::GlyphId::to_u32), x: 10.0, y: 150.0 }]);
+            run.font = font.clone();
+            cache.place(&run, 1.0);
+        }
+    }
+}

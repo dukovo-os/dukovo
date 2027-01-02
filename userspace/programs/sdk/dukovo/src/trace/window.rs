@@ -77,6 +77,7 @@ pub fn show(env: &Env, ready: &Ready, taken: Taken, mut again: Option<Again<'_>>
 
     let mut window = Process::new(program);
     window.stdin(Stdio::piped()).stdout(Stdio::piped()).env(RESOURCES, resources);
+    crate::preview::fetches_pictures(&mut window);
     app_watch::in_a_group(&mut window);
     let mut window = window.spawn().context(starting)?;
     let mut asks = window.stdout.take().map(BufReader::new);

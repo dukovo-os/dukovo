@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "metrics.toml",
+  "description": "The Prometheus endpoint and the early warnings of metricsd: metrics.toml(5).",
+  "type": "object",
+  "properties": {
+    "prometheus": {
+      "title": "Prometheus",
+      "description": "Where metricsd answers a Prometheus server.",
+      "type": "object",
+      "properties": {
+        "listen": {
+          "title": "Listen",
+          "description": "The addresses and ports to answer on, each address:port; none is off.",
+          "type": "array",
+          "items": {"type": "string", "pattern": "^(\\[[0-9A-Fa-f:.%]+\\]|[0-9.]+):[0-9]{1,5}$"}
+        },
+        "allow": {
+          "title": "Allowed networks",
+          "description": "The networks that may ask, such as 192.168.1.0/24. Needed with listen.",
+          "type": "array",
+          "items": {"type": "string", "pattern": "^[0-9A-Fa-f:.]+(/[0-9]{1,3})?$"}
+        }
+      },
+      "additionalProperties": false,
+      "if": {"required": ["listen"], "properties": {"listen": {"minItems": 1}}},
+      "then": {"required": ["allow"], "properties": {"allow": {"minItems": 1}}}
+    },
+    "warnings": {
+      "title": "Warnings",
+      "description": "How early metricsd warns. Whole numbers.",
+      "type": "object",
+      "properties": {
+        "filesystem": {
+          "title": "Filesystem full",
+          "description": "The percent of a filesystem in use that is a warning. 90 by default.",
+          "type": "integer",
+          "minimum": 20,
+          "maximum": 96
+        },
+        "filling-days": {
+          "title": "Filling",
+          "description": "A filesystem that fills within this many days is a warning. 3 by default.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 30
+        },
+        "temperature-margin": {
+          "title": "Temperature margin",
+          "description": "Degrees Celsius below a sensor's critical temperature that is a warning. 5 by default.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 30
+        },
+        "certificate-days": {
+          "title": "Certificate",
+          "description": "Days before a certificate ends that is a warning. 14 by default.",
+          "type": "integer",
+          "minimum": 4,
+          "maximum": 365
+        },
+        "dimm_corrected_per_day": {
+          "title": "Memory errors",
+          "description": "Corrected errors of a memory device in 24 hours that is a warning. 24 by default.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

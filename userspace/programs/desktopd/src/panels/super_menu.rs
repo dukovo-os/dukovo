@@ -895,6 +895,7 @@ impl Component for SuperMenu {
             .height(Length::Fill)
             .offer(SuperCommand::Close)
             .panel_place(place(&self.desk.get(), self.screen, size))
+            .window_title(t!("super-menu"))
     }
 
     fn run(&mut self, command: SuperCommand, cx: &mut Cx<SuperMenu>) {

@@ -13,17 +13,22 @@
 //! blocking pool, as the program that holds the clipboard may be slow;
 //! the text comes back to the widget that asked as `Event::Pasted` in a
 //! later turn, or nothing does when it no longer shows. A middle press
-//! on a text control reads the primary selection the same way.
+//! on a text control reads the primary selection the same way, and a field
+//! that shows a file has it looked at there.
 
 use std::mem;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use dukui_platform::Platform;
+use dukui_platform::capture::{Link, Reason};
 
 use super::{Common, WindowHost};
 use crate::Priority;
 use crate::access::{Action, Politeness};
 use crate::clipboard::{self, ClipboardData, DataKind, PasteError, Reading};
+use crate::controls::file::Found;
+use crate::file::FileRef;
 use crate::inspector::record::SystemValue;
 use crate::key::ElementKey;
 use crate::log;
@@ -40,12 +45,36 @@ pub(super) struct Paste {
     read: Receiver<Result<ClipboardData, PasteError>>,
 }
 
+/// A file being looked at, for the widget that shows it.
+#[derive(Debug)]
+pub(super) struct Look {
+    serial: u64,
+    file: FileRef,
+    found: Receiver<Found>,
+}
+
 /// A page stack that showed another page (`Effect::FocusPage`).
 pub(super) struct PageShown {
     stack: u64,
     back: Option<ElementKey>,
     content: usize,
     title: Option<Text>,
+}
+
+/// A color from the screen that a widget waits for. Whoever drops it takes
+/// the question back.
+pub(super) struct ColorAsk {
+    /// The number the window server was asked with.
+    number: u32,
+    /// The widget's serial.
+    serial: u64,
+    link: Arc<dyn Link>,
+}
+
+impl Drop for ColorAsk {
+    fn drop(&mut self) {
+        self.link.stop();
+    }
 }
 
 impl WindowHost {
@@ -62,10 +91,22 @@ impl WindowHost {
         for (serial, effect) in effects {
             match effect {
                 Effect::Copy(data) => app.runtime.copy_for_control(data),
+                Effect::OpenUrl(url) => app.runtime.open_for_control(url),
                 Effect::Paste => match app.runtime.paste_for_control() {
                     Ok(reading) => self.read_paste(app, serial, reading),
                     Err(error) => log::debug(format_args!("a text control's paste: {error}")),
                 },
+                // Nothing of a private window is kept.
+                Effect::ColorUsed(color) if !self.hints.private => {
+                    app.shared.used_colors.remember(color, app.runtime.store());
+                }
+                Effect::ColorUsed(_) => {}
+                Effect::PickColor(what) => self.ask_color(app, serial, &what),
+                Effect::Choose(ask) => {
+                    app.runtime.choose_for_control(self.root, serial, ask);
+                    self.show_view(app);
+                }
+                Effect::LookAt(file) => self.look_at(app, serial, file),
                 Effect::PrimarySelection(text) => Self::offer_primary(app, text),
                 Effect::Announce(text, politeness) => {
                     let words = self.tree.env().text(&text);
@@ -79,6 +120,7 @@ impl WindowHost {
                 Effect::NoticeAnswered(answer) => self.answer_notice(app, answer),
                 Effect::Standard(standard) => self.surfaces.chosen = Some(standard),
                 Effect::Details(path) => self.details_chosen = Some(path),
+                Effect::OwnDetails => self.details_chosen = self.tree.path_of_serial(serial),
                 Effect::FocusSelf => {
                     if let Some(path) = self.tree.path_of_serial(serial) {
                         self.tree.set_focus(Some(path));
@@ -158,6 +200,9 @@ impl WindowHost {
         let target = held
             .or_else(|| self.tree.marked_within(&page))
             .or_else(|| self.tree.stop_within(&body))
+            // A flow's page with nothing to fill in takes its main button,
+            // so that Enter goes on and never back.
+            .or_else(|| self.tree.flow_main(&page))
             .or_else(|| self.tree.stop_within(&page));
         if let Some(target) = target {
             self.tree.set_focus(Some(target));
@@ -213,6 +258,96 @@ impl WindowHost {
         }
         self.send(app, &sent);
         self.carry_out_effects(app);
+    }
+
+    /// Has the person point at a color of the screen for the widget with the
+    /// `serial`, which wants it for `what`. The person points for one widget
+    /// of a window at a time: the last that asked.
+    fn ask_color<P: Platform>(&mut self, app: &mut Common<P>, serial: u64, what: &Text) {
+        self.color_asked = None;
+        let number = app.runtime.capture_number();
+        let what = self.tree.env().text(what);
+        match app.platform.pick_color(number, self.id, &what) {
+            Ok(link) => self.color_asked = Some(ColorAsk { number, serial, link }),
+            Err(error) => log::info(format_args!("nobody can be asked for a color: {error}")),
+        }
+    }
+
+    /// Gives the color the person pointed at to the widget that asked for it
+    /// with `number`. Where there is none the widget keeps its own.
+    pub(super) fn color_told<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        number: u32,
+        color: Result<[u8; 3], Reason>,
+    ) {
+        let Some(ask) = self.color_asked.take_if(|ask| ask.number == number) else { return };
+        let [red, green, blue] = match color {
+            Ok(color) => color,
+            Err(Reason::Canceled) => return,
+            Err(why) => {
+                return log::info(format_args!("no color came from the screen: {why:?}"));
+            }
+        };
+        let color = crate::style::Color::rgb8(red, green, blue);
+        let picked = crate::controls::color::picked(color);
+        let dispatched = self.tree.deliver_to_serial(ask.serial, &picked);
+        self.send(app, &dispatched.sent);
+        self.carry_out_effects(app);
+    }
+
+    /// Looks at `file` on the blocking pool, as its disk may be slow or gone,
+    /// for the widget with the `serial`.
+    fn look_at<P: Platform>(&mut self, app: &mut Common<P>, serial: u64, file: FileRef) {
+        let (answer, found) = mpsc::channel();
+        let (waker, looked_at) = (app.event_loop.waker(), file.clone());
+        let job = move || {
+            // A window that closed meanwhile has no one to hear it.
+            let _ = answer.send(Found::of(&looked_at));
+            waker.wake();
+        };
+        pool::pools().blocking.push(
+            Priority::UserInitiated,
+            BlockingKind::App,
+            false,
+            Box::new(job),
+        );
+        self.looks.push(Look { serial, file, found });
+    }
+
+    /// Tells each widget what was found of its file since the last turn.
+    pub(super) fn deliver_looks<P: Platform>(&mut self, app: &mut Common<P>) {
+        let mut sent = Vec::new();
+        for look in mem::take(&mut self.looks) {
+            match look.found.try_recv() {
+                Err(TryRecvError::Empty) => self.looks.push(look),
+                // The pool drops a job only when the app ends.
+                Err(TryRecvError::Disconnected) => {}
+                Ok(found) => {
+                    // The disk may answer before the widget was ever laid out.
+                    self.lay_out(app);
+                    let event = crate::controls::file::looked(look.file, found);
+                    sent.extend(self.tree.deliver_to_serial(look.serial, &event).sent);
+                }
+            }
+        }
+        self.send(app, &sent);
+        self.carry_out_effects(app);
+    }
+
+    /// Hands each control the file that the person chose for it.
+    pub(super) fn deliver_chosen<P: Platform>(&mut self, app: &mut Common<P>) {
+        for (serial, file) in app.runtime.take_chosen(self.root) {
+            let event = crate::controls::file::chosen(file);
+            let dispatched = self.tree.deliver_to_serial(serial, &event);
+            self.send(app, &dispatched.sent);
+            self.carry_out_effects(app);
+        }
+    }
+
+    /// How many files are still being looked at.
+    pub(super) fn looks_left(&self) -> usize {
+        self.looks.len()
     }
 
     /// How many pastes are still being read.

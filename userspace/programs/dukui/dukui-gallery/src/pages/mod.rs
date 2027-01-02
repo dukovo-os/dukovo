@@ -5,7 +5,9 @@
 
 pub mod bars;
 pub mod buttons;
+pub mod charts;
 pub mod choices;
+
 pub mod containers;
 pub mod display;
 pub mod drawing;
@@ -16,12 +18,20 @@ pub mod lists;
 pub mod numbers;
 #[path = "../../../dukui/tests/custom_widget/rating.rs"]
 mod rating;
+pub mod reading;
+mod scenery;
 pub mod sliders;
+pub mod source;
 pub mod text;
 pub mod welcome;
+pub mod work;
+
+use std::panic::Location;
 
 use dukui::image::{Alpha, Image};
 use dukui::prelude::*;
+
+use crate::code::{self, LookCommand};
 
 /// A small picture made here, so that the gallery ships no file.
 pub fn gradient() -> Image {
@@ -29,13 +39,22 @@ pub fn gradient() -> Image {
     Image::new(256, 144, pixels.collect(), Alpha::Straight).expect("4 bytes for each pixel")
 }
 
-/// A widget, or a few, with a short caption under it.
-pub fn shown<C: 'static>(caption: Text, widget: impl IntoElement<C>) -> Element<C> {
-    col![widget.into_element(), text(caption).caption()]
+/// A widget, or a few, over a short caption and a link to the code that a page
+/// writes as `widget`. Nothing while the person looks for something else.
+#[track_caller]
+pub fn shown<C: Commands + Uses<LookCommand>>(
+    caption: Text,
+    widget: impl IntoElement<C>,
+) -> Element<C> {
+    code::place(Location::caller(), caption, widget.into_element())
+        // Its caption is nearer to it than the next control is.
+        .map_or_else(Element::empty, |place| place.padding(Inset::default().bottom(Space::Section)))
 }
 
-/// A control beside the same one unavailable, under their caption.
-pub fn beside<C: 'static>(
+/// A control beside the same one unavailable, over their caption and a link to
+/// the code of the first.
+#[track_caller]
+pub fn beside<C: Commands + Uses<LookCommand>>(
     caption: Text,
     live: impl IntoElement<C>,
     locked: impl IntoElement<C>,

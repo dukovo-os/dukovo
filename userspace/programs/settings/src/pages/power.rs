@@ -12,10 +12,11 @@
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::process::{Command as Process, Stdio};
+use std::process::Command as Process;
 
 use accounts::request::Answer;
 use dukui::Attributes;
+use dukui::command::uses;
 use dukui::icon::decorative;
 use dukui::prelude::*;
 use dukui::subscription::every;
@@ -24,11 +25,14 @@ use supplies::mode::{Mode, Now};
 use sysapi::deadline::Deadline;
 
 use super::{Group, Page};
+use crate::ai::{Ai, Can};
 use crate::computer::{self, Computer, Outcome, has_battery};
 use crate::key::Key::{self, Windows};
 use crate::look::{Face, press, title};
 use crate::rows::{Row, own};
+use crate::start::Starter;
 use crate::store::{Changes, Store, StoreCommand};
+use crate::whole::{Changing, after};
 
 const LOCK_AFTER: Key = Windows("session.lock_after");
 const LOCK_ON_LID: Key = Windows("session.lock_on_lid");
@@ -110,7 +114,7 @@ pub(super) fn mode_of(socket: &Path, line: &str) -> Result<Option<Now>, Text> {
     }
 }
 
-fn mode_name(mode: Mode) -> Text {
+pub(super) fn mode_name(mode: Mode) -> Text {
     match mode {
         Mode::Saver => t!("mode-saver"),
         Mode::Balanced => t!("mode-balanced"),
@@ -122,10 +126,61 @@ fn rows() -> Vec<Row> {
     vec![
         own("power", [LOCK_AFTER, LOCK_ON_LID], Power::new)
             .words(t!("lock-screen"))
+            .words(t!("lock-on-sleep"))
             .words(t!("power-mode"))
             .words(t!("what-uses-power"))
-            .words(t!("power-search")),
+            .words(t!("power-search"))
+            .ai(Ai::Read)
+            .lets(LOCK_AFTER, t!("lock-screen"), Can::ByHand, Ai::Never)
+            .lets(LOCK_ON_LID, t!("lock-on-sleep"), Can::ByHand, Ai::Never)
+            .for_everyone("power.screen-off", Sets::ScreenOff.name(), Can::After, None)
+            .for_everyone(
+                "power.screen-off-on-battery",
+                Sets::ScreenOffOnBattery.name(),
+                Can::After,
+                Some(on_battery),
+            )
+            .for_everyone("power.sleep", Sets::Sleep.name(), Can::After, None)
+            .for_everyone(
+                "power.sleep-on-battery",
+                Sets::SleepOnBattery.name(),
+                Can::After,
+                Some(on_battery),
+            )
+            .for_everyone("power.lid-close", Sets::Lid.name(), can(Sets::Lid), Some(with_lid))
+            .for_everyone(
+                "power.lid-close-on-battery",
+                Sets::LidOnBattery.name(),
+                can(Sets::LidOnBattery),
+                Some(|store| with_lid(store) && on_battery(store)),
+            )
+            .for_everyone(
+                "power.power-button",
+                Sets::PowerButton.name(),
+                can(Sets::PowerButton),
+                None,
+            )
+            .for_everyone(
+                "power.battery-critical-does",
+                Sets::BatteryCriticalDoes.name(),
+                can(Sets::BatteryCriticalDoes),
+                Some(on_battery),
+            ),
     ]
+}
+
+/// What `of`, which takes a word, can be.
+fn can(of: Sets) -> Can {
+    let words = words_of(of).iter().map(|word| (*word, does(of, word)));
+    Can::One { of: words.collect(), unset: None }
+}
+
+fn on_battery(store: &Store) -> bool {
+    has_battery(&store.computer().power_supply)
+}
+
+fn with_lid(store: &Store) -> bool {
+    has_lid(&store.computer().inputs)
 }
 
 /// A key of session.toml(5) that the page sets, by the name of its option.
@@ -211,7 +266,7 @@ const LOOKED_MOST: usize = 256;
 
 /// Whether a device in the kernel's list of the inputs at `list` has a
 /// lid's switch, which is the first bit of its `sw` bytes (radix-sysfs(5)).
-fn has_lid(list: &Path) -> bool {
+pub(crate) fn has_lid(list: &Path) -> bool {
     let text = std::fs::read_to_string(list).unwrap_or_default();
     let lid = |line: &str| {
         // The name is last and is the device's own words.
@@ -276,6 +331,7 @@ impl Commands for PowerCommand {
             | PowerCommand::Mode(_)
             | PowerCommand::Used(_)
             | PowerCommand::Tick => Attributes::new().internal(),
+            PowerCommand::Set(..) => Attributes::new().uses(&[uses::SYSTEM_ELEVATE]),
             _ => Attributes::new(),
         }
     }
@@ -330,31 +386,16 @@ struct Power {
 }
 
 /// Has a terminal show what uses power, and keep it until a key.
-fn uses(terminal: &Path) -> Result<(), Text> {
+fn uses(starter: &Starter, terminal: &Path) -> Result<(), Text> {
     let mut process = Process::new(terminal);
     process.args(["--stay", "power", "usage"]);
-    process.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    let failed = |why: std::io::Error| t!("computer-silent", why = why.to_string());
-    let mut child = process.spawn().map_err(failed)?;
-    // Waited for, so that no ended process stays behind.
-    std::thread::spawn(move || child.wait());
-    Ok(())
+    starter.begin(process).map_err(|why| t!("computer-silent", why = why))
 }
 
 /// Asks the computer what it has.
 fn hear(session: &Path) -> Result<Said, Text> {
     let text = computer::ask(session, &["settings", "--json"])?;
     serde_json::from_str(&text).map(Said).map_err(|_| t!("computer-unread"))
-}
-
-/// A time of `seconds` in the words of a box.
-fn after(seconds: u64) -> Text {
-    match seconds {
-        0 => t!("never"),
-        seconds if seconds % 3600 == 0 => t!("after-hours", hours = seconds / 3600),
-        seconds if seconds % 60 == 0 => t!("after-minutes", minutes = seconds / 60),
-        seconds => t!("after-seconds", seconds = seconds),
-    }
 }
 
 /// `times` with `now` among them, in order, and never last.
@@ -647,8 +688,10 @@ impl Component for Power {
                 let elevate = self.store.get().computer().elevate.clone();
                 let words = ["session", "settings", &format!("--{}", of.option()), &value]
                     .map(str::to_owned);
+                let sets = [(format!("power.{}", of.option()), value)];
+                let changing = Changing::by_administrator(&self.store.get(), sets);
                 cx.spawn_blocking(
-                    move || computer::as_administrator(&elevate, &words),
+                    move || changing.made_by(|| computer::as_administrator(&elevate, &words)),
                     PowerCommand::Changed,
                 );
             }
@@ -677,8 +720,11 @@ impl Component for Power {
                 }
             }
             PowerCommand::Uses => {
-                let terminal = self.store.get().computer().terminal.clone();
-                cx.spawn_blocking(move || uses(&terminal), PowerCommand::Used);
+                let store = self.store.get();
+                let computer = store.computer();
+                let (starter, terminal) = (computer.starter.clone(), computer.terminal.clone());
+                drop(store);
+                cx.spawn_blocking(move || uses(&starter, &terminal), PowerCommand::Used);
             }
             PowerCommand::Used(done) => {
                 if let Err(why) = done {

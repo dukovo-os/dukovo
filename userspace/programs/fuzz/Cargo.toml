@@ -11,9 +11,11 @@
 # 1228), of what the programs that work on files read of each other (ADR 1224)
 # and of the insides of files (ADR 1229), of what an SFTP server sends and what
 # answers discoverd(8)'s WS-Discovery (ADR 1231), of what phones and cameras
-# send (ADR 1232), of what card readers and smart cards answer, of docd(8)'s lists of earlier versions (ADR 1250), of the
-# fonts that go into a PDF, and of the walls that players of Rubble Rebound
-# send each other, run by `./ob test fuzz` with cargo-fuzz on the pinned
+# send (ADR 1232), of what card readers and smart cards answer, of docd(8)'s
+# lists of earlier versions (ADR 1250), of the fonts that go into a PDF, of the
+# walls that players of Rubble Rebound send each other, of code that is read
+# for its colors (ADR 1358) and of the texts that DukUI shows, run by
+# `./ob test fuzz` with cargo-fuzz on the pinned
 # nightly. They build on the host, in a workspace and with a Cargo.lock of
 # their own, apart from the programs' for Radix and from their host builds.
 
@@ -33,12 +35,14 @@ cargo-fuzz = true
 accounts = { path = "../accounts" }
 actionsd = { path = "../actionsd" }
 authenticode = { path = "../authenticode" }
+code-parser = { path = "../code-parser" }
 consent = { path = "../consent" }
 docd = { path = "../docd" }
 dukui = { path = "../dukui/dukui", features = ["unstable-dynamic"] }
 dukui-pdf = { path = "../dukui/dukui-pdf" }
 dukui-render = { path = "../dukui/dukui-render" }
 dukui-actions-protocol = { path = "../dukui/dukui-actions-protocol" }
+dukui-code-protocol = { path = "../dukui/dukui-code-protocol" }
 dukui-text = { path = "../dukui/dukui-text", features = ["testing"] }
 fatmap = { path = "../../../boot/fatmap" }
 file-inside = { path = "../file-inside" }
@@ -83,6 +87,7 @@ sftp = { path = "../sftp" }
 startup-image = { path = "../../../boot/startup-image", features = ["test-stub"] }
 sysapi = { path = "../sysapi" }
 system-release = { path = "../system-release" }
+text-checks = { path = "../text/checks" }
 tuf = { path = "../tuf" }
 
 [features]
@@ -212,6 +217,20 @@ doc = false
 bench = false
 
 [[bin]]
+name = "code-grammars"
+path = "fuzz_targets/code-grammars.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "code-protocol"
+path = "fuzz_targets/code-protocol.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "color-profile"
 path = "fuzz_targets/color-profile.rs"
 test = false
@@ -240,6 +259,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "font-file"
+path = "fuzz_targets/font-file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "font-index"
 path = "fuzz_targets/font-index.rs"
 test = false
@@ -263,6 +289,13 @@ bench = false
 [[bin]]
 name = "dukui-text-edit"
 path = "fuzz_targets/dukui-text-edit.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rich-text"
+path = "fuzz_targets/rich-text.rs"
 test = false
 doc = false
 bench = false
@@ -432,6 +465,20 @@ bench = false
 [[bin]]
 name = "seeds"
 path = "src/bin/seeds.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "text-checks"
+path = "fuzz_targets/text-checks.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "text-schema"
+path = "fuzz_targets/text-schema.rs"
 test = false
 doc = false
 bench = false

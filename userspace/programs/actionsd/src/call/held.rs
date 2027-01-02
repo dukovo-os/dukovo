@@ -35,7 +35,7 @@ use crate::who::{AppKey, Identity, Named, Owner};
 const ALLOWED_MOST: usize = dukui_actions_protocol::ASKS_MOST;
 
 /// The identifier of an administrator's rights.
-const ELEVATES: &str = "system.elevate";
+pub(super) const ELEVATES: &str = "system.elevate";
 
 /// An item of a mark's card, with who left it and through what.
 struct Met<'a> {
@@ -49,6 +49,18 @@ impl Calls {
     /// `app` asks for a card.
     pub(super) fn ask(&mut self, state: &mut State, app: &AppKey, ask: Ask) -> Result<(), Breach> {
         self.takes_ask(app, ask.ask)?;
+        if let Held::Command { shown, .. } = &ask.held
+            && !shown.acts.is_empty()
+        {
+            // Its yes would bring no serial back.
+            return Err(Breach("named acts for work that it holds"));
+        }
+        if state.stopped {
+            // What a client left in the app before may still set work going.
+            let why = Told::StoppedByThePerson.to_string();
+            self.say(state, app, ToApp::Answered { ask: ask.ask, answer: ToldApp::No { why } });
+            return Ok(());
+        }
         let Some(peer) = self.apps.get_mut(app) else { return Ok(()) };
         // One that follows none the person said yes to is a card like any.
         let after = ask.follows.and_then(|follows| peer.allowed.remove(&follows));
@@ -141,7 +153,7 @@ impl Calls {
             return self.answer_app(state, number, Err(Told::Changed));
         }
         // What nobody could look up later does not go.
-        if !state.log.takes() {
+        if !state.log.takes(now) {
             return self.answer_app(state, number, Err(Told::NotNow));
         }
         match &work.held {

@@ -367,6 +367,13 @@ fn a_root_of_its_own_goes_with_a_mirror_and_a_build_without_one_says_so() {
         why.message,
         "This build of dukovo has no index of its own; set DUKOVO_SDK_MIRROR and DUKOVO_SDK_ROOT"
     );
+    // The way that is left leads to files that are there.
+    let tree = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+    let hint = why.hint.unwrap();
+    for word in hint.split([' ', ',']).filter(|word| word.starts_with("userspace/")) {
+        let path = word.trim_end_matches('.').replace("/NAME", "");
+        assert!(tree.join(&path).exists(), "{path}");
+    }
     let alone = Outside { mirror: None, ..scene.outside() };
     let why = bring(&env, &alone, one(), &[Part::Dev]).unwrap_err();
     assert!(why.message.contains("DUKOVO_SDK_MIRROR is not"), "{why}");

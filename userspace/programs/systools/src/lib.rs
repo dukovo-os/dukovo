@@ -247,7 +247,6 @@ mod power_usage;
 mod priority;
 mod private_access;
 mod probe;
-mod proc;
 mod ps;
 mod quota;
 mod raid;
@@ -335,6 +334,7 @@ use std::process::ExitCode;
 
 use args::Args;
 use netproto::dhcp;
+use processes as proc;
 use sysapi::{at_screen, device_changes, prompt, wake};
 use util::Fail;
 

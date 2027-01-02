@@ -35,7 +35,8 @@ objects, and no privileged features. It reaches what the person's own
 terminal reaches, so it is no place for code they do not trust.
 
 Podman must be installed for everyone (CTR-101) and allowed to run with the
-person's access (CTR-102), as for *containers*(1). The account needs a Linux
+person's access (CTR-102), which is allowed in the web console or at the
+machine's own screen, as *containers*(1) says. The account needs a Linux
 id, and root has no devboxes: run devbox without *elevate*(8) (CTR-114).
 
 # COMMANDS

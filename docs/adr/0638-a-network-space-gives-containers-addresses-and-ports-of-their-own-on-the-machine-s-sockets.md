@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0638. A network space gives containers addresses and ports of their own on the machine's sockets
 
-- Status: Accepted
+- Status: Accepted; amended by [1311](1311-a-box-gives-an-ai-client-in-a-terminal-the-folders-the-person-picked.md)
 - Date: 2026-12-04
 
 ## Context
@@ -97,6 +97,8 @@ are the machine's own, with nothing to copy.
   program's `connect` is ECONNREFUSED). Podman 5.3 and later point
   `host.containers.internal` at an address pasta maps to the host's own,
   and a service bound to the host's loopback alone is opt-in there too.
+  A space made without the local right reaches port 53 there and nothing
+  else of the machine's (ADR 1311).
 - **Publishing.** `publish` (radix-network-space(2)) has the machine's
   interfaces, `lo` included, take what comes to a port of the machine,
   TCP or UDP, and give it to a port of a socket of the space, which sees

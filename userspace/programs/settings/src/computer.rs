@@ -22,6 +22,9 @@ use file_kit::household;
 use file_kit::network::Network;
 use settings_file::desktop::AreaIcon;
 use settings_file::region::formats_of_session;
+use settings_file::went_out;
+
+use crate::start::Starter;
 
 /// The most bytes of a program's answer that are read. The longest is the
 /// list of the installed apps, with half a kilobyte for each.
@@ -44,14 +47,38 @@ const WORD_MOST: u64 = 256;
 /// Where the programs and the kernel's files of the computer are.
 #[derive(Clone, Debug)]
 pub struct Computer {
+    /// The computer's name, as gethostname(2) gives it.
+    pub host: Option<String>,
+    /// The system's os-release file.
+    pub release: PathBuf,
+    /// The firmware's name of the computer's model.
+    pub model: PathBuf,
+    /// updated(8)'s list of the updates that wait.
+    pub updates: PathBuf,
+    /// The folder where diskhealth(8) writes what each disk says.
+    pub disk_health: PathBuf,
+    /// What dukovo-check(8) found last, which administrators can read.
+    pub checked: PathBuf,
+    /// Where the services keep how often they went to the internet: for the
+    /// time, for updates, for apps, and for the apps that this person alone
+    /// has.
+    pub went_out: [PathBuf; 4],
     /// bundle(1).
     pub bundle: PathBuf,
+    /// actions(1).
+    pub actions: PathBuf,
+    /// The pages of Help.
+    pub help: PathBuf,
     /// elevate(8).
     pub elevate: PathBuf,
     /// session(1).
     pub session: PathBuf,
     /// timedatectl(1).
     pub timedatectl: PathBuf,
+    /// The file with the process number of timed(8), while that runs.
+    pub timed: PathBuf,
+    /// session.toml(5), which has what the computer does when nobody uses it.
+    pub session_settings: PathBuf,
     /// hardware(8).
     pub hardware: PathBuf,
     /// brightness(1).
@@ -104,6 +131,8 @@ pub struct Computer {
     pub household: household::Files,
     /// The places on other computers.
     pub network: Network,
+    /// Who starts the programs that a page starts.
+    pub starter: Starter,
 }
 
 impl Computer {
@@ -114,9 +143,13 @@ impl Computer {
         let own = sysapi::system::host_name().unwrap_or_default();
         Computer {
             bundle: "/system/commands/bundle".into(),
+            actions: "/system/commands/actions".into(),
+            help: "/system/resources/help/pages.help".into(),
             elevate: "/system/commands/elevate".into(),
             session: "/system/commands/session".into(),
             timedatectl: "/system/commands/timedatectl".into(),
+            timed: "/system/live/timed/pid".into(),
+            session_settings: "/system/settings/session.toml".into(),
             hardware: "/system/commands/hardware".into(),
             brightness: "/system/commands/brightness".into(),
             backlight: "/kernel/class/backlight".into(),
@@ -143,6 +176,19 @@ impl Computer {
             share: "/system/commands/share".into(),
             household: household::Files::of(person),
             network: Network::of(person, &home.to_string_lossy(), &own),
+            starter: Starter::of_this_process(Path::new(accounts::SOCKET)),
+            host: sysapi::system::host_name().ok(),
+            release: "/system/libraries/os-release".into(),
+            model: "/kernel/class/dmi/id/product_name".into(),
+            updates: "/system/state/sysupdate/updates-told".into(),
+            disk_health: "/system/live/diskhealth".into(),
+            checked: "/system/state/dukovo-check/last.json".into(),
+            went_out: [
+                went_out::TIME.into(),
+                went_out::UPDATES.into(),
+                went_out::APPS.into(),
+                went_out::apps_of(sysapi::process::uid()),
+            ],
         }
     }
 
@@ -152,9 +198,13 @@ impl Computer {
         let at = |name: &str| folder.join("machine").join(name);
         Computer {
             bundle: at("bundle"),
+            actions: at("actions"),
+            help: at("pages.help"),
             elevate: at("elevate"),
             session: at("session"),
             timedatectl: at("timedatectl"),
+            timed: at("timed"),
+            session_settings: at("session.toml"),
             hardware: at("hardware"),
             brightness: at("brightness"),
             backlight: at("backlight"),
@@ -203,6 +253,14 @@ impl Computer {
                 served: at("shares.toml"),
             },
             network: Network::in_folder(&folder.join("machine")),
+            starter: Starter::default(),
+            host: Some("alex-laptop".to_owned()),
+            release: at("os-release"),
+            model: at("product_name"),
+            updates: at("updates-told"),
+            disk_health: at("diskhealth"),
+            checked: at("last.json"),
+            went_out: ["time", "updates", "apps", "own"].map(|of| at(&format!("went-out-{of}"))),
         }
     }
 }
@@ -227,6 +285,18 @@ impl Computer {
             AreaIcon::Battery => has_battery(&self.power_supply),
         };
         AreaIcon::WORDS.iter().map(|(_, icon)| *icon).filter(there).collect()
+    }
+
+    /// Whether the person `uid` is an administrator of this computer, by the
+    /// accounts, which are two short files.
+    #[must_use]
+    pub fn is_administrator(&self, uid: u32) -> bool {
+        let read = |path: &Path| std::fs::read_to_string(path).unwrap_or_default();
+        let users = accounts::users(&read(&self.household.passwd));
+        let person = users.entries().find(|user| user.uid == uid);
+        person.is_some_and(|person| {
+            accounts::is_admin(person, &accounts::groups(&read(&self.household.group)))
+        })
     }
 }
 
@@ -278,7 +348,7 @@ pub enum Outcome {
 
 /// Why `said`, a program's standard error, says that it failed: its last
 /// line, cut and without control characters.
-fn why(said: &[u8]) -> Option<String> {
+pub(crate) fn why(said: &[u8]) -> Option<String> {
     let said = String::from_utf8_lossy(said);
     let line = said.lines().map(str::trim).rfind(|line| !line.is_empty())?;
     Some(line.chars().filter(|letter| !letter.is_control()).take(WHY_MOST).collect())
@@ -375,7 +445,8 @@ pub(crate) mod tests {
         assert!(written.unwrap().success());
     }
 
-    fn folder(name: &str) -> PathBuf {
+    /// An empty folder of the test's own, called after `name`.
+    pub(crate) fn folder(name: &str) -> PathBuf {
         let folder = std::env::temp_dir().join(format!("computer-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&folder);
         fs::create_dir_all(&folder).unwrap();

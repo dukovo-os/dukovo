@@ -4,10 +4,11 @@
 //! The two lists as they show for what docd said: the versions of each app
 //! with the room they take, and what was never saved.
 
+use dukui::format;
 use dukui::icon::decorative;
 use dukui::prelude::*;
 use dukui::{TextAlign, Truncate};
-use file_kit::names::{self, Units};
+use file_kit::names;
 use file_work::versions::{AppUse, Drafted, VersionsUse};
 
 use super::{Kept, KeptCommand, Question};
@@ -54,18 +55,13 @@ pub(super) fn parts(kept: &Kept) -> Element<KeptCommand> {
     col![trouble, room, drafts].spacing(BETWEEN).dialog(question(kept))
 }
 
-fn size(kept: &Kept, bytes: u64) -> Text {
-    let in_1024s = kept.store.get().files().in_1024s;
-    names::size(bytes, if in_1024s { Units::Binary } else { Units::Thousand })
-}
-
 /// What all versions take and those of each app.
 fn versions(kept: &Kept, room: &VersionsUse) -> Element<KeptCommand> {
-    let most = size(kept, room.most);
+    let most = format::file_size(room.most);
     let said = if room.apps.is_empty() {
         t!("documents-room-none", most = most)
     } else {
-        t!("documents-room-taken", size = size(kept, room.bytes), most = most)
+        t!("documents-room-taken", size = format::file_size(room.bytes), most = most)
     };
     let now = labeled(Some(&t!("documents-room-now")), text(said).into_element());
     let list = (!room.apps.is_empty()).then(|| {
@@ -116,7 +112,7 @@ fn app_row(kept: &Kept, app: &AppUse, whole: u64) -> Element<KeptCommand> {
         .accessible_name(t!("documents-share", app = name.clone()))
         .width(Length::Fixed(BAR))
         .height(Length::Fixed(HIGH));
-    let size = text(size(kept, app.bytes)).muted().text_align(TextAlign::End);
+    let size = text(format::file_size(app.bytes)).muted().text_align(TextAlign::End);
     let clear = button(KeptCommand::Ask(Question::Clear(app.app.clone())))
         .accessible_name(t!("documents-clear-of", app = versions_of(kept, &app.app)));
     let name = text(name).single_line().into_element();
@@ -135,7 +131,7 @@ fn draft_row(kept: &Kept, drafted: &Drafted) -> Element<KeptCommand> {
         1 => "yesterday",
         _ => "before",
     };
-    let day = names::day(changed, today);
+    let day = format::day(changed, today);
     let about = if drafted.draft.detail.is_empty() {
         t!("documents-draft", app = app, when = when, day = day)
     } else {
@@ -158,7 +154,8 @@ fn question(kept: &Kept) -> Option<Dialog<KeptCommand>> {
     let (ask, note, leave) = match &question {
         Question::Clear(app) => {
             let its = kept.room.iter().flat_map(|room| &room.apps).find(|its| its.app == *app)?;
-            let note = t!("documents-clear-note", count = its.count, size = size(kept, its.bytes));
+            let note =
+                t!("documents-clear-note", count = its.count, size = format::file_size(its.bytes));
             let ask = t!("documents-clear-ask", app = versions_of(kept, app));
             (ask, note, t!("documents-clear-leave"))
         }

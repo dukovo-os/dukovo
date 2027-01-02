@@ -4,5 +4,6 @@
 //! Numbers, money, sizes, names and dates as each person writes them.
 
 mod dates;
+mod files;
 mod names;
 mod numbers;

@@ -28,12 +28,13 @@ use actions::manage::Reply;
 use consent::{Asks, Data, Reach};
 use window_protocols::consent::Answer;
 
-use super::{Broker, CONNS_OF_ONE, Connected, Stage, TOO_MANY, note};
+use super::{Broker, CONNS_OF_ONE, Connected, Stage, TOO_MANY, note, note_quiet};
 use crate::call::made;
 use crate::links::bundled::Waits;
-use crate::log::{Answered, By, Canceler, End, InApp, What};
+use crate::log::{Answered, Canceler, End, InApp, What};
 use crate::now::Now;
 use crate::state::{CardNumber, Conn, Does};
+use crate::told::Told;
 use crate::who::{AppKey, Identity, Named};
 
 /// How many of these cards are out at once. The window server takes 64, of
@@ -133,6 +134,9 @@ impl Broker {
         if !named.local {
             return self.fails(conn, NO_CARD);
         }
+        if self.state.stopped {
+            return self.fails(conn, &Told::StoppedByThePerson.to_string());
+        }
         let [bundle, client, ..] = &connected.lineage.processes[..] else { return };
         let (client, bundle, fresh) = (client.number, bundle.number, bundle.programs == 1);
         self.state.does.extend([Does::Watch { process: client }, Does::Asked { run }]);
@@ -227,11 +231,15 @@ impl Broker {
     }
 
     /// Whether the person said already, by a line they typed or by a yes
-    /// that is kept, that the app may run with arguments.
+    /// that is kept, that the app may run with arguments. What it changes by
+    /// them nobody knows, so the yes counts for nothing while each change is
+    /// asked about.
     fn needs_no_card(&self, asking: &Asking, waits: &Waits) -> bool {
         let Reach::Arguments { .. } = waits.reach else { return false };
         matches!(asking.named.identity, Identity::Typed { .. })
-            || asking.fresh && self.kept.0.contains(&(asking.client, waits.app.clone()))
+            || asking.fresh
+                && !self.state.grants.asks_each()
+                && self.kept.0.contains(&(asking.client, waits.app.clone()))
     }
 
     fn card_of(&self, asking: &Asking, waits: &Waits) -> Asks {
@@ -293,7 +301,7 @@ impl Broker {
         answer: Option<Answered>,
         now: Now,
     ) {
-        if !self.state.log.takes() {
+        if !self.state.log.takes(now) {
             return self.refuses_data(conn, &asking, waits, (answer, NOT_LOGGED), now);
         }
         self.notes_data(&asking, waits, answer, End::Done { undo: None }, now);
@@ -326,14 +334,26 @@ impl Broker {
 
     /// Whoever asked on `asking`'s connection is gone.
     pub(super) fn data_left(&mut self, asking: &Asking, now: Now) {
-        self.withdraws_data(asking, now);
+        self.withdraws_data(asking, Canceler::Client, now);
         self.next_data(now);
     }
 
-    fn withdraws_data(&mut self, asking: &Asking, now: Now) {
+    /// The person stopped every client: each hears `why`, but one that was
+    /// allowed, which is bundled's to go on with.
+    pub(super) fn stops_data(&mut self, why: &str, now: Now) {
+        for conn in self.asking_that(|one| !matches!(one.at, At::Allowed)) {
+            if let Some(asking) = self.takes_asking(conn) {
+                self.withdraws_data(&asking, Canceler::Stop, now);
+                self.fails(conn, why);
+            }
+        }
+    }
+
+    /// Takes the card of `asking` back, which `by` ended.
+    fn withdraws_data(&mut self, asking: &Asking, by: Canceler, now: Now) {
         let At::Card(card, waits) = &asking.at else { return };
         self.state.does.push(Does::Withdraw { card: *card });
-        let end = End::Canceled { by: Canceler::Client, why: None };
+        let end = End::Canceled { by, why: None };
         self.notes_data(asking, waits, None, end, now);
     }
 
@@ -344,7 +364,7 @@ impl Broker {
         let of = |one: &Asking| one.client == process && !matches!(one.at, At::Allowed);
         for conn in self.asking_that(of) {
             if let Some(asking) = self.takes_asking(conn) {
-                self.withdraws_data(&asking, now);
+                self.withdraws_data(&asking, Canceler::Client, now);
                 self.fails(conn, "the program that asked has ended");
             }
         }
@@ -359,15 +379,24 @@ impl Broker {
         end: End,
         now: Now,
     ) {
-        let Named { name, owner, .. } = &asking.named;
-        let by = By::Client { name: name.clone(), owner: owner.clone() };
+        let by = self.state.by(&asking.named);
         let app = InApp { key: waits.app.clone(), name: self.name_of(&waits.app) };
         let command = match waits.args.as_str() {
             "" => waits.program.clone(),
             args => format!("{} {args}", waits.program),
         };
         let (reach, folder) = (waits.reach.clone(), waits.folder.clone());
+        // Nobody answered, and nothing ran or it only read. What the person
+        // stopped is their own doing, and had a card.
+        let is_quiet = match end {
+            End::Done { .. } => matches!(reach, Reach::Read | Reach::Snapshot(_)),
+            End::Canceled { by: Canceler::Stop, .. } => false,
+            _ => true,
+        } && answer.is_none();
         let what = What::Data { reach, command, folder, answer, end };
+        if is_quiet {
+            return note_quiet(&mut self.state, by, Some(app), what, now);
+        }
         note(&mut self.state, by, Some(app), what, now);
     }
 }

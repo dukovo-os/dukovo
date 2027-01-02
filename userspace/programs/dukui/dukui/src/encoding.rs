@@ -26,6 +26,7 @@
 //! | An integer | An integer, in its shortest form; past 64 bits, a bignum |
 //! | `f32`, `f64` | A float of its own width, never shortened, `-0.0` as `0.0` |
 //! | Text, `char`, `decimal`, `url`, a name | Text |
+//! | `rich-text` | Text: its JSON |
 //! | `date` | Days from 1970-01-01 |
 //! | `time` | Nanoseconds from midnight |
 //! | `date-time` | Nanoseconds from 1970-01-01T00:00Z |

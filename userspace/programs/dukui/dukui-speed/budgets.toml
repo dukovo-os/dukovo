@@ -24,56 +24,57 @@ window = 18_308_343
 [rows.center]
 why = "The desktop's views take files, drags and what apps ask of it, which each step passes through; counted on the runners of the pull requests"
 [rows.center.counted]
-desktop = 23_984_267
-machine = 28_402_111
-window = 28_158_802
+desktop = 22_438_054
+machine = 26_788_000
+window = 26_557_122
 
 [rows.clocks]
 why = "The highest of its counts: how many wake-ups fall together differs by up to 5 percent"
 [rows.clocks.counted]
-machine = 117_999_762
+machine = 122_390_365
 wakes = 1_253
-wakes_1 = 533
+wakes_1 = 546
 wakes_2 = 548
-window = 112_303_719
+window = 116_890_586
 
 [rows.desktop_rest]
-why = "The desktop's program is larger by what every app has for the window of a game: sprites, layers that are drawn by parts, a loop with a fixed step, held keys and full screen"
+why = "The desktop has the bar and the cards of a picture of the screen, a mark for what captures it, and offers its commands to AI clients; of its counts the highest, where one had two pictures of the desk in memory and the others one"
 [rows.desktop_rest.counted]
-desktop = 3_176_958
-machine = 7_115_094
-private = 25_552
-private_used = 29_248
-program = 13_304
-program_used = 14_276
-window = 3_670_709
-windows = 4_216
+desktop = 3_749_712
+machine = 7_503_593
+private = 27_348
+private_used = 31_120
+program = 14_648
+program_used = 15_600
+window = 4_165_219
+windows = 8_216
 windows_used = 4_216
 
 [rows.desktop_start]
-why = "The desktop reads the pages of Settings, the person's own launchers, what starts with a session and the tones of their wallpaper as it starts; it asks which apps open which files, for the files on it"
+why = "The list of the pages of Settings that the search reads has the new pages and their rows, and three more apps have a launcher and an icon"
 [rows.desktop_start.counted]
 desktop = 1_165_518_129
 machine = 1_231_108_025
-read = 1_105_330
+read = 1_146_660
 window = 1_215_277_767
 
 [rows.desktop_start_files]
+why = "The list of the pages of Settings that the search reads has the new pages and their rows, and three more apps have a launcher and an icon"
 [rows.desktop_start_files.counted]
 desktop = 1_166_685_854
 machine = 1_231_756_705
-read = 1_105_332
+read = 1_146_621
 window = 1_216_618_459
 
 [rows.desktop_title]
 [rows.desktop_title.counted]
-desktop = 1_657_173
-machine = 5_334_836
-window = 5_243_105
+desktop = 1_502_387
+machine = 4_896_235
+window = 4_806_350
 
 [rows.desktop_window]
 [rows.desktop_window.counted]
-desktop = 3_373_772
+desktop = 3_186_411
 
 [rows.folder_1000]
 [rows.folder_1000.counted]
@@ -110,10 +111,10 @@ wakes = 0
 window = 0
 
 [rows.hover]
-why = "steps come at every moment of a refresh, and windowd waits for what one input changes together"
+why = "Each frame goes through more: the shadows of what stands side by side are drawn before any of it, and a command carries what an AI client is told of it"
 [rows.hover.counted]
-machine = 1_640_177
-window = 1_587_347
+machine = 1_656_377
+window = 1_603_154
 
 [rows.idle]
 [rows.idle.counted]
@@ -127,58 +128,59 @@ machine = 37_627_990
 window = 37_576_438
 
 [rows.memory_atlas]
-why = "Atlas's program is larger by what every app has for the window of a game: sprites, layers that are drawn by parts, a loop with a fixed step, held keys and full screen. What it holds after a folder of many files was left is the highest of its counts, which lie 2.4% apart"
+why = "DukUI has more parts, for the system's tools: charts, tables with a summary, long logs, boxes with a list, cards that wait for a yes. What it holds after a folder of many files was left is the highest of its counts, which lie 1.6% apart"
 [rows.memory_atlas.counted]
-private = 21_364
+private = 22_552
 private_dates = 96_580
-private_folder = 64_816
-private_left = 24_356
-program = 15_208
-program_dates = 15_556
-program_folder = 15_488
-program_left = 15_668
+private_folder = 65_500
+private_left = 25_384
+program = 16_436
+program_dates = 16_716
+program_folder = 16_676
+program_left = 16_816
 windows = 4_976
 windows_dates = 4_976
 windows_folder = 4_976
 windows_left = 4_976
 
 [rows.memory_counter]
-why = "Every app has what the window of a game needs: sprites, layers that are drawn by parts, a loop with a fixed step, held keys and full screen; its program is larger by as much"
+why = "DukUI has more parts, for the system's tools: charts, tables with a summary, long logs, boxes with a list, cards that wait for a yes; a menu's picture holds its shadow"
 [rows.memory_counter.counted]
-private = 4_908
-private_idle = 4_908
-private_menu = 5_144
-program = 7_076
-program_idle = 7_076
-program_menu = 8_000
+private = 5_012
+private_idle = 5_012
+private_menu = 5_656
+program = 7_284
+program_idle = 7_284
+program_menu = 8_152
 windows = 3_920
 windows_idle = 3_920
-windows_menu = 4_008
+windows_menu = 4_224
 
 [rows.motion]
-why = "Every app has what the window of a game needs: sprites, layers that are drawn by parts, a loop with a fixed step, held keys and full screen"
+why = "Each frame goes through more: the shadows of what stands side by side are drawn before any of it, and a command carries what an AI client is told of it"
 [rows.motion.counted]
-machine = 45_004_180
-window = 44_185_569
+machine = 45_728_375
+window = 44_993_280
 
 [rows.motion_dialog]
+why = "Each frame goes through more: the shadows of what stands side by side are drawn before any of it, and a command carries what an AI client is told of it"
 [rows.motion_dialog.counted]
-machine = 123_963_217
-window = 123_056_306
+machine = 126_348_794
+window = 125_437_251
 
 [rows.motion_row]
-why = "Every app has what the window of a game needs: sprites, layers that are drawn by parts, a loop with a fixed step, held keys and full screen"
+why = "Each frame goes through more: the shadows of what stands side by side are drawn before any of it, and a command carries what an AI client is told of it"
 [rows.motion_row.counted]
-machine = 71_439_092
-window = 70_629_149
+machine = 72_367_933
+window = 71_554_776
 
 [rows.open_file]
-why = "Every app has what the window of a game needs: sprites, layers that are drawn by parts, a loop with a fixed step, held keys and full screen; its program is larger by as much"
+why = "Each frame goes through more: the shadows of what stands side by side are drawn before any of it, and a command carries what an AI client is told of it"
 [rows.open_file.counted]
 machine = 514_474_891
-program = 34_796_328
+program = 33_065_784
 read = 20_687_849
-window = 506_270_173
+window = 512_210_180
 
 [rows.previews]
 why = "The highest of its counts, most of which lie at 90 million: it is what ten seconds with the previews cost over ten without them, and either may hold more turns of the window server than the other"
@@ -197,12 +199,12 @@ machine = 9_278_319
 window = 9_225_363
 
 [rows.rest_atlas]
-why = "Atlas's program is larger by what every app has for the window of a game: sprites, layers that are drawn by parts, a loop with a fixed step, held keys and full screen; docd's is 44 KiB larger"
+why = "DukUI has more parts, for the system's tools: charts, tables with a summary, long logs, boxes with a list, cards that wait for a yes"
 [rows.rest_atlas.counted]
 machine = 2_867_208
-private = 21_244
+private = 22_168
 private_docd = 824
-program = 15_228
+program = 16_436
 program_docd = 1_816
 wakes = 0
 wakes_docd = 0
@@ -213,7 +215,7 @@ windows = 4_976
 why = "How many pages the index has differs by 2 percent with how much is written down at once, which goes by the clock"
 [rows.rest_findd.counted]
 index = 2_269_184
-private = 732
+private = 700
 private_asked = 6_136
 program = 2_088
 program_asked = 2_088
@@ -226,8 +228,8 @@ window = 4_065_846
 
 [rows.scroll_details]
 [rows.scroll_details.counted]
-machine = 15_829_058
-window = 15_799_851
+machine = 15_176_479
+window = 15_145_129
 
 [rows.scroll_icons]
 [rows.scroll_icons.counted]
@@ -237,9 +239,9 @@ window = 15_339_517
 [rows.search]
 why = "The letters of a result that match are bold as well as underlined, so its words are drawn again at each letter; one line more at each letter looks for the letters in all files"
 [rows.search.counted]
-desktop = 29_205_395
-machine = 31_221_296
-window = 30_998_840
+desktop = 26_099_513
+machine = 28_200_093
+window = 27_985_671
 
 [rows.sort_date]
 [rows.sort_date.counted]
@@ -249,7 +251,7 @@ window = 1_069_033_079
 [rows.spread]
 why = "The highest of its counts, which differ by up to 4 percent with where a step falls in a refresh; the taskbar beside it draws its words light or dark for what is behind them"
 [rows.spread.counted]
-desktop = 42_308_482
+desktop = 36_198_226
 machine = 210_343_027
 window = 209_893_691
 
@@ -257,39 +259,39 @@ window = 209_893_691
 why = "Atlas's program is larger by what every app has for the window of a game: sprites, layers that are drawn by parts, a loop with a fixed step, held keys and full screen. The higher of two counts, which lie 1.4% apart"
 [rows.start_atlas.counted]
 machine = 324_219_275
-program = 53_407_104
+program = 12_692_408
 read = 1_373_315
 window = 303_660_253
 
 [rows.start_counter]
-why = "Every app has what the window of a game needs: sprites, layers that are drawn by parts, a loop with a fixed step, held keys and full screen; its program is larger by as much"
+why = "DukUI has more parts, for the system's tools: charts, tables with a summary, long logs, boxes with a list, cards that wait for a yes; an app outside the image holds its own copy"
 [rows.start_counter.counted]
-machine = 59_124_009
-program = 34_593_160
-read = 687_790
-window = 51_519_044
+machine = 61_928_942
+program = 32_868_976
+read = 687_846
+window = 53_328_940
 
 [rows.start_editor]
-why = "Every app has what the window of a game needs: sprites, layers that are drawn by parts, a loop with a fixed step, held keys and full screen; its program is larger by as much"
+why = "Each frame goes through more: the shadows of what stands side by side are drawn before any of it, and a command carries what an AI client is told of it"
 [rows.start_editor.counted]
-machine = 152_829_408
-program = 34_796_328
+machine = 154_310_385
+program = 33_065_784
 read = 1_687_849
 window = 144_656_916
 
 [rows.super_menu]
 why = "The Super menu finds files and has the recent ones, and the desktop's views take files and drags; counted on the runners of the pull requests"
 [rows.super_menu.counted]
-desktop = 23_525_691
-machine = 28_149_281
-window = 27_956_711
+desktop = 22_322_236
+machine = 26_940_426
+window = 26_753_590
 
 [rows.super_menu_first]
-why = "The Super menu lists the person's folders and this computer among its places"
+why = "Each frame goes through more: the shadows of what stands side by side are drawn before any of it, and a command carries what an AI client is told of it"
 [rows.super_menu_first.counted]
 desktop = 83_676_501
-machine = 92_478_941
-window = 89_023_641
+machine = 93_373_292
+window = 90_002_310
 
 [rows.tabs]
 [rows.tabs.counted]
@@ -297,15 +299,16 @@ machine = 16_081_317
 window = 15_954_232
 
 [rows.theme]
-why = "Every app has what the window of a game needs: sprites, layers that are drawn by parts, a loop with a fixed step, held keys and full screen"
+why = "Each frame goes through more: the shadows of what stands side by side are drawn before any of it, and a command carries what an AI client is told of it"
 [rows.theme.counted]
-machine = 59_588_427
-window = 59_464_140
+machine = 60_718_409
+window = 60_592_982
 
 [rows.tips]
+why = "A tip has the shadow of what floats over a window, blurred anew for each, and its picture holds the room for it"
 [rows.tips.counted]
-machine = 3_626_931
-window = 3_558_919
+machine = 8_507_627
+window = 8_443_340
 
 [rows.type_ahead]
 why = "The letters typed ahead show in a small label, drawn again at each letter"
@@ -314,15 +317,15 @@ machine = 44_997_151
 window = 44_297_900
 
 [rows.typing]
-why = "Every app has what the window of a game needs: sprites, layers that are drawn by parts, a loop with a fixed step, held keys and full screen"
+why = "Each frame goes through more: the shadows of what stands side by side are drawn before any of it, and a command carries what an AI client is told of it"
 [rows.typing.counted]
-machine = 8_080_739
-window = 8_014_933
+machine = 8_221_476
+window = 8_127_244
 
 [rows.typing_end]
 [rows.typing_end.counted]
-machine = 10_551_968
-window = 10_490_467
+machine = 7_313_189
+window = 7_251_327
 
 [rows.window_atlas]
 [rows.window_atlas.counted]

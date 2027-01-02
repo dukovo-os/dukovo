@@ -93,6 +93,13 @@ const CHEVRON: f64 = 30.0;
 const TILE_GAP: Size = Size::new(7.0, 8.0);
 const TILE_CORNER: f64 = 5.0;
 
+/// The sizes of a small calendar, which the calendar of a range of days has
+/// too.
+pub(crate) const CELL_WIDTH: f64 = SMALL.cell.width;
+pub(crate) const CELL_HEIGHT: f64 = SMALL.cell.height;
+pub(crate) const HEADER: f64 = SMALL.header;
+pub(crate) const WEEKDAYS: f64 = SMALL.weekdays;
+
 /// The colors of a filled tile, from its top to its bottom.
 const FILLED_TILE: (&str, &str) = ("button.prominent.4", "button.prominent.3");
 
@@ -342,8 +349,8 @@ impl CalendarWidget {
         let direction = cx.direction();
         let at = |area: Rect| placed(bounds, area);
         let (back, ahead) = self.chevrons(direction);
-        paint_chevron(cx, painter, at(back), direction == Direction::LeftToRight);
-        paint_chevron(cx, painter, at(ahead), direction == Direction::RightToLeft);
+        paint_chevron(cx, painter, at(back), direction == Direction::LeftToRight, Token::Text);
+        paint_chevron(cx, painter, at(ahead), direction == Direction::RightToLeft, Token::Text);
         let Some(title) = &self.title else { return };
         let size = title.size();
         let left = if self.kind.tiles {
@@ -369,27 +376,15 @@ impl CalendarWidget {
     /// day, a ring round today and a dot under a marked day.
     fn paint_day(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>, day: Date, cell: Rect) {
         let chosen = day == self.kind.date;
-        let radius = (cell.height() / 2.0 - 1.0).floor();
-        if chosen {
-            painter.fill(&Circle::new(cell.center(), radius), cx.color(Token::Accent));
-        } else if day == self.kind.today {
-            let ink = if cx.high_contrast() { Token::Text } else { Token::Accent };
-            painter.stroke(
-                &Circle::new(cell.center(), radius - 0.75),
-                cx.color(ink),
-                &StrokeStyle::new(1.5),
-            );
-        }
-        let ink = match (chosen, self.is_of_month(day)) {
-            (true, _) => Token::OnAccent,
-            (false, true) => Token::Text,
-            (false, false) => Token::Muted,
+        let look = DayLook {
+            mark: chosen.then_some(DayMark::Chosen),
+            today: day == self.kind.today,
+            inside: self.is_of_month(day),
+            reach: true,
+            lit: false,
         };
-        if let Some(number) = self.numbers.get(usize::from(day.day()) - 1) {
-            // One pixel above the middle, for the dot.
-            let origin = centered(number, cell) - Vector::new(0.0, 1.0);
-            number.paint(painter, origin, cx.color(ink), Antialias::Gray);
-        }
+        let number = self.numbers.get(usize::from(day.day()) - 1).map(|laid| &**laid);
+        paint_day(cx, painter, cell, look, number, false);
         if self.kind.is_marked(day) {
             let dot = Point::new(cell.center().x, cell.bottom() - 4.0);
             let ink = if chosen { Token::OnAccent } else { Token::Accent };
@@ -675,6 +670,80 @@ impl AnyWidget for CalendarWidget {
     }
 }
 
+/// How a day of a grid is marked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DayMark {
+    /// The chosen day, or an end of the chosen range.
+    Chosen,
+    /// A day between the ends of a range.
+    Between,
+}
+
+/// How a day's cell looks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DayLook {
+    pub(crate) mark: Option<DayMark>,
+    pub(crate) today: bool,
+    /// Whether the day is of the month its grid shows.
+    pub(crate) inside: bool,
+    /// Whether it may be chosen: one out of reach is dim.
+    pub(crate) reach: bool,
+    /// Whether the keyboard is on it, in a calendar whose own widget does
+    /// not have the focus.
+    pub(crate) lit: bool,
+}
+
+/// Draws the day of `cell` with `number` as `look` says: a disc for the
+/// chosen day, or in a calendar of `boxes`, which shows ranges, a rounded
+/// box whose days between the ends have a soft ground.
+pub(crate) fn paint_day(
+    cx: &PaintCx<'_>,
+    painter: &mut Painter<'_>,
+    cell: Rect,
+    look: DayLook,
+    number: Option<&Laid>,
+    boxes: bool,
+) {
+    let radius = (CELL_HEIGHT / 2.0 - 1.0).floor();
+    let disc = Circle::new(cell.center(), radius);
+    let square = RoundedRect::new(cell.inset(1.0), cx.token_size("corner.field"));
+    let chosen = look.mark == Some(DayMark::Chosen);
+    match look.mark {
+        Some(DayMark::Chosen) if boxes => painter.fill(&square, cx.color(Token::Accent)),
+        Some(DayMark::Chosen) => painter.fill(&disc, cx.color(Token::Accent)),
+        Some(DayMark::Between) if cx.high_contrast() => {
+            painter.stroke(&square, cx.color(Token::Text), &StrokeStyle::new(1.0));
+        }
+        Some(DayMark::Between) => painter.fill(&square, cx.color_named("selection")),
+        None => {}
+    }
+    if look.today && !chosen {
+        let ink = if cx.high_contrast() { Token::Text } else { Token::Accent };
+        painter.stroke(
+            &Circle::new(cell.center(), radius - 0.75),
+            cx.color(ink),
+            &StrokeStyle::new(1.5),
+        );
+    }
+    if look.lit {
+        painter.stroke(
+            &RoundedRect::new(cell, 5.0),
+            cx.color(Token::Focus),
+            &StrokeStyle::new(2.0),
+        );
+    }
+    let ink = match (chosen, look.inside && look.reach) {
+        (true, _) => Token::OnAccent,
+        (false, true) => Token::Text,
+        (false, false) => Token::Muted,
+    };
+    let Some(laid) = number else { return };
+    // One pixel above the middle, for the dot of a marked day.
+    let origin = centered(laid, cell) - Vector::new(0.0, 1.0);
+    let dim = if look.reach || cx.high_contrast() { 1.0 } else { 0.55 };
+    painter.opacity(dim, |painter| laid.paint(painter, origin, cx.color(ink), Antialias::Gray));
+}
+
 /// The key of `day`'s cell among a calendar's parts: its date, which no
 /// other cell of a grid has.
 fn day_key(day: Date) -> u64 {
@@ -725,12 +794,18 @@ fn centered(words: &Laid, area: Rect) -> Point {
 
 /// A chevron in the middle of `area`, pointing at the start edge when
 /// `toward_start`: the way back in a left-to-right region.
-fn paint_chevron(cx: &PaintCx<'_>, painter: &mut Painter<'_>, area: Rect, toward_start: bool) {
+pub(crate) fn paint_chevron(
+    cx: &PaintCx<'_>,
+    painter: &mut Painter<'_>,
+    area: Rect,
+    toward_start: bool,
+    ink: Token,
+) {
     let center = area.center();
     let (tip, tail) = if toward_start { (-3.0, 3.0) } else { (3.0, -3.0) };
     let mut path = Path::new();
     path.move_to(Point::new(center.x + tail, center.y - 5.0));
     path.line_to(Point::new(center.x + tip, center.y));
     path.line_to(Point::new(center.x + tail, center.y + 5.0));
-    painter.stroke(&path, cx.color(Token::Text), &StrokeStyle::new(1.5));
+    painter.stroke(&path, cx.color(ink), &StrokeStyle::new(1.5));
 }

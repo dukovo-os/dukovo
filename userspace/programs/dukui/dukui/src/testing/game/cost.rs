@@ -20,6 +20,7 @@ use dukui_render::scene::Scene;
 use dukui_render::tiles::{CallingThread, Order, PixelRect, Pixels, Renderer, TileWorkers};
 
 use crate::layout::{Point, Rect, Size};
+use crate::pool::worked;
 use crate::render::{FrameWorkers, Painter};
 
 /// What a frame of a game's loop cost: [`FrameReport::costs`] has it once
@@ -165,13 +166,6 @@ impl fmt::Display for FrameCosts {
             self.redrawn(worst) * 100.0,
         )
     }
-}
-
-/// How long the calling thread has worked, or the time where the system
-/// doesn't tell that.
-fn worked() -> Duration {
-    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-    crate::pool::thread_cpu().unwrap_or_else(|| START.get_or_init(Instant::now).elapsed())
 }
 
 /// When something began, on both clocks.

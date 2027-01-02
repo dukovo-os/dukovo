@@ -1,0 +1,49 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# GNU Automake (ADR 1440), which writes the Makefile.in files of a program
+# from its Makefile.am files, for the configure script GNU Autoconf
+# writes. A bundle of the Dukovo catalog, not of the image (ADR 0370),
+# with automake and aclocal, which a configure script also runs by their
+# names with the version. They are Perl scripts: env finds Perl on PATH,
+# and they run Autoconf's commands by their names, so they use the
+# catalog's bundles org.perl.perl (ports/perl) and org.gnu.autoconf
+# (ports/autoconf) wherever those are installed. Each finds Automake's
+# library from where it is itself (build.sh), so a copy in a person's
+# own applications folder uses its own.
+# aclocal collects the macros other packages bring for configure scripts.
+# Each bundle brings its own in share/aclocal, and the file dirlist has
+# aclocal look in every bundle's (ports/libtool, ports/pkgconf).
+# The config.guess and config.sub it puts into other programs know
+# Dukovo (patch 0001).
+# Automake is under the GPL 2 or later. The files it puts into other
+# programs are under that license with the Automake exception, which
+# lets them be part of a program under any license, and the macros
+# under the FSF's all-permissive licenses. config.guess and config.sub
+# are under the GPL 3 or later with an exception that does the same, and
+# install-sh is under the MIT license of X11.
+# Its commands run with the access of whoever runs them, as command-line
+# tools do.
+name = "automake"
+version = "1.20"
+summary = "GNU Automake, which writes Makefile.in files for configure"
+license = "GPL-2.0-or-later AND GPL-2.0-or-later WITH Autoconf-exception-generic AND GPL-3.0-or-later WITH Autoconf-exception-generic-3.0 AND FSFULLRWD AND X11"
+homepage = "https://www.gnu.org/software/automake/"
+depends = []
+notices = ["COPYING", "lib/COPYING", "lib/install-sh", "m4/init.m4"]
+
+[source]
+url = "https://ftp.gnu.org/gnu/automake/automake-1.20.tar.xz"
+sha256 = "f6f34dad4cbe395715762b0710f7c511e39bd5cf777e6b95818ccbecf7714248"
+mirrors = ["https://mirrors.kernel.org/gnu/automake/automake-1.20.tar.xz"]
+
+[upstream]
+git = "https://git.savannah.gnu.org/git/automake.git"
+tag = "v1.20"
+
+[bundle]
+id = "org.gnu.automake"
+name = "Automake"
+commands = ["automake", "aclocal"]
+aliases = { "automake-1.20" = "automake", "aclocal-1.20" = "aclocal" }
+links = []

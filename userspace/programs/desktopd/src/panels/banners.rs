@@ -50,7 +50,9 @@ pub(super) fn open<T: Component>(
     cx: &mut Cx<T>,
 ) -> WindowId {
     let place = place(&desk.get(), screen);
-    let panel = Panel { lent: true, ..over(screen, "banners", place) };
+    // What a notification says is for the person, and not for a call that
+    // the screen is shared in.
+    let panel = Panel { lent: true, unshared: true, ..over(screen, "banners", place) };
     let banners = Banners {
         notes: notes.clone(),
         quick: quick.clone(),
@@ -175,7 +177,11 @@ impl Component for Banners {
         if !from_top {
             banners.reverse();
         }
-        dukui::col(banners).spacing(EDGE).width(Length::Fill).panel_place(place)
+        dukui::col(banners)
+            .spacing(EDGE)
+            .width(Length::Fill)
+            .panel_place(place)
+            .window_title(t!("notifications"))
     }
 
     fn run(&mut self, command: NoteCommand, cx: &mut Cx<Banners>) {

@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
+use dukui::format;
 use dukui::{Text, t};
 use file_kit::list::{self, Item, What};
 use file_kit::{kinds, names};
@@ -76,7 +77,8 @@ impl RecentFiles {
             if files.len() < MOST && Path::new(&path).is_file() {
                 let file = RecentFile {
                     name: names::of_file(name, settings.endings).into_owned(),
-                    folder: names::shown(split(folder).map_or(folder, |(_, own)| own)).into_owned(),
+                    folder: format::file_name(split(folder).map_or(folder, |(_, own)| own))
+                        .into_owned(),
                     icon: kinds::of(name, What::File, None).icon(),
                     path,
                 };

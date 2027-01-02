@@ -41,6 +41,20 @@ fn straight_srgb_is_premultiplied_and_premultiplied_srgb_is_kept() {
 }
 
 #[test]
+fn a_picture_shrinks_in_its_shape_and_never_grows() {
+    let colors = [[200, 100, 50, 255]; 32];
+    let wide = Image::new(8, 4, colors.concat(), Alpha::Premultiplied).unwrap();
+    let small = wide.shrunk_within(4, 4);
+    assert_eq!((small.width(), small.height()), (4, 2));
+    assert_eq!(drawn(&small), [[200, 100, 50, 255]; 8]);
+    let same = wide.shrunk_within(100, 100);
+    assert_eq!((same.width(), same.height()), (8, 4));
+    // What shows through is counted once.
+    let half = Image::new(2, 1, [[100, 50, 25, 128]; 2].concat(), Alpha::Premultiplied).unwrap();
+    assert_eq!(drawn(&half.shrunk_within(1, 1)), [[100, 50, 25, 128]]);
+}
+
+#[test]
 fn a_channel_above_its_alpha_is_held_to_it() {
     let image = picture(&[[255, 3, 0, 100]], Alpha::Premultiplied);
     assert_eq!(drawn(&image), [[100, 3, 0, 100]]);

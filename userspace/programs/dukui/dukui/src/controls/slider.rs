@@ -13,6 +13,10 @@
 //! gives one, Page Up and Page Down a tenth, and Home and End to the ends.
 //! A click on the track puts the thumb there and the person may go on
 //! dragging. `.page(..)` says how far Page Up and Page Down go instead.
+//! Delete, and a double press on the thumb, go back to the mark.
+//!
+//! `.field()` puts a number field of the same command beside the track
+//! (`field`), and `range_slider` has two thumbs on one track (`range`).
 //!
 //! `.mark(..)` draws a small line under the track at a value worth finding
 //! again, such as the one the system is built with, and a thumb that is
@@ -58,6 +62,7 @@ use crate::access::{self, Action, Role};
 use crate::command::{Commands, SetsValue, Uses, label_message};
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt};
 use crate::log;
+use crate::number::Number;
 use crate::render::{Paint, Painter};
 use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Edge, Event, EventCx, Focus, Handled, KeyEvent,
@@ -73,7 +78,10 @@ const NATURAL_WIDTH: f64 = 182.0;
 const TRACK: f64 = 5.0;
 
 /// The thumb's diameter.
-const THUMB: f64 = 13.0;
+pub(super) const THUMB: f64 = 13.0;
+
+/// The marker that a bar has in a thumb's place.
+const MARKER: Size = Size::new(5.0, 17.0);
 
 /// The mark's line under the track: its height, and how far below the
 /// thumb it begins.
@@ -88,6 +96,11 @@ const CATCH: f64 = 5.0;
 /// another line up while their words fit.
 const END: f64 = 42.0;
 const END_GAP: f64 = 10.0;
+
+/// How soon, and how near, a second press on the thumb makes a double
+/// press, as on a canvas.
+const DOUBLE_PRESS: Duration = Duration::from_millis(400);
+const DOUBLE_REACH: f64 = 8.0;
 
 /// How long the value's tip stays after the last change, and how far above
 /// the thumb it floats.
@@ -182,12 +195,33 @@ pub trait SliderValue: sealed::Position + PartialOrd + fmt::Debug + 'static {}
 
 impl<V: sealed::Position + PartialOrd + fmt::Debug + 'static> SliderValue for V {}
 
+/// What a value of a type `V` is on a track, for a line of a menu that is a
+/// slider: the value's place, the scale of `range`, the value at a place and
+/// how it is said.
+pub(super) fn on_track<V: SliderValue>(value: V, range: &RangeInclusive<V>) -> (f64, Scale) {
+    let low = sealed::Position::position(*range.start());
+    let high = sealed::Position::position(*range.end()).max(low);
+    let place = sealed::Position::position(value);
+    let place = if place.is_finite() { place.clamp(low, high) } else { low };
+    (place, Scale::new(low, high, None, V::LEAST_STEP))
+}
+
+/// The value of type `V` at `place` on its track.
+pub(super) fn value_at<V: SliderValue>(place: f64) -> V {
+    V::at_position(place)
+}
+
+/// The value of type `V` at `place` as a person reads and hears it.
+pub(super) fn words_at<V: SliderValue>(place: f64) -> Text {
+    <V as sealed::Position>::spoken(place)
+}
+
 /// What a slider spans and how far each key moves it, as places on the
 /// track's scale.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Scale {
-    low: f64,
-    high: f64,
+pub(crate) struct Scale {
+    pub(super) low: f64,
+    pub(super) high: f64,
     /// A key's step, and the page's, both at least the value type's least.
     small: f64,
     page: f64,
@@ -208,7 +242,7 @@ impl Scale {
     }
 
     /// How far along the track `position` is, from 0 to 1.
-    fn fraction(&self, position: f64) -> f64 {
+    pub(super) fn fraction(&self, position: f64) -> f64 {
         let span = self.high - self.low;
         if span > 0.0 { ((position - self.low) / span).clamp(0.0, 1.0) } else { 0.0 }
     }
@@ -220,15 +254,44 @@ impl Scale {
             return position;
         }
         let on_grid = match self.grid {
-            Some(step) => self.low + ((position - self.low) / step).round() * step,
+            Some(step) => self.after(((position - self.low) / step).round(), step),
             None => position,
         };
         on_grid.clamp(self.low, self.high)
     }
 
+    /// `position`, or the next place of the step's grid above it, or below
+    /// it where not `above`.
+    fn on_grid(&self, position: f64, above: bool) -> f64 {
+        let Some(step) = self.grid else { return position };
+        let steps = (position - self.low) / step;
+        let nearest = steps.round();
+        // A place of the grid is itself, whatever the division lost.
+        let steps = match above {
+            _ if (steps - nearest).abs() < 1e-6 => nearest,
+            true => steps.ceil(),
+            false => steps.floor(),
+        };
+        self.after(steps, step)
+    }
+
+    /// The place `steps` of `step` after the start. A step such as a tenth
+    /// has no exact value, so its places are reckoned in whole ones: the
+    /// third is 0.3, which the app and its files hold, not 0.1 three times.
+    fn after(&self, steps: f64, step: f64) -> f64 {
+        let in_one = (1.0 / step).round();
+        let from = self.low * in_one;
+        let near = |value: f64, whole: f64| (value - whole).abs() < 1e-9;
+        if step < 1.0 && near(step * in_one, 1.0) && near(from, from.round()) {
+            (from.round() + steps) / in_one
+        } else {
+            self.low + steps * step
+        }
+    }
+
     /// `position` moved up by `steps` of a key's step, or of a page's when
     /// `by_page`; down when `steps` is negative.
-    fn moved(&self, position: f64, steps: f64, by_page: bool) -> f64 {
+    pub(super) fn moved(&self, position: f64, steps: f64, by_page: bool) -> f64 {
         let length = if by_page { self.page } else { self.small };
         self.settle(position + steps * length)
     }
@@ -237,8 +300,14 @@ impl Scale {
 /// A place on the track as the tip and the screen reader say it.
 type Spoken = Rc<dyn Fn(f64) -> Text>;
 
+/// The most steps of a slider the command palette lists one by one: beyond
+/// it, the list would be longer than the slider is quick.
+const LISTED_VALUES: u16 = 25;
+
 /// A slider, as `slider(value, make)` makes it.
 pub struct Slider<C, G, V> {
+    /// The number field beside it, where `.field()` asks for one.
+    field: Option<field::FieldMaker<C, G, V>>,
     value: V,
     command: G,
     range: Option<(V, V)>,
@@ -249,6 +318,8 @@ pub struct Slider<C, G, V> {
     value_shown: bool,
     said: Option<Spoken>,
     drawn: Option<Drawn>,
+    /// Whether a marker across the track is in the thumb's place.
+    marked: bool,
     /// Where the app's code made it.
     made: MadeAt,
     _commands: PhantomData<fn() -> C>,
@@ -277,6 +348,7 @@ where
         );
     }
     Slider {
+        field: None,
         value,
         command,
         range: None,
@@ -287,6 +359,7 @@ where
         value_shown: false,
         said: None,
         drawn: None,
+        marked: false,
         made: MadeAt::here(),
         _commands: PhantomData,
     }
@@ -384,50 +457,88 @@ impl<C, G, V: SliderValue> Slider<C, G, V> {
         self.drawn = Some(Drawn::new(key, draw));
         self
     }
+
+    /// Has a narrow marker across the track be the thumb, which hides little
+    /// of a bar that says something at every place, and Shift with an arrow
+    /// move it by a page, as in the field over such bars.
+    #[must_use]
+    pub(crate) fn marker(mut self) -> Slider<C, G, V> {
+        self.marked = true;
+        self
+    }
+}
+
+/// The scale a view asked for, of the `command` of a slider at `position`:
+/// `range` or else the command's own, with `step` and `page` where the view
+/// gave them, and `least` the least step the value's type holds. A view that
+/// asks for none a slider can have is a bug in the app: the slider then
+/// holds its value where it is.
+fn scale_of<G: Commands>(
+    command: &G,
+    position: f64,
+    range: Option<(f64, f64)>,
+    step: Option<f64>,
+    page: Option<f64>,
+    least: f64,
+) -> Scale {
+    let at = if position.is_finite() { position } else { 0.0 };
+    let stuck = Scale::new(at, at, None, least);
+    let bounds =
+        range.or_else(|| command.value_range().map(|range| (*range.start(), *range.end())));
+    let Some((low, high)) = bounds else {
+        log::bug(format_args!(
+            "the slider for {command:?} has no range: give it `.range(..)`, or a \
+             `#[command(range = ..)]` where its value is a number"
+        ));
+        return stuck;
+    };
+    if !(low.is_finite() && high.is_finite() && low <= high) {
+        log::bug(format_args!(
+            "the slider for {command:?} spans {low} to {high}, which is no range"
+        ));
+        return stuck;
+    }
+    let step = step.filter(|step| {
+        let fits = *step > 0.0 && step.is_finite();
+        if !fits {
+            log::bug(format_args!(
+                "the slider for {command:?} has the step {step}, which is no length"
+            ));
+        }
+        fits
+    });
+    let mut scale = Scale::new(low, high, step, least);
+    if let Some(page) = page {
+        scale.page = page.max(scale.small);
+    }
+    scale
+}
+
+impl<C: Uses<G>, G: Commands + SetsValue<V>, V: SliderValue + Number + fmt::Display>
+    Slider<C, G, V>
+{
+    /// Puts a number field beside the slider, for the same command, so the
+    /// person may type the value too.
+    #[must_use]
+    pub fn field(mut self) -> Slider<C, G, V> {
+        self.field = Some(field::number_beside);
+        self
+    }
 }
 
 impl<C, G: Commands, V: SliderValue> Slider<C, G, V> {
-    /// The scale the view asked for. A view that asks for none a slider
-    /// can have is a bug in the app: the slider then holds its value
-    /// where it is.
     fn spanned(&self) -> Scale {
-        let position = self.value.position();
-        let stuck = Scale::new(position, position, None, V::LEAST_STEP);
-        let bounds = match self.range {
-            Some((low, high)) => Some((low.position(), high.position())),
-            None => self.command.value_range().map(|range| (*range.start(), *range.end())),
-        };
-        let Some((low, high)) = bounds else {
-            log::bug(format_args!(
-                "the slider for {:?} has no range: give it `.range(..)`, or a \
-                 `#[command(range = ..)]` where its value is a number",
-                self.command
-            ));
-            return stuck;
-        };
-        if !(low.is_finite() && high.is_finite() && low <= high) {
-            log::bug(format_args!(
-                "the slider for {:?} spans {low} to {high}, which is no range",
-                self.command
-            ));
-            return stuck;
-        }
-        let step = self.step.map(sealed::Position::position).filter(|step| {
-            let fits = *step > 0.0 && step.is_finite();
-            if !fits {
-                log::bug(format_args!(
-                    "the slider for {:?} has the step {step}, which is no length",
-                    self.command
-                ));
-            }
-            fits
-        });
-        let mut scale = Scale::new(low, high, step, V::LEAST_STEP);
-        if let Some(page) = self.page.map(sealed::Position::position) {
-            scale.page = page.max(scale.small);
-        }
-        let mark = self.mark.map(sealed::Position::position);
-        scale.mark = mark.filter(|mark| (low..=high).contains(mark));
+        let position = sealed::Position::position;
+        let mut scale = scale_of(
+            &self.command,
+            self.value.position(),
+            self.range.map(|(low, high)| (position(low), position(high))),
+            self.step.map(position),
+            self.page.map(position),
+            V::LEAST_STEP,
+        );
+        let mark = self.mark.map(position);
+        scale.mark = mark.filter(|mark| (scale.low..=scale.high).contains(mark));
         scale
     }
 }
@@ -447,6 +558,10 @@ impl<C: Uses<G>, G: Commands + SetsValue<V>, V: SliderValue> IntoElement<C> for 
             command = command.with_value(V::at_position(value));
         }
         let shown = Act::new(Rc::new(command.clone()), route);
+        let field = self.field.map(|field| {
+            let label = label_message(&command);
+            (field(command.clone(), V::at_position(value), &scale), label)
+        });
         let send = move |position: f64| {
             let command = command.clone().with_value(V::at_position(position));
             Act::new(Rc::new(command), route)
@@ -461,8 +576,13 @@ impl<C: Uses<G>, G: Commands + SetsValue<V>, V: SliderValue> IntoElement<C> for 
             value_shown: self.value_shown,
             spoken: self.said.unwrap_or_else(|| Rc::new(V::spoken)),
             drawn: self.drawn,
+            marked: self.marked,
         };
-        Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false).made(made)
+        let slider = Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false).made(made);
+        match field {
+            Some((field, label)) => field::beside(slider, field, label, made),
+            None => slider,
+        }
     }
 }
 
@@ -484,6 +604,8 @@ pub(crate) struct SliderKind {
     spoken: Spoken,
     /// What draws the track, where the standard one is not wanted.
     drawn: Option<Drawn>,
+    /// Whether a marker across the track is in the thumb's place.
+    marked: bool,
 }
 
 impl ElementKind for SliderKind {
@@ -502,6 +624,21 @@ impl ElementKind for SliderKind {
         Some(&self.shown)
     }
 
+    /// The places of a track with a step and few enough of them to list.
+    fn values(&self) -> Vec<(Act, Text)> {
+        let Scale { low, high, grid: Some(step), .. } = self.scale else { return Vec::new() };
+        let count = ((high - low) / step + 1e-6).floor();
+        if !(0.0..=f64::from(LISTED_VALUES)).contains(&count) {
+            return Vec::new();
+        }
+        (0..=count as u32)
+            .map(|at| {
+                let place = (self.normalize)(self.scale.settle(low + f64::from(at) * step));
+                ((self.send)(place), (self.spoken)(place))
+            })
+            .collect()
+    }
+
     fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         Box::new(SliderWidget::new(self.clone(), cx.env))
     }
@@ -517,6 +654,9 @@ struct SliderWidget {
     /// While the thumb is dragged: how far the pointer is from the thumb's
     /// middle, so the thumb does not jump to it.
     grab: Option<f64>,
+    /// The last press on the thumb, when it was in microseconds and where,
+    /// for a double press.
+    pressed: Option<(u64, Point)>,
     /// The value's tip, while it shows.
     tip: Option<Tip>,
     /// Changes whenever the tip does, for the window to show it again.
@@ -547,6 +687,7 @@ impl SliderWidget {
             shown: Shown { available: true, reason: None },
             hot: false,
             grab: None,
+            pressed: None,
             tip: None,
             tip_version: 0,
             size: Size::default(),
@@ -565,9 +706,7 @@ impl SliderWidget {
 
     /// How much of each side of the widget the word there takes.
     fn beside(&self) -> f64 {
-        self.ends.as_ref().map_or(0.0, |(low, high)| {
-            low.size().width.max(high.size().width).ceil().max(END) + END_GAP
-        })
+        room_beside(self.ends.as_ref())
     }
 
     /// How much of the widget's end what is after the track takes: the word
@@ -576,9 +715,9 @@ impl SliderWidget {
         self.beside() + self.number.as_ref().map_or(0.0, |(_, room)| room + END_GAP)
     }
 
-    /// The room that the track has in a widget `width` wide.
-    fn track(&self, width: f64) -> f64 {
-        (width - self.beside() - self.after()).max(0.0)
+    /// Where the track runs in a widget `width` wide.
+    fn way(&self, width: f64) -> Way {
+        Way::new(width, self.beside(), self.after())
     }
 
     /// Where the thumb's middle is from the start edge of a widget `width`
@@ -590,37 +729,26 @@ impl SliderWidget {
     /// Where the thumb's middle is from the start edge of a widget `width`
     /// wide when the slider holds `value`.
     fn along_at(&self, value: f64, width: f64) -> f64 {
-        let travel = (self.track(width) - THUMB).max(0.0);
-        self.beside() + THUMB / 2.0 + self.kind.scale.fraction(value) * travel
+        self.way(width).along(&self.kind.scale, value)
     }
 
     /// Where the thumb's middle is from the widget's left edge, in a
     /// widget `width` wide that reads in `direction`.
     fn thumb_middle(&self, width: f64, direction: Direction) -> f64 {
-        let along = self.along(width);
-        match direction {
-            Direction::LeftToRight => along,
-            Direction::RightToLeft => width - along,
-        }
+        from_left(self.along(width), width, direction)
     }
 
     /// The place on the track whose thumb has its middle `x` from the
     /// widget's left edge.
     fn place_at(&self, x: f64, width: f64, direction: Direction) -> f64 {
-        let along = match direction {
-            Direction::LeftToRight => x,
-            Direction::RightToLeft => width - x,
-        };
+        let along = from_left(x, width, direction);
         let scale = &self.kind.scale;
         if let Some(mark) = scale.mark
             && (along - self.along_at(mark, width)).abs() <= CATCH
         {
             return mark;
         }
-        let travel = self.track(width) - THUMB;
-        let from = along - self.beside() - THUMB / 2.0;
-        let fraction = if travel > 0.0 { (from / travel).clamp(0.0, 1.0) } else { 0.0 };
-        scale.low + fraction * (scale.high - scale.low)
+        self.way(width).place(scale, along)
     }
 
     /// Sends the command for `wanted`, as the nearest place the slider may
@@ -645,6 +773,17 @@ impl SliderWidget {
         cx.repaint();
     }
 
+    /// Whether the press on the thumb at `at`, at `time`, is the second of a
+    /// double press.
+    fn pressed_twice(&mut self, time: u64, at: Point) -> bool {
+        let twice = self.pressed.is_some_and(|(before, place)| {
+            Duration::from_micros(time.saturating_sub(before)) <= DOUBLE_PRESS
+                && (place - at).x.hypot((place - at).y) <= DOUBLE_REACH
+        });
+        self.pressed = (!twice).then_some((time, at));
+        twice
+    }
+
     fn pointer(&mut self, cx: &mut EventCx<'_>, pointer: &PointerEvent) -> Handled {
         if pointer.button().is_some_and(|button| button != PointerButton::Primary) {
             return Handled::No;
@@ -659,6 +798,16 @@ impl SliderWidget {
                 Some(grab) => self.move_to(cx, self.place_at(x - grab, width, direction)),
                 None => self.hot = over_thumb,
             },
+            PointerPhase::Down
+                if self.shown.available
+                    && over_thumb
+                    && self.kind.scale.mark.is_some()
+                    && self.pressed_twice(pointer.time(), pointer.position()) =>
+            {
+                if let Some(mark) = self.kind.scale.mark {
+                    self.move_to(cx, mark);
+                }
+            }
             PointerPhase::Down if self.shown.available => {
                 self.hot = over_thumb;
                 self.grab = Some(if over_thumb { x - middle } else { 0.0 });
@@ -692,20 +841,16 @@ impl SliderWidget {
         }
         let Key::Named(named) = key.key() else { return Handled::No };
         let (scale, value) = (&self.kind.scale, self.kind.value);
-        let forward = match cx.direction() {
-            Direction::LeftToRight => Named::Right,
-            Direction::RightToLeft => Named::Left,
-        };
-        let wanted = match *named {
-            Named::Up => scale.moved(value, 1.0, false),
-            Named::Down => scale.moved(value, -1.0, false),
-            Named::Right | Named::Left if *named == forward => scale.moved(value, 1.0, false),
-            Named::Right | Named::Left => scale.moved(value, -1.0, false),
-            Named::PageUp => scale.moved(value, 1.0, true),
-            Named::PageDown => scale.moved(value, -1.0, true),
-            Named::Home => scale.low,
-            Named::End => scale.high,
-            _ => return Handled::No,
+        let wanted = match (*named, scale.mark) {
+            (Named::Delete, Some(mark)) => mark,
+            _ => match key_move(scale, value, *named, cx.direction()) {
+                Some(wanted) if self.kind.marked && held.shift && wanted != value => {
+                    let forward = if wanted > value { 1.0 } else { -1.0 };
+                    scale.moved(value, forward, true)
+                }
+                Some(wanted) => wanted,
+                None => return Handled::No,
+            },
         };
         self.move_to(cx, wanted);
         Handled::Yes
@@ -786,20 +931,26 @@ impl AnyWidget for SliderWidget {
         let dim = if self.shown.available { 1.0 } else { DIMMED };
         painter.opacity(dim, |painter| {
             let along = self.along(bounds.width());
-            self.paint_ends(cx, painter, bounds);
-            let (beside, width) = (self.beside(), self.track(bounds.width()));
-            let left = from_start(bounds, cx.direction(), beside, width);
-            let track =
-                Rect::new(Point::new(left, bounds.top()), Size::new(width, bounds.height()));
+            let way = self.way(bounds.width());
+            let track = way.area(bounds, cx.direction());
+            paint_ends(self.ends.as_ref(), way, cx, painter, bounds);
+            if let Some((number, room)) = &self.number {
+                paint_word(number, bounds.width() - room, cx, painter, bounds);
+            }
             if let Some(drawn) = &self.kind.drawn {
-                let way = Size::new((width - THUMB).max(0.0), bounds.height());
-                let corner = Point::new(left + THUMB / 2.0, bounds.top());
-                drawn.paint(cx, painter, Rect::new(corner, way));
+                let half = Vector::new(THUMB / 2.0, 0.0);
+                let size = Size::new((track.width() - THUMB).max(0.0), track.height());
+                drawn.paint(cx, painter, Rect::new(track.origin + half, size));
             } else {
-                SliderWidget::paint_track(cx, painter, track, along - beside);
+                paint_track(cx, painter, track, 0.0, along - way.before);
                 self.paint_mark(cx, painter, bounds);
             }
-            self.paint_thumb(cx, painter, bounds, along);
+            let (held, hot) = (self.grab.is_some(), self.hot && self.shown.available);
+            if self.kind.marked {
+                paint_marker(cx, painter, bounds, along, held || hot);
+            } else {
+                paint_thumb(cx, painter, bounds, along, held, hot);
+            }
         });
     }
 
@@ -814,27 +965,9 @@ impl AnyWidget for SliderWidget {
     fn surface(&self) -> Option<Surface> {
         let tip = self.tip.as_ref()?;
         let along = self.along_at(tip.value, self.size.width);
-        let middle = match self.direction {
-            Direction::LeftToRight => along,
-            Direction::RightToLeft => self.size.width - along,
-        };
-        let top = ((self.size.height - THUMB) / 2.0).round();
-        let thumb = Rect::new(
-            Point::new(middle - THUMB / 2.0, top - TIP_GAP),
-            Size::new(THUMB, THUMB + TIP_GAP),
-        );
-        Some(Surface {
-            content: tip::tip((self.kind.spoken)(tip.value)),
-            version: self.tip_version,
-            kind: SurfaceKind::Popup {
-                anchor: Some(thumb),
-                anchor_edge: Edge::Top,
-                gravity: Edge::Top,
-                offset: (0.0, 0.0),
-                grab: false,
-                pointer: false,
-            },
-        })
+        let middle = from_left(along, self.size.width, self.direction);
+        let words = (self.kind.spoken)(tip.value);
+        Some(tip_surface(words, self.tip_version, middle, self.size.height))
     }
 
     fn due(&self) -> Option<Duration> {
@@ -886,48 +1019,216 @@ fn names_the_same(one: &Act, other: &Act) -> bool {
         && (one.command.same(&*other.command) || one.command.same_but_value(&*other.command))
 }
 
+/// How much of each side of a slider the word there takes.
+fn room_beside(ends: Option<&(Arc<Laid>, Arc<Laid>)>) -> f64 {
+    ends.map_or(0.0, |(low, high)| {
+        low.size().width.max(high.size().width).ceil().max(END) + END_GAP
+    })
+}
+
+/// Where a slider's track runs between what stands at its ends.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Way {
+    /// How far from the slider's start edge it begins.
+    before: f64,
+    /// How long it is.
+    length: f64,
+}
+
+impl Way {
+    /// The track of a slider `width` wide, `before` and `after` of which
+    /// other things take.
+    fn new(width: f64, before: f64, after: f64) -> Way {
+        Way { before, length: (width - before - after).max(0.0) }
+    }
+
+    /// Where the middle of a thumb at `value` is from the slider's start
+    /// edge.
+    fn along(self, scale: &Scale, value: f64) -> f64 {
+        let travel = (self.length - THUMB).max(0.0);
+        self.before + THUMB / 2.0 + scale.fraction(value) * travel
+    }
+
+    /// The place whose thumb has its middle `along` from the slider's start
+    /// edge.
+    fn place(self, scale: &Scale, along: f64) -> f64 {
+        let travel = self.length - THUMB;
+        let from = along - self.before - THUMB / 2.0;
+        let fraction = if travel > 0.0 { (from / travel).clamp(0.0, 1.0) } else { 0.0 };
+        scale.low + fraction * (scale.high - scale.low)
+    }
+
+    /// The track in a slider at `bounds` that reads in `direction`.
+    fn area(self, bounds: Rect, direction: Direction) -> Rect {
+        let left = from_start(bounds, direction, self.before, self.length);
+        Rect::new(Point::new(left, bounds.top()), Size::new(self.length, bounds.height()))
+    }
+}
+
+/// A distance from the start edge as one from the left edge, and the other
+/// way round, in a widget `width` wide that reads in `direction`.
+fn from_left(along: f64, width: f64, direction: Direction) -> f64 {
+    match direction {
+        Direction::LeftToRight => along,
+        Direction::RightToLeft => width - along,
+    }
+}
+
+/// Where the arrow keys, Page Up and Page Down, Home and End take a thumb at
+/// `value`; none for any other key.
+fn key_move(scale: &Scale, value: f64, key: Named, direction: Direction) -> Option<f64> {
+    let forward = match direction {
+        Direction::LeftToRight => Named::Right,
+        Direction::RightToLeft => Named::Left,
+    };
+    Some(match key {
+        Named::Up => scale.moved(value, 1.0, false),
+        Named::Down => scale.moved(value, -1.0, false),
+        Named::Right | Named::Left if key == forward => scale.moved(value, 1.0, false),
+        Named::Right | Named::Left => scale.moved(value, -1.0, false),
+        Named::PageUp => scale.moved(value, 1.0, true),
+        Named::PageDown => scale.moved(value, -1.0, true),
+        Named::Home => scale.low,
+        Named::End => scale.high,
+        _ => return None,
+    })
+}
+
+/// The value tip over a thumb whose middle is `middle` from the left edge of
+/// a slider `height` high.
+fn tip_surface(words: Text, version: u64, middle: f64, height: f64) -> Surface {
+    let top = ((height - THUMB) / 2.0).round();
+    let thumb = Rect::new(
+        Point::new(middle - THUMB / 2.0, top - TIP_GAP),
+        Size::new(THUMB, THUMB + TIP_GAP),
+    );
+    Surface {
+        content: tip::tip(words),
+        version,
+        kind: SurfaceKind::Popup {
+            anchor: Some(thumb),
+            anchor_edge: Edge::Top,
+            gravity: Edge::Top,
+            offset: (0.0, 0.0),
+            grab: false,
+            pointer: false,
+        },
+    }
+}
+
+/// Draws the track in `bounds`, filled with the slider's blue for `length`
+/// from `start`, both from the track's start edge.
+pub(super) fn paint_track(
+    cx: &PaintCx<'_>,
+    painter: &mut Painter<'_>,
+    bounds: Rect,
+    start: f64,
+    length: f64,
+) {
+    let high = cx.high_contrast();
+    let top = bounds.top() + ((bounds.height() - TRACK) / 2.0).round();
+    let track = Rect::new(Point::new(bounds.left(), top), Size::new(bounds.width(), TRACK));
+    let outline = RoundedRect::new(track, TRACK / 2.0);
+    painter.fill(&outline, two_stops(&track, cx.color(Token::Sunken), cx.color(Token::Background)));
+    let left = from_start(bounds, cx.direction(), start, length);
+    let filled = Rect::new(Point::new(left, top), Size::new(length, TRACK));
+    let (first, last) = (cx.color_named("slider.fill.1"), cx.color_named("slider.fill.2"));
+    let paint: Paint = if high { first.into() } else { two_stops(&filled, first, last).into() };
+    painter.clip(&outline, |painter| painter.fill(&filled, paint));
+    let line = if high { Token::Text } else { Token::Border };
+    painter.stroke(
+        &RoundedRect::new(track.inset(0.5), (TRACK - 1.0) / 2.0),
+        cx.color(line),
+        &StrokeStyle::new(1.0),
+    );
+}
+
+/// Draws the words at the ends of the track, each beside it.
+fn paint_ends(
+    ends: Option<&(Arc<Laid>, Arc<Laid>)>,
+    way: Way,
+    cx: &PaintCx<'_>,
+    painter: &mut Painter<'_>,
+    bounds: Rect,
+) {
+    let Some((low, high)) = ends else { return };
+    paint_word(low, way.before - END_GAP - low.size().width, cx, painter, bounds);
+    paint_word(high, way.before + way.length + END_GAP, cx, painter, bounds);
+}
+
+/// Draws `word`, which stands beside the track, `start` from the start edge.
+fn paint_word(word: &Laid, start: f64, cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect) {
+    let left = from_start(bounds, cx.direction(), start, word.size().width);
+    let top = bounds.top() + ((bounds.height() - word.size().height) / 2.0).round();
+    word.paint(painter, Point::new(left, top), cx.color(Token::Muted), Antialias::Gray);
+}
+
+/// Draws a thumb with its middle `along` from the start edge of `bounds`:
+/// lit while the pointer is over it (`hot`), and pressed while it is dragged
+/// (`held`).
+pub(super) fn paint_thumb(
+    cx: &PaintCx<'_>,
+    painter: &mut Painter<'_>,
+    bounds: Rect,
+    along: f64,
+    held: bool,
+    hot: bool,
+) {
+    let high = cx.high_contrast();
+    let left = from_start(bounds, cx.direction(), along - THUMB / 2.0, THUMB);
+    let top = bounds.top() + ((bounds.height() - THUMB) / 2.0).round();
+    let thumb = Rect::new(Point::new(left, top), Size::new(THUMB, THUMB));
+    let outline = RoundedRect::new(thumb, THUMB / 2.0);
+    let border = match (held, hot) {
+        (true, _) => "button.pressed.border",
+        (false, true) => "button.hover.border",
+        (false, false) => "slider.thumb.border",
+    };
+    if held || hot {
+        let glow = cx.color_named(border).with_alpha(0.35);
+        painter.shadow(&outline, &Shadow::new(Vector::new(0.0, 0.0), 3.0, glow));
+    }
+    painter.shadow(
+        &outline,
+        &Shadow::new(Vector::new(0.0, 1.0), 2.0, Color::rgb8(0, 0, 0).with_alpha(0.3)),
+    );
+    if high {
+        painter.fill(&outline, cx.color_named("slider.thumb.1"));
+    } else if held {
+        let colors =
+            ["button.pressed.1", "button.pressed.2", "button.pressed.3", "button.pressed.4"]
+                .map(|name| cx.color_named(name));
+        painter.fill(&outline, four_stops(&thumb, colors));
+    } else {
+        let (first, last) = (cx.color_named("slider.thumb.1"), cx.color_named("slider.thumb.2"));
+        painter.fill(&outline, two_stops(&thumb, first, last));
+    }
+    let line = if high { 2.0 } else { 1.0 };
+    painter.stroke(
+        &RoundedRect::new(thumb.inset(line / 2.0), THUMB / 2.0 - line / 2.0),
+        cx.color_named(border),
+        &StrokeStyle::new(line),
+    );
+}
+
+/// Draws the marker that is a thumb's place on a bar, with its middle
+/// `along` from the start edge of `bounds`: a light bar with a dark edge,
+/// which shows on every color, and a glow while the pointer has it (`lit`).
+fn paint_marker(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect, along: f64, lit: bool) {
+    let left = from_start(bounds, cx.direction(), along - MARKER.width / 2.0, MARKER.width);
+    let top = bounds.top() + ((bounds.height() - MARKER.height) / 2.0).round();
+    let marker = Rect::new(Point::new(left, top), MARKER);
+    let outline = RoundedRect::new(marker, MARKER.width / 2.0);
+    if lit {
+        let glow = cx.color_named("button.hover.border").with_alpha(0.6);
+        painter.shadow(&outline, &Shadow::new(Vector::new(0.0, 0.0), 4.0, glow));
+    }
+    painter.fill(&outline, Color::rgb8(255, 255, 255));
+    let edge = Color::rgb8(0, 0, 0).with_alpha(0.7);
+    painter.stroke(&outline, edge, &StrokeStyle::new(1.0));
+}
+
 impl SliderWidget {
-    /// Draws the track, filled with the slider's blue from the start edge
-    /// to the thumb's middle, `along` from the start edge.
-    fn paint_track(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect, along: f64) {
-        let high = cx.high_contrast();
-        let top = bounds.top() + ((bounds.height() - TRACK) / 2.0).round();
-        let track = Rect::new(Point::new(bounds.left(), top), Size::new(bounds.width(), TRACK));
-        let outline = RoundedRect::new(track, TRACK / 2.0);
-        painter.fill(
-            &outline,
-            two_stops(&track, cx.color(Token::Sunken), cx.color(Token::Background)),
-        );
-        let left = from_start(bounds, cx.direction(), 0.0, along);
-        let filled = Rect::new(Point::new(left, top), Size::new(along, TRACK));
-        let (first, last) = (cx.color_named("slider.fill.1"), cx.color_named("slider.fill.2"));
-        let paint: Paint = if high { first.into() } else { two_stops(&filled, first, last).into() };
-        painter.clip(&outline, |painter| painter.fill(&filled, paint));
-        let line = if high { Token::Text } else { Token::Border };
-        painter.stroke(
-            &RoundedRect::new(track.inset(0.5), (TRACK - 1.0) / 2.0),
-            cx.color(line),
-            &StrokeStyle::new(1.0),
-        );
-    }
-
-    /// Draws the words at the ends of the track, each beside it, and the
-    /// value after them.
-    fn paint_ends(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect) {
-        let mut write = |word: &Laid, start: f64| {
-            let left = from_start(bounds, cx.direction(), start, word.size().width);
-            let top = bounds.top() + ((bounds.height() - word.size().height) / 2.0).round();
-            word.paint(painter, Point::new(left, top), cx.color(Token::Muted), Antialias::Gray);
-        };
-        if let Some((low, high)) = &self.ends {
-            write(low, self.beside() - END_GAP - low.size().width);
-            write(high, bounds.width() - self.after() + END_GAP);
-        }
-        if let Some((number, room)) = &self.number {
-            write(number, bounds.width() - room);
-        }
-    }
-
     /// Draws the mark's line under the track.
     fn paint_mark(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect) {
         let Some(mark) = self.kind.scale.mark else { return };
@@ -937,50 +1238,12 @@ impl SliderWidget {
         let line = Rect::new(Point::new(left, thumb + THUMB + MARK_GAP), Size::new(1.0, MARK));
         painter.fill(&line, cx.color(Token::Muted));
     }
-
-    /// Draws the thumb with its middle `along` from the start edge: lit
-    /// under the pointer, and pressed while it is dragged.
-    fn paint_thumb(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect, along: f64) {
-        let high = cx.high_contrast();
-        let held = self.grab.is_some();
-        let hot = self.hot && self.shown.available;
-        let left = from_start(bounds, cx.direction(), along - THUMB / 2.0, THUMB);
-        let top = bounds.top() + ((bounds.height() - THUMB) / 2.0).round();
-        let thumb = Rect::new(Point::new(left, top), Size::new(THUMB, THUMB));
-        let outline = RoundedRect::new(thumb, THUMB / 2.0);
-        let border = match (held, hot) {
-            (true, _) => "button.pressed.border",
-            (false, true) => "button.hover.border",
-            (false, false) => "slider.thumb.border",
-        };
-        if held || hot {
-            let glow = cx.color_named(border).with_alpha(0.35);
-            painter.shadow(&outline, &Shadow::new(Vector::new(0.0, 0.0), 3.0, glow));
-        }
-        painter.shadow(
-            &outline,
-            &Shadow::new(Vector::new(0.0, 1.0), 2.0, Color::rgb8(0, 0, 0).with_alpha(0.3)),
-        );
-        if high {
-            painter.fill(&outline, cx.color_named("slider.thumb.1"));
-        } else if held {
-            let colors =
-                ["button.pressed.1", "button.pressed.2", "button.pressed.3", "button.pressed.4"]
-                    .map(|name| cx.color_named(name));
-            painter.fill(&outline, four_stops(&thumb, colors));
-        } else {
-            let (first, last) =
-                (cx.color_named("slider.thumb.1"), cx.color_named("slider.thumb.2"));
-            painter.fill(&outline, two_stops(&thumb, first, last));
-        }
-        let line = if high { 2.0 } else { 1.0 };
-        painter.stroke(
-            &RoundedRect::new(thumb.inset(line / 2.0), THUMB / 2.0 - line / 2.0),
-            cx.color_named(border),
-            &StrokeStyle::new(line),
-        );
-    }
 }
+
+mod field;
+mod range;
+
+pub use range::{RangeSlider, range_slider};
 
 #[cfg(test)]
 mod tests;

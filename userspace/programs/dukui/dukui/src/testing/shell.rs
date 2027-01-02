@@ -13,8 +13,8 @@ use dukui_platform::Size;
 use dukui_platform::shell::{Screen, ScreenId};
 #[cfg(any(test, feature = "shell"))]
 use dukui_platform::{
-    Claim, Platform as _,
-    shell::{PanelManner, PanelPlace, Pictured, ShellEvent, ShellRequest},
+    Claim, Platform as _, Role,
+    shell::{Panel, PanelManner, PanelPlace, Pictured, ShellEvent, ShellRequest},
 };
 
 #[cfg(any(test, feature = "shell"))]
@@ -102,6 +102,36 @@ impl TestApp {
         self.show();
         let engine = self.engine();
         engine.host.platform().panel(engine.window()).expect("a panel is driven")
+    }
+
+    /// Whether the panel that the test drives is left out of what apps
+    /// capture ([`shell::Panel::unshared`](crate::shell::Panel::unshared)).
+    pub fn panel_is_unshared(&mut self) -> bool {
+        self.show();
+        let engine = self.engine();
+        let role = engine.host.platform().role(engine.window());
+        matches!(role, Some(Role::Panel(Panel { unshared: true, .. })))
+    }
+
+    /// The name of the panel that the test drives, by which the window
+    /// server's log and its rules for single panels know it
+    /// ([`Panel::name`]); empty for a window.
+    pub fn panel_name(&mut self) -> &'static str {
+        self.show();
+        let engine = self.engine();
+        match engine.host.platform().role(engine.window()) {
+            Some(Role::Panel(panel)) => panel.name,
+            _ => "",
+        }
+    }
+
+    /// What the screen reader calls the panel that the test drives as the
+    /// keyboard comes to it: its `.window_title`, or nothing where its view
+    /// has none.
+    pub fn panel_title(&mut self) -> String {
+        self.show();
+        let engine = self.engine();
+        engine.host.platform().title(engine.window()).unwrap_or_default().to_owned()
     }
 
     /// Gives the panel that the test drives the keyboard, as a press on one

@@ -13,7 +13,8 @@
 //! that clients and web pages left on the value (section 8.4) are a table
 //! of the file's own beside the value's keys.
 //!
-//! What a file cannot give is never written over: a damaged file is
+//! What a file cannot give is never written over: a damaged file, which one
+//! of settings is only where more than single values of it do not read, is
 //! renamed aside, and one of a newer version, or one that the system does
 //! not let the app read or rename, is left alone for as long as the app
 //! runs.
@@ -40,9 +41,10 @@ use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 use toml::{Table, Value};
 
-use super::StoredFile;
 use super::decode::{self, Unread};
 use super::encode::{Tree, Unknown};
+use super::held;
+use super::{Rest, StoredFile};
 use crate::chain::{SavedMark, saved_marks};
 use crate::file::Seen;
 use crate::time::Date;
@@ -74,6 +76,8 @@ struct Rules {
     at_most: u64,
     /// Whether the file as it was before the day's first change is kept.
     yesterday: bool,
+    /// What can be read of a file that does not read as a whole.
+    rest: fn(Table) -> Option<Rest>,
 }
 
 /// A stored file, as its writes know it.
@@ -138,6 +142,8 @@ pub(crate) struct News {
     pub(crate) before: Table,
     /// What it holds instead.
     pub(crate) loaded: Loaded<Table>,
+    /// Whether the person made it, in the system's Settings.
+    pub(crate) by_person: bool,
 }
 
 /// The bytes of a file, read as a `T`.
@@ -226,12 +232,13 @@ fn holds<T>(
 impl Disk {
     /// The file at `path`, one of DukUI's own.
     pub(crate) fn new(path: PathBuf) -> Disk {
-        Disk { path, rules: Rules { at_most: MOST, yesterday: false }, last: Mutex::default() }
+        let rules = Rules { at_most: MOST, yesterday: false, rest: |_| None };
+        Disk { path, rules, last: Mutex::default() }
     }
 
     /// The file of the type `T` in `folder`.
     pub(crate) fn of<T: StoredFile>(folder: &Path) -> Disk {
-        let rules = Rules { at_most: T::AT_MOST, yesterday: T::YESTERDAY };
+        let rules = Rules { at_most: T::AT_MOST, yesterday: T::YESTERDAY, rest: T::__rest };
         // Until there is a file the app has what the type starts with.
         let held = Tree::of(&T::default()).ok().and_then(Tree::into_table).unwrap_or_default();
         let last = Mutex::new(Last { held, ..Last::default() });
@@ -370,8 +377,28 @@ impl Disk {
         let name = self.path.file_stem().unwrap_or_default().to_string_lossy();
         let marks = table.remove(MARKS).map_or_else(Vec::new, |marks| saved_marks(marks, &name));
         let day = table.remove(DAY).and_then(|day| day.as_str().map(str::to_owned));
-        let table = Value::Table(table);
-        Ok(Content { value: decode::read::<T>(table.clone())?, table, marks, day })
+        let (value, table) = self.value(table)?;
+        Ok(Content { value, table, marks, day })
+    }
+
+    /// The value that `table` holds, and what of it the value was read from.
+    fn value<T: DeserializeOwned>(&self, table: Table) -> Result<(T, Value), Unread> {
+        let read = |table: Table| {
+            let table = Value::Table(table);
+            decode::read::<T>(table.clone()).map(|value| (value, table))
+        };
+        let unread = match read(table.clone()) {
+            Err(unread @ Unread::Damaged(_)) => unread,
+            read => return read,
+        };
+        let Some(Rest { fields, unread: without }) = (self.rules.rest)(table) else {
+            return Err(unread);
+        };
+        let rest = read(fields).map_err(|why| if why == Unread::Newer { why } else { unread })?;
+        for why in without {
+            log::info(format_args!("{}: a setting is its default: {why}", self.name()));
+        }
+        Ok(rest)
     }
 
     /// Reads `text` as the file's content, and touches no file: a recording
@@ -434,8 +461,14 @@ impl Disk {
         log::debug(format_args!("{} is read again: another program wrote it", self.name()));
         let before = std::mem::take(&mut last.held);
         let loaded = self.read(&mut last, &encode);
-        let table = |value: T| encode(&value).into_table().unwrap_or_default();
-        Some(News { before, loaded: loaded.map(table) })
+        let loaded = loaded.map(|_| last.held.clone());
+        let by_person = !loaded.foreign
+            && loaded.value.as_ref().is_some_and(|theirs| {
+                let set = held::set_in_settings(&self.path);
+                let mut keys = theirs.keys().chain(before.keys());
+                keys.all(|key| before.get(key) == theirs.get(key) || set.contains(key))
+            });
+        Some(News { before, loaded, by_person })
     }
 
     /// The file as text, for a recording to have what the app began with.

@@ -29,6 +29,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use dukui::clipboard::{ClipboardData, PasteError};
+use dukui::format;
 use dukui::prelude::*;
 use file_kit::earlier::{Back, Past, Version, Was};
 use file_kit::list::{Folder, Inside, Item, News};
@@ -40,6 +41,7 @@ use file_kit::work::{Docd, Failure, Step};
 use crate::asking::Asker;
 use crate::common::Common;
 use crate::paths;
+use crate::programs;
 use crate::questions::Reply;
 use earlier::Versions;
 use facts::Thing;
@@ -530,7 +532,7 @@ impl Properties {
             Subject::Files(paths) if paths.len() == 1 => {
                 let path = paths.first().map_or("/", String::as_str);
                 let name = file_work::split(path).map_or(path, |(_, name)| name);
-                Text::data(&names::shown(name))
+                Text::data(&format::file_name(name))
             }
             Subject::Files(paths) => t!("atlas-properties-items", count = paths.len()),
         }
@@ -627,7 +629,7 @@ impl Properties {
                 }
             }
             PropertiesCommand::TakeBack(act) => self.take_back(act, cx),
-            PropertiesCommand::StorageSettings => self.storage_settings(),
+            PropertiesCommand::StorageSettings => cx.open_settings(programs::STORAGE_PAGE),
             _ => {}
         }
     }

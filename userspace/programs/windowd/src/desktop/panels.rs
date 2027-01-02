@@ -23,7 +23,9 @@ use crate::copies::sources::Sources;
 use crate::copies::{Asked, Of};
 use crate::keys;
 use crate::link::Link;
+use crate::presses::Sent;
 use crate::reader;
+use crate::scene::Live;
 use crate::scene::desk::at_rest;
 use crate::screens::Failed;
 use crate::shell_protocol::Desktopd;
@@ -166,6 +168,8 @@ where
                 again: false,
                 modifiers: let_go(held),
                 modifies: false,
+                // It is windowd's own, and no press for a picture.
+                driven: true,
             });
         }
         self.shell.tell_modifiers(held);
@@ -174,7 +178,7 @@ where
     /// Gives `key` to the program that has the keyboard.
     fn give(&mut self, key: Key) {
         let Some(keyboard) = self.shell.seat.get_keyboard() else { return };
-        let Key { time_ns, code, xkb, pressed, again, modifies, .. } = key;
+        let Key { time_ns, code, xkb, pressed, again, modifies, driven, .. } = key;
         // Of which a screen reader hears no more than what the key may
         // have done.
         if pressed && let Some(went) = reading::Typed::of(code) {
@@ -192,7 +196,10 @@ where
             self.pressed_for(focus.as_ref(), time_ns);
             self.shell.typed.pressed(code, again, focus.as_ref(), serial.into());
         }
-        self.sent_input(focus.as_ref(), serial.into(), pressed);
+        // One that was held comes when other input may be under way.
+        let now = std::mem::replace(&mut self.shell.clipboard.inputs.driven, driven);
+        self.sent_input(focus.as_ref(), serial.into(), Sent::Key { code, pressed });
+        self.shell.clipboard.inputs.driven = now;
         let state = if pressed { KeyState::Pressed } else { KeyState::Released };
         keyboard.input_forward(&mut self.shell, xkb, state, serial, ms(time_ns), modifies);
     }
@@ -229,8 +236,9 @@ where
 
     /// Has the small pictures be there that the screens show which draw a
     /// frame at `now_ns`: those in the panels, those of the windows that are
-    /// `offered`, with where each lies on the desktop, and those in the
-    /// place of windows that a view shows small.
+    /// `offered`, with where each lies on the desktop, those on the card that
+    /// the person picks what an app gets with, which are `live`, and those in
+    /// the place of windows that a view shows small.
     ///
     /// # Errors
     ///
@@ -238,6 +246,7 @@ where
     pub(super) fn renew_copies(
         &mut self,
         offered: &[(Window, Rectangle<i32, Logical>)],
+        live: Option<&Live>,
         now_ns: u64,
     ) -> Result<(), Failed> {
         let screens = self.screens.drawn_at(now_ns);
@@ -250,6 +259,11 @@ where
             };
             let on = |screen| Asked::on(screen, Of::Window(window.clone()), place.size);
             asked.extend(screens.iter().filter(shows).map(on));
+        }
+        if let Some(live) = live {
+            let on = windows.space.output_under(live.on.at.to_f64()).next();
+            let on = screens.iter().filter(|screen| Some(*screen) == on);
+            asked.extend(on.flat_map(|screen| live.asked(screen)).map(|(asked, ..)| asked));
         }
         for screen in screens.iter().filter(|_| windows.views.scenes.any()) {
             let stack = windows.stack_on(&screen.name());

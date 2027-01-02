@@ -18,7 +18,9 @@ project turns on for its tests.
 
 `TestApp::showing(component)` shows one component, and `TestApp::new(app)`
 starts a whole `App` with its models and windows. `find` and `expect` take a
-role and a name. A name that is not found fails with a list of what is there.
+role and a name. A name that is not found fails with a list of what is there. A search for a row of a long
+list scrolls to it first, by its `.row_name` or by reading through the list; `expect_none` does
+not scroll.
 
 ```rust
 {{#include ../../../userspace/programs/sdk/examples/src/guides/testing.rs:test}}
@@ -29,7 +31,12 @@ person does. `within` looks inside one element, `find_nth` gives one of several
 with the same name, and `run(command)` sends a command without a control.
 `tap`, `double_tap` and `long_press` do it with a finger.
 `has` says whether an element is there, for a test that waits for something
-from outside.
+from outside, and `names` gives the names of all elements of a role, for a test
+that holds each of them to a rule.
+
+`app.run(command)` runs a command in the window's component or in the app's one
+model of its group. Where a window has a model of its own, or there are several
+documents, `app.run_in(&model, command)` runs it in that one.
 
 ## Time and waiting
 
@@ -53,8 +60,23 @@ that reads the folder itself lets the time go by first, with
 
 Try what a computer does with `set_power`, `sleep`, `set_network` and `trim`,
 and what a person sets with `set_text_size`, `set_scheme`, `set_languages`
-and `resize`. `test_folder()` gives a folder that is removed when the test
+and `resize`, which gives the window its size from its first picture on when it
+comes before all else. `test_folder()` gives a folder that is removed when the test
 ends, for [files](dukui-files.md).
+
+A test also answers what the system would ask or tell, in a line each:
+
+| What | How a test says it |
+| --- | --- |
+| A permission the person gave or refused | `set_permission(kind, state)` |
+| What the person answers when the app asks | `when_asked(kind, state)` |
+| The questions the app asked, with their reasons | `permissions_asked()` |
+| A question that waits for its answer | `permission_question()`, `answer_permission(state)` |
+| The network | `set_network(TestNetwork::metered())` |
+| Confirming the person | `answer_verify(Verified::Yes)` |
+| Mains, battery and heat | `set_power(TestPower::battery(0.2).thermal(Thermal::Serious))` |
+| The clock and its time zone | `set_now(when)`, `set_time_zone(zone)` |
+| Units | `set_units(measurement, temperature)` |
 
 The person of a test reads English and has the formats of the United States, whose
 week begins on Sunday, with a clock of 24 hours. `set_languages(&["de"], "de-DE")`
@@ -130,6 +152,9 @@ ones. Two ways help, and neither lets a pixel slip:
 ```rust
 {{#include ../../../userspace/programs/sdk/examples/src/reference/testing/running.rs:Variants}}
 ```
+
+A test draws all letters with one weight, so a bold word looks like the ones
+beside it in an image. Look at the app itself for those.
 
 ## Random use
 

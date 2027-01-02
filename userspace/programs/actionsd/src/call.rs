@@ -23,20 +23,24 @@
 //!    with the digest of those words.
 //! 3. While a card for a call to an app is out, no other call that could
 //!    change what the card says reaches the app.
-//! 4. One card of a client's is out at a time.
+//! 4. One card of a client's is out at a time, and the system's trusted
+//!    prompt, which asks in the place of one (`prompt.rs`), counts as such.
 //!
 //! An app is no more trusted than a client. What it says counts for its own
 //! calls and marks alone, and one that breaks the rules of the protocol is
 //! left ([`Does::Leave`]), which ends its calls.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::num::NonZeroU32;
+use std::sync::Arc;
 use std::time::Duration;
 
 use dukui_actions_protocol::frame::FRAME_MAX;
 use dukui_actions_protocol::{
-    Arguments, AskNumber, CallNumber, Digest, Document, FromApp, Held, ToApp, Touched, Window,
+    Arguments, AskNumber, CallNumber, Digest, Document, FromApp, Held, Stricter, ToApp, Touched,
+    Window,
 };
-use manifest::bundle::actions::{Action, ActionId, ActionKind};
+use manifest::bundle::actions::{Action, ActionId, ActionKind, Risk};
 use window_protocols::consent::{Answer, Rule};
 
 use crate::catalog::{App, Catalog};
@@ -55,8 +59,10 @@ mod acting;
 mod app;
 mod card;
 mod decide;
+mod desktop;
 mod held;
 mod note;
+mod prompt;
 mod run;
 #[cfg(test)]
 mod tests;
@@ -66,6 +72,7 @@ pub(crate) use card::{made, name};
 
 use acting::{Acting, Doing};
 use app::Peer;
+use desktop::Loosened;
 
 /// How long the window server may take to say the account's rule.
 const RULED_WITHIN: Duration = Duration::from_secs(10);
@@ -109,13 +116,14 @@ const WORKS_WITHIN: Duration = Duration::from_mins(10);
 const TELLS_WITHIN: Duration = Duration::from_secs(10);
 
 /// How long the window server may take to answer a card. It gives up on
-/// one itself, after five minutes in line, five away and one that it shows,
-/// so this ends only a card it forgot.
-const CARD_WITHIN: Duration = Duration::from_mins(12);
+/// one itself, after five minutes in line, five away and the three that it
+/// shows to a person who asked for more time, so this ends only a card it
+/// forgot.
+const CARD_WITHIN: Duration = Duration::from_mins(14);
 
-/// The same for a card that shows: five minutes away and one that it
+/// The same for a card that shows: five minutes away, the three that it
 /// shows, and a little.
-const SHOWN_WITHIN: Duration = Duration::from_mins(7);
+const SHOWN_WITHIN: Duration = Duration::from_mins(9);
 
 /// How many calls of one connection are open at once: more than a client
 /// waits for, and few enough that all connections together stay small.
@@ -273,6 +281,15 @@ struct Open {
     allowed: bool,
     /// The card for a command that someone else set, once the app said so.
     locked: Option<Box<consent::Change>>,
+    /// The strictest that its app found this call to be. It never goes back:
+    /// a call that was one to ask about each time stays one.
+    stricter: Option<Stricter>,
+    /// What the window server was asked for in the place of a card.
+    loosened: Option<Loosened>,
+    /// The serial that the person's yes to its card is worth.
+    may_act: Option<NonZeroU32>,
+    /// The picture that the person sent for it, a PNG.
+    picture: Option<Arc<[u8]>>,
     /// The items its card named, and then those the app said it touched.
     touched: Vec<Touched>,
     /// The app's number for it, if it is a command that the app was given
@@ -343,6 +360,10 @@ enum Stage {
     Words { call: CallNumber },
     /// The person.
     Card { card: CardNumber, about: Box<About> },
+    /// The person's answer to the trusted prompt, which the app has the system
+    /// show in a card's place, and then the app's. `round` counts the times
+    /// that its words changed.
+    Prompt { call: CallNumber, since: Duration, round: u32 },
     /// The app's answer.
     Runs { call: CallNumber, yes: Option<Yes>, progress: Option<(Duration, f64)> },
     /// Nothing for its client, who heard the last of it. The app may still
@@ -478,6 +499,7 @@ impl Calls {
                     | Stage::Behind(_)
                     | Stage::Words { .. }
                     | Stage::Card { .. }
+                    | Stage::Prompt { .. }
             )
         })
     }
@@ -490,6 +512,9 @@ impl Calls {
         (app, kind): (Option<AppKey>, Kind),
         now: Now,
     ) -> Result<(), Told> {
+        if state.stopped {
+            return Err(Told::StoppedByThePerson);
+        }
         let who = state.clients.get(client).map(|client| client.named.clone());
         let who = who.ok_or(Told::NotNow)?;
         // A call that names an app the client may not use counts as one of
@@ -690,7 +715,8 @@ impl Calls {
         let links: Vec<(Link, AppKey)> =
             self.links.iter().map(|(link, app)| (*link, app.clone())).collect();
         for (link, app) in links {
-            if state.catalog.app(&app).is_none() {
+            // The desktop's connection comes once, also before the first list.
+            if state.catalog.app(&app).is_none() && !desktop::is_desktop(&app) {
                 state.does.push(Does::Leave { link });
                 self.app_ended(state, &app, false, now);
             }
@@ -710,7 +736,8 @@ impl Calls {
             return self.tell(state, number, Told::TakenBack, now);
         }
         // What the app runs still, it says the end of itself.
-        let in_app = matches!(open.stage, Stage::Runs { .. } | Stage::Over { .. });
+        let in_app =
+            matches!(open.stage, Stage::Runs { .. } | Stage::Prompt { .. } | Stage::Over { .. });
         if !in_app && open.called().is_some() && open.action(&state.catalog).is_none() {
             return self.tell(state, number, Told::NoSuchAction, now);
         }
@@ -753,6 +780,21 @@ impl Calls {
         self.settle(state, now);
     }
 
+    /// The app that `client` works in now, if it does.
+    pub fn works_in(&self, client: ClientNumber) -> Option<&AppKey> {
+        self.acting.works_in(client)
+    }
+
+    /// The person stopped every client: each call ends, and each card that
+    /// waits closes as a no. What runs in an app holds still if it can, and
+    /// the app may say for a while what it changed.
+    pub fn stop(&mut self, state: &mut State, now: Now) {
+        for number in self.open.keys().copied().collect::<Vec<_>>() {
+            self.give_up(state, number, Canceler::Stop, now);
+        }
+        self.settle(state, now);
+    }
+
     /// The prompt for an administrator's rights names `who` as what had
     /// `app` ask. What the person relaxed for it there ends.
     pub fn elevated(&mut self, state: &mut State, who: &Named, app: &AppKey, now: Now) {
@@ -770,6 +812,7 @@ impl Calls {
         for number in waited {
             self.give_up(state, number, Canceler::Client, now);
         }
+        state.grants.conversation_ended(conn);
         self.settle(state, now);
     }
 
@@ -883,7 +926,7 @@ impl Calls {
             self.behind.remove(&number);
         }
         self.acting.turn(open.client, &open.who.name, did, open.does());
-        if matches!(open.stage, Stage::Words { .. } | Stage::Card { .. }) {
+        if matches!(open.stage, Stage::Words { .. } | Stage::Card { .. } | Stage::Prompt { .. }) {
             open.patience = None;
             let asking = Asking { turn: open.turn(), app: open.holds_app() };
             self.asking.insert(number, asking);
@@ -918,7 +961,9 @@ impl Calls {
                     _ => None,
                 }
             }
-            Stage::Words { call } | Stage::Runs { call, .. } => Some(*call),
+            Stage::Words { call } | Stage::Runs { call, .. } | Stage::Prompt { call, .. } => {
+                Some(*call)
+            }
             Stage::Over { call, .. } => {
                 // The app was told of its end, or goes on with it.
                 let call = *call;
@@ -1043,12 +1088,16 @@ impl Calls {
     fn give_up(&mut self, state: &mut State, number: Number, by: Canceler, now: Now) {
         if by == Canceler::Client {
             self.count_taken_back(state, number, now);
+            self.count_prompt_taken_back(state, number, now);
         }
         let Some(open) = self.open.get(&number) else { return };
-        let taken_back = matches!(by, Canceler::Person | Canceler::Program);
-        let told = taken_back.then_some(Told::TakenBack);
+        let told = match by {
+            Canceler::Person | Canceler::Program => Some(Told::TakenBack),
+            Canceler::Stop => Some(Told::StoppedByThePerson),
+            Canceler::Client | Canceler::App => None,
+        };
         if let Kind::Work(_) = open.kind {
-            return self.answer_app(state, number, Err(Told::TakenBack));
+            return self.answer_app(state, number, Err(told.unwrap_or(Told::TakenBack)));
         }
         let end = log::End::Canceled { by, why: None };
         match open.stage {
@@ -1056,13 +1105,19 @@ impl Calls {
             // was told that the work goes on, as it does without that
             // client, and ends if the person takes the app back.
             Stage::Over { .. } if open.until.is_some() || by == Canceler::Client => {}
-            Stage::Runs { call, .. } | Stage::Over { call, .. } if open.nature != Nature::Reads => {
+            Stage::Runs { call, .. } | Stage::Prompt { call, .. } | Stage::Over { call, .. }
+                if open.nature != Nature::Reads =>
+            {
                 if let Some(app) = open.app.clone() {
-                    self.say(state, &app, ToApp::Cancel { call });
+                    let ends = match by {
+                        Canceler::Stop => ToApp::Hold { call },
+                        _ => ToApp::Cancel { call },
+                    };
+                    self.say(state, &app, ends);
                 }
                 self.linger(state, number, end, told, Some(now.tick + TELLS_WITHIN), now);
             }
-            _ if told.is_some() && matches!(open.kind, Kind::Access { .. }) => {
+            _ if told == Some(Told::TakenBack) && matches!(open.kind, Kind::Access { .. }) => {
                 self.end(state, number, Some(Came::Told(Told::Declined)), end, now);
             }
             _ => self.end(state, number, told.map(Came::Told), end, now),
@@ -1085,7 +1140,11 @@ impl Calls {
             self.came.push_back((asker, Came::Told(told)));
         }
         let Some(open) = self.open.get_mut(&number) else { return };
-        let (Stage::Runs { call, .. } | Stage::Over { call, .. }) = open.stage else { return };
+        let (Stage::Runs { call, .. } | Stage::Prompt { call, .. } | Stage::Over { call, .. }) =
+            open.stage
+        else {
+            return;
+        };
         // What the log needs of the arguments is small, and an app may hold
         // many of these.
         if open.summed.is_none() {
@@ -1122,7 +1181,7 @@ impl Calls {
                 self.cards.remove(card);
                 self.card_answered(state, number, Answer::Unanswered, 0, now);
             }
-            Stage::Runs { call, .. } => {
+            Stage::Runs { call, .. } | Stage::Prompt { call, .. } => {
                 let call = *call;
                 self.run_late(state, number, call, now);
             }
@@ -1153,6 +1212,10 @@ impl Running for Calls {
 
 impl Open {
     fn new(client: ClientNumber, who: Named, app: Option<AppKey>, kind: Kind) -> Open {
+        let stricter = match &kind {
+            Kind::Work(Work { held: Held::Command { shown, .. }, .. }) => shown.stricter,
+            _ => None,
+        };
         Open {
             asker: None,
             client,
@@ -1168,6 +1231,10 @@ impl Open {
             answer: None,
             allowed: false,
             locked: None,
+            stricter,
+            loosened: None,
+            may_act: None,
+            picture: None,
             touched: Vec::new(),
             untold: None,
             window: None,
@@ -1209,6 +1276,17 @@ impl Open {
         (action.scriptable && kinds.contains(&action.kind)).then_some((app, action))
     }
 
+    /// `action`, which it is about, as strict as its app found this call:
+    /// what the grants are to judge. Never less strict than `action` is.
+    fn as_strict(&self, action: &Action) -> Option<Action> {
+        let risk = match self.stricter? {
+            Stricter::Reads => Risk::Sensitive,
+            Stricter::Changes | Stricter::AlwaysAsked => Risk::Change,
+        };
+        let always_ask = action.always_ask || self.stricter == Some(Stricter::AlwaysAsked);
+        Some(Action { risk: action.risk.at_least(risk), always_ask, ..action.clone() })
+    }
+
     /// Its arguments.
     fn arguments(&self) -> Option<&Arguments> {
         match &self.kind {
@@ -1241,9 +1319,11 @@ impl Open {
     fn does(&self) -> Option<(Doing, AppKey)> {
         let doing = match self.stage {
             _ if matches!(self.kind, Kind::Work(_)) => return None,
-            Stage::App | Stage::Words { .. } | Stage::Runs { .. } | Stage::Over { .. } => {
-                Doing::Uses
-            }
+            Stage::App
+            | Stage::Words { .. }
+            | Stage::Runs { .. }
+            | Stage::Prompt { .. }
+            | Stage::Over { .. } => Doing::Uses,
             Stage::Stands(_) => Doing::Follows,
             Stage::New | Stage::Rule | Stage::Behind(_) | Stage::Card { .. } => return None,
         };

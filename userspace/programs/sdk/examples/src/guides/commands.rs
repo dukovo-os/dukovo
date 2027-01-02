@@ -150,6 +150,16 @@ fn a_reset_can_be_undone() {
 }
 // ANCHOR_END: test
 
+#[test]
+fn a_key_that_the_person_chose_adds_one() {
+    let mut app = TestApp::showing(Counter::default());
+    // ANCHOR: keys
+    app.set_command_keys("counter.increment", &["Ctrl+J"]);
+    app.press("Ctrl+J");
+    // ANCHOR_END: keys
+    app.expect(Role::Heading, "Count: 1");
+}
+
 /// A window that shows the laps.
 struct Lapsed {
     laps: Shared<Laps>,

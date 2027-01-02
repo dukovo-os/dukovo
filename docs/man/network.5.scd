@@ -84,6 +84,12 @@ comment.
 	hotspot does) and *no* otherwise. A card with addresses of its own
 	and no lease is *no* unless this says *yes*.
 
+*constrained =* *yes* | *no*
+	With *yes* apps are to use little of the connection through this
+	card, as on a slow one: an app reads it beside whether the
+	connection is metered (*dukui*(7)) and leaves out what can wait.
+	*no* is the default.
+
 *mtu =* _bytes_ | *default*
 	The longest packet the interface sends (ADR 0676), from 1280 to what
 	it takes, which _max_mtu_ in _/kernel/class/net_ says; 9000 is the

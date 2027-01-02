@@ -3,8 +3,9 @@
 
 //! `dukovo_global_shortcuts_v1`: the shortcuts a program proposes for
 //! its commands that work while another program is in front, which the
-//! window server keeps the keys of (ADR 1087,
-//! `protocols/dukovo-global-shortcuts-v1.xml`).
+//! window server keeps the keys of (ADR 1087), and the commands that the
+//! person runs by a button in Settings (ADR 1273)
+//! (`protocols/dukovo-global-shortcuts-v1.xml`).
 
 use wayland_backend::protocol::{AllowNull, ArgumentType, Interface, MessageDesc};
 
@@ -20,11 +21,11 @@ pub const KEY_MOST: usize = 64;
 /// How many commands a program may propose a shortcut for.
 pub const COMMANDS_MOST: usize = 32;
 
-const fn event(name: &'static str, signature: &'static [ArgumentType]) -> MessageDesc {
+const fn event(name: &'static str, signature: &'static [ArgumentType], since: u32) -> MessageDesc {
     MessageDesc {
         name,
         signature,
-        since: 1,
+        since,
         is_destructor: false,
         child_interface: None,
         arg_interfaces: &[],
@@ -35,7 +36,7 @@ const fn event(name: &'static str, signature: &'static [ArgumentType]) -> Messag
 /// its shortcuts.
 pub static GLOBAL_SHORTCUTS: Interface = Interface {
     name: "dukovo_global_shortcuts_v1",
-    version: 1,
+    version: 2,
     requests: &[
         MessageDesc {
             name: "destroy",
@@ -59,11 +60,12 @@ pub static GLOBAL_SHORTCUTS: Interface = Interface {
         },
     ],
     events: &[
-        event("accepted", &[ArgumentType::Str(AllowNull::No), ArgumentType::Str(AllowNull::No)]),
-        event("changed", &[ArgumentType::Str(AllowNull::No), ArgumentType::Str(AllowNull::No)]),
-        event("refused", &[ArgumentType::Str(AllowNull::No), ArgumentType::Uint]),
-        event("pressed", &[ArgumentType::Str(AllowNull::No)]),
-        event("released", &[ArgumentType::Str(AllowNull::No)]),
+        event("accepted", &[ArgumentType::Str(AllowNull::No), ArgumentType::Str(AllowNull::No)], 1),
+        event("changed", &[ArgumentType::Str(AllowNull::No), ArgumentType::Str(AllowNull::No)], 1),
+        event("refused", &[ArgumentType::Str(AllowNull::No), ArgumentType::Uint], 1),
+        event("pressed", &[ArgumentType::Str(AllowNull::No)], 1),
+        event("released", &[ArgumentType::Str(AllowNull::No)], 1),
+        event("run", &[ArgumentType::Str(AllowNull::No)], object::RUN_SINCE),
     ],
     c_ptr: None,
 };
@@ -118,6 +120,10 @@ pub mod object {
     pub const PRESSED: u16 = 3;
     /// The event `released`: the command's ID.
     pub const RELEASED: u16 = 4;
+    /// The event `run`: the command's ID.
+    pub const RUN: u16 = 5;
+    /// The version that `run` came with.
+    pub const RUN_SINCE: u32 = 2;
     /// The error `bad_text`.
     pub const BAD_TEXT: u32 = 0;
     /// The error `too_many`.
@@ -158,6 +164,7 @@ mod tests {
             (object::REFUSED, "refused"),
             (object::PRESSED, "pressed"),
             (object::RELEASED, "released"),
+            (object::RUN, "run"),
         ];
         for (place, name) in events {
             assert_eq!(GLOBAL_SHORTCUTS.events[usize::from(place)].name, name);

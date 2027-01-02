@@ -106,6 +106,10 @@ pub struct Attach {
     /// (ADR 0639): what is there to keep something else from being seen or
     /// changed.
     pub locked: bool,
+    /// Whether it is a folder of the person's or of another app's that the
+    /// program was given: one in its bundle's sandbox reaches no socket there
+    /// (ADR 1482).
+    pub given: bool,
 }
 
 /// A symbolic link of the view.
@@ -240,7 +244,9 @@ pub struct View {
 
 impl View {
     fn attach(&mut self, at: &str, source: Source, write: bool) {
-        self.attaches.push(Attach { at: at.into(), source, write, under: false, locked: false });
+        let at = at.into();
+        let (under, locked, given) = (false, false, false);
+        self.attaches.push(Attach { at, source, write, under, locked, given });
     }
 
     fn link(&mut self, at: &str, target: &str) {
@@ -532,22 +538,32 @@ fn folders(inputs: &Inputs<'_>, view: &mut View) -> Result<(), String> {
             if folder.bundle { Source::Bundle } else { Source::Person(folder.path.clone()) };
         view.attach(&folder.path, source, write);
         if let Some(last) = view.attaches.last_mut() {
+            last.given = !folder.bundle && folder.path != inputs.data;
             last.locked = !shown.is_empty();
             let mut on_top = inputs.handed.iter().map(|(at, _)| at.as_str()).chain(apart);
             last.under = (last.locked && !whole) || on_top.any(|at| within(at, &folder.path));
         }
         for place in shown.into_iter().filter(|_| !whole) {
-            if !place.way {
+            if !place.how.is_way() {
                 view.mount(&place.at, "dukovo", false);
             }
             view.attaches.push(Attach {
                 at: place.at,
                 source: Source::Person(place.from),
-                write: place.way,
-                under: place.way,
+                write: place.how.is_way(),
+                under: place.how.is_under(),
                 locked: true,
+                given: true,
             });
         }
+    }
+    // The home has it, in a folder that a bundle's program reads alone.
+    let is_held = view.attaches.iter().any(|attach| {
+        attach.under && !attach.write && attach.at != inputs.data && within(inputs.data, &attach.at)
+    });
+    if inputs.whole_home && is_held && !handed(inputs.data) {
+        view.mount(inputs.data, "dukovo", true);
+        view.attach(inputs.data, Source::Person(inputs.data.into()), true);
     }
     if let Some(bundle) = apart {
         view.mount(bundle, "dukovo", false);
@@ -556,6 +572,10 @@ fn folders(inputs: &Inputs<'_>, view: &mut View) -> Result<(), String> {
     for (at, write) in inputs.handed {
         view.mount(at, "dukovo", *write);
         view.attach(at, Source::Handed, *write);
+        // Its own it may change, and another app's not.
+        if let Some(last) = view.attaches.last_mut() {
+            last.given = !write;
+        }
     }
     Ok(())
 }
@@ -1108,10 +1128,13 @@ mod tests {
     fn a_home_given_whole_has_what_the_desktop_goes_by_on_top_to_read_alone() {
         let folder = std::env::temp_dir().join(format!("linux-view-{}", std::process::id()));
         std::fs::create_dir_all(folder.join(".config")).unwrap();
+        std::fs::create_dir_all(folder.join("app-data/codium")).unwrap();
         std::fs::write(folder.join(".config/desktop.json"), "{}").unwrap();
         let folder = folder.canonicalize().unwrap();
         let home = folder.to_str().unwrap().to_string();
-        let mut facts = Run { home: home.clone(), whole_home: true, started_in: None, ..run() };
+        let data = format!("{home}/app-data/codium");
+        let mut facts =
+            Run { home: home.clone(), data, whole_home: true, started_in: None, ..run() };
         let alone = facts.plan().unwrap();
         facts.guarded = Guarded::of(&home);
         let view = facts.plan().unwrap();
@@ -1135,6 +1158,13 @@ mod tests {
         let (third, source, how) = of(&view, "/.config/desktop.json").unwrap();
         assert_eq!((source, how), (given(format!("{home}/.config/desktop.json")), read_alone));
         assert!(first < second && second < third);
+        // The apps' data is read alone, with the program's own on top.
+        let (outer, source, how) = of(&view, "/app-data").unwrap();
+        assert_eq!((source, how), (given(format!("{home}/app-data")), (false, true, true)));
+        let (inner, source, how) = of(&view, "/app-data/codium").unwrap();
+        let own = given(format!("{home}/app-data/codium"));
+        assert_eq!((source, how), (own, (true, false, false)));
+        assert!(outer < inner);
         // One that is not there is held as well.
         let (_, source, how) = of(&view, "/.config/windowd.json").unwrap();
         assert_eq!((source, how), (given("/devices/null".into()), read_alone));
@@ -1179,6 +1209,23 @@ mod tests {
         }
         assert_eq!(view.working, "/users/alice/app-data/codium");
         assert!(view.attaches.iter().all(|attach| !attach.under));
+    }
+
+    /// Given: no socket is reached there (ADR 1482).
+    #[test]
+    fn the_persons_folders_are_given_and_what_is_the_programs_own_is_not() {
+        let mut facts = handed();
+        facts.whole_home = true;
+        let given = |facts: &Run| {
+            let view = facts.plan().unwrap();
+            let given = view.attaches.iter().filter(|attach| attach.given);
+            given.map(|attach| attach.at.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(given(&facts), ["/users/alice", "/users/alice/app-data/mail"]);
+        // Its data is its own, whether bundled gave it or it is found by its
+        // path.
+        (facts.whole_home, facts.handed) = (false, Vec::new());
+        assert_eq!(given(&facts), [""; 0]);
     }
 
     #[test]

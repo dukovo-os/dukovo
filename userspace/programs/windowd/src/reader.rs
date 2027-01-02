@@ -35,6 +35,7 @@ use std::sync::Arc;
 
 use crate::access::Described;
 use crate::clients::{self, Peer, Serves};
+use crate::scene::ReadIn;
 use crate::shell::{Shell, app_of};
 use crate::shell_protocol::surfaces::Surfaces;
 use crate::windows::layouts::Layout;
@@ -42,6 +43,7 @@ use crate::windows::zones::{Fills, Level, Place, Side, Zone};
 use crate::windows::{Framed, Windows};
 use display::loan::reader::{Rows, Screen, Shape, Speech, TEXT_MAX};
 use reading::tree::{Say, Update};
+use smithay::desktop::Window;
 use smithay::reexports::wayland_server::DisplayHandle;
 use smithay::reexports::wayland_server::backend::protocol::{Argument, Message};
 use smithay::reexports::wayland_server::backend::{
@@ -371,21 +373,26 @@ impl Reader {
         (core::mem::take(&mut self.speech), self.screen.take())
     }
 
-    /// Where the reader reads, on the desktop, if it marks a place of
-    /// a window or a panel that shows or of the desktop.
-    pub fn mark(&self, windows: &Windows, panels: &Surfaces) -> Option<Rectangle<i32, Logical>> {
+    /// Where the reader reads, on the desktop, and in what, if it marks a
+    /// place of a window or a panel that shows or of the desktop.
+    pub fn mark(
+        &self,
+        windows: &Windows,
+        panels: &Surfaces,
+    ) -> Option<(Rectangle<i32, Logical>, ReadIn<'_>)> {
         let (number, area) = self.mark?;
         if number == protocol::OWN {
-            return Some(area);
+            return Some((area, ReadIn::Own));
         }
         let known = self.known.iter().find(|known| known.number == number)?;
-        let at = match &known.what {
+        let (at, of) = match &known.what {
             Described::Window(window) => {
-                windows.framed(window).filter(|framed| !framed.minimized())?.geometry_at()
+                let framed = windows.framed(window).filter(|framed| !framed.minimized())?;
+                (framed.geometry_at(), ReadIn::Window(window))
             }
-            Described::Panel(surface, _) => panels.of(surface)?.at(),
+            Described::Panel(surface, _) => (panels.of(surface)?.at(), ReadIn::Panel),
         };
-        Some(Rectangle::new(at + area.loc, area.size))
+        Some((Rectangle::new(at + area.loc, area.size), of))
     }
 
     /// The reader's object `object` of `version` is bound: it is told
@@ -604,6 +611,12 @@ impl Reader {
         let has = has.unwrap_or(protocol::OWN);
         if self.keyboard != Some(has) {
             self.keyboard = Some(has);
+            if has != protocol::OWN
+                && let Some(Described::Window(window)) = keyed
+                && let Some(text) = tab_words(windows, window)
+            {
+                say.push(Say { text, now: false });
+            }
             self.send(event::KEYBOARD, [Argument::Uint(has)]);
         }
         let desks: Vec<(String, usize)> = windows
@@ -640,21 +653,22 @@ impl Reader {
     }
 
     /// Tells the reader of the panels of `panels` that show and that it was
-    /// not told of: as windows of desktopd's, with the names desktopd gave
-    /// them.
+    /// not told of: as windows of desktopd's without a title. What the person
+    /// calls one is in its tree; the name that desktopd gave it is for the log
+    /// and for windowd's rules, and no word of theirs.
     fn panels(&mut self, panels: &Surfaces) {
-        for (name, what) in panels.all_named() {
+        for (_, what) in panels.all_named() {
             if self.known.iter().any(|known| known.what == what) {
                 continue;
             }
             let number = self.next();
             let args =
-                [Argument::Uint(number), text(name), text(""), Argument::Uint(Kind::Own as u32)];
+                [Argument::Uint(number), text(""), text(""), Argument::Uint(Kind::Own as u32)];
             self.send(event::WINDOW, args);
             self.knows(Known {
                 number,
                 what,
-                title: name.to_owned(),
+                title: String::new(),
                 program: String::new(),
                 shape: (Fills::Nothing, false, 0),
             });
@@ -702,6 +716,16 @@ impl Reader {
         self.own_serial = self.own_serial.wrapping_add(1);
         self.pass(protocol::OWN, &file.into(), size, self.own_serial);
     }
+}
+
+/// What is said of `window` as the keyboard comes to it, if it shares its
+/// frame: which tab it is, and whether it has changes not saved.
+fn tab_words(windows: &Windows, window: &Window) -> Option<String> {
+    let tabs = windows.tabs_of(window);
+    let place = tabs.iter().position(|tab| tab == window).filter(|_| tabs.len() > 1)?;
+    let edited = windows.framed(window).is_some_and(Framed::edited);
+    let edited = if edited { ", not saved" } else { "" };
+    Some(format!("tab {} of {}{edited}", place + 1, tabs.len()))
 }
 
 /// Tells the reader, if one listens, what the desktop is like now:

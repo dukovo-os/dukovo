@@ -61,8 +61,17 @@ started it, never for the file it runs.
 	A line that the person typed at the prompt of *nukesh*(1) in a
 	terminal that the system started, which the shell vouches for and
 	the Enter in that terminal backs. An *actions* that the system's
-	terminal runs itself, as the window of the actions log does, is the
-	person too, for the person's own requests alone.
+	terminal runs itself, as the window of the actions log does, is shown
+	the log and nothing else of the person's: a launcher can start one too,
+	and nobody typed it. One that *Settings*
+	runs, which *authd*(8) started, is answered what its page shows, and
+	has done what is pressed there (*THE PAGE OF SETTINGS*).
+
+*A box*
+	Whatever runs in a box that the person started with *actions box*
+	(*actions*(1)), by a line they typed. It is called by its program and
+	the box, *agent in the box Code*, and keeps what it was allowed as long
+	as the box has the same folders, program and internet.
 
 *One process*
 	Every other client: a script, a program in a terminal, a helper of
@@ -84,12 +93,46 @@ input answers (*CARDS*). There are four kinds:
 - whether a change, or a read of the person's content, may run;
 - whether a command may reach what an app keeps (*APPS' DATA*).
 
-What shows or reads nothing of the person's content needs no card once the
-app is granted. A change and a sensitive query are asked about, and the
-person may choose not to be asked again for that action from that client.
-What is destructive, what the app itself asks about, and what uses the
-camera, the microphone, location, screen capture or elevation is asked
-about each time. A call that carries data from the client into an app that
+Each action is in one of five classes, which follow from what the app says
+of it (*dukui-commands*(5)):
+
+_Looks_
+	Shows something, or reads nothing of the person's content. It needs
+	no card once the app is granted.
+
+_Reads_
+	A query marked *sensitive*. It is asked about, and the person may
+	choose not to be asked again for that action from that client.
+
+_Changes_
+	Any other command. It is asked about, and may be relaxed as a read
+	may.
+
+_Always asked_
+	What is *destructive*, what the app itself asks about, and what uses
+	the camera, the microphone, location, screen capture or elevation. It
+	is asked about each time.
+
+_Never offered_
+	What is *not_scriptable*, *private* or the app's own. No client hears
+	of it.
+
+An app may say of one call that its values put it in a stricter class, as a
+sound so low that nobody hears the screen reader by it is. It says so with
+the words for the card, before anything runs, and what the person relaxed
+for the action's own class does not cover it. No app can say that a call is
+in a looser class than its marks put it in.
+
+A change that an administrator makes has one question. A program of the
+sealed image whose action uses _system.elevate_ may say of a call that the
+system's trusted prompt (*authd*(8)) asks about it, with the plan that is all
+it changes. The prompt then shows in the card's place and names the client. A
+no there counts as one at a card, as does a prompt that the client takes back.
+The card comes first where it has more to say than the prompt: what the client
+read, an item it named, or what an update let the app do. From any other app
+the word counts for nothing.
+
+A call that carries data from the client into an app that
 can send data out is asked about again once the client read from any app,
 and the card names the apps it read. An ID that the app handed out carries
 none, unless a client changed its item. While a command of the client's, or
@@ -129,6 +172,20 @@ else started, such as a command in a terminal, takes no calls, and the client
 is told that the person has to close it. Such a program is told with each call
 which app the client is or belongs to, if it is one, also where the client is in
 another login session. An app of others is not told.
+
+The desktop is an app to clients as well, _org.dukovo.desktop_ (ADR 1271).
+It runs with the session, so nobody starts it: *windowd*(1) hands its
+connection over, and again when the desktop starts anew. Until then a client
+hears that it cannot be used now. The desktop says which acts a call is, such
+as showing a window, by the very window, and windowd does them itself. It
+does so under a serial that it gives with the person's yes to a card with
+these acts, or without a card for an act that may do without one, such as
+showing a window or moving it, where the person need not be asked. What ends
+something, as closing a window or signing out, has a card each time, whatever
+the desktop says of it. actionsd hands the serial to the desktop with the
+call, and ends the connection of any other app that says it acts. A picture
+that the person marked and sent for a client comes from windowd as well, under
+that serial, and goes to the client as an image of that call's answer.
 
 An app that holds work which came from a client, and has no connection, asks
 *windowd*(1) for the service. actionsd asks *bundled*(8) which app the
@@ -200,17 +257,52 @@ call, after which it is asked for again. Every other client's grants end
 with its process. What the person typing chose not to be asked again also
 ends when the session locks, or after 12 hours.
 
+What is relaxed holds for thirty changes in a minute, in all apps together.
+One more is asked about again, so that a client that runs in a circle, or is
+led to change everything, meets the person; a yes lets it make thirty more. The
+card says how many there were, and has no box to tick.
+A few queries read what others wrote and what is new each time, such as the
+notifications. *Don't ask again* holds for these until the client's
+connection ends, and is not stored; the card says *for this conversation only*.
+
 An update that changes what an action is asks again for what was relaxed
 for it, and one that adds a way to send data out asks again for the app.
 After one that adds other actions, the next card names them. A client whose
 app is to be asked for again still sees what the app offers, and none of
-its documents or windows.
+its documents or windows. One that you gave the app is told the names of
+the documents that are open in it, also of one in a window that you keep out
+of recordings and sharing. Of a private window no client hears.
 
 *actions*(1) lists what clients may do and takes any of it back, which
 ends the calls of that client that are open there, and its marks on what it
 changed there. A program that runs *actions remove* takes back grants alone,
 and no mark ends. It is told the same whatever there was, and the log says
 which program it was.
+
+Where the person has every change asked about, what is relaxed counts for
+nothing until they end that, and no card offers to relax anything. It is
+kept with the grants.
+
+What cannot be taken back on the disk, as on a full one, is taken back until
+actionsd starts again. *actions remove*, the list of *actions* and the page AI
+assistants say so until it is written.
+
+# THE PAGE OF SETTINGS
+
+*settings*(1) shows on its page AI assistants what each client may do, since
+when and until when, how much it did today, and what it did last. actionsd
+answers this to Settings alone, which it knows by the kernel's report: the
+file in the sealed image, started by *authd*(8). It tells the page again as
+anything on it changes, once a second at the most.
+
+What makes a client's reach smaller is done as it is pressed: Stop for all or
+for one, which also has it ask about each change again, taking back an app or
+all, and asking again. What makes it larger is not: relaxing what a client
+reads or changes in an app, and ending that every change is asked about.
+actionsd asks *windowd*(1) whether the person made that very press with a
+device of theirs, in a window of that process and in the last second. A
+program that drives the desktop gets a no. The log has each as _taken-back_
+or _loosened_.
 
 # NOES AND PAUSES
 
@@ -223,7 +315,8 @@ no to a plug-in is kept by its name, and one with a new name asks again.
 After three refusals in a row the cards of that client pause for a minute,
 then for 10 minutes, then for an hour, and then until actionsd ends. A card
 that nobody answered counts as a refusal, and so does one that its client or
-the app takes back after it showed for three seconds. The refusals and
+the app takes back after it showed for three seconds, and one that the system
+refuses before it shows, as for a window that is not there. The refusals and
 pauses of a program or a plug-in are also those of whoever answers for it.
 What the person types, and an app that is a client itself, count for
 themselves alone. One app's or terminal's clients get three first cards an
@@ -231,6 +324,22 @@ hour, and a card for an app's data counts as one; this does not bind what
 the person types.
 A client may call each app 50 times a second, and 100 times at once after
 a rest; one that keeps on past that for 10 seconds is paused for a minute.
+
+# STOP
+
+The person stops every client at once, at the desktop or with *actions
+stop*. Before anything else is done, actionsd keeps that on the disk. Then
+every call ends, every card that waits closes as a refusal that counts
+against nobody, and each app hears of the calls it still runs that they are
+to hold still: Atlas has *docd*(8) pause what it does for a client, and the
+row of that work asks whether it goes on. What cannot hold still ends.
+
+Until the person lets clients go on, every request of every client is
+refused in words that say so, and so is each card that an app asks for and
+each run that would reach an app's data. That holds after actionsd or the
+desktop starts anew. What the person allowed before holds again
+afterwards. Any program may stop the clients; only the person, at the
+desktop or typing *actions stop off*, lets them go on.
 
 # LIMITS
 
@@ -259,10 +368,17 @@ actionsd writes down what clients did: each call with the person's answer
 and how it ended, each read of a sensitive resource or an open document,
 what was asked, refused and taken back. No record holds what a query
 answered, nor a secret, and a long argument is cut to 64 characters. A
-record is kept 30 days, and longer while a mark in an app points to it;
-nothing else bounds the log. When the machine's clock moves by more than a
-day at once, no record counts as too old by it before it has stood for ten
-minutes. While a record cannot be written, as on a full
+record is kept 30 days, and longer while a mark in an app points to it. Of
+what changed nothing and had no card a client has 100 records in a minute,
+and one with a count stands for the rest; the first in a minute that read
+something with one action of one app always has its own. Once the file of a
+day holds 32 MiB these are only counted, in one record for the day, and from
+16 MiB on those that read nothing, as a refused call; at 64 MiB no client can
+change anything until the next day of UTC. The log says once when 32 or 64 MiB
+are reached. What a client changed, what the person was asked about or refused
+and what they did themselves is always written. When the machine's clock moves
+by more than a day at once, no record counts as too old by it before it has
+stood for ten minutes. While a record cannot be written, as on a full
 disk, a call that would change something is refused. *actions log* shows
 it.
 
@@ -270,7 +386,11 @@ The log is a folder of one file for each day of UTC, such as
 _2026-12-22.jsonl_, with one JSON object on each line: _at_, seconds since
 1970; _by_, whose doing it was (_client_, _app_, _person_ or _service_);
 _app_, the app it was about, if any; and _what_, whose _did_ is _call_,
-_read_, _access_, _card_, _data_, _chain_, _taken-back_ or _lost_. A _data_
+_read_, _access_, _card_, _data_, _chain_, _taken-back_, _loosened_, _lost_,
+_more_ or _full_. _more_ stands for as many _calls_, of which so many _ran_,
+and _full_ says that the file of the day is, with _changes_ if that ends what
+changes something too. A _client_ has a _key_, by which Settings finds what one client did,
+also where another has its name. A _data_
 is a run that reaches an app's data: its _reach_, its _command_ and _folder_
 as the card had them, the _answer_, which is left out where no card was
 needed, and its _end_. It is written before the run goes on, and while
@@ -308,11 +428,19 @@ _/system/state/actionsd/_*uid*/_marks.json_
 	that outlasts its process. A file that does not read is kept as
 	_marks.json.unread_.
 
+_/system/state/actionsd/_*uid*/_stopped.json_
+	Whether every client is stopped. One that does not read counts as a
+	stop, and is kept as _stopped.json.unread_.
+
 _/system/resources/actions/managed_
 	The commands of the system's apps that an administrator can also set,
 	one a line: the app's ID, a space and the command's ID. actionsd reads
 	it as it starts, and tells a client at once that someone else set such
 	a command, where it needs no card.
+
+_/system/resources/actions/in-conversation_
+	The queries of the system's apps that are relaxed for one connection
+	alone, in the same form.
 
 # ENVIRONMENT
 

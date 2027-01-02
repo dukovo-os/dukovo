@@ -11,7 +11,7 @@
 use std::sync::Arc;
 
 use super::stored::Instead;
-use super::{EditBy, Queued, Runtime};
+use super::{By, EditBy, Queued, Runtime};
 use crate::chain::Chain;
 use crate::command::AnyCommand;
 use crate::ids::Address;
@@ -243,6 +243,7 @@ impl Runtime {
         self.bars.clear();
         self.feedback.clear();
         self.links.clear();
+        self.folder_asks.clear();
         self.shell_asks.clear();
         self.fell_short = None;
         // What was posted was shown then.
@@ -306,10 +307,11 @@ impl Runtime {
                 let root = self.root_of(*window)?;
                 self.set_hidden(root, *hidden);
             }
-            Input::Class { window, size, idiom, full_screen } => {
+            Input::Class { window, size, idiom, full_screen, covered } => {
                 let root = self.root_of(*window)?;
                 let (size, idiom, full_screen) = (*size, *idiom, *full_screen);
-                let traits = WindowTraits { class: size, idiom, full_screen };
+                let covered = *covered;
+                let traits = WindowTraits { class: size, idiom, full_screen, covered };
                 self.set_window_traits(root, traits);
             }
             Input::Use(window) => {
@@ -317,11 +319,11 @@ impl Runtime {
                 self.window_used(root);
             }
             Input::EndRun => self.end_run(),
-            Input::Stored { model, holds } => {
+            Input::Stored { model, holds, by_person } => {
                 if let (Address::Model(model), Ok(table)) =
                     (self.found(model, None)?, holds.parse())
                 {
-                    self.take_stored(model, Instead::Recorded(table));
+                    self.take_stored(model, Instead::Recorded(table), *by_person);
                 }
             }
             Input::Picked(window) => {
@@ -342,9 +344,11 @@ impl Runtime {
         let (to, chain) = match asked {
             Asked::Files { window, folder } => {
                 let root = self.root_of(*window)?;
-                let by = self.take_chooser(root).ok_or_else(not_asked)?;
+                let Some(By::Component { asker, chain, .. }) = self.take_chooser(root) else {
+                    return Err(not_asked());
+                };
                 self.choosers.answered_in(folder.as_ref().map(std::path::PathBuf::from));
-                (by.asker, by.chain)
+                (asker, chain)
             }
             Asked::Permission(kind) => {
                 let kind = PermissionKind::back(kind).ok_or_else(not_asked)?;

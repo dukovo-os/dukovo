@@ -18,13 +18,16 @@ use std::thread;
 use std::time::Instant;
 
 use actions::Greeting;
+use consent::DESKTOP;
 use dukui_actions_protocol::frame::{Frames, frame};
-use dukui_actions_protocol::{By as MarkBy, Call, End, FromApp, Go, Mark, Piece, Shown, ToApp};
+use dukui_actions_protocol::{
+    By as MarkBy, Call, End, FromApp, Go, Mark, Piece, Shown, ToApp, VERSION,
+};
 use serde_json::{Value, json};
 use sysapi::dir::Dir;
 use sysapi::lineage::{LoginKind, Process};
 use sysapi::poll::{self, PollFd};
-use window_protocols::consent::{Answer, object};
+use window_protocols::consent::{Answer, card, object};
 
 use super::*;
 use crate::broker::Here;
@@ -292,6 +295,30 @@ impl FakeDesktop {
         self.words(card, 1, &[answer as u32, 0]);
     }
 
+    /// The person says yes to a card with acts, which is worth `serial`.
+    fn person_allows_acts(&mut self, serial: u32) {
+        let (card, _) = &self.cards[0];
+        self.words(*card, card::MAY_ACT, &[serial]);
+        self.person_allows();
+    }
+
+    /// The window server hands over the connection to the app `id`, whose
+    /// other end this gives.
+    fn hands_over(&self, id: &str) -> FakeApp {
+        let (given, stream) = UnixStream::pair().unwrap();
+        stream.set_nonblocking(true).unwrap();
+        // A string goes with its length, its end and as far as a whole word.
+        let mut text = id.as_bytes().to_vec();
+        text.resize((id.len() / 4 + 1) * 4, 0);
+        let size = 8 + 4 + text.len() as u32;
+        let mut message = self.consent.to_ne_bytes().to_vec();
+        message.extend((size << 16 | u32::from(object::APP_CONNECTION)).to_ne_bytes());
+        message.extend((id.len() as u32 + 1).to_ne_bytes());
+        message.extend(text);
+        sysapi::net::send_with_fds(&self.stream, &message, &[given.as_fd()]).unwrap();
+        FakeApp { stream, frames: Frames::default() }
+    }
+
     fn locks(&self, locked: bool) {
         self.words(self.consent, object::LOCKED, &[u32::from(locked)]);
     }
@@ -449,8 +476,12 @@ impl World {
             actions: ACTIONS,
             bundle: BUNDLE,
             shell: NUKESH,
+            settings: None,
+            authd: None,
             terminal: consent::App { id: "org.dukovo.terminal".into(), name: "Terminal".into() },
             managed: Vec::new(),
+            in_conversation: Vec::new(),
+            run: [7; 16],
         };
         let broker = Broker::open(here, store, Box::new(crate::catalog::read_file), now()).unwrap();
 
@@ -573,10 +604,10 @@ impl World {
         let id = client.requests("tools/call", &call);
         self.until("the app to be reached", |world| world.bundled.app.is_some().then_some(()));
         let hello =
-            FromApp::Hello { version: 1, windows: vec![], documents: vec![], marks: vec![] };
+            FromApp::Hello { version: VERSION, windows: vec![], documents: vec![], marks: vec![] };
         self.bundled.app.as_mut().unwrap().says(&hello);
         let version = self.app_gets();
-        assert!(matches!(version, ToApp::Hello { version: 1 }), "{version:?}");
+        assert!(matches!(version, ToApp::Hello { version: VERSION }), "{version:?}");
         match self.app_gets() {
             ToApp::Call(call) => (call.call, id),
             other => panic!("{other:?}"),
@@ -775,7 +806,8 @@ fn asked_for_words(world: &mut World, client: &mut FakeClient) -> (Call, u64) {
     let call = json!({"name": "notes_note_secrets", "arguments": {}});
     let id = client.requests("tools/call", &call);
     world.until("the app to be reached", |world| world.bundled.app.is_some().then_some(()));
-    let hello = FromApp::Hello { version: 1, windows: vec![], documents: vec![], marks: vec![] };
+    let hello =
+        FromApp::Hello { version: VERSION, windows: vec![], documents: vec![], marks: vec![] };
     world.bundled.app.as_mut().unwrap().says(&hello);
     world.app_gets();
     let ToApp::Call(call) = world.app_gets() else { panic!("no call") };
@@ -791,6 +823,9 @@ fn reads_them(call: &Call) -> FromApp {
         question: String::new(),
         items: Vec::new(),
         acts_on: None,
+        stricter: None,
+        acts: Vec::new(),
+        by_prompt: false,
     };
     FromApp::Ready { call: call.call, shown }
 }
@@ -859,7 +894,7 @@ fn a_card_that_cannot_be_shown_goes_unanswered_and_the_client_hears_so() {
     let outside = &mut world.outside;
     let link = *outside.apps.keys().next().unwrap();
     let message = reads_them(&call);
-    outside.broker.hears(Heard::App { link, message }, now());
+    outside.broker.hears(Heard::App { link, message: Box::new(message) }, now());
     let mut cards = 0;
     for mut does in outside.broker.does() {
         if let Does::Card { shows, .. } = &mut does {
@@ -924,4 +959,40 @@ fn a_process_that_ended_is_noticed_soon_after_its_connection_ends() {
         second.pump();
         second.ended.then_some(())
     });
+}
+
+#[test]
+fn the_desktop_s_app_comes_over_the_window_server_and_the_one_from_before_is_over() {
+    let mut world = World::new("desktop-app");
+    world.until("the protocol", |world| (world.desktop.consent != 0).then_some(()));
+    // One for another app is let go.
+    let mut other = world.desktop.hands_over("org.example.notes");
+    let mut first = world.desktop.hands_over(DESKTOP);
+    let hello =
+        FromApp::Hello { version: VERSION, windows: vec![], documents: vec![], marks: vec![] };
+    first.says(&hello);
+    let greeting = world.until("the hello", |_| first.gets());
+    assert_eq!(greeting, ToApp::Hello { version: VERSION });
+    assert!(other.stream.read(&mut [0; 1]).is_ok_and(|count| count == 0), "it is closed");
+
+    // The desktop starts anew: the connection from before is over.
+    let mut second = world.desktop.hands_over(DESKTOP);
+    second.says(&hello);
+    world.until("the hello", |_| second.gets());
+    assert!(first.stream.read(&mut [0; 1]).is_ok_and(|count| count == 0), "it is closed");
+}
+
+#[test]
+fn a_yes_to_acts_is_heard_with_its_serial_before_it() {
+    let mut world = World::new("acts-yes");
+    let mut client = world.client(typed(5000));
+    let (call, _) = asked_for_words(&mut world, &mut client);
+    world.bundled.app.as_mut().unwrap().says(&reads_them(&call));
+    world.until("a card", |world| (!world.desktop.cards.is_empty()).then_some(()));
+    world.desktop.person_allows_acts(41);
+    let heard = world.outside.desktop.read().unwrap();
+    let [Heard::Shown(_), Heard::Answered { answer: Answer::Allowed, .. }] = &heard[1..] else {
+        panic!("{heard:?}")
+    };
+    assert!(matches!(heard[0], Heard::MayAct { serial, .. } if serial.get() == 41));
 }

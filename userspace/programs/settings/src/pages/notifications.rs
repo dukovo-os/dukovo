@@ -5,19 +5,27 @@
 //! the tiles of the quick settings.
 //!
 //! All but the tiles is notifyd(8)'s, which keeps it and not a settings
-//! file: the page asks it over its socket, and asks again every few seconds,
-//! since the quick settings and notifications(1) change it too. While it
-//! does not answer, its part is dimmed and says why. The tiles are
+//! file. The page asks it over its socket and is told of what the quick settings
+//! and notifications(1) change ([`crate::followed`]), and asks again every few
+//! seconds while it is not told. While notifyd does not answer, its part is
+//! dimmed and says why. The tiles are
 //! `center.tiles` of desktop.json(5).
+//!
+//! An app's manifest names the kinds of notices it sends (ADR 1291), each of
+//! which is turned off by itself, here and on the page of the app.
 
-use std::path::Path;
+use std::io;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use dukui::Attributes;
 use dukui::icon::decorative;
 use dukui::prelude::*;
-use dukui::subscription::every;
+use dukui::subscription::at;
 use dukui::time::Weekday;
+use launchers::adds::Adds;
+use manifest::bundle::id_said;
 use notifications::{
     App as Chosen, Change, Client, Group as Sender, History, Minute, Request, Schedule, Settings,
     Show, Switch, Told, Why,
@@ -27,10 +35,13 @@ use settings_file::desktop::{AreaIcon, TILES};
 use supplies::mode::Now;
 
 use super::display::half_hours;
+use super::installed::languages;
 use super::power::{heading, labeled};
 use super::startup::icon;
 use super::{Elsewhere, Group, Page, PutBack, Undoes};
+use crate::ai::Ai;
 use crate::change::Edit;
+use crate::followed::{self, Followed};
 use crate::key::Files;
 use crate::key::Key::{self, Desktop};
 use crate::rows::{Row, TARGET, own};
@@ -38,7 +49,7 @@ use crate::store::{App, Store, StoreCommand};
 
 const CENTER: Key = Desktop("center.tiles");
 
-/// How often notifyd is asked again while the page shows.
+/// How long after notifyd told no more it is asked again, while the page shows.
 const OFTEN: Duration = Duration::from_secs(3);
 
 /// How long notifyd has to answer.
@@ -69,7 +80,12 @@ fn rows() -> Vec<Row> {
             .words(t!("quiet-full-screen"))
             .words(t!("keep-notifications"))
             .words(t!("sender-apps"))
-            .words(t!("quick-tiles")),
+            .words(t!("quick-tiles"))
+            .words(t!("tile-quiet-spoken"))
+            .words(t!("night-light"))
+            .words(t!("dark-theme"))
+            .words(t!("accessibility"))
+            .ai(Ai::Read),
     ]
 }
 
@@ -91,15 +107,34 @@ fn ask(socket: &Path, request: &Request) -> Result<Told, Text> {
 }
 
 /// The settings that notifyd keeps.
-fn hear(socket: &Path) -> Result<Settings, Text> {
+pub(super) fn hear(socket: &Path) -> Result<Settings, Text> {
     match ask(socket, &Request::Settings)? {
         Told::Settings(settings) => Ok(*settings),
         _ => Err(t!("notifications-unread")),
     }
 }
 
+/// Has `heard` get the settings that notifyd at `socket` keeps, and again each
+/// time that they change ([`followed::follow`]).
+pub(super) fn follow(
+    socket: PathBuf,
+    heard: impl FnMut(Option<Settings>) -> bool + Send + 'static,
+) -> io::Result<Followed> {
+    let connect = move || {
+        let stream = UnixStream::connect(&socket)?;
+        let client = Client::new(stream.try_clone()?)?;
+        client.ask(&Request::FollowSettings, &[])?;
+        Ok((client, stream))
+    };
+    let next = |client: &mut Client| match client.read(None)?.map(|heard| heard.told) {
+        Some(Told::Settings(settings)) => Ok(*settings),
+        _ => Err(io::Error::other("notifyd tells of no settings")),
+    };
+    followed::follow(connect, next, heard)
+}
+
 /// Has notifyd make `changes`, one after the other.
-fn make(socket: &Path, changes: Vec<Change>) -> Result<(), Text> {
+pub(super) fn make(socket: &Path, changes: Vec<Change>) -> Result<(), Text> {
     changes.into_iter().try_for_each(|change| ask(socket, &Request::Set { change }).map(drop))
 }
 
@@ -125,6 +160,10 @@ fn as_built(settings: &Settings, apps: bool) -> Vec<(Change, Change)> {
         if !chosen.critical {
             let built = Change::Critical { app: app.clone(), on: true };
             changes.push((built, Change::Critical { app: app.clone(), on: false }));
+        }
+        for kind in &chosen.kinds_off {
+            let to = |on| Change::Kind { app: app.clone(), kind: kind.clone(), on };
+            changes.push((to(true), to(false)));
         }
     }
     changes
@@ -166,6 +205,10 @@ fn listen_to(notifyd: &Path, sessiond: &Path) -> Heard {
 #[derive(Clone, Debug, PartialEq)]
 enum NotifiedCommand {
     Heard(Heard),
+    /// notifyd told its settings, as they changed.
+    Told(Box<Settings>),
+    /// It tells no more.
+    Untold,
     /// The time to ask again.
     Tick,
     /// A change was made, or why not.
@@ -180,6 +223,7 @@ enum NotifiedCommand {
     Keep(String),
     Show(Sender, String),
     Critical(Sender, bool),
+    Kind(Sender, Notices, bool),
     Tile(&'static str, bool),
 }
 
@@ -187,6 +231,8 @@ impl Commands for NotifiedCommand {
     fn id(&self) -> &'static str {
         match self {
             NotifiedCommand::Heard(_) => "notifications.heard",
+            NotifiedCommand::Told(_) => "notifications.told",
+            NotifiedCommand::Untold => "notifications.untold",
             NotifiedCommand::Tick => "notifications.tick",
             NotifiedCommand::Changed(_) => "notifications.changed",
             NotifiedCommand::Quiet(_) => "notifications.quiet",
@@ -198,6 +244,7 @@ impl Commands for NotifiedCommand {
             NotifiedCommand::Keep(_) => "notifications.keep",
             NotifiedCommand::Show(..) => "notifications.show",
             NotifiedCommand::Critical(..) => "notifications.critical",
+            NotifiedCommand::Kind(..) => "notifications.kind",
             NotifiedCommand::Tile(..) => "notifications.tile",
         }
     }
@@ -222,6 +269,7 @@ impl Commands for NotifiedCommand {
             NotifiedCommand::Keep(_) => t!("keep-notifications"),
             NotifiedCommand::Show(..) => t!("notifications"),
             NotifiedCommand::Critical(..) => t!("sender-critical"),
+            NotifiedCommand::Kind(_, kind, _) => Text::data(&kind.name),
             NotifiedCommand::Tile(tile, _) => tile_name(tile),
             _ => return None,
         })
@@ -236,6 +284,7 @@ impl SetsValue<bool> for NotifiedCommand {
             NotifiedCommand::Day(day, _) => NotifiedCommand::Day(day, value),
             NotifiedCommand::FullScreen(_) => NotifiedCommand::FullScreen(value),
             NotifiedCommand::Critical(app, _) => NotifiedCommand::Critical(app, value),
+            NotifiedCommand::Kind(app, kind, _) => NotifiedCommand::Kind(app, kind, value),
             NotifiedCommand::Tile(tile, _) => NotifiedCommand::Tile(tile, value),
             other => other,
         }
@@ -254,9 +303,35 @@ impl SetsValue<String> for NotifiedCommand {
     }
 }
 
+/// A kind of notices that an app sends.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Notices {
+    /// Its ID in the app's manifest.
+    pub(super) id: String,
+    /// What it is called, in the app's words.
+    pub(super) name: String,
+}
+
+/// The kinds of notices that the app of `adds` sends.
+pub(super) fn kinds(adds: &Adds) -> Vec<Notices> {
+    let languages = languages();
+    let languages: Vec<&str> = languages.iter().map(String::as_str).collect();
+    let all = adds.entries.notices.iter().map(|its| {
+        let id = its.id.0.clone();
+        let name = adds.called(&format!("notices.{id}"), &its.name.0, &languages).to_owned();
+        Notices { id, name }
+    });
+    all.collect()
+}
+
 struct Notified {
     store: Shared<Store>,
     heard: Option<Heard>,
+    /// How notifyd tells what changes, while it does.
+    told: Option<Followed>,
+    /// When it is asked again, while it does not tell. A time, since a timer
+    /// that began anew each time that it ends would ask it without a pause.
+    again: Option<DateTime>,
     /// The schedule that was on last, which turning it on again gives back.
     hours: Schedule,
 }
@@ -324,8 +399,8 @@ fn face(sender: &Sender, apps: &[App]) -> (Text, &'static str) {
     match sender {
         Sender::System => (t!("sender-system"), "computer"),
         Sender::App(bundle) => {
-            let its = |app: &&App| app.id.split_once('/').is_some_and(|(its, _)| its == bundle);
-            let none = || (Text::data(bundle), "application-x-executable");
+            let its = |app: &&App| app.said.split_once('/').is_some_and(|(its, _)| its == bundle);
+            let none = || (Text::data(id_said(bundle)), "application-x-executable");
             apps.iter().find(its).map_or_else(none, of)
         }
         Sender::Program(name) => {
@@ -335,11 +410,20 @@ fn face(sender: &Sender, apps: &[App]) -> (Text, &'static str) {
     }
 }
 
-fn show_word(show: Show) -> &'static str {
+pub(super) fn show_word(show: Show) -> &'static str {
     match show {
         Show::Banner => "banner",
         Show::Center => "center",
         Show::Off => "off",
+    }
+}
+
+/// How a sender's show, by its word of [`show_word`].
+pub(super) fn show_of(word: &str) -> Show {
+    match word {
+        "center" => Show::Center,
+        "off" => Show::Off,
+        _ => Show::Banner,
     }
 }
 
@@ -358,7 +442,7 @@ fn tiles(value: &Value, tile: &str, shown: bool) -> Value {
 
 impl Notified {
     fn new(store: Shared<Store>) -> Notified {
-        Notified { store, heard: None, hours: Schedule::nights() }
+        Notified { store, heard: None, told: None, again: None, hours: Schedule::nights() }
     }
 
     fn listen(&self, cx: &mut Cx<Notified>) {
@@ -367,6 +451,26 @@ impl Notified {
             move || listen_to(&computer.notifyd, &computer.sessiond),
             NotifiedCommand::Heard,
         );
+    }
+
+    /// Has notifyd tell what changes elsewhere, unless it does.
+    fn follow(&mut self, cx: &mut Cx<Notified>) {
+        if self.told.is_none() {
+            let (sender, notifyd) = (cx.sender(), self.store.get().computer().notifyd.clone());
+            let heard = move |settings: Option<Settings>| {
+                let told = settings.map(|settings| NotifiedCommand::Told(Box::new(settings)));
+                sender.send(told.unwrap_or(NotifiedCommand::Untold))
+            };
+            self.told = follow(notifyd, heard).ok();
+            self.again = self.told.is_none().then(|| cx.now().plus(OFTEN));
+        }
+    }
+
+    /// The hours that the page has, by `settings` if they have any.
+    fn hours_of(&mut self, settings: &Settings) {
+        if let Some(hours) = &settings.do_not_disturb.schedule {
+            self.hours = hours.clone();
+        }
     }
 
     fn settings(&self) -> Option<&Settings> {
@@ -449,7 +553,12 @@ impl Notified {
         .spacing(10.0)
     }
 
-    fn sender(sender: &Sender, chosen: &Chosen, apps: &[App]) -> Element<NotifiedCommand> {
+    fn sender(
+        sender: &Sender,
+        chosen: &Chosen,
+        apps: &[App],
+        kinds: &[Notices],
+    ) -> Element<NotifiedCommand> {
         let (name, picture) = face(sender, apps);
         let its = sender.clone();
         let now = show_word(chosen.show.unwrap_or(Show::Banner));
@@ -466,7 +575,7 @@ impl Notified {
                 .width(Length::Fixed(190.0));
         let line = row![
             decorative(picture).width(Length::Fixed(22.0)).height(Length::Fixed(22.0)),
-            text(name).single_line().width(Length::Fill),
+            text(name.clone()).single_line().width(Length::Fill),
             show,
         ]
         .spacing(12.0)
@@ -478,14 +587,30 @@ impl Notified {
                 toggle(chosen.critical, move |on| NotifiedCommand::Critical(its.clone(), on));
             labeled(None, tick.min_height(TARGET))
         });
-        col![line.max_width(560.0), critical].spacing(2.0).key(sender.to_string())
+        // Of one that is off no kind comes.
+        let kinds = kinds.iter().filter(|_| chosen.show != Some(Show::Off)).map(|kind| {
+            let (its, of) = (sender.clone(), kind.clone());
+            let tick = toggle(!chosen.kinds_off.contains(&kind.id), move |on| {
+                NotifiedCommand::Kind(its.clone(), of.clone(), on)
+            });
+            let tick = tick.description(name.clone()).min_height(TARGET);
+            labeled(None, tick.into_element()).key(kind.id.clone())
+        });
+        let kinds = dukui::col(kinds).spacing(2.0);
+        col![line.max_width(560.0), critical, kinds].spacing(2.0).key(sender.to_string())
     }
 
     fn senders(&self, settings: &Settings) -> Element<NotifiedCommand> {
-        let apps = self.store.get().apps();
+        let store = self.store.get();
+        let apps = store.apps();
+        let kinds_of = |sender: &Sender| {
+            let Sender::App(id) = sender else { return Vec::new() };
+            store.adds().iter().find(|adds| adds.said_id() == *id).map_or_else(Vec::new, kinds)
+        };
         let senders = settings.apps.iter().take(SENDERS_MOST);
-        let rows: Vec<_> =
-            senders.map(|(sender, chosen)| Self::sender(sender, chosen, &apps)).collect();
+        let rows: Vec<_> = senders
+            .map(|(sender, chosen)| Self::sender(sender, chosen, &apps, &kinds_of(sender)))
+            .collect();
         let none = rows.is_empty().then(|| text(t!("senders-none")).caption());
         col![heading(t!("sender-apps"), false), none, dukui::col(rows).spacing(4.0)].spacing(10.0)
     }
@@ -549,9 +674,11 @@ impl Component for Notified {
 
     fn command_state(&self, command: &NotifiedCommand) -> CommandState {
         match command {
-            NotifiedCommand::Heard(_) | NotifiedCommand::Tick | NotifiedCommand::Changed(_) => {
-                CommandState::available()
-            }
+            NotifiedCommand::Heard(_)
+            | NotifiedCommand::Told(_)
+            | NotifiedCommand::Untold
+            | NotifiedCommand::Tick
+            | NotifiedCommand::Changed(_) => CommandState::available(),
             NotifiedCommand::Tile(..) if self.store.get().is_fixed(CENTER) => {
                 CommandState::unavailable(t!("fixed")).managed()
             }
@@ -574,19 +701,27 @@ impl Component for Notified {
     }
 
     fn subscriptions(&self) -> Subscriptions<NotifiedCommand> {
-        subscriptions![Some(every(OFTEN, |_| NotifiedCommand::Tick))]
+        subscriptions![self.again.map(|then| at(then, |_| NotifiedCommand::Tick))]
     }
 
     fn run(&mut self, command: NotifiedCommand, cx: &mut Cx<Notified>) {
         let schedule = self.settings().and_then(|its| its.do_not_disturb.schedule.clone());
         let change = match command {
             NotifiedCommand::Heard(heard) => {
-                if let Ok(Settings { do_not_disturb, .. }) = &heard.settings
-                    && let Some(hours) = &do_not_disturb.schedule
-                {
-                    self.hours = hours.clone();
+                if let Ok(settings) = &heard.settings {
+                    self.hours_of(settings);
                 }
                 self.heard = Some(heard);
+                return self.follow(cx);
+            }
+            NotifiedCommand::Told(settings) => {
+                self.hours_of(&settings);
+                let modes = self.heard.as_ref().is_some_and(|heard| heard.modes);
+                self.heard = Some(Heard { settings: Ok(*settings), modes });
+                return;
+            }
+            NotifiedCommand::Untold => {
+                (self.told, self.again) = (None, Some(cx.now().plus(OFTEN)));
                 return;
             }
             NotifiedCommand::Tick => return self.listen(cx),
@@ -630,15 +765,9 @@ impl Component for Notified {
                 "off" => History::Off,
                 _ => History::Kept,
             }),
-            NotifiedCommand::Show(app, word) => {
-                let show = match word.as_str() {
-                    "center" => Show::Center,
-                    "off" => Show::Off,
-                    _ => Show::Banner,
-                };
-                Change::Show { app, show }
-            }
+            NotifiedCommand::Show(app, word) => Change::Show { app, show: show_of(&word) },
             NotifiedCommand::Critical(app, on) => Change::Critical { app, on },
+            NotifiedCommand::Kind(app, kind, on) => Change::Kind { app, kind: kind.id, on },
         };
         self.change(change, cx);
     }
@@ -668,11 +797,16 @@ mod tests {
     fn putting_back_leaves_do_not_disturb_and_the_apps_choices_until_asked() {
         let mut settings = Settings { history: History::Off, ..Settings::default() };
         settings.do_not_disturb.full_screen = false;
-        let chosen = Chosen { show: Some(Show::Off), critical: false, may_be_critical: true };
+        let chosen = Chosen {
+            show: Some(Show::Off),
+            critical: false,
+            may_be_critical: true,
+            kinds_off: ["joined".to_owned()].into(),
+        };
         settings.apps.insert(Sender::System, chosen);
         let built: Vec<_> = as_built(&settings, false).into_iter().map(|(to, _)| to).collect();
         assert_eq!(built, [Change::FullScreen(true), Change::History(History::Kept)]);
-        assert_eq!(as_built(&settings, true).len(), 4);
+        assert_eq!(as_built(&settings, true).len(), 5);
         assert!(as_built(&Settings::default(), true).is_empty());
     }
 }

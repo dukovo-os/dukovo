@@ -29,6 +29,7 @@
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <sys/inotify.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 
@@ -325,6 +326,11 @@ static uint64_t divide(uint32_t parent, const char *name, uint32_t to) {
 // one table has room for others and not for her.
 static void many(uint32_t below) {
 	uint32_t slots[RADIX_RESOURCE_DOMAIN_PERSON_MAX];
+	// A descriptor's place holds each, more than the soft limit allows.
+	struct rlimit files;
+	CHECK(getrlimit(RLIMIT_NOFILE, &files) == 0);
+	files.rlim_cur = files.rlim_max;
+	CHECK(setrlimit(RLIMIT_NOFILE, &files) == 0);
 	spare(slots, 1);
 	static const char *const refused[] = {"a\nb", "a/b", "/", "a\x7f", "\xc2\x85"};
 	for(size_t n = 0; n < sizeof(refused) / sizeof(refused[0]); n++)

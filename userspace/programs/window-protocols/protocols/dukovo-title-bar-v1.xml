@@ -33,12 +33,16 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     other windows, and the shape it keeps. A program that draws no part
     of the bar says so with keep_full, and keeps the full title bar.
 
+    From version 6 the window server says with covered how much of the
+    window something of the system's lies over, such as the keyboard on
+    the screen.
+
     From version 4 a program also says with set_glass how far below the
     bar the frame goes on under what the program draws, for a header
     that is one piece of glass with the bar.
   </description>
 
-  <interface name="dukovo_title_bar_manager_v1" version="5">
+  <interface name="dukovo_title_bar_manager_v1" version="6">
     <description summary="gives windows a title bar object">
       The global a program binds to share title bars with the window
       server.
@@ -69,7 +73,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     </request>
   </interface>
 
-  <interface name="dukovo_title_bar_v1" version="5">
+  <interface name="dukovo_title_bar_v1" version="6">
     <description summary="a toplevel's title bar, shared with its program">
       While a toplevel has a title bar object, the window server may
       share the toplevel's title bar with the program. The bar event
@@ -332,6 +336,23 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
         whole.
       </description>
       <arg name="serial" type="uint"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </event>
+
+    <event name="covered" since="6">
+      <description summary="what the keyboard on the screen lies over">
+        The rectangle of the window that the keyboard on the screen lies
+        over, in the coordinates of the toplevel's window geometry and
+        within it. A width or a height of 0 is that nothing covers the
+        window. Sent whenever it changes, and not at all to a window that
+        nothing has covered. Only the window the person works in is told
+        of anything covering it: every other window hears that nothing
+        does. A program keeps what the person types into in the part that
+        is left.
+      </description>
       <arg name="x" type="int"/>
       <arg name="y" type="int"/>
       <arg name="width" type="int"/>

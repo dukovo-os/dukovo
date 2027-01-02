@@ -64,45 +64,45 @@ fn a_text_is_found_with_the_tone_it_has() {
 
 #[test]
 fn a_word_finds_the_names_it_begins_before_the_keywords() {
-    let found = names(&data().search("grin"));
+    let found = names(&data().search("grin", "en"));
     assert_eq!(found.first().copied(), Some("grinning face"));
     // "lol" is only a keyword of the first.
-    let found = names(&data().search("lol"));
+    let found = names(&data().search("lol", "en"));
     assert!(found.contains(&"grinning face with smiling eyes"), "{found:?}");
-    let named = names(&data().search("hand"));
-    let keyed = data().search("hello");
+    let named = names(&data().search("hand", "en"));
+    let keyed = data().search("hello", "en");
     assert!(named.iter().take(5).all(|name| name.contains("hand")), "{named:?}");
     assert!(names(&keyed).contains(&"waving hand"));
 }
 
 #[test]
 fn every_word_of_a_query_must_begin_a_word_of_the_entry() {
-    let found = names(&data().search("waving hand"));
+    let found = names(&data().search("waving hand", "en"));
     assert!(found.contains(&"waving hand"));
     assert!(!found.contains(&"grinning face"));
-    assert!(names(&data().search("waving zzz")).is_empty());
+    assert!(names(&data().search("waving zzz", "en")).is_empty());
 }
 
 #[test]
 fn a_query_ignores_case_and_the_space_around_it() {
-    assert_eq!(data().search("  GRINNING Face "), data().search("grinning face"));
+    assert_eq!(data().search("  GRINNING Face ", "en"), data().search("grinning face", "en"));
 }
 
 #[test]
 fn a_symbol_is_found_by_its_character_and_by_its_unicode_name() {
-    let by_text = names(&data().search("→"));
+    let by_text = names(&data().search("→", "en"));
     assert_eq!(by_text.first().copied(), Some("rightwards arrow"));
-    let by_name = names(&data().search("rightwards arrow"));
+    let by_name = names(&data().search("rightwards arrow", "en"));
     assert_eq!(by_name.first().copied(), Some("rightwards arrow"));
-    assert!(names(&data().search("euro")).contains(&"euro sign"));
-    assert!(names(&data().search("e acute")).contains(&"latin small letter e with acute"));
+    assert!(names(&data().search("euro", "en")).contains(&"euro sign"));
+    assert!(names(&data().search("e acute", "en")).contains(&"latin small letter e with acute"));
 }
 
 #[test]
 fn a_query_with_no_word_and_no_match_finds_nothing() {
-    assert!(data().search("").is_empty());
-    assert!(data().search("   ").is_empty());
-    assert!(data().search("--").is_empty());
+    assert!(data().search("", "en").is_empty());
+    assert!(data().search("   ", "en").is_empty());
+    assert!(data().search("--", "en").is_empty());
 }
 
 #[test]
@@ -409,4 +409,20 @@ mod marks {
         runtime.run_until_idle();
         assert_eq!(runtime.take_emoji_asks(window).len(), 1);
     }
+}
+
+#[test]
+fn an_entry_is_named_and_found_in_german_and_still_in_english() {
+    let entry = |query: &str, language: &str| {
+        data().search(query, language).first().map(|at| &data().entries()[*at])
+    };
+    let grinning = entry("grinsendes gesicht", "de").expect("found in German");
+    assert_eq!(grinning.name_in("de"), "grinsendes Gesicht");
+    assert_eq!(grinning.name_in("en"), "grinning face");
+    assert!(entry("grinning face", "de").is_some(), "English still finds it");
+    assert!(entry("grinsendes", "en").is_none(), "another language does not");
+    // A capital with a dot above its letter is found by its small one.
+    assert!(entry("ägypten", "de").is_some());
+    let translated = data().entries().iter().filter(|e| e.name_in("de") != e.name).count();
+    assert!(translated > 1900, "{translated}");
 }

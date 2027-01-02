@@ -1,0 +1,93 @@
+SPDX-FileCopyrightText: The LLVM Project contributors
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+Radix, Dukovo's kernel, is an operating system LLVM knows by name, as
+x86_64-unknown-radix. Its thread control block keeps the stack guard
+where Linux's does, and its C library has bcmp and memalign.
+
+--- a/llvm/include/llvm/TargetParser/Triple.h
++++ b/llvm/include/llvm/TargetParser/Triple.h
+@@ -312,6 +312,7 @@
+     Managarm,
+     NetBSD,
+     OpenBSD,
++    Radix, // Dukovo's kernel
+     Solaris,
+     UEFI,
+     Win32,
+@@ -951,6 +952,9 @@
+ 
+   bool isOSManagarm() const { return getOS() == Triple::Managarm; }
+ 
++  /// Tests whether the OS is Radix, the kernel of Dukovo.
++  bool isOSRadix() const { return getOS() == Triple::Radix; }
++
+   bool isOSFirmware() const { return getOS() == Triple::Firmware; }
+ 
+   bool isShaderStageEnvironment() const {
+--- a/llvm/include/llvm/TargetParser/TripleName.def
++++ b/llvm/include/llvm/TargetParser/TripleName.def
+@@ -42,6 +42,7 @@
+ TRIPLE_OS(Managarm, "managarm")
+ TRIPLE_OS(NetBSD, "netbsd")
+ TRIPLE_OS(OpenBSD, "openbsd")
++TRIPLE_OS(Radix, "radix")
+ TRIPLE_OS(Solaris, "solaris")
+ TRIPLE_OS(UEFI, "uefi")
+ TRIPLE_OS(Win32, "windows")
+--- a/llvm/lib/Analysis/TargetLibraryInfo.cpp
++++ b/llvm/lib/Analysis/TargetLibraryInfo.cpp
+@@ -60,7 +60,7 @@
+     return TT.isGNUEnvironment() || TT.isMusl();
+   // Both NetBSD and OpenBSD are planning to remove the function. Windows does
+   // not have it.
+-  return TT.isOSFreeBSD() || TT.isOSSolaris();
++  return TT.isOSFreeBSD() || TT.isOSSolaris() || TT.isOSRadix();
+ }
+ 
+ static bool isCallingConvCCompatible(CallingConv::ID CC, const Triple &TT,
+@@ -609,8 +609,8 @@
+     TLI.setUnavailable(LibFunc_dunder_isoc99_sscanf);
+     TLI.setUnavailable(LibFunc_under_IO_getc);
+     TLI.setUnavailable(LibFunc_under_IO_putc);
+-    // But, Android and musl have memalign.
+-    if (!T.isAndroid() && !T.isMusl())
++    // But, Android, musl and Radix have memalign.
++    if (!T.isAndroid() && !T.isMusl() && !T.isOSRadix())
+       TLI.setUnavailable(LibFunc_memalign);
+     TLI.setUnavailable(LibFunc_fopen64);
+     TLI.setUnavailable(LibFunc_fseeko64);
+--- a/llvm/lib/Target/X86/X86ISelLoweringCall.cpp
++++ b/llvm/lib/Target/X86/X86ISelLoweringCall.cpp
+@@ -546,7 +546,8 @@
+ 
+ static bool hasStackGuardSlotTLS(const Triple &TargetTriple) {
+   return TargetTriple.isOSGlibc() || TargetTriple.isMusl() ||
+-         TargetTriple.isOSFuchsia() || TargetTriple.isAndroid();
++         TargetTriple.isOSFuchsia() || TargetTriple.isAndroid() ||
++         TargetTriple.isOSRadix();
+ }
+ 
+ static Constant* SegmentOffset(IRBuilderBase &IRB,
+--- a/llvm/unittests/TargetParser/TripleTest.cpp
++++ b/llvm/unittests/TargetParser/TripleTest.cpp
+@@ -1469,6 +1469,18 @@
+   EXPECT_EQ(Triple::Managarm, T.getOS());
+   EXPECT_EQ(Triple::Mlibc, T.getEnvironment());
+ 
++  T = Triple("x86_64-unknown-radix");
++  EXPECT_EQ(Triple::x86_64, T.getArch());
++  EXPECT_EQ(Triple::UnknownVendor, T.getVendor());
++  EXPECT_EQ(Triple::Radix, T.getOS());
++  EXPECT_EQ(Triple::UnknownEnvironment, T.getEnvironment());
++  EXPECT_TRUE(T.isOSRadix());
++
++  T = Triple("x86_64-pc-radix-mlibc");
++  EXPECT_EQ(Triple::PC, T.getVendor());
++  EXPECT_EQ(Triple::Radix, T.getOS());
++  EXPECT_EQ(Triple::Mlibc, T.getEnvironment());
++
+   T = Triple("huh");
+   EXPECT_EQ(Triple::UnknownArch, T.getArch());
+ 

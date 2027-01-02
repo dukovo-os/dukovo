@@ -58,6 +58,9 @@ pub(crate) struct Kept {
     pub(crate) text: Option<TextPlace>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) columns: Option<ColumnPlaces>,
+    /// Whether the person opened a text that was cut.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) open: Option<bool>,
 }
 
 /// How far a scroll is scrolled from its content's start, in logical

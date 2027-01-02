@@ -53,10 +53,10 @@
 //! console: its tests, windowd's and desktopd's have both.
 
 use super::super::*;
-use super::games_play::{MACHINE, said, shown};
 use super::desktop_start::{alice_has_a_desktop, has_a_desktop};
 use super::desktop_windows::{point, press_right};
 use super::dukui_window::{LABEL, VOLUME, make_disk_with};
+use super::games_play::{MACHINE, said, shown};
 use super::session_prompts::{alice_signs_in, rest_of_line, terminal};
 use super::session_sign_in::{BOB_PASSWORD, GRAPHICAL_LINES, powers_off};
 use crate::screen::Image;
@@ -134,7 +134,7 @@ says 'a command of hers'
 
 keys super+i
 waits front org.dukovo.settings
-waits found heading Taskbar
+waits found heading Home
 goes 'screen edge'
 waits focus radio Bottom
 keys right

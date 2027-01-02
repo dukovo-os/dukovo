@@ -6,7 +6,8 @@
 //!
 //! [`compare`] and [`SortKey`] order text by the person's language, through
 //! ICU4X's collator: "ä" sorts with "a" in German and after "z" in Swedish,
-//! and "10" sorts as the letters it is made of. `fold` is what
+//! and "10" sorts as the letters it is made of. `format::sort_key` is the key
+//! for names, in which numbers stand by their value. `fold` is what
 //! `text::contains` matches by: composed, case folded, and accents dropped
 //! except where the language counts a letter with a mark as a letter of
 //! its own.
@@ -18,6 +19,7 @@ use std::rc::Rc;
 
 use icu_casemap::CaseMapperBorrowed;
 use icu_collator::options::CollatorOptions;
+use icu_collator::preferences::CollationNumericOrdering;
 use icu_collator::{CollatorBorrowed, CollatorPreferences};
 use icu_normalizer::{ComposingNormalizerBorrowed, DecomposingNormalizerBorrowed};
 use icu_properties::props::{Diacritic, GeneralCategory, Script};
@@ -27,21 +29,29 @@ use unic_langid::LanguageIdentifier;
 use crate::format::locale_of;
 use crate::i18n;
 
+/// The collators made, by language.
+type Collators = HashMap<LanguageIdentifier, Rc<CollatorBorrowed<'static>>>;
+
 thread_local! {
-    /// The collators made so far, by language: making one reads the
-    /// language's tailoring, which a sort asks for at every comparison.
-    static COLLATORS: RefCell<HashMap<LanguageIdentifier, Rc<CollatorBorrowed<'static>>>> =
-        RefCell::new(HashMap::new());
+    /// The collators made so far, those whose digits are letters and those
+    /// that read numbers: making one reads the language's tailoring, which a
+    /// sort asks for at every comparison.
+    static COLLATORS: RefCell<[Collators; 2]> = RefCell::default();
 }
 
 /// The collator of `language`, which is the root collator where ICU4X has
-/// no tailoring for it.
-fn collator(language: &LanguageIdentifier) -> Option<Rc<CollatorBorrowed<'static>>> {
+/// no tailoring for it. With `numbers`, digits stand by the value of the
+/// number that they make.
+fn collator(language: &LanguageIdentifier, numbers: bool) -> Option<Rc<CollatorBorrowed<'static>>> {
     COLLATORS.with_borrow_mut(|made| {
+        let made = &mut made[usize::from(numbers)];
         if let Some(collator) = made.get(language) {
             return Some(Rc::clone(collator));
         }
-        let preferences = CollatorPreferences::from(&locale_of(language));
+        let mut preferences = CollatorPreferences::from(&locale_of(language));
+        if numbers {
+            preferences.numeric_ordering = Some(CollationNumericOrdering::True);
+        }
         let collator =
             Rc::new(CollatorBorrowed::try_new(preferences, CollatorOptions::default()).ok()?);
         made.insert(language.clone(), Rc::clone(&collator));
@@ -54,7 +64,7 @@ fn collator(language: &LanguageIdentifier) -> Option<Rc<CollatorBorrowed<'static
 /// when it is the same text.
 #[must_use]
 pub fn compare(first: &str, second: &str) -> Ordering {
-    match collator(&i18n::locale()) {
+    match collator(&i18n::locale(), false) {
         Some(collator) => collator.compare(first, second),
         None => first.cmp(second),
     }
@@ -72,14 +82,42 @@ impl SortKey {
     /// The key of `text` in the person's language.
     #[must_use]
     pub fn of(text: &str) -> SortKey {
-        let mut key = Vec::new();
-        if let Some(collator) = collator(&i18n::locale()) {
+        SortKey::made(text, &i18n::locale(), false)
+    }
+
+    /// The bytes of the key, for an index of the app's own.
+    #[must_use]
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.0
+    }
+
+    fn made(text: &str, language: &LanguageIdentifier, numbers: bool) -> SortKey {
+        let mut key = Vec::with_capacity(text.len() * 2);
+        if let Some(collator) = collator(language, numbers) {
             let Ok(()) = collator.write_sort_key_to(text, &mut key);
         } else {
             key.extend_from_slice(text.as_bytes());
         }
         SortKey(key)
     }
+}
+
+/// Gives the place of `name` in a list of files, folders or things with
+/// numbers in their names, in the person's language: "page 2" stands before
+/// "page 10", where [`SortKey::of`] reads digits as letters. A key is made
+/// once for each name, and compared as often as a sort likes.
+#[must_use]
+pub fn sort_key(name: &str) -> SortKey {
+    SortKey::made(name, &i18n::locale(), true)
+}
+
+/// Gives the place of `name` as [`sort_key`] does, in the order of the
+/// language with the tag `language`: for a thread that sorts for a window,
+/// which reads [`system::locale`](crate::system::locale) and hands it on. A
+/// tag that does not read has the order that no language changes.
+#[must_use]
+pub fn sort_key_in(name: &str, language: &str) -> SortKey {
+    SortKey::made(name, &language.parse().unwrap_or_default(), true)
 }
 
 /// The letters with a mark that `language` counts as letters of their own,

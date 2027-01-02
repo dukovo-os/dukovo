@@ -32,6 +32,14 @@ like join a standard command, with its keys and menu place. `destructive`, `conf
 `long` say that a command destroys something, asks first, or takes a while. A `confirm`
 message needs a `.confirm` attribute, which is the question.
 
+The button of a `destructive` command is red, and so is the answer that sends it in a dialog.
+`.warns()` gives a button the color of a warning, for the one on a page that ends at once what
+others do and destroys nothing, such as "Stop all AI clients".
+`.hold(..)` has the person keep a button pressed for a moment, and asks a question of who cannot
+hold it, as with a screen reader. `.progress(..)` shows on the button how far its work is, and
+`.on_stop(..)` lets the person stop it. `.teaching_tip(..)` points at a button that the person
+has not found yet.
+
 ## Menus and the command bar
 
 `menu_bar!` holds menus, with the File, Edit and Help menus ready made. `command_bar!` is a
@@ -39,7 +47,10 @@ row of commands and of `submenu(..)`s, with those of `.end(..)` at its other end
 not fit go into a More menu, the ones at the end first, unless they are `.keep_visible()`. A
 press in the bar leaves the keyboard where the person works. Under the pointer an entry says its
 key, its command's `.tooltip` if there is one and, while it can't run, why; the screen reader
-says the same. `.context_menu(..)` gives the menu
+says the same. Of the standard commands the bar takes
+`item(Standard::Undo)` and `item(Standard::Redo)`, which are dim while there is no step. For
+another, such as Find, give the bar a command of your own that calls `cx.focus` for the control
+and then `cx.run_standard(Standard::Find)`. `.context_menu(..)` gives the menu
 of a right click, the Menu key or a long press, and may begin with a row of icons for the
 commands used most. An item takes its label, icon and shortcut from its command.
 
@@ -48,7 +59,14 @@ commands used most. An item takes its label, icon and shortcut from its command.
 ```
 
 The command palette (Ctrl+Shift+P) and the shortcuts window (Ctrl+?) list your commands
-without any code of yours.
+without any code of yours. The palette lists a command that a choice or a stepped slider holds
+once for each value, as "Text size: 125 percent", and choosing one sets it. Where a command has
+more than a few values, they show once the person searches for them.
+
+A command whose one field names a query, `#[arg(choices = recent_files)]`, is listed the same
+way with no control at all: once for each value the query answers with, named through `Names`.
+The palette asks when it opens. An answer that comes later adds its lines then; a query that
+fails, answers with nothing, is sensitive or answers with more than 1,000 values adds none.
 
 ## When a command cannot be used
 
@@ -68,6 +86,17 @@ so an undo step that needs it is dropped.
 `shortcut = "Ctrl+Up"` gives a command of your own a key. A standard command's keys come from
 the desktop style, and an app cannot change them. The person can change any shortcut. A key
 matches the character it types on the person's layout, so `Ctrl+Z` is the key labeled Z.
+
+The person can give your commands other keys. These come to your app with the look, and menus,
+tooltips and the palette show them at once. A key the person gave goes
+before the same key on another of your commands, whose menu row shows it no more. Only what they
+type into keeps the keys that edit it. You write nothing for it,
+and you never hear of another app's. Name each command by its ID in a test:
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/guides/commands.rs:keys}}
+```
+
 [Keys](dukui-keys.md) covers focus and keys inside your own widgets.
 
 A command on what is selected in the window should not run while the person types in a field:
@@ -104,6 +133,16 @@ A test uses the commands as a person does:
 
 ```rust
 {{#include ../../../userspace/programs/sdk/examples/src/guides/commands.rs:test}}
+```
+
+## A number in a menu
+
+`menu::slider_item(value, range, make)` is a line with a slider and the value beside it, for a
+number that is set by eye, such as the size of icons. Left and Right change it while the line is
+lit, Up and Down leave it, and the menu stays open.
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/reference/menus/photos.rs:slider_item}}
 ```
 
 ## Troubleshooting

@@ -98,7 +98,7 @@ pub type DomainRef = Arc<Domain, Kmalloc>;
 pub const MAX_DEPTH: u8 = 4;
 
 /// Most domains at once.
-pub const MAX_DOMAINS: usize = 512;
+pub const MAX_DOMAINS: usize = 4096;
 
 /// How far below the root a service's or a person's own domain is:
 /// `services/NAME`, `people/NAME`. What is deeper, whoever holds that
@@ -108,7 +108,7 @@ const OWN_DEPTH: u8 = 2;
 /// How many of [`MAX_DOMAINS`] what is deeper than [`OWN_DEPTH`] never
 /// takes, so that a service starts and a person signs in whatever others
 /// have made.
-const OWN_KEPT: usize = 128;
+const OWN_KEPT: usize = 512;
 
 /// Most domains below one child of `people`, at every depth together: a
 /// person makes them without asking anybody (ADR 0630).
@@ -318,13 +318,13 @@ pub struct Domain {
     /// Whether the domain shows another's namespace
     /// ([`Domain::share_namespace`]): the domains made below it do too.
     shares: AtomicBool,
+    /// Whether it is enclosed ([`Domain::enclose`]): once it is, for good.
+    enclosed: AtomicBool,
     name: Name,
     parent: Option<DomainRef>,
     depth: u8,
     class: OomClass,
     supervisor: Option<fn(&DomainRef)>,
-    /// The capability object naming it, if it was made through one.
-    object: Option<ObjectId>,
     weight: AtomicU32,
     limit: AtomicU64,
     /// Pages charged to it and its children.
@@ -757,8 +757,8 @@ impl Domain {
 
     /// What it and the domains below it moved to and from disks: its own
     /// counts and those of each domain below it in the table. One that
-    /// has left the table but not yet gone (threads in it hold it) is not
-    /// counted until it goes.
+    /// has left the table but is still held, as by a process without
+    /// threads, is not counted until it goes.
     pub fn disk_use(&self) -> DiskUse {
         let mut used = self.disk.read();
         for_each(|domain| {
@@ -789,6 +789,33 @@ impl Domain {
             at = domain.parent.as_deref();
         }
         false
+    }
+
+    /// Encloses it for good (ADR 1481): no process in it, or in a domain
+    /// below it, reaches one outside by `kill`'s rule from then on.
+    pub(crate) fn enclose(&self) {
+        self.enclosed.store(true, Ordering::Release);
+    }
+
+    fn is_enclosed(&self) -> bool {
+        self.enclosed.load(Ordering::Acquire)
+    }
+
+    /// Whether what encloses its processes lets them reach those of
+    /// `other`: nothing does, or `other` is in the innermost enclosed
+    /// domain that it is in.
+    pub(crate) fn lets_reach(&self, other: &Domain) -> bool {
+        self.chain().find(|domain| domain.is_enclosed()).is_none_or(|near| other.is_within(near))
+    }
+
+    /// Whether the processes of `other` count as in it for `kill`'s rule
+    /// (ADR 0526): `other` is it, or is in an enclosed domain made in it.
+    pub(crate) fn has_as_own(&self, other: &Domain) -> bool {
+        let made_in_it = |domain: &Domain| {
+            domain.parent.as_deref().is_some_and(|above| core::ptr::eq(above, self))
+        };
+        core::ptr::eq(self, other)
+            || other.chain().any(|domain| domain.is_enclosed() && made_in_it(domain))
     }
 
     /// The child of `people` that it is or is below.
@@ -1206,8 +1233,31 @@ impl Domain {
     }
 }
 
-/// Every domain, for the out-of-memory policy and the debugger.
-static DOMAINS: SpinLock<Option<Vec<DomainRef, Kmalloc>>> = SpinLock::new(None);
+/// A domain in the table, with what a search looks for beside it, so that
+/// one of thousands reads no domain it passes.
+struct Listed {
+    domain: DomainRef,
+    /// The capability object that names it, until the last capability goes.
+    object: Option<ObjectId>,
+    /// Whether it had a capability and has none now: it leaves the table
+    /// with its last thread.
+    unnamed: bool,
+    /// Whether it is deeper than [`OWN_DEPTH`].
+    deep: bool,
+    /// The number of the person's domain that it is or is below.
+    person: Option<u32>,
+}
+
+impl Listed {
+    fn new(domain: DomainRef, object: Option<ObjectId>) -> Listed {
+        let (deep, person) = (domain.depth > OWN_DEPTH, domain.persons().map(Domain::id));
+        Listed { domain, object, unnamed: false, deep, person }
+    }
+}
+
+/// Every domain, for the out-of-memory policy and the debugger. Nothing
+/// else is locked while it is.
+static DOMAINS: SpinLock<Option<Vec<Listed, Kmalloc>>> = SpinLock::new(None);
 /// The root domain.
 static ROOT: Once<DomainRef> = Once::new();
 /// The domain people's sessions run below, which authd alone holds (ADR
@@ -1225,12 +1275,12 @@ pub fn init() {
     FRAMES.set_user_nodes(user_nodes);
     let mut list = Vec::new_in(kmalloc());
     let root = Arc::try_new_in(
-        new_domain(Name::new("system"), None, 0, Settings::new(OomClass::System), None),
+        new_domain(Name::new("system"), None, 0, Settings::new(OomClass::System)),
         kmalloc(),
     );
     match (list.try_reserve_exact(MAX_DOMAINS), root) {
         (Ok(()), Ok(root)) => {
-            let _ = list.push_within_capacity(root.clone());
+            let _ = list.push_within_capacity(Listed::new(root.clone(), None));
             *DOMAINS.lock_irq() = Some(list);
             let _ = ROOT.set(root);
         }
@@ -1238,13 +1288,7 @@ pub fn init() {
     }
 }
 
-fn new_domain(
-    name: Name,
-    parent: Option<DomainRef>,
-    depth: u8,
-    settings: Settings,
-    object: Option<ObjectId>,
-) -> Domain {
+fn new_domain(name: Name, parent: Option<DomainRef>, depth: u8, settings: Settings) -> Domain {
     Domain {
         id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         made_ns: crate::sched::now_ns(),
@@ -1258,12 +1302,12 @@ fn new_domain(
         shares: AtomicBool::new(
             parent.as_ref().is_some_and(|above| above.shares.load(Ordering::Acquire)),
         ),
+        enclosed: AtomicBool::new(false),
         name,
         parent,
         depth,
         class: settings.class,
         supervisor: settings.supervisor,
-        object,
         weight: AtomicU32::new(settings.weight),
         limit: AtomicU64::new(settings.limit_pages.unwrap_or(u64::MAX)),
         usage: AtomicU64::new(0),
@@ -1338,16 +1382,17 @@ pub fn root() -> DomainRef {
 
 /// Whether `list`, the domains there are, has room for one more below
 /// `parent`.
-fn has_room(list: &[DomainRef], parent: &Domain) -> bool {
+fn has_room(list: &[Listed], parent: &Domain) -> bool {
     if parent.depth < OWN_DEPTH {
         return list.len() < MAX_DOMAINS;
     }
-    let made = list.iter().filter(|domain| domain.depth > OWN_DEPTH).count();
-    let person_has_room = parent.persons().is_none_or(|person| {
-        let below = |domain: &&DomainRef| domain.depth > OWN_DEPTH && domain.is_within(person);
-        list.iter().filter(below).count() < MAX_BELOW_PERSON
-    });
-    made < MAX_DOMAINS - OWN_KEPT && person_has_room
+    let person = parent.persons().map(Domain::id);
+    let (mut made, mut persons) = (0, 0);
+    for listed in list.iter().filter(|listed| listed.deep) {
+        made += 1;
+        persons += usize::from(person.is_some() && listed.person == person);
+    }
+    made < MAX_DOMAINS - OWN_KEPT && persons < MAX_BELOW_PERSON
 }
 
 /// Makes a domain below `parent`, named by capability object `object` if
@@ -1365,29 +1410,58 @@ pub(crate) fn create(
         return Err(DomainError::InvalidArgument);
     }
     let domain = Arc::try_new_in(
-        new_domain(Name::new(name), Some(parent.clone()), parent.depth + 1, settings, object),
+        new_domain(Name::new(name), Some(parent.clone()), parent.depth + 1, settings),
         kmalloc(),
     )
     .map_err(|_| DomainError::NoMemory)?;
+    let listed = Listed::new(domain.clone(), object);
     let mut list = DOMAINS.lock_irq();
     let list = list.as_mut().filter(|list| has_room(list, parent)).ok_or(DomainError::NoMemory)?;
-    list.push_within_capacity(domain.clone()).map_err(|_| DomainError::NoMemory)?;
+    list.push_within_capacity(listed).map_err(|_| DomainError::NoMemory)?;
     Ok(domain)
 }
 
 /// The domain named by capability object `object`.
 pub(crate) fn by_object(object: ObjectId) -> Option<DomainRef> {
     let list = DOMAINS.lock_irq();
-    list.as_ref()?.iter().find(|d| d.object == Some(object)).cloned()
+    let listed = list.as_ref()?.iter().find(|listed| listed.object == Some(object))?;
+    Some(listed.domain.clone())
 }
 
-/// The capability store let go of `object`: the domain leaves the table.
-/// It lives on while threads in it or domains below it hold it.
+/// The capability store let go of `object`: the domain leaves the table,
+/// or stays until its last thread has left ([`emptied`]), so that a stop of
+/// a domain above it marks it and the out-of-memory policy finds it. A
+/// process without threads does not keep it there. It lives on while
+/// anything else holds it.
 pub(crate) fn released(object: ObjectId) {
     let removed = {
         let mut list = DOMAINS.lock_irq();
         let Some(list) = list.as_mut() else { return };
-        list.iter().position(|d| d.object == Some(object)).map(|index| list.swap_remove(index))
+        let named = |listed: &Listed| listed.object == Some(object);
+        let Some(index) = list.iter().position(named) else { return };
+        let listed = &mut list[index];
+        (listed.object, listed.unnamed) = (None, true);
+        if listed.domain.threads() > 0 {
+            return;
+        }
+        list.swap_remove(index)
+    };
+    drop(removed);
+}
+
+/// The last thread of `domain` has left: it leaves the table if no
+/// capability names it any more. Whichever of this and [`released`] locks
+/// the table second finds what the other did.
+pub(crate) fn emptied(domain: &DomainRef) {
+    let removed = {
+        let mut list = DOMAINS.lock_irq();
+        let Some(list) = list.as_mut() else { return };
+        let gone = |listed: &Listed| listed.unnamed && DomainRef::ptr_eq(&listed.domain, domain);
+        let Some(index) = list.iter().position(gone) else { return };
+        if domain.threads() > 0 {
+            return;
+        }
+        list.swap_remove(index)
     };
     drop(removed);
 }
@@ -1398,7 +1472,8 @@ pub(crate) fn remove(domain: &DomainRef) {
     let removed = {
         let mut list = DOMAINS.lock_irq();
         let Some(list) = list.as_mut() else { return };
-        list.iter().position(|d| DomainRef::ptr_eq(d, domain)).map(|index| list.swap_remove(index))
+        let found = list.iter().position(|listed| DomainRef::ptr_eq(&listed.domain, domain));
+        found.map(|index| list.swap_remove(index))
     };
     drop(removed);
 }
@@ -1407,8 +1482,8 @@ pub(crate) fn remove(domain: &DomainRef) {
 /// take locks or allocate.
 pub fn for_each(mut f: impl FnMut(&DomainRef)) {
     let list = DOMAINS.lock_irq();
-    for domain in list.iter().flatten() {
-        f(domain);
+    for listed in list.iter().flatten() {
+        f(&listed.domain);
     }
 }
 
@@ -1416,8 +1491,8 @@ pub fn for_each(mut f: impl FnMut(&DomainRef)) {
 /// `kdb`.
 pub fn try_for_each(mut f: impl FnMut(&DomainRef)) -> bool {
     let Some(list) = DOMAINS.try_lock_irq() else { return false };
-    for domain in list.iter().flatten() {
-        f(domain);
+    for listed in list.iter().flatten() {
+        f(&listed.domain);
     }
     true
 }

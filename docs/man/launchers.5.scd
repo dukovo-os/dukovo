@@ -89,9 +89,24 @@ file of the system's. No text may hold a control character.
 	such as _org.dukovo.atlas_, for one that AI clients may use. What it
 	offers them is in the image (*actionsd*(8)).
 
+*administrator* = [_"kind"_, ...]
+	Only in a system file: the kinds of an administrator's work that its
+	program may have *authd*(8) ask the person for, at most 8: _settings_,
+	settings of the whole computer, and _services_, which start and stop.
+	The kernel says which program asks, so none can pass for another, and
+	one with no such key is refused. The desktop starts its program in a
+	domain of its own, where no other program of the person's can signal it.
+
 *listed* = _true_ | _false_
 	Only in a system file: *false* for one the menus do not list, which
 	only what names it starts.
+
+*starts* = _true_ | _false_
+	Only in a system file, and *false* only with *listed* = _false_: for a
+	program that runs with the session by itself, which nobody starts by
+	its name. That is the desktop, _org.dukovo.desktop_ to AI clients.
+	*bundled*(8) reaches it for nobody: *windowd*(1) hands the connection to
+	*actionsd*(8).
 
 *opens* = [{ *types*, *role*, *related*, *schemes* }, ...]
 	Only in a system file: which files and links it opens, as
@@ -131,9 +146,11 @@ A file that does not read, or breaks a rule above, is passed over, and
 what reads the folder names it and says why. At most 64 files of at most
 32 KiB are read. A system file needs a *name* and a *summary*.
 
-The image has *atlas*(1) as _atlas_, *terminal*(1) as _terminal_, the
-manual as _help_, and, unlisted, the preview of *atlas*(1) as _preview_, which
-opens pictures, texts and archives, *nano*(1) as _nano_, which opens text, the
+The image has *atlas*(1) as _atlas_, *terminal*(1) as _terminal_,
+*text-editor*(1) as _text_, which opens text too, the manual as _help_,
+*monitor*(1) as _monitor_, and,
+unlisted, the preview of *atlas*(1) as _preview_, which opens pictures, texts and
+archives, *nano*(1) as _nano_, which opens text, the
 system's log as _logs_, the network cards as _network_, the disks as _disks_
 and what waits to be updated as _updates_. _atlas_ has the tasks _window_,
 _home_, _computer_, _trash_, _work_ and _empty-trash_, and three about the
