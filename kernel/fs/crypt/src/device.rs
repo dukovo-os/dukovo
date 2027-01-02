@@ -24,8 +24,8 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use radix_block::mem::{self, CachePage, KVec};
 use radix_block::{
-    BlockDevice, Cut, DeviceRef, Error, Health, Info, MAX_LOGICAL_BLOCK, Page, SECTOR, Segment,
-    SegmentMut, SelfTest, SelfTestState, Write, check, check_discard, check_frames,
+    BlockDevice, Cut, DeviceRef, Error, Health, Info, MAX_LOGICAL_BLOCK, PAGE_SIZE, Page, SECTOR,
+    Segment, SegmentMut, SelfTest, SelfTestState, Write, check, check_discard, check_frames,
 };
 use radix_sync::Mutex;
 
@@ -113,23 +113,32 @@ impl<'a> Plain<'a> {
         }
     }
 
-    /// Where part `index` goes in a page of its own.
+    /// Where part `index` goes in a page of its own: where it is in the
+    /// page it comes from, for some disks take a part that starts within a
+    /// page only as a request's first.
     fn place(self, index: usize) -> Range<usize> {
-        match self {
-            Plain::Pages(segments) => {
-                let Segment { offset, len, .. } = segments[index];
-                offset..offset + len
+        let (start, len) = match self {
+            Plain::Pages(segments) => (segments[index].offset, segments[index].len),
+            Plain::Lent(frames, _) => {
+                let (phys, len) = frames[index];
+                ((phys % PAGE_SIZE as u64) as usize, len as usize)
             }
-            Plain::Lent(frames, _) => 0..frames[index].1 as usize,
-        }
+        };
+        start..start + len
     }
 
-    /// Part `index`, which is encrypted into its place in `page`.
+    /// Part `index`, which is encrypted into its place in `page`. The rest
+    /// of the page is cleared: it holds what someone else left there, and the
+    /// disk can reach whole pages.
     fn piece<'b>(self, index: usize, page: &'b mut Page) -> Piece<'b>
     where
         'a: 'b,
     {
-        let to = &mut page.bytes_mut()[self.place(index)];
+        let place = self.place(index);
+        let (before, rest) = page.bytes_mut().split_at_mut(place.start);
+        let (to, after) = rest.split_at_mut(place.len());
+        before.fill(0);
+        after.fill(0);
         match self {
             Plain::Pages(segments) => {
                 Piece::of_page(segments[index].page, segments[index].offset, to)
@@ -286,15 +295,17 @@ impl Encrypted {
     /// so that the disk writes the first while the next are encrypted, as
     /// Linux's dm-crypt has them. The request was checked.
     fn put_lent(&self, sector: u64, frames: &[(u64, u32)], lent: Lent) -> Result<(), Error> {
+        let plain = Plain::Lent(frames, lent);
         let kept = frames.len().min(CUT.frames());
         let pages = spare_pages(kept);
         let places = mem::spare_vec(frames.len());
         let (Ok(mut pages), Ok(mut places)) = (pages, places) else {
-            return self.put_short(sector, Plain::Lent(frames, lent), false);
+            return self.put_short(sector, plain, false);
         };
-        for (&(_, len), page) in frames.iter().zip((0..kept).cycle()) {
+        for (index, &(_, len)) in frames.iter().enumerate() {
+            let start = plain.place(index).start as u64;
             // Room was made above.
-            let _ = places.push_within_capacity((pages[page].phys(), len));
+            let _ = places.push_within_capacity((pages[index % kept].phys() + start, len));
         }
         let mut at = sector;
         let mut fill = |part: Range<usize>| {
@@ -307,7 +318,9 @@ impl Encrypted {
     }
 
     /// As [`Encrypted::put`], with memory short: through the pages kept for
-    /// it, as many parts at a time.
+    /// it, as many parts at a time. The disk does not count a program's write
+    /// that goes this way, nor hold it to its domain's rates: held, it would
+    /// keep everyone else from these pages.
     #[cold]
     fn put_short(&self, sector: u64, plain: Plain<'_>, through: bool) -> Result<(), Error> {
         let mut pages = self.reserve.lock();

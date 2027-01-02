@@ -38,10 +38,10 @@ back and swapped out.
   writer at a time.
 - **A large write goes out as it is encrypted,** when a program makes it
   straight from its memory: 128 KiB at a time, and while the disk writes
-  one part the next is encrypted. At most four are on their way, and a part
-  takes the pages of the one four before it, so a mebibyte needs half of
-  one. The disk's driver keeps count of them: only it knows when the disk
-  is done with a page, also when it fails or sends one again
+  one part the next is encrypted. At most four are on their way, and the
+  next takes the pages of one that the disk is done with, so a mebibyte
+  needs half of one. The disk's driver keeps count of them: only it knows
+  when the disk is done with a page, also when it fails or sends one again
   (`BlockDevice::write_filled`).
 - **Reads are decrypted in place.**
 - **Discards pass only if the volume says so,** as they show which sectors

@@ -33,6 +33,10 @@ pub const CASE: Case = Case {
         "intel-iommu,intremap=on",
         "-global",
         "virtio-scsi-device.virtqueue_size=16",
+        "-global",
+        "virtio-scsi-pci.disable-legacy=on",
+        "-global",
+        "virtio-scsi-pci.iommu_platform=on",
     ],
     script: encrypted_writers,
     disks: DISKS,
@@ -44,15 +48,18 @@ pub const CASE: Case = Case {
 const SPAN_MIB: u64 = 32;
 const DATA_MIB: u64 = 16;
 
+/// Every second write starts within a page. On a volume of 4096-byte units
+/// it is copied first, so all disks but one have 512-byte units, which
+/// *encrypt* chooses for a volume that is not whole pages long.
 const DISKS: &[Disk] = &[
     Disk { errors: Some(bad_sector), ..encrypted_disk(Bus::Sata) },
     encrypted_disk(Bus::Nvme(0)),
-    encrypted_disk(Bus::Scsi(0)),
-    encrypted_disk(Bus::Virtio),
+    Disk { kib: (DATA_MIB + SPAN_MIB) * 1024, ..encrypted_disk(Bus::Scsi(0)) },
+    Disk { device: ",disable-legacy=on,iommu_platform=on", ..encrypted_disk(Bus::Virtio) },
 ];
 
 const fn encrypted_disk(bus: Bus) -> Disk {
-    Disk { kib: (DATA_MIB + SPAN_MIB) * 1024, ..raw_disk(bus, nothing_plain) }
+    Disk { kib: (DATA_MIB + SPAN_MIB) * 1024 + 1, ..raw_disk(bus, nothing_plain) }
 }
 
 /// The threads that write each disk, and how often each writes its MiBs.

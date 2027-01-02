@@ -317,15 +317,21 @@ impl BlockDevice for Late {
         cut: Cut,
         fill: &mut dyn FnMut(Range<usize>),
     ) -> Result<(), Error> {
-        let (mut next, mut at) = (0, sector);
+        // As NVMe disks take them: no gap between one frame and the next.
+        for (before, after) in frames.iter().zip(&frames[1..]) {
+            assert_eq!((before.0 + u64::from(before.1)) % 4096, 0);
+            assert_eq!(after.0 % 4096, 0);
+        }
+        let (mut next, mut at, mut failed) = (0, sector, false);
         let mut waiting = VecDeque::new();
         while next < frames.len() {
             if waiting.len() == cut.turns {
                 let (sector, part) = waiting.pop_front().unwrap();
                 take(&self.disk, sector, part);
             }
-            if self.filled.load(Ordering::Relaxed) == self.failing {
-                return Err(Error::Io);
+            failed = self.filled.load(Ordering::Relaxed) == self.failing;
+            if failed {
+                break;
             }
             let end = (next + cut.at_once.min(self.most)).min(frames.len());
             fill(next..end);
@@ -337,7 +343,7 @@ impl BlockDevice for Late {
         for (sector, part) in waiting {
             take(&self.disk, sector, part);
         }
-        Ok(())
+        if failed { Err(Error::Io) } else { Ok(()) }
     }
 }
 
@@ -358,27 +364,25 @@ fn large_writes_go_out_as_they_are_encrypted() {
         frames[count - 1].1 = 512;
         let wrote = device.write_frames(9, &frames);
         assert!(memory.iter().zip(plain.chunks(4096)).all(|(page, was)| page.bytes() == was));
-        wrote.map(|()| {
-            let sent = &plain[2048..4096 * (count - 1) + 512];
-            let places = (0..).step_by(4096 / 512);
-            places
-                .zip(sent.chunks(4096))
-                .all(|(at, part)| read(&device, 9 + at, part.len()) == part)
-        })
+        // And how much of it arrived, in pieces of 4 KiB.
+        let sent = plain[2048..4096 * (count - 1) + 512].chunks(4096);
+        let right = |&(at, part): &(u64, &[u8])| read(&device, 9 + 8 * at, part.len()) == part;
+        (wrote, (0..).zip(sent).take_while(right).count())
     };
     for (count, most) in [(256, 64), (256, 8), (200, 1), (129, 32), (128, 32), (3, 32)] {
         let disk = || Arc::new(RamDisk::new(4096, false));
         let filled = AtomicUsize::new(0);
         let late = Late { disk: disk(), most, failing: usize::MAX, filled };
-        assert_eq!(write(Arc::new(late), count), Ok(true), "{count} {most}");
-        assert_eq!(write(Arc::new(Reaching(disk())), count), Ok(true), "{count}");
+        let whole = (Ok(()), count - 1);
+        assert_eq!(write(Arc::new(late), count), whole, "{count} {most}");
+        assert_eq!(write(Arc::new(Reaching(disk())), count), whole, "{count}");
     }
     let disk = Arc::new(RamDisk::new(4096, false));
     let late = Arc::new(Late { disk, most: 32, failing: 5, filled: AtomicUsize::new(0) });
     let wrote = write(late.clone(), 256);
     // All of it goes out another way when another test makes memory short.
     let failed = late.filled.load(Ordering::Relaxed) == 5;
-    assert_eq!(wrote, if failed { Err(Error::Io) } else { Ok(true) });
+    assert_eq!(wrote, if failed { (Err(Error::Io), 5 * 32 - 1) } else { (Ok(()), 255) });
 }
 
 /// A device that is only read reads into lent memory, and writes nothing

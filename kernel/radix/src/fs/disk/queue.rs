@@ -418,8 +418,8 @@ impl Drop for Waiting<'_> {
 struct Sent {
     /// Its slot in the lane.
     slot: usize,
-    /// Its first buffer, and the first one after it.
-    next: usize,
+    /// Its first buffer, and the one after its last.
+    first: usize,
     end: usize,
     /// Its first sector.
     sector: u64,
@@ -1312,7 +1312,7 @@ impl<C: Controller> Disk<C> {
                     self.issue_if_room(lane, rank, &part, more)
                 };
                 match started {
-                    Ok(Some(slot)) => parts[issued] = Sent { slot, next, end, sector: at },
+                    Ok(Some(slot)) => parts[issued] = Sent { slot, first: next, end, sector: at },
                     Ok(None) => break,
                     Err(err) => {
                         result = Err(err);
@@ -1344,7 +1344,7 @@ impl<C: Controller> Disk<C> {
         for sent in parts.iter().rev() {
             let part = Request {
                 sector: sent.sector,
-                data: &request.data[sent.next..sent.end],
+                data: &request.data[sent.first..sent.end],
                 ..*request
             };
             let settled = self.settle(lane, rank, sent.slot, &part);
@@ -1366,7 +1366,7 @@ impl<C: Controller> Disk<C> {
         fill: &mut dyn FnMut(Range<usize>),
     ) -> Result<(), Error> {
         let (lane, rank) = (self.here(), running_rank());
-        // Both powers of two: every part is one request.
+        // Each part is one request; a power of two, as [`Cut`] says.
         let at_once = cut.at_once.min(1 << self.raw_segments.ilog2());
         let turns = cut.turns.min(PARTS);
         // The parts in flight, the oldest first.
@@ -1395,7 +1395,7 @@ impl<C: Controller> Disk<C> {
                 started = ended.and_then(|()| self.start_part(lane, rank, &part, true));
             }
             match started.and_then(|slot| slot.ok_or(Error::Io)) {
-                Ok(slot) => parts[in_flight] = Sent { slot, next, end, sector },
+                Ok(slot) => parts[in_flight] = Sent { slot, first: next, end, sector },
                 Err(err) => {
                     result = Err(err);
                     break;
@@ -1411,8 +1411,8 @@ impl<C: Controller> Disk<C> {
     /// Starts the filled `part` in `lane`, as [`Disk::issue`] does if it
     /// `waits` and else as [`Disk::issue_if_room`]. Behind an IOMMU it is
     /// mapped for the controller ([`Disk::reaching`]) from now, and not
-    /// before it was filled, until [`Disk::end_parts`]: its memory held what
-    /// someone else left there, and is filled again later.
+    /// before it was filled, until [`Disk::end_parts`]: the controller sees
+    /// neither what the memory held before nor how it is filled again.
     fn start_part(
         &self,
         lane: usize,
@@ -1443,7 +1443,7 @@ impl<C: Controller> Disk<C> {
     ) -> Result<(), Error> {
         let (Some(first), Some(last)) = (parts.first(), parts.last()) else { return Ok(()) };
         let result = self.settle_parts(lane, rank, request, parts);
-        self.unmap(&request.data[first.next..last.end]);
+        self.unmap(&request.data[first.first..last.end]);
         result
     }
 

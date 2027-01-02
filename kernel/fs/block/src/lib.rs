@@ -441,8 +441,9 @@ pub struct SelfTestState {
 /// ([`BlockDevice::write_filled`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cut {
-    /// How many frames are filled and sent together, a power of two: fewer
-    /// on a device whose requests take fewer, and at the write's end.
+    /// How many frames are filled and sent together: a power of two, and a
+    /// smaller one on a device whose requests take fewer, so that no part
+    /// crosses a multiple of it. What is left at the end may be fewer.
     pub at_once: usize,
     /// The most parts on their way at a time, at least one: once this many
     /// are, the device is done with the oldest before the next is filled.
