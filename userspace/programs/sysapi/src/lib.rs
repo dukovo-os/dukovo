@@ -45,6 +45,7 @@ pub mod alone;
 pub mod at_screen;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod cards;
+#[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod clock;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod deadline;
