@@ -7,4 +7,5 @@
 # `every_system_program_has_a_list`. A line goes as the program gets its list.
 sessiond = "Its screens are where a person signs in and unlocks, which no client may do for them."
 terminal = "A client that runs commands has a shell of its own, and what a person types and reads in theirs is not for it."
+unlock-root = "It asks for the passphrase of the system's disk before the system starts, when no client runs."
 windowd = "Its cards and its questions ask the person about a client, so no client may answer them."
