@@ -69,6 +69,14 @@ timeout and the flags each test needs.
 	microcode. *ob image --microcode* and *ob run --microcode* override it.
 	See *MICROCODE* in *dukovo-boot*(7).
 
+*image.comes_with* = "_path_"
+	A folder with the bundles that the system comes with: their list,
+	_comes-with.toml_ (*comes-with.toml*(5)), and each bundle's file,
+	_ID.dkv_. A relative _path_ is from the top of the repository. The
+	list goes into the system and the files onto the install stick and
+	the ISO. *ob* checks each file against its list. The default is empty: the
+	system comes with none.
+
 # RUN SECTION
 
 *[run]* describes the virtual machine *ob run* starts.
@@ -120,6 +128,7 @@ cmdline = ""
 
 [image]
 microcode = ""
+comes_with = ""
 
 [run]
 firmware = "uefi"
@@ -133,4 +142,4 @@ userspace-e1000 = true
 
 # SEE ALSO
 
-*ob*(1), *dukovo-boot*(7), *radix-debug*(7), *e1000d*(8)
+*ob*(1), *comes-with.toml*(5), *dukovo-boot*(7), *radix-debug*(7), *e1000d*(8)

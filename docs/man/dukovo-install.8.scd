@@ -222,7 +222,7 @@ An install then runs these steps, each printed as it starts:
   fails is not installed.
 . *Checking* the disk, or both disks of a mirror: each must be a whole
   disk, not the stick, and its layout must fit: the root big enough for
-  the system and a GiB more.
+  the system, the bundles that come with it and a GiB more.
 . *Shrinking Windows (C:) on* _disk_, for the layout next to Windows:
   *resize-ntfs*(8) checks Windows' volume, shrinks it by the space
   Dukovo takes, and checks it again. The volume stays marked to be
@@ -258,6 +258,11 @@ An install then runs these steps, each printed as it starts:
   _@system.a_, each checked against the signed list's size and SHA-256
   as it is written, so that a damaged stick stops the install instead
   of installing a damaged system. The slot is then made read-only.
+  The files of the bundles that come with the edition
+  (*comes-with.toml*(5)), from the stick's _bundles_ folder, are copied into
+  the new system's state, where *bundled*(8) checks and installs them at
+  its first start. One that is missing or cannot be read does not stop the
+  install: the log says so, and the new system gets it from its catalog.
 . *Writing the settings and accounts*: the host name, keyboard layout, time zone and
   network cards in _/system/settings_, and the accounts, the
   administrator's and the others', with their passwords' hashes, where
@@ -397,7 +402,7 @@ failed, and 2 for a usage error.
 
 # SEE ALSO
 
-*install-answers*(5), *system-release*(8), *rdisk*(8), *rgrub-setup*(8),
+*install-answers*(5), *comes-with.toml*(5), *system-release*(8), *rdisk*(8), *rgrub-setup*(8),
 *resize-ntfs*(8), *efiboot*(8), *device*(8), *balance*(8),
 *spark*(8), *consoled*(8), *serial*(8), *serial-console*(8), *dukovo-boot*(7),
 *keymap*(1),

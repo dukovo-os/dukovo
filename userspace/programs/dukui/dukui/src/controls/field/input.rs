@@ -40,21 +40,15 @@ use dukui_text::{Direction, Laid, Options, TextAlign, TextStyle};
 use super::super::look::text_options;
 use super::frame::free_before;
 use crate::keep::{ScrollPlace, TextPlace};
+use crate::widget::clicks::Clicks;
 use crate::widget::{Content, LayoutCx, TextInputState};
 
 pub(super) use draw::{Dress, Plain, cover};
-
-/// How long after a press a second one on the same place is a double
-/// click, in the microseconds of a pointer event's time.
-const MULTI_CLICK: u64 = 500_000;
 
 /// The most times the text above the view is laid out to find how tall it is.
 /// Each pass lays out some of the paragraphs of one view's height, and a few
 /// do.
 const PASSES_MOST: usize = 16;
-
-/// How far a second press may be from the first, in logical pixels.
-const MULTI_CLICK_REACH: f64 = 4.0;
 
 /// The most bytes of a paste a field takes: the size a text area's text
 /// goes up to (section 14.6), and far more than a line can be read at. A
@@ -109,27 +103,6 @@ thread_local! {
     /// How many paragraphs the control that laid out the most has laid
     /// out, for tests of the work a key does.
     pub(super) static LAID_OUT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-/// A run of presses on one place: a click, a double click, a triple click.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Clicks {
-    at: Point,
-    time: u64,
-    count: u8,
-}
-
-impl Clicks {
-    /// Counts the press at `at` at `time`: 1, 2 or 3, and then 1 again.
-    pub(crate) fn press(&mut self, at: Point, time: u64) -> u8 {
-        let near = (at.x - self.at.x).abs() <= MULTI_CLICK_REACH
-            && (at.y - self.at.y).abs() <= MULTI_CLICK_REACH;
-        let soon = time.saturating_sub(self.time) <= MULTI_CLICK;
-        self.count = if self.count > 0 && near && soon { self.count % 3 + 1 } else { 1 };
-        self.at = at;
-        self.time = time;
-        self.count
-    }
 }
 
 /// A line of the text in view, or a part of a long one, in the control.

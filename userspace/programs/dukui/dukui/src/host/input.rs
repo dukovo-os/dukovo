@@ -26,8 +26,7 @@ use dukui_platform::{
 use super::dock::Held;
 use super::guard::{self, By};
 use super::long_press::Resting;
-use super::{Common, WindowHost};
-use crate::Origin;
+use super::{Common, WindowHost, menus};
 use crate::command::Route;
 use crate::element::{Act, Node};
 use crate::layout::{Point, Vector};
@@ -38,6 +37,7 @@ use crate::widget::{
 };
 use crate::window::FirstClick;
 use crate::window_tree::NodeRef;
+use crate::{Origin, Standard};
 
 /// How many of the pointer's last places its next is foretold from: the
 /// last three give its speed and how that changes.
@@ -183,6 +183,14 @@ impl Pointer {
     /// it is over.
     pub(super) fn last_place(&self) -> Option<Point> {
         self.last.map(|(_, event)| Point::new(event.x, event.y))
+    }
+
+    /// Where it is in the window whose text has the size `text_size`, and
+    /// the modifiers held, while the primary button's press holds it there.
+    pub(super) fn pressed_place(&self, text_size: f64) -> Option<(Point, Modifiers)> {
+        let is_pressed = self.pressed.is_some() && self.held == [PointerButton::Primary];
+        let (_, event) = self.last.filter(|(over, _)| is_pressed && over.is_none())?;
+        Some((Point::new(event.x / text_size, event.y / text_size), event.modifiers))
     }
 
     /// The event of a mouse that goes on while the pointer is held at the
@@ -701,6 +709,19 @@ impl WindowHost {
                 self.tell_shower(app, path, act);
                 continue;
             }
+            let (path, act) = if act.route == Route::Standard {
+                match menus::offered_around(view, path, act) {
+                    Some((path, act)) => (path, act),
+                    None => {
+                        if let Some(standard) = Standard::from_id(act.command.id()) {
+                            self.choose_standard(standard);
+                        }
+                        continue;
+                    }
+                }
+            } else {
+                (path.as_slice(), act)
+            };
             if act.ask || act.command.attributes().confirm {
                 match app.runtime.address_of(self.root, view, path, act) {
                     Some(to) => {

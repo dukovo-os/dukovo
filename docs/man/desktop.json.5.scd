@@ -121,7 +121,8 @@ has a screen too, do not name it here.
 *taskbar.pinned*
 	The launchers that are always on the taskbar, in their order, 256 at
 	the most, each ID of 256 bytes at the most. A launcher written twice
-	counts once. *["atlas", "terminal", "settings"]* as built.
+	counts once. *["atlas", "terminal", "settings"]* as built, with the
+	launchers that *comes-with.toml*(5) pins after the first.
 
 *taskbar.edge*
 	The edge of the screen it lies along: *"bottom"*, *"top"*, *"left"* or
@@ -243,7 +244,8 @@ The menu that the Super button and the Super key open.
 
 *super_menu.pinned*
 	The launchers pinned in it, in their order, with the same bounds as
-	*taskbar.pinned*. *["atlas", "terminal", "settings", "help"]* as built.
+	*taskbar.pinned*. *["atlas", "terminal", "settings", "help"]* as built,
+	with the launchers that *comes-with.toml*(5) pins after the first.
 
 *super_menu.show_pinned*, *super_menu.show_recent*, *super_menu.show_all*
 	Whether it shows what is pinned, what was used last, and the list
@@ -589,4 +591,4 @@ _~/.config/desktop.json_
 # SEE ALSO
 
 *desktop*(1), *desktopd*(8), *launchers*(5), *windowd*(1),
-*windowd.json*(5), *windowd-theme*(5)
+*windowd.json*(5), *windowd-theme*(5), *comes-with.toml*(5)

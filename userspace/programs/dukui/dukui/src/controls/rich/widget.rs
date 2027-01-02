@@ -26,7 +26,6 @@ use super::remote::{AGAIN, LOAD, LOADING, NEVER, Offer, is_answered, may_pass, r
 use super::tips::Rest;
 use super::{Measure, RemotePictures, RichKind};
 use crate::access;
-use crate::controls::field::Clicks;
 use crate::controls::look::text_options;
 use crate::element::{Act, ElementKind, Node};
 use crate::image::ImageFailure;
@@ -35,6 +34,7 @@ use crate::layout::{Bar, TRACK};
 use crate::render::Painter;
 use crate::rich::{BlockId, BlockKind, RichText};
 use crate::standard::Standard;
+use crate::widget::clicks::Clicks;
 use crate::widget::{
     AccessCx, AnyWidget, Constraints, Event, EventCx, Focus, Handled, InSight, LayoutCx, PaintCx,
     PointerButton, PointerEvent, PointerPhase, ScrollDelta, UpdateCx,

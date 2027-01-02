@@ -8,6 +8,10 @@ use super::TestApp;
 use crate::notification::{Heard, LockScreen, NotificationKey, NotifyAt, Recurrence, Urgency};
 use crate::{Origin, Text};
 
+/// The token that comes with the person's press on a notification, by which
+/// the window server brings the app's window in front.
+pub(crate) const PRESS_TOKEN: &str = "press";
+
 /// Holds a notification the app posted, as it stands when asked for.
 #[derive(Clone, Debug)]
 pub struct PostedNotification {
@@ -196,7 +200,8 @@ impl TestApp {
             });
             posted.action_ids[at].clone()
         });
-        let answer = Heard::Answer { key: posted.wire, action, reply: None };
+        let activation = Some(PRESS_TOKEN.to_owned());
+        let answer = Heard::Answer { key: posted.wire, action, activation, reply: None };
         let taken = self.engine_mut().host.hear_notification(answer);
         assert!(taken, "pressing the notification \"{}\" sends nothing", posted.title);
         self.settle_work();
@@ -211,7 +216,8 @@ impl TestApp {
     pub fn reply_to_notification(&mut self, id: impl Into<NotificationKey>, text: &str) {
         let posted = self.shown_notification(&id.into());
         assert!(posted.reply.is_some(), "the notification \"{}\" takes no reply", posted.title);
-        let answer = Heard::Answer { key: posted.wire, action: None, reply: Some(text.to_owned()) };
+        let reply = Some(text.to_owned());
+        let answer = Heard::Answer { key: posted.wire, action: None, activation: None, reply };
         let taken = self.engine_mut().host.hear_notification(answer);
         assert!(taken, "the reply to \"{}\" sends nothing", posted.title);
         self.settle_work();

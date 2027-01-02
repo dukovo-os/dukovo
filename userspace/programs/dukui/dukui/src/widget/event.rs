@@ -109,6 +109,10 @@ pub enum Event {
     /// its own group. Only DukUI's own widgets show one.
     #[doc(hidden)]
     Own(OwnCommand),
+    /// Something came for the widget that it asked for. Only a web page's
+    /// view does.
+    #[doc(hidden)]
+    News,
 }
 
 /// What the person did in the list a widget shows over the window, as a
@@ -215,6 +219,7 @@ impl Event {
             | Event::Pad(_)
             | Event::PointerLock(_)
             | Event::Own(_)
+            | Event::News
             | Event::Focus(_) => None,
         }
     }
@@ -262,6 +267,7 @@ impl Event {
             | Event::Pad(_)
             | Event::PointerLock(_)
             | Event::Own(_)
+            | Event::News
             | Event::Focus(_) => self.clone(),
         }
     }

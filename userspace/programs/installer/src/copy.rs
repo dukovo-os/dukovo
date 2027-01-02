@@ -11,7 +11,7 @@ use std::io::{Read as _, Write as _};
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::Path;
 
-use ring::digest::{Context, SHA256};
+use ring::digest::{Context, SHA256, digest};
 use system_release::list::{Kind, Release, hex};
 use system_release::store::Store;
 
@@ -73,6 +73,28 @@ pub fn release(
         set_mode(directory, *mode)?;
     }
     Ok(copied)
+}
+
+/// The bytes of the file `path` of `release`, from the store in the repository
+/// `repo`. None if the release has no such file.
+///
+/// # Errors
+///
+/// If the file is missing from the store or is not what the list says.
+pub fn read(repo: &Path, release: &Release, path: &str) -> Result<Option<Vec<u8>>, String> {
+    let Some(entry) = release.files.iter().find(|entry| entry.path == path) else {
+        return Ok(None);
+    };
+    let (sha256, size) = entry.file().ok_or_else(|| format!("{path}: listed without its hash"))?;
+    let bytes = fs::read(Store::at(&repo.join("files")).path(sha256))
+        .map_err(|err| format!("{path}: reading it from the stick: {err}"))?;
+    if bytes.len() as u64 != size || hex(digest(&SHA256, &bytes).as_ref()) != sha256 {
+        return Err(format!(
+            "{path}: the stick's copy is not what the signed list says: the stick is damaged; \
+             write it again"
+        ));
+    }
+    Ok(Some(bytes))
 }
 
 /// Copies the file `from` to `to`, a new file, and checks that what was

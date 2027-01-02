@@ -48,8 +48,8 @@ pub const KEY_VARIABLE: &str = "OB_BUNDLE_KEY";
 const REQUIRES_OS: &str = "0.12";
 
 /// The lowest release that reads what a service needs and when it is
-/// ready (ADR 0470), and what an app offers AI clients (ADR 1044): a
-/// bundle that says so requires it.
+/// ready (ADR 0470), what an app offers AI clients (ADR 1044), and the
+/// fonts a bundle brings (ADR 1313): a bundle that says so requires it.
 const REQUIRES_OS_GRAPH: &str = "1.0";
 
 /// The keys of a bundle's service that only [`REQUIRES_OS_GRAPH`] reads.
@@ -326,6 +326,28 @@ pub struct TestBundle {
     pub posix: &'static str,
 }
 
+impl TestBundle {
+    /// One with nothing in it, for the fields that a test leaves empty.
+    pub const EMPTY: TestBundle = TestBundle {
+        id: "",
+        version: "",
+        script: "",
+        permissions: "{}",
+        services: "",
+        provides: "",
+        line: "",
+        add_ons: "",
+        feed: "",
+        uses: "",
+        posix: "",
+    };
+}
+
+/// The build key's public half, as `bundle key` prints one.
+pub fn build_key(ctx: &Ctx) -> Result<String> {
+    Ok(signing_key(ctx)?.public().encoded())
+}
+
 /// Packs `bundle` into out/test/bundles, signed by the build key, and
 /// gives its file.
 pub fn pack_test(ctx: &Ctx, bundle: &TestBundle) -> Result<PathBuf> {
@@ -553,8 +575,11 @@ pub fn manifest(port: &Port, version: &str) -> String {
         GRAPH_KEYS.iter().any(|key| service.contains_key(*key))
             || service.get("health").and_then(|health| health.get("command")).is_some()
     });
-    let newest =
-        graph || spec.actions.is_some() || spec.arguments_reach_data || !spec.launchers.is_empty();
+    let newest = graph
+        || spec.actions.is_some()
+        || spec.arguments_reach_data
+        || spec.fonts.is_some()
+        || !spec.launchers.is_empty();
     let requires_os = if newest { REQUIRES_OS_GRAPH } else { REQUIRES_OS };
     if let Some(icon) = &spec.icon {
         let _ = writeln!(o, "  \"icon\": {},", json(icon));
@@ -616,6 +641,9 @@ pub fn manifest(port: &Port, version: &str) -> String {
             spec.launchers.iter().map(|launcher| format!("    {}", table_json(launcher))).collect();
         let _ =
             write!(o, ",\n  \"entries\": {{ \"launchers\": [\n{}\n  ] }}", launchers.join(",\n"));
+    }
+    if let Some(folder) = &spec.fonts {
+        let _ = write!(o, ",\n  \"entries\": {{ \"fonts\": {{ \"folder\": {} }} }}", json(folder));
     }
     let _ = writeln!(o, "\n}}");
     o
@@ -1138,6 +1166,30 @@ mod tests {
         assert!(manifest.commands.is_empty());
         assert_eq!(manifest.programs.len(), 1);
         assert!(manifest.programs.get("linux-base").is_some());
+    }
+
+    /// The fonts' recipes: their manifests name the folder of the fonts, and
+    /// no program or command.
+    #[test]
+    fn a_bundle_of_fonts_names_its_folder_and_no_program() {
+        for name in ["fonts", "fonts-cjk"] {
+            let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ports").join(name);
+            let text = std::fs::read_to_string(dir.join("recipe.toml")).unwrap();
+            let recipe: Recipe = toml::from_str(&text).unwrap();
+            let port = Port {
+                recipe,
+                dir,
+                source: None,
+                extras: Vec::new(),
+                crates: Vec::new(),
+                modules: Vec::new(),
+            };
+            let text = manifest(&port, &port.recipe.version);
+            let manifest = dkv::signed::parse_manifest(text.as_bytes()).unwrap();
+            assert_eq!(manifest.id.0, format!("org.dukovo.{name}"));
+            assert_eq!(manifest.fonts(), Some("fonts"));
+            assert!(manifest.commands.is_empty() && manifest.programs.0.is_empty());
+        }
     }
 
     /// Valkey's recipe: its aliases are commands that run valkey-server

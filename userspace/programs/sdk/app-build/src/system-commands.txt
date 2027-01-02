@@ -348,6 +348,7 @@ share
 shred
 shuf
 shutdown
+sign-in-window
 sleep
 smb
 smbd

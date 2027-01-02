@@ -91,7 +91,7 @@ mod tests;
 mod waking;
 
 pub use chord::{Chord, Layout, Parsed, code_of, is_key};
-use pauses::Pauses;
+pub use pauses::Pauses;
 use waking::Waking;
 
 /// What the person has chosen, by the name that goes with the bundle's ID and

@@ -77,6 +77,7 @@ fn told(ask: &Ask, window: String, words: &dyn Fn(&Text) -> String) -> Choose {
     let how = match ask.mode {
         Mode::Open { many: false } => How::One,
         Mode::Open { many: true } => How::Many,
+        Mode::Folder if ask.reads => How::FolderToRead,
         Mode::Folder => How::Folder,
         Mode::Save => How::Save(ask.name.clone()),
     };
@@ -120,13 +121,14 @@ impl Runtime {
     }
 
     /// The window server is gone, and with it the names of windows that were
-    /// on their way: a chooser asks for its window's again.
+    /// on their way: a chooser and a sign-in ask for their window's again.
     pub(crate) fn names_are_gone(&mut self) {
         for away in self.choosers.away.values_mut() {
             if let Stage::Nameless { asked } = &mut away.stage {
                 *asked = false;
             }
         }
+        self.sign_in_name_is_gone();
     }
 
     /// The window server named `window`: `name`. The chooser that waits for

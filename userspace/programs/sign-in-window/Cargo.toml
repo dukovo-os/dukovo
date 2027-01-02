@@ -1,0 +1,31 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "sign-in-window"
+description = "The system's window in which a person signs in with another party's account for an app (sign-in-window(1))"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The window, the web page in it and the way to an engine of one's own.
+dukui = { path = "../dukui/dukui", features = ["shell"] }
+# The client of docd and names as people can read them.
+file-kit = { path = "../file-kit" }
+file-work = { path = "../file-work" }
+# What the app that asks is called.
+manifest = { path = "../manifest", features = ["bundle"] }
+sysapi = { path = "../sysapi" }
+
+[target.'cfg(target_os = "radix")'.dependencies]
+dukui-shared = { path = "../dukui/dukui-shared" }
+
+[dev-dependencies]
+dukui = { path = "../dukui/dukui", features = ["shell", "testing"] }
+file-work = { path = "../file-work", features = ["testing"] }
+
+[lints]
+workspace = true

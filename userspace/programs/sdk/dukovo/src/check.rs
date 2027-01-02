@@ -28,6 +28,7 @@ use app_build::facts::{self, Facts, Use};
 use app_build::project::{self, Defaults, Project, Wrong};
 use app_build::{Context, Error, Result, stage};
 use dkv::actions::{Severity, breaking_allowed};
+use manifest::bundle::WEB_PAGES;
 use serde_json::{Value, json};
 
 use crate::Env;
@@ -761,7 +762,10 @@ pub fn of_program(
     let mut findings = Vec::new();
     if let Some(program) = program {
         let facts = facts::read(program)?;
-        permissions(project, &facts, &sources(&project.folder)?, &mut findings);
+        let sources = sources(&project.folder)?;
+        permissions(project, &facts, &sources, &mut findings);
+        findings.extend(web_pages(project, &facts, &sources));
+        findings.extend(pages_left_out(project, &sources));
         recorded(project, &facts, &mut findings)?;
         if project.folder.join(dkv::actions::COMMANDS).is_dir() {
             let own = stage::own_sockets(&project.bundle.id, program)?;
@@ -838,6 +842,41 @@ fn permissions(project: &Project, facts: &Facts, sources: &[Source], findings: &
         }
         findings.push(finding);
     }
+}
+
+/// An app that shows web pages, whose `bundle.toml` does not say so: the system
+/// would start no web engine for it, and each page would be a failure.
+fn web_pages(project: &Project, facts: &Facts, sources: &[Source]) -> Option<Finding> {
+    let place = first_of(sources, &["WebPage::open("]);
+    let shows = if facts.named { facts.web_pages } else { place.is_some() };
+    let mut uses = project.bundle.uses.as_ref().and_then(Value::as_array).into_iter().flatten();
+    if !shows || uses.any(|used| used["interface"] == WEB_PAGES) {
+        return None;
+    }
+    let what = "the code shows web pages, and bundle.toml does not say so";
+    let mut finding = Finding::new(Level::Error, "web-pages", what).fixed_by(format!(
+        "Add this above the tables of bundle.toml, so that the system starts a web engine for \
+         the app:\nuses = [{{ interface = \"{WEB_PAGES}\", need = \"required\" }}]"
+    ));
+    if let Some(spot) = place {
+        finding = finding.found_at(spot);
+    }
+    Some(finding)
+}
+
+/// The folder that an app's own web pages are read from.
+const PAGES: &str = "web";
+
+/// The folder of an app's own pages, which `bundle.toml` does not have go into
+/// the bundle: each would be missing there.
+fn pages_left_out(project: &Project, sources: &[Source]) -> Option<Finding> {
+    let place = first_of(sources, &["WebSource::asset("])?;
+    if project.bundle.folders.iter().any(|folder| folder == PAGES) {
+        return None;
+    }
+    let what = format!("the code opens pages of the `{PAGES}` folder, which the bundle leaves out");
+    let fix = format!("Name it in bundle.toml:\n[files]\nfolders = [\"{PAGES}\"]");
+    Some(Finding::new(Level::Error, "web-folder", what).fixed_by(fix).found_at(place))
 }
 
 /// The commands folder of a project that is no app with a window. The bundle

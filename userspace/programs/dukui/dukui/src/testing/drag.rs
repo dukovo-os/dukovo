@@ -240,8 +240,18 @@ impl TestApp {
         let paths: Vec<std::path::PathBuf> =
             paths.iter().map(|path| path.as_ref().to_path_buf()).collect();
         let at = crate::layout::Point::new(x / text_size, y / text_size);
-        self.engine_mut().host.drop_files(at, &paths);
+        self.engine_mut().host.hold_files(at, &paths);
+        // A web page says only now whether it takes them.
         self.settle();
+        self.engine_mut().host.drop_held();
+        self.settle();
+    }
+
+    /// What another app can read of the drag that the window server carries.
+    #[cfg(test)]
+    pub(crate) fn dragged(&mut self) -> Option<ClipboardData> {
+        let out = self.engine_mut().host.platform_mut().dragged()?;
+        Some(ClipboardData::from_offer(&out.offer))
     }
 
     /// What is said under what is dragged, if anything is: the words of the

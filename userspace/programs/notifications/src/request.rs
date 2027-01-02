@@ -47,6 +47,10 @@ pub enum Request {
         /// The action's ID.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         action: Option<String>,
+        /// What the sender brings its window in front by
+        /// ([`Answer::activation`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        activation: Option<String>,
     },
     /// The desktop's: the person replied, and is done with it.
     Reply {
@@ -473,6 +477,10 @@ pub struct Answer {
     /// The ID of the action.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action: Option<String>,
+    /// An activation token (`xdg-activation-v1`) of the press, by which a
+    /// window of the sender's comes in front.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activation: Option<String>,
     /// What the person wrote, [`REPLY_MAX`] characters at most.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reply: Option<String>,

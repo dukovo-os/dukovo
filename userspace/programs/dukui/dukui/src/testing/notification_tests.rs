@@ -9,9 +9,11 @@ use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::time::{Duration, Instant};
 
+use dukui_platform::Claim;
 use notifications::Request;
 
 use super::TestApp;
+use super::notifications::PRESS_TOKEN;
 use crate::access::Role;
 use crate::element::Element;
 use crate::notification::{Outbox, line_taken};
@@ -305,6 +307,9 @@ fn a_press_runs_the_command_and_ends_the_notification() {
     assert_eq!(ran(), ["show"]);
     assert!(app.notifications().is_empty());
     assert_eq!(app.last_chain().map(|chain| chain.origin.clone()), Some(Origin::Person));
+    let engine = app.engine();
+    let claim = engine.host.platform().claim(engine.window());
+    assert_eq!(claim, Some(&Claim::Token(PRESS_TOKEN.to_owned())), "the window comes in front");
 
     app.click(Role::Button, "Post");
     app.press_notification("backup", None);

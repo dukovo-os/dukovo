@@ -153,6 +153,8 @@ app-details = App details
 # What the screen reader says as the details of an app come to show.
 details-of = { $app }, app details
 publisher = Publisher
+# The app that added this one, such as the browser a web app is of.
+added-by = Added by
 the-system = The system
 version = Version
 installed-for = Installed for

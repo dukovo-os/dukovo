@@ -10,6 +10,8 @@
 //! an empty row, or the row of a launcher whose file a person named `new`.
 //!
 //! When a program added here does not start, "Try it" says why.
+//!
+//! Under them stand those that the person's apps added, while there are any.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -28,13 +30,17 @@ use launchers::run::Command;
 use serde_json::{Value, json};
 use settings_file::desktop::{Item, PINS_MOST};
 
+mod by_apps;
+
+use by_apps::ByApps;
+
 use super::desktop::{ITEMS, icon_back, icon_of, put_icon};
 use super::{Group, Page};
 use crate::ai::Ai;
 use crate::change::Edit;
 use crate::key::Key::{self, Desktop};
 use crate::look::Ground;
-use crate::rows::{Row, note, own};
+use crate::rows::{Row, heading, note, own};
 use crate::store::{Store, StoreCommand};
 
 /// The most startup apps, as the desktop starts them.
@@ -89,7 +95,19 @@ fn rows() -> Vec<Row> {
             .words(t!("own-programs"))
             .words(t!("own-programs-words"))
             .ai(Ai::Never),
+        heading(t!("added-by-apps")).only_with(has_added),
+        note(t!("added-by-apps-note")).only_with(has_added),
+        own("added-by-apps", [], ByApps::new)
+            .words(t!("added-by-apps"))
+            .words(t!("added-by-apps-words"))
+            .ai(Ai::Never)
+            .only_with(has_added),
     ]
+}
+
+/// Whether an app of the person's added another to the menus.
+fn has_added(store: &Store) -> bool {
+    !store.added().is_empty()
 }
 
 /// `words` as a line that splits into them again.

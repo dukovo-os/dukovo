@@ -10,7 +10,12 @@
 //! ([`Started`]). Only among the launchers of its own bundle does an app
 //! choose, by the application ID of its window. Every other window is a
 //! program's, whose application ID proves nothing.
+//!
+//! A launcher that an app added (ADR 1408) has the windows that name it,
+//! with whatever the app was started: one process of a browser shows its
+//! own windows and those of each web app.
 
+use launchers::added::app_of;
 use launchers::{LIST_MAX, Launcher, System};
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -113,6 +118,17 @@ impl Launchers {
         Some(terminal.into_iter().chain(system.command(task)?).collect())
     }
 
+    /// What a person is told that the app of the bundle `bundle` is, as
+    /// [`told`](Launchers::told) has it, if the list has the app.
+    pub fn name_of(&self, bundle: &str) -> Option<String> {
+        self.told(&app_of(self.bundles.iter(), bundle)?.id)
+    }
+
+    /// Whether the list has a launcher of the bundle `bundle`.
+    fn knows(&self, bundle: &str) -> bool {
+        self.bundles.iter().any(|launcher| is_of(&launcher.id, bundle))
+    }
+
     /// The ID of the launcher of the bundle `bundle` that a window of the
     /// application ID `application` is of: the one of the same last part,
     /// or else the bundle's main one, or its first. A bundle whose
@@ -123,7 +139,8 @@ impl Launchers {
         let named = |name: &str| {
             own().find(|launcher| launcher.id.split_once('/').is_some_and(|(_, its)| its == name))
         };
-        let its = named(last).or_else(|| named(MAIN)).or_else(|| own().next());
+        let first = || own().find(|launcher| !launcher.added);
+        let its = named(last).or_else(|| named(MAIN)).or_else(first);
         its.map_or_else(|| format!("{bundle}/{MAIN}"), |launcher| launcher.id.clone())
     }
 }
@@ -157,9 +174,18 @@ impl Owners {
     fn of(&self, kind: &Kind, process: u64, application: String) -> Belongs {
         match kind {
             Kind::App(app) => {
-                let with = self.started.launcher_of_bundle(&app.id).map(str::to_owned);
-                let or = || self.launchers.of_bundle(&app.id, &application);
-                Belongs::Launcher(with.unwrap_or_else(or))
+                let named = self.launchers.of_bundle(&app.id, &application);
+                let is_added = |id: &str| self.launchers.get(id).is_some_and(|one| one.added);
+                if is_added(&named) {
+                    return Belongs::Launcher(named);
+                }
+                // One that is not listed while others of the app are is gone,
+                // as an added one that the person removed.
+                let is_one = |id: &str| self.launchers.get(id).is_some_and(|one| !one.added);
+                let listed = self.launchers.knows(&app.id);
+                let with = self.started.launcher_of_bundle(&app.id);
+                let with = with.filter(|id| !listed || is_one(id));
+                Belongs::Launcher(with.map_or(named, str::to_owned))
             }
             Kind::Own => match self.started.launcher_of(process) {
                 Some(launcher) => Belongs::Launcher(launcher.to_owned()),
@@ -307,6 +333,64 @@ mod tests {
         owners.started.add(90, "org.example.office/write", None);
         let whose = of(&owners, &app("org.example.office"), "org.example.office.main");
         assert_eq!(whose, its("org.example.office/write"));
+    }
+
+    #[test]
+    fn a_window_that_names_an_added_launcher_is_its_and_no_other_is() {
+        let (main, maps) = ("org.example.browser/main", "org.example.browser/maps");
+        let mut owners = Owners::default();
+        let added = Launcher { added: true, ..launcher(maps) };
+        owners.launchers.set_bundles(vec![added.clone(), launcher(main)]);
+        let browser = app("org.example.browser");
+        for started in [None, Some(main), Some(maps)] {
+            if let Some(started) = started {
+                owners.started.add(90, started, None);
+            }
+            let whose = |owners: &Owners, application: &str| of(owners, &browser, application);
+            assert_eq!(whose(&owners, "org.example.browser.maps"), its(maps), "{started:?}");
+            for other in ["", "org.example.browser", "org.example.browser.mail"] {
+                assert_eq!(whose(&owners, other), its(main), "{started:?} {other}");
+            }
+        }
+        // The browser runs on once the person removed the one it was started
+        // with, and its windows are its own.
+        owners.launchers.set_bundles(vec![launcher(main)]);
+        assert_eq!(of(&owners, &browser, "org.example.browser.maps"), its(main));
+        // Another app's is not its to name, and an added one stands for no
+        // other window of a bundle whose main one has another name.
+        let notes = of(&owners, &app("org.example.notes"), "org.example.browser.maps");
+        assert_eq!(notes, its("org.example.notes/main"));
+        owners.launchers.set_bundles(vec![added, launcher("org.example.browser/web")]);
+        assert_eq!(of(&owners, &browser, ""), its("org.example.browser/web"));
+    }
+
+    #[test]
+    fn an_app_is_called_as_in_the_menus_and_by_its_id_too_where_another_is_called_so() {
+        let called = |id: &str, name: &str| Launcher { name: name.to_owned(), ..launcher(id) };
+        let mut launchers = Launchers::default();
+        launchers.set_system(vec![System {
+            launcher: called("files", "Files"),
+            program: "/system/commands/atlas".to_owned(),
+            arguments: Vec::new(),
+            task_arguments: BTreeMap::new(),
+            pages: Vec::new(),
+            links: None,
+            app: None,
+            starts: true,
+            administrator: Vec::new(),
+        }]);
+        launchers.set_bundles(vec![
+            Launcher { added: true, ..called("org.example.browser/maps", "Maps") },
+            called("org.example.browser/main", "Browser"),
+            called("org.example.other/main", "f iles"),
+            called("org.example.write/main", "Write"),
+            called("org.example.letters/main", "WRITE"),
+        ]);
+        let named = |bundle: &str| launchers.name_of(bundle);
+        assert_eq!(named("org.example.browser").unwrap(), "Browser");
+        assert_eq!(named("org.example.other").unwrap(), "f iles (org.example.other)");
+        assert_eq!(named("org.example.write").unwrap(), "Write (org.example.write)");
+        assert_eq!(named("org.example.notes"), None);
     }
 
     #[test]

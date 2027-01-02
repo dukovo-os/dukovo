@@ -251,10 +251,6 @@ impl LayoutCx<'_> {
 
     /// The direction of this region, for a widget whose places in it are its
     /// own.
-    #[cfg_attr(
-        not(feature = "unstable-widget-api"),
-        expect(dead_code, reason = "a custom widget with places of its own reads it")
-    )]
     #[must_use]
     pub fn direction(&self) -> Direction {
         self.inherited.direction
@@ -263,10 +259,6 @@ impl LayoutCx<'_> {
     /// `text` in the person's language, for
     /// [`layout_text`](LayoutCx::layout_text): a widget is laid out again
     /// when the language or the formats change.
-    #[cfg_attr(
-        not(feature = "unstable-widget-api"),
-        expect(dead_code, reason = "a custom widget reads its words through it")
-    )]
     #[must_use]
     pub fn words(&self, text: &Text) -> String {
         self.pass.env.translations.format(text)
@@ -965,6 +957,25 @@ pub(crate) enum Effect {
         /// The title of the page shown, none when the stack shows none.
         title: Option<Text>,
     },
+    /// The window does with this key what it does with one that no widget
+    /// captures.
+    KeyBack(dukui_platform::KeyEvent),
+    /// The focus goes to the next stop, or to the one before.
+    LeaveFocus {
+        /// To the one before.
+        backward: bool,
+    },
+    /// A command from the widget in a chain that something else than the
+    /// person began.
+    SendAs(crate::Origin, Act),
+    /// Open the menu around the widget at this point of its.
+    OpenMenu(Point),
+    /// The page that the widget shows calls the app over the bridge.
+    PageCalls(crate::web::PageCall),
+    /// The person drags something out of the widget.
+    BeginDrag(crate::drag::Begun),
+    /// The target of the drag over the window answers something else now.
+    DragAsksAgain,
 }
 
 /// What a widget handling an event may do: send commands of `C`, the
@@ -1109,6 +1120,48 @@ impl<C> EventCx<'_, C> {
     /// Has the window carry out `effect` once the event is handled.
     pub(crate) fn effect(&mut self, effect: Effect) {
         self.effects.push(effect);
+    }
+
+    /// Has the window do with `key`, which the widget captured, what it does
+    /// with one that no widget captures.
+    pub(crate) fn give_back(&mut self, key: dukui_platform::KeyEvent) {
+        self.effects.push(Effect::KeyBack(key));
+    }
+
+    /// Moves the focus on from this widget as Tab does, or with `backward`
+    /// as Shift and Tab.
+    pub(crate) fn leave_focus(&mut self, backward: bool) {
+        self.effects.push(Effect::LeaveFocus { backward });
+    }
+
+    /// Sends `act` in a chain that `origin` began, and not the person.
+    pub(crate) fn send_as(&mut self, origin: crate::Origin, act: Act) {
+        self.effects.push(Effect::SendAs(origin, act));
+    }
+
+    /// Opens the menu that is around this widget at the point `at` of the
+    /// widget's, for one that knows only a while after the press that a menu
+    /// is wanted.
+    pub(crate) fn open_menu(&mut self, at: Point) {
+        self.effects.push(Effect::OpenMenu(at));
+    }
+
+    /// Has the person drag `drag` out of this widget, on which their press
+    /// is.
+    pub(crate) fn begin_drag(&mut self, drag: crate::drag::Begun) {
+        self.effects.push(Effect::BeginDrag(drag));
+    }
+
+    /// Has the drag that is over the window ask its target again, whose
+    /// answer changed by itself.
+    pub(crate) fn drag_asks_again(&mut self) {
+        self.effects.push(Effect::DragAsksAgain);
+    }
+
+    /// Has the component whose view shows this widget hear what its page
+    /// calls.
+    pub(crate) fn page_calls(&mut self, call: crate::web::PageCall) {
+        self.effects.push(Effect::PageCalls(call));
     }
 
     /// Has the window's view built again, as a change the view reads that

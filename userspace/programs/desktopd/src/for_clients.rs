@@ -816,7 +816,8 @@ impl Model for ForClients {
                 self.ask_notes(Request::Reply { id, text }, cx);
             }
             ClientCommand::PressNotificationButton { id, button } => {
-                self.ask_notes(Request::Press { id, action: Some(button) }, cx);
+                let press = Request::Press { id, action: Some(button), activation: None };
+                self.ask_notes(press, cx);
             }
             ClientCommand::ClearNotifications { ids } => {
                 self.ask_notes(Request::Clear { ids }, cx);

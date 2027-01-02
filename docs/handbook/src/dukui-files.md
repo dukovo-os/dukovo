@@ -23,7 +23,9 @@ send the answer back as a command. `None` means the person canceled.
 may still pick "All files". `FileRequest::save(name)` offers a name, and
 replacing a file is asked first. `.beside(&file)` begins in the folder of a
 file that the app has, and else a chooser begins where the person chose last.
-`FolderRequest::new()` gives the right to a folder.
+`FolderRequest::new()` gives the right to a folder and all that is in it. An app
+that changes nothing there asks with `.read_only()`: the chooser tells the person
+so, and the app gets no more.
 
 A chooser does not open for a command that a client or a web page began: the
 answer is `None` at once.

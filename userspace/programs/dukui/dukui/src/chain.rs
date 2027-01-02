@@ -61,11 +61,7 @@ pub use record::DialogKind;
 pub(crate) use record::WorkOf;
 use saved::ANOTHER_PROGRAM;
 pub(crate) use saved::{SavedMark, saved_marks, window_marks};
-#[cfg(test)]
-pub(crate) use terms::Stricter;
-#[cfg(feature = "testing")]
-pub(crate) use terms::stricter;
-pub(crate) use terms::{Refusal, Terms, guarded};
+pub(crate) use terms::{Refusal, Stricter, Terms, guarded, stricter};
 
 /// How many marks one key or model keeps of the same command's changes
 /// for the same client and first command: past it, the last one stands
@@ -111,6 +107,8 @@ pub(crate) struct Chain {
     returns: Option<Returns>,
     /// The client's call that began it, when one did.
     call: Option<ClientCall>,
+    /// Whether a page's call over the bridge began it.
+    bridge: bool,
     /// Where it notes what the service's log is told.
     notes: Arc<Notes>,
     state: Mutex<Reached>,
@@ -136,6 +134,9 @@ struct Reached {
     /// going apart: on the answers those were given it reaches nothing
     /// stricter.
     asked: Vec<Terms>,
+    /// Until the person said yes to a page's call: what they are asked about
+    /// in it, which the chain does not reach before.
+    unasked: Option<Stricter>,
     /// None once a test alone keeps the chain.
     life: Option<Life>,
 }
@@ -166,6 +167,14 @@ impl Reached {
 }
 
 impl Chain {
+    /// The chain that the page at `origin` begins with `command` over the
+    /// bridge. The person is asked about each such command that is marked.
+    pub(crate) fn bridged(origin: Origin, command: &dyn AnyCommand) -> Chain {
+        let chain = Chain { bridge: true, ..Chain::begun(origin, command) };
+        chain.reached().unasked = stricter(&Terms::plain(), &chain.terms);
+        chain
+    }
+
     /// A chain begun by `origin` with a command of `attributes` whose ID is
     /// `first`.
     pub(crate) fn new(origin: Origin, first: &'static str, attributes: &Attributes) -> Chain {
@@ -177,6 +186,7 @@ impl Chain {
             terms: Terms::of_attributes(attributes),
             returns: attributes.returns,
             call: None,
+            bridge: false,
             notes: Notes::of_app(),
             state: Mutex::new(Reached { life: Some(Life::of(id)), ..Reached::default() }),
             #[cfg(feature = "testing")]
@@ -213,6 +223,17 @@ impl Chain {
     /// going apart is no part of the call.
     pub(crate) fn call(&self) -> Option<&ClientCall> {
         self.call.as_ref()
+    }
+
+    /// Whether somebody outside of the app waits to hear how the chain ends:
+    /// a client, or a page that called over the bridge.
+    pub(crate) fn is_waited_for(&self) -> bool {
+        self.call.is_some() || self.bridge
+    }
+
+    /// The person said yes to the chain's first command.
+    pub(crate) fn was_asked(&self) {
+        self.reached().unasked = None;
     }
 
     /// The chain `cx.run_apart` begins in this one with `then`, asked for
@@ -410,7 +431,8 @@ impl Chain {
     /// for the identifiers, which the mark it carries holds back.
     pub(crate) fn refusal(&self, terms: &Terms) -> Option<Refusal> {
         if self.is_outside() {
-            return self.terms.refusal(terms);
+            let unasked = self.reached().unasked;
+            return self.terms.refusal(terms).or(unasked.map(Refusal::Stricter));
         }
         self.reached().asked.iter().find_map(|asked| asked.refusal_apart(terms))
     }

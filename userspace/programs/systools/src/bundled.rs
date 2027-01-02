@@ -136,6 +136,10 @@ const NAME_SHOWN: usize = 40;
 /// starts, and then how often (ADR 0384).
 const AUTOMATIC_FIRST: Duration = Duration::from_mins(10);
 const AUTOMATIC_EVERY: Duration = Duration::from_hours(24);
+/// When bundled first fetches what comes with the system and is not there,
+/// after it starts, and then how often until it has it.
+const FETCH_FIRST: Duration = Duration::from_mins(2);
+const FETCH_EVERY: Duration = Duration::from_hours(1);
 /// The most events `bundle history` shows.
 const HISTORY_SHOWN: usize = 200;
 
@@ -145,11 +149,13 @@ macro_rules! audit {
 }
 
 // After `audit`, which app_data says its moves with.
+mod added;
 mod adds;
 mod app_data;
 mod asks;
 mod at_use;
 mod clear;
+mod comes_with;
 pub(crate) mod develop;
 mod fonts;
 mod menus;
@@ -231,10 +237,14 @@ struct Shared {
     data: Store,
     /// What people chose to open their files (ADR 0760).
     openers: openers::Kept,
+    /// The launchers that people's apps added.
+    added: added::Added,
     /// The runs that wait for the person's answer before they reach it.
     asks: Asks,
     /// The programs of the system that AI clients use (ADR 1266).
     programs: programs::Programs,
+    /// The bundles that come with the system (ADR 1407).
+    comes_with: comes_with::List,
     /// The window servers that ask people what apps may (ADR 1270).
     links: at_use::Links,
     /// When people last opened and used what.
@@ -301,9 +311,19 @@ impl Shared {
             asks: Asks::default(),
             programs: programs::Programs::default(),
             openers: openers::Kept::default(),
+            added: added::Added::default(),
+            comes_with: comes_with::List::default(),
             links: at_use::Links::default(),
             uses: at_use::AllUses::default(),
         }
+    }
+
+    /// What `uid` said of the permissions of `app`, and what the system gives
+    /// one that comes with it where they said nothing.
+    fn said(&self, uid: u32, app: &Installed) -> Vec<Grant> {
+        let mut said = self.grants().of(uid, &app.id, &app.key);
+        self.comes_with.add_to(&mut said, app);
+        said
     }
 
     fn lock(&self) -> MutexGuard<'_, Registry> {
@@ -417,7 +437,10 @@ fn forget_person(shared: &Shared, asker: u32, uid: u32) -> Result<String, String
     shared.uses.forget_person(uid);
     went_out::forget_person(uid);
     at_use::changed(shared, uid, None);
-    developed.and(saved).and(shared.openers.forget_person(uid))?;
+    developed
+        .and(saved)
+        .and(shared.openers.forget_person(uid))
+        .and(shared.added.forget_person(uid))?;
     audit!("forgot the {forgotten} grants of user {uid}, as authd asked");
     Ok(format!("forgot the {forgotten} grants of user {uid}"))
 }
@@ -646,6 +669,9 @@ struct How<'a> {
     only: Option<&'a str>,
     /// The file is the asker's, who can write to it all the while.
     handed: bool,
+    /// It comes with the system (ADR 1407): a file that no catalog gave is
+    /// one that the system lists by its ID and key.
+    comes_with: bool,
 }
 
 impl How<'_> {
@@ -886,10 +912,14 @@ fn rebind_grants(
             Trust::Takes { .. } => choices.forget_key(id, &old.key),
             _ => choices.move_key(id, &old.key, key),
         });
+        let kept = match trust {
+            Trust::Takes { .. } => kept.and(shared.added.forget_app(uid, id)),
+            _ => kept,
+        };
         // The app is installed, and opens what it opened once it is chosen
         // again.
         if let Err(why) = kept {
-            eprintln!("bundled: what {id} was chosen to open: {why}");
+            eprintln!("bundled: what {id} was chosen to open, and what it added: {why}");
         }
     }
     Ok(())
@@ -1038,6 +1068,12 @@ fn install_in(
     if let Some(why) = withdrawn {
         stop(&how, &mut refused, why)?;
     }
+    let system = if how.comes_with && how.from.is_none() {
+        let catalog = shared.comes_with.catalog(&id, &checked.key);
+        Some(catalog.ok_or("it is not signed by the key that the system lists for it")?)
+    } else {
+        None
+    };
     let claim = registry::Claim {
         id: &id,
         key: &checked.key,
@@ -1045,6 +1081,7 @@ fn install_in(
         owners: &owners,
         links: &links,
         signed_at: checked.signed_at(),
+        system,
     };
     if let Some(from) = how.from
         && listed.first().map(String::as_str) != Some(from)
@@ -1285,6 +1322,7 @@ fn install_in(
     rebind_grants(shared, &trust, &id, &rebound, &checked.key)?;
     let why = match &trust {
         Trust::Catalog { name, .. } => format!("from catalog {name}"),
+        Trust::System { .. } => "which the system lists as coming with it".into(),
         Trust::Developer => "their developer key".into(),
         Trust::Bound { .. } | Trust::BoundForEveryone { .. } => "its key".into(),
         Trust::Unknown => "a key this computer did not know".into(),
@@ -1298,6 +1336,7 @@ fn install_in(
     };
     let asked_by = match how.tonight {
         Some(by) => format!("bundled, as asked by {} for tonight", whom(Place::User(by))),
+        None if how.comes_with => "as it comes with the system, bundled".into(),
         None if how.automatic => "updating by itself, bundled".into(),
         None => whom(Place::User(asker)),
     };
@@ -1312,6 +1351,7 @@ fn install_in(
         checked.key.encoded()
     );
     let source = match trust.catalog() {
+        _ if how.comes_with => "with the system".into(),
         Some(name) => format!("from catalog {name}"),
         None if how.feed => "from its feed".into(),
         None => "from a file".into(),
@@ -2612,7 +2652,7 @@ fn send_found(
     installed: &Installed,
 ) -> Result<String, String> {
     connection.send(&Answer::Found(found)).map_err(|e| format!("{e}"))?;
-    send_grants(shared, connection, asker, &installed.id, &installed.key)?;
+    send_grants(shared, connection, asker, installed)?;
     Ok(format!("{} {}", installed.id, installed.version))
 }
 
@@ -2677,16 +2717,14 @@ fn is_named(registry: &Registry, uid: u32, id: &str) -> bool {
     known && registry.name_of(base_id(id)).is_some()
 }
 
-/// Sends what `asker` said of app `id`'s permissions, signed by `key`.
+/// Sends what `asker` said of the permissions of `app`.
 fn send_grants(
     shared: &Shared,
     connection: &mut Connection,
     asker: u32,
-    id: &str,
-    key: &PublicKey,
+    app: &Installed,
 ) -> Result<(), String> {
-    let said = shared.grants().of(asker, id, key);
-    for grant in said {
+    for grant in shared.said(asker, app) {
         connection.send(&Answer::Granted(grant)).map_err(|e| format!("{e}"))?;
     }
     Ok(())
@@ -2969,7 +3007,7 @@ fn info(
         _ => None,
     };
     if json {
-        let said = shared.grants().of(asker, id, &installed.key);
+        let said = shared.said(asker, &installed);
         let started = started_services(&manifest, installed.place);
         let used_by = used_by(shared, &manifest, installed.place);
         let installation = sheet::Installation {
@@ -2991,7 +3029,7 @@ fn info(
         return Ok("its facts".into());
     }
     connection.send(&Answer::Sheet(sheet::write(&facts))).map_err(|e| format!("{e}"))?;
-    send_grants(shared, connection, asker, id, &installed.key)?;
+    send_grants(shared, connection, asker, &installed)?;
     if let Some(withdrawn) = &withdrawn {
         connection.send(&Answer::Note(withdrawn.line(id))).map_err(|e| format!("{e}"))?;
     }
@@ -3108,6 +3146,9 @@ fn remove(
         }
         return Err(format!("{id} is not installed"));
     };
+    if everyone && shared.comes_with.stays(id, &installed.key) {
+        return Err(format!("{id} is a part of Dukovo that other apps need: it is not removed"));
+    }
     let (places, path) = open_place(place)?;
     // Its services stop before their program goes (ADR 0385).
     let services =
@@ -3138,6 +3179,7 @@ fn remove(
         clear_tmp(uid, &named);
         shared.uses.forget(uid, id);
         shared.openers.change(|who| who == uid, false, |choices| choices.forget(id))?;
+        shared.added.forget_app(Some(uid), id)?;
     }
     audit!(
         "{} removed {id} {} for {}{data}",
@@ -3708,7 +3750,7 @@ fn ask(
     let asked = grants::words(&request);
     // Another run may have asked meanwhile: what it was answered holds,
     // if it was all of this or none of it.
-    let before = shared.grants().of(asker, id, &installed.key);
+    let before = shared.said(asker, &installed);
     let held =
         before.iter().find(|g| g.permission == permission && grants::covers(&g.asked, &asked));
     match held {
@@ -5366,6 +5408,9 @@ fn data_size_of(id: &str) -> Option<sizes::DataSize> {
 /// when a read of a catalog or feed learns a new one, and daily.
 fn updater(shared: &Shared) {
     let mut next = Instant::now() + AUTOMATIC_FIRST;
+    // What came with the installation, before anything else: people may be
+    // about to sign in.
+    let mut fetch_at = comes_with::install_due(shared, false).then(|| Instant::now() + FETCH_FIRST);
     loop {
         let window_at = waiting_nap().map(|nap| Instant::now() + nap);
         let mut is_daily = false;
@@ -5393,10 +5438,10 @@ fn updater(shared: &Shared) {
                     is_daily = true;
                     break;
                 }
-                if window_at.is_some_and(|due| at >= due) {
+                if window_at.is_some_and(|due| at >= due) || fetch_at.is_some_and(|due| at >= due) {
                     break;
                 }
-                let until = window_at.map_or(next, |due| due.min(next));
+                let until = [window_at, fetch_at].into_iter().flatten().fold(next, Instant::min);
                 wake = signal
                     .wait_timeout(wake, until - at)
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -5406,6 +5451,9 @@ fn updater(shared: &Shared) {
         if withdrawals {
             act_on_withdrawals(shared);
             continue;
+        }
+        if fetch_at.is_some_and(|due| Instant::now() >= due) {
+            fetch_at = comes_with::install_due(shared, true).then(|| Instant::now() + FETCH_EVERY);
         }
         if is_daily {
             next = Instant::now() + AUTOMATIC_EVERY;
@@ -5577,6 +5625,7 @@ fn install_tonight(shared: &Shared, want: &tonight::Want) {
         facts: false,
         only: None,
         handed: false,
+        comes_with: false,
     };
     let result = File::open(&file)
         .map_err(|e| format!("{}: {e}", file.display()))
@@ -5690,6 +5739,7 @@ fn tonight_ask(
                 facts: false,
                 only: None,
                 handed: false,
+                comes_with: false,
             };
             let result = File::open(file).map_err(|e| format!("{}: {e}", file.display())).and_then(
                 |archive| install(shared, Some(&mut *connection), 0, &archive, true, how),
@@ -5859,6 +5909,7 @@ fn forget(shared: &Shared, asker: u32, id: &str, everyone: bool) -> Result<Strin
     drop(grants);
     let theirs = |who: u32| uid.is_none_or(|uid| uid == who);
     shared.openers.change(theirs, uid.is_none(), |choices| choices.forget_key(id, &key.key))?;
+    shared.added.forget_app(uid, id)?;
     let since = util::time_text(i64::try_from(key.since).unwrap_or(i64::MAX), "%Y-%m-%d", true);
     let from = catalog.map_or_else(String::new, |c| format!(" and catalog {}", c.catalog));
     audit!("{id} unbound for {} from key {}{from}", whom(place), key.key.encoded());
@@ -6272,6 +6323,12 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) -> Option<Lasts> {
             }
             _ => Err("running an app from a folder comes with the folder, and nothing else".into()),
         },
+        Ok(Request::LauncherAdd { id, name, summary }) => match fds.pop() {
+            Some(fd) if fds.is_empty() => {
+                added::add(shared, asker, &id, (&name, &summary), &File::from(fd))
+            }
+            _ => Err("adding a launcher comes with its picture, and nothing else".into()),
+        },
         Ok(Request::Started { id, uid, how, by }) => {
             let stream = (&connection.stream, &rest[..]);
             let run = |tree| runs::started(shared, asker, (uid, &id, how, by), &tree, stream);
@@ -6288,9 +6345,7 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) -> Option<Lasts> {
                 Err(why) => Err(why),
             }
         }
-        Ok(_) if !fds.is_empty() => {
-            Err("only an install request, adding a catalog and a run come with a file".into())
-        }
+        Ok(_) if !fds.is_empty() => Err("this request comes with no file".into()),
         Ok(Request::DevelopKeys) => develop::keys(shared, &mut connection, asker),
         Ok(Request::DevelopKeyAdd { key, from }) => {
             develop::add_key(shared, &connection, asker, key, &from)
@@ -6399,6 +6454,8 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) -> Option<Lasts> {
                 Err(why) => Err(why),
             }
         }
+        Ok(Request::LauncherRemove { id }) => added::remove(shared, asker, &id),
+        Ok(Request::LauncherTold { id }) => added::told(shared, asker, &id),
         Ok(Request::Openers { of, at }) => match openers::list(shared, asker, of.as_ref(), at) {
             Ok(lines) => {
                 let _ = connection.stream.write_all(&lines);
@@ -6726,6 +6783,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     }
     let grants = read_grants()?;
     let openers = openers::Kept::read()?;
+    let added = added::Added::read()?;
     if let Ok(dir) = Dir::open(EVERYONE) {
         tidy(&dir);
     }
@@ -6805,6 +6863,8 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         asks: Asks::default(),
         programs: programs::Programs::default(),
         openers,
+        added,
+        comes_with: comes_with::List::read(),
         links: at_use::Links::default(),
         uses: at_use::AllUses::default(),
     });

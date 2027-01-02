@@ -5,6 +5,7 @@
 
 mod apps;
 mod chance;
+mod sign_ins;
 mod versions;
 
 use std::collections::BTreeMap;

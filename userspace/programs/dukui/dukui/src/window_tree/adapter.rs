@@ -398,6 +398,11 @@ impl Adapter {
     /// without the nodes within it.
     fn kit_node(&mut self, node: &AccessNode, env: &Env) -> accesskit::Node {
         let written = &node.node;
+        if let Some(grafted) = written.grafted() {
+            let mut kit = accesskit::Node::clone(grafted);
+            kit.set_bounds(kit_rect(node.bounds));
+            return kit;
+        }
         // `describe` gives only nodes with a role.
         let role = written.role().unwrap_or(Role::Group);
         let kind = match role {
@@ -506,6 +511,11 @@ impl Adapter {
     pub(crate) fn takes(&self, node: NodeId, action: &Action) -> bool {
         matches!(action, Action::Focus)
             || self.sent.get(&node).is_some_and(|sent| sent.supports_action(kit_action(action)))
+    }
+
+    /// Whether the node `node` holds a number, by which it is set.
+    pub(crate) fn is_numeric(&self, node: NodeId) -> bool {
+        self.sent.get(&node).is_some_and(|sent| sent.numeric_value().is_some())
     }
 
     /// The ID of the command the custom action `number` of the node `node`
@@ -777,7 +787,7 @@ fn kit_action(action: &Action) -> Asks {
         Action::Decrement => Asks::Decrement,
         Action::Focus => Asks::Focus,
         Action::ScrollIntoView => Asks::ScrollIntoView,
-        Action::SetValue(_) => Asks::SetValue,
+        Action::SetValue(_) | Action::SetText(_) => Asks::SetValue,
         Action::SetSelection(_) => Asks::SetTextSelection,
         Action::ShowMenu => Asks::ShowContextMenu,
         Action::Expand => Asks::Expand,

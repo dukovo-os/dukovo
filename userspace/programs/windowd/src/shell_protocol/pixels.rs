@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The pixels of a picture that desktopd hands over in a memory file.
+//! The pixels of a picture that desktopd, or an app that adds a launcher,
+//! hands over in a memory file.
 //!
 //! The file is sealed against every change and as long as the picture, or
-//! desktopd is ended for it. It is never mapped: the pixels are read into a
+//! the program is ended for it. It is never mapped: the pixels are read into a
 //! buffer of windowd's own, once it is known that the picture is wanted and
 //! how large it may be.
 
@@ -26,7 +27,7 @@ const BAD: Fault =
 
 /// A picture in a file that has all of it and stays as it is.
 #[derive(Debug)]
-pub(super) struct InFile {
+pub struct InFile {
     file: File,
     /// The bytes of a row's pixels, those from a row to the next, and how
     /// many rows there are.

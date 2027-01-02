@@ -23,7 +23,7 @@ uses = ["link.open"]
 description = "Saves the list."
 
 [internal.signed-in]
-args = [{ name = "value", type = "result", of = "string" }]
+args = [{ name = "value", type = "result", of = "secret" }]
 value = "value"
 
 [internal.shared]

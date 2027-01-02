@@ -29,6 +29,7 @@ use notifications::{
 use serde_json::{Value, json};
 use settings_file::before::Kept;
 
+mod added;
 mod ai_assistants;
 mod defaults;
 mod documents;

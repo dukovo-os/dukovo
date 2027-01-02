@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::plan::{Moment, Seen};
 use crate::said::{Group, Why};
+use crate::sign_in::{SignIn, Signing};
 use crate::versions::{Draft, Drafted, Kept, NoVersions, Version, Versions, VersionsUse};
 use crate::write::{Check, Hash, Mistake, NoSave, Saving};
 
@@ -48,6 +49,10 @@ pub enum Ask {
     /// Answered with [`Answer::Handed`], without a row if they chose none.
     /// Closing the request closes the window.
     Choose(Choose),
+    /// The person signs in with another party's account, in a window attached
+    /// to the one that asks. Answered with [`Answer::SignedIn`]. Closing the
+    /// request closes the window.
+    SignIn(SignIn),
     /// Gives a ticket for files, for the program that a drop or a paste
     /// went to: answered with [`Answer::Ticket`].
     Offer(Offer),
@@ -320,7 +325,7 @@ pub enum Manage {
         files: Vec<String>,
     },
     /// The desktop is there, and starts what is asked for: an
-    /// [`Answer::Start`], [`Answer::Chooser`] or [`Answer::Show`] for each,
+    /// [`Answer::Start`], [`Answer::Chooser`], [`Answer::SignIn`] or [`Answer::Show`] for each,
     /// until the request is closed, and [`Answer::Recents`] as after [`Manage::Recents`]. The
     /// last program that asked this is the desktop.
     Desktop,
@@ -342,6 +347,21 @@ pub enum Manage {
     Choosing {
         /// Its number.
         chooser: u64,
+    },
+    /// The window of the sign-in with this number, which the desktop started,
+    /// is there: answered with [`Answer::Signing`]. The person did not sign
+    /// in if the request is closed before [`Manage::SignedIn`].
+    Signing {
+        /// Its number.
+        sign_in: u64,
+    },
+    /// The other party sent the person back to the app, at this address:
+    /// answered with [`Answer::Ok`] once the app was told.
+    SignedIn {
+        /// The sign-in.
+        sign_in: u64,
+        /// The address: the app's callback, with what was added to it.
+        address: String,
     },
     /// What goes along with files that are chosen in it, as the subtitles of
     /// a film do: answered with [`Answer::Along`].
@@ -467,8 +487,8 @@ pub enum Closes {
     Close,
 }
 
-/// What [`Ask::Choose`], [`Ask::Offer`], [`Ask::Take`] and [`Ask::Again`]
-/// are answered with: that part of [`Answer`].
+/// What [`Ask::Choose`], [`Ask::SignIn`], [`Ask::Offer`], [`Ask::Take`] and
+/// [`Ask::Again`] are answered with: that part of [`Answer`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Reply {
@@ -478,6 +498,8 @@ pub enum Reply {
     Handed(Group<Handed>),
     /// As [`Answer::Ticket`].
     Ticket(String),
+    /// As [`Answer::SignedIn`].
+    SignedIn(Option<String>),
 }
 
 /// What the questions about an app's documents are answered with, from
@@ -540,7 +562,7 @@ impl Beside for Reply {
     fn beside(&self) -> usize {
         match self {
             Reply::Handed(files) => files.descriptors(),
-            Reply::Refused(_) | Reply::Ticket(_) => 0,
+            Reply::Refused(_) | Reply::Ticket(_) | Reply::SignedIn(_) => 0,
         }
     }
 }
@@ -583,8 +605,9 @@ pub struct Choose {
     /// The window that asks, by the name that the window server gave it for
     /// other programs (`xdg_foreign`).
     pub window: String,
-    /// The folder to begin in. A confined app names one that it was handed, or
-    /// a file that it was handed by itself, for the folder that this is in.
+    /// The folder to begin in. A confined app names one that it was handed, a
+    /// file that it was handed by itself, for the folder that this is in, or
+    /// one of those that every home has, such as `downloads`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
 }
@@ -597,11 +620,22 @@ pub enum How {
     One,
     /// Files to open.
     Many,
-    /// A folder.
+    /// A folder, to work in.
     Folder,
+    /// A folder that the program only reads: it gets no right to change what
+    /// is inside.
+    FolderToRead,
     /// Where to save something under a new name, and this is the name it
     /// has in the field.
     Save(String),
+}
+
+impl How {
+    /// Whether a folder is chosen.
+    #[must_use]
+    pub fn is_folder(&self) -> bool {
+        matches!(self, How::Folder | How::FolderToRead)
+    }
 }
 
 /// A kind of file in a chooser's list.
@@ -815,6 +849,8 @@ pub enum Answer {
     Which(Which),
     /// Start the chooser with this number.
     Chooser(u64),
+    /// Start the window of the sign-in with this number.
+    SignIn(u64),
     /// Have Atlas show a file or a folder in the folder around it.
     Show {
         /// Its real path.
@@ -836,6 +872,12 @@ pub enum Answer {
     /// What the person is to choose there. [`Answer::Ok`] follows when the
     /// program that asked no longer waits, and the chooser closes.
     Choosing(Box<Choosing>),
+    /// Where the person is to sign in there. [`Answer::Ok`] follows as for a
+    /// chooser.
+    Signing(Box<Signing>),
+    /// The address that the person came back to the app at, or none if they
+    /// did not sign in.
+    SignedIn(Option<String>),
     /// The earlier versions of a file.
     Versions(Versions),
     /// One of them, whose descriptor comes with the line and can only be
@@ -1194,6 +1236,7 @@ mod tests {
         assert_eq!(line(ask::Ask::App(Ask::Choose(choose.clone()))), said);
         let read: ask::Asked = serde_json::from_str(said).unwrap();
         assert_eq!(read.ask, ask::Ask::App(Ask::Choose(choose)));
+        assert_eq!(serde_json::to_string(&How::FolderToRead).unwrap(), r#""folder-to-read""#);
         let files = vec![Offered::At("/documents/3/a.txt".into()), Offered::Made("b.png".into())];
         assert_eq!(
             line(ask::Ask::App(Ask::Offer(Offer { files, change: false }))),

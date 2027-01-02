@@ -38,6 +38,7 @@ pub mod drag;
 pub mod find_window;
 pub mod frame_clock;
 pub mod global_shortcuts;
+pub mod launchers;
 pub mod look;
 pub mod permissions;
 pub mod power;

@@ -9,6 +9,8 @@
 //! `words` says what a card says of a command, and `queries` answers a
 //! query, a prompt or a completion that is asked for by its ID.
 
+mod awaited;
+pub(crate) mod bridge;
 pub(crate) mod calls;
 pub(crate) mod link;
 #[cfg(test)]

@@ -657,6 +657,28 @@ fn signal_login_logged(number: u64, signal: libc::c_int) {
     }
 }
 
+/// Ends what is left of login session `number`, whose keeper ended and so
+/// the session as `how`; `asked` is how authd had asked it to end before.
+///
+/// Once signed out, the programs are hung up a single time: many take the
+/// first hangup as the word to save and end, and die of the next one in the
+/// middle of that. After a fault or a forced end nothing draws them, and
+/// they end at once.
+fn end_rest(number: u64, how: Ended, asked: Option<Ended>) {
+    if let Some(signal) = signal_for_rest(how, asked) {
+        signal_login_logged(number, signal);
+    }
+}
+
+/// The signal of [`end_rest`], or none for programs that end already.
+fn signal_for_rest(how: Ended, asked: Option<Ended>) -> Option<libc::c_int> {
+    match (how, asked) {
+        (Ended::SignedOut, Some(Ended::SignedOut)) => None,
+        (Ended::SignedOut, _) => Some(libc::SIGHUP),
+        _ => Some(libc::SIGKILL),
+    }
+}
+
 /// The person whose screen session `process`, a keeper the kernel still
 /// has, is, by `processes`: one that is the first process of a `screen`
 /// login session of its own number, in a screen domain, acting for a
@@ -1710,10 +1732,7 @@ impl Authd {
             } else {
                 Ended::Keeper
             });
-            // What is left is asked to end as at a sign-out; after a fault
-            // or a forced end, nothing draws it, and it ends at once.
-            let signal = if how == Ended::SignedOut { libc::SIGHUP } else { libc::SIGKILL };
-            signal_login_logged(number, signal);
+            end_rest(number, how, screen.ending);
             self.screen_gone(number, how);
             return true;
         }
@@ -1821,11 +1840,10 @@ impl Authd {
             .collect();
         for number in gone {
             let ending = self.screens.by_number(number).and_then(|s| s.ending);
-            // What is left is killed after a forced end, and otherwise hung
-            // up: authd hears no exit status of a keeper it did not start,
-            // which may have ended as the person signed out.
-            let signal = if ending == Some(Ended::Forced) { libc::SIGKILL } else { libc::SIGHUP };
-            signal_login_logged(number, signal);
+            // authd hears no exit status of a keeper it did not start, which
+            // may have ended as the person signed out: what is left is hung
+            // up then, as at a sign-out.
+            end_rest(number, ending.unwrap_or(Ended::SignedOut), ending);
             self.screen_gone(number, ending.unwrap_or(Ended::Keeper));
         }
         let now = Instant::now();
@@ -1845,6 +1863,15 @@ mod tests {
     use std::io::Write;
 
     use super::*;
+
+    #[test]
+    fn a_session_that_signs_out_is_hung_up_once() {
+        // Its keeper ended by itself, as the menu's Sign out asks it to.
+        assert_eq!(signal_for_rest(Ended::SignedOut, None), Some(libc::SIGHUP));
+        assert_eq!(signal_for_rest(Ended::SignedOut, Some(Ended::SignedOut)), None);
+        assert_eq!(signal_for_rest(Ended::Forced, Some(Ended::Forced)), Some(libc::SIGKILL));
+        assert_eq!(signal_for_rest(Ended::Keeper, None), Some(libc::SIGKILL));
+    }
 
     fn person(name: &str, uid: u32) -> User {
         User {

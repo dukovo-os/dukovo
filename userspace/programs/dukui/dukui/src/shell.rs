@@ -16,9 +16,11 @@
 //! `cx.ask_shell`.
 //!
 //! No other program is offered any of this: the window server refuses its
-//! panels and passes over its requests.
+//! panels and passes over its requests. Beside it stands what the system's
+//! other programs share with it, such as [`web_engine_at`].
 
 use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
 
 use dukui_platform::WindowColor;
 pub use dukui_platform::clipboard::Bytes;
@@ -75,6 +77,14 @@ pub fn window_color(cx: &PaintCx<'_>) -> (Color, f64) {
 #[must_use]
 pub fn under_white(color: Color) -> Color {
     apart(color, Color::rgb8(255, 255, 255), 4.5)
+}
+
+/// Has the web pages of this program shown by the web engine at `socket`,
+/// which it runs for itself, as a program outside a sandbox is given none.
+/// Only the first call counts, before the first page opens.
+#[cfg(any(target_os = "linux", target_os = "radix"))]
+pub fn web_engine_at(socket: PathBuf) {
+    crate::web::engine::set_own(socket);
 }
 
 impl App {

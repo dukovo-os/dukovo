@@ -28,6 +28,11 @@ uninstall-developed-goes-unmeasured = Its own data and your answers to its quest
 uninstall-developed-stays = The folder { $folder } stays as it is, and `dukovo run` brings the app back.
 uninstall-developed-stays-somewhere = Its folder stays as it is, and `dukovo run` brings the app back.
 
+## The same for what an app added, such as a web app of a browser
+
+uninstall-added-goes = { $by } added it. It goes out of the Super menu, and { $by } lets go of it too.
+uninstall-added-stays = What it saved in { $by } stays until you clear it there.
+
 ## Why it was not done
 
 uninstall-silent = The app service did not answer: { $why }.

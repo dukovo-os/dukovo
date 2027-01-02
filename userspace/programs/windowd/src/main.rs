@@ -35,6 +35,7 @@
 mod access;
 mod activation;
 mod acts;
+mod added_launchers;
 mod answers;
 mod app_list;
 mod appearance;

@@ -550,6 +550,7 @@ impl<P: Platform> AppHost<P> {
             window.end_turn(&mut self.app, now);
         }
         self.turn_inspector(now);
+        self.app.runtime.answer_pages();
         self.answer_service(now);
         self.turn_first_frame(now);
         self.turn_closing();
@@ -569,7 +570,7 @@ impl<P: Platform> AppHost<P> {
     /// their widgets asked.
     pub(super) fn batch_ran(&mut self) {
         self.post_notifications();
-        self.refuse_sign_in();
+        self.ask_for_sign_in();
         for window in &mut self.windows {
             window.enter();
             window.after_batch(&mut self.app);

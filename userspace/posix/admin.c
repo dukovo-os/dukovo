@@ -894,6 +894,12 @@ static void settings_pages(void) {
 	RUN_WITH(2, "", "", 0, "/bin/settings", "No Page");
 }
 
+// The window in which an app's person signs in elsewhere: the desktop gives it
+// the number of a sign-in, and without one it opens nothing.
+static void sign_in_window(void) {
+	RUN_WITH(2, "", "", 0, "/bin/sign-in-window");
+}
+
 int main(void) {
 	check_start("admin");
 	RUN(proc);
@@ -915,5 +921,6 @@ int main(void) {
 	RUN(bundles);
 	RUN(links);
 	RUN(settings_pages);
+	RUN(sign_in_window);
 	return check_end();
 }

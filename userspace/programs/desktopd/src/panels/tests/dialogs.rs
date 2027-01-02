@@ -180,13 +180,7 @@ fn an_app_is_removed_only_once_its_windows_have_closed() {
     stage.windows(Vec::new());
     assert_eq!(request(&asked), "remove\torg.example.zed\tme\tkeep-data\n");
     assert_eq!(stage.open(), 2);
-    // What a window says as it closes is said in one that is still there,
-    // the taskbar or the desktop.
-    let mut said = Vec::new();
-    for window in [0, 1] {
-        stage.app.window(window);
-        said.extend(stage.heard());
-    }
+    let said = stage.heard_as_it_closed();
     assert!(said.iter().any(|said| said == "Zed was removed"), "{said:?}");
 }
 

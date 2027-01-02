@@ -91,7 +91,7 @@ const OUTLIVES: &[&str] = &[
     // that each ID had, so that one's settings are never another's (ADR
     // 1291); the history says what bundled did. The rest are empty once
     // nothing is installed, which `bundle list` shows.
-    "/system/state/bundled/(installed|first|bound|names|makers|developer-keys|developed|develop-keys|catalog-bound|previous|held|automatic|defaults|withdrawn|history)",
+    "/system/state/bundled/(installed|first|bound|names|makers|developer-keys|developed|develop-keys|catalog-bound|previous|held|automatic|defaults|withdrawn|history|added)",
     // One file for each service's file bundled wrote, in a folder that
     // stays.
     "/system/state/bundled/services",
@@ -111,6 +111,11 @@ const OUTLIVES: &[&str] = &[
     // 0516), which keeps a service's file as it keeps any change there,
     // and the others' state, which changes as the system runs.
     "/system/state/(log|sign-ins|starts|metrics|hardware|reports|crash|timed|timerd|netd|sshd|consoled|admind|notifyd)(/.*)?",
+    // What the programs that timerd starts by the clock keep: one may run
+    // for the first time between two records, as logturn does within five
+    // minutes after each hour.
+    "/system/state/(logturn|dukovo-check)(/.*)?",
+    "/system/state/websites(/counts.json)?",
     // timed's status, which it writes first when its first look at a time
     // server ends, however long after the start that is.
     "/system/live/timed(/.*)?",

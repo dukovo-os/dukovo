@@ -1,0 +1,23 @@
+format = 1
+prefix = "sign-in"
+
+[commands.copy]
+icon = "edit-copy"
+flags = ["not-scriptable"]
+description = "The address of the page goes to the clipboard."
+
+[commands.cancel]
+flags = ["not-scriptable"]
+description = "The person does not sign in after all."
+
+[internal.goes]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.back]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.waits]
+args = [{ name = "value", type = "bool" }]
+value = "value"

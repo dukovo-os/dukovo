@@ -71,7 +71,8 @@ and ADR 0223 (what a removal leaves).
     and of the keys of their other computers (ADRs 1244 and 1252), which
     are of folders and keys and of no installed bundle, and are there
     only once a person used them;
-  - the folder bundled keeps the records of its service files in;
+  - the folder bundled keeps the records of its service files in, and the
+    one it keeps the launchers in that apps added (ADR 1408);
   - authd's retired numbers (ADR 0220), which are never given again;
   - `/shared/services`, the folder of every service bundle's data, made at
     the first install of one, and `/system/live/services`, the folder of

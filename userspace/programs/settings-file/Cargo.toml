@@ -17,6 +17,8 @@ desktop-keys = { path = "../desktop-keys" }
 # file go by. DukUI and timerd(8) read them with it too.
 jiff = { version = "0.2.43", default-features = false, features = ["std"] }
 libc = "0.2.191"
+# The launchers that are pinned from the start (comes-with.toml(5)).
+manifest = { path = "../manifest" }
 serde_json = "1.0.140"
 # The folder open as a descriptor, the lock, the random name of the new
 # file and the watch.

@@ -474,8 +474,8 @@ folder and as a _.dkv_ file, which is a zip of the folder.
 
 *info* _id_ [*--json*]
 	Shows an installed bundle's sheet, with every known flaw of its
-	version, what you said of its permissions
-	and since when, when it was installed, where, and where its data is
+	version, what is settled of its permissions, by you or by the list of
+	what comes with the system (*comes-with.toml*(5)), and since when, when it was installed, where, and where its data is
 	(_in /applications/notes; its data: each person's, in
 	/users/.app-data/NUMBER/notes_),
 	and what the data takes when *bundled* has measured it (for a bundle
@@ -574,6 +574,8 @@ sandbox (ADR 0225), a process whose root is a view of:
   of the program's own processes alone;
 - _/system/live/coded_, where it is given a process that reads the code
   it shows for its colors (*coded*(8), ADR 1358);
+- _/system/live/web_, where an app that shows web pages finds the engine
+  that shows them (WEB PAGES);
 - _/system/live/notify_, where it sends notifications and cannot read
   them (*notifyd*(8), ADR 1210);
 - _/devices/null_, _zero_, _random_ and _urandom_, and
@@ -616,6 +618,10 @@ it (ADR 1483).
 and Ctrl+Z reach it as they reach any other. *SIGTERM*, *SIGHUP*, *SIGUSR1*
 and *SIGUSR2* sent to either bundle process are passed on to the program. If
 the bundle you started ends first, however it ends, the program is hung up.
+As you sign out, *authd* hangs up every process of the session, the program
+with them, and neither bundle process adds a hangup of its own: one more would
+cut short what a program saves after the first. A shell that hangs up its jobs
+as it ends still does, so a program started from a terminal may hear that too.
 
 # DEVELOPING
 
@@ -1116,6 +1122,33 @@ _XDG_ACTIVATION_TOKEN_, which lets the app's window come to the front, is
 passed on to the first run alone, and so is _DUKUI_SENT_BY_, the number by
 which the app asks who sent the link it opens (*docd*(8)).
 
+# WEB PAGES
+
+An app whose manifest *uses* the interface *dukovo.web/1* shows web pages in its
+windows. The engine that loads them is a bundle of its own,
+_org.dukovo.web-engine_, installed once and run for each such app by itself (ADR
+1405): bundle offers the app a socket, _/system/live/web/engine_, and starts the
+engine when the app first shows a page. It ends a while after the last page is
+gone, and with the app.
+
+The engine runs in a sandbox beside the app's, which holds:
+
+- the engine's own bundle, and the folder _web_ of the app's, read-only;
+- the folder _web_ in the app's data folder, which it may change, where the
+  pages' cookies and storage are;
+- a _/tmp_ of its own;
+- the network, as the app was given it.
+
+It has nothing else of the app's data, no files of yours and no desktop. No other
+app's pages share anything with it. It runs in a resource domain of its own, as the
+app does, so that nothing in a page signals the app or your other programs. Clearing
+the app's data clears what its pages kept.
+
+Without the engine installed the app runs, and says in the page's place that it
+cannot be shown. bundle says why on the standard error, in a line that starts
+with "no web pages:". An engine that ends by a fault is started again when the
+app next asks, and after three faults in a minute not for a minute more.
+
 # SOCKETS
 
 A bundle can offer a socket to others (ADR 0385, 0477): its manifest names
@@ -1593,7 +1626,8 @@ sign such apps of yours, this computer's own first:
 	that they use. A bundle that uses nothing of it is not listed.
 
 *grants*
-	What you said of its permissions, each an object: *permission*,
+	What is settled of its permissions, by you or by *comes-with.toml*(5),
+	each an object: *permission*,
 	*said* (*allow* or *never*), *since*, and *given*, what it gives, in
 	words.
 
@@ -1846,4 +1880,4 @@ Your bundles update by themselves from now on, daily, from their catalogs; ...
 
 # SEE ALSO
 
-*actions*(1), *snap*(1), *actionsd*(8), *bundled*(8), *manifest.json*(5), *service.toml*(5), *consoled*(8), *authd*(8), *elevate*(8), *user*(8), *sha256sum*(1), *zip*(1), *systools*(1)
+*actions*(1), *snap*(1), *actionsd*(8), *bundled*(8), *manifest.json*(5), *comes-with.toml*(5), *service.toml*(5), *consoled*(8), *authd*(8), *elevate*(8), *user*(8), *sha256sum*(1), *zip*(1), *systools*(1)

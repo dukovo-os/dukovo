@@ -41,6 +41,8 @@ const FLAGS: c_int = libc::SA_RESTART | libc::SA_NOCLDSTOP;
 /// owns: `static RELOAD: Caught = Caught::new();`.
 pub struct Caught {
     caught: AtomicBool,
+    /// The process that sent the last one with kill(2), or 0.
+    sender: AtomicI32,
     /// The write end of the pipe the handler wakes a loop through, or -1.
     wake: AtomicI32,
 }
@@ -49,7 +51,11 @@ impl Caught {
     /// A signal that has not come.
     #[must_use]
     pub const fn new() -> Self {
-        Caught { caught: AtomicBool::new(false), wake: AtomicI32::new(-1) }
+        Caught {
+            caught: AtomicBool::new(false),
+            sender: AtomicI32::new(0),
+            wake: AtomicI32::new(-1),
+        }
     }
 
     /// Whether the signal came since this was last asked, which it clears.
@@ -60,6 +66,13 @@ impl Caught {
     /// Whether the signal came, which it leaves set.
     pub fn is_set(&self) -> bool {
         self.caught.load(Ordering::SeqCst)
+    }
+
+    /// The process that sent the signal the last time it came, or none if it
+    /// never came or the kernel sent it, as a terminal's keys. It is known
+    /// by the time the pipe of [`Caught::wake_through`] has its byte.
+    pub fn sender(&self) -> Option<crate::Pid> {
+        Some(self.sender.load(Ordering::SeqCst)).filter(|&sender| sender > 0)
     }
 
     /// The flag the handler sets, for code that looks at a stop flag of
@@ -104,8 +117,11 @@ impl Default for Caught {
 static CAUGHT: [AtomicPtr<Caught>; SIGNALS] =
     [const { AtomicPtr::new(std::ptr::null_mut()) }; SIGNALS];
 
+/// A handler installed with SA_SIGINFO.
+type Handler = extern "C" fn(c_int, *const libc::siginfo_t, *const libc::c_void);
+
 /// The handler [`catch`] installs.
-extern "C" fn record(signal: c_int) {
+extern "C" fn record(signal: c_int, info: *const libc::siginfo_t, _context: *const libc::c_void) {
     if signal == FAREWELL_SIGNAL.load(Ordering::SeqCst) {
         HANDLERS_IN_FAREWELL.fetch_add(1, Ordering::SeqCst);
         let plan = FAREWELL.load(Ordering::SeqCst);
@@ -127,6 +143,13 @@ extern "C" fn record(signal: c_int) {
     // SAFETY: a pointer in CAUGHT is from a `&'static Caught`, which lives
     // for as long as the process.
     let caught = unsafe { &*caught };
+    // SAFETY: the handler is installed with SA_SIGINFO, so `info` is this
+    // signal's; one sent with kill holds its sender's number.
+    let sender = unsafe {
+        let info = &*info;
+        if info.si_code == libc::SI_USER { info.si_pid() } else { 0 }
+    };
+    caught.sender.store(sender, Ordering::SeqCst);
     caught.caught.store(true, Ordering::SeqCst);
     let fd = caught.wake.load(Ordering::SeqCst);
     if fd >= 0 {
@@ -160,7 +183,7 @@ pub fn catch(signal: c_int, caught: &'static Caught, flags: c_int) -> io::Result
         return Err(io::Error::from_raw_os_error(libc::EINVAL));
     };
     slot.store(std::ptr::from_ref(caught).cast_mut(), Ordering::SeqCst);
-    set_action(signal, record as extern "C" fn(c_int) as libc::sighandler_t, flags)
+    set_action(signal, record as Handler as libc::sighandler_t, flags | libc::SA_SIGINFO)
 }
 
 /// What a [`Farewell`] does, made ready for the handler: the path as a C
@@ -291,7 +314,7 @@ pub fn disposition(signal: c_int) -> io::Result<Disposition> {
     Ok(match handler {
         libc::SIG_DFL => Disposition::Default,
         libc::SIG_IGN => Disposition::Ignored,
-        h if h == record as extern "C" fn(c_int) as libc::sighandler_t => Disposition::Caught,
+        h if h == record as Handler as libc::sighandler_t => Disposition::Caught,
         _ => Disposition::Other,
     })
 }
@@ -524,6 +547,7 @@ mod tests {
         CAUGHT.wake_through(to).unwrap();
         catch(libc::SIGUSR1, &CAUGHT, libc::SA_RESTART).unwrap();
         assert!(!CAUGHT.take());
+        assert_eq!(CAUGHT.sender(), None);
         process::kill(std::process::id() as i32, libc::SIGUSR1).unwrap();
         // The signal is handled before kill returns to a process's own
         // thread, or on another thread a moment later.
@@ -531,6 +555,7 @@ mod tests {
         crate::poll::wait_readable(from.as_fd(), std::time::Duration::from_secs(5)).unwrap();
         assert_eq!(fd::read(&from, &mut byte).unwrap(), 1);
         assert_eq!(i32::from(byte[0]), libc::SIGUSR1, "the byte names the signal");
+        assert_eq!(CAUGHT.sender(), Some(std::process::id() as i32));
         assert!(CAUGHT.is_set());
         assert!(CAUGHT.flag().load(Ordering::SeqCst), "the flag is what the handler set");
         assert!(CAUGHT.take());

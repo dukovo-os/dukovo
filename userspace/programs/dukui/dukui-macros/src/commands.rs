@@ -1740,8 +1740,9 @@ impl Group {
         }
     }
 
-    /// `Uses` for each group a component's views may show, a model's or
-    /// that of a component that holds this one. On a model's
+    /// `Uses` for the standard commands, which any view may show, and for each
+    /// group a component's views may show, a model's or that of a component
+    /// that holds this one. On a model's
     /// group, `uses` names the first window's group, which only the
     /// commands folder records.
     fn write_uses(&self) -> TokenStream {
@@ -1759,7 +1760,14 @@ impl Group {
                 }
             }
         });
-        quote!(#(#impls)*)
+        quote! {
+            #(#impls)*
+            impl ::dukui::Uses<::dukui::Standard> for #name {
+                fn route() -> ::dukui::__private::Route {
+                    ::dukui::__private::Route::Standard
+                }
+            }
+        }
     }
 
     /// The checks the compiler makes with the fields' types: a command a

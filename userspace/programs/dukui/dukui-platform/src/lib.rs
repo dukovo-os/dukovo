@@ -74,7 +74,7 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-pub use access::{AsRead, PIECE_MOST, WHOLE_MOST, as_read};
+pub use access::{AsRead, PIECE_MOST, WHOLE_MOST, as_read, grafted};
 pub use clipboard::{Clipboard, Content, Offer};
 pub use drag::{
     DragEnd, DragEvent, DragOut, DragPicture, DropEffect, Dropped, Incoming, PicturePlace,

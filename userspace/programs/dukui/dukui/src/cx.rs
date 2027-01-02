@@ -63,6 +63,13 @@ use crate::{
     Commands, Component, DateTime, FileError, NewId, Origin, Priority, Reason, Report, Text, Url,
 };
 
+/// An address that a `run` or a `start` opens outside the app.
+pub(crate) struct OutsideLink {
+    pub(crate) url: Url,
+    /// Whether the person followed it in a web page.
+    pub(crate) followed: bool,
+}
+
 /// What a `cx` holds for one `run` or `start`, and what it gathers.
 pub(crate) struct CxCore {
     pub(crate) me: Address,
@@ -104,7 +111,7 @@ pub(crate) struct CxCore {
     /// The commands proposed as global shortcuts.
     pub(crate) shortcuts: Vec<Proposal>,
     /// The addresses to open outside the app.
-    pub(crate) links: Vec<Url>,
+    pub(crate) links: Vec<OutsideLink>,
     /// What the desktop asks of the window server.
     pub(crate) shell_asks: Vec<ShellRequest>,
     /// What was asked about the windows of other programs.
@@ -891,7 +898,7 @@ macro_rules! shared_calls {
             /// that met a mark of one, the person is asked first on a card
             /// that shows the address, and a yes opens that address alone.
             pub fn open_url(&mut self, url: &Url) {
-                self.core.links.push(url.clone());
+                self.core.links.push(OutsideLink { url: url.clone(), followed: false });
             }
 
             /// Asks whether the process of the number `process`, as one
@@ -1393,6 +1400,13 @@ impl<T: Component> Cx<T> {
 }
 
 impl<T: Model> ModelCx<T> {
+    /// Opens `url` as [`open_url`](Self::open_url) does, for a link
+    /// in a web page that the person followed: they saw the page and
+    /// chose it, so no card asks them again.
+    pub(crate) fn open_followed(&mut self, url: &Url) {
+        self.core.links.push(OutsideLink { url: url.clone(), followed: true });
+    }
+
     /// Opens `window` and returns its ID, as
     /// [`Cx::open_window`] does: for a command that a client, a widget or a
     /// notification's button sends, which finds no window of the app open. A

@@ -1,0 +1,30 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+What comes before the "-" of a driver's entry, such as dk-Dukovo, is taken
+with [^-], not with [^[.-.]]: the expr(1) of the Rust coreutils, which Ubuntu
+has since 25.10, knows no collating symbols. configure left every driver out
+there, without a word, and brltty did not link.
+
+--- a/m4/brltty.m4
++++ b/m4/brltty.m4
+@@ -451,7 +451,7 @@ then
+    if test -n "${brltty_item_entry}"
+    then
+       brltty_item_code="${brltty_item}"
+-      [brltty_item_name=`expr "${brltty_item_entry}" : '[^[.-.]]*-\(.*\)$'`]
++      [brltty_item_name=`expr "${brltty_item_entry}" : '[^-]*-\(.*\)$'`]
+       brltty_item_unknown=false
+    fi
+ elif test "${brltty_item_length}" -gt 2
+@@ -469,8 +469,8 @@ then
+ 
+    if test -n "${brltty_item_entry}"
+    then
+-      [brltty_item_code=`expr "${brltty_item_entry}" : '\([^[.-.]]*\)'`]
+-      [brltty_item_name=`expr "${brltty_item_entry}" : '[^[.-.]]*-\(.*\)$'`]
++      [brltty_item_code=`expr "${brltty_item_entry}" : '\([^-]*\)'`]
++      [brltty_item_name=`expr "${brltty_item_entry}" : '[^-]*-\(.*\)$'`]
+       brltty_item_unknown=false
+    fi
+ fi

@@ -44,7 +44,8 @@
 //! test of the cards that ask the person the program stands in the places
 //! of actionsd(8) and its command, and is an app as `notes`
 //! ([`actions`]). `meeting` is an app that captures the screen
-//! ([`meeting`]).
+//! ([`meeting`]). As `library` it is an app that adds launchers to the
+//! menus ([`library`]).
 //!
 //! `in-desktop` starts the desktop itself, with the program in it, once
 //! consoled is there to lend the screens. A boot test's command starts
@@ -58,6 +59,7 @@ mod actions;
 mod apps;
 mod cost;
 mod keys;
+mod library;
 mod looks;
 mod mcp_client;
 mod mcp_files;
@@ -512,6 +514,7 @@ fn main() -> ExitCode {
         ["poses"] => return quietly(actions::poses()),
         ["notes"] => return quietly(actions::app(false)),
         ["notes", "propose"] => return quietly(actions::app(true)),
+        ["library", ref asked @ ..] => return quietly(library::run(asked)),
         ["meeting"] => return quietly(meeting::app()),
         ["relays", name, file] => return quietly(actions::relays(name, Path::new(file))),
         ["mcp", ref script @ ..] => return quietly(mcp_client::run(script)),

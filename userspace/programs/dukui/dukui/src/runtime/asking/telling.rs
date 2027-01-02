@@ -17,7 +17,7 @@ use dukui_actions_protocol::{
     Ask, Digest, FromApp, Go, Held, Mark, Shown, Wants, frame::FRAME_MAX,
 };
 
-use super::{About, Card, Work, no};
+use super::{About, Card, Whose, Work, no};
 use crate::Text;
 use crate::actions::calls::OLDER_SYSTEM;
 use crate::chain::{self, ClientCall};
@@ -195,26 +195,45 @@ impl Runtime {
     /// What the service is told that `card` is for, with the words it has
     /// now, or why no card can say it.
     fn held_as_told(&mut self, card: &Card) -> Result<Held, String> {
+        let version = self.version_spoken();
+        if let About::Command { whose: Whose::Page { .. }, .. }
+        | About::Link { whose: Whose::Page { .. }, .. } = &card.about
+            && !Held::asks_for_pages(version)
+        {
+            return Err(OLDER_SYSTEM.to_owned());
+        }
         match &card.about {
-            About::Command { call, action, .. } => {
+            About::Command { whose, action, .. } => {
                 let Some(Work::Command(item)) = card.works.first() else {
                     return Err("Nothing waits for it.".to_owned());
                 };
                 let shown = self.shown(item.to, &*item.command).map_err(|why| why.in_english())?;
                 // The service asks by the action's class, or not at all.
-                if !shown.is_asked_whole(self.version_spoken(), Go::Run) {
+                if !shown.is_asked_whole(version, Go::Run) {
                     return Err(OLDER_SYSTEM.to_owned());
                 }
                 if !shown.acts.is_empty() {
                     // The yes to this card brings no serial back.
                     return Err("Only the call itself has the desktop do something.".to_owned());
                 }
-                let ClientCall { client, call, .. } = call.clone();
-                Ok(Held::Command { client, call, action: (*action).to_owned(), shown })
+                let action = (*action).to_owned();
+                Ok(match whose.clone() {
+                    Whose::Call(ClientCall { client, call, .. }) => {
+                        Held::Command { client, call, action, shown }
+                    }
+                    Whose::Page { site, began } => {
+                        Held::PageCommand { site, began: began.to_owned(), action, shown }
+                    }
+                })
             }
-            About::Link { call, address } => {
-                let ClientCall { client, call, .. } = call.clone();
-                Ok(Held::Link { client, call, address: address.clone() })
+            About::Link { whose, address } => {
+                let address = address.clone();
+                Ok(match whose.clone() {
+                    Whose::Call(ClientCall { client, call, .. }) => {
+                        Held::Link { client, call, address }
+                    }
+                    Whose::Page { site, .. } => Held::PageLink { site, address },
+                })
             }
             About::Marked { identifier, address, met, .. } => {
                 let wants = wants(identifier)

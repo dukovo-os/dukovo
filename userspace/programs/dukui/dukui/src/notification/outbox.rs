@@ -51,8 +51,14 @@ const LONGEST_AWAY: Duration = Duration::from_secs(5);
 /// What the app hears from notifyd, or of a notification it did not take.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Heard {
-    /// The person answered one.
-    Answer { key: Option<String>, action: Option<String>, reply: Option<String> },
+    /// The person answered one. With a press comes the token by which a window
+    /// of the app's comes in front.
+    Answer {
+        key: Option<String>,
+        action: Option<String>,
+        activation: Option<String>,
+        reply: Option<String>,
+    },
     /// One is gone.
     Closed(Option<String>),
     /// One, or its picture, was not taken.
@@ -435,9 +441,12 @@ fn hear(shared: &Shared, socket: &Path, wait: &mut Duration) -> io::Result<()> {
     while !lock(queue).closed {
         let Some(heard) = notifyd.read(Some(LISTEN_STEP))? else { continue };
         let heard = match heard.told {
-            Told::Answer(answer) => {
-                Heard::Answer { key: answer.key, action: answer.action, reply: answer.reply }
-            }
+            Told::Answer(answer) => Heard::Answer {
+                key: answer.key,
+                action: answer.action,
+                activation: answer.activation,
+                reply: answer.reply,
+            },
             Told::Closed { key, .. } => Heard::Closed(key),
             Told::Error(why) => return Err(io::Error::other(why)),
             _ => continue,

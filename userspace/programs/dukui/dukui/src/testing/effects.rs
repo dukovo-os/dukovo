@@ -14,7 +14,7 @@ use std::fmt;
 use super::OpenedLink;
 use crate::bar::BarAsk;
 use crate::command::{AnyCommand, downcast};
-use crate::cx::{CxCore, UiCall};
+use crate::cx::{CxCore, OutsideLink, UiCall};
 use crate::feedback::{Feedback, Haptic, Sound};
 use crate::key::{ElementKey, ModelKey};
 use crate::layout::Edge;
@@ -63,7 +63,8 @@ impl<C: Commands> Effects<C> {
             ..
         } = core;
         let seen = chain.seen().clone();
-        let opened = |url| OpenedLink { url, origin: chain.origin().clone() };
+        let opened =
+            |link: OutsideLink| OpenedLink { url: link.url, origin: chain.origin().clone() };
         // `run_apart` sends are recorded with the others: the test reads
         // everything the command sent, and the order of each kind is kept.
         let sent = outgoing.into_iter().map(|out| out.command).chain(apart).collect();

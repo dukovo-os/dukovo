@@ -1,0 +1,12 @@
+format = 1
+prefix = "exercises"
+
+[commands.add-points]
+flags = ["bridge"]
+description = "Adds the points of an exercise."
+args = [{ name = "points", type = "u32" }]
+returns = "u32"
+
+[commands.start-over]
+flags = ["confirm", "bridge"]
+description = "Forgets all points."

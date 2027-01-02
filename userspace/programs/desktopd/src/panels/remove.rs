@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The dialog that uninstalls an app, or removes one that runs from its
-//! developer's folder, which stays. An app that is open is asked to close
+//! The dialog that uninstalls an app, or removes one that another app added
+//! or that runs from its developer's folder, which stays. An app that is open is asked to close
 //! first, as its window's close button asks it, and nothing is removed
 //! before it has. What it says is Atlas's too ([`Question`]).
 //!
@@ -24,8 +24,8 @@ use crate::look::{Stroke, strokes};
 enum RemoveCommand {
     /// What becomes of the person's settings and data.
     Data(Data),
-    /// Remove it, which is `developed`, or was installed.
-    Go { developed: bool },
+    /// Uninstall it, or with `removes` take out what was never installed.
+    Go { removes: bool },
     /// Do nothing.
     Cancel,
     /// The desktop's state changed.
@@ -52,7 +52,7 @@ impl Commands for RemoveCommand {
     fn message(&self) -> Option<Text> {
         match self {
             RemoveCommand::Data(_) => Some(Question::data_label()),
-            RemoveCommand::Go { developed } => Some(Question::button_label(*developed)),
+            RemoveCommand::Go { removes } => Some(Question::button_label(*removes)),
             RemoveCommand::Cancel => Some(t!("cancel")),
             _ => None,
         }
@@ -86,17 +86,21 @@ pub(super) fn open<T: Component>(
     let others = others(&held, &id, &bundle);
     let (name, everyones) = (app.launcher.name.clone(), app.launcher.everyones);
     let mut question = Question::new(name, bundle.clone(), others, everyones);
-    if app.is_developed() {
+    if app.launcher.added {
+        let by = held.apps().adder(app).unwrap_or(bundle);
+        question = Question::of_added(app.launcher.name.clone(), id.clone(), by);
+    } else if app.is_developed() {
         let folder = app.launcher.developed.as_ref().map(|its| its.folder.as_str());
         let from_home = |folder| launchers::from_home(folder, &held.places().home);
         question = question.from_folder(folder.map_or_default(from_home));
     }
+    let what = question.bundle.clone();
     let remove = Remove { desk: desk.clone(), app: id, question };
     // A press elsewhere leaves it, as the app may have a question first.
     let panel = dialog::panel(&held, screen, "remove", false);
     drop(held);
-    cx.send(desk, DeskCommand::AsksToRemove(bundle.clone()));
-    cx.open_window(Window::new(remove).panel(panel).unique(bundle));
+    cx.send(desk, DeskCommand::AsksToRemove(what.clone()));
+    cx.open_window(Window::new(remove).panel(panel).unique(what));
 }
 
 /// The names of the apps of `bundle` but `id` that the menus list.
@@ -107,10 +111,11 @@ fn others(desk: &Desk, id: &str, bundle: &str) -> Vec<String> {
 }
 
 impl Remove {
-    /// The windows of the bundle's apps.
+    /// The windows of the bundle's apps, or of what was added alone.
     fn windows(&self) -> Vec<u64> {
         let desk = self.desk.get();
-        let own = |id: &String| bundle_of(id) == Some(&self.question.bundle);
+        let goes = &self.question.bundle;
+        let own = |id: &String| id == goes || bundle_of(id) == Some(goes);
         let windows = desk.windows().iter().filter(|w| w.launcher.as_ref().is_some_and(own));
         windows.map(|window| window.id).collect()
     }
@@ -127,8 +132,8 @@ impl Remove {
     fn go_on(&mut self, asked: bool, cx: &mut Cx<Remove>) {
         let windows = self.windows();
         if windows.is_empty() {
-            let Question { bundle, everyones, data, .. } = self.question.clone();
-            cx.send(&self.desk, DeskCommand::Remove { bundle, everyones, data });
+            let (id, how) = (self.question.bundle.clone(), self.question.removal());
+            cx.send(&self.desk, DeskCommand::Remove { id, how });
             self.go_to(Stage::Removes, cx);
             return;
         }
@@ -157,8 +162,8 @@ impl Component for Remove {
 
     fn view(&self) -> Element<RemoveCommand> {
         let desk = self.desk.get();
-        let developed = self.question.developed.is_some();
-        let go = self.question.button(RemoveCommand::Go { developed });
+        let removes = self.question.removes();
+        let go = self.question.button(RemoveCommand::Go { removes });
         let shown = dialog(
             &desk,
             Dialog {
@@ -198,6 +203,10 @@ impl Component for Remove {
     }
 
     fn start(&self, cx: &mut Cx<Remove>) {
+        // What is known of the app that added it says nothing of this.
+        if self.question.added_by.is_some() {
+            return;
+        }
         let (socket, bundle) =
             (self.desk.get().places().bundled.clone(), self.question.bundle.clone());
         cx.spawn_blocking(move || uninstall::facts(&socket, &bundle), RemoveCommand::Facts);

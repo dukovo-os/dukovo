@@ -1,0 +1,15 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The window in which a person signs in with another party's account for an
+# app (launchers(5), sign-in-window(1)). Unlisted: docd(8) has the desktop
+# open it, by the number of the sign-in. It has no `app`, so no AI client
+# reaches it.
+id = "sign-in"
+name = "Sign in"
+summary = "Sign in with an account elsewhere, for an app that asks"
+program = "/system/commands/sign-in-window"
+icon = "icons/sign-in.svg"
+pages = ["sign-in"]
+links = "dukovo"
+listed = false

@@ -25,6 +25,7 @@ use crate::machine::{Battery, Machine, Network, Volume};
 use crate::person::{Person, Places};
 use crate::steady::Steady;
 
+mod added;
 mod bar;
 mod captures;
 mod copies;
@@ -222,6 +223,18 @@ impl Stage {
     fn heard(&mut self) -> Vec<String> {
         self.app.settle();
         self.app.announcements().into_iter().map(|said| said.text).collect()
+    }
+
+    /// What the screen reader was told in the windows that are open. What one
+    /// says as it closes is said in any that is still there.
+    fn heard_as_it_closed(&mut self) -> Vec<String> {
+        let windows = 0..self.open();
+        let mut said = Vec::new();
+        for window in windows {
+            self.app.window(window);
+            said.extend(self.heard());
+        }
+        said
     }
 
     /// How many windows are open once all that was started is done.

@@ -234,6 +234,16 @@ pub enum Request {
     /// A read-only descriptor to the icon `file` of the launcher `id`,
     /// sent with the answer.
     LauncherIcon { id: String, file: String },
+    /// Keeps the launcher `id`, which an app of the asker's wants and they
+    /// agreed to (ADR 1408), called `name` and with the words `summary`. Its
+    /// picture, a PNG, is sent with the request, open to read. One that the
+    /// app added before is changed.
+    LauncherAdd { id: String, name: String, summary: String },
+    /// Removes the launcher `id` that an app of the asker's added. The list
+    /// of launchers says so until the app was told.
+    LauncherRemove { id: String },
+    /// Says that the app was told that its launcher `id` is gone.
+    LauncherTold { id: String },
     /// What the run that waits as `number` for the person's answer asks of
     /// an app's data ([`Asker::line`]).
     ///
@@ -701,6 +711,9 @@ impl Request {
             }
             Request::Launchers { uid, follow } => launchers::request(*uid, *follow),
             Request::LauncherIcon { id, file } => launchers::icon_request(id, file),
+            Request::LauncherAdd { id, name, summary } => launchers::add_request(id, name, summary),
+            Request::LauncherRemove { id } => launchers::remove_request(id),
+            Request::LauncherTold { id } => launchers::told_request(id),
         }
     }
 
@@ -957,6 +970,19 @@ impl Request {
                 launchers::check_id(id)?;
                 manifest::bundle::check_bundle_path(file)?;
                 Ok(Request::LauncherIcon { id: (*id).into(), file: (*file).into() })
+            }
+            ["launcher-add", id, name, summary] => {
+                launchers::check_id(id)?;
+                let [id, name, summary] = [*id, *name, *summary].map(str::to_owned);
+                Ok(Request::LauncherAdd { id, name, summary })
+            }
+            ["launcher-remove", id] => {
+                launchers::check_id(id)?;
+                Ok(Request::LauncherRemove { id: (*id).into() })
+            }
+            ["launcher-told", id] => {
+                launchers::check_id(id)?;
+                Ok(Request::LauncherTold { id: (*id).into() })
             }
             ["folders", ids @ ..] if (1..=FOLDERS_MAX).contains(&ids.len()) => {
                 Ok(Request::Folders {
@@ -2164,6 +2190,13 @@ mod tests {
                 id: "org.example.a@3.12/main".into(),
                 file: "icons/a.svg".into(),
             },
+            Request::LauncherAdd {
+                id: "org.example.browser/maps".into(),
+                name: "Maps".into(),
+                summary: String::new(),
+            },
+            Request::LauncherRemove { id: "org.example.browser/maps".into() },
+            Request::LauncherTold { id: "org.example.browser/maps".into() },
         ] {
             let line = request.line();
             assert!(line.ends_with('\n') && line.matches('\n').count() == 1);

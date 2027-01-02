@@ -148,7 +148,8 @@ impl Grants {
 fn kind(identity: &Identity, catalog: &Catalog) -> Kind {
     let name = |app: &AppKey| plain(catalog.name(app).unwrap_or(&app.id));
     match identity {
-        Identity::App(app) => Kind::App { id: plain(&app.id) },
+        // A page is asked about each time, so that no grant is one's.
+        Identity::App(app) | Identity::Page { app, .. } => Kind::App { id: plain(&app.id) },
         Identity::Typed { .. } => Kind::Terminal,
         Identity::Process { .. } => Kind::Program,
         Identity::Plugin { app, .. } => Kind::Plugin { id: plain(&app.id), app: name(app) },

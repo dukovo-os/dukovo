@@ -22,6 +22,7 @@ pub(crate) mod caption;
 mod stack;
 
 use std::any::Any;
+use std::cell::RefCell;
 use std::fmt;
 use std::io;
 use std::marker::PhantomData;
@@ -139,6 +140,19 @@ impl DragData {
         let mut data = DragData::of(None);
         data.later = Some((kinds, Box::new(read)));
         data.operations = operations;
+        data.tell = Some(Box::new(tell));
+        data
+    }
+
+    /// What a web page lets the person drag out of it, whose engine `tell`
+    /// tells how it ended. The app's pages take it whatever it holds.
+    pub(crate) fn from_page(
+        data: Option<ClipboardData>,
+        operations: &[DropOperation],
+        tell: impl FnOnce(Option<DropOperation>) + 'static,
+    ) -> DragData {
+        let mut data = DragData::of(data).operations(operations);
+        data.own.push((DataKind::of_page(), Arc::new(())));
         data.tell = Some(Box::new(tell));
         data
     }
@@ -401,6 +415,24 @@ impl DragData {
     }
 }
 
+/// A drag that a widget begins by itself, where only what it shows knows what
+/// the person drags.
+#[derive(Clone, Debug)]
+pub(crate) struct Begun {
+    /// What is dragged, which the window takes once.
+    pub(crate) data: Rc<RefCell<Option<DragData>>>,
+    /// What shows at the pointer.
+    pub(crate) picture: Option<Rc<Node>>,
+    /// Where in that the pointer is.
+    pub(crate) grab: Point,
+}
+
+impl PartialEq for Begun {
+    fn eq(&self, other: &Begun) -> bool {
+        Rc::ptr_eq(&self.data, &other.data)
+    }
+}
+
 impl fmt::Debug for DragData {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DragData")
@@ -517,6 +549,10 @@ pub struct DropOffer {
     pub(crate) proposed: DropOperation,
     pub(crate) modifiers: dukui_platform::Modifiers,
     pub(crate) asks: bool,
+    /// The point under the pointer, from the corner of the target's content.
+    pub(crate) point: Point,
+    /// What the source allows.
+    pub(crate) allowed: Vec<DropOperation>,
 }
 
 impl DropOffer {
@@ -711,6 +747,10 @@ pub(crate) trait AcceptSource {
     /// What `owner`'s method answers for `offer`: the operation, or none
     /// for "not here". The outer none is another type of owner.
     fn accepts(&self, owner: &dyn Any, offer: &DropOffer) -> Option<Option<DropOperation>>;
+
+    /// The drag that it was asked of last left the target, or ended with
+    /// nothing dropped there.
+    fn left(&self) {}
 }
 
 /// A method `F` of the component `T`.

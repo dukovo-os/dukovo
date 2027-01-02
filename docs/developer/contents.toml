@@ -320,6 +320,12 @@ from = "docs/handbook/src/dukui-printing.md"
 words = "Pages made of text, tables, pictures or your own drawing."
 
 [[tree.group.page]]
+title = "Web pages"
+at = "guides/web"
+from = "docs/handbook/src/dukui-web.md"
+words = "A page of yours or of a site in your window, what it may call, and signing in elsewhere."
+
+[[tree.group.page]]
 title = "Settings"
 at = "guides/settings"
 from = "docs/handbook/src/dukui-settings.md"

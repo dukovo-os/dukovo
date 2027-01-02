@@ -224,6 +224,11 @@ the function calls.
 	refused it. *dukovo permissions add* writes it with the reason people
 	will read.
 
+*web-pages*
+	The code opens web pages, and _bundle.toml_ does not say so in *uses*, so
+	the system would start no web engine for the app and no page would show
+	(*bundle*(1), WEB PAGES). The finding has the line to add.
+
 *commands*
 	A command that the last packed version had is gone or takes less, while
 	the major version is the same: scripts, shortcuts and AI clients that

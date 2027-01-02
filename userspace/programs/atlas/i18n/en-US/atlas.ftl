@@ -885,6 +885,7 @@ atlas-chooser-gets-its-folder = { $count ->
    *[other] { $app } gets these { $count } files with everything in the folder “{ $folder }”.
 }
 atlas-chooser-gets-folder = { $app } will be able to change everything inside “{ $folder }”.
+atlas-chooser-reads-folder = { $app } will be able to read everything inside “{ $folder }”, and change nothing.
 # Why the button that takes the choice does nothing.
 atlas-chooser-nothing = Nothing is chosen yet.
 atlas-chooser-files-alone = Choose files alone, without folders.

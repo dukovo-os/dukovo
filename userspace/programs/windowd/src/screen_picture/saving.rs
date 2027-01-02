@@ -73,6 +73,16 @@ const DELETE: &str = "delete";
 /// The bytes of a PNG, which the clipboard and the saver share.
 pub type Png = Arc<Vec<u8>>;
 
+/// The pixel `[blue, green, red, cover]`, whose colors are times what it
+/// covers, as a PNG has it: red, green and blue whole, and the cover.
+pub fn whole_colors([blue, green, red, cover]: [u8; 4]) -> [u8; 4] {
+    let whole = |part: u8| match u32::from(cover) {
+        0 => 0,
+        cover => ((u32::from(part) * 255 + cover / 2) / cover).min(255) as u8,
+    };
+    [whole(red), whole(green), whole(blue), cover]
+}
+
 /// What the thread has for the desktop.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Heard {
@@ -118,16 +128,9 @@ pub fn encoded(pixels: &Pixels) -> io::Result<Vec<u8>> {
     let sources = pixels.bytes.as_chunks::<4>().0;
     let opaque = sources.iter().all(|[_, _, _, cover]| *cover == u8::MAX);
     let mut rows = Vec::with_capacity(sources.len() * if opaque { 3 } else { 4 });
-    for [blue, green, red, cover] in sources {
-        // The colors are times what the pixel covers, and in a PNG are not.
-        let whole = |part: &u8| match u32::from(*cover) {
-            0 => 0,
-            cover => ((u32::from(*part) * 255 + cover / 2) / cover).min(255) as u8,
-        };
-        rows.extend([whole(red), whole(green), whole(blue)]);
-        if !opaque {
-            rows.push(*cover);
-        }
+    for source in sources {
+        let pixel = whole_colors(*source);
+        rows.extend(if opaque { &pixel[..3] } else { &pixel });
     }
     let mut bytes = Vec::new();
     let mut encoder = png::Encoder::new(&mut bytes, pixels.size.0, pixels.size.1);

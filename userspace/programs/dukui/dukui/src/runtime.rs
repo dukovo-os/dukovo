@@ -47,6 +47,7 @@ use marks::{Changes, Ended, ModelMarks};
 pub(crate) use noting::Asking;
 use noting::Sending;
 pub(crate) use print::Ask as PrintAsk;
+pub(crate) use sign_in::SignedIn;
 use stored::StoredModel;
 
 use std::any::TypeId;
@@ -59,6 +60,7 @@ use dukui_platform::shell::ShellRequest;
 
 #[cfg(feature = "testing")]
 use crate::ActsOn;
+use crate::actions::bridge::Bridge;
 use crate::app::Folders;
 use crate::bar::{BASE, BarAsk};
 use crate::chain::{self, Chain, ChainAge, DialogKind, Mark, Refusal, Terms, WorkOf, age_now};
@@ -67,7 +69,7 @@ use crate::command::{AnyCommand, ErasedKeyed, Returns, Route, uses};
 use crate::component::AnyComponent;
 use crate::context::{self, DocumentEdit, Reads};
 use crate::cx::picture::Take;
-use crate::cx::{CxCore, TaskSeam, Then, UiCall};
+use crate::cx::{CxCore, OutsideLink, TaskSeam, Then, UiCall};
 use crate::document::EditKind;
 use crate::element::{Act, Kind, Memos, ModelRoute, Node, RunMark};
 use crate::emoji::{Pick, Remembered};
@@ -269,6 +271,8 @@ pub(crate) struct Runtime {
     pub(crate) notifications: notifications::Notifications,
     /// The sign-in that waits for its answer.
     signing_in: Option<sign_in::SigningIn>,
+    /// How many sign-ins began.
+    sign_ins_begun: u64,
     /// What the app does, while an inspector is open.
     recorder: Option<Box<Recorder>>,
     /// The app's past, while one is kept to be played again.
@@ -278,6 +282,8 @@ pub(crate) struct Runtime {
     arriving: Via,
     /// The clients' calls that run, and what became of them.
     called: called::Called,
+    /// The calls of the app's pages over the bridge.
+    pub(crate) bridge: Bridge,
     /// Every chain that ran a command, and every `start`'s, for a test.
     #[cfg(feature = "testing")]
     chains: Vec<Arc<Chain>>,
@@ -844,10 +850,12 @@ impl Runtime {
             unlocked_for_test: None,
             notifications: notifications::Notifications::default(),
             signing_in: None,
+            sign_ins_begun: 0,
             recorder: None,
             past: Holder::default(),
             arriving: Via::App,
             called: called::Called::default(),
+            bridge: Bridge::default(),
             #[cfg(feature = "testing")]
             chains: Vec::new(),
             #[cfg(feature = "testing")]
@@ -1073,6 +1081,7 @@ impl Runtime {
             said.for_each(|(window, _)| *window = there);
         }
         self.close_chooser(root);
+        self.sign_in_closed(root);
         self.close_print(root);
         // Ending its components purges their inverses first, so a step
         // that changed a model and a component keeps the model's part.
@@ -1698,18 +1707,18 @@ impl Runtime {
     /// Opens `url` outside the app, as `to` asked in `chain`, unless the
     /// chain may not send anything there: then the chain fails, and the
     /// reason is answered. The person sees a client's address first, and
-    /// those its marks led to, on a card that the actions service shows. No
-    /// card can be asked for in a page's chain, which opens none.
+    /// those its marks led to, on a card that the actions service shows, as
+    /// they see a page's that they did not follow themselves.
     fn open_link(
         &mut self,
         to: Address,
         chain: &Arc<Chain>,
         work: WorkOf,
-        url: Url,
+        OutsideLink { url, followed }: OutsideLink,
     ) -> asking::Opening {
         chain.note_use(work, uses::LINK_OPEN);
         let (chain, allowed) = (Arc::clone(chain), Vec::new());
-        self.open_or_ask(asking::Link { to, chain, work, url, allowed })
+        self.open_or_ask(asking::Link { to, chain, work, url, followed, allowed })
     }
 
     /// Opens an address that may go.
@@ -2215,6 +2224,9 @@ impl Runtime {
         for chosen in outcome.chosen {
             self.chosen_there(chosen);
         }
+        for signed_in in outcome.signed_in {
+            self.signed_in(signed_in);
+        }
         for owner in outcome.refreshed {
             if let Address::Instance(instance) = owner {
                 self.ran(instance);
@@ -2292,6 +2304,13 @@ impl Runtime {
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn has_arrivals(&self) -> bool {
         self.tasks.inbox().has_events()
+    }
+
+    /// Whether a subscription's stream has something to give that did not
+    /// come yet.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn has_waking_streams(&self) -> bool {
+        self.tasks.has_waking_streams()
     }
 
     /// Whether a timer that just started waits for a batch to send its
@@ -2958,7 +2977,7 @@ impl Runtime {
         // A later command of the chain may reply, so `actions/calls.rs` looks
         // for the reply to a client once its call is over, and with nobody
         // to hear it one is missed where nothing is left to give it.
-        let last = chain.call().is_none() && tasks.is_empty() && outgoing.is_empty();
+        let last = !chain.is_waited_for() && tasks.is_empty() && outgoing.is_empty();
         if let Some(returns) = returns
             && reply.is_none()
             && failed.is_none()
@@ -3110,7 +3129,7 @@ impl Runtime {
         for used in ui.iter().filter_map(UiCall::uses) {
             chain.note_use(work, used);
         }
-        self.after_run(to, ui, keeps_view);
+        self.after_run(to, window, ui, keeps_view);
         self.making.clear();
         if let Some(ran) = recorded {
             self.record_ended(to, step_number, ran);
@@ -3184,8 +3203,15 @@ impl Runtime {
     /// What follows any command's run in its owner: a component's window
     /// calls and the rebuild rule, the owner's subscriptions read again,
     /// and the models and parts made or dropped. With `keeps_view` the views
-    /// stay, unless the window is asked for something.
-    fn after_run(&mut self, to: Address, mut ui: Vec<UiCall>, keeps_view: bool) {
+    /// stay, unless the window is asked for something. The command came from
+    /// the window `window`, if from any.
+    fn after_run(
+        &mut self,
+        to: Address,
+        window: Option<InstanceId>,
+        mut ui: Vec<UiCall>,
+        keeps_view: bool,
+    ) {
         for call in &mut ui {
             if let UiCall::Bar(ask) = call
                 && ask.undo
@@ -3196,7 +3222,7 @@ impl Runtime {
         // The models `run` made, which the subscriptions may name.
         self.take_lives();
         let keeps_view = keeps_view && ui.is_empty();
-        self.hold_ui(to, ui);
+        self.hold_ui(to, window, ui);
         match to {
             Address::Instance(instance) => {
                 if !keeps_view {
@@ -3522,13 +3548,16 @@ impl Runtime {
             let via = Via::Start;
             self.later.push(Queued { via, ..Queued::new(me, command, Arc::new(apart)) });
         }
-        self.hold_ui(me, ui);
+        self.hold_ui(me, None, ui);
     }
 
     /// Holds the window calls `from` made for the batch's end. What it asked
     /// of the app's windows no longer needs it: a part that opened a window
     /// and ended in the same batch has its window open.
-    fn hold_ui(&mut self, from: Address, ui: Vec<UiCall>) {
+    ///
+    /// A model has no window of its own. A chooser that one asks for goes over
+    /// `via`, the window its command came from.
+    fn hold_ui(&mut self, from: Address, via: Option<InstanceId>, ui: Vec<UiCall>) {
         let window = self.window_of(from);
         for call in ui {
             match (call, from) {
@@ -3537,6 +3566,11 @@ impl Runtime {
                     self.window_calls.push((window, call));
                 }
                 (call, Address::Instance(instance)) => self.ui.push((instance, call)),
+                (call @ UiCall::Choose(..), Address::Model(_)) => {
+                    if let Some(window) = via {
+                        self.ui.push((window, call));
+                    }
+                }
                 // A model's context has no other call of a window's.
                 (_, Address::Model(_)) => {}
             }
@@ -3823,6 +3857,8 @@ impl Runtime {
                 let root = self.instances.get(&id)?.window;
                 self.runs(root, group).then_some(Address::Instance(root))
             }
+            // The window finds what is offered for it.
+            Route::Standard => None,
             Route::Holder { group, name } => {
                 let holder = |at: InstanceId| self.instances.get(&at)?.parent;
                 let mut holders = std::iter::successors(holder(id), |at| holder(*at)).peekable();

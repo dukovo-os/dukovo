@@ -97,6 +97,8 @@ pub struct App {
     pub tasks: Vec<launchers::Task>,
     /// Whether it is one of the person's own.
     pub own: bool,
+    /// Whether another app added it (ADR 1408).
+    pub added: bool,
 }
 
 impl App {
@@ -106,6 +108,19 @@ impl App {
     pub fn is_developed(&self) -> bool {
         !self.own && launchers::is_developed(&self.id)
     }
+}
+
+/// What an installed app added to the menus.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Added {
+    /// Its launcher's ID.
+    pub id: String,
+    /// What the app that added it calls it.
+    pub name: String,
+    /// The file of its icon, as bundled names it.
+    pub icon: String,
+    /// What people call the app that added it.
+    pub by: String,
 }
 
 /// The pixels across that the icon of an app is drawn at: a row's on a screen
@@ -162,6 +177,8 @@ pub enum StoreCommand {
     /// Has the page that opens go to this one of what it has: the row of a
     /// launcher of the person's own, or a desktop's picture.
     Point(Option<String>),
+    /// The apps that are installed may be others: has bundled list them.
+    List,
     /// bundled listed the apps that are installed, or did not answer.
     Listed(Option<Vec<Launcher>>),
     /// bundled said what the installed apps add to the system, or did not
@@ -215,6 +232,7 @@ impl Commands for StoreCommand {
             StoreCommand::WriteOwn(_) => "store.write-own",
             StoreCommand::RemoveOwn(_) => "store.remove-own",
             StoreCommand::Point(_) => "store.point",
+            StoreCommand::List => "store.list",
             StoreCommand::Listed(_) => "store.listed",
             StoreCommand::Adds(_) => "store.adds",
             StoreCommand::Settle => "store.settle",
@@ -747,6 +765,7 @@ impl Store {
             icon: launcher.icon.clone(),
             tasks: launcher.tasks.clone(),
             own,
+            added: launcher.added,
         };
         let system = self.system_apps.iter().filter(|l| l.listed).map(|l| app(l, false));
         let own = self.own.iter().map(|own| app(&own.launcher(), true));
@@ -768,7 +787,24 @@ impl Store {
     #[must_use]
     pub fn app_of(&self, id: &str) -> Option<App> {
         let its = |app: &App| app.id.split_once('/').map_or(&*app.id, |(bundle, _)| bundle) == id;
-        self.apps().into_iter().find(|app| !app.own && its(app))
+        self.apps().into_iter().find(|app| !app.own && !app.added && its(app))
+    }
+
+    /// What the installed apps added to the menus, by name.
+    #[must_use]
+    pub fn added(&self) -> Vec<Added> {
+        let added = self.bundles.iter().filter(|launcher| launcher.added);
+        let mut added: Vec<Added> = added
+            .map(|launcher| Added {
+                id: launcher.id.clone(),
+                name: launcher.name.clone(),
+                icon: launcher.icon.clone(),
+                by: launchers::added::adder(self.bundles.iter(), launcher)
+                    .map_or_else(|| launcher.id.clone(), |by| by.name.clone()),
+            })
+            .collect();
+        added.sort_by(|a, b| collate::compare(&a.name, &b.name));
+        added
     }
 
     /// What the app with the ID `id` is called: its ID when it is not there
@@ -1149,6 +1185,31 @@ pub(crate) fn icon(socket: &std::path::Path, id: &str, file: &str) -> Option<Ima
     Image::decode_within(&bytes.ok()?, ICON_PIXELS, ICON_PIXELS).ok()
 }
 
+/// Icons that were fetched, each with what it is kept by.
+#[derive(Clone, Debug)]
+pub(crate) struct Icons(Arc<[(String, Image)]>);
+
+impl PartialEq for Icons {
+    fn eq(&self, other: &Icons) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Icons {
+    /// The [`icon`] of each of `wanted`: what it is kept by, the ID of its
+    /// launcher and its file. It waits, as that does.
+    pub(crate) fn fetch(socket: &std::path::Path, wanted: Vec<[String; 3]>) -> Icons {
+        let fetched = wanted.into_iter();
+        let fetched = fetched.filter_map(|[by, id, file]| Some((by, icon(socket, &id, &file)?)));
+        Icons(fetched.collect())
+    }
+
+    /// Each icon that came, with what it is kept by.
+    pub(crate) fn each(&self) -> impl Iterator<Item = (String, Image)> {
+        self.0.iter().cloned()
+    }
+}
+
 /// Has the store look each time that something of the files is to be looked
 /// at, until it waits no more.
 fn tell_of_the_files(waits: &mpsc::Receiver<Waited>, sender: &Sender<StoreCommand>) {
@@ -1241,6 +1302,7 @@ impl Model for Store {
                 self.bundles = bundles.unwrap_or_default();
                 self.stamp += 1;
             }
+            StoreCommand::List => self.list_bundles(cx),
             StoreCommand::Adds(adds) => {
                 self.adds = adds;
                 self.stamp += 1;
