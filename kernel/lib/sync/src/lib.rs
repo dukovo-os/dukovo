@@ -46,7 +46,7 @@
 //! number of spins and takes the lock anyway, so the report always gets out;
 //! the hooks are no longer called.
 
-#![cfg_attr(not(test), no_std)]
+#![cfg_attr(not(any(test, feature = "testing")), no_std)]
 // Kani's own, older nightly has the allocator API unstable still; the
 // pinned nightly has `Box::try_new_uninit_in` (for `RcuCell`) unstable.
 #![cfg_attr(kani, feature(allocator_api))]
@@ -99,8 +99,8 @@ pub fn in_panic_mode() -> bool {
     PANIC_MODE.load(Ordering::Relaxed)
 }
 
-#[cfg(test)]
-pub(crate) mod testing {
+#[cfg(any(test, feature = "testing"))]
+pub mod testing {
     //! Hooks for the host tests: a "kernel" whose threads are host threads.
     //! Contended mutexes spin with `yield_now` instead of sleeping. Each
     //! thread's outermost section that holds off preemption (an RCU read
@@ -125,6 +125,7 @@ pub(crate) mod testing {
         static DEPTH: Cell<usize> = const { Cell::new(0) };
     }
 
+    /// The hooks; [`install`] registers them.
     pub struct HostHooks;
 
     impl HostHooks {
