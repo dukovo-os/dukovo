@@ -5,8 +5,8 @@
 //! it, and a field that finds words in it.
 
 use dukui::prelude::*;
-use dukui::rich::{Find, Link, RichText, StyledText};
-use dukui::{Measure, RemotePictures};
+use dukui::rich::{BlockId, Find, Link, RichText, SourceMap, StyledText};
+use dukui::{Edit, Measure, RemotePictures, TextDocument};
 
 use crate::code::LookCommand;
 
@@ -65,6 +65,68 @@ this is the sign for the door:
 ![A mountain in a circle](https://raw.githubusercontent.com/dukovo-os/dukovo/main/userspace/admin/icons/app-192.png)
 ";
 
+/// What the person writes, with its page beside it.
+const LIST: &str = "\
+# Before the walk
+
+- [x] Ask Duke
+- [ ] Look at the **weather**
+- [ ] Tell the hut that we are four
+";
+
+// ANCHOR: writing
+/// A text in Markdown with its page beside it.
+pub struct Writing {
+    source: TextDocument,
+    page: RichText,
+    /// The lines of the source that each block of the page was read from.
+    lines: SourceMap,
+}
+
+#[derive(Commands)]
+pub enum WritingCommand {
+    /// Changes the text.
+    #[command(internal)]
+    Write(Edit),
+    /// The box of a task is ticked in the page, or not.
+    #[command(internal)]
+    Tick(BlockId, bool),
+}
+
+impl Default for Writing {
+    fn default() -> Writing {
+        let (page, lines) = RichText::from_markdown_mapped(LIST);
+        Writing { source: TextDocument::from(LIST), page, lines }
+    }
+}
+
+impl Component for Writing {
+    type Command = WritingCommand;
+
+    fn view(&self) -> Element<WritingCommand> {
+        let source = text_editor(&self.source, WritingCommand::Write)
+            .accessible_name(t!("writing-source"))
+            .id("source");
+        let page = rich_text(&self.page)
+            .on_tick(WritingCommand::Tick)
+            .scrolls_with("source", &self.lines)
+            .accessible_name(t!("writing-page"));
+        let sides = [source.width(Length::Fill), page.width(Length::Fill)];
+        row(sides.map(|side| side.height(Length::Fixed(120.0)))).into_element()
+    }
+
+    fn run(&mut self, command: WritingCommand, _cx: &mut Cx<Writing>) {
+        let edit = match command {
+            WritingCommand::Write(edit) => Some(edit),
+            WritingCommand::Tick(task, ticked) => self.lines.tick(task, ticked, &self.source),
+        };
+        if edit.is_some_and(|edit| self.source.apply(edit).is_ok()) {
+            (self.page, self.lines) = RichText::from_markdown_mapped(&self.source.to_string());
+        }
+    }
+}
+// ANCHOR_END: writing
+
 // ANCHOR: reading
 pub struct Reading {
     guide: RichText,
@@ -75,6 +137,7 @@ pub struct Reading {
     find: Find,
     /// The page of the guide that a link named last.
     opened: Option<String>,
+    writing: Part<Writing>,
 }
 
 #[derive(Commands)]
@@ -106,6 +169,7 @@ impl Default for Reading {
             looked_for: String::new(),
             find: Find::default(),
             opened: None,
+            writing: Part::new(Writing::default()),
         }
     }
 }
@@ -128,14 +192,18 @@ impl Component for Reading {
             .id("guide");
         let both = row![self.beside(), guide.width(Length::Fill)]
             .align(Align::Start)
-            .height(Length::Fixed(480.0));
+            .height(Length::Fixed(440.0));
         // Whoever wrote the letter learns that it is read when its picture is
         // fetched, so the person is asked first.
         let letter = rich_text(&self.letter)
             .remote_pictures(RemotePictures::Ask)
             .accessible_name(t!("reading-letter"))
             .width(Length::Fixed(320.0));
-        col![shown(t!("caption-reading"), both), shown(t!("caption-letter"), letter)]
+        col![
+            shown(t!("caption-reading"), both),
+            shown(t!("caption-writing"), part!(self.writing)),
+            shown(t!("caption-letter"), letter),
+        ]
     }
 
     fn run(&mut self, command: ReadingCommand, cx: &mut Cx<Reading>) {

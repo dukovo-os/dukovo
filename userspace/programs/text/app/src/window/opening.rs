@@ -17,7 +17,7 @@ use file_kit::menus::Does;
 use text_checks::NotTidied;
 
 use super::clients::Reach;
-use super::{Editor, EditorCommand, TEXT};
+use super::{Editor, EditorCommand};
 use crate::colors::Colors;
 use crate::content::{Content, Holds};
 use crate::file::{self, How};
@@ -40,7 +40,7 @@ impl Editor {
         // The window was there before its document was read. A page that asks
         // which part to read stands without a text.
         if self.has_text() {
-            cx.focus(TEXT);
+            cx.focus(self.main_part());
         }
     }
 
@@ -88,7 +88,7 @@ impl Editor {
             self.look_anew(cx);
         }
         if was_reading && self.has_text() {
-            cx.focus(TEXT);
+            cx.focus(self.main_part());
             if self.part() == Part::End {
                 self.follow(true, cx);
             }

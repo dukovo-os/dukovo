@@ -58,6 +58,17 @@ comes back when the editor or the computer stopped.
 A file that another program changed is read again. If you changed it as well, it
 is not saved over without a question.
 
+# MARKDOWN
+
+A Markdown text shows as it is written, as the page it makes, or as both beside
+each other, which scroll together: _Text_, _Both_ and _Page_ at the right of the
+menus. Pressing the box of a task in the page changes the text. A link opens in
+the browser, or the file beside the text in the editor. Pictures come from the
+folder of the text alone: one on the web is never fetched, and its place says
+so. HTML in the text shows as it is written and never runs. The page of a text
+of more than 1 MB follows once the person rests, and one of more than 10 MB has
+no page. The next Markdown file opens the way the last one was left.
+
 # CHECKS
 
 JSON, TOML and other kinds that have rules are checked a moment after the last
@@ -115,6 +126,8 @@ changes back in one step.
 :  Move the lines
 |  _Alt+Z_
 :  Wrap the lines, or not
+|  _Alt+Shift+P_
+:  Show the page of a Markdown text beside it, or not
 |  _Alt+Shift+F_
 :  Tidy up
 |  _Ctrl+Z_, _Ctrl+Y_

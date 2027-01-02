@@ -9,6 +9,7 @@
 use std::ops::Range;
 
 use dukui::prelude::*;
+use dukui::rich::BlockId;
 use dukui::{DocChange, Edit};
 
 use super::Editor;
@@ -21,8 +22,10 @@ use crate::file::Form;
 use crate::follow;
 use crate::kept::KeptCommand;
 use crate::kinds::Kind;
+use crate::page::{Read, Sides};
 use crate::papers::{PaperCommand, PaperId};
 use crate::schemas::Held;
+use crate::words::Counted;
 
 /// What a person can do in a window.
 #[derive(Commands)]
@@ -65,8 +68,24 @@ pub enum EditorCommand {
     ReadAgain(Code),
 
     /// Opens the find bar.
-    #[command(view, not_scriptable, icon = "edit-find")]
+    #[command(view, standard = Find, not_scriptable)]
     Find,
+    /// Goes to the next place in the page that has the words.
+    #[command(view, standard = FindNext, not_scriptable)]
+    NextInPage,
+    /// Goes to the place before in the page that has the words.
+    #[command(view, standard = FindPrevious, not_scriptable)]
+    BackInPage,
+    /// Closes the field that looks for words in the page.
+    #[command(view, not_scriptable)]
+    EndLooking,
+
+    /// Shows a Markdown text, the page it makes, or both.
+    #[command(view, not_scriptable)]
+    ShowSides(Sides),
+    /// Shows the page of a Markdown text beside it, or hides it.
+    #[command(view, not_scriptable, shortcut = "Alt+Shift+P")]
+    ShowPage(bool),
 
     /// Shows or hides the numbers of the lines, for every file of this kind.
     #[command(view, not_scriptable)]
@@ -134,7 +153,7 @@ pub enum EditorCommand {
     #[command(not_scriptable)]
     EndLines(Ends),
     /// Opens the box that goes to a line by its number.
-    #[command(view, not_scriptable)]
+    #[command(view, standard = GoToLine, not_scriptable)]
     GoToLine,
     /// Writes the indentation of every line anew, in tabs.
     #[command(not_scriptable)]
@@ -190,6 +209,34 @@ pub enum EditorCommand {
     /// This line is the first that shows.
     #[command(internal)]
     Scrolled(usize),
+
+    /// The person rests after an edit of a long text.
+    #[command(internal)]
+    CountWords,
+    /// The words of a long text were counted.
+    #[command(internal)]
+    WordsCounted(Carried<Counted>),
+    /// The person rests after an edit of a very long text that shows its page.
+    #[command(internal)]
+    ReadPage,
+    /// The page of a long text was read.
+    #[command(internal)]
+    PageRead(Carried<Read>),
+    /// This part of the page is the first that shows.
+    #[command(internal)]
+    PageScrolled(BlockId),
+    /// The box of a task is ticked in the page, or not.
+    #[command(internal)]
+    Tick(BlockId, bool),
+    /// A link to this file was followed.
+    #[command(internal)]
+    OpenBeside(FileRef),
+    /// The file that a link leads to is there, or not.
+    #[command(internal)]
+    Beside(FileRef, bool),
+    /// These words are looked for in the page.
+    #[command(internal)]
+    LookFor(String),
 
     /// The window is open.
     #[command(internal)]

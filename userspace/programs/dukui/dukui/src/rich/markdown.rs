@@ -14,6 +14,7 @@
 mod bounds;
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use dukui_text::TextAlign;
 use pulldown_cmark::{
@@ -25,9 +26,12 @@ use super::{
     Block, BlockId, BlockKind, Code, DEEPEST, HIGHEST_NUMBER, ListMark, NoteKind, Picture,
     RichText, Table, settle,
 };
+use crate::document::{Edit, EditKind, TextDocument, breaks};
 
 /// Ties the blocks of a [`RichText`] to the lines of the Markdown they came
-/// from, so that a page follows its editor.
+/// from, so that a page scrolls with its editor
+/// ([`scrolls_with`](crate::RichTextView::scrolls_with)) and a box that is
+/// ticked in the page changes the Markdown. A copy shares its memory.
 ///
 /// ```
 /// use dukui::rich::RichText;
@@ -42,7 +46,18 @@ use super::{
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SourceMap {
     /// The lines of each block, whose starts are in order.
-    lines: Vec<Range<u32>>,
+    lines: Arc<[Range<u32>]>,
+    /// The signs in the boxes of the tasks, in order.
+    boxes: Arc<[Sign]>,
+}
+
+/// The sign in the box of a task.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Sign {
+    block: usize,
+    line: u32,
+    /// How many bytes after the line's start it is.
+    along: usize,
 }
 
 impl SourceMap {
@@ -60,6 +75,61 @@ impl SourceMap {
     pub fn lines_of(&self, block: BlockId) -> Range<u32> {
         self.lines.get(block.place()).cloned().unwrap_or_default()
     }
+
+    /// The edit of `source`, the Markdown that the text was read from, that
+    /// ticks the box of the task `block`, or takes the tick away. None for a
+    /// block that is no task, and where the source has no box by now.
+    ///
+    /// ```
+    /// use dukui::TextDocument;
+    /// use dukui::rich::RichText;
+    ///
+    /// let mut source = TextDocument::from("- [x] Tent\n- [ ] Stove\n");
+    /// let (page, lines) = RichText::from_markdown_mapped(&source.to_string());
+    /// let stove = page.id(1).unwrap();
+    /// source.apply(lines.tick(stove, true, &source).unwrap()).unwrap();
+    /// assert_eq!(source.to_string(), "- [x] Tent\n- [x] Stove\n");
+    /// ```
+    #[must_use]
+    pub fn tick(&self, block: BlockId, ticked: bool, source: &TextDocument) -> Option<Edit> {
+        let at = self.boxes.binary_search_by_key(&block.place(), |sign| sign.block).ok()?;
+        let Sign { line, along, .. } = self.boxes[at];
+        let words = source.line(line as usize)?;
+        let around = words.get(along.checked_sub(1)?..along + 2)?;
+        if !matches!(around, "[ ]" | "[x]" | "[X]" | "[\t]") {
+            return None;
+        }
+        let at = source.line_start(line as usize) + along;
+        let sign = if ticked { "x" } else { " " };
+        Some(Edit::new(vec![(at..at + 1, sign.to_owned())], EditKind::Replace, true))
+    }
+
+    /// The blocks that `line` is in, or the ones above it. A fraction is a
+    /// part of a line. None above the first block.
+    pub(crate) fn around(&self, line: f64) -> Option<Around> {
+        let after = self.lines.partition_point(|lines| f64::from(lines.start) <= line);
+        let start = self.lines.get(after.checked_sub(1)?)?.start;
+        let block = self.lines.partition_point(|lines| lines.start < start);
+        let next = self.lines.get(after).map(|lines| (after, lines.start));
+        Some(Around { block, start, next })
+    }
+
+    /// The line that `block` begins with.
+    pub(crate) fn start_of(&self, block: usize) -> Option<u32> {
+        self.lines.get(block).map(|lines| lines.start)
+    }
+}
+
+/// The blocks that begin with one line of a source, and what comes after
+/// them.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Around {
+    /// The first of them.
+    pub(crate) block: usize,
+    /// The line they begin with.
+    pub(crate) start: u32,
+    /// The first block that begins with a later line, and that line.
+    pub(crate) next: Option<(usize, u32)>,
 }
 
 impl RichText {
@@ -72,7 +142,7 @@ impl RichText {
     #[must_use]
     pub fn from_markdown(source: &str) -> RichText {
         let source = bounds::tamed(source);
-        RichText::settled(read(&source).into_iter().map(|(block, _)| block).collect())
+        RichText::settled(read(&source).0.into_iter().map(|(block, _)| block).collect())
     }
 
     /// Reads Markdown as [`from_markdown`](Self::from_markdown) does, and
@@ -80,24 +150,33 @@ impl RichText {
     #[must_use]
     pub fn from_markdown_mapped(source: &str) -> (RichText, SourceMap) {
         let source = bounds::tamed(source);
-        let ends: Vec<usize> = source.match_indices('\n').map(|(at, _)| at).collect();
-        let line = |byte: usize| {
-            u32::try_from(ends.partition_point(|end| *end < byte)).unwrap_or(u32::MAX)
-        };
-        let (blocks, lines) = read(&source)
+        // The lines are a document's, of which Markdown's may have several.
+        let starts = breaks::starts(&source);
+        let line = |byte: usize| starts.partition_point(|start| *start <= byte);
+        let number = |line: usize| u32::try_from(line).unwrap_or(u32::MAX);
+        let (blocks, signs) = read(&source);
+        let (blocks, lines): (Vec<_>, Vec<_>) = blocks
             .into_iter()
             .map(|(block, from)| {
                 // A block ends before the line end that its bytes may have.
                 let last = from.end.saturating_sub(1).max(from.start);
-                (block, line(from.start)..line(last) + 1)
+                (block, number(line(from.start))..number(line(last)) + 1)
             })
             .unzip();
-        (RichText::settled(blocks), SourceMap { lines })
+        let tasks = blocks.iter().enumerate().filter(|(_, block)| block.is_task());
+        let boxes = tasks.zip(signs).map(|((block, _), sign)| {
+            let line = line(sign);
+            let start = line.checked_sub(1).map_or(0, |before| starts[before]);
+            Sign { block, line: number(line), along: sign - start }
+        });
+        let boxes = boxes.collect();
+        (RichText::settled(blocks), SourceMap { lines: lines.into(), boxes })
     }
 }
 
-/// The blocks of `source`, each with its bytes.
-fn read(source: &str) -> Vec<(Block, Range<usize>)> {
+/// The blocks of `source`, each with its bytes, and the places of the signs in
+/// the boxes of its tasks.
+fn read(source: &str) -> (Vec<(Block, Range<usize>)>, Vec<usize>) {
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
@@ -112,7 +191,7 @@ fn read(source: &str) -> Vec<(Block, Range<usize>)> {
         reader.take(event, from.start + front..from.end + front);
     }
     reader.end_words();
-    settle(reader.blocks)
+    (settle(reader.blocks), reader.signs)
 }
 
 /// How many bytes the lines about the text take, which some programs put
@@ -139,6 +218,8 @@ fn front(source: &str) -> usize {
 #[derive(Default)]
 struct Reader {
     blocks: Vec<(Block, Range<usize>)>,
+    /// Where the signs are in the boxes of the tasks.
+    signs: Vec<usize>,
     /// How many items, quotes and notes are open.
     depth: usize,
     /// The next number of each open list, for those that have numbers.
@@ -177,6 +258,7 @@ impl Reader {
                     self.blocks.last_mut()
                 {
                     *mark = ListMark::Task(done);
+                    self.signs.push(from.start + 1);
                 }
             }
             // The parser is not asked to look for the others.

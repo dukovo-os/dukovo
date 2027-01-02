@@ -43,6 +43,7 @@ mod gutter;
 mod hidden;
 mod marks;
 mod tips;
+mod together;
 mod tracked;
 mod typing;
 mod widget;
@@ -70,7 +71,7 @@ pub(super) use marks::LOOKED_AT;
 pub use typing::Indent;
 
 use code::Code;
-use widget::EditorWidget;
+pub(crate) use widget::EditorWidget;
 
 /// An editor of the document the view gives it, whose changes send the
 /// command `make` gives for each [`Edit`].

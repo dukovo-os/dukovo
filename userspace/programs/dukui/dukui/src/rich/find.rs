@@ -113,6 +113,30 @@ impl Find {
         self.chosen = self.chosen.checked_sub(1).unwrap_or(self.places.len().max(1) - 1);
     }
 
+    /// Goes to the place that `before` is at, for the same words in a text
+    /// that changed since: the one with its number where there are as many,
+    /// or else the next from there.
+    ///
+    /// ```
+    /// use dukui::rich::{Find, RichText};
+    ///
+    /// let mut before = Find::new(&RichText::from_markdown("one two one"), "one");
+    /// before.go_on();
+    /// let mut find = Find::new(&RichText::from_markdown("one **two** one"), "one");
+    /// find.stay_at(&before);
+    /// assert_eq!(find.chosen(), Some(1));
+    /// ```
+    pub fn stay_at(&mut self, before: &Find) {
+        let Some(place) = before.place() else { return };
+        let of = |place: &Place| (place.block, place.cell, place.range.start);
+        self.chosen = if self.count() == before.count() {
+            before.chosen
+        } else {
+            let next = self.places.partition_point(|it| of(it) < of(place));
+            next.min(self.count().max(1) - 1)
+        };
+    }
+
     /// The places in the cells `cells` of `block` that touch the bytes
     /// `bytes`, each with whether it is the chosen one. The bytes are those of
     /// one cell; for several they are all.

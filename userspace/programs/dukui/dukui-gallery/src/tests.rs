@@ -282,8 +282,18 @@ fn a_text_to_read_goes_to_a_heading_and_finds_words() {
 }
 
 #[test]
+fn a_box_ticked_in_a_page_changes_its_markdown() {
+    let mut app = TestApp::new(app(PageName::Reading));
+    app.click(Role::CheckBox, "Look at the weather");
+    let source = app.find(Role::TextField, "Markdown").value();
+    assert!(source.contains("- [x] Look at the **weather**\n- [ ] Tell"), "{source}");
+}
+
+#[test]
 fn a_letter_asks_before_its_picture_is_fetched() {
     let mut app = TestApp::new(app(PageName::Reading));
+    // The whole page shows at once.
+    app.resize(900, 1600);
     app.settle();
     assert_eq!(app.take_asked_web_pictures(), Vec::<String>::new());
     app.click(Role::Button, "Load Pictures from the Web");

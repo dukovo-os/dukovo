@@ -2198,11 +2198,13 @@ dukui-rich-copy-code = Copy the code
 dukui-rich-code-in = Code, { $language }
 dukui-rich-table = { $rows } rows, { $columns } columns
 # The button under the description of a picture that is on the web, and what
-# stands in its place when it was pressed.
+# stands in its place when it was pressed. The last stands under each where the
+# app loads none.
 dukui-rich-load-pictures = Load Pictures from the Web
 dukui-rich-pictures-loading = Loading pictures
 dukui-rich-picture-again = It didn't load. Try Again
 dukui-rich-picture-never = This picture isn't loaded: a text gets only its first 100 pictures, and only from secure (https) addresses.
+dukui-rich-picture-on-web = This picture is on the web, so it isn't loaded here.
 
 # A field that holds a file or a folder. "Choose…" opens the system's
 # chooser. What is missing is a file that a document or a setting names.

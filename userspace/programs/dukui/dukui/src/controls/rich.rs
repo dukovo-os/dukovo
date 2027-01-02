@@ -22,23 +22,28 @@ mod pictures;
 mod reader;
 mod remote;
 mod tips;
+mod together;
 mod widget;
 
 #[cfg(all(test, feature = "testing"))]
 mod tests;
 
+use std::fmt;
+use std::hash::Hash;
 use std::marker::PhantomData;
 use std::ops::Range;
 use std::rc::Rc;
 
+use self::together::Together;
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt};
+use crate::key::ElementKey;
 use dukui_tokens::Token;
 
 use crate::controls::picture::image;
 use crate::image::ImageSource;
-use crate::rich::{BlockId, Find, Heading, Link, RichText};
+use crate::rich::{BlockId, Find, Heading, Link, RichText, SourceMap};
 use crate::widget::{AnyWidget, BuildCx};
-use crate::{Commands, Text, Uses};
+use crate::{Commands, Inset, Text, Uses};
 
 pub use pictures::Pictures;
 pub use remote::RemotePictures;
@@ -90,6 +95,7 @@ pub fn rich_text<C>(text: &RichText) -> RichTextView<C> {
     let kind = RichKind {
         text: text.clone(),
         measure: Measure::default(),
+        around: Inset::default(),
         name: None,
         find: Find::default(),
         small_headings: false,
@@ -100,6 +106,9 @@ pub fn rich_text<C>(text: &RichText) -> RichTextView<C> {
         code_colors: None,
         on_link: None,
         on_place: None,
+        on_scroll: None,
+        on_tick: None,
+        together: None,
     };
     RichTextView { kind, pictures: None, made: MadeAt::here(), _commands: PhantomData }
 }
@@ -126,9 +135,82 @@ impl<C> RichTextView<C> {
         self
     }
 
+    /// Lets the person tick the boxes of tasks. The command that `make` gives
+    /// for an item, and for whether its box is to be ticked, is sent for a
+    /// press on the box; the app then shows the text with the box so. Without
+    /// this the boxes only show.
+    ///
+    /// Where the text is Markdown that the app holds,
+    /// [`SourceMap::tick`](crate::rich::SourceMap::tick) has the edit.
+    pub fn on_tick<G>(mut self, make: impl Fn(BlockId, bool) -> G + 'static) -> RichTextView<C>
+    where
+        C: Uses<G>,
+        G: Commands,
+    {
+        let make = move |block, ticked| Act::new(Rc::new(make(block, ticked)), C::route());
+        self.kind.on_tick = Some(Rc::new(make));
+        self
+    }
+
+    /// Scrolls the text with the [`code_editor`](crate::code_editor) named
+    /// `editor`, which has the Markdown that it was read from, and the editor
+    /// with the text: each shows what the other does, and both come to their
+    /// ends together. `lines` came with the text, from
+    /// [`RichText::from_markdown_mapped`].
+    ///
+    /// The editor is one of the same component, by its `.id(..)`. Without one
+    /// of that name, and in a `scroll`, the text scrolls by itself. The two
+    /// need no command for this.
+    ///
+    /// ```
+    /// use dukui::prelude::*;
+    /// use dukui::rich::{RichText, SourceMap};
+    /// use dukui::{Edit, TextDocument};
+    ///
+    /// #[derive(Commands)]
+    /// enum Draft {
+    ///     /// Edits the text.
+    ///     Edit(Edit),
+    /// }
+    ///
+    /// fn both(text: &TextDocument, page: &RichText, lines: &SourceMap) -> Element<Draft> {
+    ///     row![
+    ///         code_editor(text, Draft::Edit).id("text"),
+    ///         rich_text(page).scrolls_with("text", lines),
+    ///     ]
+    ///     .into_element()
+    /// }
+    /// ```
+    pub fn scrolls_with<N>(mut self, editor: N, lines: &SourceMap) -> RichTextView<C>
+    where
+        N: Hash + Eq + fmt::Debug + 'static,
+    {
+        let editor = ElementKey::new(editor);
+        self.kind.together = Some(Together { editor, lines: lines.clone() });
+        self
+    }
+
     /// Sets how wide the lines are.
     pub fn measure(mut self, measure: Measure) -> RichTextView<C> {
         self.kind.measure = measure;
+        self
+    }
+
+    /// Puts `room` round the text, which scrolls with it: the words go up to
+    /// the edge, and the bar stands in the room at the end. `.padding(..)`
+    /// keeps the room free while the text scrolls behind its edge.
+    ///
+    /// ```
+    /// use dukui::prelude::*;
+    /// use dukui::rich::RichText;
+    ///
+    /// fn page<C: 'static>(help: &RichText) -> Element<C> {
+    ///     rich_text(help).around(Inset::page()).into_element()
+    /// }
+    /// # page::<()>(&RichText::from_markdown("# Printing"));
+    /// ```
+    pub fn around(mut self, room: impl Into<Inset>) -> RichTextView<C> {
+        self.kind.around = room.into();
         self
     }
 
@@ -196,6 +278,23 @@ impl<C> RichTextView<C> {
         self
     }
 
+    /// Sends the command that `make` gives for the first block in view, when
+    /// that is another than before: an app that shows the text and its source
+    /// by turns opens the one where the person left the other, with
+    /// [`SourceMap`](crate::rich::SourceMap) and [`Cx::reveal`](crate::Cx::reveal).
+    ///
+    /// It is sent as often as [`RichTextView::on_place`] is, and for a text in
+    /// a `scroll` neither.
+    pub fn on_scroll<G>(mut self, make: impl Fn(BlockId) -> G + 'static) -> RichTextView<C>
+    where
+        C: Uses<G>,
+        G: Commands,
+    {
+        self.kind.on_scroll =
+            Some(Rc::new(move |block| Act::new(Rc::new(make(block)), C::route())));
+        self
+    }
+
     /// Colors the code: `parts` gives the parts of a block that have a color
     /// of their own, in order and apart, for the bytes of its code that are
     /// in view. It is asked each time the text is drawn, so it answers from
@@ -253,10 +352,17 @@ type OnLink = Rc<dyn Fn(&Link) -> Option<Act>>;
 /// What the heading that the person reads under sends.
 type OnPlace = Rc<dyn Fn(&Heading) -> Act>;
 
+/// What the first block in view sends.
+type OnScroll = Rc<dyn Fn(BlockId) -> Act>;
+
+/// What a press on the box of a task sends.
+type OnTick = Rc<dyn Fn(BlockId, bool) -> Act>;
+
 #[derive(Clone)]
 struct RichKind {
     text: RichText,
     measure: Measure,
+    around: Inset,
     name: Option<Text>,
     find: Find,
     small_headings: bool,
@@ -270,6 +376,9 @@ struct RichKind {
     code_colors: Option<PartsOfCode>,
     on_link: Option<OnLink>,
     on_place: Option<OnPlace>,
+    on_scroll: Option<OnScroll>,
+    on_tick: Option<OnTick>,
+    together: Option<Together>,
 }
 
 impl ElementKind for RichKind {

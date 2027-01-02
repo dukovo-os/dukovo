@@ -16,6 +16,7 @@ use super::choices::{Code, Ends, Level};
 use super::{Editor, EditorCommand};
 use crate::file::{LEGACY, UNICODE, code, encoding, encoding_name};
 use crate::kinds::{Kind, OTHERS, USUAL};
+use crate::page::Sides;
 
 /// How many of the legacy encodings stand in the menu itself.
 const NEAR: usize = 3;
@@ -82,6 +83,8 @@ impl Editor {
     pub(super) fn view_menu(&self) -> Menu<EditorCommand> {
         let kept = self.kept.get();
         menu::view![
+            separator(),
+            check_item(self.sides() != Sides::Text, EditorCommand::ShowPage),
             separator(),
             check_item(self.has_numbers(), EditorCommand::Numbers),
             check_item(kept.wrap(self.kind), EditorCommand::Wrap),
@@ -247,6 +250,17 @@ impl Editor {
             | EditorCommand::IndentAllByTwo
             | EditorCommand::IndentAllByFour
             | EditorCommand::Mend(_) => unless(!self.is_editable(), || t!("text-cannot-write")),
+            EditorCommand::ShowSides(Sides::Text) | EditorCommand::ShowPage(false) => {
+                CommandState::available()
+            }
+            EditorCommand::ShowPage(_) | EditorCommand::ShowSides(_) => match self.lacks_page() {
+                Some(why) => CommandState::unavailable(why),
+                None => unless(!self.has_text(), || t!("text-no-text")),
+            },
+            EditorCommand::NextInPage | EditorCommand::BackInPage => {
+                unless(!self.finds_in_page(), || t!("text-page-not-looked"))
+            }
+            EditorCommand::Tick(..) => unless(!self.is_editable(), || t!("text-cannot-write")),
             EditorCommand::Find
             | EditorCommand::GoToLine
             | EditorCommand::CheckNow

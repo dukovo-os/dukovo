@@ -13,8 +13,10 @@ use super::{Editor, EditorCommand};
 use crate::checks::{self, Checked};
 use crate::colors::Colors;
 use crate::kept::{KeptCommand, Said};
+use crate::page::is_short;
 use crate::schemas::{self, Held, Sources};
-use crate::sizes::LARGE;
+use crate::sizes::{LARGE, Part};
+use crate::words::Counted;
 
 /// How many lines are looked at for the schema that a file names.
 const NAMED_IN_LINES: usize = 40;
@@ -39,6 +41,36 @@ impl Editor {
         self.is_checked_by_itself()
             && !self.is_blank()
             && !self.checks.is_of(self.doc.get().text.revision())
+    }
+
+    /// Whether the foot says how many words there are: those of prose, and
+    /// not of a settings file or of a part of a huge one.
+    fn has_words(&self) -> bool {
+        let content = self.doc.get();
+        let is_whole = content.how.part == Part::Whole && content.text.len() as u64 <= LARGE;
+        self.has_text() && self.kind.is_prose() && content.known.is_none() && is_whole
+    }
+
+    /// Whether the words are still to be counted.
+    pub(super) fn wants_words(&self) -> bool {
+        let text = &self.doc.get().text;
+        self.has_words() && !self.counted.is_some_and(|counted| counted.is_of(text))
+    }
+
+    /// Counts the words again after an edit, those of a long text once the
+    /// person rests.
+    pub(super) fn keep_words(&mut self) {
+        if !self.has_words() {
+            self.counted = None;
+        } else if self.wants_words() && is_short(&self.text()) {
+            self.counted = Some(Counted::of(&self.text()));
+        }
+    }
+
+    /// Counts the words of a long text beside the window.
+    pub(super) fn count_words(&self, cx: &mut Cx<Editor>) {
+        let text = self.text();
+        cx.spawn_compute(move || Counted::of(&text), EditorCommand::WordsCounted).latest("words");
     }
 
     /// Has the text checked.

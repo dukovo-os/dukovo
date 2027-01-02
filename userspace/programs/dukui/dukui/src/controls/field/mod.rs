@@ -21,7 +21,7 @@ mod suggestions;
 mod token_field;
 
 pub(crate) use draft::{Draft, draft_field};
-pub(crate) use editor::AboutAsk;
+pub(crate) use editor::{AboutAsk, EditorWidget};
 pub use editor::{
     CodeEditor, Decoration, Decorations, Diagnostic, Diagnostics, Editor, Folds, GutterMark,
     GutterMarks, Indent, Severity, code_editor, text_editor,

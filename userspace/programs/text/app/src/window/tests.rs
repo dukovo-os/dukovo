@@ -22,6 +22,7 @@ mod clients;
 mod files;
 mod kinds;
 mod large;
+mod page;
 mod pictures;
 mod schemas;
 mod system;

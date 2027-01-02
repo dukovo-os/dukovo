@@ -8,6 +8,10 @@ args = [{ name = "0", type = "kind" }, { name = "1", type = "bool" }]
 [internal.wrap]
 args = [{ name = "0", type = "kind" }, { name = "1", type = "bool" }]
 
+[internal.sides]
+args = [{ name = "value", type = "sides" }]
+value = "value"
+
 [internal.said]
 args = [{ name = "value", type = "native" }]
 value = "value"
@@ -15,3 +19,6 @@ value = "value"
 [internal.open]
 args = [{ name = "value", type = "native" }]
 value = "value"
+
+[types.sides]
+variants = ["text", "both", "page"]

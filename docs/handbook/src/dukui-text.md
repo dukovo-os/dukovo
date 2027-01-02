@@ -55,11 +55,14 @@ in view. In a `scroll(..)` it is as tall as all of its text.
 | `.measure(..)` | How wide the lines are: at most 75 characters, at the start side or in the middle, or as wide as the room |
 | `.on_link(make)` | The command for a link, where the app opens it itself |
 | `.pictures(from)` | Where the pictures are: `Pictures::in_assets("help")` or `Pictures::in_folder(path)` |
-| `.remote_pictures(RemotePictures::Ask)` | A button that loads the pictures of this text that are on the web: the first 100 at `https` addresses. Nothing is fetched before it is pressed |
+| `.remote_pictures(RemotePictures::Ask)` | A button that loads the pictures of this text that are on the web: the first 100 at `https` addresses. Nothing is fetched before it is pressed. With `RemotePictures::Explain` each says only that it is on the web and isn't loaded |
 | `.code_colors(parts)` | The colors of code, as `CodeColors` of `dukui-code` gives them |
 | `.find(&find)` | The places a `Find` found, and the chosen one brought into sight |
 | `.scroll_to(anchor)` | The heading to show at the top, as for a page that opens at one |
 | `.on_place(make)` | The command that tells the app under which heading the person reads |
+| `.on_scroll(make)` | The command that tells the app which block is the first in view, as the person scrolls |
+| `.on_tick(make)` | The command for a press on the box of a task, with its block and whether it is ticked from then on |
+| `.scrolls_with(editor, &lines)` | The ID of the editor beside the page that holds its Markdown: each goes where the person scrolls the other |
 | `.small_headings()` | Smaller headings, for a page in a tool's window |
 
 A list of headings goes to the one that the person picks with
@@ -72,6 +75,29 @@ heading that `cx.reveal` goes to is told at once, also one so near the end that
 it cannot stand at the top. A text in a `scroll(..)` tells no place, since it
 does not know what of it is in view.
 
+When the text changes while a person looks for words in it, find them again and
+have them stay where they are:
+
+```rust
+let mut find = Find::new(&self.page, &self.words);
+find.stay_at(&self.find);
+self.find = find;
+```
+
+An editor of the Markdown beside the page goes to a line in the same way:
+`cx.reveal("source", line)`, with the line counted from 0. Where the page takes
+the editor's place, `SourceMap` leads from the line to its block and back.
+
+The box of a task changes the Markdown that the page was read from.
+`SourceMap::tick` gives the edit, so what the person wrote around the box stays
+as it was, and the change can be undone as any other:
+
+```rust
+{{#include ../../../userspace/programs/dukui/dukui-gallery/src/pages/reading.rs:writing}}
+```
+
+Without `.on_tick` the boxes only show.
+
 A heading in the person's language over a text, such as "Results for", is a
 `text(t!(..)).title()` above the `rich_text`: words that are written into a
 `RichText` do not change with the language.
@@ -81,6 +107,11 @@ of the text (`#maps-on-your-computer`). One to a page (`https`, `http`) or to
 mail (`mailto`) opens in the person's own program for it, and a tip and the
 screen reader say its address, without what could make it pass for another.
 Every other link leads nowhere, and its words are words.
+
+A link to a file beside the text has its path in `Link::file()`, without a
+heading after `#`. An address and a path from the root have none. The path is
+the text's word alone: join it to the text's own folder, and open what it names
+only as the person would.
 
 A text of someone the person does not know, such as a review, is shown with
 `text.basic()`: its paragraphs, lists, strong words and links are left, and

@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use dukui::prelude::*;
 
 use crate::kinds::Kind;
+use crate::page::Sides;
 
 /// The most files that something is remembered of. The one remembered
 /// longest goes first.
@@ -44,6 +45,8 @@ pub struct Said {
 pub struct Kept {
     /// How each kind is shown, by the kind's key.
     pub kinds: BTreeMap<String, Shown>,
+    /// What showed last of a Markdown text.
+    pub sides: Sides,
     /// What was said of files, the latest last.
     pub files: Vec<Said>,
     /// The files that were open last.
@@ -60,6 +63,9 @@ pub enum KeptCommand {
     /// The lines of files of this kind wrap, or not.
     #[command(internal)]
     Wrap(Kind, bool),
+    /// This shows of a Markdown text.
+    #[command(internal)]
+    Sides(Sides),
     /// This was said of a file.
     #[command(internal)]
     Said(Said),
@@ -112,6 +118,7 @@ impl Model for Kept {
             KeptCommand::Wrap(kind, wrap) => {
                 self.kinds.entry(kind.key().into()).or_default().wrap = Some(wrap);
             }
+            KeptCommand::Sides(sides) => self.sides = sides,
             KeptCommand::Said(said) => {
                 self.files.retain(|known| known.path != said.path);
                 if said != (Said { path: said.path.clone(), ..Said::default() }) {

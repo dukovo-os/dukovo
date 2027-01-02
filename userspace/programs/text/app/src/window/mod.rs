@@ -14,6 +14,7 @@
 //! `commands` lists what a person can do. `opening` takes up a text that is
 //! another one and reads a file in the way the person says, `standing` goes
 //! by how the document is saved, `writing` is what is done to the text,
+//! `reading` the page of a Markdown text,
 //! `looking` how it is checked and what it is held to, `following` adds what
 //! comes to a log, `clients` does what an AI client asks for; `menus`,
 //! `bars`, `foot`, `findings` and `sheets` put together what shows.
@@ -29,6 +30,7 @@ mod foot;
 mod looking;
 mod menus;
 mod opening;
+mod reading;
 mod sheets;
 mod standing;
 #[cfg(test)]
@@ -37,7 +39,7 @@ mod writing;
 
 use std::ops::Range;
 
-use dukui::menu::{check_item, item, submenu};
+use dukui::menu::{check_item, item, radio_items, submenu};
 use dukui::prelude::*;
 use dukui::subscription::{changed_keys, changes, every};
 use dukui::{TextDocument, command_bar, doc_states};
@@ -45,6 +47,7 @@ use dukui::{TextDocument, command_bar, doc_states};
 pub use commands::EditorCommand;
 
 use clients::{ByClient, Saves, Told};
+use reading::Looked;
 
 use crate::checks::Checks;
 use crate::clients::Desk;
@@ -54,10 +57,12 @@ use crate::file::Form;
 use crate::follow::Follow;
 use crate::kept::Kept;
 use crate::kinds::Kind;
+use crate::page::{Page, Sides};
 use crate::papers::{IsOpen, PaperId, Papers};
 use crate::prefs::{Letters, Prefs};
 use crate::schemas::Held;
 use crate::sizes::Part;
+use crate::words::Counted;
 
 /// What the text's control is called, for the keyboard.
 const TEXT: &str = "text";
@@ -145,6 +150,21 @@ pub struct Editor {
     /// Whether the list of findings shows.
     listing: bool,
 
+    /// What of a Markdown text the window shows.
+    sides: Sides,
+    /// What of the text showed last.
+    showed: Sides,
+    /// Its page, while that shows.
+    page: Option<Page>,
+    /// Whether the page of a long text is being read.
+    is_paging: bool,
+    /// The first line in view, of the text or of what shows of the page.
+    line: usize,
+    /// What the person looks for in a page that shows alone.
+    looked: Option<Looked>,
+    /// How many words a text of prose has, or had before the last edits.
+    counted: Option<Counted>,
+
     selected: Range<usize>,
     /// The range that the editor was last told to select.
     chosen: Option<Range<usize>>,
@@ -160,12 +180,18 @@ impl Editor {
         let id = doc.get().number.unwrap_or_else(|| papers.get().number());
         let kind = doc.get().made_as.unwrap_or_default();
         let revision = doc.get().text.revision();
+        let kept = Shared::<Kept>::of_app();
+        // There is nothing to read in a new document.
+        let sides = match kept.get().sides {
+            Sides::Page if doc.is_untitled() => Sides::Text,
+            sides => sides,
+        };
         Editor {
             doc,
             id,
             papers,
             desk: Shared::of_app(),
-            kept: Shared::of_app(),
+            kept,
             prefs: Shared::of_app(),
             is_open: None,
             file: None,
@@ -196,6 +222,13 @@ impl Editor {
             unchecked: false,
             check_asked: false,
             listing: false,
+            sides,
+            showed: Sides::Text,
+            page: None,
+            is_paging: false,
+            line: 0,
+            looked: None,
+            counted: None,
             selected: 0..0,
             chosen: None,
             asks_why: false,
@@ -257,7 +290,7 @@ impl Editor {
     /// The text, or what stands in its place.
     fn body(&self) -> Element<EditorCommand> {
         if self.has_text() {
-            self.with_unseen(self.editor())
+            self.with_unseen(self.sides_shown())
         } else if self.is_reading {
             progress::busy().into_element().center().height(Length::Fill)
         } else {
@@ -335,6 +368,8 @@ impl Editor {
             self.kind.tidies().then(|| item(EditorCommand::Tidy)),
             (self.kind == Kind::Log)
                 .then(|| check_item(self.follow.is_some(), EditorCommand::Follow)),
+            (self.kind == Kind::Markdown)
+                .then(|| radio_items(self.sides(), EditorCommand::ShowSides)),
         ])
         .into_element()
     }
@@ -344,7 +379,7 @@ impl Component for Editor {
     type Command = EditorCommand;
 
     fn view(&self) -> Element<EditorCommand> {
-        col![
+        let shown = col![
             self.command_bar(),
             self.bar(),
             self.body(),
@@ -352,7 +387,15 @@ impl Component for Editor {
             self.foot(),
         ]
         .spacing(0.0)
-        .dialog(self.sheet())
+        .dialog(self.sheet());
+        // The View menu is made when it opens, so the keys of what it turns
+        // on and off are the window's.
+        let shown = shown.offer(EditorCommand::Wrap(!self.kept.get().wrap(self.kind)));
+        if self.kind == Kind::Markdown {
+            shown.offer(EditorCommand::ShowPage(self.sides() == Sides::Text))
+        } else {
+            shown
+        }
     }
 
     fn start(&self, cx: &mut Cx<Editor>) {
@@ -361,6 +404,9 @@ impl Component for Editor {
 
     fn run(&mut self, command: EditorCommand, cx: &mut Cx<Editor>) {
         self.does(command, cx);
+        self.keep_place(cx);
+        self.keep_page(cx);
+        self.keep_words();
         self.look_at_marks();
         self.tell_clients(cx);
     }
@@ -380,6 +426,10 @@ impl Component for Editor {
             self.follow.as_ref().map(|_| every(LOOK_EVERY, |_| EditorCommand::LookForMore)),
             self.wants_check()
                 .then(|| after(CHECK_AFTER, |_| EditorCommand::Check).key(("check", revision))),
+            self.wants_words()
+                .then(|| after(CHECK_AFTER, |_| EditorCommand::CountWords).key(("words", revision))),
+            self.wants_page()
+                .then(|| after(CHECK_AFTER, |_| EditorCommand::ReadPage).key(("page", revision))),
             self.checks
                 .is_held()
                 .then(|| after(REST, |_| EditorCommand::ShowHeld).key(("held", revision))),

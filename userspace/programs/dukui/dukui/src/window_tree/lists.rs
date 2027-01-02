@@ -11,7 +11,7 @@ use std::any::Any;
 use dukui_render::geometry::{Point, Rect, Vector};
 
 use crate::collection::ListWidget;
-use crate::controls::RichWidget;
+use crate::controls::{EditorWidget, RichWidget};
 use crate::key::ElementKey;
 use crate::reconcile::Retained;
 use crate::rich::BlockId;
@@ -125,13 +125,65 @@ impl WindowTree {
     /// Has the text to read at `path` bring the block that `key` names to
     /// the top at its next layout. Returns whether there is such a text.
     pub(crate) fn reveal_block(&mut self, path: &[usize], key: &ElementKey) -> bool {
-        let node = self.root.as_mut().and_then(|root| node_at_mut(root, path));
-        let widget = node.and_then(|node| {
-            let widget: &mut dyn Any = node.state.as_mut()?.as_mut();
-            widget.downcast_mut::<RichWidget>()
-        });
+        let widget = self.root.as_mut().and_then(|root| widget_at::<RichWidget>(root, path));
         let block = key.downcast::<BlockId>();
         widget.zip(block).map(|(widget, block)| widget.reveal_block(*block)).is_some()
+    }
+
+    /// Has the editor at `path` bring the line that `key` counts to the top at
+    /// its next layout. Returns whether there is such an editor.
+    pub(crate) fn reveal_line(&mut self, path: &[usize], key: &ElementKey) -> bool {
+        let widget = self.root.as_mut().and_then(|root| widget_at::<EditorWidget>(root, path));
+        let line = key.downcast::<usize>();
+        widget.zip(line).map(|(widget, line)| widget.reveal_line(*line)).is_some()
+    }
+
+    /// The pages that scroll with an editor, each with its path and what the
+    /// editor is named.
+    pub(crate) fn pages_with_editors(&self) -> Vec<(Vec<usize>, ElementKey)> {
+        let mut pages = Vec::new();
+        self.each_wanting(&mut |node, path| {
+            let widget: Option<&dyn Any> = node.state.as_deref().map(|widget| widget as _);
+            let page = widget.and_then(|widget| widget.downcast_ref::<RichWidget>());
+            if let Some(editor) = page.and_then(RichWidget::scrolls_with) {
+                pages.push((path.to_vec(), editor.clone()));
+            }
+        });
+        pages
+    }
+
+    /// Scrolls the page at `page` to where the editor at `editor` is, or the
+    /// editor to where the page is when the person moved the page.
+    pub(crate) fn scroll_together(&mut self, page: &[usize], editor: &[usize]) {
+        let Some(root) = self.root.as_mut() else { return };
+        let Some(source) = widget_at::<EditorWidget>(root, editor) else { return };
+        let scrolls = source.scrolls();
+        let (line, last) = source.line_shown();
+        let Some(shown) = widget_at::<RichWidget>(root, page) else { return };
+        let leads = shown.leads_to(last);
+        // An editor that shows all of its text says nothing of where the
+        // person reads.
+        if leads.is_none() && !(scrolls && shown.is_behind(line)) {
+            return;
+        }
+        let Some(to) = leads else {
+            shown.is_beside(line);
+            if shown.go_beside(line, last) {
+                // The pictures in it get their places in a layout.
+                mark_path(root, page, Dirty::ALL);
+            }
+            return;
+        };
+        let moved =
+            widget_at::<EditorWidget>(root, editor).map(|it| (it.go_beside(to), it.line_shown()));
+        if let (Some((moves, (line, _))), Some(shown)) =
+            (moved, widget_at::<RichWidget>(root, page))
+        {
+            shown.is_beside(line);
+            if moves {
+                mark_path(root, editor, Dirty { layout: false, paint: true, access: true });
+            }
+        }
     }
 
     fn reveal_part(&mut self, path: &[usize], part: Option<InSight>) -> bool {
@@ -182,4 +234,10 @@ impl WindowTree {
 pub(super) fn as_list(node: &mut Retained) -> Option<&mut ListWidget> {
     let widget: &mut dyn Any = node.state.as_mut()?.as_mut();
     widget.downcast_mut::<ListWidget>()
+}
+
+/// The widget of the kind `W` at `path`, if the node there has one.
+fn widget_at<'a, W: 'static>(root: &'a mut Retained, path: &[usize]) -> Option<&'a mut W> {
+    let widget: &mut dyn Any = node_at_mut(root, path)?.state.as_mut()?.as_mut();
+    widget.downcast_mut::<W>()
 }

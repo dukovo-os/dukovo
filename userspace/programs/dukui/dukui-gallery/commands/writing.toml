@@ -1,0 +1,9 @@
+format = 1
+prefix = "writing"
+
+[internal.write]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.tick]
+args = [{ name = "0", type = "native" }, { name = "1", type = "bool" }]

@@ -53,7 +53,7 @@ const CODE_PAD: f64 = 10.0;
 /// bytes; a longer document is read by its lines.
 const READABLE: usize = 64 * 1024;
 
-pub(super) struct EditorWidget {
+pub(crate) struct EditorWidget {
     pub(super) kind: EditorKind,
     /// The document with the editor's own edits made, which may be ahead
     /// of the app's.
@@ -603,8 +603,11 @@ impl AnyWidget for EditorWidget {
     }
 
     fn take_sends(&mut self, now: Duration) -> Vec<Act> {
+        self.input.laid();
         let mut sends = std::mem::take(&mut self.sends);
-        sends.extend(self.tell_line(now));
+        if !self.input.is_going() {
+            sends.extend(self.tell_line(now));
+        }
         sends.extend(self.tell_selection());
         sends
     }

@@ -140,10 +140,12 @@ fn found(pictures: &Pictures, address: &str) -> bool {
 #[test]
 fn a_text_names_no_picture_outside_of_what_the_app_gives() {
     let given = Pictures::in_folder("/home/ada/notes");
-    assert!(found(&given, "img/a.png"));
+    for address in ["img/a.png", "./a.png", "././img/./a.png", "a%20b.png"] {
+        assert!(found(&given, address), "{address:?}");
+    }
     let outside =
-        ["../secret.png", "/etc/shadow", "img/../../a.png", "https://a.example/a.png", "", "a\0b"];
-    for address in outside {
+        ["../secret.png", "/etc/shadow", "img/../../a.png", "https://a.example/a.png", "a\0b"];
+    for address in outside.into_iter().chain(["", ".", "./../a.png", ".//etc/shadow", "%2e%2e/a"]) {
         assert!(!found(&given, address), "{address:?}");
         assert!(!found(&Pictures::in_assets("help"), address), "{address:?}");
     }
@@ -174,7 +176,12 @@ fn a_text_of_ten_megabytes_has_its_first_screen_soon() {
         let text = RichText::from_markdown(&markdown);
         let read = start.elapsed();
         let start = Instant::now();
-        let mut app = TestApp::showing(super::Page { text, picked: None, find: Find::default() });
+        let mut app = TestApp::showing(super::Page {
+            text,
+            picked: None,
+            find: Find::default(),
+            words: String::new(),
+        });
         lines(&mut app);
         let shown = start.elapsed();
         println!("{what}: read in {read:?}, shown in {shown:?}");

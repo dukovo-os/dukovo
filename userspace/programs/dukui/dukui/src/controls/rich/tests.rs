@@ -10,7 +10,10 @@ mod in_view;
 mod links;
 mod paper;
 mod remote;
+mod room;
 mod scrolling;
+mod ticking;
+mod together;
 mod ways;
 mod wide;
 
@@ -78,6 +81,8 @@ struct Page {
     text: RichText,
     picked: Option<String>,
     find: Find,
+    /// What the person looks for.
+    words: String,
 }
 
 impl Component for Page {
@@ -102,9 +107,17 @@ impl Component for Page {
         match command {
             Help::Open(_) | Help::Read(_) => RAN.with_borrow_mut(|ran| ran.push(command)),
             Help::Pick(anchor) => self.picked = Some(anchor),
-            Help::Look(words) => self.find = Find::new(&self.text, &words),
+            Help::Look(words) => {
+                self.find = Find::new(&self.text, &words);
+                self.words = words;
+            }
             Help::Next => self.find.go_on(),
-            Help::Say(markdown) => self.text = RichText::from_markdown(&markdown),
+            Help::Say(markdown) => {
+                self.text = RichText::from_markdown(&markdown);
+                let mut find = Find::new(&self.text, &self.words);
+                find.stay_at(&self.find);
+                self.find = find;
+            }
             Help::Go(anchor) => {
                 let headings = self.text.outline();
                 let picked = headings.iter().find(|heading| heading.anchor() == anchor);
@@ -120,6 +133,7 @@ fn app(markdown: &str) -> TestApp {
         text: RichText::from_markdown(markdown),
         picked: None,
         find: Find::default(),
+        words: String::new(),
     })
 }
 

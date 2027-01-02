@@ -47,6 +47,7 @@ use dukui_tokens::Token;
 
 use self::hold::{Held, Holding};
 use self::pill::Pill;
+pub use self::sign::Sign;
 use self::work::Work;
 use super::badge;
 use super::look::{
@@ -83,6 +84,7 @@ const HELD_STRENGTH: f32 = 0.45;
 mod ball;
 mod hold;
 mod pill;
+mod sign;
 mod work;
 
 #[cfg(test)]
@@ -96,6 +98,7 @@ pub struct Button<C, G> {
     flat: bool,
     icon_only: bool,
     ball: bool,
+    sign: Option<Sign>,
     pill: Option<Pill>,
     badge: Option<u32>,
     badge_label: Option<Text>,
@@ -119,6 +122,7 @@ pub fn button<C, G: Commands>(command: G) -> Button<C, G> {
         flat: false,
         icon_only: false,
         ball: false,
+        sign: None,
         pill: None,
         badge: None,
         badge_label: None,
@@ -168,6 +172,16 @@ impl<C, G: Commands> Button<C, G> {
     #[must_use]
     pub fn icon_only(mut self) -> Button<C, G> {
         self.icon_only = true;
+        self
+    }
+
+    /// Shows `sign` in place of the command's label, which is then its name
+    /// and its tooltip: for the buttons of a small bar over what it is about,
+    /// such as one that finds words. The cross is for a `.flat()` one.
+    #[must_use]
+    pub fn sign(mut self, sign: Sign) -> Button<C, G> {
+        self.icon_only = true;
+        self.sign = Some(sign);
         self
     }
 
@@ -311,6 +325,7 @@ impl<C: Uses<G>, G: Commands> IntoElement<C> for Button<C, G> {
             flat: self.flat,
             icon_only: self.icon_only,
             ball: self.ball,
+            sign: self.sign,
             pill: self.pill,
             badge: self.badge.filter(|count| *count > 0),
             badge_label: self.badge_label,
@@ -340,6 +355,8 @@ pub(crate) struct ButtonKind {
     flat: bool,
     icon_only: bool,
     ball: bool,
+    /// What stands in the icon's place.
+    sign: Option<Sign>,
     /// The round ends and the icon of one that is a pill.
     pill: Option<Pill>,
     /// The count its badge shows, which is never 0.
@@ -611,7 +628,7 @@ impl AnyWidget for ButtonWidget {
                     self.kind.badge,
                     &self.kind.badge_label,
                 )
-            || kind.pill != self.kind.pill;
+            || (kind.pill, kind.sign) != (self.kind.pill, self.kind.sign);
         let turned = kind.expanded != self.kind.expanded;
         let at_work = kind.work.is_some();
         let other_stop = match (&kind.stop, &self.kind.stop) {
@@ -762,6 +779,8 @@ impl AnyWidget for ButtonWidget {
                     Rect::new(Point::new(left, bounds.top()), Size::new(side, bounds.height()));
                 if self.has_ring() {
                     work::paint_ring_in(cx, painter, square, turned);
+                } else if let Some(sign) = self.kind.sign {
+                    sign.paint(painter, square.center(), ink);
                 } else if let Some(icon) = self.kind.act.command.attributes().menu_icon() {
                     paint_icon(cx, painter, icon, in_the_middle(square, self.icon_side));
                 }

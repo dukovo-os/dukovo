@@ -12,6 +12,7 @@ use dukui::FileSaving;
 
 use super::system::{CONFIG, answer, nope, save_checked, ssh, sshd_config};
 use super::*;
+use crate::page::Sides;
 
 const SERVICE: &str = "# The shop's web server\nservice_version = 3\nname = \"web\"\n\
     discription = \"The shop\"\n\
@@ -93,6 +94,24 @@ fn the_find_bar() {
     app.type_text("port");
     app.settle();
     app.snapshot("find");
+}
+
+#[test]
+fn the_page_of_a_markdown_text_beside_it_and_alone() {
+    let (mut app, _folder, _file) = super::page::trip(Sides::Both);
+    app.press("Ctrl+End");
+    app.press("Left");
+    app.settle();
+    app.snapshot_in("page-both", Variants::SCHEMES);
+    app.resize(420, 560);
+    app.settle();
+    app.snapshot("page-narrow");
+    app.resize(900, 640);
+    app.run(EditorCommand::ShowSides(Sides::Page));
+    app.press("Ctrl+F");
+    app.type_text("the");
+    app.settle();
+    app.snapshot("page-alone");
 }
 
 #[test]

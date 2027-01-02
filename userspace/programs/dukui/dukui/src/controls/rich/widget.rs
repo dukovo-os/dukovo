@@ -22,7 +22,7 @@ use super::changed::Same;
 use super::input::{Drag, Stop};
 use super::page::{Format, Frame, Page};
 use super::paper::next_number;
-use super::remote::{AGAIN, LOAD, LOADING, NEVER, Offer, is_answered, may_pass, remotes};
+use super::remote::{AGAIN, LOAD, LOADING, NEVER, ON_WEB, Offer, is_answered, may_pass, remotes};
 use super::tips::Rest;
 use super::{Measure, RemotePictures, RichKind};
 use crate::access;
@@ -107,6 +107,8 @@ pub(crate) struct RichWidget {
     pub(super) rest: Option<Rest>,
     /// The heading that the app was last told the person is at, and when.
     told: Option<(usize, Duration)>,
+    /// The first block in view that the app was last told of, and when.
+    told_first: Option<(usize, Duration)>,
     /// The heading that the text jumped to, and the first piece in view since:
     /// it is where the person is until they scroll.
     jumped: Option<(usize, (usize, f64))>,
@@ -116,6 +118,11 @@ pub(crate) struct RichWidget {
     pub(super) pointed: Option<(usize, bool)>,
     /// Whether the chosen words are offered to a middle click.
     pub(super) offers: bool,
+    /// Whether the person moved the page since the editor that it scrolls with
+    /// last went with it.
+    pub(super) went: bool,
+    /// Where that editor was when the two last showed the same.
+    pub(super) beside: Option<f64>,
 }
 
 /// A thumb that the pointer holds: how far along it, and the block whose bar
@@ -132,7 +139,7 @@ impl RichWidget {
         let goal = goal.or(kind.find.place().map(|_| Goal::Found));
         RichWidget {
             number: next_number(),
-            page: Page::new(&kind.text, kind.on_link.clone()),
+            page: Page::new(&kind.text, kind.on_link.clone()).with_boxes(kind.on_tick.is_some()),
             kind,
             size: Size::default(),
             direction: Direction::LeftToRight,
@@ -156,17 +163,20 @@ impl RichWidget {
             in_sight: None,
             rest: None,
             told: None,
+            told_first: None,
             jumped: None,
             sends: Vec::new(),
             pointed: None,
             offers: false,
+            went: false,
+            beside: None,
         }
     }
 
     /// Shows `text`, with what is chosen and in view of the text before where
-    /// they share it.
-    fn take_text(&mut self, text: &RichText) {
-        let page = Page::new(text, self.page.on_link.take());
+    /// they share it. Returns whether it is that text with changes in it.
+    fn take_text(&mut self, text: &RichText) -> bool {
+        let page = Page::new(text, self.page.on_link.take()).with_boxes(self.page.has_boxes);
         let before = std::mem::replace(&mut self.page, page);
         let (old, new) = (before.joined, self.page.joined.clone());
         (self.pressed, self.pointed, self.jumped) = (None, None, None);
@@ -174,7 +184,8 @@ impl RichWidget {
         let same = Same::of(&old, &new);
         let stop = self.stop.take().zip(same).and_then(|(stop, same)| {
             let leaf = same.leaf(stop.leaf)?;
-            self.page.stops(self.page.piece_of(leaf)).into_iter().find(|it| it.range == stop.range)
+            let mut stops = self.page.stops(self.page.piece_of(leaf)).into_iter();
+            stops.find(|it| it.along() == stop.along())
         });
         self.stop = stop;
         self.asked &= is_answered(&self.kind.text, text);
@@ -194,6 +205,7 @@ impl RichWidget {
             // What was changed in view stays where it is.
             (self.page.piece_of(same.leaf(leaf).unwrap_or(leaf)), self.first.1)
         });
+        same.is_some()
     }
 
     /// Has the next layout bring `block` to the top.
@@ -281,7 +293,7 @@ impl RichWidget {
         }
         self.walk(by);
         self.fill();
-        self.first != before
+        self.has_moved(before)
     }
 
     /// Scrolls so that the page shows from `y` on.
@@ -294,7 +306,7 @@ impl RichWidget {
         let piece = self.page.at(y);
         self.first = (piece, y - self.page.top(piece));
         self.fill();
-        self.first != before
+        self.has_moved(before)
     }
 
     /// Scrolls so that `piece` is the first in view.
@@ -305,7 +317,15 @@ impl RichWidget {
         let before = self.first;
         self.first = (piece, 0.0);
         self.fill();
-        self.first != before
+        self.has_moved(before)
+    }
+
+    /// Whether the page is scrolled elsewhere than `before`, which the editor
+    /// that it scrolls with is to hear of.
+    fn has_moved(&mut self, before: (usize, f64)) -> bool {
+        let moves = self.first != before;
+        self.went |= moves;
+        moves
     }
 
     /// Scrolls to `piece`, the first of `block`, for the person who asked for
@@ -333,11 +353,21 @@ impl RichWidget {
         after.checked_sub(1)
     }
 
-    /// When the app next hears at which heading the person is, where that is
-    /// another than it was told last.
+    /// The first block in view, for a page that tells the app of it.
+    fn at_block(&self) -> Option<usize> {
+        self.kind.on_scroll.as_ref().filter(|_| self.scrolls)?;
+        Some(self.page.pieces.get(self.first.0)?.block as usize)
+    }
+
+    /// When the app next hears where the person is, where that is another
+    /// place than it was told last.
     fn next_telling(&self) -> Option<Duration> {
         let told = self.told.filter(|(at, _)| self.at_heading().is_some_and(|now| now != *at));
-        told.map(|(_, since)| if self.is_at_jumped() { since } else { since + TELL_EVERY })
+        let heading =
+            told.map(|(_, since)| if self.is_at_jumped() { since } else { since + TELL_EVERY });
+        let told = self.told_first.filter(|(at, _)| self.at_block().is_some_and(|now| now != *at));
+        let block = told.map(|(_, since)| since + TELL_EVERY);
+        heading.into_iter().chain(block).min()
     }
 
     /// Whether the person is still where the text jumped to.
@@ -450,13 +480,15 @@ impl RichWidget {
     /// The pictures from the web that came, by the child and the block of
     /// each, and what stands under the descriptions of the others.
     fn web_pictures(&mut self, cx: &LayoutCx<'_>) -> (Vec<(usize, usize)>, HashMap<usize, Offer>) {
-        if self.kind.remote != RemotePictures::Ask {
-            return (Vec::new(), HashMap::new());
-        }
+        let never = match self.kind.remote {
+            RemotePictures::Never => return (Vec::new(), HashMap::new()),
+            RemotePictures::Explain => ON_WEB,
+            RemotePictures::Ask => NEVER,
+        };
         let says = |message: Text, is_button| Offer { words: cx.words(&message).into(), is_button };
-        let never = remotes(&self.kind.text).map(|(block, ..)| (block, NEVER));
+        let told = says(Text::message(never), false);
         let mut offers: HashMap<usize, Offer> =
-            never.map(|(block, never)| (block, says(Text::message(never), false))).collect();
+            remotes(&self.kind.text).map(|(block, ..)| (block, told.clone())).collect();
         let mut came = Vec::new();
         let again = std::mem::take(&mut self.again);
         let first = self.kind.shown.len();
@@ -560,17 +592,32 @@ impl AnyWidget for RichWidget {
         let element: &dyn Any = element;
         let Some(kind) = element.downcast_ref::<RichKind>() else { return };
         self.page.on_link.clone_from(&kind.on_link);
+        if self.page.has_boxes != kind.on_tick.is_some() {
+            self.page.has_boxes = kind.on_tick.is_some();
+            cx.repaint();
+            cx.accessibility_changed();
+        }
+        let lines = |kind: &RichKind| kind.together.as_ref().map(|it| it.lines.clone());
+        if lines(kind) != lines(&self.kind) {
+            // The same line of the editor may be another place of the page.
+            self.beside = None;
+        }
+        let mut goes_on = false;
         if !kind.text.is_clone_of(&self.kind.text) && kind.text != self.kind.text {
-            self.take_text(&kind.text);
+            goes_on = self.take_text(&kind.text);
             cx.relayout();
             cx.accessibility_changed();
         }
         let headings = kind.small_headings != self.kind.small_headings;
-        if kind.shown != self.kind.shown || kind.measure != self.kind.measure || headings {
+        let room = (kind.measure, kind.around) != (self.kind.measure, self.kind.around);
+        if kind.shown != self.kind.shown || room || headings {
             cx.relayout();
         }
         if kind.find != self.kind.find {
-            self.goal = kind.find.place().map(|_| Goal::Found);
+            // A change of the text takes nobody back to what they found in it.
+            if !goes_on || kind.find.chosen() != self.kind.find.chosen() {
+                self.goal = kind.find.place().map(|_| Goal::Found);
+            }
             cx.relayout();
         }
         if kind.anchor != self.kind.anchor {
@@ -600,12 +647,20 @@ impl AnyWidget for RichWidget {
             _ => (zero.size().width * CHARACTERS).ceil(),
         };
         self.scrolls = room.max_height().is_finite();
-        let bar = if self.scrolls { TRACK } else { 0.0 };
-        let width = (room.max_width() - bar).min(measure).max(1.0).floor();
+        let around = self.kind.around.px(cx.inherited.tokens);
+        // The bar stands in the room at the end.
+        let end = around.end.max(if self.scrolls { TRACK } else { 0.0 });
+        let (left, right) = match self.direction {
+            Direction::LeftToRight => (around.start, end),
+            Direction::RightToLeft => (end, around.start),
+        };
+        let width = (room.max_width() - left - right).min(measure).max(1.0).floor();
         let (web, offers) = self.web_pictures(cx);
         self.page.format(Format {
             shaper: cx.shaper().clone(),
             width,
+            above: around.top,
+            under: around.bottom,
             scale: cx.scale(),
             options,
             names: Rc::new(NOTES.map(|name| cx.words(&Text::message(name)))),
@@ -620,12 +675,17 @@ impl AnyWidget for RichWidget {
         }
         self.page.show_pictures(sizes);
         let takes_all = self.scrolls || self.kind.measure == Measure::Center;
-        let across =
-            if takes_all && room.max_width().is_finite() { room.max_width() } else { width };
+        let across = if takes_all && room.max_width().is_finite() {
+            room.max_width()
+        } else {
+            left + width + right
+        };
+        // Words with no room left begin at the edge all the same.
+        let furthest = (across - width - right).max(left);
         let left = match (self.kind.measure, self.direction) {
-            (Measure::Center, _) => ((across - width) / 2.0).max(0.0).floor(),
-            (_, Direction::RightToLeft) => across - width,
-            _ => 0.0,
+            (Measure::Center, _) => ((across - width) / 2.0).floor().clamp(left, furthest),
+            (_, Direction::RightToLeft) => furthest,
+            _ => left,
         };
         let height = room.max_height();
         self.view = Rect::new(Point::new(left, 0.0), Size::new(width, height));
@@ -688,6 +748,10 @@ impl AnyWidget for RichWidget {
     }
 
     fn take_sends(&mut self, now: Duration) -> Vec<Act> {
+        if self.goal.is_some() {
+            // The next layout says where the person is.
+            return std::mem::take(&mut self.sends);
+        }
         if let (Some(make), Some(at)) = (&self.kind.on_place, self.at_heading())
             && self.told.is_none_or(|(told, since)| {
                 told != at && (self.is_at_jumped() || now >= since + TELL_EVERY)
@@ -695,6 +759,12 @@ impl AnyWidget for RichWidget {
         {
             self.told = Some((at, now));
             self.sends.push(make(&self.kind.text.outline()[at]));
+        }
+        if let (Some(make), Some(at)) = (&self.kind.on_scroll, self.at_block())
+            && self.told_first.is_none_or(|(told, since)| told != at && now >= since + TELL_EVERY)
+        {
+            self.told_first = Some((at, now));
+            self.sends.extend(self.kind.text.id(at).map(|block| make(block)));
         }
         std::mem::take(&mut self.sends)
     }

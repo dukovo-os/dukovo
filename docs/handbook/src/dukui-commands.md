@@ -44,7 +44,8 @@ has not found yet.
 
 `menu_bar!` holds menus, with the File, Edit and Help menus ready made. `command_bar!` is a
 row of commands and of `submenu(..)`s, with those of `.end(..)` at its other end. Those that do
-not fit go into a More menu, the ones at the end first, unless they are `.keep_visible()`. A
+not fit go into a More menu, the ones at the end first, unless they are `.keep_visible()`. The
+choices of one `radio_items(..)` go together. A
 press in the bar leaves the keyboard where the person works. Under the pointer an entry says its
 key, its command's `.tooltip` if there is one and, while it can't run, why; the screen reader
 says the same. Of the standard commands the bar takes
@@ -86,6 +87,11 @@ so an undo step that needs it is dropped.
 `shortcut = "Ctrl+Up"` gives a command of your own a key. A standard command's keys come from
 the desktop style, and an app cannot change them. The person can change any shortcut. A key
 matches the character it types on the person's layout, so `Ctrl+Z` is the key labeled Z.
+
+A key runs a command without arguments in every window of its component. One with arguments
+needs to show, in a button, in the menus given to a bar or by `.offer(command)` on an element,
+since only the view says with which. A `submenu(.., method)` is not made before it opens, so
+offer what it turns on and off: `.offer(View::Wrap(!self.wraps))`.
 
 The person can give your commands other keys. These come to your app with the look, and menus,
 tooltips and the palette show them at once. A key the person gave goes

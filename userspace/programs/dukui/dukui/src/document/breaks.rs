@@ -17,6 +17,21 @@ pub(super) fn starting(bytes: &[u8]) -> usize {
     }
 }
 
+/// Where the lines of `text` after its first one begin.
+pub(crate) fn starts(text: &str) -> Vec<usize> {
+    let bytes = text.as_bytes();
+    let mut starts = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        let long = starting(&bytes[at..]);
+        at += long.max(1);
+        if long > 0 {
+            starts.push(at);
+        }
+    }
+    starts
+}
+
 /// The bytes of the line break `bytes` ends with, 0 without one.
 pub(super) fn ending(bytes: &[u8]) -> usize {
     match bytes {

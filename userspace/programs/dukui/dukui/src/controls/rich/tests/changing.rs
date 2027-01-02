@@ -51,6 +51,27 @@ fn what_is_read_stays_in_view_when_the_text_above_it_changes() {
 }
 
 #[test]
+fn a_change_takes_nobody_back_to_what_they_found() {
+    let text = long(300);
+    let mut app = app(&text);
+    app.run(Help::Look("Paragraph 7".into()));
+    app.run(Help::Next);
+    assert!(lines(&mut app).iter().any(|line| line.starts_with("Paragraph 70")));
+    app.press("Tab");
+    app.press("End");
+    let last = lines(&mut app);
+    // The place that the person is at is the same one of them, then not.
+    app.run(Help::Say(format!("One more\n\n{text}")));
+    assert_eq!(lines(&mut app), last);
+    app.run(Help::Next);
+    assert!(lines(&mut app).iter().any(|line| line.starts_with("Paragraph 71")));
+    // In another text, they are to see where the words are.
+    let other = long(300).replace("and more", "or less").replace("Part", "Page");
+    app.run(Help::Say(other));
+    assert!(lines(&mut app).iter().any(|line| line.starts_with("Paragraph 71")));
+}
+
+#[test]
 fn another_text_is_read_from_its_start() {
     let mut app = app(&long(300));
     app.press("End");

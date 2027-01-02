@@ -83,3 +83,6 @@ rich_text(&self.text).code_colors(move |block, range| colors.of(block, range))
 
 `draw` is called when the parser has said more: it sends the app a command,
 after which the app shows the text again.
+For a text that is read again as the person writes it,
+`colors.read_on(&text)` keeps the colors of the code that stayed, so nothing
+blinks with each key.

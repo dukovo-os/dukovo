@@ -61,13 +61,15 @@ impl Pictures {
 
     /// The picture that has `address`.
     pub(super) fn find(&self, address: &str) -> Option<ImageSource> {
-        let address = &*decoded(address);
-        let is_name = |part: &str| !matches!(part, "" | "." | "..");
+        let address = decoded(address);
+        // `./a.png` is the same picture as `a.png`.
+        let parts: Vec<&str> = address.split('/').filter(|part| *part != ".").collect();
+        let is_outside = parts.is_empty() || parts.iter().any(|part| matches!(*part, "" | ".."));
         // A colon parts a scheme, and on some disks a stream, from the rest.
-        let is_inside = address.split('/').all(is_name) && !address.contains(['\\', ':', '\0']);
-        if !is_inside {
+        if is_outside || address.contains(['\\', ':', '\0']) {
             return None;
         }
+        let address = &*parts.join("/");
         Some(match &self.0 {
             Place::Assets(folder) if folder.is_empty() => ImageSource::asset(address),
             Place::Assets(folder) => ImageSource::asset(&format!("{folder}/{address}")),

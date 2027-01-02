@@ -17,8 +17,9 @@ Atlas. Its manual page is text-editor(1).
   a file is only for reading.
 - In the middle is your text.
 - At the bottom, the **foot** says how the file is: whether it is saved, how
-  many mistakes it has, where the cursor stands, what kind of file it is, and how it
-  is written on the disk. Each of these is a button that changes it.
+  many mistakes it has or how many words, where the cursor stands, what kind of
+  file it is, and how it is written on the disk. Press where the cursor stands to
+  go to a line, and the kind and what is after it to change them.
 
 Files open in tabs. Under **Edit > Preferences** you choose windows instead, the
 size of the letters, and what the editor does by itself. A file that is open
@@ -47,6 +48,25 @@ A file does not say in which **encoding** it was written, and the editor finds
 out from the text. If letters look wrong, press the name of the encoding in the
 foot, open **Read again as** and choose another one. The file on the disk stays
 as it is.
+
+## Markdown and its page
+
+A **Markdown** text, such as `Lake trip.md`, makes a page with headings, lists
+and tables. At the right of the menus you choose what shows: the **Text**, its
+**Page**, or **Both** beside each other. **Alt+Shift+P** shows the page beside
+the text and takes it away again. The two scroll together, and the page follows
+each key.
+
+- Press the box of a task in the page to tick it. The text changes with it, and
+  **Ctrl+Z** takes that back.
+- A link opens in the browser, or the file beside the text in a tab.
+- Pictures in the folder of the text show. One on the web is not fetched, since
+  that would tell somebody that you read the text, and its place says so.
+- **Ctrl+F** finds words in the page when it shows alone.
+- In a text of more than 1 MB the page follows when you rest. One of more than
+  10 MB has no page.
+
+The editor opens the next Markdown file the way you left the last one.
 
 ## Mistakes
 

@@ -3,8 +3,9 @@
 
 //! What Markdown gives.
 
-use super::super::{Heading, Link, RichText, Span, TextColor};
+use super::super::{BlockKind, Heading, Link, ListMark, RichText, Span, TextColor};
 use super::told;
+use crate::document::TextDocument;
 
 fn read(source: &str) -> Vec<String> {
     told(&RichText::from_markdown(source))
@@ -87,6 +88,34 @@ fn a_link_keeps_its_address_as_it_was_written() {
 }
 
 #[test]
+fn a_link_leads_to_a_file_beside_the_text_and_to_no_other_place() {
+    let file = |address: &str| {
+        let page = RichText::from_markdown(&format!("[a](<{address}>)"));
+        let link = page.blocks()[0].words().unwrap().spans()[0].style().link.clone().unwrap();
+        link.file()
+    };
+    for (address, path) in
+        [("b.md", "b.md"), ("./a%20b.md?x#c", "./a b.md"), ("../d/e.md", "../d/e.md")]
+    {
+        assert_eq!(file(address).as_deref(), Some(path));
+    }
+    for address in [
+        "#top",
+        "?x",
+        "/etc/fstab",
+        "%2Fetc/fstab",
+        "https://a.example/",
+        "C:/a.md",
+        "a%3Ab.md",
+        "\\\\host\\a.md",
+        "a%5Cb.md",
+        "a%00.md",
+    ] {
+        assert_eq!(file(address), None, "{address:?}");
+    }
+}
+
+#[test]
 fn signs_that_turn_the_letters_around_are_left_out() {
     let text = RichText::from_markdown(
         "pic\u{202E}gpj.exe \u{2067}א\u{2069}\n\n```\na\u{202E}\u{2066}b\u{2069}\u{202C}\n```",
@@ -119,4 +148,50 @@ fn every_block_knows_the_lines_it_came_from() {
         [0, 0, 1, 1, 2, 3, 4, 4]
     );
     assert_eq!(RichText::from_markdown_mapped("").1.block_at_line(0), None);
+}
+
+#[test]
+fn a_box_is_ticked_where_it_is_in_the_source_whatever_stands_around_it() {
+    let markdown = "1. [ ] é\n\n> - [X] b\n>   1. [ ] c\n\n- d\n- [ ] \n\n  e\n";
+    let (page, lines) = RichText::from_markdown_mapped(markdown);
+    let mut source = TextDocument::from(markdown);
+    let tasks = page.blocks().iter().enumerate();
+    let tasks = tasks.filter(|(_, block)| matches!(block.kind(), BlockKind::Item(..)));
+    for (at, block) in tasks {
+        let task = page.id(at).unwrap();
+        let BlockKind::Item(mark, _) = block.kind() else { unreachable!() };
+        let edit = match mark {
+            ListMark::Task(done) => lines.tick(task, !done, &source),
+            _ => lines.tick(task, true, &source),
+        };
+        assert_eq!(edit.is_some(), matches!(mark, ListMark::Task(_)), "{block:?}");
+        if let Some(edit) = edit {
+            source.apply(edit).unwrap();
+        }
+    }
+    let ticked = "1. [x] é\n\n> - [ ] b\n>   1. [x] c\n\n- d\n- [x] \n\n  e\n";
+    assert_eq!(source.to_string(), ticked);
+}
+
+#[test]
+fn a_box_is_ticked_in_its_line_whatever_ends_the_lines_before() {
+    for end in ["\n", "\r\n", "\r", "\u{b}", "\u{c}", "\u{85}", "\u{2028}", "\u{2029}"] {
+        let markdown = format!("# é{end}{end}\n- [ ] a{end}b\n- [ ] c\n");
+        let (page, lines) = RichText::from_markdown_mapped(&markdown);
+        let mut source = TextDocument::from(markdown.as_str());
+        let last = page.id(page.blocks().len() - 1).unwrap();
+        let line = lines.lines_of(last).start as usize;
+        assert_eq!(source.line(line).as_deref(), Some("- [ ] c"), "{end:?}");
+        source.apply(lines.tick(last, true, &source).expect("its box")).unwrap();
+        assert_eq!(source.to_string(), markdown.replace("[ ] c", "[x] c"), "{end:?}");
+    }
+}
+
+#[test]
+fn a_box_that_is_no_longer_there_is_not_ticked() {
+    let (page, lines) = RichText::from_markdown_mapped("- [ ] a\n");
+    let task = page.id(0).unwrap();
+    for other in ["", "\n- [ ] a\n", "- é[ ] a\n", "- ( ) a\n", "- ["] {
+        assert_eq!(lines.tick(task, true, &TextDocument::from(other)), None, "{other:?}");
+    }
 }

@@ -30,7 +30,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 mod asked;
 #[cfg(test)]
 mod asked_tests;
-mod breaks;
+pub(crate) mod breaks;
 mod chosen;
 mod commands;
 mod contract;

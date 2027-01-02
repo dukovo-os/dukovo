@@ -256,7 +256,7 @@ from = ["dukui/dukui/src/controls/", "dukui/dukui/src/popover", "dukui/dukui/src
 
 [[group.topic]]
 title = "Buttons and links"
-names = ["button", "link", "popover_button", "teaching_tip", "disclosure", "next_keys"]
+names = ["button", "Sign", "link", "popover_button", "teaching_tip", "disclosure", "next_keys"]
 
 [[group.topic]]
 title = "Text to read"

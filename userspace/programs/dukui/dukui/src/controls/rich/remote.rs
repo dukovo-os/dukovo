@@ -19,6 +19,10 @@ pub enum RemotePictures {
     /// Tells of them by their descriptions.
     #[default]
     Never,
+    /// Tells of them by their descriptions, and says under each that it is on
+    /// the web and isn't loaded: for a text that the person writes, who would
+    /// look for what is wrong with it.
+    Explain,
     /// Tells of them by their descriptions, with a button that loads all of
     /// this text, as [`ImageSource::url`](crate::ImageSource::url) does. The
     /// answer is for the pictures that the text has then: another text asks
@@ -42,11 +46,13 @@ pub(super) struct Offer {
 }
 
 /// The message on the button, and those in its place: while the pictures
-/// come, on the button of one that did not, and for one that is never loaded.
+/// come, on the button of one that did not, for one that is never loaded, and
+/// for all where the app loads none.
 pub(super) const LOAD: &str = "dukui-rich-load-pictures";
 pub(super) const LOADING: &str = "dukui-rich-pictures-loading";
 pub(super) const AGAIN: &str = "dukui-rich-picture-again";
 pub(super) const NEVER: &str = "dukui-rich-picture-never";
+pub(super) const ON_WEB: &str = "dukui-rich-picture-on-web";
 
 /// Whether another try may load a picture that failed so.
 pub(super) fn may_pass(failure: Failure) -> bool {
