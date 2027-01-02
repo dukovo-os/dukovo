@@ -192,6 +192,16 @@ that is not listed is a bug.
 	server it names, when it is due (*backup*(8)). Taking the
 	destination away ends it.
 
+*encryption*
+	Nothing, but for a key server that an administrator bound a disk to
+	with *encrypt key-server add* (*encrypt*(8)). The start asks that
+	server to open the disk, before any service runs (*unlock-root*(8)),
+	and this service asks it after a start and once a day for newer
+	keys. Each goes over plain HTTP and carries at the most a random
+	number made for that one question, from which neither the server nor
+	the network learns what opens the disk. *encrypt key-server remove*
+	ends it.
+
 *wgd*
 	Nothing, but for a tunnel that an administrator set up: what goes
 	through it, encrypted, and what keeps it open, to the peers that

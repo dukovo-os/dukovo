@@ -324,7 +324,7 @@ mod tests {
     /// sends by itself is seen. A service that joins them is noted, or named
     /// here and in dukovo-privacy(7) with why it is not, and then the words
     /// under "See each" are looked at again (`promise-each-not`).
-    const SERVICES: [(&str, Seen); 20] = {
+    const SERVICES: [(&str, Seen); 21] = {
         const HERE: Seen = Seen::NotNoted("it stays in the person's own network");
         const SET_UP: Seen = Seen::NotNoted("an administrator set it up to go there");
         const ASKED: Seen = Seen::NotNoted("a person or their program asks for it");
@@ -338,6 +338,7 @@ mod tests {
             ("consoled", ASKED),
             ("discoverd", HERE),
             ("dukovo-canary-report", SET_UP),
+            ("encryption", SET_UP),
             ("logforward", SET_UP),
             ("netd", HERE),
             ("netlog", SET_UP),
