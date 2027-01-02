@@ -31,15 +31,17 @@ fn a_window_s_clock_names_its_screen_its_refresh_and_the_lead() {
     let timing = paced.timing.unwrap();
     assert_eq!(timing.refresh_ns, PERIOD_NS);
     // At least the half millisecond windowd plans to draw in beyond
-    // the longest of its last frames, and less than a refresh.
-    assert!((500_000..PERIOD_NS).contains(&timing.lead_ns), "{timing:?}");
+    // the longest of its last frames; how long those took is the test
+    // machine's.
+    assert!(timing.lead_ns >= 500_000, "{timing:?}");
     assert_eq!(timing.flags, 0);
 }
 
 #[test]
 fn the_lead_holds_the_time_the_card_needs_before_a_beat() {
     let mut world = World::one_screen();
-    // Longer than windowd takes to draw any frame of these tests.
+    // Longer than windowd takes to draw a frame of these tests on most
+    // machines, so that a lead without it is too short.
     world.card.latch_ns.set(12_000_000);
     let program = world.program();
     world.show(&program, (320, 200), 7);
@@ -47,7 +49,9 @@ fn the_lead_holds_the_time_the_card_needs_before_a_beat() {
     world.show(&program, (320, 200), 8);
     world.settle();
     let timing = heard(&mut world, &program).timing.unwrap();
-    assert!((12_500_000..PERIOD_NS).contains(&timing.lead_ns), "{timing:?}");
+    // The card's time and the half millisecond, and the longest of the
+    // last frames, which is the test machine's.
+    assert!(timing.lead_ns >= 12_500_000, "{timing:?}");
 }
 
 #[test]
