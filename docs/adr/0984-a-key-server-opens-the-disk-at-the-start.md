@@ -34,7 +34,9 @@ is at home too.
   know, and the computer itself.
 - **Rotation needs nobody.** The service `encryption` asks once a day; newer
   keys signed with a trusted one are bound to, the new keyslot before the old
-  one goes.
+  one goes. For this the service, which holds the disk's header and the whole
+  tree, may use the network too. A service between it and the network would
+  hand it the same bytes, which count only when a trusted key signed them.
 
 ## Not offered
 
