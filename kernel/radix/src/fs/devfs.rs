@@ -50,6 +50,9 @@ use super::disk;
 static ROOT: Once<KArc<FixedDir>> = Once::new();
 /// `virtio-ports`: the links to the named virtio console ports.
 static PORTS: Once<KArc<FixedDir>> = Once::new();
+/// `keys`: the smart card readers and the security keys (ADR 0988), in a
+/// folder that the one service which speaks to them is given whole.
+static KEYS: Once<KArc<FixedDir>> = Once::new();
 
 /// Where `/devices/disk` leads: a folder of memory that programs write,
 /// as the kernel's tree is not.
@@ -102,6 +105,10 @@ pub fn init() {
         let node: NodeRef = ports.clone();
         root.add("virtio-ports", node)?;
         let _ = PORTS.set(ports);
+        let keys = FixedDir::new(next_id())?;
+        let node: NodeRef = keys.clone();
+        root.add("keys", node)?;
+        let _ = KEYS.set(keys);
         super::tty::init(&root)?;
         Ok(root)
     })();
@@ -182,6 +189,21 @@ pub fn remove_port_link(name: &str) {
 pub fn remove(name: &str) {
     if let Some(root) = ROOT.get() {
         root.remove_entry(name);
+    }
+    super::device_changes::changed();
+}
+
+/// Adds `keys/{name}`: a smart card reader or a security key.
+pub fn add_key(name: &str, node: NodeRef) -> Result<()> {
+    KEYS.get().ok_or(radix_vfs::Error::NoMemory)?.add(name, node)?;
+    super::device_changes::changed();
+    Ok(())
+}
+
+/// Takes `keys/{name}` away.
+pub fn remove_key(name: &str) {
+    if let Some(keys) = KEYS.get() {
+        keys.remove_entry(name);
     }
     super::device_changes::changed();
 }

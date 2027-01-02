@@ -63,7 +63,7 @@ struct Part {
     /// It is mounted elsewhere, or used in another way.
     is_used: bool,
     found: Option<Filesystem>,
-    /// What BitLocker says it is, if it is locked.
+    /// What BitLocker says it is, if it is locked with it.
     description: Option<String>,
     /// Windows' memory is in it.
     is_asleep: bool,
@@ -78,7 +78,7 @@ impl Part {
         let (mount, is_systems) = people_use(&own);
         let mount = mount.cloned();
         let found = probe::reader(name).and_then(|mut read| probe::filesystem(&mut read));
-        let is_locked = found.as_ref().is_some_and(|found| found.kind == "BitLocker");
+        let is_bitlocker = found.as_ref().is_some_and(|found| found.kind == "BitLocker");
         let is_asleep = mount.as_ref().is_some_and(|mount| {
             mount.kind == "ntfs" && mount.read_only && is_asleep(&df::mount_path(mount))
         });
@@ -94,7 +94,7 @@ impl Part {
             is_used: mount.is_none() && !own.is_empty(),
             mount,
             is_systems,
-            description: is_locked.then(|| Locked::open(name).ok()?.description()).flatten(),
+            description: is_bitlocker.then(|| Locked::open(name).ok()?.description()).flatten(),
             is_asleep,
             found,
             disk,
@@ -122,13 +122,13 @@ impl Part {
     fn drive(&self, taken: &BTreeSet<String>) -> Option<Drive> {
         let kind = self.kind();
         let found = self.found.as_ref();
-        let is_locked = found.is_some_and(|found| found.kind == "BitLocker");
+        let lock = found.and_then(Filesystem::lock);
         let state = match &self.mount {
             Some(mount) if !mount.read_only => State::Open,
             Some(_) if self.is_asleep && !self.refuses => State::Asleep,
             Some(_) => State::ReadOnly,
             None if self.is_used || self.size == 0 => return None,
-            None if is_locked => State::Locked,
+            None if lock.is_some() => State::Locked,
             None if kind == Kind::Inside => return None,
             None if self.parttype.as_deref().is_some_and(|kind| HIDDEN.contains(&kind)) => {
                 return None;
@@ -158,6 +158,8 @@ impl Part {
             let version = found.map(|found| &*found.version).filter(|_| known == "FAT");
             Some(version.filter(|version| version.starts_with(known)).unwrap_or(known).to_owned())
         });
+        // A locked drive says what locked it.
+        let format = format.or_else(|| lock.filter(|_| state == State::Locked).map(str::to_owned));
         Some(Drive {
             name,
             device: self.device.clone(),
@@ -228,7 +230,8 @@ fn found() -> io::Result<Vec<Drive>> {
     let names: BTreeSet<String> = probe::devices()?.into_iter().map(|(name, _)| name).collect();
     let parts = names.iter().filter(|name| {
         // An unlocked volume is the drive then, and not the one it is in.
-        volumed::is_volume(name, &names) && !names.contains(&format!("{name}-unlocked"))
+        volumed::is_volume(name, &names)
+            && !names.iter().any(|other| probe::under(other) == Some(name.as_str()))
     });
     Ok(drives_of(parts.map(|name| Part::read(name, &mounts)).collect()))
 }

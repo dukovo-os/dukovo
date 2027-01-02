@@ -8,4 +8,5 @@
 sessiond = "Its screens are where a person signs in and unlocks, which no client may do for them."
 sign-in-window = "In it a person signs in with an account of theirs and lets an app use it, which no client may do for them."
 terminal = "A client that runs commands has a shell of its own, and what a person types and reads in theirs is not for it."
+unlock-root = "It asks for the passphrase of the system's disk before the system starts, when no client runs."
 windowd = "Its cards and its questions ask the person about a client, so no client may answer them."

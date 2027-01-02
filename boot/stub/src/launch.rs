@@ -10,8 +10,9 @@
 //! again and tries a second time. A refusal after that means the firmware
 //! is broken: the stub says so on the console and resets the machine, which
 //! `ResetSystem` still does after boot services have ended or half ended.
-//! Once they have ended the boot information is written from the final map
-//! and the hand-off runs, with no way back.
+//! Once they have ended the events the firmware measured since the event log
+//! was copied are appended to it, the boot information is written from the
+//! final map and the hand-off runs, with no way back.
 
 use alloc::format;
 
@@ -27,15 +28,17 @@ use crate::prepare::Prepared;
 /// map cannot be read, after freeing what the stub took, with the status
 /// the stub exits with.
 pub fn launch(mut firmware: Firmware, prepared: Prepared, starter: Starter) -> Status {
-    let Prepared { held, handoff, mut info, mut map, information, info_address, entry } = prepared;
-    let modules = information.modules();
+    let Prepared { held, mut log, handoff, mut info, mut map, information, info_address, entry } =
+        prepared;
+    let mut modules = information.modules();
     let mut tries = 0;
     loop {
         let table = match memory_map(&firmware, map.bytes_mut()) {
             Ok(table) => table,
             Err(status) => {
                 drop(handoff);
-                free_all(&firmware, held.into_iter().chain([info, map]));
+                let log = log.map(|log| log.pages);
+                free_all(&firmware, held.into_iter().chain(log).chain([info, map]));
                 let failure = firmware_call("cannot read the firmware's memory map")(status);
                 return failure.leave(&firmware, starter);
             }
@@ -45,6 +48,14 @@ pub fn launch(mut firmware: Firmware, prepared: Prepared, starter: Starter) -> S
                 let Ok(descriptor_size) = u32::try_from(table.descriptor_size()) else {
                     runtime.reset_cold();
                 };
+                // Ending boot services is measured too, and so is in the
+                // firmware's final events table alone.
+                if let (Some(log), Some(module)) = (&mut log, modules.last_mut()) {
+                    let room = log.pages.bytes_mut();
+                    let len = log.final_events.append(&runtime, room, log.len);
+                    // The pages lie below 4 GiB, so the length fits.
+                    module.end = module.start + len as u32;
+                }
                 let efi_map = EfiMap {
                     descriptor_size,
                     version: table.descriptor_version(),

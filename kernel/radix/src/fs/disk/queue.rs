@@ -56,7 +56,9 @@
 //! what it started before it waits again, so that threads that each hold
 //! some of a lane's slots never wait for one another's. Its thread waits
 //! for the last request first: requests tend to end in order, so the
-//! earlier ones' completions wake no one.
+//! earlier ones' completions wake no one. A write whose memory is filled
+//! as it goes out ([`BlockDevice::write_filled`], an encrypted volume's) has
+//! its next part filled while the device is at work on those before.
 //!
 //! In a virtual machine, a thread that has its CPU to itself polls for
 //! its request before it sleeps, with the device's interrupt off, for as
@@ -84,12 +86,13 @@ use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt::Write as _;
+use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
 use radix_abi::process::{IO_LEVELS, IoClass};
 use radix_block::share::{Shares, Ticket};
 use radix_block::{
-    BlockDevice, Error, Health, Info, PAGE_SIZE, Page, Segment, SegmentMut, SelfTest,
+    BlockDevice, Cut, Error, Health, Info, PAGE_SIZE, Page, Segment, SegmentMut, SelfTest,
     SelfTestState, Stats, Write,
 };
 use radix_hal::{Cpu, CpuLocal, Devices, MAX_CPUS, PciAddress, Timer};
@@ -408,6 +411,18 @@ impl Drop for Waiting<'_> {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::AcqRel);
     }
+}
+
+/// A part of a transfer that is in flight, or whose slot is not collected.
+#[derive(Clone, Copy, Default)]
+struct Sent {
+    /// Its slot in the lane.
+    slot: usize,
+    /// Its first buffer, and the one after its last.
+    first: usize,
+    end: usize,
+    /// Its first sector.
+    sector: u64,
 }
 
 /// How many sectors `data` (physical address, length) covers.
@@ -1040,7 +1055,7 @@ impl<C: Controller> Disk<C> {
     /// the disk is otherwise idle. A request that waits looks again at the
     /// rank it is lent ([`lent_rank`]).
     fn may_go(&self, rank: usize) -> bool {
-        let others = |range: core::ops::Range<usize>| {
+        let others = |range: Range<usize>| {
             self.waiting[range].iter().any(|count| count.load(Ordering::Acquire) > 0)
         };
         if rank < IDLE {
@@ -1059,6 +1074,8 @@ impl<C: Controller> Disk<C> {
     /// Takes room for `request` in `lane` and starts it, in slot `held`
     /// (a request that goes again) or a free one; returns the slot. With
     /// `more`, another request follows at once ([`Controller::submit`]).
+    /// One that goes again had its turn: it waits for no more urgent one,
+    /// which may be waiting for the very slot it holds.
     fn issue(
         &self,
         lane: usize,
@@ -1110,7 +1127,8 @@ impl<C: Controller> Disk<C> {
                 self.attend(false);
                 continue;
             }
-            if self.may_go(rank) && (lone.is_some() || !self.held_back(rank)) {
+            let first = self.may_go(rank) && (lone.is_some() || !self.held_back(rank));
+            if held.is_some() || first {
                 let mut queue = this.queue.lock_irq();
                 if let Some(controller) = queue.as_mut()
                     && !controller.stopped()
@@ -1285,9 +1303,7 @@ impl<C: Controller> Disk<C> {
         // The first buffer that no part has carried yet.
         let mut next = 0;
         while next < buffers.len() {
-            // Each part's slot, its first and last buffers, and its first
-            // sector.
-            let mut parts = [(0usize, 0usize, 0usize, 0u64); PARTS];
+            let mut parts = [Sent::default(); PARTS];
             let mut issued = 0;
             while issued < PARTS && next < buffers.len() {
                 let end = (next + most).min(buffers.len());
@@ -1299,7 +1315,7 @@ impl<C: Controller> Disk<C> {
                     self.issue_if_room(lane, rank, &part, more)
                 };
                 match started {
-                    Ok(Some(slot)) => parts[issued] = (slot, next, end, at),
+                    Ok(Some(slot)) => parts[issued] = Sent { slot, first: next, end, sector: at },
                     Ok(None) => break,
                     Err(err) => {
                         result = Err(err);
@@ -1311,17 +1327,134 @@ impl<C: Controller> Disk<C> {
                 next = end;
             }
             self.kick(lane);
-            // The last first: the others have likely ended by then.
-            for &(slot, first, end, start) in parts[..issued].iter().rev() {
-                let part = Request { sector: start, data: &buffers[first..end], ..*request };
-                let settled = self.settle(lane, rank, slot, &part);
-                if result.is_ok() {
-                    result = settled;
-                }
-            }
-            result?;
+            let settled = self.settle_parts(lane, rank, request, &parts[..issued]);
+            result.and(settled)?;
         }
         Ok(())
+    }
+
+    /// Waits for each of `parts` of `request` to end, as [`Disk::settle`]
+    /// does, and returns an error if one failed. The last first: the others
+    /// have likely ended by then.
+    fn settle_parts(
+        &self,
+        lane: usize,
+        rank: usize,
+        request: &Request<'_>,
+        parts: &[Sent],
+    ) -> Result<(), Error> {
+        let mut result = Ok(());
+        for sent in parts.iter().rev() {
+            let part = Request {
+                sector: sent.sector,
+                data: &request.data[sent.first..sent.end],
+                ..*request
+            };
+            let settled = self.settle(lane, rank, sent.slot, &part);
+            result = result.and(settled);
+        }
+        result
+    }
+
+    /// Carries out a write as [`Disk::request_all`] does whose buffers
+    /// `fill` fills, a part as `cut` has them at a time. The device is told
+    /// of each part as soon as it is filled, and is at work on it while the
+    /// next is filled. A device that takes no such part as one request gets
+    /// smaller ones. Returns only once the device is done with every buffer,
+    /// whatever failed.
+    fn request_filled(
+        &self,
+        request: &Request<'_>,
+        cut: Cut,
+        fill: &mut dyn FnMut(Range<usize>),
+    ) -> Result<(), Error> {
+        let (lane, rank) = (self.here(), running_rank());
+        // Each part is one request; a power of two, as [`Cut`] says.
+        let at_once = cut.at_once.min(1 << self.raw_segments.ilog2());
+        let turns = cut.turns.min(PARTS);
+        // The parts in flight, the oldest first.
+        let mut parts = [Sent::default(); PARTS];
+        let mut in_flight = 0;
+        let mut result = Ok(());
+        let (mut next, mut sector) = (0, request.sector);
+        while next < request.data.len() {
+            if in_flight == turns {
+                result = self.end_parts(lane, rank, request, &parts[..1]);
+                parts.copy_within(1..in_flight, 0);
+                in_flight -= 1;
+                if result.is_err() {
+                    break;
+                }
+            }
+            let end = (next + at_once).min(request.data.len());
+            fill(next..end);
+            radix_hw::device_barrier();
+            let part = Request { sector, data: &request.data[next..end], ..*request };
+            let mut started = self.start_part(lane, rank, &part, in_flight == 0);
+            if let Ok(None) = started {
+                // It waits for room only once it holds none itself.
+                let ended = self.end_parts(lane, rank, request, &parts[..in_flight]);
+                in_flight = 0;
+                started = ended.and_then(|()| self.start_part(lane, rank, &part, true));
+            }
+            match started.and_then(|slot| slot.ok_or(Error::Io)) {
+                Ok(slot) => parts[in_flight] = Sent { slot, first: next, end, sector },
+                Err(err) => {
+                    result = Err(err);
+                    break;
+                }
+            }
+            in_flight += 1;
+            sector += sectors(part.data);
+            next = end;
+        }
+        result.and(self.end_parts(lane, rank, request, &parts[..in_flight]))
+    }
+
+    /// Starts the filled `part` in `lane`, as [`Disk::issue`] does if it
+    /// `waits` and else as [`Disk::issue_if_room`]. Behind an IOMMU it is
+    /// mapped for the controller ([`Disk::reaching`]) from now, and not
+    /// before it was filled, until [`Disk::end_parts`]: the controller sees
+    /// neither what the memory held before nor how it is filled again.
+    fn start_part(
+        &self,
+        lane: usize,
+        rank: usize,
+        part: &Request<'_>,
+        waits: bool,
+    ) -> Result<Option<usize>, Error> {
+        if let Some(source) = self.source
+            && !<Arch as Devices>::map_dma(source, part.data)
+        {
+            return Err(Error::NoMemory);
+        }
+        let started = self.start(lane, rank, None, part, false, waits);
+        if !matches!(started, Ok(Some(_))) {
+            self.unmap(part.data);
+        }
+        started
+    }
+
+    /// [`Disk::settle_parts`] for `parts`, one after another in `request`,
+    /// that [`Disk::start_part`] started.
+    fn end_parts(
+        &self,
+        lane: usize,
+        rank: usize,
+        request: &Request<'_>,
+        parts: &[Sent],
+    ) -> Result<(), Error> {
+        let (Some(first), Some(last)) = (parts.first(), parts.last()) else { return Ok(()) };
+        let result = self.settle_parts(lane, rank, request, parts);
+        self.unmap(&request.data[first.first..last.end]);
+        result
+    }
+
+    /// Takes `data` back from the controller, which is done with it.
+    fn unmap(&self, data: &[(u64, u32)]) {
+        if let Some(source) = self.source {
+            <Arch as Devices>::unmap_dma(source, data);
+        }
     }
 
     /// Carries out `requests`, up to [`PARTS`] of them in flight at once in
@@ -1650,6 +1783,27 @@ impl<C: Controller> Volume<C> {
         self.served(Stats::WRITE, 1, moved, || self.transfer(op, sector, buffers))
     }
 
+    /// Writes `frames`, lent for the request, from `sector`, as `carry` does,
+    /// held to the domains' rates and counted.
+    fn write_lent(
+        &self,
+        sector: u64,
+        frames: &[(u64, u32)],
+        carry: impl FnOnce(&Request<'_>) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        if self.info.read_only {
+            return Err(Error::ReadOnly);
+        }
+        let unit = self.info.unit();
+        radix_block::check_frames(self.info.sectors, unit, sector, frames)?;
+        let request = Request { op: Op::Write, target: self.target, sector, data: frames, unit };
+        let moved = sectors_of(frames.iter().map(|f| u64::from(f.1)));
+        account::keep_to_rates(true, moved * radix_block::SECTOR, 1);
+        self.served(Stats::WRITE, 1, moved, || carry(&request))?;
+        account::count(true, moved * radix_block::SECTOR, 1);
+        Ok(())
+    }
+
     /// Carries out `op` from `sector` with `buffers`: as one request when
     /// they are at most [`MAX_SEGMENTS`], and otherwise as a transfer of
     /// requests of as many as the device takes, all in flight at once
@@ -1748,18 +1902,18 @@ impl<C: Controller> BlockDevice for Volume<C> {
     }
 
     fn write_frames(&self, sector: u64, frames: &[(u64, u32)]) -> Result<(), Error> {
-        if self.info.read_only {
-            return Err(Error::ReadOnly);
-        }
-        let unit = self.info.unit();
-        radix_block::check_frames(self.info.sectors, unit, sector, frames)?;
         radix_hw::device_barrier();
-        let request = Request { op: Op::Write, target: self.target, sector, data: frames, unit };
-        let moved = sectors_of(frames.iter().map(|f| u64::from(f.1)));
-        account::keep_to_rates(true, moved * radix_block::SECTOR, 1);
-        self.served(Stats::WRITE, 1, moved, || self.disk.request_all(&request))?;
-        account::count(true, moved * radix_block::SECTOR, 1);
-        Ok(())
+        self.write_lent(sector, frames, |request| self.disk.request_all(request))
+    }
+
+    fn write_filled(
+        &self,
+        sector: u64,
+        frames: &[(u64, u32)],
+        cut: Cut,
+        fill: &mut dyn FnMut(Range<usize>),
+    ) -> Result<(), Error> {
+        self.write_lent(sector, frames, |request| self.disk.request_filled(request, cut, fill))
     }
 
     /// Has every write in flight at once ([`Disk::request_many`]); one of

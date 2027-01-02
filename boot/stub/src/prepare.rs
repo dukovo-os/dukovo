@@ -18,8 +18,8 @@ use alloc::vec::Vec;
 use efiapi::gop::{self, Gop};
 use efiapi::handoff::{self, Handoff};
 use efiapi::memory::{Kept, MemoryType, PAGE_SIZE, Placement, allocate_pages};
+use efiapi::tcg2::{FinalEvents, LogCopy};
 use efiapi::{Firmware, acpi, vars};
-use startup_image::cmdline;
 use startup_image::framebuffer::{self, Framebuffer};
 use startup_image::mb2::{self, EfiMap, Module, Parts, SecureBoot};
 
@@ -73,10 +73,23 @@ impl Information {
     }
 }
 
+/// The word of the module that holds the TPM's event log.
+const LOG_MODULE: &str = "tpm-log";
+
+/// The event log's pages, kept, and what appends to them once boot services
+/// have ended.
+pub struct EventLog {
+    pub pages: Kept,
+    pub len: usize,
+    pub final_events: FinalEvents,
+}
+
 /// What is ready for the end of boot services.
 pub struct Prepared {
     /// The kernel, its range and the modules, kept allocated.
     pub held: Vec<Kept>,
+    /// The event log, whose module is the last of the information's.
+    pub log: Option<EventLog>,
     pub handoff: Handoff,
     /// The pages the boot information is written to.
     pub info: Kept,
@@ -90,8 +103,17 @@ pub struct Prepared {
 }
 
 /// Takes the pages and gathers what the kernel is told of.
-pub fn prepare(firmware: &Firmware, own: &Own, loaded: Loaded<'_>) -> Result<Prepared, Failure> {
-    let information = information(firmware, own, &loaded);
+pub fn prepare(
+    firmware: &Firmware,
+    own: &Own,
+    loaded: Loaded<'_>,
+    command_line: String,
+    log: Option<LogCopy<'_>>,
+) -> Result<Prepared, Failure> {
+    let mut information = information(firmware, own, &loaded, command_line);
+    if let Some(log) = &log {
+        information.modules.push(log_module(log)?);
+    }
     let handoff = handoff::prepare(firmware, &segments(&loaded)?)
         .map_err(firmware_call("cannot prepare the hand-off to the kernel"))?;
 
@@ -120,6 +142,11 @@ pub fn prepare(firmware: &Firmware, own: &Own, loaded: Loaded<'_>) -> Result<Pre
     let entry = loaded.plan.entry;
     Ok(Prepared {
         held: loaded.keep(),
+        log: log.map(|log| EventLog {
+            pages: log.pages.keep(),
+            len: log.len,
+            final_events: log.final_events,
+        }),
         handoff,
         info: info.keep(),
         map: map.keep(),
@@ -129,11 +156,25 @@ pub fn prepare(firmware: &Firmware, own: &Own, loaded: Loaded<'_>) -> Result<Pre
     })
 }
 
+/// Where the kernel finds the event log.
+fn log_module(log: &LogCopy<'_>) -> Result<(u32, u32, String), Failure> {
+    let span = u32::try_from(log.pages.address())
+        .ok()
+        .and_then(|start| Some((start, start.checked_add(u32::try_from(log.len).ok()?)?)));
+    let (start, end) =
+        span.ok_or_else(|| Failure::refused("the event log does not fit below 4 GiB".into()))?;
+    Ok((start, end, LOG_MODULE.into()))
+}
+
 /// The kernel's command line, loader name, modules, screen, ACPI and what
 /// the firmware says of Secure Boot.
-fn information(firmware: &Firmware, own: &Own, loaded: &Loaded<'_>) -> Information {
+fn information(
+    firmware: &Firmware,
+    own: &Own,
+    loaded: &Loaded<'_>,
+    command_line: String,
+) -> Information {
     let version = own.about.version.as_deref();
-    let command_line = cmdline::kernel_line(&own.request, &own.flags, version);
     let loader_name = match (&own.request.manager, version) {
         (Some(manager), _) => format!("Dukovo boot manager {manager}"),
         (None, Some(version)) => format!("Dukovo stub {version}"),

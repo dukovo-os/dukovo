@@ -93,10 +93,11 @@ pub enum What {
         bundle: String,
         shown: String,
         named: Option<Named>,
+        by_key: bool,
     },
     /// The password of `name`, to have `work` done with files as root (ADR
     /// 1222); `again` when the one they typed before was wrong.
-    Files { name: String, again: bool, work: PlanWords },
+    Files { name: String, again: bool, work: PlanWords, by_key: bool },
     /// What opens a locked drive (ADR 1223).
     Drive(Drive),
     /// One of bundled's questions about an app's permission, for `name`.
@@ -197,6 +198,8 @@ impl Naming {
 #[derive(Debug, Default)]
 pub struct Prompts {
     waiting: Vec<Asked>,
+    /// The prompt, told next, that a security key or card answers too.
+    by_key: Option<u64>,
 }
 
 impl Prompts {
@@ -204,14 +207,32 @@ impl Prompts {
     /// for no one it can ask, or one too many, is answered at once: what
     /// to tell authd of it, if anything.
     pub fn heard(&mut self, prompt: Prompt) -> Option<(u64, Prompted)> {
+        let by_key = self.by_key.take();
         let asked = match prompt {
+            Prompt::Key { id } => {
+                self.by_key = Some(id);
+                return None;
+            }
             Prompt::ScreenAsk { id, session, name, asker, app, bundle, shown } => Asked {
                 id: Key::Authd(id),
                 session,
-                what: What::Password { name, asker, app, bundle, shown, named: None },
+                what: What::Password {
+                    name,
+                    asker,
+                    app,
+                    bundle,
+                    shown,
+                    named: None,
+                    by_key: by_key == Some(id),
+                },
             },
             Prompt::ScreenPlan { id, session, name, again, work } => {
-                Asked { id: Key::Authd(id), session, what: What::Files { name, again, work } }
+                let by_key = by_key == Some(id);
+                Asked {
+                    id: Key::Authd(id),
+                    session,
+                    what: What::Files { name, again, work, by_key },
+                }
             }
             Prompt::ScreenDrive { id, session, name, again, lock, keeps, drive, about } => {
                 let drive = Drive { person: name, again, lock, keeps, name: drive, about };
@@ -352,6 +373,23 @@ mod tests {
         prompts.ended(41);
         assert_eq!(prompts.first_for(41), None);
         assert_eq!(prompts.sessions().count(), 0);
+    }
+
+    #[test]
+    fn a_key_answers_the_prompt_it_was_told_for_alone() {
+        let by_key = |prompts: &Prompts| match &prompts.first_for(40).unwrap().what {
+            What::Password { by_key, .. } => *by_key,
+            what => panic!("{what:?}"),
+        };
+        let mut prompts = Prompts::default();
+        for (key, asked, offered) in [(1, 1, true), (3, 2, false)] {
+            assert_eq!(prompts.heard(Prompt::Key { id: key }), None);
+            assert_eq!(prompts.heard(ask(asked, 40)), None);
+            assert_eq!(by_key(&prompts), offered);
+            prompts.ended(40);
+        }
+        assert_eq!(prompts.heard(ask(3, 40)), None);
+        assert!(!by_key(&prompts), "one prompt came between");
     }
 
     #[test]

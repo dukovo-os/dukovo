@@ -45,6 +45,11 @@ finding = { path = "../finding" }
 # kinit(1), klist(1) and kdestroy(1): Kerberos's exchanges, krb5.conf,
 # keytabs and tickets in the keyring (ADR 0397).
 kerberos = { path = "../kerberos" }
+# The service that speaks to security keys and smart cards (ADR 0989): authd(8),
+# encrypt(8), unlock(8) and security-key(1) ask it.
+keysd = { path = "../keysd" }
+# key-server(8)'s keys, what it answers and its HTTP (ADR 0983).
+key-server = { path = "../key-server" }
 # What each input device is, from the keys and axes it has, for
 # `hardware inputs` (ADR 0706).
 input = { path = "../input" }
@@ -124,6 +129,9 @@ sysapi = { path = "../sysapi" }
 # BitLocker volumes' metadata, and their keys unwrapped with a password
 # or recovery key, for unlock(8) (ADR 0240).
 radix-bitlocker = { path = "../../../kernel/fs/bitlocker", features = ["keys"] }
+# LUKS volumes' headers, for unlock(8), encrypt(8) and blkid(8) (ADR
+# 0975).
+luks = { path = "../luks" }
 # Hull's seccomp profiles (ADR 0637): the OCI profile compiled to the
 # classic BPF program that the kernel's checks and interpreter take
 # (radix-bpf, ADR 0623), over the Linux call numbers of the kernel's Linux
@@ -195,7 +203,7 @@ boringtun = { version = "0.7.1", default-features = false }
 # ssh-askpass-keyring(1) checks that a passphrase opens an OpenSSH key
 # before it gives or keeps it (ADR 0395): RustCrypto's ssh-key (Apache-2.0
 # OR MIT), which sshd(8) has through russh, with bcrypt-pbkdf and AES.
-ssh-key = { version = "0.7.0-rc.11", default-features = false, features = ["encryption"] }
+ssh-key = { version = "0.7.0-rc.11", default-features = false, features = ["ecdsa", "ed25519", "encryption"] }
 # backup(8)'s encryption (ADR 0463): the age format through rage's own
 # library (Apache-2.0 OR MIT), with X25519 keys, without its command
 # line, plugins or SSH keys.
@@ -233,6 +241,16 @@ miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-a
 # timerd(8)'s and crontab(1)'s times in a time zone: the tzdata files
 # (TZif) and their footers' rules, read as the backups' times are.
 jiff = { version = "0.2.43", default-features = false, features = ["std"] }
+# What tpm(8) reads the event log with, and what the stub measured where
+# (ADR 0973).
+measured = { path = "../../../boot/measured" }
+# The TPM itself, for tpm(8).
+tpm2 = { path = "../tpm2" }
+# The system's own encrypted disks, for encrypt(8).
+root-encryption = { path = "../root-encryption" }
+# CBOR, which passkeys' proofs are in, and what keysd(8) answers.
+security-key = { path = "../security-key" }
+zeroize = "1.9.1"
 # The network stack's DHCP messages (0BSD), which netd(8) reads and
 # writes with it (ADR 0191); the socket feature only for the crate to
 # build.
@@ -268,5 +286,8 @@ catalog-repo = { path = "../catalog-repo" }
 text-checks = { path = "../text/checks", features = ["testing"] }
 # A stub to make startup images of in tests.
 startup-image = { path = "../../../boot/startup-image", features = ["test-stub"] }
+# A security key and a card in software.
+virtual-key = { path = "../virtual-key" }
+smart-card = { path = "../smart-card" }
 # admind's tests ask over HTTP/2, as a browser does.
 hyper = { version = "1.12.0", default-features = false, features = ["client", "http1", "http2"] }

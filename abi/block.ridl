@@ -87,8 +87,8 @@ const IN_USE_SWAP: u32 = 2;
 /// GET_IN_USE's flag for a disk of a Btrfs mounted from another of its
 /// disks.
 const IN_USE_BTRFS: u32 = 4;
-/// GET_IN_USE's flag for a device whose BitLocker volume is unlocked
-/// (UNLOCK).
+/// GET_IN_USE's flag for a device whose encrypted volume is unlocked
+/// (UNLOCK, OPEN_ENCRYPTED).
 const IN_USE_UNLOCKED: u32 = 8;
 
 /// Ejects the medium of a drive whose medium comes and goes, such as a
@@ -304,6 +304,68 @@ const UNLOCK: u32 = 0x40485204;
 const UNLOCK_SIZE: u32 = 72;
 /// UNLOCK's flag that keeps the volume unlocked read-only.
 const UNLOCK_READ_ONLY: u32 = 1;
+
+/// Opens an encrypted part of the device (unlock(8), ADR 0975): Dukovo's
+/// own request, as Linux leaves it to device-mapper's crypt target. The
+/// kernel is told where the encrypted sectors are and their key, and
+/// knows nothing of the header that says so, such as LUKS2's. It reads
+/// OPEN_ENCRYPTED_SIZE bytes: a u32, the cipher, CIPHER_AES_XTS; a u32 of
+/// flags, UNLOCK_READ_ONLY, UNLOCK_DISCARDS or none; a u64, the byte of
+/// the device where the encrypted part starts; a u64, its length in
+/// bytes, 0 for the rest of the device; a u64, the number its first
+/// 512-byte sector has for the cipher; a u32, how many bytes are encrypted
+/// as one, a power of two from 512 to 4096; a u32, the key's length, 32 or
+/// 64 bytes, its two halves' together; then 64 bytes, the key. The part
+/// decrypted is a device of its own, named after this one with `-unlocked`
+/// after it, which goes with its device or with LOCK. Needs the write
+/// right but with UNLOCK_READ_ONLY. Fails with in_use if the device is in
+/// use (GET_IN_USE), read_only if it refuses writes and UNLOCK_READ_ONLY
+/// is not given, not_supported on a device that is an unlocked volume
+/// itself, and invalid_argument for another cipher or flag, a start,
+/// length or unit that does not fit the device and its sectors, or a key
+/// of another length or with two halves alike, which XTS forbids.
+const OPEN_ENCRYPTED: u32 = 0x4068520b;
+/// The bytes OPEN_ENCRYPTED reads.
+const OPEN_ENCRYPTED_SIZE: u32 = 104;
+/// OPEN_ENCRYPTED's cipher of Linux's `aes-xts-plain64`: AES in XTS mode,
+/// each unit tweaked with the number of its first 512-byte sector.
+const CIPHER_AES_XTS: u32 = 1;
+/// OPEN_ENCRYPTED's flag that passes DISCARD on to the device, which
+/// shows whoever has the disk which sectors are free.
+const UNLOCK_DISCARDS: u32 = 2;
+
+/// Opens a filesystem that is being encrypted in place (`encrypt system`,
+/// ADR 0982), on its device, as OPEN_ENCRYPTED does an encrypted part. What
+/// of it is where, the device's own record says, which the programs that
+/// prepared it wrote first. Reads OPEN_CONVERTING_SIZE bytes: a u32, the
+/// cipher, CIPHER_AES_XTS; a u32 of flags, UNLOCK_DISCARDS or none; a u32,
+/// the key's length, 32 or 64 bytes; a u32 of 0; then 64 bytes, the key,
+/// and 32, the key that authenticates the record. Needs the write right.
+/// Fails as OPEN_ENCRYPTED does, and with corrupt if neither of the
+/// record's two places holds one that the key authenticates.
+const OPEN_CONVERTING: u32 = 0x4070520d;
+/// The bytes OPEN_CONVERTING reads.
+const OPEN_CONVERTING_SIZE: u32 = 112;
+
+/// Encrypts the next piece of a filesystem that OPEN_CONVERTING opened, on
+/// that device, `-unlocked`, while it is used. Reads a u64, the most bytes
+/// to move, which is taken as a multiple of 4096 from 4096 to 16 MiB, or 0
+/// to move nothing. Writes over it, and after it, two u64s: the bytes left
+/// to move, 0 once all of it is encrypted, and all that there were to move.
+/// The first and the last request move 16 MiB, whatever they ask. What was
+/// moved is on the disk when the request returns, and a power cut at any
+/// moment loses nothing. Needs the write right; fails with not_supported
+/// on a device that is not being encrypted, and with io if the disk fails,
+/// with nothing moved.
+const CONVERT: u32 = 0xc010520e;
+
+/// Takes an unlocked volume's device away again (`unlock --lock`), on that
+/// device, `-unlocked`: its key is wiped, and what still has the device
+/// open has its requests fail with io. The argument is not used. Needs the
+/// write right, or the read right on a volume unlocked read-only; fails
+/// with invalid_argument on a device that is not an unlocked volume, and
+/// in_use if it is in use (GET_IN_USE).
+const LOCK: u32 = 0x520c;
 
 /// Turns on the swap area mkswap(8) made on the device (swapon(8), ADR
 /// 0152): Dukovo's own request, as Linux has the swapon(2) system call

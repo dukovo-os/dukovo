@@ -16,6 +16,7 @@
 //! - [`copy`] copies the release into the new slot, checking each file
 //!   against the signed list as it is written.
 //! - [`settings`] writes the new system's settings and accounts.
+//! - `encryption` encrypts the root, when the answers say (ADR 0978).
 //! - [`features`] turns on the services of the features chosen.
 //! - [`plan`] works out what an install does to the disks, from the
 //!   layout the answers name, before anything is written.
@@ -36,6 +37,7 @@ pub mod bundles;
 pub mod copy;
 pub mod disks;
 pub mod download;
+mod encryption;
 pub mod features;
 pub mod install;
 pub mod log;

@@ -31,6 +31,7 @@ pub mod group;
 pub mod guest;
 #[cfg(feature = "hash")]
 pub mod hash;
+pub mod item;
 pub mod lifecycle;
 pub mod managed;
 #[cfg(feature = "ntlm")]
@@ -40,6 +41,7 @@ pub mod policy;
 pub mod request;
 pub mod rescue;
 pub mod screens;
+pub mod security_keys;
 pub mod signins;
 pub mod sshd_config;
 #[cfg(test)]

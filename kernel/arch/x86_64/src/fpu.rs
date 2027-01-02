@@ -4,9 +4,10 @@
 //! Extended processor state: the x87 FPU and the SSE, AVX and AVX-512
 //! registers.
 //!
-//! The kernel itself never uses these registers (it is built without SSE,
-//! see `kernel/targets`), but threads do once they run user code, and the
-//! FPU self-test does now. Each thread has a save area in its context block
+//! The kernel is built without SSE (see `kernel/targets`) and uses these
+//! registers only where it borrows them for a moment
+//! (`thread::lend_vectors`), but threads do once they run user code, and
+//! the FPU self-test does. Each thread has a save area in its context block
 //! (`thread.rs`). A switch saves the outgoing thread's registers if it has
 //! state of its own, and the incoming thread's are loaded unless the CPU's
 //! registers still hold them, as Linux's are: a switch to a kernel thread,
@@ -15,7 +16,7 @@
 //! thread's registers loaded while another runs, which leaked them through
 //! speculative execution (CVE-2018-3665), and costs a trap per switch on
 //! any thread that computes. Here registers are only ever left loaded
-//! while a kernel thread runs, which never uses them.
+//! while a kernel thread runs, which overwrites them or leaves them alone.
 //!
 //! With XSAVE the kernel enables in XCR0 each of x87, SSE, AVX, AVX-512,
 //! protection keys (PKRU) and AMX that the CPU has, and saves with

@@ -178,6 +178,11 @@ byte first, and then the pieces: 128 KiB of the file each, as a zstd
 frame, or as they are where that saves too little. The kernel unpacks a
 piece when it is read. The first program is never packed.
 
+The archive stays in memory where the boot loader put it, and its files
+are read there. On a system that runs from a disk, Spark has the kernel
+end it once the disk is mounted on _/system_ (*release_boot_archive* of
+*radix-platform*(2), ADR 0978); *bootfs* can then no longer be mounted.
+
 # THE FIRST PROGRAM
 
 At the end of boot, unless a self-test runs, the kernel starts the

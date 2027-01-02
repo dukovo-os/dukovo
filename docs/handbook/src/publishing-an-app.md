@@ -31,7 +31,9 @@ each version gets a release. For that, sign in with GitHub's own command,
 `key` is the public half of the key that signs the app. **Keep a copy of the
 key itself.** A computer takes an update only from the key the app came with,
 so without it nobody who has your app ever gets a new version from you.
-`dukovo key copy FILE` writes one, locked with a password.
+`dukovo key copy FILE` writes one, locked with a password. To have a password
+on the key itself, type `dukovo key password`; each command that signs then
+asks for it.
 
 ## A version
 

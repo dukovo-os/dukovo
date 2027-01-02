@@ -127,7 +127,7 @@ mod tests {
         for kind in ["vfat", "exfat", "ntfs", "btrfs", "ext2", "ext3", "ext4"] {
             assert!(format_of(kind).is_some(), "{kind}");
         }
-        for kind in ["swap", "BitLocker", "iso9660", "udf"] {
+        for kind in ["swap", "BitLocker", "crypto_LUKS", "iso9660", "udf"] {
             assert!(format_of(kind).is_none(), "{kind}");
         }
     }

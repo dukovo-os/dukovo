@@ -448,7 +448,9 @@ impl Frames {
     }
 
     /// Gives the free RAM in `start..end` (physical addresses) to the
-    /// zones. Returns how many frames they took.
+    /// zones. Returns how many frames they took. After [`Frames::start`]
+    /// too, for what was kept at boot and nobody reads any more, as a boot
+    /// module's memory.
     pub fn release(&self, start: u64, end: u64) -> u64 {
         let (first, last) = (start.div_ceil(PAGE_SIZE as u64), end >> PAGE_SHIFT);
         let table = self.building.lock();

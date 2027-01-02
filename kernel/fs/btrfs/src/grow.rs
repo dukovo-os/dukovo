@@ -782,6 +782,25 @@ impl Writer {
         self.grown.disks.1 += bytes as i64;
     }
 
+    /// Lets no new chunk go past `size` bytes of disk `devid`, which is to
+    /// shrink to them once the chunks there have moved, or lets them again
+    /// with the size it has.
+    pub(crate) fn limit_disk(&mut self, volume: &Volume, devid: u64, size: u64) -> Result<()> {
+        if self.grown.devices.is_none() {
+            self.grown.devices = Some(read_devices(volume)?);
+        }
+        let devices = self.grown.devices.as_mut().ok_or(Error::Corrupt)?;
+        let device = devices.list.iter_mut().find(|d| d.devid == devid).ok_or(Error::NotFound)?;
+        device.total = size;
+        Ok(())
+    }
+
+    /// Notes a disk shrunk by `bytes`, which [`Writer::limit_disk`] kept
+    /// chunks off: the commit takes them from the superblock's total.
+    pub(crate) fn device_shrunk(&mut self, bytes: u64) {
+        self.grown.disks.1 -= bytes as i64;
+    }
+
     /// Notes disk `devid`, of `total` bytes, removed, with no chunk left
     /// on it.
     pub(crate) fn device_removed(&mut self, devid: u64, total: u64) {

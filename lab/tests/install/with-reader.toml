@@ -63,11 +63,16 @@ screen = ["Step 2 of 6", "Network cards found:"]
 [[step]]
 keys = ["ret"]
 
-# Disk: the blank disk; Software: Desktop, the stick's first entry.
+# Disk: the blank disk; Encryption, left off; Software: Desktop, the
+# stick's first entry.
 [[step]]
 screen = ["Step 3 of 6", "Erase the disk"]
 [[step]]
 keys = ["spc", "ret"]
+[[step]]
+screen = ["Step 3 of 6", "Encryption"]
+[[step]]
+keys = ["ret"]
 [[step]]
 screen = ["Step 4 of 6", "What is this machine for?"]
 [[step]]

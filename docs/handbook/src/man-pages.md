@@ -31,6 +31,7 @@ for section 2, which `ridlc` generates from the interface definitions in
 | `radix-containers(7)` | Containers: number spaces, user maps, owner records, host names and the mapped gate, and the order a runtime makes a container's first process in |
 | `spark(8)` | Spark, the first program, which starts and supervises every other |
 | `sysupdate(8)`, `updates.toml(5)`, `health.toml(5)` | Updates of the system: channels, checking and downloading from the update server, update files, the two slots, staging an update, trying and proving it, the health check and what it asks, falling back, rolling back, and the boot menu |
+| `encrypt(8)`, `unlock-root(8)`, `unlock(8)`, `tpm(8)` | Encrypted disks: the system disk and what opens it while the computer starts, other volumes, and the TPM |
 | `snap(1)`, `snap.toml(5)` | Snapshots: the hourly and daily ones of `/users`, `/shared` and `/system/settings` in `/snapshots`, how many are kept, and restoring a file from one |
 | `service(8)`, `shutdown(8)`, `reboot(8)` | Starting, stopping and looking at services; stopping, restarting or powering off the machine |
 | `systemctl(1)`, `hostnamectl(1)`, `sendmail(8)` | Linux's front ends for services, the machine's name and mail from scripts: what each takes and what to run for the rest |
@@ -38,6 +39,7 @@ for section 2, which `ridlc` generates from the interface definitions in
 | `power(8)` | Putting the machine to sleep, keeping it awake, how it last slept, and which programs use its power |
 | `consoled(8)` | The virtual consoles on the screen and keyboard, and their keys |
 | `inputd(8)` | Handing the keyboards, mice and other input devices to the program that has the screens: who is handed them, the exchange on its socket, and what each device is called |
+| `security-key(1)`, `keysd(8)` | Security keys and smart cards: what is plugged in, their PINs and unlocking a card, and the service that speaks to them: who may ask it, its limits and its log lines |
 | `authd(8)`, `user(8)`, `group(8)`, `passwd(1)`, `login(1)` | Accounts: the service that keeps them, checks passwords and starts sessions, making and listing accounts, making groups of them, changing a password, signing in at a console, and who may sign in to the web console |
 | `admind(8)`, `admin(8)`, `admin.toml(5)`, `dukovo-admin(7)` | The web console: reaching it and the first visit, who signs in and how, the sign-in rules, second steps, unlocking, sessions, what the server checks and limits, and the errors it gives; and the command that shows its address, certificate fingerprint and actions, and makes API tokens |
 | `elevate(8)`, `sudo(8)` | Running a command as an administrator, after the password once in each terminal pane every 15 minutes, and what elevate says in a help screen |
@@ -62,6 +64,7 @@ for section 2, which `ridlc` generates from the interface definitions in
 | `coded(8)`, `code-parser(8)` | The colors, folds and brackets of code in apps: how an app gets a process that reads its text, what that process may do, and what ends it |
 | `alertd(8)`, `alerts(8)`, `alerts.toml(5)` | Alerts: what raises one and what is told, the notice at sign-in, email and webhooks with their retries, the command that lists, tests, raises and clears them, and the file that names where alerts go |
 | `report(1)`, `reportd(8)`, `report.toml(5)`, `radix-crashes(4)` | Problem reports: the questions and the preview, saving a report to a file or handing it to a phone, the service that keeps the crashes and sends the reports, the file that names the server and the security team's keys, and the kernel's records of crashes; hardware profiles go through the same service and file ([Sharing a hardware profile](hardware-check.md#sharing-a-hardware-profile)) |
+| `dukovo-pkcs11(7)` | The PKCS #11 module for smart cards: its path, which programs take it, how the PIN is asked, and what to do when a card or its keys are not listed |
 | `dukovo-privacy(7)` | The privacy promise: what Dukovo keeps on the machine and what it sends on its own |
 | `rtrace(1)` | Tracing a process's system calls and capability messages |
 | `dukui(1)`, `dukovo-font-index(5)` | Writing, building and opening a DukUI app on a development machine, and the index of the system's fonts that DukUI programs read |

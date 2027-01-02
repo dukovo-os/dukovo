@@ -33,6 +33,17 @@ export function makeCard(id, title) {
 }
 
 /**
+ * A box of the things in a card, each a row with what can be done with it at
+ * its end. `caption` is their name for a screen reader; `rows` are
+ * `[what it is, its button or null]`.
+ */
+export function listBox(caption, rows) {
+  return h('div', { class: 'tbl-box' }, h('table', { class: 'tbl sec-list' },
+    h('caption', { class: 'sr-only' }, caption),
+    h('tbody', {}, rows.map(([what, button]) => h('tr', {}, h('td', {}, what), h('td', { class: 'end' }, button))))));
+}
+
+/**
  * Makes `card` read what an administrator reads. `action` and `args` are the
  * read; `words` is `{unlock, reader, locked, failed, missing}`: what the unlock
  * dialog says, the lines for a reader, a locked administrator and a read that

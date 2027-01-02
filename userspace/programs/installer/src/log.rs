@@ -39,6 +39,8 @@ pub enum Step {
     Partition,
     /// Its filesystems are made.
     Format,
+    /// The root's partition is encrypted.
+    Encrypt,
     /// The root's Btrfs is made a RAID1 of the mirror layout's two disks.
     Mirror,
     /// The root's subvolumes are made.
@@ -58,12 +60,13 @@ pub enum Step {
 
 impl Step {
     /// Every step, in the order they run.
-    pub const ALL: [Step; 12] = [
+    pub const ALL: [Step; 13] = [
         Step::Release,
         Step::Disk,
         Step::Shrink,
         Step::Partition,
         Step::Format,
+        Step::Encrypt,
         Step::Mirror,
         Step::Subvolumes,
         Step::Copy,
@@ -74,11 +77,12 @@ impl Step {
     ];
 
     /// The steps an install of `layout` runs, in order: Windows' volume
-    /// is shrunk only next to it, and the root mirrored only by the
-    /// mirror layout.
-    pub fn of(layout: Layout) -> impl Iterator<Item = Step> {
+    /// is shrunk only next to it, the root encrypted only when `encrypted`,
+    /// and mirrored only by the mirror layout.
+    pub fn of(layout: Layout, encrypted: bool) -> impl Iterator<Item = Step> {
         Step::ALL.into_iter().filter(move |&step| match step {
             Step::Shrink => layout == Layout::Beside,
+            Step::Encrypt => encrypted,
             Step::Mirror => layout == Layout::Mirror,
             _ => true,
         })
@@ -92,6 +96,7 @@ impl Step {
             Step::Shrink => "step-shrink",
             Step::Partition => "step-partition",
             Step::Format => "step-format",
+            Step::Encrypt => "step-encrypt",
             Step::Mirror => "step-mirror",
             Step::Subvolumes => "step-subvolumes",
             Step::Copy => "step-copy",
@@ -120,7 +125,7 @@ impl Step {
             Step::Rescue => 10,
             Step::Format | Step::Startup | Step::Shrink => 8,
             Step::Release => 6,
-            Step::Partition | Step::Mirror | Step::Subvolumes | Step::Settings => 2,
+            Step::Partition | Step::Encrypt | Step::Mirror | Step::Subvolumes | Step::Settings => 2,
             Step::Disk | Step::Save => 1,
         }
     }
@@ -136,6 +141,8 @@ pub enum Event {
     /// Turning on Secure Boot ended: `Ok` with what to tell, or why it
     /// did not.
     SecureBoot(Result<String, String>),
+    /// The TPM is not set up yet to open the disk, and why.
+    Unsealed(String),
     /// The copy has written `done` of the release's `total` bytes.
     Copied {
         /// Bytes written so far.
@@ -262,6 +269,16 @@ impl Log {
             Err(why) => self.problem(why),
         }
         self.tell(Event::SecureBoot(outcome));
+    }
+
+    /// Notes that the TPM does not open the disk at the first start, which
+    /// sets it up if that can be, and `why`, in the log and on the console,
+    /// and tells the watcher for the last page.
+    pub fn unsealed(&mut self, why: &str) {
+        self.problem(&format!(
+            "the first start asks for the disk's passphrase and then sets the TPM up: {why}"
+        ));
+        self.tell(Event::Unsealed(why.to_string()));
     }
 
     /// Notes `text` in the log only.

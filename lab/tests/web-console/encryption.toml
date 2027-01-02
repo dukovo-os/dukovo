@@ -1,0 +1,43 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The Encryption page of the web console in each engine, at
+# /storage/encryption (ADR 0978): what it says of the lab machine's disk,
+# which is not encrypted, held to `encrypt status system --json`
+# (`GET /api/1/encryption`). The dialog that would encrypt it is opened and
+# cancelled, never sent: an encryption cannot be taken back once the machine
+# restarts, and the lab PC's disk is for every test. A reader is told the page
+# is for administrators and is refused each route (`POST
+# /api/1/encryption/encrypt`, `POST /api/1/encryption/cancel`, `POST
+# /api/1/encryption/tpm/on`, `POST /api/1/encryption/tpm/off`, `POST
+# /api/1/encryption/recovery-key`, `POST /api/1/encryption/passphrase`), and a
+# phone at 390 by 844 shows the page without scrolling sideways. What the
+# changes do is the boot tests': admin-storage for the routes, and
+# encrypted-root and encrypt-in-place for the commands.
+#
+# The console's actions (lab/actions.toml) that this test uses through its
+# page, by id: encryption.show, encryption.encrypt, encryption.secrets,
+# encryption.secrets-on, encryption.secrets-off.
+about = "The web console's Encryption page in each engine: the disk's state held to encrypt status system, the Encrypt dialog opened and cancelled, a reader refused, and the phone"
+time = "10m"
+host_needs = ["curl"]
+
+[[step]]
+run = "sh -c 'echo lab-console-password | user add --admin wc-encryption && echo lab-console-password | user add wc-encryption-reader && user set --console --yes wc-encryption-reader'"
+root = true
+expect = ["Made wc-encryption", "Made wc-encryption-reader", "wc-encryption-reader is changed"]
+# The machine's disk is plain, and the page says the same.
+[[step]]
+run = "encrypt status system --json"
+root = true
+expect = "\"state\":\"plain\""
+[[step]]
+host = "sh -c 'i=0; while [ $i -lt 60 ] && ! curl -sk --max-time 5 -o /dev/null https://{machine}:{machine-port:9090}/api/1/health; do sleep 1; i=$((i + 1)); done; curl -sk --max-time 5 https://{machine}:{machine-port:9090}/api/1/health'"
+expect = '{"ok":true}'
+[[step]]
+browser = "encryption.mjs"
+port = 9090
+[[step]]
+run = "sh -c 'for name in wc-encryption wc-encryption-reader; do user remove --delete-home --yes $name || exit 1; done'"
+root = true
+expect = ["wc-encryption is removed", "wc-encryption-reader is removed"]

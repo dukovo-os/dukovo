@@ -12,6 +12,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod card;
 pub mod code;
 pub mod phone;
 pub mod value;

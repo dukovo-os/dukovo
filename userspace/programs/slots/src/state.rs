@@ -254,6 +254,20 @@ impl State {
     pub fn chose(self, slot: Slot) -> State {
         State { boot: Some(slot), ..self }.next()
     }
+
+    /// This state, which the menu wrote as it started a slot, without the
+    /// mark of that start and with the try it took: what unlock-root(8)
+    /// writes while the computer waits for a passphrase, which whoever
+    /// turns it off then does not say of the system.
+    #[must_use]
+    pub fn waiting(self) -> State {
+        // The default has no tries: where the two are one, as no update
+        // leaves them, which of them started is not known.
+        let tried =
+            self.boot.is_some() && self.boot == self.trying && self.trying != Some(self.default);
+        let tries = if tried { (self.tries + 1).min(TRIES) } else { self.tries };
+        State { tries, boot: None, ..self }.next()
+    }
 }
 
 /// Whether a copy of generation `a` was written after one of generation
@@ -478,6 +492,17 @@ mod tests {
         assert_eq!(all.len(), 3 * 2 * 3 * 3 * 4 * 3);
         for state in all {
             assert_eq!(State::decode(&state.encode()), Some(state), "{state:?}");
+        }
+    }
+
+    #[test]
+    fn a_start_that_waits_takes_no_try() {
+        let usual = |state: &State| state.boot.is_none() && state.trying != Some(state.default);
+        for before in every_state().into_iter().filter(usual) {
+            for marked in [before.started(), before.chose(before.default)] {
+                let waiting = State { generation: before.generation, ..marked.waiting() };
+                assert_eq!(waiting, before);
+            }
         }
     }
 

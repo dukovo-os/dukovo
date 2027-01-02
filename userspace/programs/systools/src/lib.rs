@@ -52,6 +52,8 @@
 //! firmware sends its console to (ADRs 0318, 0480 and 0481); `serial` lists
 //! the ports and sets which have a console and carry the kernel log at the
 //! next start, and which the boot menu shows on.
+//! `unlock` opens BitLocker and LUKS volumes and locks them again, and
+//! `encrypt` makes LUKS ones (ADRs 0240 and 0977);
 //! `rdisk` partitions disks, `mkfs-fat` and `mkfs-exfat` make FAT and
 //! exFAT filesystems, and `fsck-fat` checks and mends FAT ones, with the
 //! disk engine (ADRs 0300 to 0302); `mkfs-btrfs` makes a Btrfs, and
@@ -60,6 +62,8 @@
 //! kernel's NTFS crate (ADR 0312); `rgrub-setup` puts GRUB on a disk or
 //! an EFI system partition (ADR 0306); `efiboot`, and `efibootmgr` by
 //! its name, lists and changes the firmware's boot entries (ADR 0313).
+//! `tpm` shows the TPM, its registers and what the start measured into them
+//! (ADR 0973), and has it seal the secrets on the disk (ADR 0985).
 //! `changes` says what changed between two starts, from the record the
 //! health check keeps of each (ADR 0500).
 //! `hardware` checks the memory, the disks, the processors, the sensors,
@@ -121,7 +125,6 @@ mod alertd;
 mod alerts;
 mod args;
 mod at;
-mod at_screen;
 mod audiocd;
 mod authd;
 mod backup;
@@ -149,9 +152,7 @@ mod crontab;
 mod database;
 mod devbox;
 mod device;
-mod device_changes;
 mod df;
-mod dhcp;
 mod dhcp6;
 mod dhcp_server;
 mod dig;
@@ -168,6 +169,7 @@ mod ectool;
 mod efiboot;
 mod eject;
 mod elevate;
+mod encrypt;
 mod facl;
 mod feature;
 mod findmnt;
@@ -199,6 +201,7 @@ mod jobs;
 mod journalctl;
 mod json;
 mod kerberos;
+mod key_server;
 mod keymaps;
 mod keyring;
 mod label;
@@ -244,7 +247,6 @@ mod power_usage;
 mod priority;
 mod private_access;
 mod probe;
-mod prompt;
 mod ps;
 mod quota;
 mod raid;
@@ -264,7 +266,9 @@ mod rtrace;
 mod script;
 mod scrub;
 mod search;
+mod secret_files;
 mod secureboot;
+mod security_key;
 mod selftest;
 mod sendmail;
 mod sensors;
@@ -302,6 +306,7 @@ mod timedatectl;
 mod timerd;
 mod tls;
 mod top;
+mod tpm;
 mod traceroute;
 mod trash;
 mod tree;
@@ -312,7 +317,6 @@ mod unlock;
 mod update;
 mod util;
 mod volumed;
-mod wake;
 mod watch;
 mod watchdog;
 mod website;
@@ -329,7 +333,9 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use args::Args;
+use netproto::dhcp;
 use processes as proc;
+use sysapi::{at_screen, device_changes, prompt, wake};
 use util::Fail;
 
 /// A tool: it takes its arguments and returns its exit status.
@@ -390,6 +396,7 @@ const TOOLS: &[(&str, Tool)] = &[
     ("efiboot", efiboot::main),
     ("efibootmgr", efiboot::main),
     ("eject", eject::main),
+    ("encrypt", encrypt::main),
     ("elevate", elevate::main),
     ("feature", feature::main),
     ("findmnt", findmnt::main),
@@ -423,6 +430,7 @@ const TOOLS: &[(&str, Tool)] = &[
     ("journalctl", journalctl::main),
     ("kdestroy", kerberos::kdestroy),
     ("keymap", keymaps::main),
+    ("key-server", key_server::main),
     ("keyring", keyring::main),
     ("kill", signals::kill),
     ("kinit", kerberos::kinit),
@@ -499,6 +507,7 @@ const TOOLS: &[(&str, Tool)] = &[
     ("scrub", scrub::main),
     ("search", search::main),
     ("secureboot", secureboot::main),
+    ("security-key", security_key::main),
     ("sendmail", sendmail::main),
     ("sensors", sensors::main),
     ("serial", serial::main),
@@ -526,6 +535,7 @@ const TOOLS: &[(&str, Tool)] = &[
     ("timedatectl", timedatectl::main),
     ("timerd", timerd::main),
     ("top", top::main),
+    ("tpm", tpm::main),
     ("traceroute", traceroute::main),
     ("traceroute6", traceroute::main6),
     ("trash", trash::main),

@@ -23,8 +23,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::accounts::{
-    EXAMPLE_FINGERPRINT, EXAMPLE_KEY, FINGERPRINT, FULL_NAME, LINE, TWO_PASSWORDS_CHARS,
-    check_fingerprint, check_full_name, check_key_line, check_password,
+    EXAMPLE_FINGERPRINT, EXAMPLE_KEY, FINGERPRINT, FULL_NAME, KEY_NUMBER, LINE,
+    TWO_PASSWORDS_CHARS, check_fingerprint, check_full_name, check_key_line, check_key_number,
+    check_password,
 };
 use super::{Action, Args, Bad, Examples, Field, Nothing, Runs, Secret, Tests, Undo};
 
@@ -306,6 +307,57 @@ impl Action for KeyRemove {
     }
 }
 
+/// A security key or card to take from the person's own account.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyNumber {
+    pub number: i64,
+}
+
+impl Args for KeyNumber {
+    const FIELDS: &'static [Field] = &[KEY_NUMBER];
+
+    fn check(&self) -> Result<(), Bad> {
+        check_key_number(self.number)
+    }
+}
+
+/// `user key remove NUMBER`: takes a security key or card from the person's
+/// own account (ADR 0990). None is added from here: that is done at the
+/// computer the key is plugged into, with the password.
+pub struct SecurityKeyRemove;
+
+impl Action for SecurityKeyRemove {
+    const ID: &'static str = "account.security-key-remove";
+    const AREA: &'static str = AREA;
+    const CHANGES: bool = true;
+    const PATH: &'static str = "/api/1/account/security-keys/remove";
+    const RUNS: Runs = Runs::AsThePerson;
+    const TESTS: Tests = TESTS;
+    const TITLE: &'static str = "Remove a security key or card from your account";
+    type Args = KeyNumber;
+
+    fn argv(args: &KeyNumber) -> Vec<String> {
+        vec!["user".into(), "key".into(), "remove".into(), args.number.to_string()]
+    }
+
+    fn probe(_: &KeyNumber) -> Option<Vec<String>> {
+        Some(show_argv())
+    }
+
+    fn probed(_: &KeyNumber, output: &str) -> Option<String> {
+        picked("security_keys", output)
+    }
+
+    fn examples() -> Examples<KeyNumber> {
+        Examples {
+            good: vec![KeyNumber { number: 1 }],
+            bad: vec![json!({ "number": 0 }), json!({ "number": "1" }), json!({})],
+            undo: None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{Caller, Found, REGISTRY, Registered, authorize, find};
@@ -333,6 +385,8 @@ mod tests {
                     "since_ms": 1760900000000, "password_changed_ms": null},
         "keys": [{"type": "ssh-ed25519", "comment": "laptop", "fingerprint": "SHA256:x",
                   "line": 1, "options": false}],
+        "security_keys": [{"number": 1, "kind": "security-key", "label": "Blue key",
+                           "for": ["sign-in"], "added_ms": 1764000000000, "used_ms": null}],
         "steps": {"app": false, "passkeys": [], "recovery_left": null, "trusted_browsers": 0},
         "tokens": [],
         "sessions": [{"id": "41-1763110000", "kind": "ssh", "terminal": "pts/3",
@@ -347,6 +401,7 @@ mod tests {
             "account.password",
             "account.key-add",
             "account.key-remove",
+            "account.security-key-remove",
         ];
         for id in ids {
             let action = action(id);
@@ -527,6 +582,9 @@ mod tests {
                 .probed(&json!({ "fingerprint": EXAMPLE_FINGERPRINT }), SHOWN),
             Some(keys)
         );
+        let removed = action("account.security-key-remove");
+        let keys = removed.probed(&json!({ "number": 1 }), SHOWN).unwrap();
+        assert!(keys.contains("Blue key") && !keys.contains("laptop"), "{keys}");
         for output in ["", "not json", "[]", "{}", r#"{"format": 1}"#] {
             assert_eq!(name.probed(&json!({ "full_name": "x" }), output), None, "{output:?}");
         }
@@ -540,6 +598,7 @@ mod tests {
             (true, "/api/1/account/password", "account.password"),
             (true, "/api/1/account/keys/add", "account.key-add"),
             (true, "/api/1/account/keys/remove", "account.key-remove"),
+            (true, "/api/1/account/security-keys/remove", "account.security-key-remove"),
         ] {
             let found = find(REGISTRY, post, path);
             assert!(
@@ -563,7 +622,13 @@ mod tests {
         };
         assert!(call("account:read", "account.show").is_ok());
         assert!(call("account", "account.show").is_ok());
-        for id in ["account.name", "account.password", "account.key-add", "account.key-remove"] {
+        for id in [
+            "account.name",
+            "account.password",
+            "account.key-add",
+            "account.key-remove",
+            "account.security-key-remove",
+        ] {
             assert_eq!(call("account:read", id).unwrap_err().kind, Kind::OutOfScope, "{id}");
             // The accounts' scope is another area's.
             assert_eq!(call("accounts", id).unwrap_err().kind, Kind::OutOfScope, "{id}");
@@ -582,6 +647,7 @@ mod tests {
                 "account.password",
                 "account.key-add",
                 "account.key-remove",
+                "account.security-key-remove",
             ] {
                 let caller = Caller::Session { name: "ann", admin, unlocked };
                 assert!(authorize(&caller, action(id)).is_ok(), "{id}: {admin} {unlocked}");
@@ -603,6 +669,7 @@ mod tests {
             "account.password",
             "account.key-add",
             "account.key-remove",
+            "account.security-key-remove",
             "account.show",
         ] {
             for args in action(id).example_values().1 {

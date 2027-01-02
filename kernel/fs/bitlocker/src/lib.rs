@@ -26,8 +26,9 @@
 //!   device of its own that its filesystem mounts from.
 //! - [`make`] (for tests, on the host) encrypts a volume as Windows does.
 //!
-//! The kernel decrypts in software (`--cfg aes_force_soft`), as it uses
-//! no SSE; elsewhere AES-NI is used where the processor has it.
+//! The kernel reads and writes an XTS volume with the processor's own
+//! instructions where it has them (`radix_crypt::xts`), and the others in
+//! software; elsewhere AES-NI is used where the processor has it.
 
 #![no_std]
 #![forbid(unsafe_code)]

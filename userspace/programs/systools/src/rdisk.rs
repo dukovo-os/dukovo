@@ -157,7 +157,7 @@ fn list(out: &mut dyn Write, operands: &[OsString], sector: Option<u32>) -> Resu
         let disks = probe::devices().map_err(|e| util::failed(&probe::BLOCKS, e))?;
         disks
             .into_iter()
-            .filter(|(name, part)| !part && !name.ends_with("-unlocked"))
+            .filter(|(_, part)| !part)
             .map(|(name, _)| OsString::from(format!("/devices/{name}")))
             .collect()
     } else {

@@ -10,6 +10,10 @@
 //! person who signed in, makes every connection, with the network their
 //! session has.
 //!
+//! A client that forwards its SSH agent has the forwarder listen on a
+//! socket, whose connections sshd opens `auth-agent@openssh.com` channels
+//! to the client for.
+//!
 //! One task here hears the client's requests and the forwarder's frames,
 //! and two pass each channel's bytes: one from the client to the
 //! forwarder, one back, which waits for the channel's window, so that a
@@ -58,6 +62,8 @@ enum Command {
         port: u16,
         answer: oneshot::Sender<Result<u16, String>>,
     },
+    /// The client forwards its agent: a socket for it is wanted.
+    Agent { answer: oneshot::Sender<Result<String, String>> },
     /// The client no longer wants the port it asked for at `asked` and
     /// `port`.
     Unlisten { asked: String, port: u32, answer: oneshot::Sender<bool> },
@@ -163,6 +169,7 @@ impl Forwarding {
             opening: HashMap::new(),
             streams: HashMap::new(),
             listens: HashMap::new(),
+            agent: None,
         };
         let hears = tokio::spawn(hear(state, heard)).abort_handle();
         Ok(Forwarding { commands, process, hears, tasks })
@@ -195,6 +202,14 @@ impl Forwarding {
         answered.await.unwrap_or_else(|_| Err("the forwarder ended".into()))
     }
 
+    /// Has the forwarder listen for the client's agent; returns the
+    /// socket's path. A connection has one, for all its sessions.
+    pub async fn agent(&self) -> Result<String, String> {
+        let (answer, answered) = oneshot::channel();
+        let _ = self.commands.send(Command::Agent { answer });
+        answered.await.unwrap_or_else(|_| Err("the forwarder ended".into()))
+    }
+
     /// Has the forwarder stop listening on the port the client asked for
     /// at `asked` and `port`; whether there was one.
     pub async fn unlisten(&self, asked: String, port: u32) -> bool {
@@ -222,6 +237,16 @@ struct Listen {
     answer: Option<oneshot::Sender<Result<u16, String>>>,
 }
 
+/// The socket for the client's agent.
+struct Agent {
+    /// The listen's number.
+    listen: u32,
+    /// Its path, once it listens.
+    path: Option<String>,
+    /// Who waits for it.
+    answer: Vec<oneshot::Sender<Result<String, String>>>,
+}
+
 /// A stream whose channel is open.
 struct Stream {
     id: ChannelId,
@@ -246,6 +271,7 @@ struct State {
     opening: HashMap<u32, Vec<Event>>,
     streams: HashMap<u32, Stream>,
     listens: HashMap<u32, Listen>,
+    agent: Option<Agent>,
 }
 
 /// Hears the client's requests and the forwarder's frames until the
@@ -283,6 +309,7 @@ impl State {
             || self.opening.contains_key(&number)
             || self.streams.contains_key(&number)
             || self.listens.contains_key(&number)
+            || self.agent.as_ref().is_some_and(|agent| agent.listen == number)
     }
 
     fn channels(&self) -> usize {
@@ -314,6 +341,7 @@ impl State {
                 self.send(&Frame::Listen { listen, address, port });
                 self.listens.insert(listen, Listen { asked, port: 0, answer: Some(answer) });
             }
+            Command::Agent { answer } => self.agent(answer),
             Command::Unlisten { asked, port, answer } => {
                 let found = self.listens.iter().find_map(|(&listen, l)| {
                     (l.answer.is_none() && l.asked == asked && u32::from(l.port) == port)
@@ -360,6 +388,69 @@ impl State {
         Ok(())
     }
 
+    /// Asks the forwarder for the agent's socket, once; `answer` hears its
+    /// path.
+    fn agent(&mut self, answer: oneshot::Sender<Result<String, String>>) {
+        if let Some(agent) = &mut self.agent {
+            match &agent.path {
+                Some(path) => {
+                    let _ = answer.send(Ok(path.clone()));
+                }
+                None => agent.answer.push(answer),
+            }
+            return;
+        }
+        let listen = self.number();
+        self.send(&Frame::ListenAgent { listen });
+        self.agent = Some(Agent { listen, path: None, answer: vec![answer] });
+    }
+
+    fn agent_listening(&mut self, listen: u32, path: String) -> Result<(), String> {
+        let agent = self.agent.as_mut().filter(|a| a.listen == listen && a.path.is_none());
+        let Some(agent) = agent else {
+            return Err(format!("the forwarder listens for {listen}, not asked for"));
+        };
+        for answer in agent.answer.drain(..) {
+            let _ = answer.send(Ok(path.clone()));
+        }
+        agent.path = Some(path);
+        Ok(())
+    }
+
+    /// Whether `listen` is the agent's socket and it failed: those who
+    /// waited hear why.
+    fn agent_failed(&mut self, listen: u32, why: &str) -> bool {
+        let failed = |a: &mut Agent| a.listen == listen && a.path.is_none();
+        let Some(agent) = self.agent.take_if(failed) else { return false };
+        for answer in agent.answer {
+            let _ = answer.send(Err(why.to_owned()));
+        }
+        true
+    }
+
+    /// Opens the client's channel for the connection that the forwarder
+    /// took as `stream` on the agent's socket, or on the port `asked`.
+    fn open_channel(&mut self, stream: u32, to: Option<(String, u16)>, from: (String, u16)) {
+        if self.channels() >= STREAMS_MAX {
+            self.send(&Frame::Close { stream });
+            return;
+        }
+        self.opening.insert(stream, Vec::new());
+        let (handle, commands) = (self.handle.clone(), self.commands.clone());
+        tokio::spawn(async move {
+            let channel = match to {
+                Some((asked, listening)) => {
+                    let (address, port) = from;
+                    let port = u32::from(port);
+                    let listening = u32::from(listening);
+                    handle.channel_open_forwarded_tcpip(asked, listening, address, port).await.ok()
+                }
+                None => handle.channel_open_agent().await.ok(),
+            };
+            let _ = commands.send(Command::Opened { stream, channel });
+        });
+    }
+
     /// A frame from the forwarder: what it says of what sshd asked, and
     /// the bytes of streams.
     async fn frame(&mut self, frame: Frame) -> Result<(), String> {
@@ -376,6 +467,9 @@ impl State {
                 self.give(stream, CREDIT);
             }
             Frame::Failed { id, why } => {
+                if self.agent_failed(id, &why) {
+                    return Ok(());
+                }
                 if let Some(connecting) = self.connecting.remove(&id) {
                     eprintln!("sshd: cannot forward to {} for {}: {why}", connecting.to, self.who);
                     connecting.reply.reject(ChannelOpenFailure::ConnectFailed).await;
@@ -405,36 +499,20 @@ impl State {
                 if stream.is_multiple_of(2) || self.known(stream) {
                     return Err(format!("the forwarder took a connection as stream {stream}"));
                 }
-                let Some(asked) = self
-                    .listens
-                    .get(&listen)
-                    .filter(|l| l.answer.is_none())
-                    .map(|l| (l.asked.clone(), l.port))
-                else {
+                let from = (address, port);
+                if self.agent.as_ref().is_some_and(|a| a.listen == listen && a.path.is_some()) {
+                    self.open_channel(stream, None, from);
+                    return Ok(());
+                }
+                let listening = self.listens.get(&listen).filter(|l| l.answer.is_none());
+                let Some(to) = listening.map(|l| (l.asked.clone(), l.port)) else {
                     // Taken as the port stopped listening.
                     self.send(&Frame::Close { stream });
                     return Ok(());
                 };
-                if self.channels() >= STREAMS_MAX {
-                    self.send(&Frame::Close { stream });
-                    return Ok(());
-                }
-                self.opening.insert(stream, Vec::new());
-                let (handle, commands) = (self.handle.clone(), self.commands.clone());
-                tokio::spawn(async move {
-                    let (asked, listening) = asked;
-                    let channel = handle
-                        .channel_open_forwarded_tcpip(
-                            asked,
-                            u32::from(listening),
-                            address,
-                            u32::from(port),
-                        )
-                        .await
-                        .ok();
-                    let _ = commands.send(Command::Opened { stream, channel });
-                });
+                self.open_channel(stream, Some(to), from);
             }
+            Frame::AgentListening { listen, path } => return self.agent_listening(listen, path),
             Frame::Data { stream, bytes } => {
                 if let Some(open) = self.streams.get_mut(&stream) {
                     if bytes.len() as u64 > open.room {
@@ -458,7 +536,10 @@ impl State {
                     session::give_room(&self.handle, open.id, bytes as usize);
                 }
             }
-            Frame::Connect { .. } | Frame::Listen { .. } | Frame::Unlisten { .. } => {}
+            Frame::Connect { .. }
+            | Frame::Listen { .. }
+            | Frame::Unlisten { .. }
+            | Frame::ListenAgent { .. } => {}
         }
         Ok(())
     }
@@ -521,6 +602,7 @@ impl State {
             );
         }
         self.listens.clear();
+        self.agent = None;
     }
 }
 

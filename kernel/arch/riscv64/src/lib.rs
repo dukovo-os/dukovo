@@ -31,8 +31,8 @@ use core::sync::atomic::AtomicUsize;
 use radix_hal::{
     Aml, BootParams, Cpu, CpuInfo, CpuLocal, CpuPlace, Devices, Dma, Fault, FaultTest, Holding,
     InterruptController, Ipi, MapPageError, Mmio, MsiMessage, PageEdit, PageTable, PciSegment,
-    Platform, Scanned, Shootdowns, SignalFrame, Smp, SyscallRegs, Threads, Timer, UserAccess,
-    UserFault, UserMode,
+    Piece, Platform, Scanned, Shootdowns, SignalFrame, Smp, SyscallRegs, Threads, Timer,
+    UserAccess, UserFault, UserMode,
 };
 
 /// The RISC-V implementation of the HAL traits: placeholders.
@@ -310,6 +310,10 @@ impl Devices for Arch {
     fn unmap_dma(_source: radix_hal::PciAddress, _frames: &[(u64, u32)]) {}
 
     fn alloc_cache_page() -> Option<radix_hal::Page> {
+        None
+    }
+
+    fn alloc_spare_page() -> Option<radix_hal::Page> {
         None
     }
 
@@ -696,6 +700,14 @@ impl UserMode for Arch {
     fn copy_frame(_: u64, _: u64) {}
 
     fn read_frames(_: u64, _: &mut [u8]) {}
+
+    fn frames_into(_: u64, to: &mut [u8]) -> Piece<'_> {
+        Piece::in_place(to)
+    }
+
+    fn frames_in_place(_: u64, _: usize) -> Piece<'static> {
+        Piece::in_place(&mut [])
+    }
 
     fn cycle_counter_hz() -> u64 {
         0

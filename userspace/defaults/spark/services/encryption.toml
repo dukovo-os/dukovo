@@ -1,0 +1,42 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+#
+# The encryption of the system's own disk (encrypt(8), ADRs 0978 to 0982).
+# It encrypts a disk that `encrypt system` prepared, while it is used, and
+# giving way to whatever uses it. And it seals what the TPM opens the disk
+# with to what starts the computer next, whenever an update, a firmware
+# set or Secure Boot's keys change that: sysupdate(8) and secureboot(8)
+# ask for it on /system/live/encryption/control, which root alone may use.
+#
+# It is on: on a system whose disk is not encrypted it ends at once,
+# saying there is nothing to keep.
+#
+# service.toml(5) explains each setting. `service check encryption`
+# checks this file, and `service edit encryption` checks it as you save.
+
+service_version = 1
+description = "Disk encryption"
+program = "/system/commands/encrypt"
+arguments = ["--serve"]
+# Before the update health check, which asks it once the start is seen
+# through.
+order = 47
+# Again if it fails; not when it ends as there is nothing to keep.
+restart = "on-failure"
+
+# To foretell what the TPM will see it reads one slot's startup image at a
+# time, about 15 MiB.
+[limits]
+memory = "96M"
+
+# What it holds: the whole tree, as Spark does. It writes the headers of
+# the disks the root is on, which is as much as writing every file, and
+# reads the key that opens them; it is a service of its own so that
+# sysupdate's services hold neither, nor the TPM. And the hardware, for the
+# firmware's variables, which the firmware measures as the computer starts.
+# And the network, to ask the disk's key servers once a day for newer keys:
+# what comes back counts only when a key the disk trusts has signed it.
+[permissions]
+runs-with-your-access = true
+admin.hardware = true
+network.outbound = true

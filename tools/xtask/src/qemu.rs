@@ -226,6 +226,9 @@ pub struct Machine {
     /// what reaches it: it must be a copy made for this run, which the
     /// guest changes.
     pub write_log: Option<PathBuf>,
+    /// What the guest writes to the boot image stays in its file, for the
+    /// host to look at; otherwise QEMU drops it.
+    pub keeps_image: bool,
 }
 
 impl Machine {
@@ -311,6 +314,7 @@ impl Machine {
                  log.driver=file,log.filename={},log-sector-size=512,log-append=off",
                 option_value(log)
             ),
+            None if self.keeps_image => format!("if=none,id=boot,format=raw,file={image}"),
             // `snapshot=on` keeps the image file unchanged whatever the guest writes.
             None => format!("if=none,id=boot,format=raw,snapshot=on,file={image}"),
         };
@@ -505,6 +509,7 @@ pub fn run_command(ctx: &Ctx, args: &mut Args) -> Result<()> {
         qmp: None,
         extra,
         write_log: None,
+        keeps_image: false,
         direct: None,
     };
     let accel = if machine.kvm { "KVM" } else { "no KVM, so it runs slower" };
@@ -587,6 +592,7 @@ mod tests {
             qmp: None,
             extra: vec!["-s".into()],
             write_log: None,
+            keeps_image: false,
             direct: None,
         }
     }
@@ -708,6 +714,16 @@ mod tests {
         );
         assert!(!args.join(" ").contains("snapshot=on"));
         assert!(args.join(" ").contains("ide-hd,drive=boot,bootindex=0"));
+    }
+
+    #[test]
+    fn what_the_guest_writes_to_the_image_is_dropped_unless_it_is_kept() {
+        let mut m = machine(Firmware::Uefi, Media::Disk);
+        assert!(
+            m.args().contains(&"if=none,id=boot,format=raw,snapshot=on,file=out/test.img".into())
+        );
+        m.keeps_image = true;
+        assert!(m.args().contains(&"if=none,id=boot,format=raw,file=out/test.img".into()));
     }
 
     #[test]

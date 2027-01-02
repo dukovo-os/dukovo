@@ -27,6 +27,11 @@ Areas are filled highest priority first, and an area of equal priority
 after the one turned on before it. Without *-p*, an area gets the next
 of Linux's default priorities: -2, then -3, and on.
 
+On a computer whose system disk is encrypted (*encrypt*(8)), swap on that
+disk is encrypted with a new random key at each start, so that no memory is
+on the disk in the clear: swapon opens the partition so and turns on
+_/devices/_*partition*-unlocked, never the partition itself.
+
 Without a _device_, swapon lists the areas on, as *--show* does.
 
 # OPTIONS
@@ -74,4 +79,4 @@ before it, and for a mistake in the command line.
 # SEE ALSO
 
 *swapoff*(8), *mkswap*(8), *free*(1), *vmstat*(8), *radix-block*(2),
-*radix-proc*(5)
+*radix-proc*(5), *encrypt*(8)

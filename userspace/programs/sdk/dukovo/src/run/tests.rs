@@ -39,7 +39,7 @@ impl Bench {
             manifest::bundle::template("org.example.counter", "Counter", "Example", "MIT");
         std::fs::write(bundle.join("manifest.json"), manifest).unwrap();
         std::fs::write(bundle.join("bin/counter"), "#!/bin/sh\n").unwrap();
-        pack::sign(&bundle, key::get(&env).unwrap().secret(), 0).unwrap();
+        pack::sign(&bundle, &key::signing(&env).unwrap(), 0).unwrap();
         let server = Server::start(folder.path().join("guest"));
         Bench { folder, env, server }
     }

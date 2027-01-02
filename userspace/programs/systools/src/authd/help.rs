@@ -335,11 +335,17 @@ impl Authd {
             | Request::Rules { ask: true, .. }
             | Request::Asks { password: Some(_), .. }
             | Request::Asks { ask: true, .. }
-            | Request::AnswerAsk { .. } => HELP_NO_PASSWORDS,
+            | Request::AnswerAsk { .. }
+            | Request::SecurityKeyAdd { .. }
+            | Request::SecurityKeyRemove { .. }
+            | Request::KeyProof { .. } => HELP_NO_PASSWORDS,
             Request::Passwd { .. } => HELP_NO_PASSWORDS,
             Request::KeyringSet { .. }
             | Request::KeyringGet { .. }
             | Request::KeyringList
+            | Request::KeyringItems
+            | Request::KeyringItem { .. }
+            | Request::KeyringItemSet { .. }
             | Request::KeyringRemove { .. }
             | Request::KeyringUnlock { .. }
             | Request::KeyringLock => KEYRING_SHUT,

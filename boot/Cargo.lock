@@ -3,6 +3,10 @@
 version = 4
 
 [[package]]
+name = "adpcm"
+version = "1.0.0-alpha.2"
+
+[[package]]
 name = "block-buffer"
 version = "0.10.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -15,6 +19,7 @@ dependencies = [
 name = "boot-manager"
 version = "1.0.0-alpha.2"
 dependencies = [
+ "adpcm",
  "efiapi",
  "fatmap",
  "radix-hda",
@@ -29,6 +34,7 @@ name = "boot-stub"
 version = "1.0.0-alpha.2"
 dependencies = [
  "efiapi",
+ "measured",
  "startup-image",
 ]
 
@@ -71,6 +77,7 @@ dependencies = [
 name = "efiapi"
 version = "1.0.0-alpha.2"
 dependencies = [
+ "measured",
  "r-efi",
  "radix-hw",
 ]
@@ -94,6 +101,13 @@ name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+
+[[package]]
+name = "measured"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "startup-image",
+]
 
 [[package]]
 name = "r-efi"

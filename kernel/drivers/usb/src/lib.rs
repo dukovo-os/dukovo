@@ -20,6 +20,12 @@
 //! - [`class_name`]: words for a device's or an interface's class.
 //! - [`audio`]: sound outputs, of the Audio Device Class's releases 1.0
 //!   and 2.0 (Phase 14, ADR 0323).
+//! - [`carry`]: what passes between a program and the controller's thread
+//!   where the kernel passes an interface's packets on and no more: of
+//!   phones, smart card readers and security keys (ADR 1232, ADR 0988).
+//! - [`ccid`]: the interfaces of smart card readers (ADR 0988).
+//! - [`fido`]: how the HID interface of a security key is told from others
+//!   (ADR 0988).
 //! - [`hub`]: what hubs say of themselves and of their ports, and the
 //!   requests that drive them (Phase 11a, ADR 0147).
 //! - [`hid`]: what a HID interface says of itself, and the class's
@@ -46,6 +52,9 @@
 use core::fmt;
 
 pub mod audio;
+pub mod carry;
+pub mod ccid;
+pub mod fido;
 pub mod hid;
 pub mod host;
 pub mod hub;
@@ -324,6 +333,27 @@ impl Setup {
             value: ENDPOINT_HALT,
             index: u16::from(address),
             length: 0,
+        }
+    }
+
+    /// The request `request` of its class to the interface `interface`, with
+    /// `value` as wValue: one that brings up to `length` bytes if
+    /// `into_host`, or takes `length`. What a program asks for goes this way,
+    /// so it reaches no other part of the device.
+    pub fn class_request(
+        interface: u8,
+        request: u8,
+        value: u16,
+        into_host: bool,
+        length: u16,
+    ) -> Setup {
+        let direction = if into_host { DEVICE_TO_HOST } else { 0 };
+        Setup {
+            request_type: direction | CLASS | TO_INTERFACE,
+            request,
+            value,
+            index: u16::from(interface),
+            length,
         }
     }
 

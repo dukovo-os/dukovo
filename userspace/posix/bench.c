@@ -46,10 +46,12 @@
 #include <stdlib.h>
 #include <string.h>
 #ifdef __linux__
+#include <linux/dm-ioctl.h>
 #include <sys/epoll.h>
 #else
 #include <sys/event.h>
 #endif
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
@@ -889,6 +891,103 @@ static void disk(const char *path, enum disk_kind kind) {
 		uint64_t rounds = kind == DISK_SD ? runs[i].rounds / 4 : runs[i].rounds;
 		disk_transfers(fd, runs[i].names[kind], runs[i].writing, runs[i].size, rounds);
 	}
+	close(fd);
+}
+
+// The key of the encrypted disk the benchmarks make, of AES-256-XTS: any
+// bytes whose halves differ.
+#define CRYPT_KEY_SIZE 64
+
+static void crypt_key(unsigned char *key) {
+	for(int i = 0; i < CRYPT_KEY_SIZE; i++)
+		key[i] = (unsigned char)(i * 7 + 1);
+}
+
+#ifdef __linux__
+// Makes /dev/dm-0 of the disk at `path`, `size` bytes long, encrypted as
+// cryptsetup sets one up that it formats today: dm-crypt with
+// `aes-xts-plain64` in units of 4096 bytes, and none of its options.
+static int crypt_open(const char *path, off_t size) {
+	// What the three calls read: a header, and for the second the table's
+	// one line.
+	static struct {
+		struct dm_ioctl header;
+		struct dm_target_spec target;
+		char line[512];
+	} call;
+	static const unsigned long steps[] = {DM_DEV_CREATE, DM_TABLE_LOAD, DM_DEV_SUSPEND};
+	unsigned char key[CRYPT_KEY_SIZE];
+	char hex[2 * CRYPT_KEY_SIZE + 1];
+	crypt_key(key);
+	for(int i = 0; i < CRYPT_KEY_SIZE; i++)
+		snprintf(hex + 2 * i, 3, "%02x", key[i]);
+	int control = open("/dev/mapper/control", O_RDWR);
+	if(control < 0)
+		fail("/dev/mapper/control");
+	for(size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
+		memset(&call, 0, sizeof(call));
+		call.header.version[0] = DM_VERSION_MAJOR;
+		call.header.data_size = sizeof(call);
+		call.header.data_start = sizeof(call.header);
+		strcpy(call.header.name, "bench-crypt");
+		if(steps[i] == DM_TABLE_LOAD) {
+			call.header.target_count = 1;
+			call.target.length = (uint64_t)size / 512;
+			strcpy(call.target.target_type, "crypt");
+			snprintf(call.line, sizeof(call.line),
+			         "aes-xts-plain64 %s 0 %s 0 1 sector_size:4096", hex, path);
+		}
+		if(ioctl(control, steps[i], &call) != 0)
+			fail("setting up dm-crypt");
+	}
+	close(control);
+	int fd = open("/dev/dm-0", O_RDWR | O_DIRECT);
+	if(fd < 0)
+		fail("/dev/dm-0");
+	return fd;
+}
+#else
+// Makes `path`-unlocked of the disk at `path`, `size` bytes long, with
+// Radix's OPEN_ENCRYPTED (abi/block.ridl), of the cipher and the units of
+// Linux's side.
+static int crypt_open(const char *path, off_t size) {
+	struct {
+		uint32_t cipher, flags;
+		uint64_t start, size, first;
+		uint32_t unit, key_size;
+		unsigned char key[CRYPT_KEY_SIZE];
+	} call = {.cipher = 1, .size = (uint64_t)size, .unit = 4096, .key_size = CRYPT_KEY_SIZE};
+	_Static_assert(sizeof(call) == 104, "what OPEN_ENCRYPTED reads");
+	crypt_key(call.key);
+	int disk = open(path, O_RDWR);
+	if(disk < 0)
+		fail(path);
+	if(ioctl(disk, _IOW('R', 0x0b, call), &call) != 0)
+		fail("OPEN_ENCRYPTED");
+	close(disk);
+	char unlocked[80];
+	snprintf(unlocked, sizeof(unlocked), "%s-unlocked", path);
+	int fd = open(unlocked, O_RDWR | O_DIRECT);
+	if(fd < 0)
+		fail(unlocked);
+	return fd;
+}
+#endif
+
+// The disk benchmarks on the disk at `path` once more, encrypted: what
+// encryption adds to the rows of the same disk. Its bytes are written
+// before they are read, though any would do.
+static void encrypted_disk(const char *path) {
+	int fd = open(path, O_RDONLY);
+	if(fd < 0)
+		fail(path);
+	off_t size = lseek(fd, 0, SEEK_END);
+	close(fd);
+	fd = crypt_open(path, size);
+	disk_transfers(fd, "posix_crypt_write_mib", 1, 1 << 20, 500);
+	disk_transfers(fd, "posix_crypt_read_mib", 0, 1 << 20, 500);
+	disk_transfers(fd, "posix_crypt_write_4k", 1, 4096, 20000);
+	disk_transfers(fd, "posix_crypt_read_4k", 0, 4096, 20000);
 	close(fd);
 }
 
@@ -2300,6 +2399,9 @@ int main(int argc, char **argv) {
 		disk(sd_path, DISK_SD);
 	if(disc_path)
 		disc(disc_path);
+	// The virtio disk again, which stays encrypted from here on.
+	if(disk_path)
+		encrypted_disk(disk_path);
 	if(btrfs_path)
 		btrfs(btrfs_path);
 	if(git)

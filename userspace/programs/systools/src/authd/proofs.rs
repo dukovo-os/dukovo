@@ -3,20 +3,20 @@
 
 //! The proofs a person gives the web console beside a password (ADR
 //! 0514): codes from an authenticator app (RFC 6238), recovery codes,
-//! and passkeys (WebAuthn Level 3, section 7).
+//! and passkeys (WebAuthn Level 3, section 7). What a security key answers
+//! at the computer itself is of the same form, and is checked here for
+//! [`security_keys`](super::security_keys) (ADR 0990).
 //!
 //! Nothing here reads a file, a clock or the random source: authd passes
 //! in the time, the secrets and the bytes the browser sent, and keeps
 //! what a check returns. So every rule is a unit test on the host.
-
-pub mod cbor;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ring::{digest, hmac, signature};
 use serde::Deserialize;
 
-use cbor::Item;
+use security_key::cbor::{self, Item};
 
 /// The seconds of each step of an app's codes (RFC 6238's default).
 pub const STEP_SECONDS: u64 = 30;
@@ -576,7 +576,16 @@ pub fn check_registration(
     if seen != [true; 3] {
         return Err("the new passkey's attestation lacks a field".into());
     }
-    let data = read_authenticator_data(expected, authenticator_data.unwrap_or_default())?;
+    new_credential(expected, authenticator_data.unwrap_or_default())
+}
+
+/// The credential that the authenticator data of its making,
+/// `authenticator_data`, holds.
+pub(super) fn new_credential(
+    expected: &Expected<'_>,
+    authenticator_data: &[u8],
+) -> Result<NewPasskey, String> {
+    let data = read_authenticator_data(expected, authenticator_data)?;
     let (id, key) = data.credential.ok_or_else(|| String::from("the new passkey holds no key"))?;
     let (algorithm, _) = read_key(key)?;
     Ok(NewPasskey { id: id.to_vec(), key: key.to_vec(), algorithm, count: data.count })
@@ -611,20 +620,46 @@ pub fn check_assertion(
         return Err("a passkey is used by a get ceremony".into());
     }
     let client_hash = check_client_data(expected, client_data)?;
-    let data = read_authenticator_data(expected, authenticator_data)?;
-    let (_, key) = read_key(key)?;
+    check_use(expected, &client_hash, authenticator_data, signature_bytes, key, count).map_err(
+        |unproven| match unproven {
+            Unproven::Wrong(why) => why,
+            Unproven::Copied(to) => format!(
+                "the passkey's count went from {count} to {to}: it may have been copied, so it is \
+                 not taken"
+            ),
+        },
+    )
+}
+
+/// Why a credential's use is not taken.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Unproven {
+    /// It proves nothing, for this reason.
+    Wrong(String),
+    /// The signature is right, and the count, now this, did not rise.
+    Copied(u32),
+}
+
+/// The part of [`check_assertion`] after the browser's: `client_hash` is what
+/// was signed beside the authenticator data.
+pub(super) fn check_use(
+    expected: &Expected<'_>,
+    client_hash: &[u8; 32],
+    authenticator_data: &[u8],
+    signature_bytes: &[u8],
+    key: &[u8],
+    count: u32,
+) -> Result<Used, Unproven> {
+    let data = read_authenticator_data(expected, authenticator_data).map_err(Unproven::Wrong)?;
+    let (_, key) = read_key(key).map_err(Unproven::Wrong)?;
     let mut message = Vec::with_capacity(authenticator_data.len() + 32);
     message.extend_from_slice(authenticator_data);
-    message.extend_from_slice(&client_hash);
+    message.extend_from_slice(client_hash);
     if !signed_by(&key, &message, signature_bytes) {
-        return Err("the passkey's signature is not its key's".into());
+        return Err(Unproven::Wrong("the passkey's signature is not its key's".into()));
     }
     if (data.count != 0 || count != 0) && data.count <= count {
-        return Err(format!(
-            "the passkey's count went from {count} to {}: it may have been copied, so it is \
-             not taken",
-            data.count
-        ));
+        return Err(Unproven::Copied(data.count));
     }
     Ok(Used { count: data.count, verified: data.flags & USER_VERIFIED != 0 })
 }

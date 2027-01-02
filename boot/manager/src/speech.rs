@@ -24,10 +24,11 @@
 //! spelled out or says nothing, look in [`transcribe::unrecorded`] for the
 //! words it has no recording of, and run `./ob boot speech --check`.
 
-pub mod adpcm;
 pub mod announce;
 pub mod data;
 pub mod player;
 pub mod resample;
 pub mod transcribe;
 pub mod vocabulary;
+
+pub use adpcm;

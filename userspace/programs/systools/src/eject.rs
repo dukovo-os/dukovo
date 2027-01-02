@@ -54,7 +54,7 @@ fn named_on<'a>(mounts: &'a [Mount], what: &str, disk_of: impl Fn(&str) -> &str)
 /// The disk that the disk, partition or unlocked BitLocker volume `name`
 /// is on: `sdb` for `sdb1` and `sdb1-unlocked`.
 pub(crate) fn disk_of(name: &str) -> &str {
-    let name = name.strip_suffix("-unlocked").unwrap_or(name);
+    let name = probe::under(name).unwrap_or(name);
     match probe::block_text(name, "partition") {
         Some(_) => probe::disk_of(name),
         None => name,

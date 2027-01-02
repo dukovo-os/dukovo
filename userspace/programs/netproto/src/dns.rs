@@ -10,7 +10,8 @@
 //! the message's length: a message that runs out, or a name whose
 //! pointers loop, is not a message.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, UdpSocket};
+use std::time::{Duration, Instant};
 
 /// The header's length.
 pub const HEADER: usize = 12;
@@ -687,6 +688,57 @@ pub fn data_text(message: &[u8], record: &Record) -> String {
         }
         _ => format!("\\# {}", data.len()),
     }
+}
+
+/// The addresses of the type `kind` that the DNS server at `server` has for
+/// `host`, asked under the number `id` and waited for up to `wait`; none if
+/// it answers nothing. For programs that cannot ask through the system's
+/// resolver.
+pub fn ask(
+    server: IpAddr,
+    port: u16,
+    host: &str,
+    kind: u16,
+    id: u16,
+    wait: Duration,
+) -> Option<Vec<IpAddr>> {
+    let until = Instant::now() + wait;
+    let from: IpAddr = match server {
+        IpAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
+        IpAddr::V6(_) => std::net::Ipv6Addr::UNSPECIFIED.into(),
+    };
+    // A socket of its own for each, on a port that nobody can guess.
+    let socket = UdpSocket::bind((from, 0)).ok()?;
+    socket.connect((server, port)).ok()?;
+    let query = query(host, kind, id, 1232)?;
+    let asked = question(&query)?;
+    socket.send(&query).ok()?;
+    let mut answer = [0; 1232];
+    loop {
+        let left = until.checked_duration_since(Instant::now()).filter(|left| !left.is_zero())?;
+        socket.set_read_timeout(Some(left)).ok()?;
+        let length = socket.recv(&mut answer).ok()?;
+        let answer = &answer[..length];
+        if header(answer).is_some_and(|header| header.id == id) && answers(answer, &asked) {
+            return Some(listed(answer, kind));
+        }
+    }
+}
+
+/// The addresses of the type `kind` in `answer`, whoever's they are: a
+/// server that looks a name up follows its other names itself.
+fn listed(answer: &[u8], kind: u16) -> Vec<IpAddr> {
+    let records = records(answer).unwrap_or_default().into_iter();
+    records
+        .filter(|record| record.section == 0 && record.rtype == kind)
+        .filter_map(|record| {
+            let data = answer.get(record.data.0..record.data.1)?;
+            match kind {
+                A => <[u8; 4]>::try_from(data).ok().map(IpAddr::from),
+                _ => <[u8; 16]>::try_from(data).ok().map(IpAddr::from),
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]

@@ -326,6 +326,25 @@ impl Shared {
         said
     }
 
+    /// What `uid` answered for good when they were asked whether `app` may
+    /// have `permission`, if it was all of `asked` or none of it: nobody asks
+    /// them that again.
+    fn answered(
+        &self,
+        uid: u32,
+        app: &Installed,
+        permission: &str,
+        asked: &[String],
+    ) -> Option<Choice> {
+        let said = self.said(uid, app);
+        let held =
+            said.iter().find(|g| g.permission == permission && grants::covers(&g.asked, asked))?;
+        if held.said == Said::Never {
+            return Some(Choice::Never);
+        }
+        grants::covers(&held.given, asked).then_some(Choice::Always)
+    }
+
     fn lock(&self) -> MutexGuard<'_, Registry> {
         self.registry.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -3750,13 +3769,8 @@ fn ask(
     let asked = grants::words(&request);
     // Another run may have asked meanwhile: what it was answered holds,
     // if it was all of this or none of it.
-    let before = shared.said(asker, &installed);
-    let held =
-        before.iter().find(|g| g.permission == permission && grants::covers(&g.asked, &asked));
-    match held {
-        Some(g) if g.said == Said::Never => return Ok(Choice::Never.word().into()),
-        Some(g) if grants::covers(&g.given, &asked) => return Ok(Choice::Always.word().into()),
-        _ => {}
+    if let Some(choice) = shared.answered(asker, &installed, permission, &asked) {
+        return Ok(choice.word().into());
     }
     let Some(at) = asked_at(&connection.stream, asker) else {
         return Ok(accounts::request::ELSEWHERE.into());

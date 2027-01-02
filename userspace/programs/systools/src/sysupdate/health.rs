@@ -535,6 +535,9 @@ fn verdict(
     let restarts = matches!(bisected, Some((Some(_), _)));
     if trial.is_none() && !restarts && matches!(checked, Checked::Proved(_) | Checked::Start) {
         super::keep_boot::follow(root);
+        if let Some(why) = crate::encrypt::follow(root) {
+            println!("sysupdate: {why}");
+        }
         super::keep_rescue::ask_when_due(root);
     }
     match bisected {

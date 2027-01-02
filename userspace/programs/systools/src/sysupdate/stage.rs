@@ -159,6 +159,11 @@ pub fn stage(root: &Root, asked: &Asked<'_>) -> Result<(), Fail> {
     // partitions, which is whole before the state names the slot.
     say("writing the slot's startup files on the EFI system partitions");
     esp_slot::put(root, spare, &release)?;
+    // Before the state names it, so that no start of it finds the disk's
+    // secret sealed to what was in the slot before.
+    if let Some(why) = crate::encrypt::follow(root) {
+        say(&why);
+    }
     // The slot holds them now; the state's snapshot below need not.
     if asked.repo.is_none() {
         online::clear_downloads();

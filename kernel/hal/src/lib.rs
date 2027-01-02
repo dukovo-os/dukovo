@@ -48,6 +48,7 @@ pub use boot::{
 };
 pub use hyperv::{Hyperv, Synic};
 pub use idle::{FirmwareState, IdleState};
+pub use radix_hw::aes::Piece;
 pub use radix_hw::pci::Address as PciAddress;
 pub use radix_hw::{Dma, Mmio, MsiMessage, Page};
 pub use user::{
@@ -789,8 +790,8 @@ pub trait Devices {
     /// Calls `found` with each PCI segment the firmware describes.
     fn pci_segments(found: &mut dyn FnMut(PciSegment));
 
-    /// The whole firmware table with `signature` (`HEST`, `BERT`, `EINJ`
-    /// or `MCFG`, as ACPI names them), header included, if the firmware
+    /// The whole firmware table with `signature` (`HEST`, `BERT`, `EINJ`,
+    /// `MCFG`, `TPM2` or `TCPA`, as ACPI names them), header included, if the firmware
     /// has one whose length and checksum are right. The tables are mapped
     /// for the rest of the kernel's life. `None` for any other signature,
     /// and on machines without ACPI.
@@ -876,6 +877,11 @@ pub trait Devices {
     /// after reclaim. It is given back when the
     /// [`radix_hw::Page`] is dropped.
     fn alloc_cache_page() -> Option<radix_hw::Page>;
+
+    /// As [`Devices::alloc_cache_page`], with whatever the page held and
+    /// only if one is free right now above the reserves: nothing is given
+    /// back, swapped out or ended for it. For what writes back.
+    fn alloc_spare_page() -> Option<radix_hw::Page>;
 
     /// A buffer that ISA DMA reaches, kept at boot: below 16 MiB, within
     /// one 64 KiB line, and RAM that nothing else uses, for the floppy

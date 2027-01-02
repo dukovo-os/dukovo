@@ -58,7 +58,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
@@ -76,13 +76,14 @@ use crate::alerts::protocol::{About, Alert, Severity, key_part};
 use crate::args::{Arg, Args};
 use crate::backup_errors;
 use crate::proc::Mount;
+use crate::secret_files::SecretFiles;
 use crate::snap::{self, Place};
 use crate::subvolume::{self, is_top};
 use crate::util::{self, Fail};
 use crate::{df, probe, volumed};
 
 /// The destinations' settings and keys.
-const SETTINGS: &str = "/system/settings/backup";
+pub(crate) const SETTINGS: &str = "/system/settings/backup";
 
 /// What each destination last did.
 const STATE: &str = "/system/state/backup";
@@ -91,7 +92,7 @@ const STATE: &str = "/system/state/backup";
 const LOCK: &str = "/system/live/backup.lock";
 
 /// The machine's key for servers, in [`SETTINGS`].
-const SSH_KEY: &str = "ssh_ed25519";
+pub(crate) const SSH_KEY: &str = "ssh_ed25519";
 
 /// The servers' host keys, in [`SETTINGS`].
 const KNOWN_HOSTS: &str = "known_hosts";
@@ -313,7 +314,7 @@ impl Destination {
 
     /// Its own key, and the keys every file is encrypted to.
     fn keys(&self) -> Result<(age::x25519::Identity, Vec<age::x25519::Recipient>), Fail> {
-        let identity = read_identity(&key_file(&self.name))?;
+        let identity = read_identity(&secret(&key_file(&self.name))?)?;
         let mut recipients = vec![identity.to_public()];
         for text in &self.recipients {
             let key = age::x25519::Recipient::from_str(text)
@@ -368,6 +369,28 @@ fn s3_file(name: &str) -> PathBuf {
     Path::new(SETTINGS).join(format!("{name}.s3"))
 }
 
+/// Where the key or password kept in `path` is read: while the TPM seals
+/// this computer's secrets (ADR 0985), its plain copy in memory.
+fn secret(path: &Path) -> Result<PathBuf, Fail> {
+    let files = SecretFiles::of_this_machine();
+    if files.are_locked() {
+        return Err(util::fail(
+            "the backup keys are sealed and this computer's TPM has not opened them: \
+             `tpm secrets status` says why"
+                .into(),
+        ));
+    }
+    Ok(files.plain(&path.to_string_lossy()))
+}
+
+/// Keeps `bytes` as the key or password file `path`, sealed if the TPM
+/// seals this computer's secrets.
+fn keep_secret(path: &Path, bytes: &[u8]) -> Result<(), Fail> {
+    SecretFiles::of_this_machine()
+        .write(&path.to_string_lossy(), bytes)
+        .map_err(|e| util::failed(&path.display(), e))
+}
+
 /// A restic repository's password: the destination's recovery key, so
 /// that the key that reads its age files reads it too.
 fn password(identity: &age::x25519::Identity) -> String {
@@ -401,15 +424,15 @@ fn open_store(
     let settings = Path::new(SETTINGS);
     if let Some(address) = s3::Address::parse(to).map_err(util::fail)? {
         let keys = match s3_keys {
-            Some(path) => s3::Credentials::read(path)?,
+            Some(path) => s3::Credentials::read(&secret(path)?)?,
             None => s3_from_env()?,
         };
         return Ok(Box::new(s3::S3::new(address, keys, machine)));
     }
     match Address::parse(to).map_err(util::fail)? {
         Some(address) => {
-            let mut ssh =
-                Ssh::new(address, machine, settings.join(SSH_KEY), settings.join(KNOWN_HOSTS));
+            let key = secret(&settings.join(SSH_KEY))?;
+            let mut ssh = Ssh::new(address, machine, key, settings.join(KNOWN_HOSTS));
             if first_contact {
                 ssh.trust_on_first_contact();
             }
@@ -464,7 +487,9 @@ fn given_key(key: &Path, input: &mut dyn Read) -> Result<age::x25519::Identity, 
             .read_to_end(&mut bytes)
             .map_err(|e| util::failed(&"the key on the input", e))?;
     } else {
-        bytes = fs::read(key).map_err(|e| util::failed(&key.display(), e))?;
+        // This computer's own key file may be sealed.
+        let key = if key.starts_with(SETTINGS) { secret(key)? } else { key.to_path_buf() };
+        bytes = fs::read(&key).map_err(|e| util::failed(&key.display(), e))?;
     }
     let identity = std::str::from_utf8(&bytes).ok().and_then(identity_of);
     accounts::wipe(&mut bytes);
@@ -701,6 +726,48 @@ impl Backed {
     fn snapshot(&self, time: &str) -> PathBuf {
         self.place.folder.join(format!("{PREFIX}{time}"))
     }
+}
+
+/// The system state, whose snapshots are backed up without the keys of the
+/// encrypted disks.
+const STATE_PLACE: &str = "/system/state";
+
+/// The folder of those keys in the system state (ADR 0978).
+const KEYS: &str = "encryption";
+
+/// The copy that the keys are taken out of, beside the snapshots.
+const KEYLESS: &str = ".backup-without-keys";
+
+/// Makes the snapshot of time `time` that backups of `backed` are made from.
+fn take_snapshot(backed: &Backed, time: &str) -> Result<(), Fail> {
+    let snapshot = backed.snapshot(time);
+    if !holds_keys(&backed.place.top, Path::new(STATE_PLACE)) {
+        return subvolume::snapshot_to(&backed.place.top, &snapshot, true);
+    }
+    // A backup would hold what opens the disk: the keys are taken out of a
+    // copy that can be written, and the backups are made from a snapshot of
+    // that.
+    let writable = backed.place.folder.join(KEYLESS);
+    if writable.exists() {
+        // A power cut kept an earlier run from removing its own.
+        subvolume::remove(&writable)?;
+    }
+    subvolume::snapshot_to(&backed.place.top, &writable, false)?;
+    let made =
+        leave_out_keys(&writable).and_then(|()| subvolume::snapshot_to(&writable, &snapshot, true));
+    subvolume::remove(&writable).and(made)
+}
+
+/// Whether the place at `top` is the system state at `state`, with keys in it.
+fn holds_keys(top: &Path, state: &Path) -> bool {
+    let id = |path: &Path| fs::metadata(path).map(|m| (m.dev(), m.ino())).ok();
+    id(top).is_some_and(|top| id(state) == Some(top)) && state.join(KEYS).exists()
+}
+
+/// Removes the keys from `copy`, a copy of the system state.
+fn leave_out_keys(copy: &Path) -> Result<(), Fail> {
+    let keys = copy.join(KEYS);
+    fs::remove_dir_all(&keys).map_err(|e| util::failed(&keys.display(), e))
 }
 
 /// Encrypts the stream of the snapshot `snapshot`, whole or as its
@@ -1214,7 +1281,7 @@ fn round(dests: Vec<Destination>, out: &mut dyn Write, progress: bool) -> Result
     for path in &paths {
         let snapshot = Backed::new(path).and_then(|backed| {
             snap::make_folder(&backed.place)?;
-            subvolume::snapshot_to(&backed.place.top, &backed.snapshot(&time), true)?;
+            take_snapshot(&backed, &time)?;
             Ok(backed)
         });
         match snapshot {
@@ -1804,13 +1871,13 @@ fn add(name: &str, to: &str, extra: &str, out: &mut dyn Write) -> Result<(), Fai
     fs::create_dir_all(SETTINGS).map_err(|e| util::failed(&SETTINGS, e))?;
     let s3 = s3::Address::parse(to).map_err(util::fail)?.is_some();
     if s3 {
-        write_private(&s3_file(name), s3_from_env()?.text().as_bytes())?;
+        keep_secret(&s3_file(name), s3_from_env()?.text().as_bytes())?;
     }
     let identity = age::x25519::Identity::generate();
     let public = identity.to_public().to_string();
     let made = add_store(&dest, &identity);
     if made.is_err() && s3 {
-        let _ = fs::remove_file(s3_file(name));
+        let _ = SecretFiles::of_this_machine().remove(&s3_file(name).to_string_lossy());
     }
     let place = made?;
     let key = format!(
@@ -1818,13 +1885,11 @@ fn add(name: &str, to: &str, extra: &str, out: &mut dyn Write) -> Result<(), Fai
         identity.to_string().expose_secret()
     );
     let key_path = key_file(name);
-    File::options()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&key_path)
-        .and_then(|mut file| file.write_all(key.as_bytes()).and_then(|()| file.sync_all()))
-        .map_err(|e| util::failed(&key_path.display(), e))?;
+    // One left from before may be the only key of backups made with it.
+    if key_path.exists() {
+        return Err(util::fail(format!("{}: is there already", key_path.display())));
+    }
+    keep_secret(&key_path, key.as_bytes())?;
     fs::write(settings_file(name), text)
         .map_err(|e| util::failed(&settings_file(name).display(), e))?;
     let _ = writeln!(
@@ -1843,8 +1908,17 @@ fn add(name: &str, to: &str, extra: &str, out: &mut dyn Write) -> Result<(), Fai
         },
         identity.to_string().expose_secret()
     );
+    if SecretFiles::of_this_machine().are_sealed() {
+        let _ = writeln!(out, "\n{HELD_SEALED}");
+    }
     Ok(())
 }
+
+/// What a restore of /system on another computer does not bring back while
+/// this one's TPM seals its secrets (ADR 0985).
+const HELD_SEALED: &str = "This computer's secrets are sealed by its TPM: backups of /system hold \
+                           them sealed, so they do not open on another computer. There, \
+                           `tpm secrets off` removes them and you set them again.";
 
 /// Readies the store of `dest`, which `backup add` adds with the key
 /// `identity`: marks its folder, the server's host key taken on first
@@ -1880,19 +1954,39 @@ fn ssh_key() -> Result<String, Fail> {
     let public = key.with_extension("pub");
     if !key.exists() {
         fs::create_dir_all(SETTINGS).map_err(|e| util::failed(&SETTINGS, e))?;
-        let comment = format!("backup@{}", machine());
-        let status = Command::new("/system/commands/ssh-keygen")
-            .args(["-q", "-t", "ed25519", "-N", "", "-C", &comment, "-f"])
-            .arg(&key)
-            .status()
-            .map_err(|e| util::failed(&"ssh-keygen", e))?;
-        if !status.success() {
-            return Err(util::fail("ssh-keygen could not make the key".into()));
-        }
+        // Made in memory: its private half may be one to keep sealed, and
+        // a plain one written to the disk first would stay on it.
+        let made = PathBuf::from(format!("/system/live/backup-ssh-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&made);
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&made)
+            .map_err(|e| util::failed(&made.display(), e))?;
+        let kept = make_ssh_key(&made.join(SSH_KEY), &key, &public);
+        let _ = fs::remove_dir_all(&made);
+        kept?;
     }
     fs::read_to_string(&public)
         .map(|t| t.trim().to_string())
         .map_err(|e| util::failed(&public.display(), e))
+}
+
+/// Makes an SSH key at `made` and keeps it as `key`, with its public half
+/// as `public`.
+fn make_ssh_key(made: &Path, key: &Path, public: &Path) -> Result<(), Fail> {
+    let comment = format!("backup@{}", machine());
+    let status = Command::new("/system/commands/ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-C", &comment, "-f"])
+        .arg(made)
+        .status()
+        .map_err(|e| util::failed(&"ssh-keygen", e))?;
+    if !status.success() {
+        return Err(util::fail("ssh-keygen could not make the key".into()));
+    }
+    let read = |path: &Path| fs::read(path).map_err(|e| util::failed(&path.display(), e));
+    // The public half first: a key with none would never get one.
+    write_with_mode(public, &read(&made.with_extension("pub"))?, 0o644)?;
+    keep_secret(key, &zeroize::Zeroizing::new(read(made)?))
 }
 
 /// Where the volumes plugged in are.
@@ -1902,7 +1996,7 @@ const VOLUMES: &str = "/volumes";
 /// plugged in and out, among `mounts`.
 fn removable_volume(mounts: &[Mount], volume: &Path) -> bool {
     mounts.iter().find(|mount| df::mount_path(mount) == volume).is_some_and(|mount| {
-        let name = mount.source.strip_suffix("-unlocked").unwrap_or(&mount.source);
+        let name = probe::under(&mount.source).unwrap_or(&mount.source);
         let disk = match probe::block_text(name, "partition") {
             Some(_) => probe::disk_of(name),
             None => name,
@@ -2735,8 +2829,10 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         ("add", [name, to]) => add(name, to, &extra, &mut out).map(|()| 0),
         ("remove", [name]) => {
             let dest = Destination::read(name)?;
+            let secrets = SecretFiles::of_this_machine();
             for path in [settings_file(name), key_file(name), s3_file(name), State::path(name)] {
-                match fs::remove_file(&path) {
+                // The plain copy of a sealed one goes with it.
+                match secrets.remove(&path.to_string_lossy()) {
                     Err(err) if err.kind() != io::ErrorKind::NotFound => {
                         return Err(util::failed(&path.display(), err));
                     }
@@ -2847,7 +2943,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
             }
         }
         ("key", [name]) => {
-            let identity = read_identity(&key_file(&Destination::read(name)?.name))?;
+            let identity = read_identity(&secret(&key_file(&Destination::read(name)?.name))?)?;
             if json {
                 let public = identity.to_public().to_string();
                 let shown = json::key(name, identity.to_string().expose_secret(), &public);
@@ -2957,6 +3053,25 @@ mod tests {
             BTreeMap::from([("users".to_string(), 412)])
         );
         assert!(bytes_of(&places, &State::default(), "2026-11-14-013000").is_empty());
+    }
+
+    #[test]
+    fn only_the_system_state_is_backed_up_without_its_encryption_folder() {
+        let dir = std::env::temp_dir().join(format!("backup-keys-{}", std::process::id()));
+        let (state, users) = (dir.join("state"), dir.join("users"));
+        for made in [&state.join("encryption"), &users.join("encryption")] {
+            fs::create_dir_all(made).unwrap();
+        }
+        fs::write(state.join("encryption/machine.key"), "key").unwrap();
+        fs::write(state.join("host"), "atlas").unwrap();
+        // Named another way, it is the same folder; another place's folder of
+        // that name is a person's own.
+        assert!(holds_keys(&dir.join("users/../state"), &state));
+        assert!(!holds_keys(&users, &state));
+        leave_out_keys(&state).unwrap();
+        assert!(!state.join("encryption").exists() && state.join("host").exists());
+        assert!(!holds_keys(&state, &state));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

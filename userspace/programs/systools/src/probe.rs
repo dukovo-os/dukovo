@@ -11,8 +11,9 @@
 use std::fmt::Write;
 use std::fs::{self, File};
 use std::os::unix::fs::FileExt;
+use std::path::Path;
 
-pub use sysapi::mounts::disk_of;
+pub use sysapi::mounts::{disk_of, under};
 
 /// Where the kernel lists the disks and partitions (radix-sysfs(5)).
 pub const BLOCKS: &str = "/kernel/block";
@@ -21,7 +22,7 @@ pub const BLOCKS: &str = "/kernel/block";
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Filesystem {
     /// libblkid's name for its kind: `vfat`, `exfat`, `ntfs`, `ext4`,
-    /// `btrfs`, `udf`, `iso9660`, `swap`, `BitLocker`.
+    /// `btrfs`, `udf`, `iso9660`, `swap`, `BitLocker`, `crypto_LUKS`.
     pub kind: &'static str,
     /// Its version, as lsblk's FSVER shows it: `FAT32`, `1.0`.
     pub version: String,
@@ -31,6 +32,18 @@ pub struct Filesystem {
     pub uuid_sub: Option<String>,
     /// The size of its sectors or blocks, as libblkid's BLOCK_SIZE.
     pub block_size: Option<u32>,
+}
+
+impl Filesystem {
+    /// What locks it, by the name people know, if it is an encrypted volume
+    /// that unlock(8) opens.
+    pub fn lock(&self) -> Option<&'static str> {
+        match self.kind {
+            "BitLocker" => Some("BitLocker"),
+            "crypto_LUKS" => Some("LUKS"),
+            _ => None,
+        }
+    }
 }
 
 /// A disk's partition table.
@@ -131,6 +144,11 @@ fn serial(value: u32) -> String {
 
 /// The filesystem on a device, if it holds one libblkid would name.
 pub fn filesystem(read: &mut Read<'_>) -> Option<Filesystem> {
+    // Before the rest: LUKS zeroes what was there before it, and its own
+    // first bytes are no filesystem's.
+    if let Some(found) = read(0, 512).and_then(|first| luks(&first)) {
+        return Some(found);
+    }
     if let Some(found) = read(64 * 1024, 4096).and_then(|s| btrfs(&s)) {
         return Some(found);
     }
@@ -149,6 +167,14 @@ pub fn filesystem(read: &mut Read<'_>) -> Option<Filesystem> {
     if let Some(found) = iso9660(read) {
         return Some(found);
     }
+    // Last, as another filesystem made over a LUKS2 volume may leave its
+    // second header: one whose first header is damaged, which its second
+    // one, 16 KiB on as Linux's tool puts it, still opens.
+    boot_sector(read).or_else(|| read(16 << 10, 512).and_then(|second| luks(&second)))
+}
+
+/// The filesystem that the first sector, a boot sector, is of.
+fn boot_sector(read: &mut Read<'_>) -> Option<Filesystem> {
     let boot = read(0, 512)?;
     if boot[510..512] != [0x55, 0xaa] {
         return None;
@@ -165,6 +191,19 @@ pub fn filesystem(read: &mut Read<'_>) -> Option<Filesystem> {
         return Some(ntfs(&boot, read));
     }
     fat(&boot, read)
+}
+
+/// A LUKS volume, from a header (ADR 0975): libblkid's version, UUID and
+/// label.
+fn luks(header: &[u8]) -> Option<Filesystem> {
+    let found = ::luks::identify(header)?;
+    Some(Filesystem {
+        kind: "crypto_LUKS",
+        version: found.version.to_string(),
+        label: found.label,
+        uuid: Some(found.uuid),
+        ..Filesystem::default()
+    })
 }
 
 /// A BitLocker volume, from its first sector (ADR 0240): libblkid's
@@ -539,25 +578,41 @@ pub fn block_text(name: &str, what: &str) -> Option<String> {
 }
 
 /// Every disk and partition, each disk followed by its partitions in
-/// order of their numbers: (name, whether it is a partition).
+/// order of their numbers, and each of these by its unlocked device if it
+/// has one: (name, whether it is on another, as a partition or an unlocked
+/// device is).
 pub fn devices() -> std::io::Result<Vec<(String, bool)>> {
+    devices_in(Path::new(BLOCKS))
+}
+
+/// [`devices`], of those `blocks` lists.
+fn devices_in(blocks: &Path) -> std::io::Result<Vec<(String, bool)>> {
     let mut names: Vec<String> = Vec::new();
-    for entry in fs::read_dir(BLOCKS)? {
+    for entry in fs::read_dir(blocks)? {
         names.push(entry?.file_name().to_string_lossy().into_owned());
     }
-    let number = |name: &str| block_text(name, "partition").and_then(|n| n.parse::<u32>().ok());
-    let mut disks: Vec<&String> = names.iter().filter(|n| number(n).is_none()).collect();
-    disks.sort();
+    names.sort();
+    let number = |name: &str| {
+        let text = fs::read_to_string(blocks.join(name).join("partition")).ok()?;
+        text.trim().parse::<u32>().ok()
+    };
+    let is_disk = |name: &&String| {
+        number(name).is_none() && !under(name).is_some_and(|on| names.iter().any(|n| n == on))
+    };
     let mut out = Vec::new();
-    for disk in disks {
-        out.push((disk.clone(), false));
+    for disk in names.iter().filter(is_disk) {
         let mut parts: Vec<(u32, &String)> = names
             .iter()
             .filter_map(|n| Some((number(n)?, n)))
             .filter(|(_, n)| disk_of(n) == disk.as_str())
             .collect();
         parts.sort();
-        out.extend(parts.into_iter().map(|(_, n)| (n.clone(), true)));
+        let its = std::iter::once((disk, false)).chain(parts.into_iter().map(|(_, n)| (n, true)));
+        for (name, is_partition) in its {
+            out.push((name.clone(), is_partition));
+            let opened = names.iter().find(|n| under(n) == Some(name));
+            out.extend(opened.map(|opened| (opened.clone(), true)));
+        }
     }
     Ok(out)
 }
@@ -592,6 +647,24 @@ mod tests {
         assert_eq!((found.kind, found.uuid.as_str()), ("dos", "deadbeef"));
         let ids = partition_ids(&mut reading(&image), 512, 2);
         assert_eq!(ids.uuid.as_deref(), Some("deadbeef-02"));
+    }
+
+    #[test]
+    fn finds_luks_by_either_header() {
+        let store = ::luks::Memory::from(vec![0u8; (16 << 20) + 4096]);
+        let options = ::luks::Options { label: "backup".into(), ..::luks::Options::default() };
+        let (volume, _) = ::luks::Volume::create(&store, &options).unwrap();
+        let mut image = store.bytes();
+        for damaged in [false, true] {
+            if damaged {
+                image[..4096].fill(0);
+            }
+            let found = filesystem(&mut reading(&image)).unwrap();
+            assert_eq!((found.kind, found.version.as_str()), ("crypto_LUKS", "2"));
+            assert_eq!(found.label.as_deref(), Some("backup"));
+            assert_eq!(found.uuid.as_deref(), Some(volume.uuid()));
+            assert_eq!(found.lock(), Some("LUKS"));
+        }
     }
 
     #[test]
@@ -766,5 +839,32 @@ mod tests {
         assert_eq!(disk_of("sda1"), "sda");
         assert_eq!(disk_of("vdb12"), "vdb");
         assert_eq!(disk_of("nvme0n1p3"), "nvme0n1");
+    }
+
+    #[test]
+    fn an_unlocked_device_is_listed_after_what_it_is_on() {
+        let blocks = std::env::temp_dir().join(format!("probe-blocks-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&blocks);
+        for name in ["nvme0n1", "nvme0n1-unlocked", "sda", "sda1", "sda3", "sda3-unlocked", "sdb"] {
+            fs::create_dir_all(blocks.join(name)).unwrap();
+        }
+        for (name, number) in [("sda1", "1\n"), ("sda3", "3\n")] {
+            fs::write(blocks.join(name).join("partition"), number).unwrap();
+        }
+        let listed = devices_in(&blocks).unwrap();
+        let listed: Vec<(&str, bool)> = listed.iter().map(|(n, p)| (n.as_str(), *p)).collect();
+        assert_eq!(
+            listed,
+            [
+                ("nvme0n1", false),
+                ("nvme0n1-unlocked", true),
+                ("sda", false),
+                ("sda1", true),
+                ("sda3", true),
+                ("sda3-unlocked", true),
+                ("sdb", false),
+            ]
+        );
+        fs::remove_dir_all(&blocks).unwrap();
     }
 }

@@ -8,7 +8,8 @@
 //! The boot manager starts the image with `LoadImage` and `StartImage` and
 //! a request in its load options; started with none, from the firmware's own
 //! menu or a shell, the stub starts the kernel with the image's own flags.
-//! [`own`] reads the image and the request, [`load`] the files, [`prepare`]
+//! [`own`] reads the image and the request, [`load`] the files, [`measure`]
+//! records them in the TPM (ADR 0973), [`prepare`]
 //! takes everything the hand-off needs while boot services still run, and
 //! [`launch`] ends them and starts the kernel. Every failure before that
 //! frees what the stub took and returns to the starter with the reason,
@@ -26,11 +27,13 @@ extern crate alloc;
 mod launch;
 mod load;
 mod map;
+mod measure;
 mod message;
 mod own;
 mod prepare;
 
 use efiapi::{Firmware, Status};
+use startup_image::cmdline;
 
 #[global_allocator]
 static ALLOCATOR: efiapi::Allocator = efiapi::Allocator;
@@ -57,7 +60,8 @@ fn main(firmware: Firmware) -> Status {
 fn stage(firmware: &Firmware) -> Result<prepare::Prepared, message::Failure> {
     let own = own::read(firmware)?;
     let loaded = load::load(firmware, &own)?;
-    // Phase 21's step 2 measures the kernel, the modules and the command
-    // line into the TPM here, once they are read and checked.
-    prepare::prepare(firmware, &own, loaded)
+    let version = own.about.version.as_deref();
+    let command_line = cmdline::kernel_line(&own.request, &own.flags, version);
+    let log = measure::measure(firmware, &own, &loaded, &command_line);
+    prepare::prepare(firmware, &own, loaded, command_line, log)
 }

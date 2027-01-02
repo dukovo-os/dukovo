@@ -26,6 +26,7 @@
 pub mod app;
 pub mod draw;
 pub mod look;
+mod qr;
 pub mod rdisk;
 pub mod speak;
 pub mod stick;
@@ -313,13 +314,15 @@ fn start(app: &mut App, log: Log, source: Source) -> Running {
     // A setup file's answers come with their hashes; typed ones do not.
     let passwords = if app.loaded.is_some() { Vec::new() } else { app.passwords() };
     let speech = app.machine.speech;
+    let recovery = app.new_recovery_key();
     app.forget_passwords();
     std::thread::spawn(move || {
         let mut log = log.watched(tell);
         let result = answers.and_then(|mut answers| {
             hash_passwords(&mut answers, passwords, &mut log)?;
-            install::install(&answers, &source, speech, &mut log)?;
-            install::secure_boot(&answers, &mut log);
+            let recovery = recovery?;
+            let recovery = recovery.as_ref().map(|key| key.as_str());
+            install::install(&answers, &source, speech, recovery, &mut log)?;
             Ok(messages::with(
                 "installed-line",
                 &[

@@ -75,8 +75,8 @@ atlas-client userspace/programs/systools/src/bundled/ userspace/programs/systool
 atlas-client userspace/programs/actionsd/ userspace/programs/window-test/ userspace/launchers/
 atlas-client userspace/programs/dukui/dukui/src/launch/ userspace/programs/dukui/dukui/src/host/
 atlas-client tools/xtask/src/bundles/system.rs
-atlas-drives userspace/programs/systools/src/volumed.rs userspace/programs/systools/src/at_screen.rs
-atlas-drives userspace/programs/systools/src/device_changes.rs userspace/programs/systools/src/eject.rs
+atlas-drives userspace/programs/systools/src/volumed.rs userspace/programs/sysapi/src/at_screen.rs
+atlas-drives userspace/programs/sysapi/src/device_changes.rs userspace/programs/systools/src/eject.rs
 atlas-drives userspace/programs/systools/src/findmnt.rs userspace/programs/sysapi/src/watch.rs
 atlas-drives userspace/programs/sessiond/src/ userspace/defaults/spark/services/volumed.toml
 atlas-drives userspace/defaults/spark/services/sessiond.toml userspace/spark/src/views.rs
@@ -120,9 +120,9 @@ atlas-network userspace/programs/systools/src/share.rs userspace/programs/systoo
 atlas-network userspace/posix/nastest.c
 atlas-phone userspace/programs/phone-files/ userspace/programs/folder-server/
 atlas-phone userspace/programs/systools/src/authd/served.rs userspace/programs/systools/src/authd/served/
-atlas-phone userspace/programs/systools/src/signin/served.rs userspace/programs/systools/src/at_screen.rs
-atlas-phone kernel/drivers/usb/src/image.rs kernel/drivers/usb/src/image/ kernel/radix/src/usb/image.rs
-atlas-phone kernel/radix/src/fs/still_image.rs
+atlas-phone userspace/programs/systools/src/signin/served.rs userspace/programs/sysapi/src/at_screen.rs
+atlas-phone kernel/drivers/usb/src/image.rs kernel/drivers/usb/src/carry.rs kernel/radix/src/usb/packets.rs
+atlas-phone kernel/radix/src/fs/usb_packets.rs
 atlas-small userspace/programs/atlas/ userspace/programs/docd/ userspace/programs/file-job/
 atlas-small userspace/programs/file-kit/
 atlas-troubles userspace/programs/docd/ userspace/programs/file-job/
@@ -316,7 +316,7 @@ aml-off kernel/lib/acpi/ userspace/programs/systools/src/power.rs
 audio-cd kernel/drivers/scsi/ kernel/drivers/usb/ kernel/drivers/xhci/ kernel/radix/src/fs/disk/optical.rs
 audio-cd kernel/radix/src/fs/disk/removable.rs kernel/radix/src/fs/disk/usb.rs tools/xtask/src/disc_drive/
 audio-cd tools/xtask/src/disc_drive.rs userspace/programs/audio/ userspace/programs/systools/src/audiocd.rs
-audio-cd userspace/programs/systools/src/sound.rs
+audio-cd userspace/programs/systools/src/sound.rs tools/xtask/src/usbredir.rs
 audio-hda kernel/drivers/hda/ kernel/lib/audio/ kernel/radix/src/audio/ userspace/programs/audio/
 audio-hda tools/xtask/src/test/cases/audio-virtio.rs userspace/programs/systools/src/sound.rs
 audio-hda-ich9 kernel/drivers/hda/ kernel/lib/audio/ kernel/radix/src/audio/
@@ -325,7 +325,7 @@ audio-hda-ich9 userspace/programs/audio/ userspace/programs/systools/src/sound.r
 audio-usb kernel/drivers/usb/src/audio/ kernel/drivers/xhci/ kernel/lib/audio/ kernel/radix/src/audio/
 audio-usb kernel/radix/src/usb/ userspace/programs/audio/ userspace/programs/systools/src/sound.rs
 audio-usb tools/xtask/src/test/cases/audio-virtio.rs
-audio-usb kernel/radix/src/fs/device_changes.rs userspace/programs/systools/src/device_changes.rs userspace/programs/systools/src/wake.rs
+audio-usb kernel/radix/src/fs/device_changes.rs userspace/programs/sysapi/src/device_changes.rs userspace/programs/sysapi/src/wake.rs
 audio-virtio kernel/drivers/virtio/ kernel/lib/audio/ kernel/radix/src/audio/
 audio-virtio userspace/programs/audio/ userspace/programs/systools/src/sound.rs
 backup kernel/fs/btrfs/ kernel/fs/exfat/ ports/openssh/ ports/uutils-coreutils/
@@ -347,7 +347,7 @@ bisect userspace/programs/systools/src/bundles.rs userspace/programs/systools/sr
 bisect userspace/programs/systools/src/changes.rs userspace/programs/systools/src/sign_in_notices.rs
 bisect userspace/programs/systools/src/sysupdate.rs userspace/programs/systools/src/sysupdate/
 bisect userspace/spark/src/supervisor/starting.rs
-bitlocker kernel/fs/bitlocker/ userspace/programs/systools/src/nvme.rs
+bitlocker kernel/fs/bitlocker/ kernel/fs/crypt/ userspace/programs/systools/src/nvme.rs
 bitlocker userspace/programs/systools/src/unlock.rs userspace/programs/systools/src/volumed.rs
 blocking kernel/net/ kernel/radix/src/net/firewall.rs ports/openssh/
 blocking userspace/defaults/blocking.toml userspace/defaults/spark/services/netd.toml
@@ -382,7 +382,7 @@ box-programs userspace/programs/systools/src/bundles/guarded.rs userspace/progra
 box-programs kernel/radix/src/user/network_space.rs kernel/radix/src/user/files.rs kernel/radix/src/net/space.rs kernel/fs/vfs/ ports/node-24/ ports/python/ ports/git/ tools/xtask/src/bundles.rs
 braille kernel/drivers/usb/ kernel/drivers/xhci/ kernel/radix/src/usb/ kernel/radix/src/fs/sysfs/usb.rs ports/brltty/
 braille userspace/defaults/spark/services/brailled.toml userspace/programs/consoled/ userspace/programs/systools/src/braille.rs userspace/programs/reading/
-braille kernel/radix/src/fs/device_changes.rs userspace/programs/systools/src/device_changes.rs userspace/programs/systools/src/wake.rs
+braille kernel/radix/src/fs/device_changes.rs userspace/programs/sysapi/src/device_changes.rs userspace/programs/sysapi/src/wake.rs
 btrfs kernel/fs/block/ kernel/fs/btrfs/ userspace/programs/systools/src/btrfs.rs
 btrfs userspace/programs/systools/src/nvme.rs userspace/programs/systools/src/subvolume.rs
 btrfs userspace/storage/
@@ -451,7 +451,7 @@ bundles userspace/programs/manifest/ userspace/programs/systools/src/authd.rs
 bundles userspace/programs/systools/src/authd/ userspace/programs/systools/src/bundled.rs
 bundles userspace/programs/systools/src/bundles.rs userspace/programs/systools/src/bundles/
 bundles userspace/programs/systools/src/elevate.rs userspace/programs/systools/src/login.rs
-bundles userspace/programs/systools/src/prompt.rs userspace/programs/systools/src/sessions.rs
+bundles userspace/programs/sysapi/src/prompt.rs userspace/programs/systools/src/sessions.rs
 bundles userspace/programs/systools/src/signin.rs
 caddy ports/caddy/ ports/go/ ports/go-modules/ ports/curl/ tools/xtask/src/ports.rs
 caddy tools/xtask/src/bundles.rs tools/xtask/src/licenses.rs userspace/programs/dkv/
@@ -468,7 +468,7 @@ caps kernel/cap/
 card-reader kernel/drivers/scsi/ kernel/drivers/usb/ kernel/drivers/usbhc/ kernel/drivers/xhci/
 card-reader userspace/programs/systools/src/eject.rs userspace/programs/systools/src/mkfs.rs
 card-reader userspace/programs/systools/src/volumed.rs
-card-reader kernel/radix/src/fs/device_changes.rs userspace/programs/systools/src/device_changes.rs
+card-reader kernel/radix/src/fs/device_changes.rs userspace/programs/sysapi/src/device_changes.rs
 catalog-bundles ports/bat/ ports/ripgrep/ ports/tig/ tools/xtask/src/bundles.rs tools/xtask/src/catalog.rs
 catalog-bundles userspace/programs/catalog-repo/ userspace/programs/dkv/
 catalog-bundles userspace/programs/manifest/ userspace/programs/systools/src/bundled.rs
@@ -622,7 +622,7 @@ crash-dump userspace/defaults/spark/services/dumps.toml userspace/programs/accou
 crash-dump userspace/programs/consoled/ userspace/programs/systools/src/authd.rs
 crash-dump userspace/programs/systools/src/authd/ userspace/programs/systools/src/dumps.rs
 crash-dump userspace/programs/systools/src/elevate.rs userspace/programs/systools/src/log.rs
-crash-dump userspace/programs/systools/src/login.rs userspace/programs/systools/src/prompt.rs
+crash-dump userspace/programs/systools/src/login.rs userspace/programs/sysapi/src/prompt.rs
 crash-dump userspace/programs/systools/src/sessions.rs userspace/programs/systools/src/signin.rs
 crash-log-bios kernel/lib/klog/
 crash-log-uefi kernel/lib/klog/
@@ -779,12 +779,13 @@ compilers ports/llvm/ ports/rust/ ports/rust-std/ ports/rust-crates/ ports/llvm-
 compilers ports/zlib/ ports/zstd/ ports/openssl/ ports/cmake/ ports/meson/ ports/ninja/ ports/make/
 compilers ports/pkgconf/ ports/python/ userspace/targets/ tools/xtask/src/ports.rs tools/xtask/src/bundles.rs
 compilers tools/xtask/src/licenses.rs userspace/programs/dkv/ userspace/programs/manifest/
-dhcp kernel/net/ userspace/posix/dhcp.c userspace/programs/systools/src/dhcp.rs
+dhcp kernel/net/ userspace/posix/dhcp.c userspace/programs/netproto/src/dhcp.rs
 dhcp userspace/programs/systools/src/dhcp6.rs userspace/programs/systools/src/ip.rs
 dhcp userspace/programs/systools/src/netd.rs userspace/spark/tests/services/dhcp/
 disc-burn kernel/drivers/scsi/ kernel/drivers/usb/ kernel/drivers/xhci/ kernel/fs/iso9660/ kernel/fs/udf/
 disc-burn kernel/radix/src/fs/disk/optical.rs kernel/radix/src/fs/disk/removable.rs
 disc-burn kernel/radix/src/fs/disk/usb.rs tools/xtask/src/disc_drive.rs tools/xtask/src/disc_drive/
+disc-burn tools/xtask/src/usbredir.rs
 disc-burn userspace/programs/audio/ userspace/programs/disk/src/disc/ userspace/programs/systools/src/audiocd.rs
 disc-burn userspace/programs/systools/src/burn.rs userspace/programs/systools/src/burn/
 disc-burn userspace/programs/systools/src/eject.rs userspace/programs/systools/src/volumed.rs
@@ -938,7 +939,7 @@ efi-boot-entries kernel/arch/ kernel/lib/bootinfo/ userspace/programs/systools/s
 elevate userspace/posix/authd.h userspace/posix/signintest.c userspace/programs/accounts/
 elevate userspace/programs/consoled/ userspace/programs/systools/src/authd.rs
 elevate userspace/programs/systools/src/authd/ userspace/programs/systools/src/elevate.rs
-elevate userspace/programs/systools/src/login.rs userspace/programs/systools/src/prompt.rs
+elevate userspace/programs/systools/src/login.rs userspace/programs/sysapi/src/prompt.rs
 essentials userspace/spark/src/supervisor.rs
 elevate userspace/programs/systools/src/sessions.rs userspace/programs/systools/src/signin.rs
 exfat-write kernel/fs/block/ kernel/fs/exfat/ kernel/fs/fat/ userspace/programs/systools/src/mkfs.rs
@@ -1213,6 +1214,9 @@ ls-grants userspace/programs/systools/src/reach.rs userspace/programs/systools/s
 ls-grants userspace/programs/systools/src/signin.rs
 ls-views ports/git/ ports/uutils-coreutils/ userspace/defaults/nukesh/colors.toml
 ls-views userspace/programs/nukesh/src/colors.rs userspace/programs/nukesh/src/git.rs
+luks kernel/fs/crypt/ kernel/lib/hw/src/aes.rs kernel/lib/hw/src/vectors.rs kernel/radix/src/fs/disk/unlocked.rs
+luks userspace/programs/luks/ userspace/programs/systools/src/encrypt.rs userspace/programs/systools/src/unlock.rs
+luks userspace/programs/systools/src/volumed.rs userspace/programs/systools/src/probe.rs
 machine-check kernel/lib/mca/
 machine-check-program kernel/lib/mca/ userspace/posix/memfail.c
 machine-restore kernel/fs/btrfs/ kernel/fs/exfat/ userspace/programs/slots/src/machine.rs
@@ -1272,7 +1276,7 @@ netcheck kernel/radix/src/fs/sysfs/net.rs kernel/radix/src/net/mod.rs userspace/
 network-capture kernel/net/ ports/libpcap/ ports/tcpdump/ userspace/posix/capturetest.c
 network-cards kernel/drivers/intel/ kernel/drivers/nic/ kernel/drivers/realtek/
 network-cards kernel/drivers/virtio/ kernel/drivers/vmxnet3/ kernel/net/ userspace/posix/nics.c
-network-cards userspace/programs/systools/src/dhcp.rs userspace/programs/systools/src/dhcp6.rs
+network-cards userspace/programs/netproto/src/dhcp.rs userspace/programs/systools/src/dhcp6.rs
 network-cards userspace/programs/systools/src/netd.rs userspace/spark/tests/services/dhcp/
 network-discovery kernel/net/ userspace/posix/discotest.c userspace/programs/netproto/
 network-discovery userspace/programs/systools/src/discover.rs
@@ -1285,7 +1289,7 @@ network-pair userspace/programs/sshd/ userspace/programs/systools/src/firewall.r
 network-pair userspace/programs/systools/src/netd.rs userspace/spark/tests/services/pair/
 network-serve kernel/net/ ports/openssl/ userspace/defaults/spark/services/netd.toml
 network-serve userspace/defaults/spark/services/timed.toml userspace/posix/networkservetest.c
-network-serve userspace/programs/netproto/ userspace/programs/systools/src/dhcp.rs
+network-serve userspace/programs/netproto/ userspace/programs/netproto/src/dhcp.rs
 network-serve userspace/programs/systools/src/dhcp_server.rs userspace/programs/systools/src/netd.rs
 network-serve userspace/programs/systools/src/timed.rs userspace/programs/systools/src/timed/
 network-serve userspace/programs/systools/src/timedatectl.rs
@@ -1642,7 +1646,7 @@ service-update userspace/programs/systools/src/releases.rs userspace/programs/tu
 service-views kernel/fs/vfs/ userspace/posix/programs.h userspace/posix/viewtest.c
 service-views userspace/programs/manifest/ userspace/programs/spark-api/
 service-views userspace/programs/systools/src/service.rs userspace/programs/systools/src/subvolume.rs
-services-at-rest kernel/radix/src/fs/device_changes.rs userspace/programs/systools/src/device_changes.rs userspace/programs/systools/src/wake.rs
+services-at-rest kernel/radix/src/fs/device_changes.rs userspace/programs/sysapi/src/device_changes.rs userspace/programs/sysapi/src/wake.rs
 services-at-rest userspace/programs/systools/src/certd.rs userspace/programs/systools/src/timed.rs userspace/programs/systools/src/timed/ userspace/programs/systools/src/logforward.rs userspace/programs/systools/src/logforward/
 services-at-rest userspace/programs/systools/src/metricsd.rs userspace/programs/systools/src/metricsd/ userspace/programs/systools/src/alertd.rs userspace/programs/systools/src/alertd/
 services-at-rest userspace/programs/systools/src/reportd.rs userspace/programs/systools/src/reportd/ userspace/programs/systools/src/logd.rs userspace/programs/systools/src/wgd.rs
@@ -1688,7 +1692,7 @@ signin userspace/programs/systools/src/authd.rs userspace/programs/systools/src/
 signin userspace/programs/systools/src/account.rs userspace/programs/systools/src/account/
 signin userspace/programs/systools/src/dmesg.rs userspace/programs/systools/src/elevate.rs
 signin userspace/programs/systools/src/last.rs userspace/programs/systools/src/logger.rs
-signin userspace/programs/systools/src/login.rs userspace/programs/systools/src/prompt.rs
+signin userspace/programs/systools/src/login.rs userspace/programs/sysapi/src/prompt.rs
 signin userspace/programs/systools/src/sessions.rs userspace/programs/systools/src/signin.rs
 signin userspace/programs/systools/src/last/
 slot-switch kernel/radix/src/pcie/ kernel/lib/hw/src/pcie/ kernel/radix/src/fs/disk/mod.rs
@@ -1717,6 +1721,9 @@ spark-oom kernel/mm/ userspace/posix/hog.c userspace/spark/tests/services/hog.to
 spark-stop userspace/spark/tests/services/stop/ userspace/spark/src/supervisor.rs userspace/spark/src/supervisor/watch.rs userspace/programs/systools/src/service.rs
 sqlite kernel/fs/block/ kernel/fs/btrfs/ ports/sqlite/ userspace/programs/sqlite-test/
 ssh kernel/net/ ports/openssh/ userspace/posix/sshtest.c
+ssh-agent ports/openssh/ userspace/programs/ssh-agent/ userspace/programs/sshd/
+ssh-agent userspace/programs/systools/src/authd/ userspace/programs/systools/src/keyring.rs
+ssh-agent userspace/programs/systools/src/keyring/ userspace/programs/accounts/src/forwarding.rs
 ssh-keyring ports/openssh/ userspace/programs/systools/src/authd.rs
 ssh-keyring userspace/programs/systools/src/authd/ userspace/programs/systools/src/keyring.rs
 ssh-keyring userspace/programs/systools/src/ssh_askpass.rs
@@ -1773,6 +1780,10 @@ timers userspace/defaults/spark/services/timerd.toml userspace/programs/systools
 timers userspace/spark/src/ userspace/programs/systools/src/servicefiles.rs
 tlb kernel/arch/ kernel/mm/
 tls kernel/net/ ports/ca-certificates/ userspace/programs/tls-test/
+tpm boot/measured/ boot/stub/ boot/efiapi/ kernel/drivers/tpm/ kernel/lib/acpi/src/tpm2.rs kernel/radix/src/tpm.rs
+tpm kernel/radix/src/fs/tpm.rs userspace/spark/src/tpm.rs userspace/programs/tpm2/ userspace/programs/systools/src/tpm.rs
+tpm-secrets userspace/programs/systools/src/secret_files.rs userspace/programs/systools/src/tpm/secrets.rs userspace/spark/src/views.rs userspace/defaults/spark/services/secrets.toml
+tpm-crb kernel/drivers/tpm/ kernel/lib/acpi/src/tpm2.rs kernel/radix/src/tpm.rs boot/efiapi/src/tcg2.rs
 troubleshoot userspace/defaults/spark/services/sysupdate.toml userspace/programs/systools/src/changes.rs
 troubleshoot userspace/programs/systools/src/sysupdate/ userspace/programs/systools/src/troubleshoot.rs
 troubleshoot userspace/programs/systools/src/troubleshoot/ userspace/troubleshoot/
@@ -1782,7 +1793,7 @@ tune userspace/defaults/spark/services/tune.toml userspace/programs/manifest/src
 tune userspace/programs/systools/src/sign_in_notices.rs userspace/programs/systools/src/tune.rs
 tune userspace/spark/src/supervisor.rs userspace/tune/
 tune-battery kernel/radix/src/settings.rs kernel/radix/src/usb/unused.rs kernel/drivers/xhci/ kernel/radix/src/acpi/devices.rs kernel/radix/src/fs/device_changes.rs
-tune-battery userspace/programs/systools/src/tune.rs userspace/programs/systools/src/tune/ userspace/programs/systools/src/power_usage.rs userspace/programs/systools/src/device_changes.rs userspace/programs/supplies/
+tune-battery userspace/programs/systools/src/tune.rs userspace/programs/systools/src/tune/ userspace/programs/systools/src/power_usage.rs userspace/programs/sysapi/src/device_changes.rs userspace/programs/supplies/
 tune-battery userspace/tune/ userspace/defaults/spark/services/tune.toml userspace/defaults/spark/services/tune-battery.toml
 uefi-cdrom image/grub/grub.cfg.in kernel/arch/ kernel/fs/iso9660/ kernel/hal/ kernel/lib/acpi/
 uefi-cdrom kernel/lib/bootinfo/ kernel/lib/uacpi/ tools/xtask/src/grub.rs
@@ -1905,7 +1916,7 @@ usb-devices userspace/programs/systools/src/lsusb.rs
 usb-ehci kernel/drivers/usb/ kernel/drivers/usbhc/ kernel/drivers/xhci/ ports/usbids/
 usb-ehci userspace/programs/systools/src/lsusb.rs
 usb-ethernet kernel/drivers/nic/ kernel/drivers/usb/ kernel/drivers/usbhc/ kernel/drivers/xhci/
-usb-ethernet kernel/net/ userspace/posix/nics.c userspace/programs/systools/src/dhcp.rs
+usb-ethernet kernel/net/ userspace/posix/nics.c userspace/programs/netproto/src/dhcp.rs
 usb-ethernet userspace/programs/systools/src/dhcp6.rs userspace/programs/systools/src/netd.rs
 usb-ethernet userspace/spark/tests/services/dhcp/
 usb-input kernel/drivers/usb/ kernel/drivers/usbhc/ kernel/drivers/xhci/ kernel/lib/hid/
@@ -1930,3 +1941,37 @@ volumes userspace/posix/volumetest.c userspace/programs/systools/src/nvme.rs
 volumes userspace/programs/systools/src/volumed.rs
 watchdog kernel/drivers/watchdog/ userspace/programs/systools/src/watchdog.rs
 watchdog-tco kernel/drivers/watchdog/ userspace/programs/systools/src/watchdog.rs
+encrypted-root userspace/programs/unlock-root/ userspace/programs/root-encryption/ userspace/programs/luks/
+encrypted-root userspace/programs/systools/src/encrypt.rs userspace/programs/systools/src/encrypt/
+encrypted-root userspace/programs/installer/ userspace/spark/src/encrypted.rs userspace/programs/tpm2/
+encrypted-root userspace/programs/systools/src/sysupdate.rs userspace/programs/systools/src/sysupdate/
+encrypted-writers kernel/fs/block/ kernel/fs/crypt/ kernel/radix/src/fs/disk/queue.rs
+encrypted-writers kernel/radix/src/fs/disk/unlocked.rs userspace/posix/diskwrite.c
+encrypt-in-place userspace/programs/unlock-root/ userspace/programs/root-encryption/ userspace/programs/luks/
+encrypt-in-place userspace/programs/systools/src/encrypt.rs userspace/programs/systools/src/encrypt/
+encrypt-in-place kernel/fs/crypt/ userspace/spark/src/encrypted.rs
+encrypted-mirror userspace/programs/unlock-root/ userspace/programs/root-encryption/ userspace/programs/luks/
+encrypted-mirror userspace/programs/installer/ userspace/spark/src/encrypted.rs
+encrypted-mirror-second userspace/programs/unlock-root/ userspace/programs/root-encryption/ userspace/programs/luks/
+encrypted-mirror-second userspace/programs/installer/ userspace/spark/src/encrypted.rs
+encrypted-rescue userspace/programs/unlock-root/ userspace/programs/root-encryption/ userspace/programs/luks/
+encrypted-rescue userspace/programs/systools/src/rescue.rs userspace/programs/installer/
+admin-storage userspace/programs/systools/src/encrypt.rs userspace/programs/systools/src/encrypt/
+key-server userspace/programs/key-server/ userspace/programs/systools/src/key_server.rs userspace/programs/systools/src/key_server/
+key-server userspace/programs/systools/src/encrypt/key_servers.rs userspace/programs/unlock-root/src/network.rs userspace/programs/netproto/
+security-keys kernel/drivers/usb/ kernel/drivers/xhci/ kernel/radix/src/usb/ kernel/radix/src/fs/usb_packets.rs
+security-keys userspace/programs/security-key/ userspace/programs/smart-card/ userspace/programs/virtual-key/
+security-keys userspace/programs/keysd/ userspace/programs/accounts/ userspace/programs/systools/src/authd.rs
+security-keys userspace/programs/systools/src/authd/ userspace/programs/systools/src/account.rs
+security-keys userspace/programs/systools/src/account/ userspace/programs/systools/src/elevate.rs
+security-keys userspace/programs/systools/src/login.rs userspace/programs/consoled/
+security-keys userspace/posix/pkcs11/ userspace/posix/pkcs11test.c
+session-key userspace/programs/security-key/ userspace/programs/virtual-key/ userspace/programs/keysd/
+session-key userspace/programs/sessiond/ userspace/programs/session-screens/ userspace/programs/accounts/
+session-key userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/ userspace/programs/systools/src/elevate.rs
+session-key tools/xtask/src/security_key.rs tools/xtask/src/security_key/ tools/xtask/src/usbredir.rs
+security-keys tools/xtask/src/security_key.rs tools/xtask/src/security_key/ tools/xtask/src/usbredir.rs
+encrypted-key userspace/programs/security-key/ userspace/programs/virtual-key/ userspace/programs/unlock-root/
+encrypted-key userspace/programs/root-encryption/ userspace/programs/keysd/ userspace/programs/systools/src/encrypt.rs
+encrypted-key userspace/programs/systools/src/encrypt/ tools/xtask/src/security_key.rs
+encrypted-key tools/xtask/src/security_key/ tools/xtask/src/usbredir.rs

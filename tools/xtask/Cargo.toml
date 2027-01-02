@@ -35,6 +35,9 @@ radix-thunks = { path = "../../kernel/lib/thunks" }
 # BitLocker volumes encrypted as Windows encrypts them, for the bitlocker
 # boot test (ADR 0240).
 radix-bitlocker = { path = "../../kernel/fs/bitlocker", features = ["make"] }
+# AES-XTS, to decrypt a Dukovo root on the host for btrfs check, in the
+# encrypt-in-place boot test (ADR 0982).
+radix-crypt = { path = "../../kernel/fs/crypt" }
 # The Dukovo root's Btrfs, made and written by the kernel's own Btrfs
 # crate through the disk engine, as mkfs-btrfs makes one (ADR 0304).
 disk = { path = "../../userspace/programs/disk", features = ["btrfs"] }
@@ -50,6 +53,9 @@ font-index = { path = "../../userspace/programs/font-index" }
 function-names = { path = "../../userspace/programs/function-names" }
 # The account files and Argon2id hashes, for `ob image --user` (ADR 0218).
 accounts = { path = "../../userspace/programs/accounts", features = ["hash"] }
+# The security key and smart card in software, which the security keys'
+# boot tests plug into QEMU.
+virtual-key = { path = "../../userspace/programs/virtual-key" }
 # The settings of service files and the fields and permissions of
 # bundle manifests, which `ob docs --check` compares with service.toml(5)
 # and manifest.json(5).

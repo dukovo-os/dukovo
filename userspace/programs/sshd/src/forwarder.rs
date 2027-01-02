@@ -10,12 +10,15 @@
 //! passes the bytes of each, as the person's own programs would. What
 //! goes wrong goes to its standard error, which sshd logs. It ends when
 //! sshd closes its input, as the connection ends, and every connection
-//! it holds ends with it.
+//! it holds ends with it. For a client that forwards its SSH agent it
+//! listens on a socket in the person's runtime folder, mode 0600, and
+//! passes each connection there to sshd.
 
 use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::os::fd::OwnedFd;
+use std::os::unix::fs::PermissionsExt;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -23,10 +26,9 @@ use std::time::Duration;
 
 use accounts::forwarding::{Frame, Frames, PAYLOAD_MAX, QUEUE_MAX};
 use sysapi::fd::{self, Standard};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::unix::pipe;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpStream, UnixListener, UnixStream};
 use tokio::sync::{Notify, mpsc};
 use tokio::task::AbortHandle;
 
@@ -51,6 +53,8 @@ enum Event {
     Connected { stream: u32, made: Result<TcpStream, String> },
     /// A port listened on took a connection.
     Accepted { listen: u32, socket: TcpStream, peer: SocketAddr },
+    /// The socket for the client's agent took a connection.
+    Agent { listen: u32, socket: UnixStream },
     /// One way of a stream is done: reading met the end, or writing was
     /// shut down.
     HalfDone { stream: u32 },
@@ -142,6 +146,8 @@ struct Forwarder {
     listens: HashMap<u32, Vec<AbortHandle>>,
     /// The number the next connection taken gets: odd.
     next: u32,
+    /// The socket for the client's agent, once it listens.
+    agent: Option<String>,
 }
 
 /// `sshd --forward`: serves sshd's frames on standard input.
@@ -182,23 +188,38 @@ async fn serve(input: OwnedFd, output: OwnedFd) -> Result<(), String> {
     let (events, mut heard) = mpsc::unbounded_channel();
     tokio::spawn(write_frames(output, frames, events.clone()));
     tokio::spawn(read_frames(input, events.clone()));
-    let mut forwarder =
-        Forwarder { out, events, streams: HashMap::new(), listens: HashMap::new(), next: 1 };
-    while let Some(event) = heard.recv().await {
-        match event {
-            Event::Frame(frame) => forwarder.frame(frame),
-            Event::Ended(None) => return Ok(()),
-            Event::Ended(Some(why)) => return Err(why),
-            Event::Connected { stream, made } => forwarder.connected(stream, made),
-            Event::Accepted { listen, socket, peer } => forwarder.accepted(listen, socket, peer),
-            Event::HalfDone { stream } => forwarder.half_done(stream),
-            Event::Broken { stream } => forwarder.close(stream),
-        }
+    let mut forwarder = Forwarder {
+        out,
+        events,
+        streams: HashMap::new(),
+        listens: HashMap::new(),
+        next: 1,
+        agent: None,
+    };
+    let ended = forwarder.hear(&mut heard).await;
+    if let Some(socket) = &forwarder.agent {
+        // The runtime folder goes with the person's last session anyway.
+        let _ = std::fs::remove_file(socket);
     }
-    Ok(())
+    ended
 }
-
 impl Forwarder {
+    async fn hear(&mut self, heard: &mut mpsc::UnboundedReceiver<Event>) -> Result<(), String> {
+        while let Some(event) = heard.recv().await {
+            match event {
+                Event::Frame(frame) => self.frame(frame),
+                Event::Ended(None) => return Ok(()),
+                Event::Ended(Some(why)) => return Err(why),
+                Event::Connected { stream, made } => self.connected(stream, made),
+                Event::Accepted { listen, socket, peer } => self.accepted(listen, socket, peer),
+                Event::Agent { listen, socket } => self.agent_accepted(listen, socket),
+                Event::HalfDone { stream } => self.half_done(stream),
+                Event::Broken { stream } => self.close(stream),
+            }
+        }
+        Ok(())
+    }
+
     fn send(&self, frame: &Frame) {
         send(&self.out, frame);
     }
@@ -237,7 +258,12 @@ impl Forwarder {
                     open.room.give(bytes);
                 }
             }
+            Frame::ListenAgent { listen } => match self.listen_agent(listen) {
+                Ok(path) => self.send(&Frame::AgentListening { listen, path }),
+                Err(why) => self.send(&Frame::Failed { id: listen, why }),
+            },
             Frame::Connected { .. }
+            | Frame::AgentListening { .. }
             | Frame::Failed { .. }
             | Frame::Listening { .. }
             | Frame::Accepted { .. } => eprintln!("sshd sent a frame of the forwarder's own"),
@@ -280,7 +306,8 @@ impl Forwarder {
         }
         match made {
             Ok(socket) => {
-                self.open(stream, socket);
+                let (read, write) = socket.into_split();
+                self.open(stream, read, write);
                 self.send(&Frame::Connected { stream });
             }
             Err(why) => {
@@ -337,20 +364,61 @@ impl Forwarder {
         if !self.listens.contains_key(&listen) || self.streams.len() >= STREAMS_MAX {
             return;
         }
+        let (read, write) = socket.into_split();
+        let stream = self.number();
+        self.open(stream, read, write);
+        let address = peer.ip().to_canonical().to_string();
+        self.send(&Frame::Accepted { listen, stream, address, port: peer.port() });
+    }
+
+    /// A number for a connection taken.
+    fn number(&mut self) -> u32 {
         let mut stream = self.next;
         while self.streams.contains_key(&stream) {
             stream = stream.wrapping_add(2);
         }
         self.next = stream.wrapping_add(2);
-        self.open(stream, socket);
-        let address = peer.ip().to_canonical().to_string();
-        self.send(&Frame::Accepted { listen, stream, address, port: peer.port() });
+        stream
     }
 
-    /// Passes the bytes of stream `stream`, on `socket`: none are read
-    /// until sshd gives room.
-    fn open(&mut self, stream: u32, socket: TcpStream) {
+    /// Listens for the client's agent on a socket of this process's own in
+    /// the person's runtime folder, which authd(8) made theirs alone.
+    fn listen_agent(&mut self, listen: u32) -> Result<String, String> {
+        if !listen.is_multiple_of(2) || self.agent.is_some() {
+            return Err(format!("listen {listen} is not one sshd may ask for"));
+        }
+        let folder = std::env::var("XDG_RUNTIME_DIR")
+            .map_err(|_| "cannot forward the agent: no runtime folder".to_string())?;
+        let path = format!("{folder}/ssh-agent.{}", std::process::id());
+        let cannot = |err: io::Error| format!("cannot listen at {path}: {err}");
+        // One that a process of this number left before a restart.
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).map_err(cannot)?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).map_err(cannot)?;
+        let task = tokio::spawn(accept_agent(listener, listen, self.events.clone()));
+        self.listens.insert(listen, vec![task.abort_handle()]);
+        self.agent = Some(path.clone());
+        Ok(path)
+    }
+
+    fn agent_accepted(&mut self, listen: u32, socket: UnixStream) {
+        if !self.listens.contains_key(&listen) || self.streams.len() >= STREAMS_MAX {
+            return;
+        }
         let (read, write) = socket.into_split();
+        let stream = self.number();
+        self.open(stream, read, write);
+        self.send(&Frame::Accepted { listen, stream, address: String::new(), port: 0 });
+    }
+
+    /// Passes the bytes of stream `stream`, read from `read` and written to
+    /// `write`: none are read until sshd gives room.
+    fn open(
+        &mut self,
+        stream: u32,
+        read: impl AsyncRead + Unpin + Send + 'static,
+        write: impl AsyncWrite + Unpin + Send + 'static,
+    ) {
         let room = Arc::new(Room::default());
         let queued = Arc::new(AtomicUsize::new(0));
         let (writes, to_write) = mpsc::unbounded_channel();
@@ -448,10 +516,29 @@ async fn accept(listener: TcpListener, listen: u32, events: mpsc::UnboundedSende
     }
 }
 
+/// Takes the connections that come to the agent's socket.
+async fn accept_agent(listener: UnixListener, listen: u32, events: mpsc::UnboundedSender<Event>) {
+    loop {
+        match listener.accept().await {
+            Ok((socket, _)) => {
+                if events.send(Event::Agent { listen, socket }).is_err() {
+                    return;
+                }
+            }
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted
+                ) => {}
+            Err(_) => tokio::time::sleep(ACCEPT_PAUSE).await,
+        }
+    }
+}
+
 /// Reads what comes on a stream's connection, as sshd gives room for it,
 /// and sends it on.
 async fn read_from(
-    mut socket: OwnedReadHalf,
+    mut socket: impl AsyncRead + Unpin,
     stream: u32,
     room: Arc<Room>,
     out: Out,
@@ -483,7 +570,7 @@ async fn read_from(
 /// room for as much again; at its end, or when sshd closed the stream
 /// and all it sent is written, shuts the connection's sending down.
 async fn write_to(
-    mut socket: OwnedWriteHalf,
+    mut socket: impl AsyncWrite + Unpin,
     stream: u32,
     mut writes: mpsc::UnboundedReceiver<Write>,
     queued: Arc<AtomicUsize>,

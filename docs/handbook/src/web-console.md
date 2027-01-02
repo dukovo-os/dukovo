@@ -3171,6 +3171,13 @@ account has no console right, the dialog says **This is the only way NAME signs
 in: after this it cannot sign in at all.** and asks for the account's name,
 typed.
 
+**Security keys and cards** lists the security keys and smart cards that stand in
+for the password at the computer itself ([Users](users.md#signing-in-with-a-security-key)),
+each with its name, what it does, **signs in and unlocks the screen**, **elevates**
+or both, when it was added and when it was last used. **Remove…** asks first;
+the password goes on working. A key is added only at the computer, where it is
+plugged in and touched: your own account shows the command.
+
 **API tokens** lists each token with what it may do, in words, **Everything
 NAME can do** or **Snapshots: read**, and when it runs out, with **Revoke**. It
 asks first, **Whatever uses it stops working.** A token can never do more than
@@ -3358,6 +3365,8 @@ What is different from another person's account:
 - **SSH keys** are your own `~/.ssh/authorized_keys`: **Add a key…** and
   **Remove**, as for any account. The key that is your only way in asks for your
   name typed.
+- **Security keys and cards** are those that you sign in with at the computer
+  itself. **Remove…** takes one away if you lost it.
 
 ### On a phone
 

@@ -12,6 +12,7 @@
 //! files the ports put there (ADR 0069) and the programs on Rust's
 //! standard library of userspace/programs (ADR 0070).
 
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt as _;
@@ -60,9 +61,26 @@ pub const STARTUP_PATH: &str = "/boot/startup";
 /// installed system's root and runs everything else from it.
 pub const STARTUP_PROGRAM: &str = "system/commands/spark";
 
+/// What the startup archive holds, of the boot archive's files: Spark,
+/// [`UNLOCK_ROOT`], and the font its screen writes in, which is on the disk
+/// still locked.
+const STARTUP_FILES: &[&str] = &[
+    STARTUP_PROGRAM,
+    "system/commands/unlock-root",
+    "system/resources/fonts/noto-sans/NotoSans-Regular.ttf",
+];
+
+/// The package of unlock-root(8), which opens the disks of an encrypted
+/// root before Spark mounts it (ADR 0978).
+const UNLOCK_ROOT: &str = "unlock-root";
+
+/// The Cargo profile a release builds [`UNLOCK_ROOT`] with
+/// (userspace/programs/Cargo.toml): for size, as [`SPARK_PROFILE`] is.
+const STARTUP_PROFILE: &str = "startup";
+
 /// The Cargo profile a release builds Spark with (userspace/Cargo.toml):
-/// for size, so that the startup archive, Spark alone, keeps inside its
-/// budget (ADR 0427).
+/// for size, so that the startup archive, which stays in memory, keeps
+/// inside its budget (ADR 0427).
 const SPARK_PROFILE: &str = "spark";
 
 /// What the boot archive holds: each program's path in it, and its
@@ -153,7 +171,8 @@ pub const CERTIFICATES: &str = "/system/resources/certificates/ca-certificates.c
 pub const ARCHIVE_HIDDEN: (&str, &str) = ("system/.hidden", "bin\nlib\nshare\n");
 
 /// The programs on Rust's standard library that the boot archive holds:
-/// each one's path in it, and its package in userspace/programs.
+/// each one's path in it, and its package in userspace/programs, whose
+/// program has the package's name.
 pub const STD_ARCHIVE: &[(&str, &str)] = &[
     ("system/commands/actions", "actions"),
     ("system/commands/actionsd", "actionsd"),
@@ -170,6 +189,7 @@ pub const STD_ARCHIVE: &[(&str, &str)] = &[
     ("system/commands/findd", "findd"),
     ("system/commands/help", "help"),
     ("system/commands/inputd", "inputd"),
+    ("system/commands/keysd", "keysd"),
     ("system/commands/linuxd", "linuxd"),
     ("system/commands/monitor", "monitor"),
     ("system/commands/nfs", "nfs"),
@@ -184,9 +204,11 @@ pub const STD_ARCHIVE: &[(&str, &str)] = &[
     ("system/commands/smb", "smb"),
     ("system/commands/smbd", "smbd"),
     ("system/commands/sshd", "sshd"),
+    ("system/commands/ssh-agent-keyring", "ssh-agent"),
     ("system/commands/systools", "systools"),
     ("system/commands/terminal", "terminal"),
     ("system/commands/text-editor", "text-editor"),
+    ("system/commands/unlock-root", "unlock-root"),
     ("system/commands/web-picture", "web-picture"),
     ("system/commands/windowd", "windowd"),
     ("system/tests/posix/code-test", "code-test"),
@@ -267,6 +289,7 @@ pub const STD_LINKS: &[(&str, &str)] = &[
     ("system/commands/efibootmgr", "systools"),
     ("system/commands/eject", "systools"),
     ("system/commands/elevate", "systools"),
+    ("system/commands/encrypt", "systools"),
     ("system/commands/feature", "systools"),
     ("system/commands/findmnt", "systools"),
     ("system/commands/firewall", "systools"),
@@ -297,6 +320,7 @@ pub const STD_LINKS: &[(&str, &str)] = &[
     ("system/commands/iostat", "systools"),
     ("system/commands/ip", "systools"),
     ("system/commands/journalctl", "systools"),
+    ("system/commands/key-server", "systools"),
     ("system/commands/kdestroy", "systools"),
     ("system/commands/keymap", "systools"),
     ("system/commands/keyring", "systools"),
@@ -374,6 +398,7 @@ pub const STD_LINKS: &[(&str, &str)] = &[
     ("system/commands/scrub", "systools"),
     ("system/commands/search", "systools"),
     ("system/commands/secureboot", "systools"),
+    ("system/commands/security-key", "systools"),
     ("system/commands/sensors", "systools"),
     ("system/commands/sendmail", "systools"),
     ("system/commands/serial", "systools"),
@@ -401,6 +426,7 @@ pub const STD_LINKS: &[(&str, &str)] = &[
     ("system/commands/timedatectl", "systools"),
     ("system/commands/timerd", "systools"),
     ("system/commands/top", "systools"),
+    ("system/commands/tpm", "systools"),
     ("system/commands/traceroute", "systools"),
     ("system/commands/traceroute6", "systools"),
     ("system/commands/trash", "systools"),
@@ -579,6 +605,13 @@ pub const TEST_INSTALL_DIR: &str = "system/tests/install";
 /// they go.
 pub const POSIX_SOURCES: &str = "userspace/posix";
 pub const POSIX_DIR: &str = "system/tests/posix";
+/// The C test programs that load a library with dlopen, which only a
+/// dynamically linked program can.
+const POSIX_DYNAMIC: &[&str] = &["pkcs11test"];
+/// The sources of the PKCS #11 module for smart cards (dukovo-pkcs11(7)),
+/// and where it is installed.
+const PKCS11_SOURCES: &str = "userspace/posix/pkcs11";
+const PKCS11_MODULE: &str = "system/libraries/pkcs11/dukovo-cards.so";
 
 /// The user programs, built: the test image, the boot archive and the
 /// startup archive.
@@ -870,9 +903,12 @@ pub const HOST_TESTED: &[&str] = &[
     "input",
     "inputd",
     "kerberos",
+    "key-server",
     "keymap",
+    "keysd",
     "launchers",
     "linuxd",
+    "luks",
     "manifest",
     "mcp",
     "monitor",
@@ -885,10 +921,12 @@ pub const HOST_TESTED: &[&str] = &[
     "processes",
     "reading",
     "remote-files",
+    "root-encryption",
     "screen-check",
     "screen-colors",
     "screen-loan",
     "sdk-index",
+    "security-key",
     "session-screens",
     "sessiond",
     "settings",
@@ -896,9 +934,11 @@ pub const HOST_TESTED: &[&str] = &[
     "sftp",
     "sign-in-window",
     "slots",
+    "smart-card",
     "smb",
     "smbd",
     "spark-api",
+    "ssh-agent",
     "supplies",
     "sysapi",
     "system-release",
@@ -908,10 +948,12 @@ pub const HOST_TESTED: &[&str] = &[
     "text-checks",
     "text-editor",
     "touchpad",
+    "tpm2",
     "trace-model",
     "trace-told",
     "tuf",
     "uninstall",
+    "unlock-root",
     "web-picture",
     "window-frame",
     "window-parts",
@@ -1182,6 +1224,7 @@ pub fn build_for(ctx: &Ctx, profile: Profile, whom: For) -> Result<Programs> {
     install_headers(ctx)?;
     let ports = ports::build_all(ctx, &[])?;
     let mut files = build_posix(ctx, &ports.toolchain)?;
+    files.push(build_pkcs11(ctx, &ports.toolchain)?);
     install_tree(ctx, DEFAULTS, DEFAULTS_DIR, &[], &mut files)?;
     install_tree(ctx, EARLIER, EARLIER_DIR, &[], &mut files)?;
     install_tree(ctx, FEATURES, FEATURES_DIR, &[], &mut files)?;
@@ -1328,7 +1371,7 @@ pub fn build_for(ctx: &Ctx, profile: Profile, whom: For) -> Result<Programs> {
         archive.len() / 1024
     ));
     let startup = ctx.out.join("sysroot").join(STARTUP_PATH.trim_start_matches('/'));
-    let archive = write_startup_archive(&spark, epoch)?;
+    let archive = write_startup_archive(&files, epoch)?;
     std::fs::write(&startup, &archive).context(|| format!("writing {}", startup.display()))?;
     step(&format!(
         "Startup archive written to {} ({} KiB)",
@@ -1713,11 +1756,13 @@ pub const LAB_FEATURE: &str = "systools/lab";
 /// The arguments, after `build` and the manifest, of the Cargo command that
 /// builds the programs of [`STD_ARCHIVE`]: each one's package, the lab
 /// feature when `lab` is true ([`LAB_FEATURE`]), and `--release` for a
-/// release.
+/// release, which builds [`UNLOCK_ROOT`] by itself ([`STARTUP_PROFILE`]).
 fn std_build_args(profile: Profile, lab: bool) -> Vec<&'static str> {
     let mut args = Vec::new();
     for (_, package) in STD_ARCHIVE {
-        args.extend(["-p", package]);
+        if profile == Profile::Debug || *package != UNLOCK_ROOT {
+            args.extend(["-p", package]);
+        }
     }
     if lab {
         args.extend(["--features", LAB_FEATURE]);
@@ -1744,11 +1789,22 @@ fn build_std(
     let mut cmd = std_cargo(ctx, "build", toolchain)?;
     cmd.args(std_build_args(profile, lab));
     process::run(ctx, &mut cmd)?;
+    if profile == Profile::Release {
+        let mut cmd = std_cargo(ctx, "build", toolchain)?;
+        cmd.args(["-p", UNLOCK_ROOT, "--profile", STARTUP_PROFILE]);
+        process::run(ctx, &mut cmd)?;
+    }
     // `cargo tree` knows no `--release`, which changes nothing it lists.
     check_patched(ctx, toolchain, &std_build_args(Profile::Debug, lab))?;
-    let built = ctx.target.join("programs").join(STD_TARGET_NAME).join(profile.dir());
+    let programs = ctx.target.join("programs").join(STD_TARGET_NAME);
     let mut files = Vec::new();
+    let usual = programs.join(profile.dir());
+    let startup = programs.join(STARTUP_PROFILE);
     for (path, package) in STD_ARCHIVE {
+        let built = match profile {
+            Profile::Release if *package == UNLOCK_ROOT => &startup,
+            _ => &usual,
+        };
         let installed = ctx.out.join("sysroot").join(path);
         // A program that an older build left as a link to another is
         // written as its own file, and not through the link into the
@@ -1761,7 +1817,7 @@ fn build_std(
         files.push((path.to_string(), installed));
     }
     let library = ctx.out.join("sysroot").join(shared_dukui::PATH);
-    process::copy(&built.join(shared_dukui::FILE), &library)?;
+    process::copy(&usual.join(shared_dukui::FILE), &library)?;
     files.push((shared_dukui::PATH.to_string(), library));
     for (path, target) in STD_LINKS {
         let link = ctx.out.join("sysroot").join(path);
@@ -1819,11 +1875,45 @@ fn build_posix(ctx: &Ctx, toolchain: &ports::Toolchain) -> Result<Vec<(String, P
             .arg("-o")
             .arg(&program)
             .arg(&source);
+        if POSIX_DYNAMIC.contains(&name.as_str()) {
+            cmd.arg("-dynamic");
+        }
         process::run(ctx, &mut cmd)?;
         files.push((format!("{POSIX_DIR}/{name}"), program));
     }
     files.extend(build_dynamic(ctx, toolchain)?);
     Ok(files)
+}
+
+/// The `.c` files of the folder `sources`, in the order of their names.
+fn c_sources(sources: &Path) -> Result<Vec<PathBuf>> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(sources)
+        .context(|| format!("reading {}", sources.display()))?
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|path| path.extension().is_some_and(|e| e == "c"))
+        .collect();
+    files.sort();
+    Ok(files)
+}
+
+/// Builds the PKCS #11 module, a shared library that needs the C library
+/// alone and exports `C_GetFunctionList` only, and returns its place in the
+/// boot archive and file.
+fn build_pkcs11(ctx: &Ctx, toolchain: &ports::Toolchain) -> Result<(String, PathBuf)> {
+    let module = ctx.out.join("sysroot").join(PKCS11_MODULE);
+    if let Some(parent) = module.parent() {
+        process::create_dir(parent)?;
+    }
+    step("Building the PKCS #11 module for smart cards");
+    let mut cmd = Command::new(toolchain.cc());
+    cmd.args(["-shared", "-std=c11", "-D_GNU_SOURCE", "-O2", "-g"])
+        .args(["-Wall", "-Wextra", "-Wconversion", "-Werror"])
+        .args(["-fPIC", "-fvisibility=hidden", "-Wl,-soname,dukovo-cards.so"])
+        .arg("-o")
+        .arg(&module)
+        .args(c_sources(&ctx.root.join(PKCS11_SOURCES))?);
+    process::run(ctx, &mut cmd)?;
+    Ok((PKCS11_MODULE.to_string(), module))
 }
 
 /// How many plugins `many.c` is built as, `many0.so` and on: the eight
@@ -2013,30 +2103,49 @@ fn write_archive(
     Ok(archive)
 }
 
-/// The startup archive (ADR 0307): Spark at [`STARTUP_PROGRAM`] and the
-/// directories of [`ARCHIVE_DIRS`], which Spark mounts memory on if no
-/// disk holds the root it is told to mount, dated `epoch` as the boot
-/// archive is. Everything else comes from the installed system's root, so
-/// the archive the boot loader keeps in memory for the machine's whole
-/// life is no bigger than what of Spark is loaded ([`loaded_part`]).
-fn write_startup_archive(spark: &Path, epoch: Option<String>) -> Result<Vec<u8>> {
+/// The startup archive (ADR 0307): what [`STARTUP_FILES`] names of `files`,
+/// the boot archive's, and the directories of [`ARCHIVE_DIRS`], which Spark
+/// mounts memory on if no disk holds the root it is told to mount, dated
+/// `epoch` as the boot archive is. Everything else comes from the installed
+/// system's root, so the archive the boot loader keeps in memory for the
+/// machine's whole life holds of its programs only what is loaded
+/// ([`loaded_part`]), and all but Spark, which the kernel starts from the
+/// archive itself, packed as Rescue's files are (ADR 0939).
+fn write_startup_archive(files: &[(String, PathBuf)], epoch: Option<String>) -> Result<Vec<u8>> {
     let mtime = epoch.and_then(|epoch| epoch.parse().ok()).unwrap_or(0);
-    let program = std::fs::read(spark).context(|| format!("reading {}", spark.display()))?;
-    let program = loaded_part(program)
-        .map_err(|why| crate::Error::new(format!("{}: {why}", spark.display())))?;
-    // Each path, and the program's bytes for the one file.
-    let mut entries: Vec<(&str, Option<&[u8]>)> =
-        ARCHIVE_DIRS.iter().map(|&dir| (dir, None)).collect();
-    entries.extend([("system", None), ("system/commands", None)]);
-    entries.push((STARTUP_PROGRAM, Some(&program)));
+    let mut entries: BTreeMap<Vec<&str>, Option<Vec<u8>>> =
+        ARCHIVE_DIRS.iter().map(|dir| (dir.split('/').collect(), None)).collect();
+    for path in STARTUP_FILES {
+        let (_, file) = files.iter().find(|(held, _)| held == path).ok_or_else(|| {
+            crate::Error::new(format!("the startup archive: no {path} among the system's files"))
+        })?;
+        let mut data = std::fs::read(file).context(|| format!("reading {}", file.display()))?;
+        if path.starts_with("system/commands/") {
+            data = loaded_part(data, *path == STARTUP_PROGRAM)
+                .map_err(|why| crate::Error::new(format!("{}: {why}", file.display())))?;
+        }
+        entries.insert(path.split('/').collect(), Some(data));
+    }
+    let names: Vec<Vec<&str>> = entries.keys().cloned().collect();
+    for name in &names {
+        for end in 1..name.len() {
+            entries.entry(name[..end].to_vec()).or_insert(None);
+        }
+    }
+    let mut writer = radix_bootfs::write::Writer::new();
     // In path order, a directory before what is in it, as the archive's
     // reader wants.
-    entries.sort_by(|a, b| a.0.split('/').cmp(b.0.split('/')));
-    let mut writer = radix_bootfs::write::Writer::new();
-    for (path, data) in entries {
+    for (name, data) in &entries {
+        let path = name.join("/");
+        let mode = if path.starts_with("system/resources/") { 0o644 } else { 0o755 };
         let written = match data {
-            Some(data) => writer.file(path, 0o755, mtime, data),
-            None => writer.directory(path, 0o755, mtime),
+            Some(data) if path == STARTUP_PROGRAM => writer.file(&path, mode, mtime, data),
+            Some(data) => {
+                let packed = system_release::rescue::packed(data)
+                    .map_err(|why| crate::Error::new(format!("packing /{path}: {why}")))?;
+                writer.packed(&path, mode, mtime, &packed)
+            }
+            None => writer.directory(&path, 0o755, mtime),
         };
         written.map_err(|err| crate::Error::new(format!("the startup archive: {path}: {err}")))?;
     }
@@ -2049,21 +2158,38 @@ fn write_startup_archive(spark: &Path, epoch: Option<String>) -> Result<Vec<u8>>
 /// names reads them in `/system/commands/spark` on the system's root, which
 /// keeps them.
 ///
+/// The kernel loads the `first` program itself, and reads the others as
+/// `exec` does, which takes what the first may not have: thread-local
+/// storage, which Rust's library and the C library set up. None may name an
+/// interpreter, as the archive holds no dynamic linker.
+///
 /// # Errors
 ///
 /// If the kernel would not take `elf`, whole or cut.
-fn loaded_part(mut elf: Vec<u8>) -> std::result::Result<Vec<u8>, String> {
+fn loaded_part(mut elf: Vec<u8>, first: bool) -> std::result::Result<Vec<u8>, String> {
     /// Where a 64-bit ELF file's header has `e_shoff`, and the two bytes
     /// each of `e_shentsize`, `e_shnum` and `e_shstrndx`.
     const SECTIONS_AT: std::ops::Range<usize> = 0x28..0x30;
     const SECTIONS_NUMBERS: std::ops::Range<usize> = 0x3a..0x40;
-    let refused = |err| format!("not a program the kernel starts: {err}");
-    let image = radix_elf::read(&elf).map_err(refused)?;
+    let image_of = |elf: &[u8]| {
+        let image = if first {
+            radix_elf::read(elf)
+        } else {
+            radix_elf::read_program(elf, elf.len() as u64).and_then(|program| {
+                match program.interpreter {
+                    Some(_) => Err(radix_elf::ElfError::Dynamic),
+                    None => Ok(program.image),
+                }
+            })
+        };
+        image.map_err(|err| format!("not a program the kernel starts: {err}"))
+    };
+    let image = image_of(&elf)?;
     let end = image.segments().map(|segment| segment.offset + segment.filesz).max();
     elf.truncate(usize::try_from(end.unwrap_or(0)).unwrap_or(usize::MAX));
     elf[SECTIONS_AT].fill(0);
     elf[SECTIONS_NUMBERS].fill(0);
-    radix_elf::read(&elf).map_err(refused)?;
+    image_of(&elf)?;
     Ok(elf)
 }
 
@@ -2216,6 +2342,36 @@ mod tests {
         std::fs::create_dir_all(program.parent().unwrap()).unwrap();
         std::fs::write(&program, "program").unwrap();
         program
+    }
+
+    /// The module's tests are C (pkcs11/tests/unit.c): the host's compiler
+    /// builds them with the sanitizers, and they run against a keysd of
+    /// their own.
+    #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "Dukovo's Clang has no sanitizers")]
+    fn the_pkcs11_module_passes_its_own_tests() {
+        let cc = process::find_program("cc").expect("a C compiler of the host");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let sources = root.join(PKCS11_SOURCES);
+        let folder = std::env::temp_dir().join(format!("ob-pkcs11-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let built = Command::new(cc)
+            .args(["-std=c11", "-D_GNU_SOURCE", "-O1", "-g", "-Wall", "-Wextra", "-Werror"])
+            .args(["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-pthread"])
+            // A short name in the folder it runs in: a socket's path has room
+            // for 107 bytes.
+            .arg("-DKEYSD_SOCKET=\"unit.sock\"")
+            .args(c_sources(&sources).unwrap())
+            .arg(sources.join("tests/unit.c"))
+            .arg("-o")
+            .arg(folder.join("unit"))
+            .status()
+            .unwrap();
+        assert!(built.success(), "unit.c does not build");
+        let ran = Command::new(folder.join("unit")).current_dir(&folder).output().unwrap();
+        let _ = std::fs::remove_dir_all(&folder);
+        let said = String::from_utf8_lossy(&ran.stdout);
+        assert!(ran.status.success(), "{said}{}", String::from_utf8_lossy(&ran.stderr));
     }
 
     #[test]
@@ -2427,7 +2583,33 @@ mod tests {
             let release = std_build_args(Profile::Release, lab);
             assert!(!debug.contains(&"--release"), "{debug:?}");
             assert_eq!(release.last(), Some(&"--release"), "{release:?}");
-            assert_eq!(release[..release.len() - 1], debug[..], "{lab}");
+            // Built by itself, for size.
+            let at = debug.iter().position(|a| *a == UNLOCK_ROOT).expect("unlock-root is built");
+            let others = [&debug[..at - 1], &debug[at + 1..]].concat();
+            assert_eq!(release[..release.len() - 1], others, "{lab}");
+        }
+    }
+
+    /// A wrong name is found only once the kernel and the ports are built.
+    #[test]
+    fn every_program_of_the_boot_archive_is_a_package_whose_program_has_its_name() {
+        let programs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../userspace/programs");
+        let manifest = |folder: &str| -> toml::Value {
+            toml::from_str(&std::fs::read_to_string(programs.join(folder)).unwrap()).unwrap()
+        };
+        let workspace = manifest("Cargo.toml");
+        let mut built = Vec::new();
+        for member in workspace["workspace"]["members"].as_array().unwrap() {
+            let package = manifest(&format!("{}/Cargo.toml", member.as_str().unwrap()));
+            let name = package["package"]["name"].as_str().unwrap().to_string();
+            let bins = package.get("bin").and_then(toml::Value::as_array);
+            // Without a `[[bin]]`, the program has the package's name.
+            if bins.is_none_or(|bins| bins.iter().any(|bin| bin["name"].as_str() == Some(&name))) {
+                built.push(name);
+            }
+        }
+        for (path, package) in STD_ARCHIVE {
+            assert!(built.iter().any(|name| name == package), "{path}: no program {package}");
         }
     }
 
@@ -2927,7 +3109,15 @@ mod tests {
     /// and then what a linker puts at the end: the names and the headers of
     /// the sections, which nothing loads.
     fn program_with_names(text: &[u8]) -> (Vec<u8>, usize) {
-        const HEADERS: u64 = 64 + 56;
+        /// `PT_NULL`, which nobody reads.
+        const UNUSED: u32 = 0;
+        program_with_a_header(text, UNUSED)
+    }
+
+    /// The same, with a second program header of the type `kind` that
+    /// covers `text`.
+    fn program_with_a_header(text: &[u8], kind: u32) -> (Vec<u8>, usize) {
+        const HEADERS: u64 = 64 + 2 * 56;
         const LINKED_AT: u64 = 0x40_0000;
         let loaded = HEADERS + text.len() as u64;
         let mut elf = b"\x7fELF\x02\x01\x01".to_vec();
@@ -2939,12 +3129,18 @@ mod tests {
         }
         // No flags; the sizes and numbers of the headers.
         elf.extend([0; 4]);
-        for number in [64_u16, 56, 1, 64, 5, 4] {
+        for number in [64_u16, 56, 2, 64, 5, 4] {
             elf.extend(number.to_le_bytes());
         }
         // A segment to load, which can be read and run.
         elf.extend([1, 0, 0, 0, 5, 0, 0, 0]);
         for number in [0, LINKED_AT, LINKED_AT, loaded, loaded, 0x1000] {
+            elf.extend(number.to_le_bytes());
+        }
+        elf.extend(kind.to_le_bytes());
+        elf.extend([4, 0, 0, 0]);
+        let (at, size) = (LINKED_AT + HEADERS, text.len() as u64);
+        for number in [HEADERS, at, at, size, size, 8] {
             elf.extend(number.to_le_bytes());
         }
         elf.extend(text);
@@ -2955,7 +3151,7 @@ mod tests {
     #[test]
     fn a_program_in_the_startup_archive_is_what_its_segments_load() {
         let (elf, loaded) = program_with_names(b"the spark program");
-        let cut = loaded_part(elf.clone()).unwrap();
+        let cut = loaded_part(elf.clone(), true).unwrap();
         assert_eq!(cut.len(), loaded);
         assert!(cut.ends_with(b"the spark program"));
         // The same program to the kernel, with no section named.
@@ -2963,18 +3159,44 @@ mod tests {
         assert_eq!((&cut[..0x28], &cut[0x30..0x3a]), (&elf[..0x28], &elf[0x30..0x3a]));
         assert_eq!((&cut[0x28..0x30], &cut[0x3a..0x40]), (&[0; 8][..], &[0; 6][..]));
         assert_eq!(&cut[0x40..], &elf[0x40..loaded]);
-        assert!(loaded_part(b"the spark program".to_vec()).is_err());
+        for first in [true, false] {
+            assert!(loaded_part(b"the spark program".to_vec(), first).is_err());
+        }
+        assert_eq!(loaded_part(elf, false).unwrap(), cut);
     }
 
     #[test]
-    fn the_startup_archive_holds_spark_and_the_mount_points_alone() {
+    fn only_the_first_program_is_refused_for_thread_local_storage() {
+        const INTERPRETER: u32 = 3;
+        const THREAD_LOCAL: u32 = 7;
+        let (elf, loaded) = program_with_a_header(b"each thread's own", THREAD_LOCAL);
+        let refused = loaded_part(elf.clone(), true).unwrap_err();
+        assert!(refused.contains("thread-local storage"), "{refused}");
+        let cut = loaded_part(elf.clone(), false).unwrap();
+        assert_eq!((&cut[0x40..], cut.len()), (&elf[0x40..loaded], loaded));
+        // No program of the archive can wait for a dynamic linker.
+        let (elf, _) = program_with_a_header(b"/system/libraries/ld.so\0", INTERPRETER);
+        for first in [true, false] {
+            assert!(loaded_part(elf.clone(), first).is_err());
+        }
+    }
+
+    #[test]
+    fn the_startup_archive_holds_its_programs_and_the_mount_points_alone() {
         let dir = std::env::temp_dir().join(format!("ob-startup-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let spark = dir.join("spark");
         let (elf, loaded) = program_with_names(b"the spark program");
         std::fs::write(&spark, &elf).unwrap();
-        let bytes = write_startup_archive(&spark, Some("1700000000".into())).unwrap();
+        let files: Vec<(String, PathBuf)> = ["system/commands/other", "system/commands/spark"]
+            .into_iter()
+            .chain(STARTUP_FILES.iter().copied().filter(|path| *path != STARTUP_PROGRAM))
+            .map(|path| (path.to_string(), spark.clone()))
+            .collect();
+        let bytes = write_startup_archive(&files, Some("1700000000".into())).unwrap();
+        assert!(write_startup_archive(&files[..1], None).is_err(), "no Spark to put in");
         std::fs::remove_dir_all(&dir).unwrap();
+        assert!(write_startup_archive(&files, None).is_err(), "Spark's file is gone");
         let archive = radix_bootfs::open(&bytes).unwrap();
         let paths: Vec<String> = archive.entries().map(|e| e.path().to_string()).collect();
         assert_eq!(
@@ -2984,7 +3206,12 @@ mod tests {
                 "system/boot",
                 "system/commands",
                 "system/commands/spark",
+                "system/commands/unlock-root",
                 "system/live",
+                "system/resources",
+                "system/resources/fonts",
+                "system/resources/fonts/noto-sans",
+                "system/resources/fonts/noto-sans/NotoSans-Regular.ttf",
                 "system/settings",
                 "system/state"
             ]
@@ -2993,7 +3220,9 @@ mod tests {
         assert_eq!(program.data.len(), loaded);
         assert!(program.data.ends_with(b"the spark program"));
         assert_eq!((program.mode, program.mtime), (0o755, 1_700_000_000));
-        assert!(write_startup_archive(&dir.join("gone"), None).is_err(), "no Spark to put in");
+        // Only a program is cut to what is loaded of it.
+        let font = archive.find("/system/resources/fonts/noto-sans/NotoSans-Regular.ttf").unwrap();
+        assert_eq!((font.size(), font.mode), (elf.len() as u64, 0o644));
     }
 
     #[test]

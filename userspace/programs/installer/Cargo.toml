@@ -31,6 +31,15 @@ disk = { path = "../disk", features = ["ntfs", "fat"] }
 manifest = { path = "../manifest" }
 # The keyboard layouts the screens offer (keymap(1)).
 keymap = { path = "../keymap" }
+# The encrypted system disk: its LUKS2 volumes, what their headers say of
+# them, and the TPM's secrets (ADRs 0978 and 0979).
+luks = { path = "../luks" }
+root-encryption = { path = "../root-encryption" }
+tpm2 = { path = "../tpm2" }
+# The QR code of the recovery key (MIT).
+qrcodegen = "1.8.0"
+# The recovery key's text, wiped.
+zeroize = "1.9.1"
 # The termios constants of the serial line the installer runs on (MIT OR
 # Apache-2.0).
 libc = "0.2.191"

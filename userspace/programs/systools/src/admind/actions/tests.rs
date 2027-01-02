@@ -624,6 +624,7 @@ fn the_list_says_which_changes_compare_a_probe_and_which_always_changed() {
             "account.name",
             "account.key-add",
             "account.key-remove",
+            "account.security-key-remove",
             "security.sign-in-set",
             "security.never-block",
             "security.never-block-remove",
@@ -1001,10 +1002,18 @@ const GENERIC_BROWSER_TEST: &str = "web-console/actions";
 const NO_CONTROLLER: &str = "a RAID controller of QEMU's keeps no volume, and what a lab machine has \
      on its own is not a test's to change";
 
+/// Why no scenario takes a security key off an account.
+const NO_SECURITY_KEY: &str = "an account has a security key only once one was plugged into the \
+     machine and touched";
+
 /// Why no scenario drives the actions on a disk's bay, and the look for
 /// disks, which the Storage page offers only where a disk has a bay.
 const NO_BAY: &str = "a lab test's machine has no disk in a slot or on a SATA port that it may \
      take out";
+
+/// Why no browser test drives the changes of an encrypted disk: the lab's
+/// machine has a plain one, and encrypting it cannot be taken back.
+const NO_ENCRYPTING: &str = "the lab's disk is not encrypted, and encrypting it cannot be undone";
 
 /// The actions no page can drive, each with why: the scenario test of an
 /// action left out here need not name it.
@@ -1026,6 +1035,16 @@ const NO_PAGE_DRIVES: &[(&str, &str)] = &[
     ("storage.disk-blink", NO_BAY),
     ("storage.disk-remove", NO_BAY),
     ("storage.rescan", NO_BAY),
+    ("encryption.cancel", NO_ENCRYPTING),
+    ("encryption.tpm-on", NO_ENCRYPTING),
+    ("encryption.tpm-off", NO_ENCRYPTING),
+    ("encryption.recovery-key", NO_ENCRYPTING),
+    ("encryption.passphrase", NO_ENCRYPTING),
+    ("encryption.key-server-add", NO_ENCRYPTING),
+    ("encryption.key-server-remove", NO_ENCRYPTING),
+    ("encryption.security-key-remove", NO_ENCRYPTING),
+    ("accounts.security-key-remove", NO_SECURITY_KEY),
+    ("account.security-key-remove", NO_SECURITY_KEY),
 ];
 
 /// Whether `text` names the action `id` as a whole word: `updates.check`

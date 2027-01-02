@@ -5,7 +5,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0289. The OpenSSH client
 
-- Status: Accepted
+- Status: Accepted; RSA and ECDSA keys that an agent holds work since
+  [0987](0987-an-ssh-agent-over-the-keyring.md)
 - Date: 2026-11-01
 
 ## Context

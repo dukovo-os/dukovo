@@ -15,6 +15,7 @@ use ratatui::widgets::{Block, Clear, Paragraph};
 
 use super::app::{App, Field, Id, Kind, Look, Modal, Page, Row};
 use super::look::{self, BLUE_GREY, CORAL, GREY, MINT, SAND, TAN, WHITE};
+use super::qr;
 use super::rdisk::{self, FormField};
 use crate::answers::Layout;
 use crate::log::{self, Step};
@@ -131,6 +132,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
                 rdisk::draw(frame, shown, &app.machine, content);
             }
         }
+        Page::Recovery => draw_recovery(frame, app, content),
         _ => draw_rows(frame, app, content),
     }
     let said = app
@@ -148,6 +150,31 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
     if let Some(modal) = &app.modal {
         draw_modal(frame, app, modal, area);
     }
+}
+
+/// How wide a row of the recovery key's digits is.
+const KEY_WIDTH: u16 = 56;
+
+/// Draws the recovery key's page: its rows, and the key's QR code at their
+/// right where the screen has room. A serial line gets none, as its far end
+/// may not show the half blocks.
+fn draw_recovery(frame: &mut Frame<'_>, app: &App, area: Rect) {
+    let room = usize::from(area.width.saturating_sub(KEY_WIDTH + 2));
+    let code = app
+        .recovery
+        .as_ref()
+        .filter(|_| !app.machine.serial_console)
+        .and_then(|key| qr::lines(key, room, usize::from(area.height)));
+    let Some(code) = code else {
+        draw_rows(frame, app, area);
+        return;
+    };
+    let width = code.first().map_or(0, |line| line.chars().count());
+    let width = u16::try_from(width).unwrap_or(area.width);
+    draw_rows(frame, app, Rect { width: area.width - width - 2, ..area });
+    let lines: Vec<Line<'static>> = code.into_iter().map(Line::raw).collect();
+    let at = Rect { x: area.right() - width, width, ..area };
+    frame.render_widget(Paragraph::new(lines).style(Style::new().fg(WHITE)), at);
 }
 
 /// The name the startup screen shows, spaced out as the boot menu's.
@@ -213,7 +240,7 @@ fn startup_lines(frame: &mut Frame<'_>, lines: Vec<Line<'_>>) {
 fn step_bar(app: &App) -> Line<'static> {
     let at = match app.page {
         Page::SetupFile => None,
-        Page::Installing | Page::Done | Page::Failed => Some(Page::STEPS.len()),
+        Page::Installing | Page::Recovery | Page::Done | Page::Failed => Some(Page::STEPS.len()),
         page => page.step(),
     };
     let mut spans = Vec::new();
@@ -251,6 +278,7 @@ pub(super) fn heading(app: &App) -> String {
 pub(super) fn hints_text(app: &App) -> String {
     messages::text(match app.page {
         Page::Installing => "hints-installing",
+        Page::Recovery => "hints-recovery",
         Page::Done => "hints-done",
         Page::Failed => "hints-failed",
         Page::Rdisk => "hints-rdisk",
@@ -486,7 +514,8 @@ fn draw_progress(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let failed = matches!(progress.finished, Some(Err(_)));
     let done = matches!(progress.finished, Some(Ok(_)));
     let layout = app.answers().map_or(Layout::Guided, |answers| answers.disk.layout);
-    for step in Step::of(layout) {
+    let encrypted = app.answers().is_ok_and(|answers| answers.encryption.is_some());
+    for step in Step::of(layout, encrypted) {
         let place = progress.started.iter().position(|s| *s == step);
         let last = place.is_some() && place == progress.started.len().checked_sub(1);
         let (mark, style) = match place {
@@ -514,6 +543,15 @@ fn draw_progress(frame: &mut Frame<'_>, app: &App, area: Rect) {
                     wrap(text, width)
                         .into_iter()
                         .map(|t| Line::from(Span::styled(t, look_style(look)))),
+                );
+                lines.push(Line::raw(""));
+            }
+            if let Some(why) = &progress.unsealed {
+                let text = messages::with("done-unsealed", &[("why", Arg::Text(why))]);
+                lines.extend(
+                    wrap(&text, width)
+                        .into_iter()
+                        .map(|t| Line::from(Span::styled(t, look_style(Look::Warning)))),
                 );
                 lines.push(Line::raw(""));
             }

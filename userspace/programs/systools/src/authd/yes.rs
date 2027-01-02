@@ -2,12 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! An administrator's yes to what authd itself does as root for them, on the
-//! trusted prompt (ADR 1222): their own password, in at most three tries.
+//! trusted prompt (ADR 1222): their own password, or a security key's proof in
+//! its place, in at most three tries.
 
 use std::time::Instant;
 
 use accounts::User;
 use accounts::request::Answer;
+use accounts::security_keys::KeyUse;
 
 use super::{Authd, Checked, Files, Peer};
 
@@ -57,8 +59,8 @@ impl Authd {
         }
         let Some(password) = password else { return Err(NotYet::Ask { again: false }) };
         let peer: Peer = self.clients[i].peer;
-        match self.check_password_why(files, &person.name, password, peer.source(), peer, now) {
-            Ok(()) => Ok("password typed"),
+        match self.check_proof_why(files, &person.name, password, KeyUse::Elevate, peer, now) {
+            Ok(proof) => Ok(proof.words()),
             Err((_, _, Checked::Wrong)) if self.clients[i].wrong.again() => {
                 Err(NotYet::Ask { again: true })
             }

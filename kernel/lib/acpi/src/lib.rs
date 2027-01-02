@@ -15,7 +15,8 @@
 //! firmware sends its console to ([`Spcr`]), and the FPDT, how long the
 //! firmware and the boot loader took ([`Fpdt`], [`BootTimes`]); Phase 19
 //! the hardware error tables, the HEST ([`hest`]) and the BERT ([`bert`]),
-//! and the error records they lead to ([`cper`]).
+//! and the error records they lead to ([`cper`]); Phase 21 the TPM's,
+//! `TPM2` and `TCPA` ([`tpm2`]).
 //! Everything here works on byte slices
 //! and is unit-tested on the build host; the kernel supplies a [`Memory`]
 //! that maps physical addresses for it. The
@@ -41,6 +42,7 @@ pub mod processor;
 pub mod resources;
 mod sleep;
 mod spcr;
+pub mod tpm2;
 
 pub use dmar::{DeviceScope, Dmar, Reserved, ScopeKind, Unit as DmarUnit};
 pub use fadt::{Fadt, GenericAddress, RegisterBlock};

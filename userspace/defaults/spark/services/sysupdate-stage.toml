@@ -39,7 +39,9 @@ memory = "256M"
 # itself (ADR 0543). It reads /system/state/secureboot, where a machine
 # under its owner's own Secure Boot keys says so, since a boot program
 # signed by Dukovo alone is then held for the owner's signature instead
-# of being written (ADR 0967). It holds no home folder, so nothing that
+# of being written (ADR 0967). It asks the service encryption to have the
+# TPM open an encrypted system's disk for the version it staged (ADR
+# 0979). It holds no home folder, so nothing that
 # stages a system update can reach one.
 [permissions]
 files.root-subvolumes = [
@@ -56,6 +58,7 @@ files.read-write = [
     "/system/state/sysupdate",
     "/system/state/troubleshoot",
     "/system/live/sysupdate",
+    "/system/live/encryption/control",
 ]
 files.read = ["/system/live/spark/root", "/system/state/secureboot", "/processes"]
 files.mount = ["/system/live/sysupdate-esp"]

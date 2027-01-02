@@ -25,6 +25,7 @@ use session_screens::view::{
 
 use window_frame::level::Level;
 
+use crate::by_key::{ByKey, KeyFor};
 use crate::drive_key::Way;
 use crate::prompts::{Asked, Key, Named, What};
 use crate::sessions::Number;
@@ -139,6 +140,16 @@ pub enum Intent {
     },
     /// An aid of the accessibility menu was turned on or off.
     Aid(Aid, bool),
+    /// Have the security key or card of the account of this name asked, with
+    /// this PIN.
+    AskKey {
+        /// The account's name.
+        name: String,
+        /// What its person proves who they are for.
+        what: KeyFor,
+        /// The PIN; empty for the key's own fingerprint reader.
+        pin: Password,
+    },
     /// The answer to prompt `id`.
     Prompted {
         /// Which prompt.
@@ -239,6 +250,8 @@ enum Who {
 struct PanelState {
     who: Who,
     password: Secret,
+    /// Whether a security key is asked for in place of the password.
+    by_key: ByKey,
     lines: Vec<Line>,
     checking: bool,
     /// Until when a wrong password makes the field wait, and how many
@@ -301,6 +314,8 @@ enum Page {
 struct PromptState {
     asked: Asked,
     password: Secret,
+    /// Whether a security key is asked for in place of the password.
+    by_key: ByKey,
     /// Whether all of a long command shows.
     all_shown: bool,
     /// How the key of a locked drive is given, where one is asked for.
@@ -508,6 +523,7 @@ impl Ui {
         let mut prompt = PromptState {
             asked: asked.clone(),
             password: Secret::new(),
+            by_key: ByKey::No,
             all_shown: false,
             way: Way::new(DriveLock::Either),
             lines: Vec::new(),
@@ -547,6 +563,9 @@ impl Ui {
     /// What the page waits for authd to answer, if it waits.
     pub fn checking(&self) -> Option<Checking<'_>> {
         match &self.page {
+            // Its security key is asked first.
+            Page::Panel(PanelState { by_key: ByKey::Asked, .. })
+            | Page::Prompt(PromptState { by_key: ByKey::Asked, .. }) => None,
             Page::Panel(PanelState { checking: true, who, time_up, .. }) => Some(match who {
                 Who::Account { session: Some(number), .. } if time_up.is_some() => {
                     Checking::AskTime(*number)
@@ -562,6 +581,89 @@ impl Ui {
             Page::Prompt(prompt) if prompt.checking => Some(Checking::Verify(prompt.asked.id)),
             _ => None,
         }
+    }
+
+    /// What a security key is being asked for, by the page that shows: no
+    /// page waits for any other.
+    pub fn asks_key(&self) -> Option<KeyFor> {
+        match &self.page {
+            Page::Panel(state) if state.by_key == ByKey::Asked => Some(key_for(&state.who)),
+            Page::Prompt(prompt) if prompt.by_key == ByKey::Asked => {
+                Some(KeyFor::Prompt(prompt.asked.id))
+            }
+            _ => None,
+        }
+    }
+
+    /// The security key proved who the person is, for `what`: authd's
+    /// `ticket` is given where their password would have been.
+    pub fn key_proved(&mut self, what: &KeyFor, ticket: Password) -> Vec<Intent> {
+        if self.asks_key().as_ref() != Some(what) {
+            return Vec::new();
+        }
+        match &mut self.page {
+            Page::Panel(state) => state.by_key = ByKey::Pin,
+            Page::Prompt(prompt) => prompt.by_key = ByKey::Pin,
+            _ => {}
+        }
+        match what.clone() {
+            KeyFor::SignIn(name) => vec![Intent::SignIn { name, password: ticket }],
+            KeyFor::Unlock(number) => vec![Intent::Unlock { number, password: ticket }],
+            KeyFor::Prompt(id) => vec![Intent::Prompted { id, answer: Answer::Password(ticket) }],
+        }
+    }
+
+    /// The security key proved nothing for `what`, for the reason in
+    /// `words`: its PIN is asked again.
+    pub fn key_refused(&mut self, what: &KeyFor, words: &str) {
+        if self.asks_key().as_ref() == Some(what) {
+            self.leave_key();
+            self.set_lines(vec![wrong(&format!("{words}."))]);
+        }
+    }
+
+    /// The security key is no longer asked: its PIN may be typed again.
+    fn leave_key(&mut self) {
+        let (by_key, checking) = match &mut self.page {
+            Page::Panel(state) => (&mut state.by_key, &mut state.checking),
+            Page::Prompt(prompt) => (&mut prompt.by_key, &mut prompt.checking),
+            _ => return,
+        };
+        if *by_key == ByKey::Asked {
+            (*by_key, *checking) = (ByKey::Pin, false);
+            self.focus = Some(Control::Field(Field::KeyPin));
+        }
+    }
+
+    /// The link under the field: from the password to the security key, or
+    /// back. What was typed in the one is never given for the other.
+    fn change_way(&mut self) {
+        self.leave_key();
+        let (by_key, secret, lines) = match &mut self.page {
+            Page::Panel(state) if !state.checking => {
+                (&mut state.by_key, &mut state.password, &mut state.lines)
+            }
+            Page::Prompt(prompt) if !prompt.checking => {
+                (&mut prompt.by_key, &mut prompt.password, &mut prompt.lines)
+            }
+            _ => return,
+        };
+        *by_key = by_key.other();
+        secret.clear();
+        lines.clear();
+        let field = Control::Field(by_key.field());
+        self.set_focus(Some(field));
+        self.spoken.push(Speak::Lines);
+    }
+
+    /// Whether the person of `who` may sign in with a security key. Where the
+    /// name is typed it is offered as soon as anyone here may, so that it
+    /// does not show whether there is such an account.
+    fn offers_key(&self, who: &Who) -> bool {
+        self.tiles.iter().any(|tile| match who {
+            Who::Account { name, .. } => tile.key && tile.name == *name,
+            Who::Typed(_) => tile.key,
+        })
     }
 
     /// Whether the secure screen shows, or a page opened from it: the
@@ -897,11 +999,14 @@ impl Ui {
                 let entry = if state.time_up.is_some() {
                     Entry::AskForTime
                 } else if self.takes_password(state) {
-                    Entry::Field(hidden(Field::Password, &state.password))
+                    Entry::Field(hidden(state.by_key.field(), &state.password))
                 } else {
                     Entry::Button
                 };
-                if self.caps_lock && matches!(entry, Entry::Field(_)) {
+                let takes = matches!(entry, Entry::Field(_));
+                let other_way = state.by_key.link(self.offers_key(&state.who));
+                lines.extend(state.by_key.line());
+                if self.caps_lock && takes {
                     lines.push(Line { mark: Mark::Warning, words: "Caps Lock is on".to_owned() });
                 }
                 PageView::Panel(Panel {
@@ -909,6 +1014,7 @@ impl Ui {
                     person,
                     name,
                     password: entry,
+                    other_way: other_way.filter(|_| takes),
                     lines,
                     needs_secure_key: self.secure_key_required && !self.secure_key_pressed,
                     checking: state.checking || state.wait.is_some_and(|(until, _)| until > now),
@@ -974,9 +1080,9 @@ impl Ui {
 
     /// The view of `prompt`, with what is typed in its field.
     fn prompt_view(&self, prompt: &PromptState) -> PageView {
-        let PromptState { asked, password, all_shown, way, lines, checking } = prompt;
+        let PromptState { asked, password, by_key: key, all_shown, way, lines, checking } = prompt;
         PageView::Prompt(match &asked.what {
-            What::Password { name, asker, app, shown, named, .. } => {
+            What::Password { name, asker, app, shown, named, by_key, .. } => {
                 // An app authd started has no terminal above it: the window
                 // server's name for it stands then.
                 let app = match named {
@@ -997,7 +1103,8 @@ impl Ui {
                     (Some(_), _) => Some(format!("Asked by {app_shown}, started by {name}")),
                     (None, _) => None,
                 };
-                let mut lines = Vec::new();
+                let mut lines = lines.clone();
+                lines.extend(key.line());
                 if let Some(Named { app, client: Some(behind) }) = named {
                     let (name, command) = (&behind.name, &behind.command);
                     let (app, ago) = (program_shown(app), ago(behind.ago.into()));
@@ -1013,20 +1120,24 @@ impl Ui {
                     command,
                     files: None,
                     asked_by,
-                    words: format!("Type {name}'s password to allow it."),
+                    words: to_allow(name, *key),
                     warning: false,
-                    password: Some(hidden(Field::Password, password)),
+                    password: Some(hidden(key.field(), password)),
                     key: None,
+                    other_way: key.link(*by_key),
                     lines,
                     choices: vec![Button::Allow, Button::Cancel],
-                    checking: false,
+                    checking: *checking,
+                    keyboard: None,
                 }
             }
-            What::Files { name, again, work } => {
-                let mut lines = Vec::new();
-                if *again {
+            What::Files { name, again, work, by_key } => {
+                let mut lines = lines.clone();
+                // What was wrong with the password is not said of a key.
+                if *again && *key == ByKey::No {
                     lines.push(wrong(WRONG_PASSWORD));
                 }
+                lines.extend(key.line());
                 if self.caps_lock {
                     lines.push(Line { mark: Mark::Warning, words: "Caps Lock is on".to_owned() });
                 }
@@ -1039,13 +1150,15 @@ impl Ui {
                         warnings: work.warnings.clone(),
                     }),
                     asked_by: None,
-                    words: format!("Type {name}'s password to allow it."),
+                    words: to_allow(name, *key),
                     warning: false,
-                    password: Some(hidden(Field::Password, password)),
+                    password: Some(hidden(key.field(), password)),
                     key: None,
+                    other_way: key.link(*by_key),
                     lines,
                     choices: vec![Button::Allow, Button::Cancel],
-                    checking: false,
+                    checking: *checking,
+                    keyboard: None,
                 }
             }
             What::Drive(drive) => {
@@ -1063,9 +1176,11 @@ impl Ui {
                     warning: false,
                     password: Some(hidden(way.field(), password)),
                     key: Some(way.under(drive)),
+                    other_way: None,
                     lines,
                     choices: vec![Button::Unlock, Button::Cancel],
                     checking: false,
+                    keyboard: None,
                 }
             }
             What::Choose { question, text, .. } => {
@@ -1088,9 +1203,11 @@ impl Ui {
                     warning: *question == Question::Warning,
                     password: None,
                     key: None,
+                    other_way: None,
                     lines: Vec::new(),
                     choices,
                     checking: false,
+                    keyboard: None,
                 }
             }
             What::Verify { name, app, words, .. } => {
@@ -1109,9 +1226,11 @@ impl Ui {
                     warning: false,
                     password: Some(hidden(Field::Password, password)),
                     key: None,
+                    other_way: None,
                     lines: shown,
                     choices: vec![Button::Confirm, Button::Cancel],
                     checking: *checking,
+                    keyboard: None,
                 }
             }
             What::Unfinished { running, leaving } => {
@@ -1211,11 +1330,13 @@ impl Ui {
     fn secret(&mut self) -> Option<&mut Secret> {
         let Some(Control::Field(field)) = self.focus else { return None };
         match (&mut self.page, field) {
-            (Page::Panel(state), Field::Password) => Some(&mut state.password),
+            (Page::Panel(state), field) if field == state.by_key.field() => {
+                Some(&mut state.password)
+            }
             (Page::Prompt(prompt), field) => {
                 let its = match prompt.asked.what {
                     What::Password { .. } | What::Files { .. } | What::Verify { .. } => {
-                        Field::Password
+                        prompt.by_key.field()
                     }
                     What::Drive(_) => prompt.way.field(),
                     What::Choose { .. } | What::Unfinished { .. } => return None,
@@ -1314,6 +1435,11 @@ impl Ui {
             (self.aids_open, self.power_open) = (false, false);
             return Vec::new();
         }
+        if self.asks_key().is_some() {
+            self.leave_key();
+            self.set_lines(Vec::new());
+            return Vec::new();
+        }
         match &mut self.page {
             Page::Panel(state) if state.back && !state.checking => self.people_screen(),
             Page::Panel(state) => state.password.clear(),
@@ -1370,6 +1496,30 @@ impl Ui {
             return Vec::new();
         }
         match &mut self.page {
+            Page::Panel(PanelState { who: Who::Typed(name), .. }) if name.is_empty() => {
+                self.focus = Some(Control::Field(Field::Name));
+                Vec::new()
+            }
+            Page::Panel(state) if state.by_key == ByKey::Pin => {
+                let name = match &state.who {
+                    Who::Account { name, .. } | Who::Typed(name) => name.clone(),
+                };
+                let (what, pin) = (key_for(&state.who), Password(state.password.take()));
+                (state.by_key, state.checking, state.lines) = (ByKey::Asked, true, Vec::new());
+                self.spoken.push(Speak::Lines);
+                vec![Intent::AskKey { name, what, pin }]
+            }
+            Page::Prompt(prompt) if prompt.by_key == ByKey::Pin => {
+                let (What::Password { name, .. } | What::Files { name, .. }) = &prompt.asked.what
+                else {
+                    return Vec::new();
+                };
+                let (name, what) = (name.clone(), KeyFor::Prompt(prompt.asked.id));
+                let pin = Password(prompt.password.take());
+                (prompt.by_key, prompt.checking, prompt.lines) = (ByKey::Asked, true, Vec::new());
+                self.spoken.push(Speak::Lines);
+                vec![Intent::AskKey { name, what, pin }]
+            }
             Page::Panel(state) => {
                 let password = Password(state.password.take());
                 let intent = match &state.who {
@@ -1377,10 +1527,6 @@ impl Ui {
                         Intent::Unlock { number: *number, password }
                     }
                     Who::Account { name, .. } => Intent::SignIn { name: name.clone(), password },
-                    Who::Typed(name) if name.is_empty() => {
-                        self.focus = Some(Control::Field(Field::Name));
-                        return Vec::new();
-                    }
                     Who::Typed(name) => Intent::SignIn { name: name.clone(), password },
                 };
                 (state.checking, state.lines) = (true, Vec::new());
@@ -1520,6 +1666,10 @@ impl Ui {
 
     /// The button `button` pressed.
     fn button(&mut self, button: Button) -> Vec<Intent> {
+        if let Button::UseSecurityKey | Button::UseYourPassword = button {
+            self.change_way();
+            return Vec::new();
+        }
         if let Page::Prompt(prompt) = &mut self.page {
             let id = prompt.asked.id;
             let answer = match button {
@@ -1620,6 +1770,11 @@ impl Ui {
             | Button::ShowAll
             | Button::UseRecoveryKey
             | Button::UsePassword
+            | Button::UsePassphrase
+            | Button::UseSecurityKey
+            | Button::UseYourPassword
+            | Button::Show
+            | Button::Hide
             | Button::StopAnd(_)
             | Button::Stay
             | Button::WhenDone(_) => Vec::new(),
@@ -1655,11 +1810,30 @@ fn panel(who: Who, back: bool) -> PanelState {
     PanelState {
         who,
         password: Secret::new(),
+        by_key: ByKey::No,
         lines: Vec::new(),
         checking: false,
         wait: None,
         back,
         time_up: None,
+    }
+}
+
+/// What a proof for the panel of `who` is for.
+fn key_for(who: &Who) -> KeyFor {
+    match who {
+        Who::Account { session: Some(number), .. } => KeyFor::Unlock(*number),
+        Who::Account { name, .. } | Who::Typed(name) => KeyFor::SignIn(name.clone()),
+    }
+}
+
+/// The words over the field of a prompt for `name`'s yes.
+fn to_allow(name: &str, by_key: ByKey) -> String {
+    match by_key {
+        ByKey::No => format!("Type {name}'s password to allow it."),
+        ByKey::Pin | ByKey::Asked => {
+            format!("Type the PIN of {name}'s security key to allow it.")
+        }
     }
 }
 
@@ -1682,6 +1856,7 @@ fn shown(tile: &Tile) -> String {
 
 #[cfg(test)]
 mod tests {
+    use accounts::security_keys::words;
     use display::screen_link::Behind;
 
     use super::*;
@@ -1695,6 +1870,7 @@ mod tests {
             signed_in,
             guest: false,
             open: false,
+            key: false,
         }
     }
 
@@ -1721,6 +1897,7 @@ mod tests {
                 bundle: String::new(),
                 shown: shown.into(),
                 named: None,
+                by_key: false,
             },
         }
     }
@@ -1784,7 +1961,7 @@ mod tests {
         let asked = |id, again| Asked {
             id: Key::Authd(id),
             session: 40,
-            what: What::Files { name: "ana".into(), again, work: work.clone() },
+            what: What::Files { name: "ana".into(), again, work: work.clone(), by_key: false },
         };
         ui.prompt_screen(&asked(7, false), false);
         let view = prompt_view(&ui);
@@ -2162,6 +2339,161 @@ mod tests {
             ui.press(Press::Enter, 14 * SECOND),
             [Intent::SignIn { name: "ana".into(), password: Password::from(b"yes".to_vec()) }]
         );
+    }
+
+    /// The two people, Ana of whom signs in with a security key too.
+    fn with_a_key(signed_in: Option<Number>) -> Ui {
+        let mut ui = two();
+        let ana = Tile { key: true, ..tile("ana", "Ana Lima", signed_in) };
+        ui.set_tiles(vec![ana, tile("rui", "", None)]);
+        ui
+    }
+
+    fn panel_view(ui: &Ui) -> Panel {
+        match ui.view(0, "", "").page {
+            PageView::Panel(panel) => panel,
+            page => panic!("{page:?}"),
+        }
+    }
+
+    fn ticket() -> Password {
+        Password::from(b"key-ticket:x".to_vec())
+    }
+
+    #[test]
+    fn only_the_person_who_has_a_key_is_offered_it() {
+        let mut ui = with_a_key(None);
+        ui.click(Control::Tile(0));
+        assert_eq!(panel_view(&ui).other_way, Some(Button::UseSecurityKey));
+        ui.press(Press::Escape, 0);
+        ui.click(Control::Tile(1));
+        assert_eq!(panel_view(&ui).other_way, None);
+        // An account whose password is empty has its button alone.
+        let ana = Tile { key: true, open: true, ..tile("ana", "Ana Lima", None) };
+        ui.set_tiles(vec![ana, tile("rui", "", None)]);
+        ui.click(Control::Tile(0));
+        assert_eq!(panel_view(&ui).other_way, None);
+        // Where the name is typed, every name is offered it, or none.
+        for (key, way) in [(false, None), (true, Some(Button::UseSecurityKey))] {
+            let mut ui = Ui::new(false, false, "EN".into());
+            ui.set_tiles(vec![Tile { key, ..tile("ana", "Ana Lima", None) }]);
+            typed(&mut ui, "nobody");
+            assert_eq!(panel_view(&ui).other_way, way);
+        }
+    }
+
+    #[test]
+    fn a_key_signs_in_by_its_pin_and_authds_ticket() {
+        let mut ui = with_a_key(None);
+        ui.click(Control::Tile(0));
+        typed(&mut ui, "half a password");
+        ui.take_spoken();
+        ui.click(Control::Button(Button::UseSecurityKey));
+        let view = panel_view(&ui);
+        assert_eq!(view.password, Entry::Field(hidden(Field::KeyPin, &Secret::new())));
+        assert_eq!(view.lines[0].words, words::FINGER);
+        assert_eq!(view.other_way, Some(Button::UseYourPassword));
+        let pin = Control::Field(Field::KeyPin);
+        assert!(ui.take_spoken().ends_with(&[Speak::Focus(pin), Speak::Lines]));
+        typed(&mut ui, "1234");
+        let what = KeyFor::SignIn("ana".into());
+        let asked = ui.press(Press::Enter, 0);
+        let given = Password::from(b"1234".to_vec());
+        assert_eq!(asked, [Intent::AskKey { name: "ana".into(), what: what.clone(), pin: given }]);
+        assert!(!format!("{asked:?}").contains("1234"));
+        assert_eq!(panel_view(&ui).lines[0].words, words::TOUCH);
+        assert_eq!(ui.take_spoken().last(), Some(&Speak::Lines));
+        // While it blinks nothing is typed, and no answer of authd's to a
+        // sign-in is waited for.
+        assert_eq!((ui.asks_key(), ui.checking()), (Some(what.clone()), None));
+        typed(&mut ui, "5");
+        assert_eq!(ui.press(Press::Enter, 0), []);
+        // Another's proof is not this one's.
+        assert_eq!(ui.key_proved(&KeyFor::SignIn("rui".into()), ticket()), []);
+        ui.key_refused(&KeyFor::Unlock(41), "No");
+        assert!(ui.asks_key().is_some());
+        let signs_in = Intent::SignIn { name: "ana".into(), password: ticket() };
+        assert_eq!(ui.key_proved(&what, ticket()), [signs_in]);
+        assert_eq!((ui.asks_key(), ui.checking()), (None, Some(Checking::SignIn("ana"))));
+        // It is good once.
+        assert_eq!(ui.key_proved(&what, ticket()), []);
+    }
+
+    #[test]
+    fn a_key_that_proved_nothing_says_why_and_is_asked_again() {
+        let mut ui = with_a_key(Some(41));
+        ui.click(Control::Tile(0));
+        ui.click(Control::Button(Button::UseSecurityKey));
+        ui.press(Press::Enter, 0);
+        let what = KeyFor::Unlock(41);
+        assert_eq!(ui.asks_key(), Some(what.clone()));
+        ui.key_refused(&what, "That PIN is wrong");
+        let view = panel_view(&ui);
+        assert_eq!(view.lines[0], wrong("That PIN is wrong."));
+        assert!(!view.checking);
+        typed(&mut ui, "1");
+        ui.press(Press::Enter, 0);
+        let unlocks = Intent::Unlock { number: 41, password: ticket() };
+        assert_eq!(ui.key_proved(&what, ticket()), [unlocks]);
+    }
+
+    #[test]
+    fn a_key_that_is_asked_is_left_by_escape_the_password_and_another_page() {
+        let leaves = [
+            (None, Some(Field::KeyPin)),
+            (Some(Button::UseYourPassword), Some(Field::Password)),
+            (Some(Button::Back), None),
+        ];
+        for (button, field) in leaves {
+            let mut ui = with_a_key(None);
+            ui.click(Control::Tile(0));
+            ui.click(Control::Button(Button::UseSecurityKey));
+            ui.press(Press::Enter, 0);
+            let left = match button {
+                Some(button) => ui.click(Control::Button(button)),
+                None => ui.press(Press::Escape, 0),
+            };
+            assert_eq!(left, []);
+            assert_eq!(ui.asks_key(), None);
+            assert_eq!(ui.key_proved(&KeyFor::SignIn("ana".into()), ticket()), []);
+            let Some(field) = field else { continue };
+            assert_eq!(ui.focus, Some(Control::Field(field)));
+            typed(&mut ui, "pw");
+            let Entry::Field(shown) = panel_view(&ui).password else { panic!() };
+            assert_eq!(shown, FieldView { field, text: FieldText::Hidden(2) });
+        }
+    }
+
+    #[test]
+    fn a_prompt_is_answered_with_a_key_where_authd_says_so() {
+        let mut asked = password_prompt(7, "ls");
+        let mut ui = two();
+        ui.prompt_screen(&asked, false);
+        assert_eq!(prompt_view(&ui).other_way, None);
+        let What::Password { by_key, .. } = &mut asked.what else { panic!() };
+        *by_key = true;
+        asked.id = Key::Authd(8);
+        ui.prompt_screen(&asked, false);
+        assert_eq!(prompt_view(&ui).other_way, Some(Button::UseSecurityKey));
+        ui.click(Control::Button(Button::UseSecurityKey));
+        typed(&mut ui, "1234");
+        let what = KeyFor::Prompt(Key::Authd(8));
+        let pin = Password::from(b"1234".to_vec());
+        let asks = Intent::AskKey { name: "ana".into(), what: what.clone(), pin };
+        assert_eq!(ui.press(Press::Enter, 0), [asks]);
+        let view = prompt_view(&ui);
+        assert!(view.checking);
+        assert_eq!(view.words, "Type the PIN of ana's security key to allow it.");
+        let answers = |answer| Intent::Prompted { id: Key::Authd(8), answer };
+        assert_eq!(ui.key_proved(&what, ticket()), [answers(Answer::Password(ticket()))]);
+        // Escape leaves the key first, and then the prompt.
+        asked.id = Key::Authd(9);
+        ui.prompt_screen(&asked, false);
+        ui.click(Control::Button(Button::UseSecurityKey));
+        ui.press(Press::Enter, 0);
+        assert_eq!(ui.press(Press::Escape, 0), []);
+        let canceled = Intent::Prompted { id: Key::Authd(9), answer: Answer::Canceled };
+        assert_eq!(ui.press(Press::Escape, 0), [canceled]);
     }
 
     #[test]

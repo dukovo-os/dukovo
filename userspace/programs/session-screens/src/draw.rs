@@ -22,6 +22,7 @@
 use window_frame::canvas::{Canvas, Colour, Line, PIXEL, Rect, all_round, shown_over};
 use window_frame::letters::{Face, Letters, fitted, middle};
 use window_frame::level::{self, BATTERY_BOX, BatteryColors};
+use window_frame::theme::Fill;
 use window_frame::{Theme, Zoom};
 
 use crate::backdrop::Backdrop;
@@ -30,7 +31,7 @@ use crate::view::{
     Aid, Battery, Button, ChangePassword, Command, Control, DriveKey, Entry, Field, FieldText,
     FieldView, Files, Line as Words, Mark, NewPassword, Note, PERSON_PICTURE, POWER_MENU, Page,
     Panel, People, Person, PowerCheck, PowerItem, Prompt, Purpose, Secure, TILE_PICTURE,
-    TILES_SHOWN, Unfinished, View,
+    TILES_SHOWN, Unfinished, View, other_way,
 };
 
 /// What the password panel says where the secure key has to be pressed
@@ -59,13 +60,78 @@ const PROMPT_COLUMN: i32 = 92;
 /// in points.
 const FILES_INDENT: i32 = 16;
 
-/// How tall each of the rows under the field for a drive's key is, in
-/// points.
+/// How tall each of the rows under the field for a drive's key is, and that
+/// of a link to another way to answer, in points.
 const KEY_ROW: i32 = 30;
+
+/// The size of the words in those rows, in tenths of a point.
+const LINK_SIZE: i32 = 155;
 
 /// The colors of the box in a prompt that shows a command or files.
 const BOX_GROUND: u32 = 0x0b_121d;
 const BOX_INK: u32 = 0xe8_f0fa;
+
+/// The colors of a question's shield.
+struct ShieldColors {
+    fill: Fill,
+    edge: Colour,
+}
+
+/// The shield where the system asks who somebody is, and where work that
+/// others have open may be lost.
+const SHIELD_ASKS: ShieldColors = ShieldColors {
+    fill: Fill { top: Colour::rgb(0x6f_b3f5), knee: None, bottom: Colour::rgb(0x1f_5eb0) },
+    edge: Colour::rgb(0xbf_e0ff),
+};
+const SHIELD_WARNS: ShieldColors = ShieldColors {
+    fill: Fill { top: Colour::rgb(0xf5_a06f), knee: None, bottom: Colour::rgb(0xb0_4a1f) },
+    edge: Colour::rgb(0xff_d9bf),
+};
+
+/// The box that the shield is drawn in, which every measure below is in.
+const SHIELD_BOX: (f32, f32) = (50.0, 56.0);
+/// The width of its edge, and how much white its left half is lit with.
+const SHIELD_EDGE: f32 = 1.5;
+const SHIELD_LIGHT: u8 = 31;
+/// The padlock on it: its color, its body's corners and the width of its
+/// shackle's stroke.
+const SHIELD_INK: u32 = 0xf2_f7fd;
+const LOCK: [(f32, f32); 2] = [(17.0, 24.0), (33.0, 37.0)];
+const SHACKLE_STROKE: f32 = 2.4;
+
+/// How many straight pieces a curve of the shield is drawn as.
+const PIECES: u8 = 12;
+
+/// The left half of the shield's edge, from the middle of its top round to
+/// its tip: two straight edges, and a curve whose two handles are between
+/// its ends here.
+fn shield_half() -> impl DoubleEndedIterator<Item = (f32, f32)> {
+    const CURVE: [(f32, f32); 4] = [(4.0, 26.0), (4.0, 40.0), (13.0, 49.0), (25.0, 54.0)];
+    let curve = (0..=PIECES).map(|piece| {
+        let t = f32::from(piece) / f32::from(PIECES);
+        let (s, weights) = (1.0 - t, [1.0, 3.0, 3.0, 1.0]);
+        let parts = [s * s * s, s * s * t, s * t * t, t * t * t];
+        let mut at = (0.0, 0.0);
+        for ((x, y), part) in CURVE.iter().zip(weights.iter().zip(parts).map(|(w, p)| w * p)) {
+            at = (at.0 + x * part, at.1 + y * part);
+        }
+        at
+    });
+    [(25.0, 2.0), (4.0, 9.0)].into_iter().chain(curve)
+}
+
+/// The padlock's shackle: up from its body, over in half a circle, and down
+/// again.
+fn shackle() -> impl Iterator<Item = (f32, f32)> {
+    const MIDDLE: (f32, f32) = (25.0, 20.0);
+    const RADIUS: f32 = 5.0;
+    let over = (0..=PIECES).map(|piece| {
+        let angle = std::f32::consts::PI * f32::from(piece) / f32::from(PIECES);
+        (MIDDLE.0 - RADIUS * angle.cos(), MIDDLE.1 - RADIUS * angle.sin())
+    });
+    let (left, right) = (MIDDLE.0 - RADIUS, MIDDLE.0 + RADIUS);
+    std::iter::once((left, LOCK[0].1)).chain(over).chain([(right, LOCK[0].1)])
+}
 
 /// What a screen is drawn with.
 #[derive(Clone, Copy, Debug)]
@@ -128,6 +194,8 @@ pub fn draw(view: &View, look: &Look<'_>, size: (u32, u32), panel_here: bool) ->
         if !prompt {
             scene.corners(view);
             scene.mark();
+        } else if let Page::Prompt(Prompt { keyboard: Some(name), .. }) = &view.page {
+            scene.keyboard(name);
         }
     }
     scene.focus_ring();
@@ -846,6 +914,11 @@ impl<'a> Scene<'a> {
                 y += height + self.p(12);
             }
             y = self.entry(&panel.entry_of(), (left, y), (width - go_width, go_width, height), on);
+            if let Some(way) = panel.other_way {
+                let wide = self.width(self.fine(LINK_SIZE, 400), way.words());
+                self.link(way, (mid - wide / 2, y + self.p(6)), panel.checking);
+                y += self.p(6) + self.p(KEY_ROW);
+            }
         }
         y += self.p(12);
         for line in &panel.lines {
@@ -1036,7 +1109,7 @@ impl<'a> Scene<'a> {
         let card = Rect::new(card_left, top, width, above + footer);
         self.card(card);
         let shield = Rect::new(card_left + pad, top + pad, icon, icon * 8 / 7);
-        self.shield(shield, Colour::rgb(0xe2_7a3f));
+        self.shield(shield, &SHIELD_WARNS);
         let text = self.palette.text;
         let mut y = top + pad;
         self.left(left, y, room, head, &check.heading, text);
@@ -1079,19 +1152,29 @@ impl<'a> Scene<'a> {
         self.canvas.round(inner, all_round(radius - hair), |y| panel.fill.at(y - inner.y, inner.h));
     }
 
-    /// The shield a question about other people's work has, in `color`.
-    fn shield(&mut self, rect: Rect, color: Colour) {
-        let (x, y, w, h) = (rect.x as f32, rect.y as f32, rect.w as f32, rect.h as f32);
-        let corners =
-            [(x, y), (x + w, y), (x + w, y + h * 0.55), (x + w / 2.0, y + h), (x, y + h * 0.55)];
-        self.canvas.shape(&corners, color);
-        let lock = Rect::new(
-            rect.x + rect.w * 3 / 10,
-            rect.y + rect.h * 4 / 10,
-            rect.w * 4 / 10,
-            rect.h * 3 / 10,
-        );
-        self.canvas.round(lock, all_round(self.p(2)), |_| Colour::WHITE);
+    /// The shield with a padlock on it that a question of the system's has.
+    fn shield(&mut self, rect: Rect, colors: &ShieldColors) {
+        let scale = (rect.w as f32 / SHIELD_BOX.0, rect.h as f32 / SHIELD_BOX.1);
+        let point = |(x, y): (f32, f32)| (rect.x as f32 + x * scale.0, rect.y as f32 + y * scale.1);
+        let lines = |points: &[(f32, f32)]| -> Vec<Line> {
+            points.windows(2).map(|ends| Line { from: ends[0], to: ends[1] }).collect()
+        };
+        let half: Vec<_> = shield_half().map(point).collect();
+        let mirrored = shield_half().map(|(x, y)| point((SHIELD_BOX.0 - x, y)));
+        // The tip is in both halves; the top's middle, which is too, closes
+        // the edge.
+        let edge: Vec<_> = half.iter().copied().chain(mirrored.rev().skip(1)).collect();
+        self.canvas.shape_rows(&edge, |y| colors.fill.at(y - rect.y, rect.h));
+        self.canvas.shape(&half, Colour::WHITE.covering(SHIELD_LIGHT));
+        self.canvas.stroke(&lines(&edge), SHIELD_EDGE * scale.0, colors.edge);
+
+        let ink = Colour::rgb(SHIELD_INK);
+        let shackle: Vec<_> = shackle().map(point).collect();
+        self.canvas.stroke(&lines(&shackle), SHACKLE_STROKE * scale.0, ink);
+        let ((left, top), (right, bottom)) = (point(LOCK[0]), point(LOCK[1]));
+        let (left, top) = (left.round() as i32, top.round() as i32);
+        let body = Rect::new(left, top, right.round() as i32 - left, bottom.round() as i32 - top);
+        self.canvas.round(body, all_round(self.p(2)), |_| ink);
     }
 
     /// The rows of `words` in `face`, each no wider than `room`: cut at
@@ -1191,7 +1274,10 @@ impl<'a> Scene<'a> {
             header_rows,
             command: prompt.command.as_ref().map(|command| self.command_box(command, room)),
             files: prompt.files.as_ref().map(|files| self.files_box(files, room, short)),
-            foot: self.hairline() + 2 * self.p(12) + self.kbd_height(),
+            foot: match prompt.keyboard {
+                Some(_) => 0,
+                None => self.hairline() + 2 * self.p(12) + self.kbd_height(),
+            },
             choices: self.hairline() + self.p(16) + self.p(40) + self.p(16),
             height: 0,
         };
@@ -1238,6 +1324,9 @@ impl<'a> Scene<'a> {
             let rows = usize::from(key.keep.is_some()) + usize::from(key.instead.is_some());
             height += self.p(8) + rows as i32 * self.p(KEY_ROW);
         }
+        if prompt.other_way.is_some() {
+            height += self.p(8) + self.p(KEY_ROW);
+        }
         height + self.p(20)
     }
 
@@ -1270,7 +1359,7 @@ impl<'a> Scene<'a> {
         if prompt.key.is_some() {
             self.drive(picture);
         } else {
-            self.shield(picture, Colour::rgb(0x3f_86d6));
+            self.shield(picture, &SHIELD_ASKS);
         }
         let heading_height = laid.heading.len() as i32 * self.rows(head);
         let mut y = top + (laid.header_rows - heading_height) / 2;
@@ -1281,7 +1370,9 @@ impl<'a> Scene<'a> {
         self.prompt_body(prompt, &laid, (card.x + column, card.y + self.header(&laid)));
         let choices_top = card.bottom() - laid.foot - laid.choices;
         self.prompt_choices(&prompt.choices, card, choices_top, !prompt.checking);
-        self.prompt_foot(Rect::new(card.x, card.bottom() - laid.foot, card.w, laid.foot), pad);
+        if prompt.keyboard.is_none() {
+            self.prompt_foot(Rect::new(card.x, card.bottom() - laid.foot, card.w, laid.foot), pad);
+        }
         card.bottom()
     }
 
@@ -1345,12 +1436,15 @@ impl<'a> Scene<'a> {
         if let Some(key) = &prompt.key {
             self.drive_key(*key, (left, y + self.p(8)), !prompt.checking);
         }
+        if let Some(way) = prompt.other_way {
+            self.link(way, (left, y + self.p(8)), prompt.checking);
+        }
     }
 
     /// The rows under the field for a drive's key, from `at` on: the tick
     /// box, and what asks for the other key.
     fn drive_key(&mut self, key: DriveKey, at: (i32, i32), on: bool) {
-        let (face, row) = (self.fine(155, 400), self.p(KEY_ROW));
+        let (face, row) = (self.fine(LINK_SIZE, 400), self.p(KEY_ROW));
         let (left, mut y) = at;
         if let Some(kept) = key.keep {
             let side = self.p(18);
@@ -1383,20 +1477,26 @@ impl<'a> Scene<'a> {
             y += row;
         }
         if let Some(button) = key.instead {
-            let words = button.words();
-            let rect = Rect::new(left, y, self.width(face, words), row);
-            let ink = if self.palette.high { self.palette.text } else { self.palette.ring };
-            let top = middle(self.letters, face, y, row);
-            self.put((left, top), face, words, ink);
-            if self.palette.high {
-                let under = Rect::new(left, top + self.rows(face), rect.w, self.hairline());
-                self.canvas.fill(under, ink);
-            }
-            if !on {
-                self.dim(rect);
-            }
-            self.register(Control::Button(button), rect, self.p(3));
+            self.link(button, (left, y), !on);
         }
+    }
+
+    /// The button `button` as a link, in a row of its own from `at` on, and
+    /// dimmed where it does nothing while authd is `checking`.
+    fn link(&mut self, button: Button, at: (i32, i32), checking: bool) {
+        let (face, row, words) = (self.fine(LINK_SIZE, 400), self.p(KEY_ROW), button.words());
+        let rect = Rect::new(at.0, at.1, self.width(face, words), row);
+        let ink = if self.palette.high { self.palette.text } else { self.palette.ring };
+        let top = middle(self.letters, face, rect.y, row);
+        self.put((rect.x, top), face, words, ink);
+        if self.palette.high {
+            let under = Rect::new(rect.x, top + self.rows(face), rect.w, self.hairline());
+            self.canvas.fill(under, ink);
+        }
+        if other_way(Some(button), checking).is_none() {
+            self.dim(rect);
+        }
+        self.register(Control::Button(button), rect, self.p(3));
     }
 
     /// The box of a prompt's command from `at`, and Show all beside it
@@ -1650,20 +1750,7 @@ impl<'a> Scene<'a> {
         let side = self.p(56);
         let aids = Rect::new(margin, height - self.p(26) - side, side, side);
         self.aids_button(aids);
-        let face = self.face(16, 400);
-        let box_width = self.width(face, &view.corners.layout) + 2 * self.p(10);
-        let box_height = self.p(30);
-        let layout = Rect::new(
-            aids.right() + self.p(18),
-            aids.y + (side - box_height) / 2,
-            box_width,
-            box_height,
-        );
-        let (line, fill, ink) = self.colors(Kind::Plain);
-        self.boxed(layout, self.p(2), line, fill);
-        let top = middle(self.letters, face, layout.y, layout.h);
-        self.centered(layout.x + layout.w / 2, top, layout.w, face, &view.corners.layout, ink);
-        self.register(Control::Layout, layout, self.p(2));
+        self.layout_box(aids.right() + self.p(18), aids.y + side / 2, &view.corners.layout);
         let power = Rect::new(
             width - margin - self.p(70),
             height - self.p(30) - self.p(44),
@@ -1680,6 +1767,24 @@ impl<'a> Scene<'a> {
         if view.corners.power_menu {
             self.power_menu(power);
         }
+    }
+
+    /// The keyboard's layout in a box from column `left`, its middle at row
+    /// `mid`, which is a button.
+    fn layout_box(&mut self, left: i32, mid: i32, words: &str) {
+        let face = self.face(16, 400);
+        let (width, height) = (self.width(face, words) + 2 * self.p(10), self.p(30));
+        let layout = Rect::new(left, mid - height / 2, width, height);
+        let (line, fill, ink) = self.colors(Kind::Plain);
+        self.boxed(layout, self.p(2), line, fill);
+        let top = middle(self.letters, face, layout.y, layout.h);
+        self.centered(layout.x + layout.w / 2, top, layout.w, face, words, ink);
+        self.register(Control::Layout, layout, self.p(2));
+    }
+
+    /// The keyboard's layout alone in the bottom left corner.
+    fn keyboard(&mut self, name: &str) {
+        self.layout_box(self.p(34), self.size.1 - self.p(54), name);
     }
 
     /// The battery left of the power button: its picture and its
@@ -2017,6 +2122,7 @@ mod tests {
             name: None,
             password: entry,
             lines: lines(),
+            other_way: None,
             needs_secure_key: false,
             checking: false,
             back: true,
@@ -2034,9 +2140,11 @@ mod tests {
             warning: false,
             password: Some(hidden(Field::Password, 11)),
             key: None,
+            other_way: None,
             lines: Vec::new(),
             choices: choices.to_vec(),
             checking: false,
+            keyboard: None,
         }
     }
 
@@ -2067,6 +2175,20 @@ mod tests {
         key.key = Some(DriveKey { keep: Some(false), instead: Some(Button::UsePassword) });
         key.lines = vec![Words { mark: Mark::Wrong, words: "Group 3 is not right.".into() }];
         [password, key]
+    }
+
+    /// The prompts of somebody who has a security key: for the password, for
+    /// the key's PIN after a wrong one, and while the key is asked.
+    fn with_a_key() -> [Prompt; 3] {
+        let choices = [Button::Allow, Button::Cancel];
+        let mut password = prompt(Some(("service restart sshd", false)), &choices);
+        password.other_way = Some(Button::UseSecurityKey);
+        let mut pin = password.clone();
+        pin.other_way = Some(Button::UseYourPassword);
+        pin.password = Some(hidden(Field::KeyPin, 4));
+        pin.lines = lines();
+        let asked = Prompt { checking: true, ..pin.clone() };
+        [password, pin, asked]
     }
 
     /// The longest prompts for files that authd writes, the password wrong
@@ -2160,6 +2282,7 @@ mod tests {
         .into_iter()
         .chain(long_files())
         .chain(drives())
+        .chain(with_a_key())
         .map(Page::Prompt)
         .collect()
     }
@@ -2183,6 +2306,16 @@ mod tests {
             panel.back = false;
             panel.name =
                 Some(FieldView { field: Field::Name, text: FieldText::Shown("ana".into()) });
+        }
+        let mut by_key = panel(Purpose::SignIn, password.clone());
+        let mut asked = panel(Purpose::Unlock, Entry::Field(hidden(Field::KeyPin, 0)));
+        for (page, way) in [
+            (&mut by_key, Button::UseSecurityKey),
+            (&mut hidden_list, Button::UseSecurityKey),
+            (&mut asked, Button::UseYourPassword),
+        ] {
+            let Page::Panel(panel) = page else { unreachable!() };
+            (panel.other_way, panel.checking) = (Some(way), way == Button::UseYourPassword);
         }
         let administrator = [
             FieldView { field: Field::AdministratorName, text: FieldText::Shown("ana".into()) },
@@ -2237,6 +2370,8 @@ mod tests {
                 button: Some(Button::TryAgain),
             }),
             Page::Note(Note { words: "The desktop is starting.".into(), button: None }),
+            by_key,
+            asked,
         ];
         let unfinished = Page::Unfinished(Unfinished {
             heading: "Copying 214 files is not finished".into(),
@@ -2651,6 +2786,32 @@ mod tests {
             "{cut}"
         );
         assert_eq!(scene.cut(face, 0, "0123"), letters.cut());
+    }
+
+    #[test]
+    fn the_padlock_on_a_prompts_shield_has_its_shackle() {
+        let source = Source::built_in();
+        let letters = Fixed::new();
+        let theme = source.theme(Chosen { scheme: Scheme::Dark, ..source.first() });
+        let look = Look { theme: &theme, letters: &letters, zoom: Zoom::ONE, backdrop: None };
+        let size = (1280, 800);
+        let drawn = draw(&view(prompts().remove(0)), &look, size, true);
+        let ink = |x: i32, y: i32| pixel(&drawn, size, x, y) == [0xfd, 0xf7, 0xf2, 0xff];
+        let across = (LOCK[1].0 - LOCK[0].0) as i32;
+        let body = (1..size.1 as i32).find_map(|y| {
+            (1..size.0 as i32 - across).find_map(|x| {
+                let all = (x..x + across).all(|x| ink(x, y));
+                (all && !ink(x - 1, y) && !ink(x + across, y)).then_some((x, y))
+            })
+        });
+        // The body's first row with its whole width is under its round
+        // corners: three rows above them are the shackle's two sides, with
+        // the shield between them.
+        let (left, top) = body.expect("the padlock's body");
+        let (middle, above) = (left + across / 2, top - 5);
+        let aside = (SHIELD_BOX.0 / 2.0 - shackle().next().unwrap().0) as i32;
+        assert!(ink(middle - aside, above) && ink(middle + aside - 1, above));
+        assert!(!ink(middle, above) && !ink(left, above) && !ink(left + across - 1, above));
     }
 
     #[test]

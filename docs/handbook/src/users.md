@@ -62,6 +62,60 @@ the console it shows a menu on the bottom line, where Enter takes you
 to a real sign-in, on a console where nobody is signed in, R restarts
 and P powers off.
 
+### Signing in with a security key
+
+A security key, such as a YubiKey or a Nitrokey, or a smart card can stand
+in for your password at the computer itself. It is asked together with its
+PIN, so nobody who finds it gets in with it alone. Plug it in and add it:
+
+```
+$ user key add --security-key --label "Blue key"
+Password of alice:
+Security key PIN, or only Enter for a key that reads your finger:
+Plug in your security key if it is not, and touch it when it blinks.
+Added “Blue key” as key 1 of alice: with it they can sign in, unlock the screen and elevate.
+Their password goes on working. Add a second key too, in case this one is lost.
+```
+
+A new key may have no PIN yet: `security-key pin` sets one. A smart card
+goes into its reader and is added with `user key add --card`; the key and
+certificate on it come from its maker's tool. `--for sign-in` or `--for
+elevate` has a key do only one of the two.
+
+Then, on the sign-in and lock screens, choose **Use a security key** under the
+password, type the key's PIN and touch the key when it blinks. The prompts
+that ask for an administrator's password have the same link. On a console,
+press Enter at the password:
+
+```
+Name: alice
+Password, or Enter to use your security key:
+Security key PIN, or only Enter for a key that reads your finger:
+Plug in your security key if it is not, and touch it when it blinks.
+```
+
+At the prompt for `elevate` on the bottom line of a console, press Tab.
+
+- **Your password always works.** If the key is lost, or its PIN is locked
+  after too many wrong ones, sign in with the password.
+- **If you lose a key, take it away.** `user key list` shows your keys with
+  their numbers, and `user key remove 1` takes one away. Whoever finds the
+  key still lacks its PIN.
+  The web console does the same, under **Accounts** or on your own account,
+  from any computer.
+- **Two keys are better than one.** Add a second one and keep it somewhere
+  else. You may have up to 16.
+- **The keyring stays locked.** It is sealed with your password, which a key
+  does not know. After you sign in with a key, `keyring unlock` opens it
+  ([Your keyring](keyring.md)).
+- **Only at the computer.** A key does not sign you in over SSH this way or in
+  the web console, and never blinks because somebody far away asked. For SSH,
+  a security key on the computer that you come from can hold an SSH key
+  ([SSH](ssh.md)).
+
+You are told at your next sign-in when a key was added to your account. If it
+was not you, remove it and change your password.
+
 ### The first boot
 
 A machine made without an account in its image has none, and no

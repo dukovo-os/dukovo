@@ -233,6 +233,7 @@ fn machine(
         qmp: Some(dir.join(format!("{name}.qmp"))),
         extra: DEVICES.map(String::from).into(),
         write_log: None,
+        keeps_image: false,
         direct,
     }
 }

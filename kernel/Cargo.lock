@@ -147,6 +147,7 @@ checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
 dependencies = [
  "block-buffer",
  "crypto-common",
+ "subtle",
 ]
 
 [[package]]
@@ -188,6 +189,15 @@ checksum = "25ba4bd83f9415b58b4ed8dc5714c76e626a105be4646c02630ad730ad3b5aa4"
 dependencies = [
  "hash32",
  "stable_deref_trait",
+]
+
+[[package]]
+name = "hmac"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
+dependencies = [
+ "digest",
 ]
 
 [[package]]
@@ -264,6 +274,7 @@ dependencies = [
  "radix-cap",
  "radix-checkpoint",
  "radix-crosec",
+ "radix-crypt",
  "radix-display",
  "radix-elf",
  "radix-ena",
@@ -315,6 +326,7 @@ dependencies = [
  "radix-smbios",
  "radix-spd",
  "radix-sync",
+ "radix-tpm",
  "radix-tty",
  "radix-uacpi",
  "radix-uart",
@@ -433,6 +445,7 @@ dependencies = [
  "aes",
  "ccm",
  "radix-block",
+ "radix-crypt",
  "radix-ntfs",
  "radix-vfs",
  "sha2",
@@ -505,6 +518,19 @@ version = "1.0.0-alpha.2"
 [[package]]
 name = "radix-crosec"
 version = "1.0.0-alpha.2"
+
+[[package]]
+name = "radix-crypt"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "aes",
+ "hmac",
+ "radix-block",
+ "radix-hw",
+ "radix-sync",
+ "sha2",
+ "zeroize",
+]
 
 [[package]]
 name = "radix-display"
@@ -919,6 +945,10 @@ version = "1.0.0-alpha.2"
 
 [[package]]
 name = "radix-thunks"
+version = "1.0.0-alpha.2"
+
+[[package]]
+name = "radix-tpm"
 version = "1.0.0-alpha.2"
 
 [[package]]

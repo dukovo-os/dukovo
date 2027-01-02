@@ -13,7 +13,8 @@
 //! interface, who connected to a local socket and who started it, the
 //! sockets of a network space the program holds, the descriptor numbers a
 //! shell keeps, the desktop a person is signed in to, jobs that borrow from
-//! the thread that waits for them, files and folders that change, what an
+//! the thread that waits for them, files and folders that change, a daemon's
+//! wait for its signals, the devices and who is at the screen, what an
 //! app says of itself in its trace, and on Linux what the lab's Linux
 //! programs need. It is the one place in user space, beside the runtime,
 //! where such a call is written, so it is where a review of how a program
@@ -41,6 +42,10 @@ pub mod alloc_limit;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod alone;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
+pub mod at_screen;
+#[cfg(any(target_os = "linux", target_os = "radix"))]
+pub mod cards;
+#[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod clock;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod deadline;
@@ -49,6 +54,8 @@ pub mod desktop;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod device;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
+pub mod device_changes;
+#[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod dir;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod discovery;
@@ -56,6 +63,8 @@ pub mod discovery;
 pub mod domain;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod fd;
+#[cfg(any(target_os = "linux", target_os = "radix"))]
+pub mod firmware;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod fs;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
@@ -84,8 +93,12 @@ pub mod poll;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod process;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
+pub mod prompt;
+#[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod random;
 pub mod scope;
+#[cfg(any(target_os = "linux", target_os = "radix"))]
+pub mod serial_console;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod signal;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
@@ -104,6 +117,8 @@ pub mod time;
 pub mod users;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod volatile;
+#[cfg(any(target_os = "linux", target_os = "radix"))]
+pub mod wake;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod walls;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
@@ -130,6 +145,17 @@ pub type Pid = libc::pid_t;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
 fn checked(result: libc::c_int) -> io::Result<libc::c_int> {
     if result == -1 { Err(io::Error::last_os_error()) } else { Ok(result) }
+}
+
+/// An error's text without Rust's " (os error N)".
+#[cfg(any(target_os = "linux", target_os = "radix"))]
+#[must_use]
+pub fn strip_os_error(error: &io::Error) -> String {
+    let text = error.to_string();
+    match text.find(" (os error ") {
+        Some(at) => text[..at].to_string(),
+        None => text,
+    }
 }
 
 /// `path` as the C string the C library takes. A path with a NUL byte

@@ -65,6 +65,14 @@ pub fn seen_through(vm: &mut Vm) -> Result<(), String> {
     ))
 }
 
+/// Shell words that wait until the health check has ended, and the write of
+/// Rescue that it asks for after an update. After its word that a start is
+/// seen through it still looks at the boot manager and the TPM. Both have the
+/// EFI system partition mounted, which nobody else can write to as a device
+/// then. The health check ends with the write begun, so there is no gap.
+pub const HEALTH_CHECK_ENDED: &str = "while service sysupdate status > /dev/null || \
+                                      service sysupdate-stage status > /dev/null; do sleep 1; done";
+
 /// How long a command typed at tty1 may take, in seconds: a stage reads
 /// the whole slot twice.
 const COMMAND_SECONDS: u64 = 300;

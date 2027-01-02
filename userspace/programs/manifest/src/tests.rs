@@ -27,9 +27,13 @@ const SHIPPED: &[(&str, &str)] = &[
     ("e1000d", include_str!("../../../defaults/spark/services/e1000d.toml")),
     ("e1000d", include_str!("../../../spark/tests/services/e1000d/e1000d.toml")),
     ("netd", include_str!("../../../spark/tests/services/e1000d/netd.toml")),
+    ("key-server", include_str!("../../../defaults/spark/services/key-server.toml")),
+    ("keysd", include_str!("../../../defaults/spark/services/keysd.toml")),
     ("authd", include_str!("../../../defaults/spark/services/authd.toml")),
     ("firewall", include_str!("../../../defaults/spark/services/firewall.toml")),
     ("sysupdate", include_str!("../../../defaults/spark/services/sysupdate.toml")),
+    ("encryption", include_str!("../../../defaults/spark/services/encryption.toml")),
+    ("secrets", include_str!("../../../defaults/spark/services/secrets.toml")),
     ("sysupdate-stage", include_str!("../../../defaults/spark/services/sysupdate-stage.toml")),
     ("snap", include_str!("../../../defaults/spark/services/snap.toml")),
     ("updated", include_str!("../../../defaults/spark/services/updated.toml")),
@@ -148,6 +152,28 @@ fn the_services_that_manage_disks_hold_the_disks_and_nothing_else_of_devices() {
         let devices = permissions.places().into_iter().filter(|p| p.path.starts_with("/devices"));
         assert_eq!(devices.count(), 0);
     }
+}
+
+/// Without either, the service runs on and only says in the log that the TPM
+/// or a key server no longer opens the disk.
+#[test]
+fn the_disks_encryption_reaches_the_firmwares_variables_and_the_key_servers() {
+    let permissions = shipped("encryption").permissions;
+    assert!(permissions.admin.hardware);
+    assert!(permissions.network.outbound);
+    assert!(permissions.network.listen.is_empty());
+}
+
+#[test]
+fn keysd_holds_the_keys_and_no_other_device_and_reaches_no_network() {
+    let keysd = shipped("keysd");
+    assert!(keysd.enabled);
+    assert_eq!(keysd.network_grants(), 0);
+    let files = keysd.permissions.files;
+    let devices: Vec<_> =
+        files.read.iter().chain(&files.read_write).filter(|p| p.starts_with("/devices")).collect();
+    assert_eq!(devices, ["/devices/keys"]);
+    assert_eq!(files.disks, None);
 }
 
 #[test]

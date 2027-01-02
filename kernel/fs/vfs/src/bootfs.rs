@@ -139,6 +139,30 @@ impl BootFs {
         })?;
         Ok(mem::arc(BootFs { shared, root })?)
     }
+
+    /// Whether nobody but the caller has `fs`, or a node of it.
+    pub fn is_unused(fs: &KArc<BootFs>) -> bool {
+        let alone = |node: &KArc<BootNode>| KArc::strong_count(node) == 1;
+        KArc::strong_count(fs) == 1
+            && alone(&fs.root)
+            && fs.shared.nodes.get().is_none_or(|nodes| nodes.iter().all(alone))
+    }
+
+    /// Ends `fs`. Returns whether that was the last of it: then nothing
+    /// refers to the archive's bytes any more, or ever will. Otherwise a
+    /// node that somebody has goes on reading them.
+    pub fn end(fs: KArc<BootFs>) -> bool {
+        let Some(BootFs { shared, root }) = KArc::into_inner(fs) else { return false };
+        // A look-up or a read has this for its time.
+        let Some(Shared { nodes, .. }) = KArc::into_inner(shared) else { return false };
+        // Every node is taken apart, so that whoever still had one is found:
+        // from the last reference on, no weak one comes back to life.
+        let mut last = KArc::into_inner(root).is_some();
+        for node in nodes.into_inner().into_iter().flatten() {
+            last &= KArc::into_inner(node).is_some();
+        }
+        last
+    }
 }
 
 impl FileSystem for BootFs {

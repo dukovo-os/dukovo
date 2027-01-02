@@ -82,11 +82,24 @@ const BRAILLE_LINE: &str = "<braille line>";
 /// [`crate::disc_drive::DiscDrive::plug_in`]). QEMU plugs the drive in once
 /// the script connects.
 const DISC_DRIVE_LINE: &str = "<disc drive line>";
+/// The virtual security key's line, as `-chardev`'s argument: the
+/// character device `securitykey`, a Unix socket `<case>.key` in the
+/// test's directory that QEMU's `usb-redir` listens on, and the script
+/// connects to as the key ([`security_key_line`],
+/// [`crate::security_key::SecurityKey::plug_in`]). QEMU plugs the key in
+/// once the script connects.
+const SECURITY_KEY_LINE: &str = "<security key line>";
 /// A virtio console port's line, as `-chardev`'s argument: the character
 /// device `port`, a Unix socket `<case>.port` in the test's directory
 /// that QEMU listens on and the script connects to as the program on the
 /// host ([`port_line`], the `virtio-ports` case, ADR 0327).
 const PORT_LINE: &str = "<port line>";
+/// The machine's TPM, as `-chardev`'s argument: the character device `tpm`,
+/// which is swtpm's, a TPM 2.0 in software that the harness starts for the
+/// case with no state yet ([`start_tpm`], the `tpm` case). It ends with
+/// QEMU, and a restart of the guest resets it as a computer's resets its
+/// own. A second boot gets one with the first's state ([`run_tpm`]).
+const TPM_LINE: &str = "<tpm line>";
 /// In a case's `qemu`, what comes after this boots a second machine, the
 /// peer, from the same image beside the first once QEMU has started it:
 /// the peer's command line, then its own arguments. The script reaches
@@ -101,6 +114,10 @@ const CABLE: [&str; 2] = ["<cable server>", "<cable client>"];
 /// comes before that of [`CABLE`] among its arguments, so that both are
 /// there once the peer boots.
 const SECOND_CABLE: [&str; 2] = ["<second cable server>", "<second cable client>"];
+/// A `-netdev` argument's value, a netdev `addresses` on a Unix socket
+/// `<case>.addresses` in the test's directory, at whose far end the script
+/// gives the machines on its network their addresses ([`addresses::give`]).
+const ADDRESSES: &str = "<addresses>";
 /// A `-object` argument that dumps what goes over the first machine's
 /// end of the cable to `<case>.pcap` in the test's directory.
 const CABLE_DUMP: &str = "<cable dump>";
@@ -133,6 +150,12 @@ pub const FIRST_BOOT_ONLY: &str = "<first boot only>";
 /// guest writes to it): an installed system's second boot keeps its root
 /// and its slot state.
 pub const AS_IT_WAS: &str = "<as it was>";
+/// In a case's `qemu`, what the second boot writes to the disk that Dukovo
+/// was installed on stays there, so that the host's check of it
+/// ([`Disk::check`]) sees it. Without this it is dropped, and the check
+/// sees the disk as the install left it. The boot has to end with the
+/// system off.
+pub const KEEPS_DISK: &str = "<keeps disk>";
 /// In a case's `qemu`, the machine runs as under Hyper-V (ADR 0423):
 /// with KVM, its CPU has [`HYPERV_CPU`]'s enlightenments and the machine
 /// QEMU's VMBus with [`HYPERV_DEVICES`] on it. Without KVM, whose SynIC
@@ -211,6 +234,7 @@ pub const KERNEL_LIBRARIES: &[&str] = &[
     "radix-checkpoint",
     "radix-cpuflaws",
     "radix-crosec",
+    "radix-crypt",
     "radix-display",
     "radix-elf",
     "radix-ena",
@@ -268,6 +292,7 @@ pub const KERNEL_LIBRARIES: &[&str] = &[
     "radix-spd",
     "radix-sync",
     "radix-thunks",
+    "radix-tpm",
     "radix-tty",
     "radix-uacpi",
     "radix-uart",
@@ -468,6 +493,10 @@ const NTFS_EMPTY: u8 = 14;
 /// [`Disk::fat`] for a disk BitLocker encrypted, holding an NTFS, as the
 /// `bitlocker` test makes it (ADR 0240).
 const BITLOCKER: u8 = 15;
+
+/// [`Disk::fat`] for a disk that is a LUKS1 volume QEMU's tools made of a
+/// FAT holding a file, as the `luks` test makes it (ADR 0975).
+const LUKS: u8 = 94;
 
 /// [`Disk::fat`] for a disk of [`raw_bytes`] that Dukovo's mkfs-btrfs
 /// makes a Btrfs on, which the host then checks with `btrfs check`
@@ -2203,6 +2232,7 @@ const MICROCODE_REVISION: u32 = 0x7f;
 // Each phase that is built in parallel with others adds its boot tests to
 // a file of its own, so that two pull requests do not add theirs at the
 // same place in CASES. They run after CASES, in the order of the phases.
+mod addresses;
 pub(crate) mod affected;
 mod console_client;
 pub(crate) mod container_bench;
@@ -5735,10 +5765,55 @@ pub fn disc_drive_line(dir: &Path, name: &str) -> PathBuf {
     dir.join(format!("{name}.disc"))
 }
 
+/// The socket of case `name`'s virtual security key ([`SECURITY_KEY_LINE`])
+/// in the test's directory `dir`.
+pub fn security_key_line(dir: &Path, name: &str) -> PathBuf {
+    dir.join(format!("{name}.key"))
+}
+
 /// The socket of case `name`'s virtio console port ([`PORT_LINE`]) in the
 /// test's directory `dir`.
 pub fn port_line(dir: &Path, name: &str) -> PathBuf {
     dir.join(format!("{name}.port"))
+}
+
+/// The socket of case `name`'s netdev [`ADDRESSES`] in the test's directory
+/// `dir`.
+pub fn addresses_line(dir: &Path, name: &str) -> PathBuf {
+    dir.join(format!("{name}.addresses"))
+}
+
+/// Starts swtpm for case `name` in the test's directory `dir`, with no
+/// state yet, and gives `-chardev`'s argument for it ([`TPM_LINE`]).
+fn start_tpm(dir: &Path, name: &str) -> Result<String, String> {
+    let state = dir.join(format!("{name}.tpm-state"));
+    gone(std::fs::remove_dir_all(&state), name)?;
+    std::fs::create_dir(&state).map_err(|err| format!("making {}: {err}", state.display()))?;
+    run_tpm(dir, name)
+}
+
+/// That what was removed of the last TPM of `name` is gone.
+fn gone(removed: std::io::Result<()>, name: &str) -> Result<(), String> {
+    removed
+        .or_else(|err| if err.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(err) })
+        .map_err(|err| format!("removing the last TPM of {name}: {err}"))
+}
+
+/// Starts swtpm on the state it has, as a computer's TPM keeps its own over
+/// a power off: for a case's second boot, on the first's socket.
+fn run_tpm(dir: &Path, name: &str) -> Result<String, String> {
+    let socket = dir.join(format!("{name}.tpm"));
+    gone(std::fs::remove_file(&socket), name)?;
+    let state = dir.join(format!("{name}.tpm-state"));
+    let (socket, state) = (qemu::option_value(&socket), qemu::option_value(&state));
+    // It answers as soon as the command returns, and goes when QEMU's
+    // connection does.
+    let mut swtpm = std::process::Command::new("swtpm");
+    swtpm.args(["socket", "--tpm2", "--daemon", "--terminate"]);
+    swtpm.args(["--tpmstate", &format!("dir={state}")]);
+    swtpm.args(["--ctrl", &format!("type=unixio,path={socket}")]);
+    host_tool(&mut swtpm).map_err(|err| format!("{err} (`ob doctor` says how to install it)"))?;
+    Ok(format!("socket,id=tpm,path={socket}"))
 }
 
 /// A serial port of the machine's, through the Unix socket QEMU listens
@@ -5878,9 +5953,14 @@ fn run_case(
         } else if *arg == DISC_DRIVE_LINE {
             let line = qemu::option_value(&disc_drive_line(dir, case.name));
             *arg = format!("socket,id=discdrive,path={line},server=on,wait=off");
+        } else if *arg == SECURITY_KEY_LINE {
+            let line = qemu::option_value(&security_key_line(dir, case.name));
+            *arg = format!("socket,id=securitykey,path={line},server=on,wait=off");
         } else if *arg == PORT_LINE {
             let line = qemu::option_value(&port_line(dir, case.name));
             *arg = format!("socket,id=port,path={line},server=on,wait=off");
+        } else if *arg == TPM_LINE {
+            *arg = start_tpm(dir, case.name)?;
         } else if *arg == SERIAL_LINE[0] {
             *arg = format!("socket,id=line0,path={socket},server=on,wait=off");
         } else if *arg == SERIAL_LINE[1] {
@@ -5892,6 +5972,9 @@ fn run_case(
         } else if let Some(end) = SECOND_CABLE.iter().position(|cable| arg == cable) {
             let server = if end == 0 { "on" } else { "off" };
             *arg = format!("stream,id=cable2,server={server},addr.type=unix,addr.path={cable2}");
+        } else if *arg == ADDRESSES {
+            let line = qemu::option_value(&addresses_line(dir, case.name));
+            *arg = format!("stream,id=addresses,server=on,addr.type=unix,addr.path={line}");
         } else if *arg == CABLE_DUMP {
             *arg = format!("filter-dump,id=dump,netdev=cable,file={dump}");
         } else if let Some(view) = screens::view_argument(arg, dir, case.name) {
@@ -5902,6 +5985,8 @@ fn run_case(
             *arg = ipmi_bmc_device(dir)?;
         }
     }
+    let keeps_image = extra.iter().any(|arg| arg == KEEPS_DISK);
+    extra.retain(|arg| arg != KEEPS_DISK);
     let hyperv = extra.iter().any(|arg| arg == HYPERV);
     extra.retain(|arg| arg != HYPERV);
     let hyperv = hyperv && kvm && case.cpu_model.is_none();
@@ -6091,6 +6176,7 @@ fn run_case(
         qmp: Some(qmp.clone()),
         extra: without_disk(&extra, 0),
         write_log: None,
+        keeps_image,
         direct: None,
     });
     let machine_with = |extra: Vec<String>| Machine {
@@ -6109,6 +6195,7 @@ fn run_case(
         qmp: Some(qmp.clone()),
         extra,
         write_log: replaying.and_then(|replaying| replaying.write_log.clone()),
+        keeps_image: false,
         direct: None,
     };
     // The second boot's machine lacks what was the first boot's alone.
@@ -6124,6 +6211,7 @@ fn run_case(
         args.remove(0);
         std::fs::write(&peer_image, with_cmdline(base, &cmdline)?)
             .map_err(|err| format!("writing {}: {err}", peer_image.display()))?;
+        append_own(case, &peer_image, root, live)?;
     }
     let peer_machine = |extra: &[String]| -> Result<Machine, String> {
         Ok(Machine {
@@ -6148,6 +6236,7 @@ fn run_case(
             qmp: Some(dir.join(format!("{}-peer.qmp", case.name))),
             extra: extra.to_vec(),
             write_log: None,
+            keeps_image: false,
             direct: None,
         })
     };
@@ -6225,6 +6314,12 @@ fn run_case(
     if let (Ok(()), Some(second)) = (&result, &case.second) {
         let name = format!("{}-reboot", case.name);
         result = (second.before)(case, &disks)
+            .and_then(|()| {
+                if case.qemu.contains(&TPM_LINE) {
+                    run_tpm(dir, case.name)?;
+                }
+                Ok(())
+            })
             .and_then(|()| match &disk_machine {
                 Some(machine) => run(machine, &name, second.script),
                 None if second.cmdline == AS_IT_WAS => {
@@ -6438,6 +6533,11 @@ fn make_disks(
         }
         if disk.fat == BITLOCKER {
             cases::bitlocker::make(disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == LUKS {
+            cases::luks::make(disk, &image.path)?;
             made.push(image);
             continue;
         }
@@ -8547,6 +8647,13 @@ impl Vm {
         let bytes =
             std::fs::read(&kept).map_err(|err| format!("reading {}: {err}", kept.display()))?;
         screen::Image::parse_ppm(&bytes)
+    }
+
+    /// Keeps what the screen shows now for a person to look at: beside the
+    /// test's screenshot, with `what` at the end of its name.
+    pub fn keep_picture(&self, what: &str) -> Result<(), String> {
+        let name = self.screenshot.file_stem().unwrap_or_default().to_string_lossy();
+        self.keep_screen(&self.screenshot.with_file_name(format!("{name}-{what}.ppm")))
     }
 
     /// Writes what the screen shows now to `to`, through QMP's
@@ -13711,7 +13818,9 @@ fn unlock(vm: &mut Vm) -> Result<(), String> {
             return Ok(());
         }
         if !answered && screen.iter().any(|line| line.contains("to unlock elevate in this pane")) {
-            answer_prompt(vm, "in this pane:", "queen of hearts")?;
+            // Not by `answer_prompt`: the question is not the screen's end
+            // for somebody who has a security key.
+            vm.type_text("queen of hearts\n")?;
             answered = true;
         }
         if Instant::now() >= deadline {

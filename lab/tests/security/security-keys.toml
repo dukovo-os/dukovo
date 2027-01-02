@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+about = "security-key lists what is plugged in, and keysd runs and refuses whoever is not at the computer"
+time = "1m"
+
+# keysd answers, also where nothing is plugged in.
+[[step]]
+run = "security-key list --json"
+expect = ["\"security_keys\":[", "\"card_readers\":["]
+[[step]]
+run = "service keysd status"
+expect = "keysd"
+# A PIN is set, and a card unlocked, only by who is at the computer: this
+# session came over SSH.
+[[step]]
+run = "security-key lock"
+exit = 1
+expect = "work only for the person at this computer"
+# The accounts' keys are kept by authd, and none is there.
+[[step]]
+run = "user key list --json"
+expect = "\"security_keys\":["

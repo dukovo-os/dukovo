@@ -335,10 +335,10 @@ fn machine_tests_run(
     words: &[String],
     results: &mut Results,
 ) -> Result<()> {
-    let key = key::get(env)?;
+    let key = key::signing(env)?;
     packages::need(env, &ready.bundle.sdk, &[Part::Rust, Part::Machine])?;
     let staged = pack::stage_app(env, Profile::Run, For::Run)?;
-    pack::sign(&staged.folder, key.secret(), times::now())?;
+    pack::sign(&staged.folder, &key, times::now())?;
     let programs =
         ready.cargo().test_programs(Profile::Run, &|news| env.say.done("moved", news))?;
     let folder = staged.builds.join("test");

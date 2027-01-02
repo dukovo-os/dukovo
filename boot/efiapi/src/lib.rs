@@ -62,6 +62,7 @@ pub mod pci;
 mod protocols;
 pub mod reset;
 pub mod speaker;
+pub mod tcg2;
 pub mod vars;
 
 pub use allocator::Allocator;

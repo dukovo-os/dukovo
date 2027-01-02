@@ -10,11 +10,15 @@
 //! the rest not, is only read: Windows goes on from where it stopped, and
 //! must find each part as it left it.
 
+use core::sync::atomic::{AtomicBool, Ordering};
+
 use radix_block::mem::{self, CachePage, KBox};
 use radix_block::{
     BlockDevice, DeviceRef, Error as BlockError, Health, Info, MAX_LOGICAL_BLOCK, Page, SECTOR,
     Segment, SegmentMut, SelfTest, SelfTestState, check,
 };
+
+use radix_crypt::xts::{self, KeyError, Piece, Units, Xts};
 
 use crate::cipher::{Aes, Method, Sectors};
 use crate::format::{self, ENTRIES, Error, Layout, Metadata, Place, Volume};
@@ -46,16 +50,34 @@ impl From<mem::NoMemory> for OpenError {
     }
 }
 
+impl From<KeyError> for OpenError {
+    fn from(err: KeyError) -> OpenError {
+        match err {
+            KeyError::NoMemory => OpenError::Device(BlockError::NoMemory),
+            KeyError::Length | KeyError::Same => OpenError::BitLocker(Error::WrongKey),
+        }
+    }
+}
+
+/// A volume's key, expanded.
+enum Key {
+    /// XTS's, used with the processor's instructions where it has them.
+    Xts(Xts),
+    /// AES-CBC's, and the TWEAK key with the diffuser.
+    Cbc(KBox<Aes>, Option<KBox<Aes>>),
+}
+
 /// A BitLocker volume, unlocked.
 pub struct Unlocked {
     device: DeviceRef,
     layout: Layout,
     method: Method,
-    data: KBox<Aes>,
-    tweak: Option<KBox<Aes>>,
+    key: Key,
     info: Info,
     /// The 512-byte sectors of its logical blocks.
     unit: u64,
+    /// Set once it was locked: requests fail from then on.
+    gone: AtomicBool,
 }
 
 impl Unlocked {
@@ -77,12 +99,7 @@ impl Unlocked {
             return Err(Error::WrongKey.into());
         }
         let method = Method::from_number(method).ok_or(Error::NotSupported)?;
-        let (data, tweak) = method.keys(fvek).ok_or(Error::WrongKey)?;
-        let data = expand(data)?;
-        let tweak = match tweak {
-            Some(tweak) => Some(expand(tweak)?),
-            None => None,
-        };
+        let key = expand(method, fvek)?;
         let inner = device.info();
         let logical = inner.logical_block.max(layout.sector as u32);
         let fits = |n: u64| n.is_multiple_of(u64::from(logical));
@@ -97,11 +114,15 @@ impl Unlocked {
             ..inner
         };
         let unit = u64::from(logical) / SECTOR;
-        let unlocked = Unlocked { device, layout, method, data, tweak, info, unit };
-        Sectors::new(method, &unlocked.data, unlocked.tweak.as_deref(), layout.sector)
-            .ok_or(Error::WrongKey)?;
+        let gone = AtomicBool::new(false);
+        let unlocked = Unlocked { device, layout, method, key, info, unit, gone };
         unlocked.check_key()?;
         Ok(unlocked)
+    }
+
+    /// Fails once it was locked.
+    fn live(&self) -> Result<(), BlockError> {
+        if self.gone.load(Ordering::Relaxed) { Err(BlockError::Io) } else { Ok(()) }
     }
 
     /// Where its parts are.
@@ -126,9 +147,54 @@ impl Unlocked {
         Ok(())
     }
 
-    fn sectors(&self) -> Result<Sectors<'_>, BlockError> {
-        Sectors::new(self.method, &self.data, self.tweak.as_deref(), self.layout.sector)
-            .ok_or(BlockError::Io)
+    /// Encrypts or decrypts `bytes`, whole sectors that are encrypted as
+    /// those at `at` on the volume and after.
+    fn crypt(&self, at: u64, bytes: &mut [u8], encrypt: bool) -> Result<(), BlockError> {
+        let size = self.layout.sector;
+        match &self.key {
+            Key::Xts(key) => {
+                let units = Units { bytes: size as usize, first: at / size, step: 1 };
+                let mut pieces = core::iter::once(Piece::in_place(bytes));
+                if encrypt {
+                    key.encrypt(units, &mut pieces);
+                } else {
+                    key.decrypt(units, &mut pieces);
+                }
+            }
+            Key::Cbc(data, tweak) => {
+                let sectors = Sectors::new(self.method, data, tweak.as_deref(), size)
+                    .ok_or(BlockError::Io)?;
+                for (offset, sector) in
+                    (at..).step_by(size as usize).zip(bytes.chunks_exact_mut(size as usize))
+                {
+                    if encrypt {
+                        sectors.encrypt(offset, sector);
+                    } else {
+                        sectors.decrypt(offset, sector);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Where the sector at `at` is, and how many of `most` bytes from
+    /// there on lie as it does, one after another.
+    fn run(&self, at: u64, most: usize) -> (Place, usize) {
+        let size = self.layout.sector as usize;
+        let first = self.layout.place(at);
+        let mut len = size;
+        while len < most {
+            let further = match first {
+                Place::Moved(to) => Place::Moved(to + len as u64),
+                place => place,
+            };
+            if self.layout.place(at + len as u64) != further {
+                break;
+            }
+            len += size;
+        }
+        (first, len.min(most))
     }
 
     /// Reads the part of `segment`, which is at `at` on the volume, that
@@ -142,13 +208,12 @@ impl Unlocked {
     /// Writes `segments` at `sector`, as [`BlockDevice::write`] does,
     /// encrypted; through to the disk if `through`.
     fn put(&self, sector: u64, segments: &[Segment<'_>], through: bool) -> Result<(), BlockError> {
+        self.live()?;
         if self.info.read_only {
             return Err(BlockError::ReadOnly);
         }
         let lengths = segments.iter().map(|s| (s.offset, s.len));
         check(self.info.sectors, self.unit, usize::MAX, sector, lengths)?;
-        let sectors = self.sectors()?;
-        let size = self.layout.sector;
         let mut pages = mem::vec_with_capacity(segments.len())?;
         let mut at = sector * SECTOR;
         for segment in segments {
@@ -156,17 +221,21 @@ impl Unlocked {
             let range = segment.offset..segment.offset + segment.len;
             let out = &mut page.bytes_mut()[range.clone()];
             out.copy_from_slice(&segment.page.bytes()[range]);
-            for chunk in out.chunks_exact_mut(size as usize) {
-                match self.layout.place(at) {
-                    Place::Moved(to) => sectors.encrypt(to, chunk),
-                    Place::Encrypted => sectors.encrypt(at, chunk),
+            let mut rest = &mut out[..];
+            while !rest.is_empty() {
+                let (place, len) = self.run(at, rest.len());
+                let (run, after) = rest.split_at_mut(len);
+                match place {
+                    Place::Moved(to) => self.crypt(to, run, true)?,
+                    Place::Encrypted => self.crypt(at, run, true)?,
                     // Its filesystem does not write there: Windows' files
                     // hold the metadata's places.
                     Place::Hidden => return Err(BlockError::Io),
                     // A volume part encrypted is only read.
                     Place::Plain => return Err(BlockError::ReadOnly),
                 }
-                at += size;
+                at += len as u64;
+                rest = after;
             }
             // Room was made above.
             let _ = pages.push_within_capacity(page);
@@ -212,26 +281,19 @@ fn write(
     if through { device.write_through(sector, segments) } else { device.write(sector, segments) }
 }
 
-/// An AES key expanded, on the heap: one of 256 bits takes 960 bytes in
-/// software, and its expansion as much again, so each size is expanded
-/// in a frame of its own (the kernel's are held to 2 KiB, ADR 0058).
-#[inline(never)]
-fn expand(key: &[u8]) -> Result<KBox<Aes>, OpenError> {
-    match key.len() {
-        16 => expand_128(key),
-        32 => expand_256(key),
-        _ => Err(Error::WrongKey.into()),
+/// `fvek`, the key of `method`, expanded.
+fn expand(method: Method, fvek: &[u8]) -> Result<Key, OpenError> {
+    if matches!(method, Method::Xts128 | Method::Xts256) {
+        let fvek = fvek.get(..method.key_bytes()).ok_or(Error::WrongKey)?;
+        return Ok(Key::Xts(Xts::new(fvek)?));
     }
-}
-
-#[inline(never)]
-fn expand_128(key: &[u8]) -> Result<KBox<Aes>, OpenError> {
-    Ok(mem::boxed(Aes::new_128(key).ok_or(Error::WrongKey)?)?)
-}
-
-#[inline(never)]
-fn expand_256(key: &[u8]) -> Result<KBox<Aes>, OpenError> {
-    Ok(mem::boxed(Aes::new_256(key).ok_or(Error::WrongKey)?)?)
+    let (data, tweak) = method.keys(fvek).ok_or(Error::WrongKey)?;
+    let data = xts::expand(data)?;
+    let tweak = match tweak {
+        Some(tweak) => Some(xts::expand(tweak)?),
+        None => None,
+    };
+    Ok(Key::Cbc(data, tweak))
 }
 
 /// The layout of the BitLocker volume on `device`, and its method's
@@ -302,25 +364,28 @@ impl BlockDevice for Unlocked {
     }
 
     fn read(&self, sector: u64, segments: &mut [SegmentMut<'_>]) -> Result<(), BlockError> {
+        self.live()?;
         let lengths = segments.iter().map(|s| (s.offset, s.len));
         check(self.info.sectors, self.unit, usize::MAX, sector, lengths)?;
-        let sectors = self.sectors()?;
         self.device.read(sector, segments)?;
-        let size = self.layout.sector;
         let mut at = sector * SECTOR;
         for segment in segments.iter_mut() {
             if at < self.layout.header_size {
                 self.read_moved(at, segment)?;
             }
             let range = segment.offset..segment.offset + segment.len;
-            for chunk in segment.page.bytes_mut()[range].chunks_exact_mut(size as usize) {
-                match self.layout.place(at) {
-                    Place::Moved(from) => sectors.decrypt(from, chunk),
-                    Place::Hidden => chunk.fill(0),
-                    Place::Encrypted => sectors.decrypt(at, chunk),
+            let mut rest = &mut segment.page.bytes_mut()[range];
+            while !rest.is_empty() {
+                let (place, len) = self.run(at, rest.len());
+                let (run, after) = rest.split_at_mut(len);
+                match place {
+                    Place::Moved(from) => self.crypt(from, run, false)?,
+                    Place::Hidden => run.fill(0),
+                    Place::Encrypted => self.crypt(at, run, false)?,
                     Place::Plain => {}
                 }
-                at += size;
+                at += len as u64;
+                rest = after;
             }
         }
         Ok(())
@@ -344,5 +409,10 @@ impl BlockDevice for Unlocked {
 
     fn self_test(&self, test: SelfTest, page: &mut Page) -> Result<SelfTestState, BlockError> {
         self.device.self_test(test, page)
+    }
+
+    /// Locks it: what still has it open reads and writes nothing more.
+    fn retire(&self) {
+        self.gone.store(true, Ordering::Relaxed);
     }
 }

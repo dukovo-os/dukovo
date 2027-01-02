@@ -63,6 +63,10 @@ pub struct Acpi {
     pub bert: Option<Sdt<'static>>,
     /// The EINJ: the firmware's way to inject errors, for testing.
     pub einj: Option<Sdt<'static>>,
+    /// The TPM2 table: where a TPM 2.0 is and how it is started.
+    pub tpm2: Option<Sdt<'static>>,
+    /// The TCPA table: the firmware has a TPM 1.2.
+    pub tcpa: Option<Sdt<'static>>,
     /// The SRAT: which NUMA domain each CPU and range of memory is in.
     pub srat: Option<Srat<'static>>,
     /// The SLIT: distances between NUMA domains.
@@ -123,6 +127,8 @@ pub fn init(copy: Option<&[u8]>) -> Result<&'static Acpi, &'static str> {
     let hest = tables.find(&memory, b"HEST");
     let bert = tables.find(&memory, b"BERT");
     let einj = tables.find(&memory, b"EINJ");
+    let tpm2 = tables.find(&memory, b"TPM2");
+    let tcpa = tables.find(&memory, b"TCPA");
     let srat = tables.find(&memory, b"SRAT").and_then(|sdt| Srat::parse(&sdt).ok());
     let slit = tables.find(&memory, b"SLIT").and_then(|sdt| Slit::parse(&sdt).ok());
     let spcr = tables.find(&memory, b"SPCR").and_then(|sdt| Spcr::parse(&sdt).ok());
@@ -137,6 +143,8 @@ pub fn init(copy: Option<&[u8]>) -> Result<&'static Acpi, &'static str> {
         hest,
         bert,
         einj,
+        tpm2,
+        tcpa,
         srat,
         slit,
         spcr,

@@ -92,7 +92,7 @@ pub const FOLDER: &str = "/system/state/authd/console";
 pub const TERMINAL: &str = "web";
 
 /// What the audit log names an API token's worker by.
-const API: &str = "web console API";
+pub(super) const API: &str = "web console API";
 
 /// How long a sign-in under way, and a passkey challenge, last.
 const SIGN_IN_TIME: Duration = Duration::from_mins(5);

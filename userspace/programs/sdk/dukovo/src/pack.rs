@@ -590,7 +590,7 @@ fn pack(env: &Env, given: &Given) -> Result<()> {
         return Err(Error::new(format!("{} would be written over", out.display()))
             .hint("Give --out a name that ends in .dkv."));
     }
-    sign_and_pack(&staged.folder, bundle, key.secret(), &out)?;
+    sign_and_pack(&staged.folder, bundle, &key, &out)?;
     write_beside(&out, &label, &symbols, &staged)?;
 
     let size = std::fs::metadata(&out).context(|| format!("reading {}", out.display()))?.len();

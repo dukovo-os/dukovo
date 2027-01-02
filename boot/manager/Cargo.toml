@@ -23,11 +23,12 @@ path = "src/main.rs"
 test = false
 
 # `make` adds the writer of the letters' file, which `ob` uses to draw them
-# on the host; the program only reads it.
+# on the host, and of the clips; the program only reads them.
 [features]
-make = ["radix-look/make"]
+make = ["adpcm/make", "radix-look/make"]
 
 [dependencies]
+adpcm = { path = "../adpcm" }
 # The colors, the glow, the mark and the masks of the boot screens, which
 # the kernel's startup screen draws too (ADR 0964).
 radix-look = { path = "../../kernel/lib/look" }
@@ -37,6 +38,7 @@ startup-image = { path = "../startup-image" }
 # The tests write masks and letters' files as `ob` does, and make startup
 # images from the tiny stub.
 [dev-dependencies]
+adpcm = { path = "../adpcm", features = ["make"] }
 radix-look = { path = "../../kernel/lib/look", features = ["make"] }
 startup-image = { path = "../startup-image", features = ["test-stub"] }
 

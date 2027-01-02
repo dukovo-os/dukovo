@@ -52,6 +52,7 @@ use std::time::Duration;
 
 use accounts::User;
 use accounts::request::{self, Answer, Mode, NEEDS_PASSWORD, Request, WRONG_PASSWORD};
+use accounts::security_keys::{KeyUse, KeysShown, words as key_proof};
 use radix_abi::capability::{self, ObjectKind, Rights};
 use radix_abi::directory::{self, OpenFlags};
 use radix_abi::{Status, process, resource_domain, startup};
@@ -793,6 +794,10 @@ pub(crate) fn done(answer: Answer) -> Result<String, Fail> {
     }
 }
 
+/// What elevate's own prompt adds for somebody who has a security key or card
+/// that works here.
+const OR_KEY: &str = ", or Enter to use your security key";
+
 /// Asks for the password, as `prompt` or `[elevate] password for NAME: `:
 /// on the terminal, with its echo off, or from the standard input with
 /// -S.
@@ -801,32 +806,62 @@ fn password_typed(options: &Options, tool: &str) -> Result<Vec<u8>, Fail> {
         return Err(fail("a password is needed, and -n says not to ask for one".into()));
     }
     let me = util::user_name(util::own_user());
+    let by_key = offers_key(options, &me);
     let text = match &options.prompt {
         Some(prompt) => prompt
             .replace("%p", &me)
             .replace("%u", &me)
             .replace("%h", &util::hostname())
             .replace("%%", "%"),
-        None => format!("[{tool}] password for {me}: "),
+        None => format!("[{tool}] password for {me}{}: ", if by_key { OR_KEY } else { "" }),
     };
-    let answer = if options.stdin {
-        prompt::ask_on(io::stdin(), io::stderr(), &text, true)
-    } else {
-        let tty = std::fs::OpenOptions::new().read(true).write(true).open("/devices/tty").map_err(
-            |_| {
-                fail(
-                    "a terminal is needed to type the password, or -S to read it from the \
-                      standard input"
-                        .into(),
-                )
-            },
-        )?;
-        prompt::ask_on(&tty, &tty, &text, false)
-    };
+    if options.stdin {
+        return typed_line(prompt::ask_on(io::stdin(), io::stderr(), &text, true));
+    }
+    let tty = std::fs::OpenOptions::new().read(true).write(true).open("/devices/tty");
+    let tty = tty.map_err(|_| {
+        fail(
+            "a terminal is needed to type the password, or -S to read it from the standard input"
+                .into(),
+        )
+    })?;
+    let typed = typed_line(prompt::ask_on(&tty, &tty, &text, false))?;
+    if by_key && typed.is_empty() { key_ticket(&tty, me) } else { Ok(typed) }
+}
+
+/// What was typed at a prompt.
+fn typed_line(answer: io::Result<prompt::Answer>) -> Result<Vec<u8>, Fail> {
     match answer {
         Ok(prompt::Answer::Line(line)) => Ok(line),
         Ok(prompt::Answer::Stopped) => Err(fail("no password was typed".into())),
         Err(err) => Err(fail(format!("cannot read the password: {}", util::strip_os_error(&err)))),
+    }
+}
+
+/// Whether `me` may use a security key or card at elevate's own prompt: not
+/// where a script gave the prompt or types the password, as an empty one of
+/// its stays what it is.
+fn offers_key(options: &Options, me: &str) -> bool {
+    if options.stdin || options.prompt.is_some() {
+        return false;
+    }
+    let answer = ask(&Request::SecurityKeys { name: me.into() }, &[]);
+    let Ok(Answer::Done(words)) = answer else { return false };
+    KeysShown::from_words(&words).is_some_and(|keys| keys.offers(KeyUse::Elevate))
+}
+
+/// The ticket for a proof by `me`'s security key or card, which stands in for
+/// the password.
+fn key_ticket(tty: &fs::File, me: String) -> Result<Vec<u8>, Fail> {
+    let pin = typed_line(prompt::ask_on(tty, tty, key_proof::PIN, false))?;
+    // On the terminal, as the prompt, wherever the errors go.
+    let _ = writeln!(&*tty, "{}", key_proof::TOUCH);
+    let mut request = Request::KeyProof { name: me, purpose: KeyUse::Elevate, pin };
+    let answer = ask(&request, &[]);
+    request.wipe();
+    match answer? {
+        Answer::Done(ticket) => Ok(ticket.into_bytes()),
+        Answer::Refused(why) => Err(fail(why)),
     }
 }
 

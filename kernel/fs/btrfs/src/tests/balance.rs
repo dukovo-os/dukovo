@@ -372,6 +372,68 @@ fn a_read_only_mount_neither_balances_nor_adds_nor_removes() {
 }
 
 #[test]
+fn a_disk_shrinks_once_the_chunks_at_its_end_have_moved() {
+    for (disks, profiles) in
+        [(1, ["-d", "single", "-m", "dup"]), (2, ["-d", "raid1", "-m", "raid1"])]
+    {
+        let devices = disks_of(&mkfs_disks(disks, &profiles));
+        let fs = mount_all(&devices, true, false).unwrap();
+        let full = fs.resize_disk(1, 0).unwrap();
+        let mut model = Model::new();
+        // Chunks to the disks' end, most of them free again.
+        for i in 0..9 {
+            write_file(&fs, &mut model, &format!("f{i}"), i, 5 << 20);
+            fs.sync().unwrap();
+        }
+        for i in (0..9).filter(|i| i % 4 != 3) {
+            fs.root().remove(&format!("f{i}")).unwrap();
+            model.remove(&format!("/f{i}"));
+        }
+        fs.sync().unwrap();
+        // Data that waits stays whole as the chunks move.
+        write_file(&fs, &mut model, "waits", 40, 2 << 20);
+        let small = full - (16 << 20) + 5;
+        let size = small / 4096 * 4096;
+        for devid in 1..=disks as u64 {
+            assert_eq!(fs.resize_disk(devid, small), Ok(size));
+            assert_eq!(fs.resize_disk(devid, size), Ok(size));
+        }
+        write_file(&fs, &mut model, "after", 41, 3 << 20);
+        fs.sync().unwrap();
+        assert_reads(&fs, &model, "shrunk");
+        drop(fs);
+        // Nothing of it is past its end: it lives on a device that ends
+        // there.
+        let images: Vec<Vec<u8>> = devices.iter().map(|d| image_of(d, size as usize)).collect();
+        assert_checks(&images, "shrunk, and the rest cut off");
+        let devices = disks_of(&images);
+        let fs = mount_all(&devices, true, false).unwrap();
+        assert_reads(&fs, &model, "on smaller disks");
+        assert_eq!(fs.resize_disk(1, 0), Ok(size));
+    }
+}
+
+#[test]
+fn a_disk_too_full_to_shrink_stays_as_it_was() {
+    let devices = disks_of(&mkfs_disks(1, &["-d", "single", "-m", "dup"]));
+    let fs = mount_all(&devices, true, false).unwrap();
+    let full = fs.resize_disk(1, 0).unwrap();
+    let mut model = Model::new();
+    write_file(&fs, &mut model, "most", 1, 40 << 20);
+    fs.sync().unwrap();
+    let before = fs.info().blocks;
+    for size in [full / 2, 1 << 20, 4096] {
+        assert_eq!(fs.resize_disk(1, size).err(), Some(Error::NoSpace), "{size}");
+    }
+    assert_eq!(fs.info().blocks, before);
+    write_file(&fs, &mut model, "more", 2, 4 << 20);
+    fs.sync().unwrap();
+    assert_reads(&fs, &model, "too full to shrink");
+    drop(fs);
+    assert_checks(&images_of(&devices), "too full to shrink");
+}
+
+#[test]
 fn a_disk_grown_under_its_filesystem_is_resized_to_hold_more() {
     // A filesystem made on a disk of 128 MiB, whose disk then grew to
     // 256 MiB, as a cloud image's does on a larger disk (ADR 0327).
@@ -389,7 +451,6 @@ fn a_disk_grown_under_its_filesystem_is_resized_to_hold_more() {
     assert!(part.grow(2 * small / 512));
     assert_eq!(fs.resize_disk(9, 0).err(), Some(Error::NotFound));
     assert_eq!(fs.resize_disk(1, 3 * small).err(), Some(Error::NoSpace));
-    assert_eq!(fs.resize_disk(1, small / 2).err(), Some(Error::NotSupported));
     assert_eq!(fs.resize_disk(1, 0), Ok(2 * small));
     // Already that size, it changes nothing.
     assert_eq!(fs.resize_disk(1, 2 * small), Ok(2 * small));

@@ -251,6 +251,7 @@ fn boot(ctx: &Ctx, dir: &Path, side: Side, kvm: bool) -> Result<(Vec<Measurement
         qmp: Some(dir.join(format!("{log}.qmp"))),
         extra: Vec::new(),
         write_log: None,
+        keeps_image: false,
         direct,
     };
     let mut vm = pin::start(ctx, &machine, dir, log, bench::TIMEOUT)?;

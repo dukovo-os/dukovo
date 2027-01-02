@@ -160,10 +160,14 @@ fn screens(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.expect_terminal(&["Step 3 of 6", "vda", "Erase the disk"])?;
     vm.send(&[" ", ENTER].concat())?;
 
-    // Software: the profile as it starts, and on to Next past the
-    // features, the web console and Back.
+    // Encryption, on the disk's step: off, and left so.
+    vm.expect_terminal(&["Step 3 of 6", "Encryption"])?;
+    vm.send(ENTER)?;
+
+    // Software: the profile as it starts, and Up from it, which wraps
+    // round to Help and then Next.
     vm.expect_terminal(&["Step 4 of 6", "What is this machine for?"])?;
-    vm.send(&[DOWN, DOWN, DOWN, TAB, TAB, TAB, ENTER].concat())?;
+    vm.send(&[UP, UP, ENTER].concat())?;
 
     // You: the name makes the user name.
     vm.expect_terminal(&["Step 5 of 6", "The administrator account."])?;

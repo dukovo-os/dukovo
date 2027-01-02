@@ -1,0 +1,22 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+about = "tpm says whether the computer has a TPM"
+time = "1m"
+
+[[step]]
+run = "tpm | grep -cE '^(TPM|Version):'"
+expect = "1"
+[[step]]
+run = "tpm --json"
+expect = '"present":'
+# The secrets of services: plain files unless somebody has the TPM seal them.
+# The service that opens them at the start ends at once then.
+[[step]]
+run = "tpm secrets status"
+root = true
+expect = "Secrets: "
+[[step]]
+run = "sh -c 'service secrets status; true'"
+root = true
+expect = "secrets"

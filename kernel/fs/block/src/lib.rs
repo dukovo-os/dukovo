@@ -52,6 +52,7 @@ mod wanted;
 mod tests;
 
 use core::fmt;
+use core::ops::Range;
 
 pub use radix_hw::{PAGE_SIZE, Page};
 
@@ -168,6 +169,16 @@ pub struct Write<'a> {
     pub through: bool,
 }
 
+/// How far the encryption of a filesystem in place has come
+/// ([`BlockDevice::convert`]), in bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Converted {
+    /// What is left to move: 0 once all of it is encrypted.
+    pub left: u64,
+    /// All that there was to move.
+    pub all: u64,
+}
+
 /// A disk, or part of one.
 pub trait BlockDevice: Send + Sync {
     /// What it is.
@@ -242,6 +253,34 @@ pub trait BlockDevice: Send + Sync {
         Err(Error::Unsupported)
     }
 
+    /// Writes `frames` as [`BlockDevice::write_frames`] does, from memory
+    /// that is filled only as it goes out: `fill` is told which of them to
+    /// fill next, a part as `cut` has them at a time, in order, each once.
+    /// A disk driver sends a part while `fill` fills the next, so that the
+    /// disk does not wait for all of them; it has requests in flight
+    /// meanwhile, so `fill` must wait for no disk and no memory. Once a part
+    /// fails, no more are filled. The default fills and writes one part
+    /// after another.
+    fn write_filled(
+        &self,
+        sector: u64,
+        frames: &[(u64, u32)],
+        cut: Cut,
+        fill: &mut dyn FnMut(Range<usize>),
+    ) -> Result<(), Error> {
+        let mut at = sector;
+        let parts = frames.chunks(cut.at_once).scan(0, |start, part| {
+            *start += part.len();
+            Some((*start - part.len()..*start, part))
+        });
+        for (range, part) in parts {
+            fill(range);
+            self.write_frames(at, part)?;
+            at += part.iter().map(|&(_, len)| u64::from(len)).sum::<u64>() / SECTOR;
+        }
+        Ok(())
+    }
+
     /// Tells the device that the `count` sectors from `sector` hold
     /// nothing worth keeping (ATA's TRIM, NVMe's deallocate): it may free
     /// them, and what they read afterwards is the device's choice. Fails
@@ -277,6 +316,14 @@ pub trait BlockDevice: Send + Sync {
     /// [`Error::Unsupported`] on a device that runs no self-test, which
     /// the default does.
     fn self_test(&self, _test: SelfTest, _page: &mut Page) -> Result<SelfTestState, Error> {
+        Err(Error::Unsupported)
+    }
+
+    /// Moves on the encryption of a filesystem in place by at most `most`
+    /// bytes, or by none with 0 (ADR 0982). Fails with
+    /// [`Error::Unsupported`] on a device that is not being encrypted, which
+    /// the default does.
+    fn convert(&self, _most: u64) -> Result<Converted, Error> {
         Err(Error::Unsupported)
     }
 
@@ -388,6 +435,27 @@ pub struct SelfTestState {
     /// How long the disk says each test takes, in minutes: the short and
     /// the extended; 0 where it does not say.
     pub minutes: (u16, u16),
+}
+
+/// How a write that is filled as it goes out is cut into parts
+/// ([`BlockDevice::write_filled`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cut {
+    /// How many frames are filled and sent together: a power of two, and a
+    /// smaller one on a device whose requests take fewer, so that no part
+    /// crosses a multiple of it. What is left at the end may be fewer.
+    pub at_once: usize,
+    /// The most parts on their way at a time, at least one: once this many
+    /// are, the device is done with the oldest before the next is filled.
+    pub turns: usize,
+}
+
+impl Cut {
+    /// After how many frames a write may name their memory again: the
+    /// device is done with what it held by the time it is filled anew.
+    pub const fn frames(self) -> usize {
+        self.at_once * self.turns
+    }
 }
 
 /// A block device, shared.
@@ -612,6 +680,18 @@ impl BlockDevice for Slice {
         self.live()?;
         check_frames(self.sectors(), self.unit, sector, frames)?;
         self.device.write_frames(self.first + sector, frames)
+    }
+
+    fn write_filled(
+        &self,
+        sector: u64,
+        frames: &[(u64, u32)],
+        cut: Cut,
+        fill: &mut dyn FnMut(Range<usize>),
+    ) -> Result<(), Error> {
+        self.live()?;
+        check_frames(self.sectors(), self.unit, sector, frames)?;
+        self.device.write_filled(self.first + sector, frames, cut, fill)
     }
 
     fn discard(&self, sector: u64, count: u64) -> Result<(), Error> {

@@ -80,11 +80,14 @@ impl Device {
         probe::block_text(self.disk.as_deref().unwrap_or(&self.name), what).unwrap_or_default()
     }
 
-    /// Its TYPE, as Linux's lsblk has it: `part` for a partition, `rom`
-    /// for an optical drive (whose `/kernel/block` entry says what disc is
-    /// in it, ADR 0431), `disk` for the rest.
+    /// Its TYPE, as Linux's lsblk has it: `crypt` for an unlocked device,
+    /// `part` for a partition, `rom` for an optical drive (whose
+    /// `/kernel/block` entry says what disc is in it, ADR 0431), `disk` for
+    /// the rest.
     fn kind(&self) -> &'static str {
-        if self.disk.is_some() {
+        if probe::under(&self.name).is_some() {
+            "crypt"
+        } else if self.disk.is_some() {
             "part"
         } else if probe::block_text(&self.name, "disc").is_some() {
             "rom"
@@ -99,7 +102,10 @@ impl Device {
         match column {
             "NAME" | "KNAME" => self.name.clone(),
             "PATH" => format!("/devices/{}", self.name),
-            "PKNAME" => self.disk.clone().unwrap_or_default(),
+            "PKNAME" => probe::under(&self.name)
+                .map(str::to_string)
+                .or_else(|| self.disk.clone())
+                .unwrap_or_default(),
             "SIZE" => probe::block_text(&self.name, "size")
                 .and_then(|n| n.parse::<u64>().ok())
                 .map_or_else(String::new, |sectors| size(sectors * 512)),
@@ -169,6 +175,26 @@ fn device(name: &str, is_partition: bool, mounts: &[Mount]) -> Device {
         version,
         mounts: paths,
         space,
+    }
+}
+
+/// What goes before the name of `shown[at]`, which is on a device before
+/// it, in the tree: `branches` are a branch with more to come, the last
+/// one, and the line that passes by. An unlocked partition hangs from its
+/// partition, one level further in.
+fn branch(shown: &[&(String, bool)], at: usize, [more, last, by]: [&str; 3]) -> String {
+    let rest = &shown[at + 1..];
+    let later_partition =
+        rest.iter().take_while(|(_, on)| *on).any(|(name, _)| probe::under(name).is_none());
+    let name = shown[at].0.as_str();
+    let on_partition = probe::under(name).filter(|on| *on != probe::disk_of(name));
+    let is_parent_shown = on_partition.is_some_and(|on| shown[..at].iter().any(|(n, _)| n == on));
+    if is_parent_shown {
+        format!("{}{last}", if later_partition { by } else { "  " })
+    } else if later_partition {
+        more.to_string()
+    } else {
+        last.to_string()
     }
 }
 
@@ -253,6 +279,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
             names.is_empty()
                 || names.contains(name)
                 || (*part && names.iter().any(|n| n == probe::disk_of(name)))
+                || probe::under(name).is_some_and(|on| names.iter().any(|n| n == on))
         })
         .filter(|(_, part)| !(disks_only && *part))
         .collect();
@@ -267,10 +294,10 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     if headings {
         table.push(columns.clone());
     }
-    let (branch, last) = if util::utf8_locale() { ("├─", "└─") } else { ("|-", "`-") };
+    let branches =
+        if util::utf8_locale() { ["├─", "└─", "│ "] } else { ["|-", "`-", "| "] };
     for (i, (name, part)) in shown.iter().enumerate() {
         let device = device(name, *part, &mounts);
-        let next_is_partition = shown.get(i + 1).is_some_and(|(_, p)| *p);
         let mut row: Vec<String> = columns.iter().map(|c| device.cell(c, bytes)).collect();
         for (cell, column) in row.iter_mut().zip(&columns) {
             if column != "NAME" {
@@ -281,7 +308,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
             }
             // A partition alone, as `lsblk sda1` shows it, has no branch.
             if *part && !list && shown.len() > 1 && !names.contains(name) {
-                *cell = format!("{}{cell}", if next_is_partition { branch } else { last });
+                *cell = format!("{}{cell}", branch(&shown, i, branches));
             }
         }
         // More mount points go on lines of their own, as util-linux has them.
@@ -318,5 +345,25 @@ mod tests {
         for name in DEFAULT.iter().chain(FILESYSTEMS) {
             assert!(COLUMNS.iter().any(|(c, _)| c == name), "{name}");
         }
+    }
+
+    #[test]
+    fn an_encrypted_root_hangs_from_its_partition() {
+        let tree = |names: &[&str]| {
+            let all: Vec<(String, bool)> =
+                names.iter().map(|n| ((*n).to_string(), *n != "sda")).collect();
+            let shown: Vec<&(String, bool)> = all.iter().collect();
+            (1..shown.len())
+                .map(|at| format!("{}{}", branch(&shown, at, ["|-", "`-", "| "]), names[at]))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            tree(&["sda", "sda1", "sda3", "sda3-unlocked"]),
+            ["|-sda1", "`-sda3", "  `-sda3-unlocked"]
+        );
+        assert_eq!(
+            tree(&["sda", "sda2", "sda2-unlocked", "sda3"]),
+            ["|-sda2", "| `-sda2-unlocked", "`-sda3"]
+        );
     }
 }

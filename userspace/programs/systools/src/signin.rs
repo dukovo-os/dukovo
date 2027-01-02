@@ -32,7 +32,7 @@ use std::io::{self, IsTerminal};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 
 use radix_abi::capability::{self, ObjectKind, Rights};
@@ -121,6 +121,27 @@ pub fn runtime_folder(user: &User) -> io::Result<String> {
     std::os::unix::fs::chown(&path, Some(user.uid), Some(user.gid))?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
     Ok(path)
+}
+
+/// The folder of the sockets of the people's SSH agents (ADR 0987), one for
+/// each account, named by its number. It is root's, so that no program of a
+/// person's takes their agent's place.
+pub const SSH_AGENTS: &str = "/system/live/authd/ssh-agents";
+
+/// The socket of the SSH agent of the account `uid`.
+pub fn ssh_agent_socket(uid: u32) -> String {
+    format!("{SSH_AGENTS}/{uid}")
+}
+
+/// The `SSH_AUTH_SOCK` that sshd asks for in the session of `user`, whose
+/// client forwards its agent: the socket its forwarder listens on, which
+/// lies in their runtime folder. Anything else is passed over.
+pub fn forwarded_agent<'a>(user: &User, settings: &'a [String]) -> Option<&'a String> {
+    let folder = format!("SSH_AUTH_SOCK={RUN}/{}/", user.uid);
+    let named = |s: &&String| {
+        s.strip_prefix(&folder).is_some_and(|name| !name.is_empty() && !name.contains('/'))
+    };
+    settings.iter().find(named)
 }
 
 /// Removes the runtime folders of the accounts for which `keep` says no
@@ -340,10 +361,11 @@ pub fn terminal_type(term: &str) -> &str {
 /// over what Spark gives every POSIX program. `PATH` names the system's
 /// commands, then the folders where bundled(8) links the commands of the
 /// bundles for everyone and of the person's own (ADR 0225), so that
-/// installing never edits it. OpenSSH's askpass is the keyring's.
+/// installing never edits it. OpenSSH's askpass is the keyring's, and a
+/// person's agent theirs.
 pub fn environment(user: &User, term: &str) -> Vec<String> {
     let home = user.home.trim_end_matches('/');
-    vec![
+    let mut env = vec![
         format!("HOME={}", user.home),
         format!("SHELL={}", user.shell),
         format!("USER={}", user.name),
@@ -357,7 +379,11 @@ pub fn environment(user: &User, term: &str) -> Vec<String> {
         // OpenSSH otherwise uses an askpass only on a graphical display.
         "SSH_ASKPASS=/system/commands/ssh-askpass-keyring".into(),
         "SSH_ASKPASS_REQUIRE=force".into(),
-    ]
+    ];
+    if user.is_person() {
+        env.push(format!("SSH_AUTH_SOCK={}", ssh_agent_socket(user.uid)));
+    }
+    env
 }
 
 /// The block `exec` takes (radix-process(2)): `args` with `env`, in `/`.
@@ -864,6 +890,43 @@ pub fn start_file_service(
         folder: user.home.as_bytes(),
         env,
         descriptors: &[(null, 0), (null, 1), (null, 2)],
+        network: false,
+        jit: false,
+        shares: None,
+        domain,
+        divides: false,
+        login: Login::Join(0),
+    };
+    launch(names, user, groups, &program)
+}
+
+/// ssh-agent-keyring(1), the SSH agent of a person (ADR 0987).
+pub const SSH_AGENT: &str = "/system/commands/ssh-agent-keyring";
+
+/// Starts `user`'s SSH agent, acting for them and the groups `groups`, with
+/// `listener`, its socket, as its 3 and the null device as its 0, 1 and 2,
+/// in the domain in slot `domain` if there is one. It is in no login
+/// session, as it serves all of them, and gets no network. Returns the
+/// number of its process, a child of authd's.
+pub fn start_ssh_agent(
+    names: u32,
+    user: &User,
+    groups: &[u32],
+    listener: &UnixListener,
+    domain: Option<u32>,
+) -> Result<u64, String> {
+    let null = File::open("/devices/null")
+        .map_err(|err| format!("cannot start the SSH agent: /devices/null: {err}"))?;
+    let null = null.as_fd();
+    let mut env = environment(user, "");
+    env.retain(|setting| !setting.starts_with("TERM="));
+    let program = Program {
+        what: "the SSH agent",
+        path: SSH_AGENT,
+        args: &[b"ssh-agent-keyring"],
+        folder: b"/",
+        env,
+        descriptors: &[(null, 0), (null, 1), (null, 2), (listener.as_fd(), 3)],
         network: false,
         jit: false,
         shares: None,
@@ -1916,6 +1979,7 @@ mod tests {
             path,
             askpass,
             "SSH_ASKPASS_REQUIRE=force",
+            "SSH_AUTH_SOCK=/system/live/authd/ssh-agents/1000",
         ] {
             assert!(env.iter().any(|e| e == set), "{set}");
         }
@@ -1933,6 +1997,22 @@ mod tests {
         let elsewhere = At { term: "vt100", console: None }.environment(&alice());
         assert_eq!(elsewhere, environment(&alice(), "vt100"));
         assert!(!elsewhere.iter().any(|e| e.starts_with("XDG_VTNR=")));
+    }
+
+    #[test]
+    fn a_forwarded_agent_is_a_socket_in_the_persons_own_runtime_folder() {
+        let taken = |setting: &str| forwarded_agent(&alice(), &[setting.to_owned()]).is_some();
+        let folder = format!("SSH_AUTH_SOCK={RUN}/{}", alice().uid);
+        assert!(taken(&format!("{folder}/ssh-agent.7")));
+        for wrong in [
+            format!("{folder}/"),
+            format!("{folder}/../1001/ssh-agent.7"),
+            format!("SSH_AUTH_SOCK={RUN}/{}/ssh-agent.7", alice().uid + 1),
+            "SSH_AUTH_SOCK=/tmp/agent".to_owned(),
+            "LANG=C.UTF-8".to_owned(),
+        ] {
+            assert!(!taken(&wrong), "{wrong}");
+        }
     }
 
     #[test]

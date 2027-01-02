@@ -144,7 +144,8 @@ struct Partition {
     filesystem: Option<String>,
     label: Option<String>,
     uuid: Option<String>,
-    /// The places it is mounted at, in the order they were mounted.
+    /// The places it is mounted at, or its unlocked device is, in the
+    /// order they were mounted.
     mounts: Vec<String>,
 }
 
@@ -205,6 +206,8 @@ struct Volume {
     holds: Vec<&'static str>,
     /// The result of its last scrub, null when none is kept.
     scrub: Option<Kept>,
+    /// Whether it is on an encrypted disk that is unlocked.
+    encrypted: bool,
 }
 
 /// The profiles of a volume's block groups: for each kind a list, which
@@ -351,11 +354,11 @@ fn health_of(sources: &Sources, name: &str) -> Option<Health> {
     })
 }
 
-/// The places a device is mounted at.
+/// The places a device, or what is unlocked on it, is mounted at.
 fn places(mounts: &[Mount], name: &str) -> Vec<String> {
     mounts
         .iter()
-        .filter(|mount| mount.source == name)
+        .filter(|mount| mount.source == name || probe::under(&mount.source) == Some(name))
         .map(|mount| df::mount_path(mount).to_string_lossy().into_owned())
         .collect()
 }
@@ -439,6 +442,7 @@ fn volume_of(sources: &Sources, mounts: &[Mount], uuid: &str, devices: Vec<Strin
     let mount = chosen(&places).cloned();
     let space = mount.as_deref().and_then(|path| (sources.space)(Path::new(path)));
     Volume {
+        encrypted: devices.iter().any(|device| probe::under(device).is_some()),
         uuid: uuid.to_string(),
         label: line("label").filter(|label| !label.is_empty()),
         size: space.map(|space| space.size),
@@ -477,7 +481,9 @@ fn report(sources: &Sources) -> Report {
     // The disks and the partitions, each with the filesystem found on it.
     let devices: Vec<(&str, Found)> = groups
         .iter()
-        .flat_map(|group| std::iter::once(&group.disk).chain(&group.partitions))
+        .flat_map(|group| {
+            std::iter::once(&group.disk).chain(&group.partitions).chain(&group.unlocked)
+        })
         .map(|block| (block.name.as_str(), found(sources, &mounts, &known, &block.name)))
         .collect();
     let volumes = known
@@ -604,7 +610,8 @@ pub(super) fn lined(rows: &[Vec<String>], right: &[bool]) -> String {
     out
 }
 
-/// How a volume stands: which of its disks are missing or behind.
+/// How a volume stands: which of its disks are missing or behind, and
+/// whether they are encrypted.
 fn state_of(volume: &Volume) -> String {
     let mut states = Vec::new();
     if let Some(missing) = volume.missing.filter(|&n| n > 0) {
@@ -613,7 +620,13 @@ fn state_of(volume: &Volume) -> String {
     if let Some(behind) = volume.behind.filter(|&n| n > 0) {
         states.push(format!("{behind} behind"));
     }
-    if states.is_empty() { "ok".to_string() } else { states.join(", ") }
+    if states.is_empty() {
+        states.push("ok".to_string());
+    }
+    if volume.encrypted {
+        states.push("encrypted".to_string());
+    }
+    states.join(", ")
 }
 
 /// How the data of a volume is kept: its profiles, as `raid1` or, while
@@ -938,8 +951,20 @@ mod tests {
         assert!(in_order(
             &compact(volume),
             &[
-                "uuid", "label", "mount", "size", "used", "free", "devices", "disks", "missing",
-                "behind", "profiles", "holds", "scrub"
+                "uuid",
+                "label",
+                "mount",
+                "size",
+                "used",
+                "free",
+                "devices",
+                "disks",
+                "missing",
+                "behind",
+                "profiles",
+                "holds",
+                "scrub",
+                "encrypted"
             ]
         ));
         assert!(in_order(
@@ -1237,6 +1262,43 @@ mod tests {
             "LAB    /volumes/LAB 1.0G 615M 382M vdb1,vdc1 raid1   ok    ok",
         ];
         assert_eq!(tables.lines().collect::<Vec<_>>(), expected);
+    }
+
+    #[test]
+    fn an_encrypted_root_is_shown_with_its_partition_and_its_disk_once() {
+        let machine = Machine::new();
+        machine.blocks.disk("sda", 8_388_608);
+        machine.blocks.partition("sda3", 3, 2048, 8_000_000);
+        machine.blocks.disk("sda3-unlocked", 7_967_232);
+        let uuid = "0f9e7c52-8f0a-4a5d-9e8c-1f2e3d4c5b6a";
+        let folder = machine.dir.join("btrfs").join(uuid);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("devices"), "sda3-unlocked\n").unwrap();
+        fs::write(folder.join("label"), "root\n").unwrap();
+        let mounts = format!("{MOUNTS}sda3-unlocked /users btrfs rw label=root\n");
+        fs::write(machine.dir.join("mounts"), mounts).unwrap();
+
+        let report = machine.json();
+        let names: Vec<&str> = report["disks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|disk| disk["name"].as_str())
+            .collect();
+        assert!(names.contains(&"sda") && !names.iter().any(|name| name.contains("unlocked")));
+        let disks = report["disks"].as_array().unwrap();
+        let sda = disks.iter().find(|disk| disk["name"] == "sda").unwrap();
+        assert_eq!(sda["partitions"][0]["mounts"], json!(["/users"]));
+        let volumes = report["volumes"].as_array().unwrap();
+        let root = volumes.iter().find(|volume| volume["uuid"] == uuid).unwrap();
+        assert_eq!(
+            (&root["devices"], &root["encrypted"]),
+            (&json!(["sda3-unlocked"]), &json!(true))
+        );
+        assert_eq!(root["holds"], json!(["/users"]));
+        let table = text(&super::report(&machine.sources()));
+        let line = table.lines().find(|line| line.starts_with("root")).unwrap();
+        assert!(line.contains("ok, encrypted"), "{line}");
     }
 
     #[test]

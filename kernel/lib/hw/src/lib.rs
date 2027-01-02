@@ -28,7 +28,10 @@
 //! - [`crc32c`], CRC-32C with the processor's instruction for it, which
 //!   checks what disks give the filesystems;
 //! - [`bmi2`], BMI2's shifts, with which the filesystems' zstd decoder
-//!   takes its bits.
+//!   takes its bits;
+//! - [`aes`], XTS-AES with the processor's instructions for it, which
+//!   encrypted volumes are read and written with, and [`vectors`], how
+//!   the vector registers it works in are lent to it.
 //!
 //! The architecture maps device memory uncached and allocates DMA memory
 //! (`radix_hal::Devices`); only it calls the `unsafe` constructors, whose
@@ -39,10 +42,12 @@
 #![cfg_attr(not(any(test, feature = "fake")), no_std)]
 #![deny(unsafe_code)]
 
+pub mod aes;
 pub mod bmi2;
 pub mod crc32c;
 pub mod pci;
 pub mod pcie;
+pub mod vectors;
 
 #[cfg(any(test, feature = "fake"))]
 extern crate std;
@@ -487,7 +492,8 @@ impl Drop for Dma {
     }
 }
 
-/// A page of host memory aligned as a page, for [`Dma::fake`].
+/// A page of host memory aligned as a page, for [`Dma::fake`] and
+/// [`Page::fake`].
 #[cfg(any(test, feature = "fake"))]
 #[derive(Clone, Copy)]
 #[repr(C, align(4096))]
@@ -542,13 +548,12 @@ impl Page {
     /// address (for tests).
     #[cfg(any(test, feature = "fake"))]
     pub fn fake() -> Page {
-        let memory = std::boxed::Box::leak(std::vec![0u64; PAGE_SIZE / 8].into_boxed_slice());
-        let virt = memory.as_mut_ptr() as usize;
+        let memory = std::boxed::Box::leak(std::boxed::Box::new(FakePage([0; PAGE_SIZE])));
+        let virt = core::ptr::from_mut(memory) as usize;
         fn release(virt: usize, _phys: u64) {
-            let memory = core::ptr::slice_from_raw_parts_mut(virt as *mut u64, PAGE_SIZE / 8);
-            // SAFETY: `fake` leaked exactly this boxed slice.
+            // SAFETY: `fake` leaked exactly this box.
             #[allow(unsafe_code)]
-            drop(unsafe { std::boxed::Box::from_raw(memory) });
+            drop(unsafe { std::boxed::Box::from_raw(virt as *mut FakePage) });
         }
         Page { virt, phys: virt as u64, release }
     }

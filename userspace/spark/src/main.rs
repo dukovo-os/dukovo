@@ -77,11 +77,13 @@
 extern crate alloc;
 
 mod certificates;
+mod encrypted;
 mod services;
 mod settings;
 mod sockets;
 mod supervisor;
 mod swap;
+mod tpm;
 mod views;
 mod way;
 
@@ -99,7 +101,7 @@ use libradix::abi::startup::{
     SLOT_FD_BASE, SLOT_FIREWALL, SLOT_FIRST_EXTRA, SLOT_JIT, SLOT_LOG, SLOT_NETWORK, SLOT_PROCESS,
     SLOT_RANDOM, SLOT_ROOT, Startup,
 };
-use libradix::abi::{file, memory, process, syscalls, terminal};
+use libradix::abi::{file, memory, platform, process, syscalls, terminal};
 use manifest::update::{DEFAULTS, SETTINGS};
 use radix_rt::fs::{Dir, File};
 use radix_rt::spawn::{self, Spawn};
@@ -126,12 +128,17 @@ const ROOT_MISSING_RESTART: u64 = 30;
 /// installed system's boot menu does.
 static ROOT_MISSING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
-/// Where the kernel gave Spark its network capability, after the memory
-/// for programs, the services' domain and the power capability.
+/// Where the kernel gave Spark the power capability, after the memory for
+/// programs and the services' domain.
+const POWER: u32 = SLOT_FIRST_EXTRA + 2;
+
+/// Where the kernel gave Spark its network capability.
 const NETWORK: u32 = SLOT_FIRST_EXTRA + 3;
 
-/// Where the kernel gave Spark the names capability, after the network
-/// and the platform capability.
+/// Where the kernel gave Spark the platform capability.
+const PLATFORM: u32 = SLOT_FIRST_EXTRA + 4;
+
+/// Where the kernel gave Spark the names capability.
 const NAMES: u32 = SLOT_FIRST_EXTRA + 5;
 
 /// Where the kernel gave Spark the firewall capability (ADR 0334), after
@@ -556,6 +563,12 @@ fn build(root: &Dir, volumes: bool, compress: &[&str]) -> bool {
     }
     let named = named_root(root);
     let live = kernel_flag(root, "live");
+    if volumes && !live {
+        encrypted::unlock(root);
+    }
+    // Before any disk is mounted: nothing on one may ask the TPM for what
+    // was sealed to this start (ADR 0973).
+    tpm::close_seals(root);
     let boot = slot_boot(root);
     let disk = if !volumes {
         println!("spark: leaving every disk's filesystems unmounted");
@@ -590,11 +603,13 @@ fn build(root: &Dir, volumes: bool, compress: &[&str]) -> bool {
         (Some(disk), Some(snapshots)) => {
             println!("spark: /system is Dukovo's root on {disk}, compressed (zstd)");
             record_root(root, &disk);
+            encrypted::keep_machine_key(root);
             println!(
                 "spark: started slot {}, {}",
                 boot.system().letter(),
                 boot.system().subvolume()
             );
+            end_startup_archive();
             swap::turn_on(root, &disk);
             ON_DISK.len() + 1 + snapshots
         }
@@ -814,6 +829,9 @@ fn mount_disks(root: &Dir, compress: &[&str], live_only: bool) -> Vec<(String, M
         let kind = swap::part_type(root, name);
         if EFI_SYSTEM.contains(&kind.as_str()) {
             println!("spark: {name} is an EFI system partition; left alone");
+            continue;
+        }
+        if encrypted::is_unlocked(&devices, name) {
             continue;
         }
         let medium = kind == DUKOVO_LIVE || live_disc(root, name);
@@ -1139,6 +1157,16 @@ fn restore_state(
     Ok(())
 }
 
+/// What locks the volume whose first sector is `boot`, if unlock(8) opens
+/// it: BitLocker, or LUKS by its first header's magic and version.
+fn lock_of(boot: &[u8; 512]) -> Option<&'static str> {
+    if boot.starts_with(b"LUKS\xba\xbe\x00") && matches!(boot[7], 1 | 2) {
+        Some("LUKS")
+    } else {
+        radix_bitlocker::format::volume(boot).map(|_| "BitLocker")
+    }
+}
+
 /// Mounts the filesystem on `/devices/<name>` at `/volumes/<name>`: FAT,
 /// exFAT, NTFS, Btrfs or ext4, read-only if the disk is. A filesystem that
 /// the disk or Radix cannot write (yet) mounts read-only, as Linux's
@@ -1220,13 +1248,14 @@ fn mount_disk(root: &Dir, name: &str, compress: bool, read_only: bool) -> Option
         Err(err) => {
             let _ = root.remove(&at);
             let mut boot = [0u8; 512];
-            let locked = err.is(FileError::UnknownFilesystem)
-                && device.read_at(0, &mut boot).is_ok_and(|got| got == boot.len())
-                && radix_bitlocker::format::volume(&boot).is_some();
-            if locked {
+            let lock = (err.is(FileError::UnknownFilesystem)
+                && device.read_at(0, &mut boot).is_ok_and(|got| got == boot.len()))
+            .then(|| lock_of(&boot))
+            .flatten();
+            if let Some(lock) = lock {
                 // unlock(8) unlocks it, and volumed(8) mounts what it
-                // unlocks (ADR 0240).
-                println!("spark: {name} is a locked BitLocker volume; `unlock {name}` unlocks it");
+                // unlocks (ADRs 0240 and 0975).
+                println!("spark: {name} is a locked {lock} volume; `unlock {name}` unlocks it");
             } else if err.is(FileError::UnknownFilesystem) {
                 println!(
                     "spark: {name} holds no FAT, exFAT, NTFS, Btrfs, ext4, UDF or ISO 9660 filesystem; left alone"
@@ -1301,12 +1330,16 @@ fn record_root(root: &Dir, disk: &str) {
         root.open_dir("devices", Rights::READ).and_then(|dev| dev.entries()).map_or_else(
             |_| Vec::new(),
             |entries| {
-                entries
+                let devices: Vec<String> = entries
                     .into_iter()
                     .filter(|entry| entry.kind == FileKind::BlockDevice)
                     .map(|entry| entry.name)
-                    .filter(|name| name == disk || btrfs_uuid(root, name).as_deref() == Some(&uuid))
-                    .collect()
+                    .collect();
+                let holds = |name: &String| {
+                    !encrypted::is_unlocked(&devices, name)
+                        && btrfs_uuid(root, name).as_deref() == Some(&uuid)
+                };
+                devices.iter().filter(|name| *name == disk || holds(name)).cloned().collect()
             },
         );
     if !partitions.iter().any(|name| name == disk) {
@@ -1413,6 +1446,14 @@ fn mount_root(root: &Dir, disk: &str, slot: Slot) -> Option<usize> {
         }
     }
     None
+}
+
+/// Gives the memory of the startup archive back: nothing is read from it
+/// once a disk is `/system`.
+fn end_startup_archive() {
+    if let Err(status) = platform::release_boot_archive(&SYS, PLATFORM) {
+        println!("spark: the startup archive stays in memory: {:#x}", status.0);
+    }
 }
 
 /// Where the root's snapshots are, and where they are mounted (ADR 0461).

@@ -28,6 +28,8 @@ blkid does, with libblkid's tags in its order:
   volume set's), *iso9660* (its LABEL the Joliet one if it has one, its
   UUID the time it was made) and *swap*, with the size of its sectors or
   blocks as *BLOCK_SIZE*;
+- *LABEL*, *UUID* and *TYPE* of an encrypted volume that *unlock*(8)
+  opens: *crypto_LUKS* (the label is LUKS2's) or *BitLocker*;
 - *PTUUID* and *PTTYPE* (*gpt* or *dos*) of a disk's partition table;
 - *PARTUUID* and *PARTLABEL* of a partition, from its disk's table; an
   MBR partition's PARTUUID is the disk's signature and its number.
@@ -69,4 +71,4 @@ blkid; 1 for a mistake in the command line.
 
 # SEE ALSO
 
-*lsblk*(8), *findmnt*(8), *radix-sysfs*(5), *systools*(1)
+*lsblk*(8), *findmnt*(8), *unlock*(8), *encrypt*(8), *radix-sysfs*(5), *systools*(1)

@@ -331,11 +331,12 @@ SET_UP = {
     "move.plan", "move.stage", "move.cancel",
     "accounts.show", "accounts.add", "accounts.set", "accounts.password", "accounts.disable", "accounts.enable",
     "accounts.remove", "accounts.key-add", "accounts.key-remove", "accounts.token-revoke", "accounts.steps-reset",
+    "accounts.security-key-remove",
     "accounts.end", "accounts.screen-end", "accounts.add-managed", "accounts.manage", "accounts.unmanage", "accounts.rules",
     "accounts.rules-set",
     "accounts.answer", "accounts.group-add", "accounts.group-remove", "accounts.group-rename", "accounts.group-members",
     "accounts.password-policy-set",
-    "account.name", "account.password", "account.key-add", "account.key-remove",
+    "account.name", "account.password", "account.key-add", "account.key-remove", "account.security-key-remove",
     "security.unblock", "private.add", "private.remove",
     "updates.apply", "updates.unstage", "updates.undo", "updates.hold", "updates.unhold", "updates.later",
     "apps.show", "apps.update", "apps.update-all", "apps.rollback", "apps.hold", "apps.unhold", "apps.remove",
@@ -353,6 +354,12 @@ SET_UP = {
     "reports.redact", "reports.send", "reports.retry", "reports.delete",
     "hardware.profile-change", "hardware.profile-text", "hardware.profile-send", "hardware.profile-delete",
     "console.client-remove",
+    # They would encrypt the lab's disk, or need one that is.
+    "encryption.encrypt", "encryption.cancel", "encryption.tpm-on", "encryption.tpm-off",
+    "encryption.key-server-add", "encryption.key-server-remove", "encryption.security-key-remove",
+    "encryption.recovery-key", "encryption.passphrase",
+    # It would change how the lab's secrets are kept, and needs a TPM.
+    "encryption.secrets-on",
 }
 # storage.grow's example grows vdb, a boot test's second disk with room after its last
 # partition; a lab machine has no such disk, and a grow of its own cannot be undone.

@@ -23,6 +23,8 @@ bundle - make, check, sign, pack, install, update and run bundles, and say what 
 
 *bundle key use* _file_ [*--replace*]
 
+*bundle key password* [*--remove* | *--keyring*]
+
 *bundle key rollover* *--id* _id_ *--from* _old-secret-key-file_ *--to* _new-public-key_ [*--add-to* _file_]
 
 *bundle sign* [_folder_] [*--key* _secret-key-file_]
@@ -184,15 +186,25 @@ folder and as a _.dkv_ file, which is a zip of the folder.
 	password if it has one. In place of another key you have it is taken
 	only with *--replace*, which keeps the other beside it.
 
+*key password* [*--remove* | *--keyring*]
+	Locks your developer key with a new password, asked for as *key copy*
+	asks, or with *--remove* has it without one. What signs then asks for
+	the password, unless your keyring (*keyring*(1)) is open and has it,
+	in the entry *minisign* and the key's ID. At a terminal you are asked
+	whether to keep it there; *--keyring* keeps it without asking. From
+	standard input the password there is comes first, on a line of its
+	own. Copies of the key, and a key that another took the place of, keep
+	the password they have. Without the password the key is lost.
+
 *key rollover* *--id* _id_ *--from* _old-secret-key-file_ *--to* _new-public-key_ [*--add-to* _file_]
 	Writes a link of the file _rollover_, with which a bundle moves its
 	ID from one key to another. An ID is bound to the key that signed
 	its first install, and a bundle signed by another key is refused
 	unless it carries a link, signed by the key the ID is bound to,
 	that moves it. The link says that _id_ moves from the key of the
-	minisign secret key _old-secret-key-file_, which must have no
-	password, to _new-public-key_ (*RW*... or a public key file), as of
-	now. It is printed, or with *--add-to* added to _file_, made if it is
+	minisign secret key _old-secret-key-file_, whose password is asked
+	for if it has one, to _new-public-key_ (*RW*... or a public key file),
+	as of now. It is printed, or with *--add-to* added to _file_, made if it is
 	not there, after one empty line, for a bundle that moves more than
 	once; the file is refused if it is not a rollover file, if its last
 	link does not move to the key _old-secret-key-file_ holds, or if it
@@ -211,8 +223,8 @@ folder and as a _.dkv_ file, which is a zip of the folder.
 	*check* does, then writes its SBOM, _sbom.spdx_, if it has none,
 	the list of its files, _files.sha256_, and the signature of the list,
 	_signature_. It signs with your developer key, or with the minisign
-	secret key _secret-key-file_, which must have no password
-	(*minisign -G -W* makes one). An SBOM written here lists the bundle
+	secret key _secret-key-file_, and asks for the key's password if it
+	has one. An SBOM written here lists the bundle
 	alone; list the libraries the bundle carries in your own, so that
 	their flaws are found. The files of the bundle's skills
 	(*manifest.json*(5), ACTIONS) must be the ones its manifest lists, by
@@ -1515,6 +1527,9 @@ has none each member is *null*:
 	When a copy of it was last written, or *null* when none was. A copy
 	made in another way is not known.
 
+*locked*
+	Whether a password locks it.
+
 *bundle develop --keys --json* has *allowed*, whether apps run from folders
 on this computer, and *keys*, a list with an object for each key that may
 sign such apps of yours, this computer's own first:
@@ -1704,8 +1719,8 @@ bundle has.
 # FILES
 
 _$XDG_DATA_HOME/bundle/developer.key_, _developer.pub_
-	Your developer key, a minisign secret key without a password, mode
-	0600, and its public half. _$XDG_DATA_HOME_ is _~/.local/share_
+	Your developer key, a minisign secret key, mode 0600, and its public
+	half. _$XDG_DATA_HOME_ is _~/.local/share_
 	unless set.
 
 _/applications_, _~/applications_

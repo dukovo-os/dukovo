@@ -27,6 +27,7 @@ mod access;
 mod authd;
 mod battery;
 mod brightness;
+mod by_key;
 mod decode;
 mod display;
 mod drive_key;
@@ -72,6 +73,7 @@ use ::display::screen_link::{
 };
 use accounts::request::{self, Answer, Prompted, Request, TerminalShows};
 use accounts::screens::{Ended, KeptScreen, ScreenEvent, ScreenRefusal, Tile};
+use accounts::security_keys::{KeyUse, TICKET};
 use file_work::allow::Running;
 use launchers::run::Command;
 use radix_abi::process::LoginKind;
@@ -92,6 +94,7 @@ use window_frame::theme::{Scheme, Size, Source, Theme};
 use crate::authd::{Authd, For};
 use crate::battery::Battery;
 use crate::brightness::Backlight;
+use crate::by_key::KeyFor;
 use crate::display::Display;
 use crate::follow::Followers;
 use crate::front::Front;
@@ -892,6 +895,8 @@ impl Sessiond {
         };
         if self.sessions.chosen() == Some(number) {
             self.ui.lock_screen(number, &name);
+            // Whether they have a security key may have changed since.
+            self.ask_tiles(now);
         } else if self.sessions.lent() == Some(number) {
             self.ui.people_screen();
         } else {
@@ -1250,6 +1255,12 @@ impl Sessiond {
                     }
                 }
             }
+            (For::Key(what), Answer::Done(ticket)) => {
+                for intent in self.ui.key_proved(&what, Password::from(ticket.into_bytes())) {
+                    self.intent(intent, now);
+                }
+            }
+            (For::Key(what), Answer::Refused(words)) => self.ui.key_refused(&what, &words),
             (For::Terminal(number), Answer::Done(answer)) => {
                 self.has_terminal(number, &answer, now);
             }
@@ -1989,6 +2000,14 @@ impl Sessiond {
                     self.ui.failed(words);
                 }
             }
+            Intent::AskKey { name, what, pin } => {
+                let purpose = match what {
+                    KeyFor::SignIn(_) | KeyFor::Unlock(_) => KeyUse::SignIn,
+                    KeyFor::Prompt(_) => KeyUse::Elevate,
+                };
+                let request = Request::KeyProof { name, purpose, pin: pin.take() };
+                self.authd.ask(request, &[], For::Key(what), now);
+            }
             Intent::NewPassword { name, ticket, new } => {
                 let request = Request::ScreenNewPassword { ticket, new: new.take() };
                 if let Err(words) = self.open(name.clone(), request, For::NewPassword(name), now) {
@@ -2000,10 +2019,10 @@ impl Sessiond {
                     let password = password.take();
                     // Its person's hours are over: a right password shows
                     // the time-up lock, whose Ask for more time sends it.
-                    self.kept = self
-                        .frozen
-                        .contains_key(&number)
-                        .then(|| (number, Password::from(password.clone())));
+                    // What a security key proved was good for this once.
+                    self.kept = (self.frozen.contains_key(&number)
+                        && !password.starts_with(TICKET.as_bytes()))
+                    .then(|| (number, Password::from(password.clone())));
                     let request = Request::ScreenUnlock { number, password };
                     self.authd.ask(request, &[], For::Unlock(number, generation), now);
                 }
@@ -2967,6 +2986,8 @@ impl Sessiond {
         {
             self.kept = None;
         }
+        // A key no longer blinks for a page that the person left.
+        self.authd.asks_key_for(self.ui.asks_key().as_ref());
         if !self.dirty || self.sessions.dark() {
             return;
         }
@@ -3329,6 +3350,7 @@ mod tests {
             signed_in: Some(40),
             guest,
             open,
+            key: false,
         };
         assert_eq!(unavailable(&session, Some(&tile(false, false)), false), None);
         assert_eq!(unavailable(&session, None, false), None);

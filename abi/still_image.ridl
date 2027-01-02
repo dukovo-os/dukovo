@@ -34,6 +34,20 @@
 //! signal came, io (EIO) if the device did not answer properly, and
 //! no_device (ENXIO) once it is unplugged. The pipe itself works again at
 //! once. One transfer goes at a time: a second beside it fails with busy.
+//!
+//! _/devices/keys/card0_ and _/devices/keys/fido0_ and on are the
+//! interfaces of the smart card readers and the security keys that are
+//! plugged in (ADR 0988), and take the same calls and requests, with what
+//! differs said at each:
+//!
+//! - A card reader's transfer is a message of its class (CCID) or its
+//!   answer, of CARD_TRANSFER_MAX bytes at most; its events tell of a card
+//!   put in or taken out.
+//! - A security key's packets are its reports, of the size that ABOUT tells
+//!   as `packet_out` and `packet_event`, mostly 64 bytes. A `write` sends
+//!   one, and fails with invalid_argument if it is not that long. Those that
+//!   come wait for TAKE_EVENT; a `read` fails with invalid_argument, and
+//!   so do END_TRANSFER, SEND_REQUEST and RECEIVE_REQUEST.
 
 module still_image;
 
@@ -41,6 +55,8 @@ module still_image;
 const PACKET_MAX: u32 = 1024;
 /// The most bytes that one `read` or `write` moves.
 const TRANSFER_MAX: u32 = 0x80000;
+/// The most bytes that one `read` or `write` of a card reader moves.
+const CARD_TRANSFER_MAX: u32 = 0x5000;
 /// The most bytes that a request of the class carries.
 const REQUEST_MAX: u32 = 256;
 
@@ -61,26 +77,36 @@ const TIME_LIMIT: u32 = 0x53490003;
 const END_TRANSFER: u32 = 0x53490004;
 /// Makes the interface's class request numbered `argument` (bRequest, 0 to
 /// 255), with the `size` bytes at `buffer`, at most REQUEST_MAX, or none.
+/// A card reader's has its wValue in the 16 bits of `argument` above those:
+/// the slot and the message that it gives up, for CCID's ABORT.
 /// This request, the next and CLEAR_PIPES fail with timed_out once the
 /// device has taken a second for one, whatever TIME_LIMIT says: all that is
 /// on its controller waits with it.
 const SEND_REQUEST: u32 = 0x53490005;
-/// Makes the interface's class request numbered `argument`, which reads up
-/// to `size` bytes, at most REQUEST_MAX, into `buffer`; returns how many
+/// Makes the interface's class request numbered `argument`, as SEND_REQUEST
+/// takes it, which reads up to `size` bytes, at most REQUEST_MAX, into `buffer`; returns how many
 /// came.
 const RECEIVE_REQUEST: u32 = 0x53490006;
 /// Clears both pipes' halts and starts them over, on both sides, as a
 /// device asks for after it broke a message off.
 const CLEAR_PIPES: u32 = 0x53490007;
 
-/// What a phone or camera says of itself, and the sizes its packets have
-/// at the speed it talks at.
+/// Writes the interface's class descriptor to `buffer`, as the device gave
+/// it, and returns its length: a card reader's 54 bytes, which say what it
+/// does by itself and how long its messages may be. 0 for a phone, a camera
+/// and a security key. A buffer that is too small fails with
+/// invalid_argument.
+const CLASS_DESCRIPTOR: u32 = 0x53490008;
+
+/// What a device says of itself, and the sizes its packets have at the
+/// speed it talks at.
 struct StillImageAbout {
     /// Its maker's USB number (idVendor).
     vendor: u16;
     /// Its own (idProduct).
     product: u16;
-    /// The bytes of a full packet from it.
+    /// The bytes of a full packet from it; 0 for a security key, which is
+    /// not read from.
     packet_in: u16;
     /// The bytes of a full packet to it: what each piece of a message but
     /// the last is a multiple of.

@@ -459,6 +459,41 @@ test('Add a key… checks the line as authd reads it, and adds it for the accoun
   assert.deepEqual(own.ran('account.key-add'), [{ line: good }]);
 });
 
+// ---- security keys ----------------------------------------------------------------------------
+
+const BLUE = {
+  number: 3, kind: 'security-key', label: 'Blue key', for: ['sign-in', 'elevate'], added_ms: Date.UTC(2025, 2, 3, 12), used_ms: null,
+};
+
+test('a security key says what it is for, and is removed by its number after asking', async (context) => {
+  const sam = shown('sam', { security_keys: [BLUE] });
+  const app = await openAccounts(context, { rest: 'sam', unlocked: true, world: { reads: { '/api/1/accounts/sam': sam } } });
+  const section = app.view.main.querySelector('#security-keys');
+  assert.ok(section.textContent.includes('Security key · signs in and unlocks the screen · elevates · added Mar 3, 2025 · never used'), section.textContent);
+  assert.ok(!section.textContent.includes('user key add'), 'another person\'s key is theirs to add');
+  buttonOf(section, 'Remove…').click();
+  await settle();
+  assert.ok(app.dialog().textContent.includes('sam can no longer sign in with it. Their password still works.'));
+  await app.submit();
+  assert.deepEqual(app.ran('accounts.security-key-remove'), [{ name: 'sam', number: 3 }]);
+});
+
+test('on the person\'s own account a security key is the person\'s own action, and the page says how to add one', async (context) => {
+  const own = shown('chase', { security_keys: [BLUE] });
+  const app = await openAccounts(context, { rest: 'chase', world: { reads: { '/api/1/account/show': own } } });
+  const section = app.view.main.querySelector('#security-keys');
+  assert.ok(section.textContent.includes('user key add --security-key'));
+  buttonOf(section, 'Remove…').click();
+  await settle();
+  await app.submit();
+  assert.deepEqual(app.ran('account.security-key-remove'), [{ number: 3 }]);
+});
+
+test('a server that gives no security keys has no section for them', async (context) => {
+  const app = await openAccounts(context, { rest: 'sam', unlocked: true });
+  assert.equal(app.view.main.querySelector('#security-keys'), null);
+});
+
 // ---- tokens ------------------------------------------------------------------------------------
 
 test('each token says what it may do and when it runs out, and an administrator does not make tokens for another account', async (context) => {

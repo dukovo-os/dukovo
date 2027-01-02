@@ -52,6 +52,7 @@ use std::time::{Duration, Instant};
 use accounts::managed::Place as Where;
 use accounts::request::{Answer, StartedFor, TerminalShows};
 use accounts::screens::{Ended, KeptScreen, LoginReport, ScreenEvent, ScreenRefusal, Tile};
+use accounts::security_keys::KeyUse;
 use accounts::signins::{self, Event, Seat};
 use accounts::{FIRST_SERVICE, LAST_SERVICE, SESSION, User, shown};
 use display::screen_link::is_folder;
@@ -65,7 +66,7 @@ use super::{
     Authd, Checked, Client, Files, Peer, Session, disabled_words, guest, lifecycle, managing,
 };
 use super::{console, note_first_sign_in, password_changed, password_policy, read_text, record};
-use super::{run_notes, runs};
+use super::{run_notes, runs, security_keys::Proof};
 use crate::signin::{self, Keeper, Spares, Starts};
 use crate::{elevate, proc, sessions, sys};
 
@@ -545,6 +546,7 @@ fn tiles(mut people: Vec<(&User, Option<i64>, Option<u64>)>, guest: Option<u32>)
             signed_in,
             guest: is_guest(user),
             open: false,
+            key: false,
         })
         .collect()
 }
@@ -724,6 +726,7 @@ impl Authd {
         let mut tiles = tiles(people, guest);
         // An empty hash is an empty password; a disabled one is marked.
         for tile in &mut tiles {
+            tile.key = files.user(&tile.name).is_some_and(|user| self.signs_in_by_key(user.uid));
             tile.open = files.passwords.entries().any(|p| p.name == tile.name && p.hash.is_empty());
         }
         Answer::Done(Tile::encode_all(&tiles))
@@ -749,7 +752,8 @@ impl Authd {
         if let Some(guest) = files.guest().filter(|guest| guest.name == name).cloned() {
             return (self.guest_screen_session(files, &guest, descriptors, peer), now);
         }
-        let checked = self.check_password_why(files, name, password, peer.source(), peer, now);
+        let checked = self.check_proof_why(files, name, password, KeyUse::SignIn, peer, now);
+        let proof = checked.as_ref().map_or(Proof::Password, |proof| *proof);
         if let Err((answer, at, why)) = checked {
             let refusal = match why {
                 Checked::Wrong => {
@@ -787,6 +791,11 @@ impl Authd {
             return (refused(&refusal), now);
         }
         if files.lifecycle.must_change(user.uid) {
+            // The old password reseals the keyring, and only it changes itself.
+            if proof == Proof::Key {
+                let why = "Your password has to be changed first. Sign in with your password";
+                return (refused(&ScreenRefusal::NotNow(why.into())), now);
+            }
             return match ticket() {
                 Ok(ticket) => {
                     let held = Held {
@@ -805,7 +814,12 @@ impl Authd {
                 Err(why) => (failed(&why), now),
             };
         }
-        (self.open_screen(files, &user, password, descriptors, Vec::new(), peer), now)
+        let password = proof.opens_keyring(password);
+        let opened = self.open_screen(files, &user, password, descriptors, Vec::new(), peer);
+        if matches!(opened, Answer::Done(_)) {
+            self.notify_of_locked_keyring(&user, proof);
+        }
+        (opened, now)
     }
 
     /// `screen-new-password`: the new password of the person whose
@@ -1124,7 +1138,8 @@ impl Authd {
             audit!("the guest unlocked screen session {number}, for process {}", peer.process);
             return (Answer::Done(String::new()), now);
         }
-        let checked = self.check_password_why(files, &name, password, peer.source(), peer, now);
+        let checked = self.check_proof_why(files, &name, password, KeyUse::SignIn, peer, now);
+        let proof = checked.as_ref().map_or(Proof::Password, |proof| *proof);
         if let Err((answer, at, why)) = checked {
             let refusal = match why {
                 Checked::Wrong => self.wrong_refusal(&name, peer, at, now),
@@ -1140,7 +1155,8 @@ impl Authd {
             // A session opened with no password, by itself at the boot or
             // by root's `session start`, has its keyring opened by its
             // first unlock; one already open stays as it is.
-            self.open_keyring_at_sign_in(files, user, password);
+            self.open_keyring_at_sign_in(files, user, proof.opens_keyring(password));
+            self.notify_of_locked_keyring(user, proof);
         }
         audit!("{name} unlocked screen session {number}, for process {}", peer.process);
         (Answer::Done(String::new()), now)

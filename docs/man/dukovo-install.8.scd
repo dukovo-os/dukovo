@@ -76,6 +76,15 @@ edge to edge and the keys' hints on a steel bar along the bottom (ADR
   the system starts with Secure Boot off, and the last page says why.
   With Secure Boot on already the page offers nothing, and the installed
   system's files are the same signed ones.
+  A page of the same step then asks "Encrypt this computer's disk?",
+  off until it is chosen, and not offered on a computer started with
+  BIOS. Chosen, it takes a passphrase typed twice, at least 8
+  characters (a weak one is said, not refused), and with a TPM 2.0
+  asks whether the TPM opens the disk at each start, with an optional
+  PIN of at least 6 characters. After the install, and before the
+  restart, a page shows the disk's recovery key, once, with a QR code
+  when the screen has room, and goes on when its last six digits are
+  typed back (*install-answers*(5) for the same from a file).
 . *Software*: what the machine is for, an edition: Desktop or Server,
   the one the stick's menu entry named picked first, and under them
   *Cloud setup*, which makes it Server set up at first boot from the
@@ -337,7 +346,9 @@ From the DVD, it says to remove the install disc.
 	and names a slot that is there, and otherwise the slot that is
 	there made the default; the count of starts not seen through set
 	back to none; and Dukovo's firmware boot entry made first again
-	where the firmware's variables can be written. Nothing in the root changes.
+	where the firmware's variables can be written. Nothing in the root
+	changes. For an encrypted root it asks for the passphrase or the
+	recovery key first (*encrypt*(8)).
 
 	An EFI system partition whose FAT cannot be read is made again.
 	That erases the partition, with the startup files of any other

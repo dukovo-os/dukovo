@@ -50,6 +50,13 @@ elevated command, as sudo's per-terminal tickets do on Ubuntu: neither
 another pane, another session on the same terminal, nor a program with
 no terminal rides it. *elevate -k* locks it again.
 
+A security key or smart card answers in place of the password for a person who
+added one for elevate (*user*(8), *SECURITY KEYS AND CARDS*), at the computer
+itself. The prompts of consoled and of the desktop offer it, with *Tab* and with
+*Use a security key*. Where elevate asks on the terminal itself it adds *, or
+Enter to use your security key* to its prompt, and Enter alone then asks for the
+PIN. Over SSH, and with *-S* or *-p*, only the password is asked.
+
 # THE COMMAND
 
 The command is looked for only in _/system/commands_, then

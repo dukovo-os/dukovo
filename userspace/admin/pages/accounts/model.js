@@ -218,6 +218,11 @@ export const keyRemoveCall = ({ own, name, fingerprint }) => (own
   ? { action: 'account.key-remove', args: { fingerprint } }
   : { action: 'accounts.key-remove', args: { name, fingerprint } });
 
+/** The call that removes the security key or card `number` from the account `name`. */
+export const securityKeyRemoveCall = ({ own, name, number }) => (own
+  ? { action: 'account.security-key-remove', args: { number } }
+  : { action: 'accounts.security-key-remove', args: { name, number } });
+
 /** The call that revokes the token `token` of the account `name`, another's: the person's own tokens go by C2a's route. */
 export const tokenRevokeCall = ({ name, token }) => ({ action: 'accounts.token-revoke', args: { name, token } });
 

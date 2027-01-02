@@ -602,6 +602,8 @@ fn grow(config: Option<&Config>, dry_run: bool) -> bool {
     let source = proc::mounts()
         .ok()
         .and_then(|mounts| mounts.into_iter().find(|m| m.path == "/system").map(|m| m.source));
+    let encrypted = source.as_deref().is_some_and(|s| probe::under(s).is_some());
+    let source = source.map(|s| probe::under(&s).unwrap_or(&s).to_string());
     let Some(source) = source.filter(|s| probe::block_text(s, "partition").is_some()) else {
         say!("the system does not run from a disk's partition: nothing to grow");
         return true;
@@ -612,7 +614,9 @@ fn grow(config: Option<&Config>, dry_run: bool) -> bool {
     if partition {
         ok &= run(RDISK, &["--grow", &disk, &number], dry_run);
     }
-    if filesystem && ok {
+    if filesystem && ok && encrypted {
+        say!("the root is encrypted: after a restart, storage grow {disk} grows its filesystem");
+    } else if filesystem && ok {
         ok &= run(DEVICE, &["resize", "max", "/system/settings"], dry_run);
     }
     ok

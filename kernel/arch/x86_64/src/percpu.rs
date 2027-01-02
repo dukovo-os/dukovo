@@ -342,6 +342,9 @@ pub struct PerCpu {
     /// The block of the context whose extended state the registers hold,
     /// or 0 (`thread.rs`).
     pub fpu_holder: AtomicUsize,
+    /// Whether the vector registers are lent to kernel code now
+    /// (`thread.rs`).
+    pub vectors_lent: AtomicBool,
     /// FS base as last written here, or `u64::MAX` (no canonical address)
     /// before the first write.
     pub fs_base: AtomicU64,
@@ -415,6 +418,7 @@ impl PerCpu {
             thread_stack: [const { AtomicUsize::new(0) }; 2],
             context: AtomicUsize::new(0),
             fpu_holder: AtomicUsize::new(0),
+            vectors_lent: AtomicBool::new(false),
             fs_base: AtomicU64::new(u64::MAX),
             reschedules: AtomicU64::new(0),
             next_tick_ns: AtomicU64::new(0),

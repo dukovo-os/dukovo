@@ -38,7 +38,7 @@ use crate::{Args, Context, Ctx, Error, Result};
 
 /// The fuzz targets, each named for the file in the fuzz crate's
 /// `fuzz_targets` folder.
-pub const TARGETS: [&str; 47] = [
+pub const TARGETS: [&str; 55] = [
     "release-list",
     "tuf-root",
     "tuf-targets",
@@ -50,10 +50,16 @@ pub const TARGETS: [&str; 47] = [
     "slot-state",
     "fatmap-locate",
     "startup-image",
+    "event-log",
+    "luks-header",
     "authenticode-parse",
     "linuxd-netlink",
     "bpf-filter",
     "seccomp-profile",
+    "key-server-answer",
+    "key-server-advertisement",
+    "keyring-items",
+    "ssh-agent-message",
     "code-grammars",
     "code-protocol",
     "color-profile",
@@ -83,6 +89,8 @@ pub const TARGETS: [&str; 47] = [
     "phone-device",
     "rubble-wall",
     "sftp-replies",
+    "security-key",
+    "smart-card",
     "ws-discovery",
     "text-checks",
     "text-schema",
@@ -290,6 +298,17 @@ mod tests {
             let seeds = std::fs::read_dir(root.join("corpus").join(target))
                 .unwrap_or_else(|_| panic!("{target} has no seed corpus"));
             assert!(seeds.count() > 0, "{target} has no seed");
+        }
+    }
+
+    /// One that is in no list would be written, built and never run.
+    #[test]
+    fn every_file_of_the_folder_is_a_target() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(FUZZ_DIR);
+        for file in std::fs::read_dir(root.join("fuzz_targets")).unwrap() {
+            let path = file.unwrap().path();
+            let name = path.file_stem().unwrap().to_str().unwrap();
+            assert!(TARGETS.contains(&name), "{name} is in no list");
         }
     }
 

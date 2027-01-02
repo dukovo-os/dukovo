@@ -341,6 +341,16 @@ fn lent_memory_goes_through_partitions() {
     assert_eq!(crate::check_frames(1 << 20, 1, 0, &many), Err(Error::OutOfRange));
     assert_eq!(crate::check_frames(1 << 20, 1, 0, &many[1..]), Ok(crate::MAX_FRAMES as u64));
     assert_eq!(disk.asked.lock().unwrap().len(), 2);
+    // A write filled as it goes out: a part after another.
+    let frames = [(0x2_0000, 512), (0x3_0000, 1024), (0x2_0000, 512)];
+    let cut = crate::Cut { at_once: 2, turns: 1 };
+    let mut filled = Vec::new();
+    slice.write_filled(3, &frames, cut, &mut |part| filled.push(part)).unwrap();
+    assert_eq!(filled, [0..2, 2..3]);
+    let asked = disk.asked.lock().unwrap().split_off(2);
+    assert_eq!(asked, [(true, 11, frames[..2].to_vec()), (true, 14, frames[2..].to_vec())]);
+    let past = slice.write_filled(13, &frames, cut, &mut |_| panic!("filled though refused"));
+    assert_eq!(past, Err(Error::OutOfRange));
     // A device that cannot reach lent memory says so, and the caller
     // copies.
     let (_, ram) = shared(RamDisk::new(8, false));

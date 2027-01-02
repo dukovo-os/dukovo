@@ -113,6 +113,10 @@ Init: /system/commands/spark is process 1
   and for this boot's volumes, as Linux's _/run/media_ is, and the *dev*,
   *proc* and *sys* trees on _/devices_, _/processes_ and _/kernel_
   (*radix-proc*(5), *radix-sysfs*(5)).
+. It extends the TPM's PCR 11, if the computer has a TPM 2.0, by
+  *dukovo:root-open*, before it mounts any disk, so that a secret sealed
+  to the moment before is out of reach of every program that runs after
+  (see *dukovo-start*(5) and *tpm*(8)).
 . It looks for disks in _/devices_ and mounts the FAT, exFAT, NTFS,
   Btrfs, ext4, UDF or ISO 9660 filesystem of each partition, or of each
   disk with no partition table, at _/volumes/_*name*, read-write, or
@@ -223,7 +227,8 @@ Init: /system/commands/spark is process 1
   in *SWAPSPACE2*, as when another system's Linux hibernated into it, is
   left off, and Spark says why. Once the root is mounted it writes which
   root this is to _/system/live/spark/root_ (see *WHAT A SERVICE'S VIEW
-  HOLDS*).
+  HOLDS*), and has the kernel give back the memory of the boot archive,
+  from which nothing is read any more (ADR 0978).
   With no such disk, with *--no-volumes* or with *live*, it mounts the boot archive
   read-only on _/system_ and tmpfs on _/system/settings_, _/system/state_
   and _/system/live_, which the next boot starts without. Then it makes

@@ -216,11 +216,21 @@ fn release_cache_page(_virt: usize, phys: u64) {
 /// Allocates a zeroed page for the page cache, with an allocation that may
 /// sleep, so that it never takes the reserves and runs reclaim first.
 pub fn alloc_cache_page() -> Option<Page> {
-    let phys = FRAMES.alloc(0, Flags::MAY_SLEEP.zeroed(), Owner::PageCache).ok()?;
+    Some(cache_page(FRAMES.alloc(0, Flags::MAY_SLEEP.zeroed(), Owner::PageCache).ok()?))
+}
+
+/// [`radix_hal::Devices::alloc_spare_page`].
+pub fn alloc_spare_page() -> Option<Page> {
+    let flags = Flags::MAY_SLEEP;
+    Some(cache_page(FRAMES.alloc_unreclaimed(flags, Owner::PageCache, false).ok()?))
+}
+
+/// The frame at `phys`, just allocated, as a page of the cache.
+fn cache_page(phys: u64) -> Page {
     let virt = memory::phys_to_virt(phys);
-    // SAFETY: the frame allocator gave this page to us alone, zeroed; the
+    // SAFETY: the frame allocator gave this frame to our caller alone; the
     // direct map maps all RAM writable at `phys_to_virt`, and
     // `release_cache_page` gives it back exactly once, when the `Page` is
     // dropped.
-    Some(unsafe { Page::new(virt, phys, release_cache_page) })
+    unsafe { Page::new(virt, phys, release_cache_page) }
 }

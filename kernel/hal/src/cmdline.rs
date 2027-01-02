@@ -284,6 +284,12 @@ pub const FLAGS: &[Flag] = &[
         locked: Locked::Allowed,
     },
     Flag {
+        name: "tpm",
+        value: Some("off"),
+        summary: "leave the TPM alone: no /devices/tpm0 and no /kernel/tpm",
+        locked: Locked::Allowed,
+    },
+    Flag {
         name: "aml",
         value: Some("off"),
         summary: "run none of the firmware's AML: no uACPI, and the kernel hears the ACPI power \

@@ -35,6 +35,7 @@ use std::path::{Path, PathBuf};
 use radix_bootfs::Packed;
 use radix_bootfs::write::{END, Headers, padding};
 
+pub use self::pack::packed;
 use self::pack::{Packing, Unpacking};
 use crate::list::{Entry, Kind, Release, hex};
 use crate::repo::{self, Published};

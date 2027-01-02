@@ -189,6 +189,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
+name = "adpcm"
+version = "1.0.0-alpha.2"
+
+[[package]]
 name = "aead"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -531,6 +535,8 @@ dependencies = [
  "blake2 0.11.0",
  "cpufeatures 0.3.1",
  "password-hash 0.6.1",
+ "rayon",
+ "zeroize",
 ]
 
 [[package]]
@@ -2497,17 +2503,22 @@ dependencies = [
  "fluent-bundle 0.16.0",
  "keymap",
  "libc",
+ "luks",
  "manifest",
+ "qrcodegen",
  "ratatui",
  "ring",
+ "root-encryption",
  "serde",
  "serde_json",
  "slots",
  "sysapi",
  "system-release",
  "toml 0.9.12+spec-1.1.0",
+ "tpm2",
  "tuf",
  "unic-langid",
+ "zeroize",
 ]
 
 [[package]]
@@ -5157,10 +5168,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "key-server"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "aes-gcm",
+ "base64 0.22.1",
+ "getrandom 0.4.3",
+ "httparse",
+ "p521",
+ "serde_json",
+ "sha1",
+ "sha2 0.11.1",
+ "zeroize",
+]
+
+[[package]]
 name = "keymap"
 version = "1.0.0-alpha.2"
 dependencies = [
  "radix-abi",
+]
+
+[[package]]
+name = "keysd"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "base64 0.22.1",
+ "libc",
+ "p256",
+ "radix-abi",
+ "security-key",
+ "sha2 0.11.1",
+ "smart-card",
+ "sysapi",
+ "virtual-key",
+ "zeroize",
 ]
 
 [[package]]
@@ -5391,6 +5433,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "luks"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "aes 0.9.3",
+ "argon2 0.6.0",
+ "base64 0.22.1",
+ "getrandom 0.4.3",
+ "hmac 0.13.0",
+ "pbkdf2 0.13.0",
+ "radix-crypt",
+ "serde_json",
+ "sha1",
+ "sha2 0.11.1",
+ "zeroize",
+]
+
+[[package]]
 name = "lz4_flex"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5478,6 +5537,13 @@ dependencies = [
  "mio",
  "socket-pktinfo",
  "socket2",
+]
+
+[[package]]
+name = "measured"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "startup-image",
 ]
 
 [[package]]
@@ -5674,6 +5740,7 @@ name = "netproto"
 version = "1.0.0-alpha.2"
 dependencies = [
  "aes-siv",
+ "smoltcp",
 ]
 
 [[package]]
@@ -7082,6 +7149,7 @@ version = "1.0.0-alpha.2"
 dependencies = [
  "aes 0.8.4",
  "ccm 0.5.0",
+ "radix-crypt",
  "sha2 0.10.9",
  "zeroize",
 ]
@@ -7119,6 +7187,15 @@ version = "1.0.0-alpha.2"
 dependencies = [
  "radix-abi",
  "radix-posix",
+]
+
+[[package]]
+name = "radix-crypt"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "aes 0.8.4",
+ "hmac 0.12.1",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -7758,6 +7835,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "root-encryption"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "authenticode",
+ "base64 0.22.1",
+ "getrandom 0.4.3",
+ "key-server",
+ "luks",
+ "measured",
+ "netproto",
+ "pbkdf2 0.13.0",
+ "radix-abi",
+ "radix-crypt",
+ "serde_json",
+ "sha2 0.11.1",
+ "slots",
+ "startup-image",
+ "sysapi",
+ "tpm2",
+ "zeroize",
+]
+
+[[package]]
 name = "ropey"
 version = "1.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8391,6 +8491,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "security-key"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "aes 0.9.3",
+ "cbc",
+ "getrandom 0.4.3",
+ "hmac 0.13.0",
+ "libc",
+ "p256",
+ "radix-abi",
+ "sha2 0.11.1",
+ "sysapi",
+ "virtual-key",
+ "zeroize",
+]
+
+[[package]]
 name = "self_cell"
 version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8886,6 +9003,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5b3dc8af474f516a851ff4bd12db780f948b9250ad37211e4eec0bccea54e01b"
 
 [[package]]
+name = "smart-card"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "libc",
+ "p256",
+ "radix-abi",
+ "sysapi",
+ "virtual-key",
+ "zeroize",
+]
+
+[[package]]
 name = "smb"
 version = "1.0.0-alpha.2"
 dependencies = [
@@ -9082,6 +9211,7 @@ dependencies = [
 name = "spark-api"
 version = "1.0.0-alpha.2"
 dependencies = [
+ "radix-abi",
  "serde",
  "serde_json",
 ]
@@ -9116,6 +9246,23 @@ name = "sqlite-test"
 version = "1.0.0-alpha.2"
 dependencies = [
  "rusqlite",
+]
+
+[[package]]
+name = "ssh-agent"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "accounts",
+ "getrandom 0.4.3",
+ "keysd",
+ "p256",
+ "rsa",
+ "sha2 0.11.1",
+ "signature",
+ "smart-card",
+ "ssh-key",
+ "sysapi",
+ "zeroize",
 ]
 
 [[package]]
@@ -9451,13 +9598,17 @@ dependencies = [
  "instant-acme",
  "jiff",
  "kerberos",
+ "key-server",
  "keymap",
+ "keysd",
  "launchers",
  "libc",
+ "luks",
  "manifest",
  "mcp",
  "md-5",
  "mdns-sd",
+ "measured",
  "miniz_oxide 0.9.1",
  "netproto",
  "notifications",
@@ -9478,16 +9629,19 @@ dependencies = [
  "radix-spd",
  "rcgen",
  "ring",
+ "root-encryption",
  "rsa",
  "rusqlite",
  "rustc-demangle",
  "rustic_core",
  "rustls",
  "rustls-webpki",
+ "security-key",
  "serde",
  "serde_json",
  "settings-file",
  "slots",
+ "smart-card",
  "smoltcp",
  "socket2",
  "spark-api",
@@ -9502,8 +9656,11 @@ dependencies = [
  "tokio-rustls",
  "toml 0.9.12+spec-1.1.0",
  "toml_edit",
+ "tpm2",
  "tuf",
+ "virtual-key",
  "x509-cert",
+ "zeroize",
  "zstd",
 ]
 
@@ -9953,6 +10110,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8df9b6e13f2d32c91b9bd719c00d1958837bc7dec474d94952798cc8e69eeec3"
 
 [[package]]
+name = "tpm2"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "aes 0.9.3",
+ "getrandom 0.4.3",
+ "hmac 0.13.0",
+ "p256",
+ "sha2 0.11.1",
+ "zeroize",
+]
+
+[[package]]
 name = "trace-model"
 version = "1.0.0-alpha.2"
 dependencies = [
@@ -10308,6 +10477,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "unlock-root"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "adpcm",
+ "audio",
+ "disk",
+ "display",
+ "input",
+ "key-server",
+ "keymap",
+ "libc",
+ "luks",
+ "netproto",
+ "png",
+ "radix-abi",
+ "radix-crypt",
+ "root-encryption",
+ "security-key",
+ "session-screens",
+ "slots",
+ "socket2",
+ "sysapi",
+ "tpm2",
+ "virtual-key",
+ "window-frame",
+ "zeroize",
+]
+
+[[package]]
 name = "untrusted"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10416,6 +10614,19 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "virtual-key"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "aes 0.9.3",
+ "cbc",
+ "getrandom 0.4.3",
+ "hmac 0.13.0",
+ "p256",
+ "sha2 0.11.1",
+ "zeroize",
+]
 
 [[package]]
 name = "vte"

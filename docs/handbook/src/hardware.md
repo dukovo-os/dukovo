@@ -127,6 +127,7 @@ the exact chips.
 | USB serial: CDC-ACM boards such as Arduino and Raspberry Pi Pico, FTDI chips | Works | usb-serial |
 | USB-C port status: what is connected and its power role (UCSI) | Works | ucsi |
 | Phones, tablets and cameras on USB 3 and USB-C ports (MTP and PTP): their files and photos | Works | radix-image(4) |
+| Smart card readers (CCID) and security keys (FIDO) on USB 3 and USB-C ports | Works | [Security keys and smart cards](security-keys.md), radix-keys(4) |
 | USB4 and Thunderbolt docks: displays, PCIe and network through the cable | Planned | |
 | Webcams (USB Video Class) and the Camera app | Planned | |
 

@@ -1,0 +1,26 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "smart-card"
+description = "Smart cards on USB: CCID, the cards' transmission protocols, and PIV"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The requests of the readers' files.
+radix-abi = { path = "../../../kernel/abi" }
+libc = "0.2.191"
+sysapi = { path = "../sysapi" }
+zeroize = "1.9.1"
+
+[dev-dependencies]
+# What a card signed and agreed on, checked.
+p256 = { version = "0.14.0", default-features = false, features = ["alloc", "ecdh", "ecdsa", "pkcs8"] }
+virtual-key = { path = "../virtual-key" }
+
+[lints]
+workspace = true

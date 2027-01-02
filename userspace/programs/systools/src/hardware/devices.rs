@@ -26,6 +26,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
+use sysapi::mounts;
 
 use crate::admin_about;
 use crate::lspci::{self, Function, Ids, vendor_device};
@@ -272,13 +273,15 @@ fn cards(dir: &Path) -> Vec<Card> {
     found
 }
 
-/// The whole disks in `dir`: those that are not partitions.
+/// The whole disks in `dir`: those that are neither partitions nor unlocked
+/// devices.
 fn disks(dir: &Path) -> Vec<String> {
     let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
     let mut names: Vec<String> = entries
         .flatten()
         .filter(|entry| !entry.path().join("partition").exists())
         .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| mounts::under(name).is_none())
         .collect();
     names.sort();
     names

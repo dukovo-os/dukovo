@@ -26,6 +26,7 @@ radix-ide = { path = "../drivers/ide" }
 radix-nvme = { path = "../drivers/nvme" }
 radix-rtsx = { path = "../drivers/rtsx" }
 radix-sdhci = { path = "../drivers/sdhci" }
+radix-tpm = { path = "../drivers/tpm" }
 radix-uart = { path = "../drivers/uart" }
 radix-ucsi = { path = "../drivers/ucsi" }
 radix-vmd = { path = "../drivers/vmd" }
@@ -33,6 +34,7 @@ radix-vmware = { path = "../drivers/vmware" }
 radix-block = { path = "../fs/block" }
 # BitLocker volumes unlocked as block devices of their own (ADR 0240).
 radix-bitlocker = { path = "../fs/bitlocker", features = ["device"] }
+radix-crypt = { path = "../fs/crypt", features = ["device"] }
 radix-bootfs = { path = "../lib/bootfs" }
 # Classic BPF: Linux programs' seccomp filters (ADR 0623).
 radix-bpf = { path = "../lib/bpf" }

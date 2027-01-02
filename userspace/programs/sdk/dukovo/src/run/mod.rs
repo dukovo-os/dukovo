@@ -402,7 +402,7 @@ struct Ready {
     folder: PathBuf,
     bundle: Bundle,
     place: Where,
-    key: dkv::developer::Key,
+    key: dkv::minisign::SecretKey,
 }
 
 impl Ready {
@@ -424,7 +424,7 @@ impl Ready {
         pack::stop_before_build(env, &read, For::Run, pack::writes_the_folder(env))?;
         // Both are needed before the two threads of a build start, which then
         // ask nothing and make nothing twice.
-        let key = key::get(env)?;
+        let key = key::signing(env)?;
         packages::need(env, &bundle.sdk, &place.parts(bundle.kind))?;
         Ok(Ready { folder, bundle, place, key })
     }
@@ -448,7 +448,7 @@ impl Ready {
             let there = staged.folder.join(RECORDING);
             std::fs::write(&there, recording).context(|| format!("writing {}", there.display()))?;
         }
-        pack::sign(&staged.folder, key.secret(), times::now())?;
+        pack::sign(&staged.folder, key, times::now())?;
         // Of an app that is traced the machine does not say what it used.
         let asked = match options.trace {
             Some(_) => None,

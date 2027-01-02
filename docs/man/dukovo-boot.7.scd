@@ -151,7 +151,7 @@ kernel's command line carries *root=UUID=*_uuid_ and *slot=*_a_ or
 everything else from it, *panic=10*, so that a machine nobody is at
 restarts by itself, onto an update's next try, and *loader=dukovo* and
 *image=*_version_, which the stub adds. The startup archive holds Spark
-alone.
+and *unlock-root*(8), with its font (ADR 0978).
 
 A BIOS machine starts GRUB instead. GRUB finds the Dukovo root by its
 Btrfs UUID, reads the slot state, and hands over to the boot menu of the
@@ -899,6 +899,10 @@ them to *init*, and the kernel does not read them.
 	has the Touch Pad application; its descriptor is still shown in
 	_/kernel/bus/hid/devices_, and the log says why the device is left.
 	Mice, keyboards and touchscreens on I2C are used as always.
+
+*tpm*=off
+	Leave the TPM alone: the kernel sends it nothing, and there is no
+	_/devices/tpm0_ and no _/kernel/tpm_ (*radix-tpm*(4)).
 
 *aml*=off
 	Run none of the firmware's AML: uACPI does not start, and the

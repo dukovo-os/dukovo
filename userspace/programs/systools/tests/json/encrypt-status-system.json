@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "disks": [
+    "sda3",
+    "sdb3"
+  ],
+  "state": "encrypting",
+  "refusal": null,
+  "progress": {
+    "left": 322122547200,
+    "all": 429496729600,
+    "seconds_left": 7260,
+    "stopped": null
+  },
+  "passphrases": 1,
+  "recovery_key": true,
+  "tpm": true,
+  "pin": true,
+  "tpm_problem": null
+,"key_servers":[{"url":"http://10.0.0.2:7500","answered_seconds_ago":691200,"silent":true}],"security_keys":[{"number":1,"added":1798804800,"check":"pin"},{"number":2,"added":null,"check":null}]}

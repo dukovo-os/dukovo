@@ -124,13 +124,14 @@ mod tests {
     fn from_a_disc_no_message_names_the_stick() {
         // Shown only from a stick: its line in the disks, and its setup
         // files; and the Done page's help, which names both.
-        const STICK_ONLY: [&str; 7] = [
+        const STICK_ONLY: [&str; 8] = [
             "disk-stick",
             "button-save-setup",
             "setup-on-stick",
             "setup-no-esp",
             "setup-saved",
             "setup-saved-no-hashes",
+            "setup-saved-no-passphrase",
             "help-done",
         ];
         let bundle = bundle();

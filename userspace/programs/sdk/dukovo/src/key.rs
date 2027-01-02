@@ -10,7 +10,10 @@
 //! time something is signed and never replaced by itself.
 //!
 //! The key is never printed. Only its public half is shown, and the one way
-//! out of its file is a copy locked with a password.
+//! out of its file is a copy locked with a password. The key itself has a
+//! password if the developer gives it one (`dukovo key password`), which each
+//! command that signs asks for once; on Dukovo the keyring may hold it, as
+//! bundle(1) keeps it there.
 
 use std::ffi::OsString;
 use std::io::IsTerminal;
@@ -41,6 +44,8 @@ const SHOWN: usize = 12;
 const COPY: &str = "dukovo-key";
 /// The longest password typed, far longer than any passphrase.
 const PASSWORD_MAX: usize = 1024;
+/// How often a password is typed before it is given up.
+const PASSWORD_TRIES: usize = 3;
 
 /// `dukovo key`.
 pub const KEY: Command = Command {
@@ -76,6 +81,18 @@ pub const KEY: Command = Command {
             flags: &[flag("replace", None, "take the place of the key there is")],
             words: &[],
             run: Some(take),
+        },
+        Command {
+            name: "password",
+            group: None,
+            operands: "",
+            brief: "lock the key with a password",
+            help: "Locks your key with a password you type, in place of the one it has, or with\n\
+                   --remove has it without one. Each command that signs then asks for it. Copies\n\
+                   of the key keep the password they were written with.",
+            flags: &[flag("remove", None, "have the key without a password")],
+            words: &[],
+            run: Some(password),
         },
         Command {
             name: "move",
@@ -138,6 +155,58 @@ pub fn get(env: &Env) -> Result<Key> {
     Ok(key)
 }
 
+/// The developer key to sign with: as [`get`], with its password asked for
+/// if it has one.
+///
+/// # Errors
+///
+/// As for [`get`], or if the password is not given.
+pub fn signing(env: &Env) -> Result<SecretKey> {
+    secret_of(&get(env)?)
+}
+
+/// The secret half of `key`, with the password from the keyring, or asked
+/// for.
+fn secret_of(key: &Key) -> Result<SecretKey> {
+    if !key.is_locked() {
+        return key.secret(&[]).map_err(Error::new);
+    }
+    if let Some(kept) = in_the_keyring(&key.public)
+        && let Ok(secret) = key.secret(&kept)
+    {
+        return Ok(secret);
+    }
+    asked_for("your developer key", |password| key.secret(password))
+}
+
+/// The password of the key `public` in the keyring, where bundle(1) keeps
+/// it: none elsewhere than on Dukovo, or while it is locked.
+fn in_the_keyring(public: &PublicKey) -> Option<Zeroizing<Vec<u8>>> {
+    if std::env::consts::OS != "radix" {
+        return None;
+    }
+    let mut keyring = std::process::Command::new("/system/commands/keyring");
+    keyring.args(["get", &format!("minisign {}", public.id)]);
+    let got = keyring.stdin(std::process::Stdio::null()).output().ok()?;
+    let password = Zeroizing::new(got.stdout);
+    got.status.success().then_some(password)
+}
+
+/// What `open` gives with the password of `what`, which is typed until it is
+/// right, or wrong too often.
+fn asked_for<T>(what: &str, open: impl Fn(&[u8]) -> std::result::Result<T, String>) -> Result<T> {
+    let mut left = PASSWORD_TRIES;
+    loop {
+        let typed = ask_password(&format!("Password of {what}:"))?;
+        left -= 1;
+        match open(typed.as_bytes()) {
+            Ok(opened) => return Ok(opened),
+            Err(why) if left == 0 => return Err(Error::new(format!("{what}: {why}"))),
+            Err(why) => eprintln!("{why}"),
+        }
+    }
+}
+
 /// The key that signs the packages of `project`: the one its `[publish]`
 /// names, if this computer has it, or else the developer key. What is signed
 /// with that is to be tried, and `dukovo publish` signs it with the other.
@@ -145,17 +214,17 @@ pub fn get(env: &Env) -> Result<Key> {
 /// # Errors
 ///
 /// If a key cannot be read or made.
-pub fn of_app(env: &Env, project: &Project) -> Result<Key> {
-    let Some(publish) = &project.bundle.publish else { return get(env) };
+pub fn of_app(env: &Env, project: &Project) -> Result<SecretKey> {
+    let Some(publish) = &project.bundle.publish else { return signing(env) };
     let wanted = PublicKey::decode(&publish.key).map_err(Error::new)?;
-    if let Some(key) = kept(env, |public| *public == wanted)? {
-        return Ok(key);
+    if let Some(secret) = find(env, |public| *public == wanted)? {
+        return Ok(secret);
     }
-    let key = get(env)?;
+    let secret = signing(env)?;
     let text = "the key this app is published with is not on this computer, so yours signs the \
                 package, and an update of the app it is not";
     env.say.news(Tone::Notice, "note", text, &[]);
-    Ok(key)
+    Ok(secret)
 }
 
 /// The key whose public half is `wanted`, which `[publish]` names: from the
@@ -201,16 +270,16 @@ pub fn to_publish(env: &Env, given: Option<&str>, wanted: &PublicKey) -> Result<
 ///
 /// # Errors
 ///
-/// If the folder of keys cannot be read.
+/// If the folder of keys cannot be read, or a password is not given.
 pub fn find(env: &Env, is_wanted: impl Fn(&PublicKey) -> bool) -> Result<Option<SecretKey>> {
-    Ok(kept(env, is_wanted)?.map(Key::into_secret))
+    kept(env, is_wanted)?.as_ref().map(secret_of).transpose()
 }
 
 /// The same with where it is and what is known of it.
 ///
 /// # Errors
 ///
-/// As for [`find`].
+/// If the folder of keys cannot be read.
 pub fn kept(env: &Env, is_wanted: impl Fn(&PublicKey) -> bool) -> Result<Option<Key>> {
     Key::find(&folder(env), is_wanted).map_err(Error::new)
 }
@@ -230,14 +299,10 @@ pub fn is_in_the_environment() -> bool {
 /// The secret key in `text`, which `named` says the place of. A locked one
 /// is opened with `password`, or with one that is asked for.
 fn opened(named: &str, text: &str, password: Option<&str>) -> Result<SecretKey> {
-    let secret = if SecretKey::is_locked(text) {
-        let asked = match password {
-            Some(password) => Zeroizing::new(password.to_string()),
-            None => ask_password(&format!("Password of {named}:"))?,
-        };
-        SecretKey::read_locked(text, asked.as_bytes())
-    } else {
-        SecretKey::read(text)
+    let secret = match password {
+        _ if !SecretKey::is_locked(text) => SecretKey::read(text),
+        Some(password) => SecretKey::read_locked(text, password.as_bytes()),
+        None => return asked_for(named, |password| SecretKey::read_locked(text, password)),
     };
     secret.map_err(|why| Error::new(format!("{named}: {why}")))
 }
@@ -271,12 +336,13 @@ fn random<const COUNT: usize>() -> Result<Zeroizing<[u8; COUNT]>> {
 }
 
 /// The news' fields about `key`: nothing of its secret half.
-fn fields(key: &Key) -> [(&'static str, serde_json::Value); 4] {
+fn fields(key: &Key) -> [(&'static str, serde_json::Value); 5] {
     [
         ("public", json!(key.public.encoded())),
         ("path", json!(key.path.display().to_string())),
         ("made", json!(key.made.map(|made| times::date(times::seconds(made))))),
         ("copied", json!(key.copied)),
+        ("locked", json!(key.is_locked())),
     ]
 }
 
@@ -296,6 +362,9 @@ fn show(env: &Env, _: &Given) -> Result<()> {
         env.say.lines(&format!("made     {}", times::date(times::seconds(made))));
     }
     env.say.lines(&format!("in       {}", key.path.display()));
+    if key.is_locked() {
+        env.say.lines("locked   with a password");
+    }
     env.say.lines(if key.copied {
         "copied   yes"
     } else {
@@ -307,10 +376,35 @@ fn show(env: &Env, _: &Given) -> Result<()> {
 /// `dukovo key copy FILE`.
 fn copy(env: &Env, given: &Given) -> Result<()> {
     let file = env.here.join(given.only_operand("the file to write the copy to")?);
-    let key = on_this_computer(env)?.ok_or_else(|| {
-        Error::new("you have no developer key yet").hint("`dukovo pack` makes one.")
-    })?;
-    write_copy(env, &key, &file)
+    write_copy(env, &had(env)?, &file)
+}
+
+/// The developer key, which there must be.
+fn had(env: &Env) -> Result<Key> {
+    on_this_computer(env)?
+        .ok_or_else(|| Error::new("you have no developer key yet").hint("`dukovo pack` makes one."))
+}
+
+/// `dukovo key password`.
+fn password(env: &Env, given: &Given) -> Result<()> {
+    let key = had(env)?;
+    let remove = given.has("remove");
+    if remove && !key.is_locked() {
+        env.say.news(Tone::Notice, "left", "your key has no password", &fields(&key));
+        return Ok(());
+    }
+    let secret = secret_of(&key)?;
+    let password = if remove { None } else { Some(new_password("New password of your key:")?) };
+    let locked = password.as_ref().map(|password| password.as_bytes());
+    key.lock(&secret, locked, &*random()?).map_err(Error::new)?;
+    let (word, text) = if remove {
+        ("unlocked", "your key has no password any more")
+    } else {
+        ("locked", "the password locks your key; copies of it keep the one they have")
+    };
+    let key = had(env)?;
+    env.say.news(Tone::Good, word, text, &fields(&key));
+    Ok(())
 }
 
 /// The first characters of a key's public half, as a person compares them:
@@ -366,14 +460,9 @@ fn write_copy(env: &Env, key: &Key, file: &Path) -> Result<()> {
         return Err(Error::new(format!("{} is there already", file.display()))
             .hint("Name a file that does not exist."));
     }
-    let password = ask_password("Password for the copy:")?;
-    if password.is_empty() {
-        return Err(Error::new("a copy needs a password"));
-    }
-    if *ask_password("The same again:")? != *password {
-        return Err(Error::new("the two passwords differ"));
-    }
-    key.copy(file, password.as_bytes(), &*random()?).map_err(Error::new)?;
+    let secret = secret_of(key)?;
+    let password = new_password("Password for the copy:")?;
+    key.copy(&secret, file, password.as_bytes(), &*random()?).map_err(Error::new)?;
     env.say.news(
         Tone::Good,
         "copied",
@@ -425,6 +514,18 @@ fn use_in(folder: &Path, secret: &SecretKey, replace: bool) -> Result<Option<Pat
             NotTaken::Failed(_) => said,
         }
     })
+}
+
+/// A password that is to lock a key, typed twice.
+fn new_password(question: &str) -> Result<Zeroizing<String>> {
+    let password = ask_password(question)?;
+    if password.is_empty() {
+        return Err(Error::new("the password is empty: nothing was written"));
+    }
+    if *ask_password("The same again:")? != *password {
+        return Err(Error::new("the two passwords differ: nothing was written"));
+    }
+    Ok(password)
 }
 
 /// A password typed at the terminal, which is not shown.

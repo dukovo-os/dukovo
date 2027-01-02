@@ -20,6 +20,7 @@ step-of = Step { $step } of { $steps } · { $name }
 more = … more
 hints = Tab move · Space select · Enter next · Esc back · F1 help · Alt+F2 shell
 hints-installing = L shows the log · the shell on Alt+F2 keeps working
+hints-recovery = Type the last six digits · Enter next · F1 help · Alt+F2 shell
 hints-done = Enter restarts · L shows the log
 hints-failed = L shows the log · the shell on Alt+F2 can look further
 
@@ -27,11 +28,13 @@ page-welcome = Welcome
 page-setup-file = Install from a setup file
 page-network = Network and name
 page-disk = Disk
+page-encryption = Encryption
 page-software = Software
 page-you = You
 page-review = Review
 page-rdisk = Partitions (rdisk)
 page-installing = Installing Dukovo
+page-recovery = Recovery key
 page-done = Dukovo is installed
 page-failed = The install did not finish
 # The bar of steps at the top names each step in a word, so that the six
@@ -123,6 +126,7 @@ setup-on-stick = { $file } on this USB stick
 setup-no-esp = This stick has no EFI partition for a setup file.
 setup-saved = Saved as install.json on the stick, with the passwords' hashes.
 setup-saved-no-hashes = Saved as install.json on the stick, without the passwords' hashes: add them (dukovo-install --hash-password) before it installs.
+setup-saved-no-passphrase = Saved as install.json on the stick, without the disk's passphrase: add it (encryption.passphrase), and the passwords' hashes if missing, before it installs.
 setup-web = Download it from a web address
 setup-web-note = HTTPS only
 setup-web-address-label = Address
@@ -223,6 +227,21 @@ disk-free = Use the free space and keep what is there
 disk-free-note = { $size } free in one piece
 disk-manual = Manual: choose the partitions yourself
 disk-manual-note = opens the rdisk screen
+## The encryption page, on the disk step's way
+
+encrypt-question = Encrypt this computer's disk?
+encrypt-note = Nobody can read the disk without the passphrase, not even in another computer.
+encrypt-bios = Encryption is not offered: this computer starts with BIOS, and an encrypted disk needs UEFI.
+encrypt-passphrase = Passphrase
+encrypt-repeat = Repeat passphrase
+encrypt-short = At least 8 characters.
+encrypt-weak = ! This passphrase is easy to guess. You can keep it.
+encrypt-mismatch = The two passphrases differ: type the same passphrase twice.
+encrypt-tpm = Open it with this computer's TPM, without asking at each start?
+encrypt-pin = PIN (optional)
+encrypt-pin-hint = 6 characters at least
+encrypt-pin-repeat = Repeat PIN
+encrypt-pin-mismatch = The two PINs differ: type the same PIN twice.
 disk-secure-boot-on = Secure Boot is on in the firmware.
 disk-secure-boot-off = Secure Boot is off in the firmware.
 disk-secure-boot = Turn on Secure Boot with Dukovo's certificate
@@ -327,6 +346,13 @@ you-taken = { $user } is taken: choose another user name.
 person-title = Add a person
 hint-person = Tab moves · Enter adds · Esc cancels
 
+## The recovery key of an encrypted disk
+
+recovery-intro = This recovery key opens the disk if the passphrase is forgotten or the TPM does not open it.
+recovery-keep = Write it down or take a picture, and keep it away from this computer. It is shown only now.
+recovery-typed = Last six digits
+recovery-wrong = Those are not its last six digits.
+
 ## Review
 
 review-intro = This is the only step that changes this computer. Nothing has been written yet.
@@ -358,6 +384,13 @@ review-release = { $medium ->
     [disc] Dukovo { $version }, the disc's signed system release
    *[stick] Dukovo { $version }, the stick's signed system release
 }
+review-encrypt = Encrypt
+review-encrypted-no = no
+review-encrypted = yes, the passphrase at each start
+review-encrypted-tpm = yes, opened by the TPM
+review-encrypted-pin = yes, opened by the TPM with a PIN
+review-boot-encrypted = Dukovo's boot manager for UEFI (an encrypted disk does not start by BIOS)
+review-boot-encrypted-mirror = Dukovo's boot manager for UEFI on both disks (an encrypted disk does not start by BIOS)
 review-boot = Dukovo's boot manager for UEFI, and GRUB for a BIOS
 review-boot-uefi = Dukovo's boot manager for UEFI (the disk has no BIOS boot partition)
 review-boot-mirror = Dukovo's boot manager for UEFI, and GRUB for a BIOS, on both disks, so that either starts the computer
@@ -393,6 +426,7 @@ step-disk = Checking { $disk }
 step-shrink = Shrinking Windows (C:) on { $disk }
 step-partition = Partitioning { $disk }
 step-format = Making the filesystems
+step-encrypt = Encrypting the root
 step-mirror = Mirroring the root on both disks (Btrfs RAID1)
 step-subvolumes = Making the subvolumes
 step-copy = Copying Dukovo { $version } into its slot, checking every file
@@ -407,6 +441,7 @@ installed-line = { $medium ->
     [disc] Dukovo { $version } is installed on { $disk }. Remove the install disc, then restart.
    *[stick] Dukovo { $version } is installed on { $disk }. Remove the install stick, then restart.
 }
+done-unsealed = The first start asks for the disk's passphrase and then sets the TPM up: { $why }
 done-saved = Your answers were saved as /system/settings/install/answers.json.
 done-remove = { $medium ->
     [disc] Remove the install disc, then restart.
@@ -450,6 +485,10 @@ help-disk =
         [disc] Optical drives are not listed.
        *[stick] The install stick cannot be chosen.
     }
+help-encryption =
+    An encrypted Dukovo root is readable only with the passphrase, or the recovery key shown once at the end of the install. Data partitions and other disks stay as they are.
+    With the TPM, this computer opens it at each start without asking, as long as nobody changes what starts it; a PIN has it ask for that instead of the passphrase.
+    An encrypted disk starts by UEFI alone. The keys type in the layout chosen on the first page, at each start too.
 help-rdisk =
     The same disk engine as rdisk on the command line. Every change goes into the pending list, and nothing is written until Install.
     Up and Down choose a partition. N makes one in the free space. D marks one for deletion; D again keeps it. F formats one for a use. G lays out the guided partitions on this disk. U undoes the last change. Tab shows the next disk.
@@ -469,6 +508,9 @@ help-review =
     Each step's commands go to the install log, /tmp/install.log, which L shows during the install.
 help-installing =
     The install runs each step with the system's own tools. L shows the log; Alt+F2 has a shell.
+help-recovery =
+    Write the 48 digits down, or photograph the code, and keep it away from this computer: whoever has it and the disk can read the disk.
+    Type the last six digits to go on. Later, encrypt recovery-key on the installed system makes a new key.
 help-done =
     Remove the install stick or disc, then restart: the computer starts Dukovo from the disk.
 help-failed =

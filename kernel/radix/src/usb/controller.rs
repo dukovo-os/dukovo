@@ -63,8 +63,8 @@ use super::audio::{self, Sound};
 use super::hid::{self, Hid, HidPlan, MAX_HIDS};
 use super::hub::Hub;
 use super::hub::removable_behind;
-use super::image::{self, Image};
 use super::net::{self, Ethernet};
+use super::packets::{self, Carried, Pipes};
 use super::serial::{self, MAX_SERIALS, Serial};
 use super::shown::{self, Interface, MAX_INTERFACES, RootHub, Shown, Tty};
 use super::storage::{LinkRef, StoragePlan};
@@ -195,8 +195,10 @@ pub(super) struct Attached {
     pub(super) ethernet: Option<Ethernet>,
     /// Its sound output, if it has one that plays (ADR 0323).
     pub(super) audio: Option<Box<Sound, Kmalloc>>,
-    /// Its still-image interface, if it is a phone or a camera (ADR 1232).
-    pub(super) image: Option<Image>,
+    /// Its interfaces whose packets programs read and write, one of each
+    /// [`packets::Kind`]: a phone's (ADR 1232), a card reader's, a security
+    /// key's (ADR 0988).
+    pub(super) carried: [Option<Carried>; packets::KINDS],
     /// Whether [`super::unused`] was last asked to suspend it.
     pub(super) suspended: bool,
 }
@@ -350,9 +352,12 @@ pub(super) struct Plan {
     pub(super) net: Option<radix_usb::net::Port>,
     /// Its first sound output (ADR 0323).
     pub(super) audio: Option<radix_usb::audio::Output>,
-    /// A phone's or camera's interface (ADR 1232), and the USB numbers of
-    /// the device's maker and of itself.
-    pub(super) image: Option<(radix_usb::image::Image, (u16, u16))>,
+    /// A phone's or camera's interface (ADR 1232).
+    pub(super) image: Option<radix_usb::image::Image>,
+    /// A smart card reader's (ADR 0988).
+    pub(super) card: Option<radix_usb::ccid::Ccid>,
+    /// The USB numbers of the device's maker and of itself.
+    numbers: (u16, u16),
 }
 
 impl Plan {
@@ -430,7 +435,7 @@ pub fn run(index: usize) {
             | controller.serial()
             | controller.net()
             | controller.audio()
-            | controller.images()
+            | controller.packets()
             | controller.upses()
             | controller.unused();
         if controller.xhci.failed() {
@@ -445,7 +450,7 @@ pub fn run(index: usize) {
                 serial::gone(&mut device.serials);
                 net::gone(&mut device.ethernet);
                 audio::gone(device.audio.take());
-                image::gone(device.image.take(), false);
+                packets::gone(core::mem::take(&mut device.carried), false);
             }
             for device in &controller.devices {
                 shown::remove(controller.bus, device.path);
@@ -681,7 +686,7 @@ impl Controller {
         } else if !self.serial_transfer(at, trb, endpoint, code, residual)
             && !self.net_transfer(at, trb, endpoint, code, residual)
             && !self.audio_transfer(at, trb, endpoint, code, residual)
-            && !self.image_transfer(at, trb, endpoint, code, residual)
+            && !self.packets_transfer(at, trb, endpoint, code, residual)
         {
             self.storage_transfer(at, trb, endpoint, code, residual);
         }
@@ -718,12 +723,12 @@ impl Controller {
             if let Some(link) = gone.storage.take() {
                 link.gone();
             }
-            let (sound, image) = (gone.audio.take(), gone.image.take());
+            let (sound, carried) = (gone.audio.take(), core::mem::take(&mut gone.carried));
             let slot = gone.device.slot();
             let given_back = self.give_back(gone.device, gone.path);
             // Once the controller is done with their memory.
             audio::gone(sound);
-            image::gone(image, given_back);
+            packets::gone(carried, given_back);
             // A hub's queued ports are not looked at: its slot may be
             // given to another device.
             self.work.retain(|&(hub, _)| hub != slot);
@@ -952,7 +957,7 @@ impl Controller {
             serials: serial::none(),
             ethernet: None,
             audio: None,
-            image: None,
+            carried: Default::default(),
             suspended: false,
         };
         let _ = self.devices.push_within_capacity(attached);
@@ -988,8 +993,8 @@ impl Controller {
             }
         }
         for &interface in plan.hids() {
-            match self.start_hid(slot, interface) {
-                Ok(()) => shown::set_driver(self.bus, path, interface.interface, "usbhid"),
+            match self.start_hid(slot, interface, plan.numbers) {
+                Ok(driver) => shown::set_driver(self.bus, path, interface.interface, driver),
                 Err(why) => warn!(
                     "USB: {}: interface {} could not be read: {why}",
                     Name(self.bus, path),
@@ -1039,13 +1044,17 @@ impl Controller {
                 ),
             }
         }
-        if let Some((image, numbers)) = plan.image {
-            match self.start_image(slot, image, numbers) {
-                Ok(()) => shown::set_driver(self.bus, path, image.interface, "usb-image"),
+        let (image, card) = (plan.image.as_ref().map(Pipes::from), plan.card.as_ref());
+        for pipes in image.into_iter().chain(card.map(Pipes::from)) {
+            match self.start_packets(slot, &pipes, plan.numbers) {
+                Ok(()) => {
+                    shown::set_driver(self.bus, path, pipes.interface, pipes.kind.driver());
+                }
                 Err(why) => warn!(
-                    "USB: {}: interface {}: this phone or camera cannot be used: {why}",
+                    "USB: {}: interface {}: {} that cannot be used: {why}",
                     Name(self.bus, path),
-                    image.interface
+                    pipes.interface,
+                    pipes.kind.what()
                 ),
             }
         }
@@ -1205,6 +1214,8 @@ pub(super) fn read_device(
         }),
         audio: radix_usb::audio::find(&config),
         image: None,
+        card: radix_usb::ccid::find(&config),
+        numbers: (found.vendor, found.product),
     };
     let mut named: [&str; 4] = [""; 4];
     let mut count = 0;
@@ -1236,10 +1247,12 @@ pub(super) fn read_device(
                 .descriptors()
                 .find(|&(kind, _)| kind == descriptor::HID)
                 .map(|(_, bytes)| bytes);
-            let input = interface
-                .endpoints()
-                .find(|e| e.is_in() && e.transfer_type() == TransferType::Interrupt);
-            if let Some(hid) = HidPlan::of(d, descriptor, input) {
+            let endpoint = |into: bool| {
+                interface
+                    .endpoints()
+                    .find(|e| e.is_in() == into && e.transfer_type() == TransferType::Interrupt)
+            };
+            if let Some(hid) = HidPlan::of(d, descriptor, endpoint(true), endpoint(false)) {
                 plan.hids[plan.hid_count] = hid;
                 plan.hid_count += 1;
             }
@@ -1290,8 +1303,7 @@ pub(super) fn read_device(
         product,
         serial,
     });
-    let image = image_of(control, buffer, came, language);
-    plan.image = image.map(|image| (image, (found.vendor, found.product)));
+    plan.image = image_of(control, buffer, came, language);
     Ok(plan)
 }
 

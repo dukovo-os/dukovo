@@ -113,4 +113,4 @@ again at once.
 
 # SEE ALSO
 
-*phone-files*(8), *radix-files*(7), *lsusb*(1)
+*phone-files*(8), *radix-files*(7), *radix-keys*(4), *lsusb*(1)

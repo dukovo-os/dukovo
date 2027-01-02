@@ -71,6 +71,9 @@ memory = "128M"
 # - The Secure Boot state, which says whether the machine runs under its
 #   owner's own keys, and then a boot program signed by Dukovo alone is
 #   held for the owner's signature instead of being written (ADR 0967).
+# - The socket of the service encryption, which has the TPM open the
+#   disk of an encrypted system with the boot programs as they are now
+#   (ADR 0979), and holds the disk and its key itself.
 # - authd's folder in /system/live, to read, where authd says whether it
 #   could start a session: an update nobody can sign in to is not proved
 #   (ADR 1363). Its sockets ask each client who it is.
@@ -91,6 +94,7 @@ files.read-write = [
     "/system/live/sysupdate",
     "/system/live/sign-in",
     "/system/live/spark/control",
+    "/system/live/encryption/control",
     "/system/live/log/query",
 ]
 files.read = [

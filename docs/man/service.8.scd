@@ -508,6 +508,10 @@ ADR 0217). No command shows a value back.
 	_/system/state/spark/secrets/name/secret_, mode 0600. An empty
 	value is refused. The service reads it when it next starts.
 
+	While the TPM seals the secrets (*tpm*(8)), the file is written
+	sealed. If the TPM has not opened them, a service that has a secret
+	does not start, and its log says so.
+
 *secret list* _name_
 	List the names of the service's secrets that are set.
 

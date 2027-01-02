@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use radix_fbcon::Font;
 
 /// A decoded screenshot.
+#[derive(PartialEq)]
 pub struct Image {
     /// Width in pixels.
     pub width: usize,

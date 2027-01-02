@@ -31,13 +31,13 @@ use radix_abi::directory::{self, OpenFlags};
 use radix_abi::resource_domain::{self, NO_LIMIT, OomClass, WEIGHT_DEFAULT};
 use radix_abi::{Status, network, network_space, process, startup};
 use sysapi::Pid;
+use sysapi::cards::through_slots;
 use sysapi::process::Fork;
 
 use super::relay::Served;
 use super::terminal::Terminal;
 use super::{From, Laid};
 use crate::elevate;
-use crate::ip::through_slots;
 use crate::signin::{self, Spares};
 use crate::sys::{self, SYS};
 

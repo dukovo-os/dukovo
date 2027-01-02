@@ -11,9 +11,11 @@
 
 use alloc::format;
 use alloc::string::String;
+use alloc::vec::Vec;
 use core::fmt::Display;
 
 use efiapi::{Firmware, Handle, image};
+use measured::parts::{self, Measurement};
 use startup_image::about::{self, About};
 use startup_image::modules::{self, FileRef, Modules};
 use startup_image::pe::{self, Layout, Sections};
@@ -28,6 +30,9 @@ pub struct Own {
     pub flags: String,
     pub modules: Modules,
     pub request: Request,
+    /// What PCR 11 is extended with: the image's own parts and the odd words
+    /// of the request.
+    pub image_measurements: Vec<Measurement<'static>>,
     /// The device the image was loaded from, which holds the kernel too.
     pub device: Handle,
     /// The folder the image is in, `\`-separated from the device's root and
@@ -62,6 +67,8 @@ pub fn read(firmware: &Firmware) -> Result<Own, Failure> {
         .trim_matches(|c: char| c.is_whitespace() || c == '\0')
         .into();
     let (request, _) = request_in(&loaded.load_options)?;
+    let words = parts::odd_words(&request);
+    let image_measurements = parts::image(&sections, &words).collect();
     let Some(device) = loaded.device_handle else {
         return Err(Failure::refused(
             "the startup image was not loaded from a file, so the kernel cannot be found beside it"
@@ -70,7 +77,7 @@ pub fn read(firmware: &Firmware) -> Result<Own, Failure> {
     };
     let folder = loaded.file_path.map_or_default(|path| path.file_path());
     let folder = folder.rsplit_once('\\').map_or_else(String::new, |(folder, _)| folder.into());
-    Ok(Own { about, flags, modules, request, device, folder })
+    Ok(Own { about, flags, modules, request, image_measurements, device, folder })
 }
 
 /// Who started the stub: the boot manager, with a request, or a person,

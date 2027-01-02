@@ -888,6 +888,23 @@ pub struct Program {
     pub hung_up: bool,
 }
 
+impl Program {
+    /// Puts what the program says in the log until it has ended, before
+    /// there is a supervisor to do it. Returns the code it exited with;
+    /// fails if a signal ended it.
+    pub fn finish(mut self) -> Result<u32, String> {
+        // Returns once the program has closed its terminal.
+        Supervisor::copy_lines(&self.master, &mut self.line, None, None);
+        flush_line(&mut self.line, None);
+        let pid = i64::try_from(self.number).unwrap_or(-1);
+        match process::wait(&SYS, SLOT_PROCESS, pid, ChildWaitFlags::NONE) {
+            Ok(done) if done.status & 0x7f == 0 => Ok(done.status >> 8 & 0xff),
+            Ok(done) => Err(ending(done.status)),
+            Err(status) => Err(format!("could not be waited for: {:#x}", status.0)),
+        }
+    }
+}
+
 /// What shutting down ends with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum End {
@@ -1063,9 +1080,9 @@ impl Supervisor {
             capability::info(&SYS, slot).is_ok_and(|info| info.kind == kind)
         };
         let domain = SLOT_FIRST_EXTRA + 1;
-        let power = SLOT_FIRST_EXTRA + 2;
+        let power = crate::POWER;
         let network = SLOT_FIRST_EXTRA + 3;
-        let platform = SLOT_FIRST_EXTRA + 4;
+        let platform = crate::PLATFORM;
         let names = SLOT_FIRST_EXTRA + 5;
         let clock = SLOT_FIRST_EXTRA + 6;
         let devices = SLOT_FIRST_EXTRA + 7;

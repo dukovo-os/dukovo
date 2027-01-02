@@ -29,6 +29,12 @@ screen = ["Step 3 of 6", "Erase the disk"]
 [[step]]
 keys = ["spc", "ret"]
 
+# Encryption, on the disk's step: off, and left so.
+[[step]]
+screen = ["Step 3 of 6", "Encryption"]
+[[step]]
+keys = ["ret"]
+
 # Software: Desktop, as the stick's first entry picks it, with the web
 # console off, Cloud setup unticked and every feature unticked.
 [[step]]
@@ -54,11 +60,20 @@ keys = ["down", "spc"]
 [[step]]
 screen = ["[x] Cloud setup", "[ ] Turn on Dukovo Admin, the web console"]
 
-# Back to the Disk page, and on again: the choices are kept.
+# Back to the Disk page, past Encryption, and on again: the choices are
+# kept.
+[[step]]
+keys = ["esc"]
+[[step]]
+screen = ["Step 3 of 6", "Encryption"]
 [[step]]
 keys = ["esc"]
 [[step]]
 screen = ["Step 3 of 6", "Erase the disk"]
+[[step]]
+keys = ["ret"]
+[[step]]
+screen = ["Step 3 of 6", "Encryption"]
 [[step]]
 keys = ["ret"]
 [[step]]

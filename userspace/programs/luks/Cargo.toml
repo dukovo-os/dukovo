@@ -1,0 +1,38 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "luks"
+description = "LUKS1 and LUKS2 volumes' headers: reading, opening and making them"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# RustCrypto's, each Apache-2.0 OR MIT: AES for the keyslot areas' XTS, the
+# key derivations and the hashes of the format. Their state is wiped when
+# dropped. Argon2 fills its four lanes at the same time, as cryptsetup does:
+# one after the other, a volume that Linux made would take four times as
+# long to open, and one made here would be a quarter as hard to guess.
+aes = { version = "0.9.3", features = ["zeroize"] }
+argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "parallel", "zeroize"] }
+hmac = "0.13.0"
+pbkdf2 = { version = "0.13.0", default-features = false, features = ["hmac"] }
+sha1 = "0.11.0"
+sha2 = "0.11.1"
+zeroize = "1.9.1"
+# The header's salts and digests, and its JSON.
+base64 = "0.22.1"
+serde_json = "1.0.140"
+# Volume keys, salts and the anti-forensic stripes, from the kernel.
+getrandom = "0.4.3"
+
+[dev-dependencies]
+# The kernel's encryption of a volume's data, to read QEMU's volumes with.
+radix-crypt = { path = "../../../kernel/fs/crypt" }
+sha2 = "0.11.1"
+
+[lints]
+workspace = true

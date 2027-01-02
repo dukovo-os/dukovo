@@ -1,0 +1,437 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+Lets ssh, ssh-add and ssh-keygen use the RSA and ECDSA keys that an agent
+holds, in a build without OpenSSL (ADR 0289). Without this they skip such
+a key without a word, and most smart cards have no other kind (ADR 0989).
+A client only passes the public key on and lets the agent sign, so
+ssh-carried.c adds these types as bytes that are carried, with nothing
+that computes with them: host keys of these types are still not offered
+to a server, as their signatures could not be checked, and a private key
+of one from a file is still refused.
+
+diff -u a/Makefile.in b/Makefile.in
+--- a/Makefile.in
++++ b/Makefile.in
+@@ -97,7 +97,7 @@
+ 	readpass.o ttymodes.o xmalloc.o addr.o addrmatch.o \
+ 	atomicio.o dispatch.o mac.o misc.o utf8.o \
+ 	monitor_fdpass.o rijndael.o ssh-ecdsa.o ssh-ecdsa-sk.o \
+-	ssh-ed25519-sk.o ssh-rsa.o dh.o \
++	ssh-ed25519-sk.o ssh-rsa.o ssh-carried.o dh.o \
+ 	msg.o dns.o entropy.o gss-genr.o umac.o umac128.o \
+ 	smult_curve25519_ref.o \
+ 	poly1305.o chacha.o cipher-chachapoly.o cipher-chachapoly-libcrypto.o \
+diff -u a/readconf.c b/readconf.c
+--- a/readconf.c
++++ b/readconf.c
+@@ -2859,8 +2859,8 @@
+ int
+ fill_default_options(Options * options)
+ {
+-	char *all_cipher, *all_mac, *all_kex, *all_key, *all_sig;
+-	char *def_cipher, *def_mac, *def_kex, *def_key, *def_sig;
++	char *all_cipher, *all_mac, *all_kex, *all_key, *all_sig, *all_agent;
++	char *def_cipher, *def_mac, *def_kex, *def_key, *def_sig, *def_agent;
+ 	int ret = -1, r;
+ 
+ 	if (options->forward_agent == -1)
+@@ -3046,12 +3046,14 @@
+ 	all_kex = kex_alg_list(',');
+ 	all_key = sshkey_alg_list(0, 0, 1, ',');
+ 	all_sig = sshkey_alg_list(0, 1, 1, ',');
++	all_agent = sshkey_agent_alg_list(0, 0, 1, ',');
+ 	/* remove unsupported algos from default lists */
+ 	def_cipher = match_filter_allowlist(KEX_CLIENT_ENCRYPT, all_cipher);
+ 	def_mac = match_filter_allowlist(KEX_CLIENT_MAC, all_mac);
+ 	def_kex = match_filter_allowlist(KEX_CLIENT_KEX, all_kex);
+ 	def_key = match_filter_allowlist(KEX_DEFAULT_PK_ALG, all_key);
+ 	def_sig = match_filter_allowlist(SSH_ALLOWED_CA_SIGALGS, all_sig);
++	def_agent = match_filter_allowlist(KEX_DEFAULT_PK_ALG, all_agent);
+ #define ASSEMBLE(what, defaults, all) \
+ 	do { \
+ 		if ((r = kex_assemble_names(&options->what, \
+@@ -3065,7 +3067,7 @@
+ 	ASSEMBLE(macs, def_mac, all_mac);
+ 	ASSEMBLE(kex_algorithms, def_kex, all_kex);
+ 	ASSEMBLE(hostbased_accepted_algos, def_key, all_key);
+-	ASSEMBLE(pubkey_accepted_algos, def_key, all_key);
++	ASSEMBLE(pubkey_accepted_algos, def_agent, all_agent);
+ 	ASSEMBLE(ca_sign_algorithms, def_sig, all_sig);
+ #undef ASSEMBLE
+ 
+@@ -3126,11 +3128,13 @@
+ 	free(all_kex);
+ 	free(all_key);
+ 	free(all_sig);
++	free(all_agent);
+ 	free(def_cipher);
+ 	free(def_mac);
+ 	free(def_kex);
+ 	free(def_key);
+ 	free(def_sig);
++	free(def_agent);
+ 	return ret;
+ }
+ 
+diff -u a/ssh-carried.c b/ssh-carried.c
+--- /dev/null
++++ b/ssh-carried.c
+@@ -0,0 +1,209 @@
++/*
++ * SPDX-FileCopyrightText: 2026 The Dukovo contributors
++ * SPDX-License-Identifier: Apache-2.0 OR MIT
++ *
++ * RSA and ECDSA keys of an agent's, in a build without OpenSSL.
++ *
++ * Such a build has no arithmetic for these keys, so it can neither make nor
++ * check their signatures. It needs none to use one that an agent holds: the
++ * public key goes to the server and to the agent as it came, and the agent
++ * signs. So a key here is its public fields and nothing more. Everything that
++ * wants to compute with one is refused, and sshkey_alg_list() leaves these
++ * types out, so that no server is asked for a host key of one.
++ */
++
++#include "includes.h"
++
++#ifndef WITH_OPENSSL
++
++#include <sys/types.h>
++
++#include <stdlib.h>
++#include <string.h>
++
++#include "sshbuf.h"
++#include "ssherr.h"
++#define SSHKEY_INTERNAL
++#include "sshkey.h"
++
++static u_int
++carried_size(const struct sshkey *key)
++{
++	return key->carried_bits;
++}
++
++static void
++carried_cleanup(struct sshkey *key)
++{
++	sshbuf_free(key->carried);
++	key->carried = NULL;
++	key->carried_bits = 0;
++}
++
++static int
++carried_equal(const struct sshkey *a, const struct sshkey *b)
++{
++	if (a->carried == NULL || b->carried == NULL)
++		return 0;
++	return sshbuf_equals(a->carried, b->carried) == 0;
++}
++
++static int
++carried_serialize_public(const struct sshkey *key, struct sshbuf *b,
++    enum sshkey_serialize_rep opts)
++{
++	if (key->carried == NULL)
++		return SSH_ERR_INVALID_ARGUMENT;
++	return sshbuf_putb(b, key->carried);
++}
++
++static int
++carried_copy_public(const struct sshkey *from, struct sshkey *to)
++{
++	struct sshbuf *copy;
++	int r;
++
++	if (from->carried == NULL)
++		return SSH_ERR_INVALID_ARGUMENT;
++	if ((copy = sshbuf_new()) == NULL)
++		return SSH_ERR_ALLOC_FAIL;
++	if ((r = sshbuf_putb(copy, from->carried)) != 0) {
++		sshbuf_free(copy);
++		return r;
++	}
++	carried_cleanup(to);
++	to->carried = copy;
++	to->carried_bits = from->carried_bits;
++	to->ecdsa_nid = from->ecdsa_nid;
++	return 0;
++}
++
++static int
++carried_serialize_private(const struct sshkey *key, struct sshbuf *b,
++    enum sshkey_serialize_rep opts)
++{
++	return SSH_ERR_KEY_TYPE_UNKNOWN;
++}
++
++static int
++carried_deserialize_private(const char *ktype, struct sshbuf *b,
++    struct sshkey *key)
++{
++	return SSH_ERR_KEY_TYPE_UNKNOWN;
++}
++
++static int
++carried_verify(const struct sshkey *key, const u_char *sig, size_t siglen,
++    const u_char *data, size_t dlen, const char *alg, u_int compat,
++    struct sshkey_sig_details **detailsp)
++{
++	return SSH_ERR_KEY_TYPE_UNKNOWN;
++}
++
++/* The exponent and the modulus of an RSA key. */
++static int
++carried_rsa_deserialize_public(const char *ktype, struct sshbuf *b,
++    struct sshkey *key)
++{
++	const u_char *e, *n;
++	size_t elen, nlen;
++	u_int bits, top;
++	int r;
++
++	if ((r = sshbuf_get_bignum2_bytes_direct(b, &e, &elen)) != 0 ||
++	    (r = sshbuf_get_bignum2_bytes_direct(b, &n, &nlen)) != 0)
++		return r;
++	if (elen == 0 || nlen == 0)
++		return SSH_ERR_INVALID_FORMAT;
++	/* The zeros before a number are gone, so its first byte has a bit. */
++	bits = (u_int)nlen * 8;
++	for (top = n[0]; (top & 0x80) == 0; top <<= 1)
++		bits--;
++	if (bits < SSH_RSA_MINIMUM_MODULUS_SIZE)
++		return SSH_ERR_KEY_LENGTH;
++	carried_cleanup(key);
++	if ((key->carried = sshbuf_new()) == NULL)
++		return SSH_ERR_ALLOC_FAIL;
++	if ((r = sshbuf_put_bignum2_bytes(key->carried, e, elen)) != 0 ||
++	    (r = sshbuf_put_bignum2_bytes(key->carried, n, nlen)) != 0)
++		return r;
++	key->carried_bits = bits;
++	return 0;
++}
++
++/* The curve of an ECDSA key and its point, uncompressed. */
++static int
++carried_ecdsa_deserialize_public(const char *ktype, struct sshbuf *b,
++    struct sshkey *key)
++{
++	const char *name;
++	const u_char *curve, *point;
++	size_t curvelen, pointlen;
++	int nid, r;
++
++	/* In such a build a curve's number is its size in bits. */
++	if ((nid = sshkey_ecdsa_nid_from_name(ktype)) <= 0)
++		return SSH_ERR_INVALID_ARGUMENT;
++	if ((r = sshbuf_get_string_direct(b, &curve, &curvelen)) != 0 ||
++	    (r = sshbuf_get_string_direct(b, &point, &pointlen)) != 0)
++		return r;
++	name = ktype + strlen("ecdsa-sha2-");
++	if (curvelen != strlen(name) || memcmp(curve, name, curvelen) != 0)
++		return SSH_ERR_EC_CURVE_MISMATCH;
++	if (pointlen != 1 + 2 * (((size_t)nid + 7) / 8) || point[0] != 0x04)
++		return SSH_ERR_KEY_INVALID_EC_VALUE;
++	carried_cleanup(key);
++	if ((key->carried = sshbuf_new()) == NULL)
++		return SSH_ERR_ALLOC_FAIL;
++	if ((r = sshbuf_put_string(key->carried, curve, curvelen)) != 0 ||
++	    (r = sshbuf_put_string(key->carried, point, pointlen)) != 0)
++		return r;
++	key->carried_bits = (u_int)nid;
++	key->ecdsa_nid = nid;
++	return 0;
++}
++
++#define CARRIED_FUNCS(deserialize) { \
++	/* .size = */			carried_size, \
++	/* .alloc = */			NULL, \
++	/* .cleanup = */		carried_cleanup, \
++	/* .equal = */			carried_equal, \
++	/* .ssh_serialize_public = */	carried_serialize_public, \
++	/* .ssh_deserialize_public = */	deserialize, \
++	/* .ssh_serialize_private = */	carried_serialize_private, \
++	/* .ssh_deserialize_private = */ carried_deserialize_private, \
++	/* .generate = */		NULL, \
++	/* .copy_public = */		carried_copy_public, \
++	/* .sign = */			NULL, \
++	/* .verify = */			carried_verify, \
++}
++
++static const struct sshkey_impl_funcs carried_rsa_funcs =
++    CARRIED_FUNCS(carried_rsa_deserialize_public);
++static const struct sshkey_impl_funcs carried_ecdsa_funcs =
++    CARRIED_FUNCS(carried_ecdsa_deserialize_public);
++
++#define CARRIED(name, shortname, type, nid, sigonly, funcs) \
++	{ name, shortname, NULL, type, nid, 0, sigonly, 0, funcs }
++
++const struct sshkey_impl sshkey_carried_impls[] = {
++	CARRIED("ecdsa-sha2-nistp256", "ECDSA", KEY_ECDSA, 256, 0,
++	    &carried_ecdsa_funcs),
++	CARRIED("ecdsa-sha2-nistp384", "ECDSA", KEY_ECDSA, 384, 0,
++	    &carried_ecdsa_funcs),
++	CARRIED("ecdsa-sha2-nistp521", "ECDSA", KEY_ECDSA, 521, 0,
++	    &carried_ecdsa_funcs),
++	CARRIED("ssh-rsa", "RSA", KEY_RSA, 0, 0, &carried_rsa_funcs),
++	CARRIED("rsa-sha2-256", "RSA", KEY_RSA, 0, 1, &carried_rsa_funcs),
++	CARRIED("rsa-sha2-512", "RSA", KEY_RSA, 0, 1, &carried_rsa_funcs),
++};
++
++/* Whether keys of this kind are only carried. */
++int
++sshkey_impl_is_carried(const struct sshkey_impl *impl)
++{
++	return impl->funcs == &carried_rsa_funcs ||
++	    impl->funcs == &carried_ecdsa_funcs;
++}
++
++#endif /* WITH_OPENSSL */
+diff -u a/ssh-keygen.c b/ssh-keygen.c
+--- a/ssh-keygen.c
++++ b/ssh-keygen.c
+@@ -179,6 +179,11 @@
+ {
+ 	if (type == KEY_UNSPEC)
+ 		fatal("unknown key type %s", key_type_name);
++#ifndef WITH_OPENSSL
++	/* Those two are only carried for an agent (ssh-carried.c). */
++	if (type == KEY_RSA || type == KEY_ECDSA)
++		fatal("this ssh-keygen makes no %s keys", key_type_name);
++#endif
+ 	if (*bitsp == 0) {
+ #ifdef WITH_OPENSSL
+ 		int nid;
+diff -u a/ssh.c b/ssh.c
+--- a/ssh.c
++++ b/ssh.c
+@@ -799,9 +799,10 @@
+ 			else if (strcmp(optarg, "key-ca-sign") == 0 ||
+ 			    strcasecmp(optarg, "CASignatureAlgorithms") == 0)
+ 				cp = sshkey_alg_list(0, 1, 1, '\n');
++			else if (strcasecmp(optarg, "PubkeyAcceptedKeyTypes") == 0 || /* deprecated name */
++			    strcasecmp(optarg, "PubkeyAcceptedAlgorithms") == 0)
++				cp = sshkey_agent_alg_list(0, 0, 1, '\n');
+ 			else if (strcmp(optarg, "key-sig") == 0 ||
+-			    strcasecmp(optarg, "PubkeyAcceptedKeyTypes") == 0 || /* deprecated name */
+-			    strcasecmp(optarg, "PubkeyAcceptedAlgorithms") == 0 ||
+ 			    strcasecmp(optarg, "HostKeyAlgorithms") == 0 ||
+ 			    strcasecmp(optarg, "HostbasedKeyTypes") == 0 || /* deprecated name */
+ 			    strcasecmp(optarg, "HostbasedAcceptedKeyTypes") == 0 || /* deprecated name */
+diff -u a/sshkey.c b/sshkey.c
+--- a/sshkey.c
++++ b/sshkey.c
+@@ -147,6 +147,13 @@
+ 	&sshkey_rsa_sha256_cert_impl,
+ 	&sshkey_rsa_sha512_impl,
+ 	&sshkey_rsa_sha512_cert_impl,
++#else /* WITH_OPENSSL */
++	&sshkey_carried_impls[0],
++	&sshkey_carried_impls[1],
++	&sshkey_carried_impls[2],
++	&sshkey_carried_impls[3],
++	&sshkey_carried_impls[4],
++	&sshkey_carried_impls[5],
+ #endif /* WITH_OPENSSL */
+ 	NULL
+ };
+@@ -319,8 +326,9 @@
+ 		return match_pattern_list(keyname, sigalgs, 0) == 1;
+ }
+ 
+-char *
+-sshkey_alg_list(int certs_only, int plain_only, int include_sigonly, char sep)
++static char *
++alg_list(int certs_only, int plain_only, int include_sigonly, int carried,
++    char sep)
+ {
+ 	char *ret = NULL;
+ 	size_t i;
+@@ -335,11 +343,28 @@
+ 			continue;
+ 		if ((certs_only && !impl->cert) || (plain_only && impl->cert))
+ 			continue;
++#ifndef WITH_OPENSSL
++		if (!carried && sshkey_impl_is_carried(impl))
++			continue;
++#endif
+ 		xextendf(&ret, sep_str, "%s", impl->name);
+ 	}
+ 	return ret;
+ }
+ 
++char *
++sshkey_alg_list(int certs_only, int plain_only, int include_sigonly, char sep)
++{
++	return alg_list(certs_only, plain_only, include_sigonly, 0, sep);
++}
++
++char *
++sshkey_agent_alg_list(int certs_only, int plain_only, int include_sigonly,
++    char sep)
++{
++	return alg_list(certs_only, plain_only, include_sigonly, 1, sep);
++}
++
+ int
+ sshkey_names_valid2(const char *names, int allow_wildcard, int plain_only)
+ {
+@@ -1464,6 +1489,10 @@
+ 	if (nbits < SSH_RSA_MINIMUM_MODULUS_SIZE ||
+ 	    (min_size > 0 && nbits < min_size))
+ 		return SSH_ERR_KEY_LENGTH;
++#else /* WITH_OPENSSL */
++	if (k != NULL && k->type == KEY_RSA && min_size > 0 &&
++	    sshkey_size(k) < (u_int)min_size)
++		return SSH_ERR_KEY_LENGTH;
+ #endif /* WITH_OPENSSL */
+ 	return 0;
+ }
+@@ -3092,6 +3121,13 @@
+ 	if ((r = sshkey_froms(decoded, &pubkey)) != 0 ||
+ 	    (r = sshbuf_get_u32(decoded, &encrypted_len)) != 0)
+ 		goto out;
++#ifndef WITH_OPENSSL
++	/* Nobody is asked for the passphrase of a key of no use here. */
++	if (sshkey_impl_is_carried(sshkey_impl_from_key(pubkey))) {
++		r = SSH_ERR_KEY_TYPE_UNKNOWN;
++		goto out;
++	}
++#endif
+ 
+ 	if ((cipher = cipher_by_name(ciphername)) == NULL) {
+ 		r = SSH_ERR_KEY_UNKNOWN_CIPHER;
+diff -u a/sshkey.h b/sshkey.h
+--- a/sshkey.h
++++ b/sshkey.h
+@@ -135,6 +135,11 @@
+ 	size_t	shielded_len;
+ 	u_char	*shield_prekey;
+ 	size_t	shield_prekey_len;
++#ifndef WITH_OPENSSL
++	/* KEY_RSA and KEY_ECDSA of an agent's (ssh-carried.c) */
++	struct sshbuf *carried;	/* public fields after the type's name */
++	u_int	carried_bits;
++#endif
+ };
+ 
+ #define	ED25519_SK_SZ	crypto_sign_ed25519_SECRETKEYBYTES
+@@ -250,6 +255,8 @@
+ const char	*sshkey_ssh_name_plain(const struct sshkey *);
+ int		 sshkey_names_valid2(const char *, int, int);
+ char		*sshkey_alg_list(int, int, int, char);
++/* Also those that only an agent signs with, in a build without OpenSSL. */
++char		*sshkey_agent_alg_list(int, int, int, char);
+ 
+ int	 sshkey_from_blob(const u_char *, size_t, struct sshkey **);
+ int	 sshkey_fromb(struct sshbuf *, struct sshkey **);
+@@ -327,6 +334,9 @@
+ int	sshkey_private_deserialize_sk(struct sshbuf *buf, struct sshkey *k);
+ #ifdef WITH_OPENSSL
+ int	check_rsa_length(const RSA *rsa); /* XXX remove */
++#else
++extern const struct sshkey_impl sshkey_carried_impls[]; /* ssh-carried.c */
++int	sshkey_impl_is_carried(const struct sshkey_impl *);
+ #endif
+ #endif
+ 

@@ -334,6 +334,7 @@ impl Speed {
             qmp: Some(dir.join(format!("{name}.qmp"))),
             extra,
             write_log: None,
+            keeps_image: false,
             direct: None,
         };
         let mut vm = pin::start(ctx, &machine, dir, name, PATIENCE)?;

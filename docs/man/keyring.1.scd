@@ -5,17 +5,37 @@ keyring(1) "Dukovo" "Dukovo Manual"
 
 # NAME
 
-keyring - keep secrets in your keyring
+keyring - keep passwords, keys and other secrets in your keyring
 
 # SYNOPSIS
 
 *keyring set* _name_
 
+*keyring add* _kind_ _name_ [*--user* _user_] [*--site* _site_]
+
 *keyring get* _name_
 
-*keyring list*
+*keyring list* [*--kind* _kind_] [*--json*]
+
+*keyring show* _name_ [*--secret*]
+
+*keyring history* _name_ [*--secret*]
+
+*keyring code* _name_
 
 *keyring remove* _name_
+
+*keyring ssh new* _name_
+
+*keyring ssh add* _file_ [*--name* _name_]
+
+*keyring ssh public* _name_
+
+*keyring get* _service_ _user_
+
+*keyring set* _service_ _user_
+
+*keyring del* _service_ _user_
 
 *keyring unlock*
 
@@ -56,11 +76,53 @@ entries, unless you give it *keyring.shared* (*bundle*(1)).
 	Writes the secret of the entry _name_. A newline follows it only
 	when the output is a terminal.
 
-*list*
-	Writes the entries' names, one to a line.
+*add* _kind_ _name_ [*--user* _user_] [*--site* _site_]
+	Keeps a new entry of a kind: *secret*, *password*, *passkey*,
+	*openpgp-key*, *wifi*, *certificate*, *note* or *one-time-code*.
+	The secret is asked for or read as with *set*. A one-time code's
+	secret is the _otpauth://totp/_ address the site gives, often shown
+	as a QR code. SSH keys are kept with *ssh new* and *ssh add*.
+
+*list* [*--kind* _kind_] [*--json*]
+	Writes the entries' names, one to a line; with *--kind*, those of
+	one kind. *--json* writes each entry's name, kind, details and
+	dates. No secret is among them.
+
+*show* _name_ [*--secret*]
+	Writes what the entry is: its kind, details and dates, and with
+	*--secret* its secret.
+
+*history* _name_ [*--secret*]
+	Writes until when each earlier password of the entry was in use,
+	and with *--secret* the passwords. The last 10 are kept.
+
+*code* _name_
+	Writes the code of this moment from a one-time code's entry
+	(RFC 6238), as an authenticator app shows it. The clock must be
+	right.
 
 *remove* _name_
 	Removes the entry _name_.
+
+*ssh new* _name_
+	Makes an Ed25519 SSH key in your keyring, which is never written to
+	a file, and prints its public line, for a server's
+	_authorized_keys_ or a site that asks for it.
+
+*ssh add* _file_ [*--name* _name_]
+	Keeps the private key of a file in OpenSSH's form, asking for its
+	passphrase, as an entry named after the file. The file stays; it
+	says how to remove it.
+
+*ssh public* _name_
+	Prints the public line of a key.
+
+*get* _service_ _user_, *set* _service_ _user_, *del* _service_ _user_
+	Do what the *keyring* command of Python's keyring package does, so
+	that pip's _subprocess_ provider and twine use your keyring. The
+	entry is a password named _service user_. *get* writes it and a
+	newline, and when there is none exits with status 1 and writes
+	nothing.
 
 *unlock*
 	Opens your keyring with your password, asked unseen at a terminal,
@@ -72,7 +134,14 @@ entries, unless you give it *keyring.shared* (*bundle*(1)).
 	password again.
 
 An entry's name is up to 256 bytes of text, with no control characters;
-a secret is up to 16 KiB, of any bytes.
+a secret is up to 16 KiB, of any bytes. A keyring holds up to 8192
+entries.
+
+# SSH KEYS
+
+Your session's SSH agent, *ssh-agent-keyring*(1), offers the SSH keys of
+your keyring while it is open, so *ssh*(1), *scp*(1) and git take them
+without a passphrase and without a file.
 
 # YOUR PASSWORD
 
@@ -90,14 +159,22 @@ $ printf '%s' "$TOKEN" | keyring set example-api
 $ keyring get example-api
 $ keyring list
 example-api
+$ keyring ssh new work
+ssh-ed25519 AAAA... work
+$ keyring add one-time-code forge
+Secret for forge:
+$ keyring code forge
+492039
+$ pip config set global.keyring-provider subprocess
 ```
 
 # EXIT STATUS
 
 0 when it was done; 1 when it was not, saying why, as when the keyring
-is locked or has no such entry.
+is locked or has no such entry; 2 for a command line that does not read.
 
 # SEE ALSO
 
-*passwd*(1), *authd*(8), *git-credential-keyring*(1),
+*passwd*(1), *authd*(8), *ssh-agent-keyring*(1), *ssh-add*(1),
+*git-credential-keyring*(1),
 *ssh-askpass-keyring*(1), *bundle*(1), *systools*(1)

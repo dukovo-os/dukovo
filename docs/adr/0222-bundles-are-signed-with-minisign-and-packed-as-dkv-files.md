@@ -119,7 +119,8 @@ and 21 of its third review) asks for:
   so a folder that `bundle verify` passes is the publisher's.
 - **Not yet:** trusting keys: the machine's list of developer keys, a
   bundle's ID bound to its key, catalogs' keys, and key rotation signed
-  by the old key (13d.3, 13e); keys with passwords (1.6.1); the catalog's
+  by the old key (13d.3, 13e); keys with passwords (since there: `bundle
+  key password`, whose password the keyring may hold); the catalog's
   checks of SBOMs (13e).
 - ADR 0590 lifts the limit of 4 GiB and 65,535 files and adds zstd: the
   reader's refusal of zip64 and of methods other than stored and deflate

@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "security_keys": [
+    {"name": "fido0", "pin": "set", "fingerprint": true},
+    {"name": "fido1", "pin": "blocked", "fingerprint": false},
+    {"name": "fido2", "pin": "unusable", "fingerprint": false},
+    {"name": "fido3", "pin": "unset", "fingerprint": false}
+  ],
+  "card_readers": [
+    {"name": "card0", "card": "unlocked"},
+    {"name": "card1", "card": "none"},
+    {"name": "card2", "card": "unusable"},
+    {"name": "card3", "card": "locked"}
+  ]
+}

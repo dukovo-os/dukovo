@@ -637,6 +637,19 @@ _/kernel/fs/space_
 	/volumes/backup 4096 488378646 401235117 0 0
 	```
 
+_/kernel/tpm/version_, _maker_, _firmware_, _interface_
+	On a machine whose TPM 2.0 the kernel drives (*radix-tpm*(4)):
+	*2.0*; its maker's four characters, as *INTC*; its firmware's
+	version, as *403.1.0.0*; and *crb* or *tis*.
+
+_/kernel/tpm/held_
+	*1* while an open file of _/devices/tpm0_ holds the TPM, else *0*.
+
+_/kernel/tpm/event-log_
+	The firmware's event log of the start, as the startup stub left it:
+	a TCG2 crypto-agile log, empty when there is none. Only root reads
+	it.
+
 _/kernel/raid/_*n*_/controller_
 	Radix's own (ADR 0664): a RAID controller the kernel drives
 	(*megaraid*(4)), *n* its number, 0 first, in PCI order. The folder is

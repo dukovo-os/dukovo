@@ -11,16 +11,16 @@
 //!
 //! The reclaim thread drops clean cached pages, which the disk has, when
 //! memory runs short: when less than a 32nd of memory is free at its look
-//! each second, when a writer finds it so ([`throttle`]), and whenever the
-//! out-of-memory policy asks ([`reclaim`]) before it stops a resource
-//! domain, as Linux's kswapd does beside its flushers. Dropping pages
-//! takes the caches' locks, so it runs in a thread that holds none, never
-//! inside an allocation, and in a thread of its own: a write-back of a
-//! fifth of memory takes seconds on a slow disk, and the out-of-memory
-//! policy waits a second at most for a reclaim. It waits for no cache that
-//! somebody uses, who may be the thread that waits for the memory: it
-//! passes over it and says so ([`Reclaimed::Held`]), and the policy asks
-//! again.
+//! each second, when who writes or reads a file finds it so ([`throttle`],
+//! [`keep_memory_free`]), and whenever the out-of-memory policy asks
+//! ([`reclaim`]) before it stops a resource domain, as Linux's kswapd does
+//! beside its flushers. Dropping pages takes the caches' locks, so it runs
+//! in a thread that holds none, never inside an allocation, and in a thread
+//! of its own: a write-back of a fifth of memory takes seconds on a slow
+//! disk, and the out-of-memory policy waits a second at most for a reclaim.
+//! It waits for no cache that somebody uses, who may be the thread that
+//! waits for the memory: it passes over it and says so
+//! ([`Reclaimed::Held`]), and the policy asks again.
 //!
 //! Unwritten changes cannot fill memory either, as they did when a program
 //! wrote a file, or made new ones, faster than the disk took them: once
@@ -54,9 +54,9 @@ const RECLAIM_LOOK_NS: u64 = 1_000_000_000;
 /// cached pages are dropped: a 32nd of it.
 const SHORT_SHARE: usize = 32;
 
-/// Memory over the growth of the caches after which a writer looks at
-/// free memory again ([`throttle`]): a 256th of it, so that a writer that
-/// fills the caches finds memory short before it has run out.
+/// Memory over the change of the caches after which a writer or a reader
+/// looks at free memory again ([`throttle`]): a 256th of it, so that one
+/// that fills the caches finds memory short before it has run out.
 const LOOK_SHARE: usize = 256;
 
 /// How long a writer that finds memory short waits for the reclaim
@@ -83,8 +83,8 @@ static BACKGROUND_LIMIT: AtomicUsize = AtomicUsize::new(usize::MAX);
 static WAIT_LIMIT: AtomicUsize = AtomicUsize::new(usize::MAX);
 /// The memory the kernel manages, in pages, as last worked out.
 static MANAGED: AtomicUsize = AtomicUsize::new(0);
-/// The pages the caches hold at which a writer next looks at free memory.
-static NEXT_LOOK: AtomicUsize = AtomicUsize::new(0);
+/// The pages the caches held at the last look at free memory.
+static LOOKED_AT: AtomicUsize = AtomicUsize::new(0);
 
 /// Write-backs of everything asked for by writers, and done.
 static FLUSH_ASKED: AtomicU64 = AtomicU64::new(0);
@@ -290,8 +290,8 @@ pub fn reclaim(timeout_ns: u64) -> Reclaimed {
 /// write everything back; past a fifth it waits until the thread has
 /// brought them under, looking again every [`WAIT_SLICE_NS`]. Only a stop
 /// cuts the wait short, or [`WAIT_STUCK_NS`] in which the unwritten pages
-/// did not go down. Each time the caches have grown by a [`LOOK_SHARE`] of
-/// memory, it also looks at free memory, and when memory is short it
+/// did not go down. Each time the caches have changed by a [`LOOK_SHARE`]
+/// of memory, it also looks at free memory, and when memory is short it
 /// waits for the reclaim thread to drop clean pages: a writer filling
 /// the caches would otherwise run memory out while holding its file's
 /// cache, whose clean pages the reclaim thread then cannot drop. The
@@ -306,12 +306,26 @@ pub fn throttle() {
 
 /// [`throttle`]'s look at free memory alone, for a thread that is about to
 /// read a file's pages into its cache without changing them: a fault of a
-/// program that reads through a mapping. The caller holds no lock.
+/// program that reads through a mapping, and a read ([`is_look_due`]). The
+/// caller holds no lock.
 #[inline]
 pub fn keep_memory_free() {
-    if grown_pages() >= NEXT_LOOK.load(Ordering::Relaxed) {
+    if is_look_due() {
         look_at_memory();
     }
+}
+
+/// Whether the caches have changed by a [`LOOK_SHARE`] of memory since the
+/// last look at free memory, for [`keep_memory_free`] to look again. Caches
+/// that shrank, as an unmount empties them, count too: growth alone would
+/// be measured from their old size, and go unseen until they are back at
+/// it, with the memory long used for something else. It takes no lock and
+/// never waits: a read asks it with its file's cache held, which it then
+/// lets go of for the look.
+#[inline]
+pub fn is_look_due() -> bool {
+    let step = (MANAGED.load(Ordering::Relaxed) / LOOK_SHARE).max(1);
+    grown_pages().abs_diff(LOOKED_AT.load(Ordering::Relaxed)) >= step
 }
 
 /// The pages that a filesystem's use makes memory shorter by: those of the
@@ -320,14 +334,13 @@ fn grown_pages() -> usize {
     radix_block::mem::pages() as usize + unwritten::held_pages()
 }
 
-/// [`throttle`]'s look at free memory once the caches have grown enough.
+/// [`throttle`]'s look at free memory once the caches have changed enough.
 #[cold]
 fn look_at_memory() {
-    let step = (MANAGED.load(Ordering::Relaxed) / LOOK_SHARE).max(1);
     if short() {
         reclaim(WRITER_RECLAIM_NS);
     }
-    NEXT_LOOK.store(grown_pages().saturating_add(step), Ordering::Relaxed);
+    LOOKED_AT.store(grown_pages(), Ordering::Relaxed);
 }
 
 /// [`throttle`]'s work once the unwritten pages are over the background

@@ -1,0 +1,48 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+about = "A stick is made an encrypted volume with encrypt, unlocked, given a filesystem, written, and locked again"
+time = "5m"
+
+# The disks there before the stick, so the stick is the one that is new
+# and a stick of any size does.
+[[step]]
+run = "lsblk -dn -o NAME,TYPE | awk '$2 == \"disk\" { print $1 }' > ~/lab-disks-before && echo listed"
+expect = "listed"
+[[step]]
+usb = "plug"
+blank = "128M"
+[[step]]
+wait = "5s"
+[[step]]
+run = "lsblk -dn -o NAME,TYPE | awk '$2 == \"disk\" { print $1 }' | grep -vxF -f ~/lab-disks-before > ~/lab-stick; cat ~/lab-stick"
+expect = "sd"
+# A passphrase file is read only when root alone may read it.
+[[step]]
+run = "sh -c 'umask 077 && echo \"lab encrypted stick\" > /tmp/lab-passphrase && encrypt format /devices/$(cat /users/lab/lab-stick) --label LABLOCKED --yes --passphrase-file /tmp/lab-passphrase && encrypt status && blkid /devices/$(cat /users/lab/lab-stick)'"
+root = true
+expect = ["is encrypted", "LUKS2, locked", "argon2id", "crypto_LUKS", "LABLOCKED"]
+[[step]]
+run = "sh -c 'echo \"lab encrypted stick\" | unlock $(cat /users/lab/lab-stick) && mkfs-btrfs -f -L OPENED /devices/$(cat /users/lab/lab-stick)-unlocked'"
+root = true
+expect = "is unlocked as"
+[[step]]
+wait = "5s"
+[[step]]
+run = "sh -c 'echo kept > /volumes/OPENED/file && cat /volumes/OPENED/file && umount /volumes/OPENED && unlock --lock $(cat /users/lab/lab-stick)'"
+root = true
+expect = ["kept", "is locked"]
+# The start's unlocker, run on the installed system: the root is plain and no
+# disk says it holds it, so it ends at once and asks nothing.
+[[step]]
+run = "sh -c 'unlock-root && echo nothing-to-unlock'"
+root = true
+expect = "nothing-to-unlock"
+# The service of the system disk's encryption ends at once on a system
+# whose disk is plain.
+[[step]]
+run = "sh -c 'service encryption status; log encryption | tail -3'"
+root = true
+expect = "nothing to keep"
+[[step]]
+usb = "unplug"

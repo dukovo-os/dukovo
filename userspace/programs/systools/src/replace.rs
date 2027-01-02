@@ -16,6 +16,7 @@ use radix_abi::directory::{self, ScrubProgress as P};
 use radix_abi::errors::{File as FileError, Kernel};
 
 use crate::args::{Arg, Args};
+use crate::encrypt;
 use crate::sys::{self, SYS};
 use crate::util::{self, Fail};
 
@@ -82,6 +83,13 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
              to force overwrite of {target_shown}"
         )));
     }
+    let joins = encrypt::joining(&path, target)?;
+    let disk = if joins == *target {
+        disk
+    } else {
+        let opened = OpenOptions::new().read(true).write(true).open(&joins);
+        opened.map_err(|e| util::failed(&target_shown, e))?
+    };
     let started = util::now_ns();
     let mut progress = [0u8; P::SIZE];
     let dir_slot = sys::slot_of(dir.as_raw_fd());

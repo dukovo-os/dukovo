@@ -255,6 +255,9 @@ fn build(
     // The spare's folder on the partitions holds the set's name and
     // microcode before the state offers the slot.
     super::esp_slot::put_held(root, spare)?;
+    if let Some(why) = crate::encrypt::follow(root) {
+        println!("sysupdate: {why}");
+    }
     say("snapshotting the settings and the state, for a fallback");
     stage::snapshot_for_fallback(root, from, to)?;
     if let Some(held) = stage::finish(root, next)? {

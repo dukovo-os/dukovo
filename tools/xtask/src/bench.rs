@@ -608,6 +608,10 @@ const ROWS: &[Row] = &[
     disk("posix_disk_write_64k", "Disk: 64 KiB written raw to a virtio disk"),
     disk("posix_disk_read_mib", "Disk: 1 MiB read raw from a virtio disk"),
     disk("posix_disk_write_mib", "Disk: 1 MiB written raw to a virtio disk"),
+    disk("posix_crypt_read_4k", "Disk: 4 KiB read from an encrypted virtio disk (`pread`)"),
+    disk("posix_crypt_write_4k", "Disk: 4 KiB written to an encrypted virtio disk (`pwrite`)"),
+    disk("posix_crypt_read_mib", "Disk: 1 MiB read from an encrypted virtio disk"),
+    disk("posix_crypt_write_mib", "Disk: 1 MiB written to an encrypted virtio disk"),
     disk("posix_nvme_read_4k", "Disk: 4 KiB read raw from an NVMe disk (`pread`)"),
     disk("posix_nvme_write_4k", "Disk: 4 KiB written raw to an NVMe disk (`pwrite`)"),
     disk("posix_nvme_read_64k", "Disk: 64 KiB read raw from an NVMe disk"),
@@ -2077,10 +2081,22 @@ pub(crate) fn linux_init(
 /// kernel has them as modules rather than built in: Btrfs's, to mount the
 /// Btrfs disk, NVMe's, for the NVMe disk, the SD host's and the MMC block
 /// driver's, to read the SD card, AHCI's and the SCSI CD driver's, to read
-/// the DVD drive, and the virtio graphics card's and input devices', for
-/// the display rows' boot.
-const LINUX_MODULES: [&str; 8] =
-    ["btrfs", "nvme", "sdhci-pci", "mmc_block", "ahci", "sr_mod", "virtio-gpu", "virtio_input"];
+/// the DVD drive, dm-crypt's with AES-XTS in the processor's own
+/// instructions, for the encrypted disk, and the virtio graphics card's and
+/// input devices', for the display rows' boot.
+const LINUX_MODULES: [&str; 11] = [
+    "btrfs",
+    "nvme",
+    "sdhci-pci",
+    "mmc_block",
+    "ahci",
+    "sr_mod",
+    "xts",
+    "aesni-intel",
+    "dm-crypt",
+    "virtio-gpu",
+    "virtio_input",
+];
 
 /// The modules the Linux kernel `kernel` loads for `names` (for the
 /// benchmarks, [`LINUX_MODULES`]), in the order they load: each it does
@@ -2239,6 +2255,7 @@ fn linux_vm_numbers(
         qmp: Some(dir.join("linux.qmp")),
         extra: disk_args(dir, btrfs)?,
         write_log: None,
+        keeps_image: false,
         direct: Some(DirectBoot {
             kernel: kernel.to_path_buf(),
             initrd: initrd.to_path_buf(),
@@ -2488,6 +2505,7 @@ fn radix_numbers(
         qmp: Some(dir.join("bench.qmp")),
         extra: accel.extra(),
         write_log: None,
+        keeps_image: false,
         direct: None,
     };
     let mut vm = pin::start(ctx, &machine, dir, "bench", TIMEOUT)?;
@@ -2543,6 +2561,7 @@ fn radix_posix_numbers(
         qmp: Some(dir.join("posix-bench.qmp")),
         extra,
         write_log: None,
+        keeps_image: false,
         direct: None,
     };
     let mut vm = pin::start(ctx, &machine, dir, "posix-bench", TIMEOUT)?;
@@ -2654,6 +2673,7 @@ fn radix_display_numbers(
         qmp: Some(dir.join("display-bench.qmp")),
         extra,
         write_log: None,
+        keeps_image: false,
         direct: None,
     };
     let mut vm = pin::start(ctx, &machine, dir, "display-bench", TIMEOUT)?;
@@ -2700,6 +2720,7 @@ fn linux_display_numbers(
         qmp: Some(dir.join("linux-display.qmp")),
         extra: display_devices().into(),
         write_log: None,
+        keeps_image: false,
         direct: Some(DirectBoot {
             kernel: kernel.to_path_buf(),
             initrd: initrd.to_path_buf(),
@@ -3831,11 +3852,16 @@ mod tests {
         image[0x600..0x612].copy_from_slice(b"7.0.0-48-generic \0");
         let kernel = dir.join("vmlinuz");
         std::fs::write(&kernel, &image).unwrap();
-        // The SCSI CD driver is built in, as in Ubuntu's kernels; Btrfs,
-        // NVMe, the SD host's, the MMC block driver, AHCI and the virtio
-        // graphics card's and input devices' are modules, which each need
-        // what loads first. NVMe's lines are Ubuntu 26.04's.
-        std::fs::write(dir.join("modules.builtin"), "kernel/drivers/scsi/sr_mod.ko\n").unwrap();
+        // The SCSI CD driver and XTS are built in, as in Ubuntu's kernels;
+        // Btrfs, NVMe, the SD host's, the MMC block driver, AHCI, AES's
+        // instructions, dm-crypt and the virtio graphics card's and input
+        // devices' are modules, which each need what loads first. NVMe's
+        // lines are Ubuntu 26.04's.
+        std::fs::write(
+            dir.join("modules.builtin"),
+            "kernel/drivers/scsi/sr_mod.ko\nkernel/crypto/xts.ko\n",
+        )
+        .unwrap();
         std::fs::write(
             dir.join("modules.dep"),
             "kernel/crypto/xor.ko.zst:\n\
@@ -3855,6 +3881,8 @@ mod tests {
              kernel/drivers/ata/libahci.ko.zst: kernel/crypto/xor.ko.zst\n\
              kernel/drivers/ata/ahci.ko.zst: kernel/drivers/ata/libahci.ko.zst\n\
              kernel/drivers/ata/ahci_platform.ko.zst: kernel/drivers/ata/libahci.ko.zst\n\
+             kernel/arch/x86/crypto/aesni-intel.ko.zst:\n\
+             kernel/drivers/md/dm-crypt.ko.zst:\n\
              kernel/drivers/virtio/virtio_dma_buf.ko.zst:\n\
              kernel/drivers/gpu/drm/virtio/virtio-gpu.ko.zst: \
              kernel/drivers/virtio/virtio_dma_buf.ko.zst\n\
@@ -3868,7 +3896,9 @@ mod tests {
                 "kernel/fs/btrfs/btrfs.ko\nkernel/drivers/nvme/host/nvme.ko\n\
                  kernel/drivers/mmc/host/sdhci-pci.ko\n\
                  kernel/drivers/mmc/core/mmc_block.ko\nkernel/drivers/ata/ahci.ko\n\
-                 kernel/drivers/scsi/sr_mod.ko\nkernel/drivers/gpu/drm/virtio/virtio-gpu.ko\n\
+                 kernel/drivers/scsi/sr_mod.ko\nkernel/crypto/xts.ko\n\
+                 kernel/arch/x86/crypto/aesni-intel.ko\nkernel/drivers/md/dm-crypt.ko\n\
+                 kernel/drivers/gpu/drm/virtio/virtio-gpu.ko\n\
                  kernel/drivers/virtio/virtio_input.ko\n",
             )
             .unwrap();
@@ -3896,6 +3926,8 @@ mod tests {
                 "kernel/drivers/mmc/core/mmc_block.ko.zst",
                 "kernel/drivers/ata/libahci.ko.zst",
                 "kernel/drivers/ata/ahci.ko.zst",
+                "kernel/arch/x86/crypto/aesni-intel.ko.zst",
+                "kernel/drivers/md/dm-crypt.ko.zst",
                 "kernel/drivers/virtio/virtio_dma_buf.ko.zst",
                 "kernel/drivers/gpu/drm/virtio/virtio-gpu.ko.zst",
                 "kernel/drivers/virtio/virtio_input.ko.zst",

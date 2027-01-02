@@ -29,6 +29,13 @@ the system had SSH on (see SSH). Every console, and the serial console where
 the system keeps one, runs *dukovo-rescue* in place of a sign-in, and
 again whenever it ends.
 
+When the system disk is encrypted (*encrypt*(8)), Rescue first asks for
+its passphrase or recovery key, and asks again after a wrong one. The TPM
+is not used: it gives its secret to the installed system's startup files
+only. Giving no answer goes on without the root, for the memory test and
+the disk check. After Rescue has written startup files, the next start of
+the installed system asks for the passphrase.
+
 *dukovo-rescue* mounts the root, says which it is and where, and asks for
 one of the computer's administrators, a member of _admins_, checked
 against the root's own accounts. A root whose accounts cannot be read, or
@@ -342,4 +349,4 @@ _boot/grub/rescue.env_ on each EFI system partition
 
 *sysupdate*(8), *system-release*(8), *spark*(8), *consoled*(8), *authd*(8), *sshd*(8), *blocking.toml*(5),
 *dukovo-install*(8), *dukovo-boot*(7), *fsck-btrfs*(8), *changes*(1),
-*hardware*(8), *netcheck*(8), *updates.toml*(5)
+*encrypt*(8), *unlock-root*(8), *hardware*(8), *netcheck*(8), *updates.toml*(5)

@@ -29,7 +29,7 @@
 //! one to damage.)
 
 use super::super::*;
-use super::update_stage::{UPDATE_DISKS, power_off, restart, run, stage, started};
+use super::update_stage::{HEALTH_CHECK_ENDED, UPDATE_DISKS, power_off, restart, run, stage, started};
 
 /// The test.
 pub const CASE: Case = Case {
@@ -125,10 +125,10 @@ fn put_machine_flags(vm: &mut Vm) -> Result<(), String> {
     run(
         vm,
         &format!(
-            "mkdir -p /tmp/esp && mount -t fat {ESP} /tmp/esp && U=$(grep '^start_root=' \
-             /tmp/esp/boot/grub/start.env) && umount /tmp/esp && boot-setup settings --root \
-             \"${{U#start_root=}}\" --cmdline '{MACHINE_FLAGS}' --timeout 0 {ESP} && echo \
-             \"flags: $((6 * 7))\""
+            "{HEALTH_CHECK_ENDED}; mkdir -p /tmp/esp && mount -t fat {ESP} /tmp/esp && \
+             U=$(grep '^start_root=' /tmp/esp/boot/grub/start.env) && umount /tmp/esp && \
+             boot-setup settings --root \"${{U#start_root=}}\" --cmdline \
+             '{MACHINE_FLAGS}' --timeout 0 {ESP} && echo \"flags: $((6 * 7))\""
         ),
         &["flags: 42"],
     )

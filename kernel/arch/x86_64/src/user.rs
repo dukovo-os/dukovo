@@ -66,7 +66,7 @@
 use core::fmt;
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use radix_hal::{SignalFrame, SyscallRegs, UserFault, UserFaultKind};
+use radix_hal::{Piece, SignalFrame, SyscallRegs, UserFault, UserFaultKind};
 use radix_sync::{Once, nospec};
 
 use crate::copy;
@@ -1619,6 +1619,31 @@ pub fn read_frames(phys: u64, dst: &mut [u8]) {
             dst.len(),
         );
     };
+}
+
+/// As much RAM from `phys` as `to` has room for, to be encrypted or
+/// decrypted into `to`.
+pub fn frames_into(phys: u64, to: &mut [u8]) -> Piece<'_> {
+    let (from, len) = (lent(phys, to.len()), to.len());
+    // SAFETY: `lent` made sure that it is RAM, which the direct map has for
+    // good, and the caller's `to` is no part of it. No slice of what somebody
+    // lends is made.
+    unsafe { Piece::new(from, to.as_mut_ptr(), len) }
+}
+
+/// `len` bytes of RAM from `phys`, to be encrypted or decrypted where they
+/// are.
+pub fn frames_in_place(phys: u64, len: usize) -> Piece<'static> {
+    let at = lent(phys, len);
+    // SAFETY: as in `frames_into`; what is written is its owner's, who lends
+    // it for that.
+    unsafe { Piece::new(at, at, len) }
+}
+
+/// Where the direct map has the `len` bytes from `phys`, which are RAM.
+fn lent(phys: u64, len: usize) -> *mut u8 {
+    assert!(memory::is_ram(phys..phys + len as u64), "{len} bytes at {phys:#x}: not RAM");
+    memory::phys_to_virt(phys) as *mut u8
 }
 
 /// Copies RAM at `phys` into `dst`, which is mapped write-combining.

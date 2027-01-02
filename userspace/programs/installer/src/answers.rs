@@ -27,6 +27,12 @@ pub const DEFAULT_TIME_ZONE: &str = "UTC";
 /// The most swap the installer makes, in GiB.
 pub const SWAP_MAX_GIB: u32 = 64;
 
+/// The fewest characters of the passphrase of an encrypted disk.
+pub const SHORTEST_PASSPHRASE: usize = 8;
+
+/// The fewest characters of the TPM's PIN, as encrypt(8) takes them.
+pub const SHORTEST_PIN: usize = 6;
+
 /// The keys of what later parts of the installer will add: SSH, updates
 /// and closed firmware.
 const LATER: [&str; 3] = ["ssh", "updates", "firmware"];
@@ -44,6 +50,9 @@ pub struct Answers {
     pub language: String,
     /// The disk and how it is laid out.
     pub disk: Disk,
+    /// The root encrypted, and what opens it; plain if not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encryption: Option<Encryption>,
     /// The machine's name, [`DEFAULT_HOSTNAME`] if not given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hostname: Option<String>,
@@ -98,6 +107,67 @@ pub struct Answers {
     /// (serde cannot refuse unknown keys beside a flattened map.)
     #[serde(flatten)]
     pub later: BTreeMap<String, serde_json::Value>,
+}
+
+/// An encrypted system disk (ADR 0978).
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Encryption {
+    /// The passphrase that opens the disk. It is never saved.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub passphrase: String,
+    /// Whether the computer's TPM opens the disk at each start.
+    #[serde(default)]
+    pub tpm: bool,
+    /// The PIN the TPM asks for, if it is to ask. It is never saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<String>,
+}
+
+/// Neither secret goes into a message.
+impl std::fmt::Debug for Encryption {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Encryption").field("tpm", &self.tpm).finish_non_exhaustive()
+    }
+}
+
+impl Encryption {
+    /// Whether the passphrase is long enough but easy to guess: of one
+    /// kind of character and short, or of very few characters.
+    #[must_use]
+    pub fn is_weak(passphrase: &str) -> bool {
+        let chars: Vec<char> = passphrase.chars().collect();
+        let all = |kind: fn(&char) -> bool| chars.iter().all(kind);
+        let one_kind = all(char::is_ascii_digit)
+            || all(char::is_ascii_lowercase)
+            || all(char::is_ascii_uppercase);
+        let mut different = chars.clone();
+        different.sort_unstable();
+        different.dedup();
+        (one_kind && chars.len() < 12) || different.len() < 5
+    }
+
+    /// Each problem with it, with the key it is about.
+    pub(crate) fn check(&self, problem: &mut impl FnMut(&str, String)) {
+        // What a keyboard cannot type would never open the disk.
+        let typed = |text: &str| !text.chars().any(char::is_control);
+        if self.passphrase.chars().count() < SHORTEST_PASSPHRASE {
+            problem(
+                "encryption.passphrase",
+                format!("give a passphrase of at least {SHORTEST_PASSPHRASE} characters"),
+            );
+        } else if !typed(&self.passphrase) {
+            problem("encryption.passphrase", "has a character that cannot be typed".into());
+        }
+        let Some(pin) = &self.pin else { return };
+        if !self.tpm {
+            problem("encryption.pin", "the PIN is the TPM's: set tpm to true".into());
+        } else if pin.chars().count() < SHORTEST_PIN {
+            problem("encryption.pin", format!("a PIN has at least {SHORTEST_PIN} characters"));
+        } else if !typed(pin) {
+            problem("encryption.pin", "has a character that cannot be typed".into());
+        }
+    }
 }
 
 /// What the machine is for: a starting set of features (ADR 0317), and
@@ -532,11 +602,16 @@ impl Answers {
         Ok(answers)
     }
 
-    /// The answers as the installed system keeps them: without the
-    /// passwords' hashes unless [`Answers::keep_password_hashes`].
+    /// The answers as the installed system keeps them: without the disk's
+    /// passphrase and PIN, and without the passwords' hashes unless
+    /// [`Answers::keep_password_hashes`].
     #[must_use]
     pub fn to_saved(&self) -> Vec<u8> {
         let mut saved = self.clone();
+        if let Some(encryption) = &mut saved.encryption {
+            encryption.passphrase.clear();
+            encryption.pin = None;
+        }
         if !saved.keep_password_hashes {
             saved.admin.password_hash = None;
             for user in &mut saved.users {
@@ -662,6 +737,9 @@ impl Answers {
             problem("features", why);
         }
         check_accounts(self, &mut problem);
+        if let Some(encryption) = &self.encryption {
+            encryption.check(&mut problem);
+        }
         if problems.is_empty() { Ok(()) } else { Err(problems) }
     }
 
@@ -1212,5 +1290,86 @@ pub(crate) mod tests {
         assert!(check_fixed(&fixed("10.0.0.2")).is_err());
         assert!(check_fixed(&fixed("10.0.0.2/33")).is_err());
         assert!(check_fixed(&fixed("ten/8")).is_err());
+    }
+
+    /// [`EXAMPLE`] with `encryption`.
+    fn encrypted(encryption: &str) -> Result<Answers, String> {
+        let file = EXAMPLE.replacen('{', &format!("{{ \"encryption\": {encryption},"), 1);
+        Answers::parse(file.as_bytes())
+    }
+
+    #[test]
+    fn an_encrypted_disks_answers_check_and_its_secrets_are_never_saved() {
+        let answers =
+            encrypted(r#"{ "passphrase": "correct horse", "tpm": true, "pin": "246813" }"#)
+                .unwrap();
+        answers.check().unwrap();
+        assert!(!format!("{answers:?}").contains("horse"));
+        let saved = String::from_utf8(answers.to_saved()).unwrap();
+        assert!(!saved.contains("horse") && !saved.contains("246813"), "{saved}");
+        let again = Answers::parse(saved.as_bytes()).unwrap();
+        assert!(again.encryption.as_ref().is_some_and(|wanted| wanted.tpm));
+        // A repeat install has to give the passphrase anew.
+        assert!(again.check().is_err());
+        let plain = Answers::parse(EXAMPLE.as_bytes()).unwrap();
+        assert!(!String::from_utf8(plain.to_saved()).unwrap().contains("encryption"));
+    }
+
+    /// The boot tests install from these, and take far longer to say so.
+    #[test]
+    fn the_boot_tests_answers_files_are_answered_in_full() {
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/install");
+        let mut read = 0;
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|end| end != "json") {
+                continue;
+            }
+            let answers = Answers::parse(&std::fs::read(&path).unwrap())
+                .unwrap_or_else(|why| panic!("{}: {why}", path.display()));
+            let is_encrypted = path.file_name().unwrap().to_str().unwrap().starts_with("encrypted");
+            assert_eq!(answers.encryption.is_some(), is_encrypted, "{}", path.display());
+            assert_eq!(answers.check(), Ok(()), "{}", path.display());
+            read += 1;
+        }
+        assert!(read >= 8, "{read} files");
+    }
+
+    #[test]
+    fn each_wrong_encryption_answer_is_named_by_its_key() {
+        for (encryption, key, why) in [
+            ("{}", "encryption.passphrase", "at least 8"),
+            (r#"{ "passphrase": "seven77" }"#, "encryption.passphrase", "at least 8"),
+            (r#"{ "passphrase": "one\ntwo three" }"#, "encryption.passphrase", "typed"),
+            (r#"{ "passphrase": "correct horse", "pin": "246813" }"#, "encryption.pin", "tpm"),
+            (
+                r#"{ "passphrase": "correct horse", "tpm": true, "pin": "24681" }"#,
+                "encryption.pin",
+                "at least 6",
+            ),
+            (
+                r#"{ "passphrase": "correct horse", "tpm": true, "pin": "2468\t13" }"#,
+                "encryption.pin",
+                "typed",
+            ),
+        ] {
+            let problems = encrypted(encryption).unwrap().check().unwrap_err();
+            let said = problems.join("\n");
+            assert_eq!(problems.len(), 1, "{encryption}: {said}");
+            assert!(said.starts_with(key) && said.contains(why), "{encryption}: {said}");
+        }
+        for unread in [r#"{ "passphrase": "correct horse", "tmp": true }"#, "true"] {
+            assert!(encrypted(unread).is_err(), "{unread}");
+        }
+    }
+
+    #[test]
+    fn a_weak_passphrase_is_one_of_a_kind_or_of_few_characters() {
+        for weak in ["password", "12345678901", "aaaaaaaaaaaaaaaaaaaa", "ABABABABABAB"] {
+            assert!(Encryption::is_weak(weak), "{weak}");
+        }
+        for fine in ["correct horse", "Tr0ub4dor&3", "passwordpassword"] {
+            assert!(!Encryption::is_weak(fine), "{fine}");
+        }
     }
 }

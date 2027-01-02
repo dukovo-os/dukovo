@@ -470,6 +470,7 @@ fn start_vm(ctx: &Ctx, vms: &Vms<'_>, boot: &Path, phase: &str, seconds: u64) ->
         .to_vec(),
         direct: None,
         write_log: None,
+        keeps_image: false,
     };
     Vm::start(ctx, &machine, vms.work, phase, Duration::from_secs(seconds)).map_err(Error::new)
 }

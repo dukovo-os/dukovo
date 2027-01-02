@@ -17,16 +17,19 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::rdisk::{self, FormField, PartForm, Rdisk};
 use crate::answers::{
-    self, Accessibility, Account, Answers, Change, Disk, Features, Fixed, Layout, Network, Profile,
-    Role, TextSize,
+    self, Accessibility, Account, Answers, Change, Disk, Encryption, Features, Fixed, Layout,
+    Network, Profile, Role, TextSize,
 };
 use crate::download::{self, Downloaded};
+use crate::encryption;
 use crate::features::{self, Offered};
 use crate::log::{Event, Step};
 use crate::machine::{DiskInfo, Holds, Machine};
 use crate::messages::{self, Arg};
 use crate::plan;
 use crate::windows::{Refused, Windows};
+use root_encryption::recovery::RecoveryKey;
+use zeroize::Zeroizing;
 
 /// A page of the installer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +44,8 @@ pub enum Page {
     Disk,
     /// The manual layout's partitions, on the rdisk screen.
     Rdisk,
+    /// Whether the disk is encrypted, and what opens it.
+    Encryption,
     /// What the machine is for: a profile, its features and the web
     /// console.
     Software,
@@ -51,6 +56,8 @@ pub enum Page {
     Review,
     /// The install running.
     Installing,
+    /// An encrypted install's recovery key, shown once before the end.
+    Recovery,
     /// The install finished.
     Done,
     /// The install failed.
@@ -71,20 +78,25 @@ impl Page {
             Page::Network => "page-network",
             Page::Disk => "page-disk",
             Page::Rdisk => "page-rdisk",
+            Page::Encryption => "page-encryption",
             Page::Software => "page-software",
             Page::You => "page-you",
             Page::Review => "page-review",
             Page::Installing => "page-installing",
+            Page::Recovery => "page-recovery",
             Page::Done => "page-done",
             Page::Failed => "page-failed",
         }
     }
 
     /// Its place among [`Page::STEPS`], if it is one; the rdisk screen
-    /// is the Disk step's.
+    /// and the encryption page are the Disk step's.
     #[must_use]
     pub fn step(self) -> Option<usize> {
-        let page = if self == Page::Rdisk { Page::Disk } else { self };
+        let page = match self {
+            Page::Rdisk | Page::Encryption => Page::Disk,
+            page => page,
+        };
         Page::STEPS.iter().position(|step| *step == page)
     }
 }
@@ -152,6 +164,20 @@ pub enum Id {
     Manual,
     /// Disk: the swap's size in GiB.
     Swap,
+    /// Encryption: encrypt the disk.
+    Encrypt,
+    /// Encryption: the passphrase.
+    Passphrase,
+    /// Encryption: the passphrase again.
+    PassphraseRepeat,
+    /// Encryption: the TPM opens the disk.
+    UseTpm,
+    /// Encryption: the TPM's PIN, if it is to ask for one.
+    Pin,
+    /// Encryption: the PIN again.
+    PinRepeat,
+    /// Recovery key: its last six digits typed back.
+    RecoveryDigits,
     /// Disk: turn Secure Boot on with Dukovo's certificate, when the
     /// firmware is in setup mode.
     SecureBoot,
@@ -373,6 +399,8 @@ pub struct Progress {
     /// How turning on Secure Boot went, when the install asked for it:
     /// what happened, or why it did not.
     pub secure_boot: Option<Result<String, String>>,
+    /// Why the TPM will not open the encrypted disk, if it was to.
+    pub unsealed: Option<String>,
 }
 
 impl Progress {
@@ -471,6 +499,23 @@ pub struct App {
     /// Whether the web console is to be turned on: the profile's choice
     /// until it is changed.
     pub web_console: bool,
+    /// Whether the disk is to be encrypted: off until it is chosen.
+    pub encrypt: bool,
+    /// The encrypted disk's passphrase, until the install has it.
+    pub passphrase: String,
+    /// The passphrase again.
+    pub passphrase_repeat: String,
+    /// Whether the TPM opens the encrypted disk.
+    pub use_tpm: bool,
+    /// The TPM's PIN, empty for none.
+    pub pin: String,
+    /// The PIN again.
+    pub pin_repeat: String,
+    /// The recovery key of the install running or just run, until its last
+    /// digits are typed back.
+    pub recovery: Option<Zeroizing<String>>,
+    /// What was typed of the recovery key.
+    pub recovery_typed: String,
     /// Whether Secure Boot is to be turned on with Dukovo's certificate
     /// once the system is installed: off until it is chosen, and only
     /// offered while the firmware is in setup mode.
@@ -577,6 +622,14 @@ impl App {
             features: Vec::new(),
             picked: Vec::new(),
             web_console: profile.web_console(),
+            encrypt: false,
+            passphrase: String::new(),
+            passphrase_repeat: String::new(),
+            use_tpm: false,
+            pin: String::new(),
+            pin_repeat: String::new(),
+            recovery: None,
+            recovery_typed: String::new(),
             secure_boot: false,
             name: String::new(),
             user: String::new(),
@@ -603,9 +656,11 @@ impl App {
             Page::Network => self.network_rows(),
             Page::Disk => self.disk_rows(),
             Page::Rdisk => Vec::new(),
+            Page::Encryption => self.encryption_rows(),
             Page::Software => self.software_rows(),
             Page::You => self.you_rows(),
             Page::Review => self.review_rows(),
+            Page::Recovery => self.recovery_rows(),
             Page::Installing | Page::Done | Page::Failed => Vec::new(),
         }
     }
@@ -618,13 +673,18 @@ impl App {
             Page::SetupFile => &[Id::Back, Id::Load, Id::Help],
             Page::Review => &[Id::Back, Id::Install, Id::Help],
             Page::Installing => &[],
+            // No way past it but typing the digits back.
+            Page::Recovery => &[Id::Next, Id::Help],
             // A disc is read-only: no setup file is saved on it.
             Page::Done if self.from_disc => &[Id::Restart, Id::ShowLog],
             Page::Done => &[Id::Restart, Id::ShowLog, Id::SaveSetup],
             Page::Failed => &[Id::ShowLog, Id::Live],
-            Page::Network | Page::Disk | Page::Rdisk | Page::Software | Page::You => {
-                &[Id::Back, Id::Next, Id::Help]
-            }
+            Page::Network
+            | Page::Disk
+            | Page::Rdisk
+            | Page::Encryption
+            | Page::Software
+            | Page::You => &[Id::Back, Id::Next, Id::Help],
         };
         ids.iter().map(|id| (*id, messages::text(button_name(*id)))).collect()
     }
@@ -672,8 +732,9 @@ impl App {
         self.focus = 0;
         self.problem = None;
         self.said = None;
-        if page == Page::Rdisk {
-            // Its keys are its own; Next is the button Enter presses.
+        // The rdisk screen's keys are its own, and Enter on the encryption
+        // page's first box would tick it: there Next is what Enter presses.
+        if matches!(page, Page::Rdisk | Page::Encryption) {
             self.focus_on(Id::Next);
         }
     }
@@ -964,6 +1025,111 @@ impl App {
             }
         }
         rows
+    }
+
+    /// The rows that ask whether the disk is to be encrypted and what opens
+    /// it, or say why that is not offered.
+    fn encryption_rows(&self) -> Vec<Row> {
+        // An encrypted disk starts by UEFI alone.
+        if !self.machine.boot_entries {
+            return vec![Row::Text(messages::text("encrypt-bios"), Look::Plain)];
+        }
+        let mut rows = vec![field(
+            Id::Encrypt,
+            Kind::Toggle(self.encrypt),
+            "encrypt-question",
+            &messages::text("encrypt-note"),
+        )];
+        if !self.encrypt {
+            return rows;
+        }
+        rows.extend([
+            Row::Blank,
+            input(Id::Passphrase, "encrypt-passphrase", &self.passphrase, true, ""),
+            input(Id::PassphraseRepeat, "encrypt-repeat", &self.passphrase_repeat, true, ""),
+        ]);
+        let long = self.passphrase.chars().count() >= answers::SHORTEST_PASSPHRASE;
+        if !self.passphrase.is_empty() && !long {
+            rows.push(Row::Text(messages::text("encrypt-short"), Look::Dim));
+        } else if long && Encryption::is_weak(&self.passphrase) {
+            rows.push(Row::Text(messages::text("encrypt-weak"), Look::Warning));
+        }
+        if self.machine.tpm {
+            rows.push(field(Id::UseTpm, Kind::Toggle(self.use_tpm), "encrypt-tpm", ""));
+            if self.use_tpm {
+                let hint = messages::text("encrypt-pin-hint");
+                rows.extend([
+                    input(Id::Pin, "encrypt-pin", &self.pin, true, &hint),
+                    input(Id::PinRepeat, "encrypt-pin-repeat", &self.pin_repeat, true, ""),
+                ]);
+            }
+        }
+        rows
+    }
+
+    /// The encryption the encryption page's answers ask for, if they do.
+    fn encryption(&self) -> Option<Encryption> {
+        let tpm = self.machine.tpm && self.use_tpm;
+        (self.encrypt && self.machine.boot_entries).then(|| Encryption {
+            passphrase: self.passphrase.clone(),
+            tpm,
+            pin: Some(self.pin.clone()).filter(|pin| tpm && !pin.is_empty()),
+        })
+    }
+
+    /// What is wrong with the encryption page's passphrase and PIN.
+    fn check_encryption(&self) -> Result<(), String> {
+        let Some(wanted) = self.encryption() else { return Ok(()) };
+        if self.passphrase != self.passphrase_repeat {
+            return Err(messages::text("encrypt-mismatch"));
+        }
+        if wanted.tpm && self.pin != self.pin_repeat {
+            return Err(messages::text("encrypt-pin-mismatch"));
+        }
+        let mut first = None;
+        wanted.check(&mut |key, why| {
+            first.get_or_insert_with(|| format!("{key}: {why}"));
+        });
+        first.map_or(Ok(()), Err)
+    }
+
+    /// The recovery key, its 48 digits in two rows of four groups, each
+    /// digit apart so that it reads large, and the box its last group is
+    /// typed into. The page draws its QR code beside it.
+    fn recovery_rows(&self) -> Vec<Row> {
+        let Some(key) = &self.recovery else { return Vec::new() };
+        let groups: Vec<String> = key
+            .split('-')
+            .map(|group| group.chars().map(String::from).collect::<Vec<_>>().join(" "))
+            .collect();
+        let mut rows = vec![
+            text(messages::text("recovery-intro")),
+            Row::Blank,
+            Row::Text(messages::text("recovery-keep"), Look::Bold),
+        ];
+        for half in groups.chunks(4) {
+            rows.extend([Row::Blank, Row::Text(half.join("    "), Look::Bold)]);
+        }
+        rows.extend([
+            Row::Blank,
+            input(Id::RecoveryDigits, "recovery-typed", &self.recovery_typed, false, ""),
+        ]);
+        rows
+    }
+
+    /// Makes the recovery key of an install that encrypts, which the
+    /// install gives a keyslot and the screens then show.
+    ///
+    /// # Errors
+    ///
+    /// If the system gives no random numbers.
+    pub fn new_recovery_key(&mut self) -> Result<Option<Zeroizing<String>>, String> {
+        if !self.answers().is_ok_and(|answers| answers.encryption.is_some()) {
+            return Ok(None);
+        }
+        let key = RecoveryKey::new().map_err(|err| format!("the recovery key: {err}"))?;
+        self.recovery = Some(key.text());
+        Ok(self.recovery.clone())
     }
 
     /// The rows that say whether the firmware has Secure Boot on, and,
@@ -1297,6 +1463,13 @@ impl App {
             format!("{:12}{}", "", messages::text("review-subvolumes")),
             Look::Dim,
         ));
+        let encrypted = match &answers.encryption {
+            None => "review-encrypted-no",
+            Some(Encryption { tpm: false, .. }) => "review-encrypted",
+            Some(Encryption { pin: None, .. }) => "review-encrypted-tpm",
+            Some(_) => "review-encrypted-pin",
+        };
+        rows.push(Row::Text(label("review-encrypt", messages::text(encrypted)), Look::Plain));
         rows.push(Row::Text(
             label(
                 "review-install",
@@ -1309,6 +1482,8 @@ impl App {
         ));
         let boot = match answers.disk.layout {
             Layout::Beside => "review-boot-beside",
+            Layout::Mirror if answers.encryption.is_some() => "review-boot-encrypted-mirror",
+            _ if answers.encryption.is_some() => "review-boot-encrypted",
             Layout::Mirror => "review-boot-mirror",
             _ if bios_boot => "review-boot",
             _ => "review-boot-uefi",
@@ -1655,6 +1830,7 @@ impl App {
             password_hash: Some(String::new()),
         };
         Ok(Answers {
+            encryption: self.encryption(),
             version: answers::VERSION,
             keyboard: self.machine.layouts[self.keyboard].0.clone(),
             language: messages::LANGUAGE.to_string(),
@@ -1730,8 +1906,10 @@ impl App {
 
     /// Forgets the passwords typed, once the install has them.
     pub fn forget_passwords(&mut self) {
-        for password in std::iter::once(&mut self.password)
-            .chain(std::iter::once(&mut self.repeat))
+        for password in [&mut self.password, &mut self.repeat]
+            .into_iter()
+            .chain([&mut self.passphrase, &mut self.passphrase_repeat])
+            .chain([&mut self.pin, &mut self.pin_repeat])
             .chain(self.people.iter_mut().map(|person| &mut person.password))
         {
             let mut bytes = std::mem::take(password).into_bytes();
@@ -1761,7 +1939,16 @@ impl App {
                 }
                 _ => &["disk"],
             },
+            Page::Encryption => return self.check_encryption(),
             Page::Software => &["features"],
+            Page::Recovery => {
+                let last = self.recovery.as_ref().and_then(|key| key.rsplit('-').next());
+                return if last == Some(self.recovery_typed.trim()) {
+                    Ok(())
+                } else {
+                    Err(messages::text("recovery-wrong"))
+                };
+            }
             Page::You => {
                 if self.password != self.repeat {
                     return Err(messages::text("you-mismatch"));
@@ -1940,6 +2127,11 @@ impl App {
             Id::Password => &mut self.password,
             Id::Repeat => &mut self.repeat,
             Id::Confirm => &mut self.confirm,
+            Id::Passphrase => &mut self.passphrase,
+            Id::PassphraseRepeat => &mut self.passphrase_repeat,
+            Id::Pin => &mut self.pin,
+            Id::PinRepeat => &mut self.pin_repeat,
+            Id::RecoveryDigits => &mut self.recovery_typed,
             _ => return None,
         })
     }
@@ -2091,6 +2283,8 @@ impl App {
                 }
             }
             Id::WebConsole => self.web_console = !self.web_console,
+            Id::Encrypt => self.encrypt = !self.encrypt,
+            Id::UseTpm => self.use_tpm = !self.use_tpm,
             Id::SecureBoot => self.secure_boot = !self.secure_boot,
             Id::Guided => self.layout = Layout::Guided,
             Id::Beside => {
@@ -2211,7 +2405,11 @@ impl App {
     fn load(&mut self, answers: Result<Answers, Vec<String>>, from: Option<String>) {
         // The features it adds must be this release's, which only the
         // install stick knows, not the file's checks.
+        let uefi = self.machine.boot_entries;
         let answers = answers.and_then(|answers| {
+            if answers.encryption.is_some() {
+                encryption::check(uefi, true).map_err(|why| vec![why])?;
+            }
             features::check_offered(&answers, &self.features)
                 .map(|_| answers)
                 .map_err(|problem| vec![problem])
@@ -2244,7 +2442,8 @@ impl App {
                 }
                 Page::Rdisk
             }
-            Page::Disk => Page::Software,
+            Page::Disk => Page::Encryption,
+            Page::Encryption => Page::Software,
             Page::Rdisk => {
                 let Some(rdisk) = &self.rdisk else { return Outcome::Stay };
                 match rdisk.done(&self.machine, self.root_bytes()) {
@@ -2253,7 +2452,7 @@ impl App {
                         // review asks to have typed.
                         self.disk = Some(target);
                         self.confirm.clear();
-                        Page::Software
+                        Page::Encryption
                     }
                     Err(problem) => {
                         self.problem = Some(problem);
@@ -2265,6 +2464,11 @@ impl App {
             Page::You => Page::Review,
             Page::Review => return self.press(Id::Install),
             Page::SetupFile => return self.press(Id::Load),
+            Page::Recovery => {
+                self.recovery = None;
+                self.recovery_typed.clear();
+                Page::Done
+            }
             other => other,
         };
         self.show(next);
@@ -2277,8 +2481,9 @@ impl App {
             Page::SetupFile | Page::Network => Page::Welcome,
             Page::Disk => Page::Network,
             Page::Rdisk => Page::Disk,
-            Page::Software if self.layout == Layout::Manual => Page::Rdisk,
-            Page::Software => Page::Disk,
+            Page::Encryption if self.layout == Layout::Manual => Page::Rdisk,
+            Page::Encryption => Page::Disk,
+            Page::Software => Page::Encryption,
             Page::You => Page::Software,
             Page::Review if self.loaded.take().is_some() => {
                 self.loaded_from = None;
@@ -2463,13 +2668,22 @@ impl App {
             Event::Step(step) => self.progress.started.push(step),
             Event::Line(line) => self.progress.last = line,
             Event::SecureBoot(outcome) => self.progress.secure_boot = Some(outcome),
+            Event::Unsealed(why) => self.progress.unsealed = Some(why),
             Event::Copied { done, total } => self.progress.copied = (done, total),
         }
     }
 
-    /// The install ended: `Ok` with its last line, or why it failed.
+    /// The install ended: `Ok` with its last line, or why it failed. An
+    /// encrypted one shows its recovery key first.
     pub fn finished(&mut self, result: Result<String, String>) {
-        let page = if result.is_ok() { Page::Done } else { Page::Failed };
+        let page = match (&result, &self.recovery) {
+            (Ok(_), Some(_)) => Page::Recovery,
+            (Ok(_), None) => Page::Done,
+            (Err(_), _) => {
+                self.recovery = None;
+                Page::Failed
+            }
+        };
         self.progress.finished = Some(result);
         self.show(page);
     }

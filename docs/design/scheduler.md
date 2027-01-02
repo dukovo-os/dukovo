@@ -75,8 +75,9 @@ switch it at every exit (ADR 0120).
 Lazy switching would trap a thread's first use after a switch instead,
 which leaked one thread's registers to another through speculative
 execution (CVE-2018-3665) and costs a trap per switch for any thread that
-computes. The kernel itself is built without SSE, so only threads' own
-code touches the registers.
+computes. The kernel itself is built without SSE. Its AES, for encrypted
+disks, borrows the registers for some microseconds at a time and gives
+them back as they were (ADR 0974); nothing else of it touches them.
 
 ## Run queues and classes
 

@@ -39,6 +39,7 @@
 //! ([`drop_deferred`], from `caps::finish`): no disk is ever waited for
 //! with any of the store's locks held.
 
+pub mod boot_archive;
 pub mod capture;
 pub mod counter;
 pub mod crashdump;
@@ -61,12 +62,13 @@ pub mod procfs;
 pub mod shm;
 pub mod signal_file;
 pub mod socket;
-pub mod still_image;
 pub mod sysfs;
 pub mod timer_file;
+pub mod tpm;
 pub mod trace;
 pub mod tty;
 pub mod tunnel;
+pub mod usb_packets;
 pub mod watch_file;
 pub mod writeback;
 
@@ -81,7 +83,7 @@ use radix_mm::{FRAMES, Kmalloc, PAGE_SIZE};
 use radix_sync::{Mutex, Once, SpinLock};
 use radix_vfs::mount::{Location, OpenFlags, Vfs};
 use radix_vfs::writes::Writer;
-use radix_vfs::{Error, FileSystem, FsInfo, FsKind, FsRef, Kind, Node, NodeRef, Wanted, Who, mem};
+use radix_vfs::{Error, FileSystem, FsRef, Kind, NodeRef, Who, mem};
 
 use crate::Arch;
 use crate::user::names::Identity;
@@ -231,8 +233,12 @@ enum Special {
     SupplyChanges,
     /// `/devices/ipmi0` (ADR 0661).
     Ipmi,
-    /// A phone's or camera's packets, `/devices/image0` and on (ADR 1232).
-    StillImage,
+    /// `/devices/tpm0` (ADR 0972).
+    Tpm,
+    /// The packets of a phone or camera, a smart card reader or a security
+    /// key on USB: `/devices/image0`, `/devices/keys/card0` and on (ADR 1232,
+    /// ADR 0988).
+    UsbPackets,
 }
 
 /// The most bytes of a path an [`Opened`] keeps.
@@ -576,7 +582,8 @@ impl FileObject {
                 Special::SupplyChanges
             }
             Kind::CharDevice if ipmi::is_ipmi(&at.node) => Special::Ipmi,
-            Kind::CharDevice if still_image::opened_of(&at.node).is_some() => Special::StillImage,
+            Kind::CharDevice if tpm::is_tpm(&at.node) => Special::Tpm,
+            Kind::CharDevice if usb_packets::opened_of(&at.node).is_some() => Special::UsbPackets,
             _ => Special::No,
         };
         // The devices are the last kinds: one comparison for the others.
@@ -844,10 +851,16 @@ impl FileObject {
         self.special == Special::Ipmi
     }
 
-    /// The open phone or camera it is, if it is one.
-    pub fn still_image(&self) -> Option<&still_image::Opened> {
-        if self.special == Special::StillImage {
-            still_image::opened_of(&self.at.node)
+    /// Whether it is of `/devices/tpm0`.
+    pub fn is_tpm(&self) -> bool {
+        self.special == Special::Tpm
+    }
+
+    /// The open phone, camera, smart card reader or security key it is, if
+    /// it is one.
+    pub fn usb_packets(&self) -> Option<&usb_packets::Opened> {
+        if self.special == Special::UsbPackets {
+            usb_packets::opened_of(&self.at.node)
         } else {
             None
         }
@@ -888,6 +901,7 @@ impl Drop for FileObject {
             Special::Display => crate::display::closed(self),
             Special::Input => crate::input::closed(self),
             Special::Ipmi => ipmi::closed(self),
+            Special::Tpm => tpm::closed(self),
             _ => {}
         }
         if self.locked.load(Ordering::Acquire) {
@@ -919,7 +933,7 @@ static ANY_DROPPED: AtomicBool = AtomicBool::new(false);
 /// last description going may hang the terminal up and send signals, and
 /// a display holder's file, whose going passes the front on and may draw
 /// a screen, and an input file, whose going takes the input hub's lock,
-/// and an open phone or camera, whose buffers go with it, are on `dev`,
+/// and one of a USB device's packets, whose buffers go with it, are on `dev`,
 /// whose drops are light otherwise.
 pub fn release(file: FileRef) {
     // Its close is told to the watches of its file, which takes locks
@@ -928,7 +942,7 @@ pub fn release(file: FileRef) {
     let light = file.tty_handle().is_none()
         && !file.is_display()
         && !file.is_input()
-        && file.still_image().is_none();
+        && file.usb_packets().is_none();
     if file.at.mount.light_drops() && light && !tells {
         drop(file);
     } else {
@@ -1011,9 +1025,16 @@ const ROOT_MAX: u64 = 1 << 20;
 
 /// Sets the storage compartments up and makes the tree's root.
 pub fn init() {
-    radix_block::mem::set_page_source(<Arch as Devices>::alloc_cache_page);
+    radix_block::mem::set_page_source(
+        <Arch as Devices>::alloc_cache_page,
+        <Arch as Devices>::alloc_spare_page,
+    );
     radix_vfs::set_clock(|| <Arch as Timer>::wall_clock_ns().unwrap_or(0));
     radix_vfs::set_dirtied(disk::account::dirtied);
+    radix_vfs::set_room(radix_vfs::Room {
+        due: writeback::is_look_due,
+        make: writeback::keep_memory_free,
+    });
     radix_vfs::set_random(radix_random::fill);
     radix_vfs::owners::set_bad_record(|node| {
         warn!("Files: the owner record of node {node} does not parse; it shows its real owner");
@@ -1151,7 +1172,7 @@ pub fn make(kind: &str, source: Option<&NodeRef>, flags: Flags) -> radix_vfs::Re
         // A `/devices` of one class, for a service's view (ADR 0473).
         "dev_disks" => devfs::make_class(devfs::Class::Disks)?,
         "dev_efi_system" => devfs::make_class(devfs::Class::EfiSystem)?,
-        "bootfs" => boot_system()?,
+        "bootfs" => boot_archive::system()?,
         _ => return Err(Error::UnknownFilesystem),
     };
     if name.as_str().is_empty() {
@@ -1315,8 +1336,8 @@ pub fn add_disk(fs: &FsRef, device: radix_block::DeviceRef) -> radix_vfs::Result
     Ok(devid)
 }
 
-/// Grows disk `devid` of the Btrfs `fs` to `size` bytes, or to all of its
-/// device (ADR 0327), as [`radix_vfs::FileSystem::resize_disk`] does, and
+/// Sizes disk `devid` of the Btrfs `fs` to `size` bytes, or to all of its
+/// device (ADRs 0327 and 0982), as [`radix_vfs::FileSystem::resize_disk`] does, and
 /// returns its size.
 pub fn resize_disk(fs: &FsRef, devid: u64, size: u64) -> radix_vfs::Result<u64> {
     let size = fs.resize_disk(devid, size)?;
@@ -1498,102 +1519,35 @@ pub fn btrfs_volumes() -> mem::KVec<BtrfsVolume> {
 
 /// Mounts the Btrfs filesystem on `device` with the disks of it among the
 /// others the kernel found, but those it swaps to, as with Linux's
-/// `degraded` mount option.
+/// `degraded` mount option. A device whose encrypted content is unlocked is
+/// none of them, though it may still start as the filesystem did before it
+/// was to be encrypted in place (ADR 0982): what is unlocked on it is.
 #[inline(never)]
 fn mount_btrfs_disks(
     device: &radix_block::DeviceRef,
     read_only: bool,
 ) -> radix_vfs::Result<radix_vfs::KArc<radix_btrfs::BtrfsFs>> {
+    let mut pushed = Ok(());
+    let mut unlocked = mem::vec();
+    disk::for_each(|entry| {
+        if pushed.is_ok() && entry.name.as_str().ends_with(disk::UNLOCKED) {
+            pushed = mem::push(&mut unlocked, entry.name.clone());
+        }
+    });
+    let locked = |name: &str| {
+        unlocked.iter().any(|other| other.as_str().strip_suffix(disk::UNLOCKED) == Some(name))
+    };
     let mut devices = mem::vec();
     mem::push(&mut devices, device.clone())?;
-    let mut pushed = Ok(());
     disk::for_each(|entry| {
-        if pushed.is_ok() && !radix_vfs::KArc::ptr_eq(&entry.device, device) {
+        let other = !radix_vfs::KArc::ptr_eq(&entry.device, device);
+        if pushed.is_ok() && other && !locked(entry.name.as_str()) {
             pushed = mem::push(&mut devices, entry.device.clone());
         }
     });
     pushed?;
     devices.retain(|other| !radix_block::swap::is_on(&**other));
     radix_btrfs::BtrfsFs::mount_disks(&devices, !read_only, true)
-}
-
-/// The boot archive's `system` directory as a filesystem, for `/system`:
-/// the archive's paths start with `system/`, as the kernel and Spark name
-/// programs in it.
-fn boot_system() -> radix_vfs::Result<FsRef> {
-    static BOOT: Once<FsRef> = Once::new();
-    if let Some(fs) = BOOT.get() {
-        return Ok(fs.clone());
-    }
-    let bytes = crate::user::init::archive().ok_or(Error::NotFound)?;
-    let archive = radix_vfs::bootfs::BootFs::new(bytes, unpack_piece)?;
-    let root = archive.root().lookup("system")?;
-    let fs: FsRef = mem::arc(Subtree { inner: fs_ref(archive)?, root })?;
-    // Another thread may have mounted it meanwhile: either one will do,
-    // and both read the same archive.
-    Ok(match BOOT.set(fs) {
-        Ok(fs) => fs.clone(),
-        Err(fs) => fs,
-    })
-}
-
-/// Unpacks a piece of one of the boot archive's packed files (ADR 0939),
-/// with Btrfs's decoder.
-fn unpack_piece(frame: &[u8], out: &mut [u8]) -> radix_vfs::Result<()> {
-    let made = radix_btrfs::zstd::Zstd::new()?.decompress(frame, out)?;
-    if made == out.len() { Ok(()) } else { Err(Error::Corrupt) }
-}
-
-/// A directory of a filesystem as a filesystem of its own.
-struct Subtree {
-    inner: FsRef,
-    root: NodeRef,
-}
-
-impl FileSystem for Subtree {
-    fn kind(&self) -> FsKind {
-        self.inner.kind()
-    }
-
-    fn root(&self) -> NodeRef {
-        self.root.clone()
-    }
-
-    fn info(&self) -> FsInfo {
-        self.inner.info()
-    }
-
-    fn info_at(&self, node: &dyn Node) -> FsInfo {
-        self.inner.info_at(node)
-    }
-
-    fn read_only(&self) -> bool {
-        self.inner.read_only()
-    }
-
-    fn sync(&self) -> radix_vfs::Result<()> {
-        self.inner.sync()
-    }
-
-    fn is_dirty(&self) -> bool {
-        self.inner.is_dirty()
-    }
-
-    fn is_syncing(&self) -> bool {
-        self.inner.is_syncing()
-    }
-
-    fn is_due(&self) -> bool {
-        self.inner.is_due()
-    }
-
-    fn shrink(&self, wanted: &mut Wanted) {
-        self.inner.shrink(wanted);
-    }
-
-    fn light_drops(&self) -> bool {
-        self.inner.light_drops()
-    }
 }
 
 /// The status a file error becomes (radix-errors(2)).

@@ -42,9 +42,11 @@ use std::path::Path;
 use radix_abi::Status;
 use radix_abi::errors::{File as FileError, Kernel};
 use radix_abi::network::{
-    self, BondSettings, InterfaceAddress, InterfaceAddressIpv6, Ipv6Flags, Ipv6Settings, LinkKind,
+    self, BondSettings, InterfaceAddressIpv6, Ipv6Flags, Ipv6Settings, LinkKind,
 };
-use radix_abi::startup::{NETWORK_SLOTS, SLOT_NETWORK};
+use sysapi::cards::{configure, through_slots};
+
+pub use netproto::cidr::{Cidr, Cidr6};
 
 use crate::args::Args;
 use crate::netd;
@@ -60,86 +62,6 @@ pub const ROUTES: &str = "/processes/net/route";
 const ADDRESSES_MAX: usize = network::ADDRESSES_MAX as usize;
 /// The most IPv6 addresses it is given besides those it makes.
 pub const ADDRESSES_IPV6_MAX: usize = network::ADDRESSES_IPV6_MAX as usize;
-
-/// An IPv4 address and the length of its network's prefix.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Cidr {
-    pub ip: Ipv4Addr,
-    pub prefix: u8,
-}
-
-impl Cidr {
-    /// `10.0.2.15/24`, or an address alone, which is a /32.
-    pub fn parse(text: &str) -> Option<Cidr> {
-        let (ip, prefix) = match text.split_once('/') {
-            Some((ip, prefix)) => (ip, prefix.parse().ok().filter(|&prefix| prefix <= 32)?),
-            None => (text, 32),
-        };
-        Some(Cidr { ip: ip.parse().ok()?, prefix })
-    }
-
-    pub fn mask(self) -> u32 {
-        u32::MAX.checked_shl(32 - u32::from(self.prefix)).unwrap_or(0)
-    }
-
-    /// The network's first address.
-    pub fn network(self) -> Ipv4Addr {
-        Ipv4Addr::from(u32::from(self.ip) & self.mask())
-    }
-
-    /// The address that reaches every host of the network: none for a
-    /// /31 or /32, which have no such address.
-    pub fn broadcast(self) -> Option<Ipv4Addr> {
-        (self.prefix < 31).then(|| Ipv4Addr::from(u32::from(self.ip) | !self.mask()))
-    }
-
-    pub fn contains(self, ip: Ipv4Addr) -> bool {
-        u32::from(ip) & self.mask() == u32::from(self.network())
-    }
-}
-
-impl std::fmt::Display for Cidr {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}/{}", self.ip, self.prefix)
-    }
-}
-
-/// An IPv6 address and the length of its network's prefix.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Cidr6 {
-    pub ip: Ipv6Addr,
-    pub prefix: u8,
-}
-
-impl Cidr6 {
-    /// `2001:db8::5/64`, or an address alone, which is a /128.
-    pub fn parse(text: &str) -> Option<Cidr6> {
-        let (ip, prefix) = match text.split_once('/') {
-            Some((ip, prefix)) => (ip, prefix.parse().ok().filter(|&prefix| prefix <= 128)?),
-            None => (text, 128),
-        };
-        Some(Cidr6 { ip: ip.parse().ok()?, prefix })
-    }
-
-    fn mask(self) -> u128 {
-        u128::MAX.checked_shl(128 - u32::from(self.prefix)).unwrap_or(0)
-    }
-
-    /// The network's first address.
-    pub fn network(self) -> Ipv6Addr {
-        Ipv6Addr::from(u128::from(self.ip) & self.mask())
-    }
-
-    pub fn contains(self, ip: Ipv6Addr) -> bool {
-        u128::from(ip) & self.mask() == u128::from(self.network())
-    }
-}
-
-impl std::fmt::Display for Cidr6 {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}/{}", self.ip, self.prefix)
-    }
-}
 
 /// How an interface came by an IPv6 address (radix-sysfs(5)).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -510,27 +432,7 @@ pub trait Network {
     fn blink(&self, index: u32, seconds: u32) -> Result<(), Status>;
 }
 
-/// Calls `call` with each network capability's slot in turn until one
-/// allows it.
-pub(crate) fn through_slots<T>(
-    mut call: impl FnMut(u32) -> Result<T, Status>,
-) -> Result<T, Status> {
-    let mut refusal = Kernel::EmptySlot.status(0);
-    for slot in SLOT_NETWORK..SLOT_NETWORK + NETWORK_SLOTS {
-        match call(slot) {
-            Ok(done) => return Ok(done),
-            Err(status) => match Kernel::from_status(status) {
-                Some(Kernel::MissingRights) => refusal = status,
-                Some(Kernel::NoSuchSlot | Kernel::EmptySlot | Kernel::WrongKind) => {}
-                _ => return Err(status),
-            },
-        }
-    }
-    Err(refusal)
-}
-
-/// The kernel, through the network capabilities in the NETWORK_SLOTS
-/// slots from SLOT_NETWORK: the first that allows it.
+/// The kernel, through the first network capability that allows it.
 pub struct Slots;
 
 impl Network for Slots {
@@ -540,14 +442,8 @@ impl Network for Slots {
         addresses: &[Cidr],
         router: Option<Ipv4Addr>,
     ) -> Result<(), Status> {
-        let mut bytes = Vec::with_capacity(addresses.len() * InterfaceAddress::SIZE);
-        for cidr in addresses {
-            bytes.extend_from_slice(&cidr.ip.octets());
-            bytes.extend_from_slice(&[cidr.prefix, 0, 0, 0]);
-        }
-        let router = router.map(|router| router.octets());
-        let router: &[u8] = router.as_ref().map_or(&[], |router| router);
-        through_slots(|slot| network::configure(&SYS, slot, index, &bytes, router))
+        let addresses: Vec<_> = addresses.iter().map(|cidr| (cidr.ip, cidr.prefix)).collect();
+        configure(index, &addresses, router)
     }
 
     fn configure_ipv6(

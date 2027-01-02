@@ -115,6 +115,7 @@ efibootmgr
 egrep
 eject
 elevate
+encrypt
 env
 espeak-ng
 ex
@@ -182,8 +183,10 @@ join
 journalctl
 jq
 kdestroy
+key-server
 keymap
 keyring
+keysd
 kill
 kinit
 klist
@@ -322,6 +325,7 @@ scrub
 sdiff
 search
 secureboot
+security-key
 sed
 sendmail
 sensors
@@ -357,6 +361,7 @@ ss
 ssh
 ssh-add
 ssh-agent
+ssh-agent-keyring
 ssh-askpass-keyring
 ssh-keygen
 ssh-keyscan
@@ -393,6 +398,7 @@ timerd
 tmux
 top
 touch
+tpm
 tput
 tr
 traceroute
@@ -413,6 +419,7 @@ unexpand
 uniq
 unlink
 unlock
+unlock-root
 unlz4
 unlzma
 unxz

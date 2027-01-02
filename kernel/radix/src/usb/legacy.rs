@@ -40,7 +40,7 @@ use radix_mm::{Flags, HEAP, Kmalloc};
 use radix_usb::host::{self, Data, Endpoint, Hcd, PipeId, Target, Tt, Waiter};
 use radix_usb::hub::{HubDescriptor, PortStatus, feature};
 use radix_usb::{
-    DeviceDescriptor, EndpointDescriptor, Setup, Speed, TransferType, class, descriptor, hid,
+    DeviceDescriptor, EndpointDescriptor, Setup, Speed, TransferType, class, descriptor, fido, hid,
 };
 use radix_usbhc::Handoff;
 
@@ -531,11 +531,19 @@ impl Legacy {
                 self.hcd.kind()
             );
         }
-        if let Some((image, _)) = plan.image {
+        if let Some(image) = plan.image {
             warn!(
                 "USB: {}: interface {}: phones and cameras on {} controllers are not read yet",
                 Name(self.bus, path),
                 image.interface,
+                self.hcd.kind()
+            );
+        }
+        if let Some(reader) = plan.card {
+            warn!(
+                "USB: {}: interface {}: smart cards on {} controllers are not read yet",
+                Name(self.bus, path),
+                reader.interface,
                 self.hcd.kind()
             );
         }
@@ -900,15 +908,26 @@ impl Legacy {
         let heap = HEAP.with(Flags::MAY_SLEEP);
         let interface = plan.interface;
         let length = usize::from(plan.report_length).min(BUFFER_SIZE);
+        let mut is_key = false;
         let own = (length > 0)
             .then(|| {
                 let Legacy { hcd, waiter, buffer, .. } = &mut *self;
                 let setup = Setup::report_descriptor(interface, length as u16);
                 let came =
                     hcd.control(target, max, setup, &mut buffer[..length], CONTROL_MS, waiter);
-                came.ok().map(|came| Layout::parse_boxed(&buffer[..came], heap))
+                let came = &buffer[..came.ok()?];
+                is_key = fido::is_one(came);
+                Some(Layout::parse_boxed(came, heap))
             })
             .flatten();
+        if is_key {
+            warn!(
+                "USB: {}: interface {interface}: security keys on {} controllers are not read yet",
+                Name(self.bus, path),
+                self.hcd.kind()
+            );
+            return Ok(());
+        }
         let layout = match (own, plan.boot) {
             (Some(Ok(layout)), _) => layout,
             (own, Some(protocol @ (hid::PROTOCOL_KEYBOARD | hid::PROTOCOL_MOUSE))) => {
@@ -952,16 +971,17 @@ impl Legacy {
         let length = layout.input_bytes().clamp(1, REPORT_MAX);
         let endpoint = Endpoint {
             target,
-            number: plan.endpoint & 0xf,
+            number: plan.input.address & 0xf,
             into_host: true,
             kind: TransferType::Interrupt,
-            max_packet: plan.max_packet,
-            transactions: plan.transactions,
-            interval: plan.interval,
+            max_packet: plan.input.max_packet(),
+            transactions: plan.input.extra_transactions() + 1,
+            interval: plan.input.interval,
         };
         let pipe = self.listen(endpoint, length)?;
         let name = self.devices[at].name.as_str();
-        let port = super::hid::port(self.bus, path, (interface, plan.interval), name, &layout);
+        let port =
+            super::hid::port(self.bus, path, (interface, plan.input.interval), name, &layout);
         let mut decoder = Decoder::new();
         if self.fine_wheels((target, max), interface, &layout, &mut decoder) {
             info!("USB: {}: interface {interface}: {}", Name(self.bus, path), super::hid::FINER);
@@ -969,7 +989,7 @@ impl Legacy {
         let hid = Hid {
             interface,
             pipe,
-            endpoint: plan.endpoint,
+            endpoint: plan.input.address,
             length,
             lights: layout.has_lights().then_some(u32::MAX),
             layout,

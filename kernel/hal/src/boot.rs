@@ -36,8 +36,12 @@ pub struct BootModule {
     /// What follows the file's name on its boot loader line, such as
     /// `/boot/usertests` or `microcode`.
     pub command_line: &'static str,
-    /// Its contents, which stay in memory for the kernel's whole life.
+    /// Its contents, which stay in memory for the kernel's whole life,
+    /// unless whoever they are for gives their memory to the allocator and
+    /// reads them no more.
     pub bytes: &'static [u8],
+    /// The physical address they are at.
+    pub start: u64,
 }
 
 impl BootModule {
@@ -129,6 +133,19 @@ pub fn firmware_keeps(map: &[MemoryRegion], range: Range<u64>) -> bool {
             };
             kept && region.start <= range.start && range.end <= region.end
         })
+}
+
+/// Whether any of `range` is RAM the kernel hands out, or RAM `map` calls
+/// faulty. A device's address that firmware gives is checked with this
+/// before the kernel writes there: registers are in no entry of the map or
+/// in a reserved one, and a firmware TPM's buffers in memory the firmware
+/// kept.
+pub fn overlaps_ram(map: &[MemoryRegion], range: Range<u64>) -> bool {
+    map.iter().any(|region| {
+        matches!(region.kind, MemoryKind::Usable | MemoryKind::Defective)
+            && region.start < range.end
+            && range.start < region.end
+    })
 }
 
 /// A range of physical memory the kernel has claimed, with a name for the
@@ -238,6 +255,23 @@ mod tests {
         assert_eq!(region.len(), 0x2000);
         assert!(!region.is_empty());
         assert_eq!(MemoryKind::AcpiReclaimable.to_string(), "ACPI tables");
+    }
+
+    #[test]
+    fn a_device_may_not_be_in_ram() {
+        let region = |start, end, kind| MemoryRegion { start, end, kind };
+        let map = [
+            region(0x1000, 0x3000, MemoryKind::Usable),
+            region(0x3000, 0x4000, MemoryKind::AcpiNvs),
+            region(0x5000, 0x6000, MemoryKind::Defective),
+        ];
+        let ram = |start, end| overlaps_ram(&map, start..end);
+        assert!(!ram(0x3000, 0x4000), "memory the firmware keeps");
+        assert!(!ram(0xfed4_0000, 0xfed4_1000), "what no entry holds");
+        assert!(!ram(0x4000, 0x5000), "a hole between entries");
+        assert!(ram(0x2ff0, 0x3010), "the end of it is in RAM");
+        assert!(ram(0x1000, 0x1010), "memory the kernel hands out");
+        assert!(ram(0x5ff0, 0x6000), "faulty memory");
     }
 
     #[test]

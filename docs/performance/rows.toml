@@ -187,6 +187,34 @@ how = "pwrite, O_DIRECT"
 per = "MiB"
 
 [[row]]
+name = "posix_crypt_read_4k"
+category = "Disks"
+title = "4 KiB read from an encrypted virtio disk"
+how = "pread, O_DIRECT, AES-256-XTS in units of 4 KiB"
+per = "operation"
+
+[[row]]
+name = "posix_crypt_write_4k"
+category = "Disks"
+title = "4 KiB written to an encrypted virtio disk"
+how = "pwrite, O_DIRECT, AES-256-XTS in units of 4 KiB"
+per = "operation"
+
+[[row]]
+name = "posix_crypt_read_mib"
+category = "Disks"
+title = "1 MiB read from an encrypted virtio disk"
+how = "pread, O_DIRECT, AES-256-XTS in units of 4 KiB"
+per = "MiB"
+
+[[row]]
+name = "posix_crypt_write_mib"
+category = "Disks"
+title = "1 MiB written to an encrypted virtio disk"
+how = "pwrite, O_DIRECT, AES-256-XTS in units of 4 KiB"
+per = "MiB"
+
+[[row]]
 name = "posix_nvme_read_4k"
 category = "Disks"
 title = "4 KiB read raw from an NVMe disk"

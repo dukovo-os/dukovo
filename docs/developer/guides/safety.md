@@ -52,7 +52,8 @@ between. The feed is signed for 30 days, so nobody can hold a computer at an old
 version without it being noticed.
 
 Keep the key as you would the key to your house. `dukovo key copy` writes a copy, locked
-with a password. [Publishing](../../handbook/src/publishing-an-app.md) says what to do
+with a password, and `dukovo key password` locks the key itself, if other people use your
+account or your disk is not encrypted. [Publishing](../../handbook/src/publishing-an-app.md) says what to do
 when it is lost.
 
 ## AI clients and scripts

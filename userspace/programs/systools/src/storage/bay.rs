@@ -276,7 +276,10 @@ fn users(devices: &[String]) -> Vec<String> {
     devices
         .iter()
         .filter_map(|name| {
-            if let Some(member) = members.iter().find(|member| member.device == *name) {
+            let is_it = |member: &&show::Member| {
+                member.device == *name || probe::under(&member.device) == Some(name.as_str())
+            };
+            if let Some(member) = members.iter().find(is_it) {
                 return Some(member.words());
             }
             // A device that does not open is the kernel's to refuse.

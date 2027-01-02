@@ -1107,8 +1107,20 @@ pub fn secrets_dir(name: &str) -> String {
     format!("{SPARK_STATE}/secrets/{name}")
 }
 
+/// Whose existence says that the TPM seals the machine's secrets.
+pub const SEALED_KEY: &str = "/system/state/secrets/key";
+
+/// Where the plain copy of each secret is while they are sealed: in memory,
+/// under the path of its file.
+pub const LIVE_SECRETS: &str = "/system/live/secrets";
+
 /// The service that keeps the machine's certificates (ADR 0512).
 pub const CERTD: &str = "certd";
+
+/// The setup step that has the machine's secrets opened as it starts, when
+/// the TPM seals them (ADR 0985): `tpm secrets open`. A service that reads
+/// one starts after it.
+pub const SECRETS: &str = "secrets";
 
 /// The service that signs people in and starts their sessions, authd(8),
 /// whose file alone may hold the people domain (ADR 0630).
