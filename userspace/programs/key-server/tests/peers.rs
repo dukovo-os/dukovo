@@ -6,6 +6,8 @@
 //! GPL programs that only these tests run. Where they are missing the
 //! comparison with them is left out, but not in CI.
 
+#![forbid(unsafe_code)]
+
 use std::io::{Read as _, Write as _};
 use std::net::{IpAddr, Ipv4Addr, TcpListener};
 use std::os::fd::OwnedFd;
