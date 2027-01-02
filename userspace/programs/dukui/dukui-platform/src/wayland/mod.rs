@@ -53,11 +53,13 @@ mod popup;
 mod present;
 mod primary;
 mod seat;
+mod terminal_pane;
 mod text_input;
 mod window;
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, VecDeque};
+use std::fs::File;
 use std::io;
 use std::mem;
 use std::os::fd::AsFd;
@@ -211,6 +213,8 @@ struct Told {
     captured: Vec<(u32, Arc<capture::Link>)>,
     /// The colors that the person was asked to point at.
     colors: Vec<(u32, Arc<color::Link>)>,
+    /// The panes that the system's Terminal shows in.
+    panes: terminal_pane::Panes,
     /// What the person did last that was no event of the app's windows.
     did: person::Did,
     /// The machine's power, bound when the window server offered it.
@@ -520,6 +524,7 @@ impl Link {
         told.hear_permissions();
         told.hear_captures();
         told.hear_colors();
+        told.hear_panes();
         if let Some(object) = &told.power {
             told.events.extend(object.told().into_iter().map(power_event));
         }
@@ -822,6 +827,32 @@ impl Platform for Wayland {
         let link = self.link.as_mut().filter(|link| link.is_ready()).ok_or(PlatformError::Gone)?;
         let backend = link.connection.backend();
         link.told.capture(id, wants, backend)
+    }
+
+    fn shows_terminals(&self) -> bool {
+        self.link.as_ref().is_some_and(|link| link.told.panes.offered.is_some())
+    }
+
+    fn open_pane(
+        &mut self,
+        pane: u32,
+        window: WindowId,
+        folder: &str,
+        open: &File,
+    ) -> Result<Arc<dyn crate::terminal_pane::Link>, PlatformError> {
+        let link = self.link.as_mut().filter(|link| link.is_ready()).ok_or(PlatformError::Gone)?;
+        let backend = link.connection.backend();
+        link.told.open_pane(pane, window, (folder, open), &backend)
+    }
+
+    fn line_in_pane(&mut self, pane: u32, number: u32, line: &str) -> Result<(), PlatformError> {
+        let link = self.link.as_ref().ok_or(PlatformError::Gone)?;
+        link.told.line_in_pane(pane, number, line)
+    }
+
+    fn take_pane_back(&mut self, pane: u32) -> Result<(), PlatformError> {
+        let link = self.link.as_ref().ok_or(PlatformError::Gone)?;
+        link.told.take_pane_back(pane)
     }
 
     fn picks_colors(&self) -> bool {
@@ -1260,6 +1291,8 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
                 let global = (name, version);
                 told.captures = Captures::bind(&connection.backend(), &registry.id(), global).ok();
             }
+            // Bound with the first pane: most apps have none.
+            "dukovo_terminal_panes_v1" => told.panes.offered = Some((name, version)),
             "dukovo_power_v1" => {
                 let global = (name, version);
                 told.power = PowerObject::bind(&connection.backend(), &registry.id(), global).ok();

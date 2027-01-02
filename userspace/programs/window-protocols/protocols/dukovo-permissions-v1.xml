@@ -32,8 +32,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     <description summary="an app's permissions that are given at use">
       The global a program binds to ask for permissions and to hear where
       they stand. The names of the permissions are the manifest's:
-      screen.capture, input.control and fonts, the last of which no
-      manifest names yet.
+      screen.capture, input.control, git.settings, terminal and fonts, the
+      last of which no manifest names yet.
     </description>
 
     <enum name="error">

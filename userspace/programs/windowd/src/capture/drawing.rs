@@ -21,6 +21,7 @@ use window_frame::{Rect, Zoom};
 use super::CHANGED_MOST;
 use super::memory::{Memory, bytes_of};
 use crate::scene::Piece;
+use crate::scene::leave_out::LeaveOut;
 use crate::screen_picture::taking::{Over, clear_corners, draw_part, lay};
 
 /// Which pixels a picture has, of what its pieces lie on.
@@ -53,6 +54,9 @@ pub struct Drawing {
     memory: Option<Memory>,
     /// What the app is to be given of that, until it is.
     given: Option<OwnedFd>,
+    /// What was left out of it, which is kept so that a plate is the same one
+    /// in the next frame.
+    pub leaves: Option<LeaveOut>,
 }
 
 /// A frame as its app is told of it.

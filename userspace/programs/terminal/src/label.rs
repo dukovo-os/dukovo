@@ -31,6 +31,8 @@ pub struct Status {
     pub foreground: Option<u64>,
     /// The process's working directory, when the kernel knows it.
     pub directory: Option<Vec<u8>>,
+    /// The process's terminal, when it has one.
+    pub terminal: Option<Vec<u8>>,
 }
 
 /// What a value of a `status` line stands for: the kernel writes a
@@ -70,6 +72,7 @@ impl Status {
                     status.foreground = number.filter(|&group: &u64| group != 0);
                 }
                 b"directory" => status.directory = Some(unescaped(value)),
+                b"terminal" => status.terminal = Some(value.to_owned()),
                 _ => {}
             }
         }
@@ -80,6 +83,16 @@ impl Status {
     pub fn of(number: u64) -> Option<Status> {
         std::fs::read(format!("/processes/{number}/status")).ok().map(|text| Status::parse(&text))
     }
+}
+
+/// Whether no process but `shell` has the terminal that it is on: nothing
+/// that was started there goes on, in front or behind. Where the system does
+/// not say so, something may.
+pub fn is_alone(shell: u64) -> bool {
+    let on = |number: u64| Status::of(number).and_then(|status| status.terminal);
+    let (Some(its), Ok(all)) = (on(shell), std::fs::read_dir("/processes")) else { return false };
+    let numbers = all.flatten().filter_map(|entry| entry.file_name().to_str()?.parse().ok());
+    numbers.filter(|number| *number != shell).all(|number| on(number).as_ref() != Some(&its))
 }
 
 /// The command line `/processes/N/cmdline` holds, as one line: its
@@ -146,6 +159,7 @@ mod tests {
         let status = Status::parse(text);
         assert_eq!(status.foreground, Some(240));
         assert_eq!(status.directory.as_deref(), Some(&b"/home/alice/my notes\\old"[..]));
+        assert_eq!(status.terminal.as_deref(), Some(&b"pts/2"[..]));
         // No terminal, or a terminal with no foreground group.
         assert_eq!(Status::parse(b"name: spark\n"), Status::default());
         assert_eq!(Status::parse(b"terminal_group: 0\n").foreground, None);
@@ -177,6 +191,7 @@ mod tests {
         // process, the tab is named after what it was started as.
         assert_eq!(name(Some("  "), u64::MAX, "nukesh", b""), "nukesh");
         assert_eq!(name(None, u64::MAX, "top", b""), "top");
+        assert!(!is_alone(u64::MAX));
         assert_eq!(shown(&"x".repeat(500)).len(), LONGEST);
     }
 }

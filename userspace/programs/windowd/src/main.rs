@@ -116,6 +116,7 @@ mod tabs_protocol;
 mod taskbar_protocol;
 mod tearing;
 mod terminal;
+mod terminal_pane;
 #[cfg(feature = "test-input")]
 mod test_input;
 mod text_input;

@@ -185,8 +185,8 @@ impl Windows {
     /// screen it is on, which was `was` until now.
     fn keep_to(&mut self, index: usize, screen: &Screen, was: Rectangle<i32, Logical>) {
         let framed = &self.framed[index];
-        // An attached dialog goes where its window does.
-        if framed.attached() {
+        // One that is fastened to another goes where that does.
+        if framed.fastened() {
             return;
         }
         if framed.fills() == Fills::Nothing {

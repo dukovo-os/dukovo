@@ -10,10 +10,43 @@ was given to the shell all the same, and the ones typed after it were lost.
 
 This counts Ctrl+J as the end too.
 
+It also adds a line source (`Reedline::with_line_source`), for a program
+that has text for the line from elsewhere than the keyboard, such as from a
+socket. The source waits for input in place of the editor: for the terminal
+and for whatever else it knows of. It is told how the line stands and whether
+a text would be seen whole at the prompt, and the edits it gives are drawn in
+one paint. An editor without a source waits for the terminal alone.
+
 diff -ruN a/src/engine.rs b/src/engine.rs
 --- a/src/engine.rs
 +++ b/src/engine.rs
-@@ -1139,13 +1139,21 @@
+@@ -26,6 +26,7 @@
+             FileBackedHistory, History, HistoryCursor, HistoryItem, HistoryItemId,
+             HistoryNavigationQuery, HistorySessionId, SearchDirection, SearchQuery,
+         },
++        line_source::{LineInWait, LineSource},
+         painting::{Painter, PainterSuspendedState, PromptLines, RenderSnapshot, W},
+         prompt::{PromptEditMode, PromptHistorySearchStatus},
+         result::{ReedlineError, ReedlineErrorVariants},
+@@ -239,6 +240,9 @@
+     // Callback function that is called periodically while waiting for input.
+     // Useful for processing external events (e.g., GUI updates) during idle time.
+     idle_callback: Option<Box<dyn FnMut() + Send>>,
++
++    // Waits for input in place of the editor, and may have text for the line.
++    line_source: Option<Box<dyn LineSource>>,
+ }
+ 
+ struct BufferEditor {
+@@ -400,6 +404,7 @@
+             #[cfg(feature = "external_printer")]
+             external_printer: None,
+             idle_callback: None,
++            line_source: None,
+         }
+     }
+ 
+@@ -1139,13 +1144,21 @@
              // can be sent to the hosting application.
              fn completed(events: &[Event]) -> bool {
                  if let Some(event) = events.last() {
@@ -40,3 +73,116 @@ diff -ruN a/src/engine.rs b/src/engine.rs
                      )
                  } else {
                      false
+@@ -1155,7 +1168,16 @@
+             let mut events: Vec<Event> = vec![];
+ 
+             if !self.immediately_accept {
+-                if self.input_needs_polling() || completer_pending {
++                let polls = self.input_needs_polling() || completer_pending;
++                if self.line_source.is_some() {
++                    let timeout = polls.then_some(self.poll_interval);
++                    let edits = self.wait_at_line_source(prompt, timeout)?;
++                    if !edits.is_empty() {
++                        self.run_edit_commands(&edits);
++                        self.repaint(prompt)?;
++                        continue;
++                    }
++                } else if polls {
+                     if event::poll(self.poll_interval)? {
+                         events.push(crossterm::event::read()?);
+                     }
+@@ -1191,6 +1213,30 @@
+         }
+     }
+ 
++    /// Has the line source wait, and returns its edits.
++    fn wait_at_line_source(
++        &mut self,
++        prompt: &dyn Prompt,
++        timeout: Option<Duration>,
++    ) -> Result<Vec<EditCommand>> {
++        let (width, height) = (self.painter.screen_width(), self.painter.screen_height());
++        let mode = self.prompt_edit_mode();
++        let line = LineInWait {
++            buffer: self.editor.get_buffer(),
++            at_rest: self.editor.is_empty()
++                && self.input_mode == InputMode::Regular
++                && !self.menus.iter().any(|menu| menu.is_active()),
++            fits: &|text| {
++                let lines = PromptLines::new(prompt, mode.clone(), None, text, "", "");
++                lines.required_lines(width, false, None) < height
++            },
++        };
++        match self.line_source.as_mut() {
++            Some(source) => source.wait(&line, timeout),
++            None => Ok(Vec::new()),
++        }
++    }
++
+     /// Fold a finished completion request into the active menu, and honor the completions
+     /// owed from when the request was made.
+     ///
+@@ -2890,6 +2936,14 @@
+         self
+     }
+ 
++    /// Has `source` wait for input in place of the editor while
++    /// [`read_line`](Self::read_line) runs, so that text for the line may come
++    /// from elsewhere than the keyboard too.
++    pub fn with_line_source(mut self, source: Box<dyn LineSource>) -> Self {
++        self.line_source = Some(source);
++        self
++    }
++
+     #[cfg(feature = "external_printer")]
+     fn external_messages(external_printer: &ExternalPrinter<String>) -> Result<Vec<String>> {
+         let mut messages = Vec::new();
+diff -ruN a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -291,6 +291,9 @@
+ mod engine;
+ pub use engine::{MouseClickMode, Reedline};
+ 
++mod line_source;
++pub use line_source::{LineInWait, LineSource};
++
+ mod result;
+ pub use result::{ReedlineError, ReedlineErrorVariants, Result};
+ 
+diff -ruN a/src/line_source.rs b/src/line_source.rs
+--- a/src/line_source.rs
++++ b/src/line_source.rs
+@@ -0,0 +1,32 @@
++use crate::EditCommand;
++use std::{io::Result, time::Duration};
++
++/// The line as it stands while [`Reedline::read_line`](crate::Reedline::read_line)
++/// waits, for a [`LineSource`] to judge.
++pub struct LineInWait<'a> {
++    /// The contents of the input buffer.
++    pub buffer: &'a str,
++    /// Whether nothing was typed: the buffer is empty, no menu is open and no
++    /// search through the history runs.
++    pub at_rest: bool,
++    /// Whether the prompt with the given text after it can be seen whole in
++    /// the terminal as large as it is now.
++    pub fits: &'a dyn Fn(&str) -> bool,
++}
++
++/// A place beside the keyboard from which text may come onto the line while
++/// [`Reedline::read_line`](crate::Reedline::read_line) waits, such as a socket.
++pub trait LineSource: Send {
++    /// Waits, in place of the editor, until the terminal has something to
++    /// read, `timeout` has passed or the source has edits for the line, which
++    /// are applied and drawn in one paint. `None` waits for as long as it takes.
++    ///
++    /// Events that crossterm has read already are not seen by a wait on the
++    /// terminal's descriptor: look for them with `crossterm::event::poll`. It
++    /// does no harm to return early and with no edits.
++    fn wait(
++        &mut self,
++        line: &LineInWait<'_>,
++        timeout: Option<Duration>,
++    ) -> Result<Vec<EditCommand>>;
++}

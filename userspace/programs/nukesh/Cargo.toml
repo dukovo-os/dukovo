@@ -14,6 +14,10 @@ publish.workspace = true
 indexmap = "2"
 # The key events of the line editor, for Ctrl-X Ctrl-E (MIT).
 crossterm = { version = "0.29.0", default-features = false }
+# What a command line does, part by part (Alt+E and `explain`).
+explain = { path = "../explain" }
+# A line that an app puts at the prompt, and the messages that bring it.
+laid-line = { path = "../laid-line" }
 libc = "0.2.191"
 # The kernel's reader of ELF programs, which tells a Linux program from a
 # Dukovo one as exec does (ADR 0622).
@@ -26,6 +30,8 @@ sysapi = { path = "../sysapi" }
 toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
 
 [dev-dependencies]
+# What a terminal shows of the prompt (Apache-2.0).
+alacritty_terminal = { version = "0.25.1", default-features = false }
 # The Text editor's schema of settings.toml, held to the reader here.
 text-checks = { path = "../text/checks", features = ["testing"] }
 

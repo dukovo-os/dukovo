@@ -281,6 +281,11 @@ fn every_program_is_offered_the_same_interfaces_but_for_the_clipboard_s_watch_an
         if kind != Kind::Elevated {
             wanted.extend(["dukovo_drag_v1", "zxdg_exporter_v2"]);
         }
+        // An app alone has the system's Terminal in its window: the person's
+        // own programs start one themselves (ADR 1476).
+        if matches!(kind, Kind::App(_)) {
+            wanted.push("dukovo_terminal_panes_v1");
+        }
         // They alone may have the window of another process shown, and hang
         // one of theirs on it.
         if kind == Kind::Own {

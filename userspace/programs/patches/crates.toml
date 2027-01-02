@@ -110,7 +110,8 @@ sha256 = "61c998861be0826caf644770d2c2471af7c8167d39094dc863fa02e46de7ae73"
 license = "Apache-2.0 OR MIT"
 
 # The line editor of the shell. The patch has it keep the lines that were
-# typed ahead while a command ran, of which it lost all but the first.
+# typed ahead while a command ran, and wait for text for the line from
+# elsewhere than the keyboard too, which an app puts at the prompt (ADR 1479).
 [[crate]]
 name = "reedline"
 version = "0.52.1"

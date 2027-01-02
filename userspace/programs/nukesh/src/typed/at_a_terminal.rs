@@ -2,29 +2,36 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The line editor on a real terminal, for the checks that need one: which
-//! terminal the keys come from, and what the child of a typed line gets.
+//! terminal the keys come from, what the child of a typed line gets, and how
+//! the shell ends once its terminal is gone.
 //!
 //! A shell has a controlling terminal of its own, so each test runs
-//! [`the_shell`] in a process of its own, with the name of its part in
-//! the environment. There, a second thread is the person, or a program,
+//! [`the_shell`] or [`a_shell_whose_terminal_goes`] in a process of its own,
+//! with the name of its part in the environment. There, a second thread is the person, or a program,
 //! at the other end of the pseudo-terminal.
 
 use std::cell::RefCell;
 use std::os::fd::OwnedFd;
-use std::process::Command as Program;
+use std::os::unix::net::UnixStream;
+use std::process::{Command as Program, Output};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use laid_line::{ToShell, ToTerminal};
 use sysapi::fd;
 use sysapi::terminal::{self, Pty, WindowSize};
 
 use super::*;
 use crate::editor::{Editor, Input};
+use crate::laid::Lines;
 use crate::parse::Parser;
 
 /// Which part [`the_shell`] plays.
 const PART: &str = "NUKESH_TEST_PART";
+
+/// The history file of [`a_shell_whose_terminal_goes`].
+const KEPT: &str = "NUKESH_TEST_KEPT";
 
 /// The line that is typed.
 const TYPED: &str = "actions call a";
@@ -32,18 +39,33 @@ const TYPED: &str = "actions call a";
 /// The prompt it is typed at.
 const PROMPT: &str = "ready> ";
 
-/// Has [`the_shell`] play `part` in a process of its own.
-fn play(part: &str) {
-    let shell = Program::new(std::env::current_exe().unwrap())
-        .args(["--exact", "typed::at_a_terminal::the_shell", "--ignored", "--nocapture"])
+/// Has the test `shell` of this module play `part` in a process of its own.
+fn played(shell: &str, part: &str) -> Output {
+    Program::new(std::env::current_exe().unwrap())
+        .args(["--exact", &format!("typed::at_a_terminal::{shell}"), "--ignored", "--nocapture"])
         .env(PART, part)
+        .env(KEPT, kept())
         .env("TERM", "xterm")
         .output()
-        .unwrap();
-    let said = String::from_utf8_lossy(&shell.stdout);
-    let errors = String::from_utf8_lossy(&shell.stderr);
-    let passed = shell.status.success() && said.contains("1 passed");
-    assert!(passed, "{part}: {}: {said}{errors}", shell.status);
+        .unwrap()
+}
+
+/// What `shell` said, to tell why it failed.
+fn said(shell: &Output) -> String {
+    let [said, errors] = [&shell.stdout, &shell.stderr].map(|text| String::from_utf8_lossy(text));
+    format!("{}: {said}{errors}", shell.status)
+}
+
+/// Has the test `shell` play `part`, which is to pass.
+fn passes(shell: &str, part: &str) {
+    let shell = played(shell, part);
+    let said = said(&shell);
+    assert!(shell.status.success() && said.contains("1 passed"), "{part}: {said}");
+}
+
+/// Has [`the_shell`] play `part`.
+fn play(part: &str) {
+    passes("the_shell", part);
 }
 
 #[test]
@@ -74,6 +96,39 @@ fn a_typed_line_whose_input_output_or_errors_exec_sent_elsewhere_is_not_held() {
 #[test]
 fn lines_typed_while_a_command_runs_are_read_one_after_the_other() {
     play("ahead");
+}
+
+#[test]
+fn a_line_that_an_app_put_there_is_not_typed_whatever_the_person_makes_of_it() {
+    for part in ["laid", "laid and changed", "laid and emptied and typed"] {
+        play(part);
+    }
+}
+
+#[test]
+fn a_terminal_that_goes_with_no_signal_ends_the_shell_as_a_hang_up_does() {
+    let kept = kept();
+    let _ = std::fs::remove_file(&kept);
+    for part in ["alone", "beside an app"] {
+        let shell = played("a_shell_whose_terminal_goes", part);
+        assert_eq!(shell.status.code(), Some(128 + libc::SIGHUP), "{part}: {}", said(&shell));
+        let history = std::fs::read_to_string(&kept).unwrap();
+        assert!(history.ends_with("echo kept\n"), "{part}: {history}");
+        std::fs::remove_file(&kept).unwrap();
+    }
+}
+
+#[test]
+fn where_hang_ups_are_ignored_the_input_ends_with_the_terminal() {
+    for part in ["alone, ignoring", "beside an app, ignoring", "beside an app, own, ignoring"] {
+        passes("a_shell_whose_terminal_goes", part);
+    }
+}
+
+/// Where [`a_shell_whose_terminal_goes`] is to keep its history: it has a
+/// process number of its own, and is given the path in the environment.
+fn kept() -> PathBuf {
+    std::env::temp_dir().join(format!("nukesh-gone-{}", std::process::id()))
 }
 
 /// A pseudo-terminal of a usual size.
@@ -174,6 +229,49 @@ fn read_ahead(editor: &mut Editor, own: &OwnedFd, harness: i32) -> [Input; 2] {
     })
 }
 
+/// Reads a line that the other end of `terminal` puts at the prompt and the
+/// person runs, after the changes that `part` names.
+fn read_laid(editor: &mut Editor, own: &OwnedFd, terminal: UnixStream, part: &str) -> Input {
+    let (put, keys) = match part {
+        "laid" => (TYPED, "\r".to_owned()),
+        "laid and changed" => ("actions call b", "\x7fa\r".to_owned()),
+        _ => (TYPED, format!("{}{TYPED}\r", "\x7f".repeat(TYPED.len()))),
+    };
+    let read = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut terminal = terminal;
+            let mut seen = Vec::new();
+            let mut said = [0; 64];
+            // The prompt waits, and then the line is there.
+            let lay = ToShell::Lay { number: 1, prompt: 1, text: put.into(), from: "Fern".into() };
+            for (message, answer) in [
+                (None, ToTerminal::Waits { prompt: 1 }),
+                (Some(lay), ToTerminal::Laid { number: 1 }),
+            ] {
+                if let Some(message) = message {
+                    terminal.write_all(&laid_line::encode(&message)).unwrap();
+                }
+                while !sysapi::poll::wait_readable(&terminal, Duration::ZERO).unwrap() {
+                    take_in(own, own, &mut seen);
+                }
+                let count = terminal.read(&mut said).unwrap();
+                assert_eq!(said[..count], laid_line::encode(&answer));
+            }
+            for key in keys.bytes() {
+                seen.clear();
+                fd::write(own, &[key]).unwrap();
+                while !read.load(Ordering::SeqCst) && !seen.ends_with(b"\x1b[?25h") {
+                    take_in(own, own, &mut seen);
+                }
+            }
+        });
+        let input = editor.read_command();
+        read.store(true, Ordering::SeqCst);
+        input
+    })
+}
+
 /// The hold of the line `text` that the person typed, as `shell` runs it.
 fn held_for(shell: &mut Shell, text: &str) -> Option<Hold> {
     let complete = Parser::new(text, "test".into(), 1, shell.parse_options())
@@ -252,13 +350,23 @@ fn the_shell() {
     }
 
     let shell = Rc::new(RefCell::new(shell));
-    let mut editor = Editor::new(shell.clone());
+    let (terminal, connection) = UnixStream::pair().unwrap();
+    connection.set_nonblocking(true).unwrap();
+    let lines = part.starts_with("laid").then(|| Lines::over(connection));
+    let mut editor = Editor::new(shell.clone(), lines);
     let keys = editor.keys();
     if part == "ahead" {
         let [one, two] = read_ahead(&mut editor, &own.master, harness[2]);
         give_back(harness, own);
         assert!(matches!(one, Input::Command(line) if line == "one"));
         assert!(matches!(two, Input::Command(line) if line == "two"));
+        return;
+    }
+    if part.starts_with("laid") {
+        let input = read_laid(&mut editor, &own.master, terminal, &part);
+        give_back(harness, own);
+        assert!(matches!(input, Input::Command(line) if line == TYPED));
+        assert!(!editor.typed());
         return;
     }
     let read = AtomicBool::new(false);
@@ -281,4 +389,68 @@ fn the_shell() {
     let typed = part == "own terminal" || part.contains("elsewhere");
     assert_eq!(editor.typed(), typed, "typed");
     assert_eq!(held, part == "own terminal" || part == "began at another", "held");
+}
+
+/// Its terminal goes while it waits for a key. That terminal controls no
+/// session but in the parts with one of its "own", so no signal tells of it.
+/// Only a shell that ignores hang-ups comes to the end of this.
+#[test]
+#[ignore = "the tests above run it, each in a process of its own"]
+fn a_shell_whose_terminal_goes() {
+    let part = std::env::var(PART).unwrap();
+    let Pty { master, terminal, .. } = pty();
+    sysapi::process::new_session().unwrap();
+    if part.contains("own") {
+        terminal::take_control(&terminal).unwrap();
+    }
+    let harness = [0, 1, 2].map(|number| sys::dup_high(number).unwrap());
+    let terminal = sysapi::numbered::keep(terminal);
+    for number in 0..3 {
+        sys::dup2(terminal, number).unwrap();
+    }
+    sys::close(terminal);
+    let mut shell = Shell::new("test", false);
+    shell.interactive = true;
+    shell.set_var("PS1", PROMPT);
+    shell.set_var("HISTFILE", &std::env::var(KEPT).unwrap());
+    shell.install_signals();
+    if part.contains("ignoring") {
+        run(&mut shell, "trap '' HUP");
+    }
+    crate::interactive::take_terminal_control(&mut shell);
+    shell.history.on = true;
+    shell.add_history("echo kept");
+
+    let (_app, connection) = UnixStream::pair().unwrap();
+    connection.set_nonblocking(true).unwrap();
+    let lines = part.starts_with("beside an app").then(|| Lines::over(connection));
+    let mut editor = Editor::new(Rc::new(RefCell::new(shell)), lines);
+    let ended = AtomicBool::new(false);
+    let input = std::thread::scope(|scope| {
+        let ended = &ended;
+        scope.spawn(move || {
+            let until = Instant::now() + Duration::from_secs(20);
+            let mut seen = Vec::new();
+            while !seen.windows(PROMPT.len()).any(|text| text == PROMPT.as_bytes()) {
+                take_in(&master, &master, &mut seen);
+            }
+            // The editor comes to its wait.
+            std::thread::sleep(Duration::from_millis(200));
+            drop(master);
+            while !ended.load(Ordering::SeqCst) {
+                if Instant::now() > until {
+                    give_up(harness[2], "the shell goes on with no terminal");
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        let input = editor.read_command();
+        ended.store(true, Ordering::SeqCst);
+        input
+    });
+    for (number, harness) in harness.into_iter().enumerate() {
+        sys::dup2(harness, i32::try_from(number).unwrap()).unwrap();
+    }
+    assert!(matches!(input, Input::Eof));
+    assert!(part.contains("ignoring"));
 }

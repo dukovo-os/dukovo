@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 
 use crate::editor::{Editor, Input};
 use crate::history::Expanded;
+use crate::laid::Lines;
 use crate::parse::Parser;
 use crate::shell::{Flow, Shell};
 use crate::vars::Value;
@@ -107,12 +108,13 @@ fn eof_limit(shell: &Shell) -> u32 {
 }
 
 /// Runs the interactive shell until it exits; the status it exits with.
-pub fn run(shell: Shell) -> i32 {
+/// `lines` may put some at its prompt.
+pub fn run(shell: Shell, lines: Option<Lines>) -> i32 {
     let shell = Rc::new(RefCell::new(shell));
     shell.borrow_mut().load_history();
     crate::desktop::at_sign_in(&mut shell.borrow_mut());
     crate::folders::resume(&mut shell.borrow_mut());
-    let mut editor = Editor::new(shell.clone());
+    let mut editor = Editor::new(shell.clone(), lines);
     let mut eofs = 0;
     let mut line_number = 1;
     loop {
@@ -250,7 +252,7 @@ fn after_command(shell: &mut Shell, text: &str, folder: &str, started: std::time
     if command.trim().is_empty()
         || command.starts_with(' ')
         || !shell.history.on
-        || (shell.settings.skip_secrets && crate::explain::holds_secret(command))
+        || (shell.settings.skip_secrets && ::explain::holds_secret(command))
     {
         return;
     }
@@ -395,8 +397,8 @@ fn run_line(shell: &mut Shell, line: &str, first_line: u32, typed: bool) -> Opti
 }
 
 /// Leaves the shell: the EXIT trap, a login shell's logout file, the
-/// history file, hanging up the jobs with `huponexit`, and the terminal
-/// given back.
+/// history file, hanging up the jobs with `huponexit`, the end of the git
+/// runs behind the prompts, and the terminal given back.
 fn exit(shell: &mut Shell, code: i32) -> i32 {
     let code = shell.run_exit_trap(code);
     if shell.login
@@ -411,6 +413,7 @@ fn exit(shell: &mut Shell, code: i32) -> i32 {
     if shell.login && shell.shopt("huponexit") {
         shell.hang_up_jobs();
     }
+    crate::git::end_behind();
     release_terminal(shell);
     code
 }

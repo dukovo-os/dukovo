@@ -43,6 +43,7 @@ use wayland_protocols::wp::viewporter::client::wp_viewport;
 use wayland_protocols::xdg::shell::client::xdg_surface;
 use window_protocols::client::SurfaceAcks;
 
+use super::terminal_pane::Made;
 use super::{begin_read, dispatching, gone};
 use crate::ledger::{Choice, Ledger, MOST, Shape, pick};
 use crate::present::{Canvas, Commit, Held, LARGEST, Presenter};
@@ -57,6 +58,7 @@ pub(super) struct Surfaces {
     pub(super) viewport: Option<wp_viewport::WpViewport>,
     pub(super) acks: Arc<Mutex<Acks>>,
     pub(super) turn: Turn,
+    pub(super) panes: Made,
 }
 
 impl Surfaces {
@@ -796,6 +798,7 @@ fn finish(
     if let Some(presentation) = presentation {
         presentation.feedback(&surfaces.surface, handle, (window, commit.number));
     }
+    surfaces.panes.place(commit.panes);
     surfaces.surface.commit();
 }
 

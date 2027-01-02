@@ -63,12 +63,14 @@ pub mod present;
 pub mod shell;
 mod stale;
 mod tabs;
+pub mod terminal_pane;
 pub mod text_input;
 #[cfg(any(target_os = "radix", feature = "wayland"))]
 pub mod wayland;
 
 use std::collections::VecDeque;
 use std::fmt;
+use std::fs::File;
 use std::io;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
@@ -861,6 +863,14 @@ pub enum Event {
         /// What is told of it.
         told: capture::Told,
     },
+    /// What the window server told of a pane that the app opened
+    /// ([`Platform::open_pane`]).
+    Pane {
+        /// The number the app gave it.
+        pane: u32,
+        /// What is told of it.
+        told: terminal_pane::Told,
+    },
     /// What came of a color that the person was to point at
     /// ([`Platform::pick_color`]).
     ColorPicked {
@@ -1147,6 +1157,61 @@ pub trait Platform {
     ) -> Result<Arc<dyn capture::Link>, PlatformError> {
         let _ = (id, wants);
         Err(PlatformError::Lacks("captures of the screen"))
+    }
+
+    /// Whether the window server shows the system's Terminal in a place of an
+    /// app's window.
+    fn shows_terminals(&self) -> bool {
+        false
+    }
+
+    /// Asks for a Terminal in the pane `pane` of `window`, in the folder that
+    /// is open as `open` and whose path is `folder`, after the last thing the
+    /// person did in the app. The path is absolute and of no more than
+    /// [`terminal_pane::FOLDER_MOST`] bytes, and an app has no more than
+    /// [`terminal_pane::PANES_MOST`] panes: the window server ends the
+    /// connection of one that goes past that. What comes of it arrives as
+    /// [`Event::Pane`], on the connection that it was asked on. The pane shows
+    /// where the window's frames say ([`present::Commit::panes`]), and stays
+    /// one of `window`'s until it is let go.
+    ///
+    /// # Errors
+    ///
+    /// When the window server has no panes, the window is gone, or a text is
+    /// none that it takes.
+    fn open_pane(
+        &mut self,
+        pane: u32,
+        window: WindowId,
+        folder: &str,
+        open: &File,
+    ) -> Result<Arc<dyn terminal_pane::Link>, PlatformError> {
+        let _ = (pane, window, folder, open);
+        Err(PlatformError::Lacks("panes of Terminal"))
+    }
+
+    /// Asks for `line` at the prompt of the pane `pane`, after the last thing
+    /// the person did in the app. What became of it is told by `number`. A
+    /// line has from 1 to [`terminal_pane::LINE_MOST`] bytes and no zero byte.
+    ///
+    /// # Errors
+    ///
+    /// When there is no such pane, or the line is none that the window server
+    /// takes.
+    fn line_in_pane(&mut self, pane: u32, number: u32, line: &str) -> Result<(), PlatformError> {
+        let _ = (pane, number, line);
+        Err(PlatformError::Lacks("panes of Terminal"))
+    }
+
+    /// Asks, after the last thing the person did in the app, for the Terminal
+    /// of `pane` back that they gave a window of its own.
+    ///
+    /// # Errors
+    ///
+    /// When there is no such pane.
+    fn take_pane_back(&mut self, pane: u32) -> Result<(), PlatformError> {
+        let _ = pane;
+        Err(PlatformError::Lacks("panes of Terminal"))
     }
 
     /// Whether the window server lets the person point at a color of the

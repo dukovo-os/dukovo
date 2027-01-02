@@ -29,7 +29,7 @@ use crate::cards::{Answer, Button, Cards, Id, Owner, Part, Place, Sheet, Tile, T
 use crate::copies::Of;
 use crate::look::Dress;
 use crate::scene::Live;
-use crate::scene::leave_out::{For, leaves};
+use crate::scene::leave_out::{For, leaves, leaves_for};
 use crate::shell_protocol::belongs::{Belongs, Owners};
 use crate::windows::Windows;
 
@@ -97,9 +97,13 @@ pub struct Picker {
     sheet: Sheet,
 }
 
-/// What there is of `windows` for an app that wants `kinds`, and whether any
-/// window is not among it as no picture for others has it.
-fn offered(windows: &Windows, owners: &Owners, kinds: &[Kind]) -> (Vec<(Offered, Tile)>, bool) {
+/// What there is of `windows` for the app `app` that wants `kinds`, and
+/// whether any window is not among it as no picture of that app's has it.
+fn offered(
+    windows: &Windows,
+    owners: &Owners,
+    (app, kinds): (&str, &[Kind]),
+) -> (Vec<(Offered, Tile)>, bool) {
     let mut all = Vec::new();
     let mut add = |offered, name: String, says: String| {
         all.push((offered, Tile { name, says, off: None }));
@@ -117,7 +121,7 @@ fn offered(windows: &Windows, owners: &Owners, kinds: &[Kind]) -> (Vec<(Offered,
         let (kept, shows): (Vec<_>, Vec<_>) = windows
             .by_use()
             .into_iter()
-            .partition(|framed| leaves(windows, &framed.window, For::Others));
+            .partition(|framed| leaves_for(windows, &framed.window, app));
         hidden = !kept.is_empty();
         for framed in shows.into_iter().take(WINDOWS_MOST) {
             let title = framed.title();
@@ -198,7 +202,7 @@ impl Picker {
         (picking, name): (Picking<'_>, &str),
     ) -> Picker {
         let Picking { object, bundle, asks, .. } = picking;
-        let (all, hidden) = offered(windows, owners, &asks.sources);
+        let (all, hidden) = offered(windows, owners, (bundle, &asks.sources));
         let (offered, tiles) = all.into_iter().unzip();
         let mut sheet = sheet((name, bundle), (&asks.sources, asks.how), tiles);
         if hidden {

@@ -91,8 +91,10 @@ impl Shell {
     /// Shows `window` on its own desktop, out of the minimized ones and
     /// over the others, with the keyboard, as a choice from the list of
     /// windows does. A window with a modal dialog has that take the
-    /// keyboard.
+    /// keyboard, and one with another program's in a place of it the one of
+    /// the two that the person worked in last.
     pub fn go_to(&mut self, window: &Window) {
+        let window = &self.windows.comes_back_to(window);
         let Some(framed) = self.windows.framed(window) else { return };
         let (screen, desk) = (framed.screen().to_owned(), framed.desk());
         // A switch between the windows has come to this one.

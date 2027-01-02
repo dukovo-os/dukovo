@@ -26,6 +26,7 @@
 //! and the newest frame's pixels are lent beside it to bring them up to
 //! date from ([`Canvas::last`]).
 
+use crate::terminal_pane::Placed;
 use crate::{Event, Interest, PlatformError, Rect, Stale, Wait, Waker, WindowId};
 
 /// The bytes of a pixel: premultiplied BGRA in native-endian words
@@ -114,6 +115,9 @@ pub struct Commit<'a> {
     /// Whether every pixel of the frame is known to be opaque, so that
     /// the window server copies it and draws nothing under it.
     pub covers: bool,
+    /// The panes that are in another place from this frame on
+    /// ([`Platform::open_pane`](crate::Platform::open_pane)).
+    pub panes: &'a [Placed],
 }
 
 /// The buffers a window holds, as its tests and its frame timeline count

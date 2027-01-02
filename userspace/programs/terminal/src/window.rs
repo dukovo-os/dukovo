@@ -153,6 +153,8 @@ pub struct Window {
     pointer: Pointer,
     /// What the person is told of the clipboard's text before it is pasted.
     notice: Option<Notice>,
+    /// Whether it lies in a place of an app's window.
+    in_pane: bool,
 }
 
 /// The screen of a tab in a window that no window server has given a
@@ -191,7 +193,24 @@ impl Window {
             scrolled: (0, 0),
             pointer: Pointer::default(),
             notice: None,
+            in_pane: false,
         }
+    }
+
+    /// Has the window lie in the place of an app's window that the terminal
+    /// was started for, once it shows, or in none any more.
+    pub fn lies_in_pane(&mut self, lies: bool) {
+        self.in_pane = lies;
+    }
+
+    /// Whether it lies in a place of an app's window.
+    pub fn in_pane(&self) -> bool {
+        self.in_pane
+    }
+
+    /// Whether nothing is lost if the window closes.
+    pub fn is_idle(&self) -> bool {
+        self.tabs.iter().all(Tab::is_idle)
     }
 
     /// The number the window is known by.
@@ -259,7 +278,12 @@ impl Window {
         let bar = registry.as_ref().zip(told.title_bars).and_then(|(registry, global)| {
             TitleBar::of(&backend, registry, global, &toplevel.id()).ok()
         });
-        if let Some((registry, global)) = registry.as_ref().zip(told.names) {
+        // Where a pane lies is the app's to say.
+        let names = told.names.filter(|_| !self.in_pane);
+        if let Some(pane) = desktop.pane.as_ref().filter(|_| self.in_pane) {
+            let _ = pane.take(&toplevel.id());
+        }
+        if let Some((registry, global)) = registry.as_ref().zip(names) {
             let name = format!("window-{}", self.number);
             let _ = client::name_window(&backend, registry, global, &toplevel.id(), &name);
         }
@@ -296,6 +320,7 @@ impl Window {
     /// keeps its tabs and its size.
     pub fn hide(&mut self) {
         self.shown = None;
+        self.in_pane = false;
         self.pixels = Pixels::default();
         self.pointer = Pointer::default();
         self.active = false;
@@ -648,6 +673,7 @@ impl Window {
     /// is in front.
     pub fn pasted(&mut self, child: Pid, text: &str) {
         let Some(at) = self.tabs.iter().position(|tab| tab.child() == child) else { return };
+        self.tabs[at].is_given_text();
         let bracketed = self.tabs[at].mode().contains(TermMode::BRACKETED_PASTE);
         let bytes = paste::bytes(text, bracketed);
         if at == self.front {
@@ -657,12 +683,13 @@ impl Window {
         }
     }
 
-    /// Shows `notice`, for a paste in the tab whose program is the process
-    /// `child`, if that is still the one in front.
+    /// Shows `notice` in the tab whose program is the process `child`, if that
+    /// is still the one in front.
     pub fn tells(&mut self, child: Pid, mut notice: Notice) {
         if self.tabs[self.front].child() == child {
             let screen = self.tabs[self.front].screen();
-            // What is pasted shows at the cursor, which is not to be covered.
+            // What is typed or pasted shows at the cursor, which is not to be
+            // covered.
             let line = usize::try_from(screen.grid().cursor.point.line.0).unwrap_or(0);
             notice.above = line >= screen.screen_lines() / 2;
             self.notice = Some(notice);
@@ -680,8 +707,8 @@ impl Window {
         paste
     }
 
-    /// Puts away what the person is told before a paste. Whether anything
-    /// was there.
+    /// Puts away what the person is told over the screen. Whether anything was
+    /// there.
     pub fn puts_away(&mut self) -> bool {
         let there = self.notice.take().is_some();
         self.stale.all |= there;

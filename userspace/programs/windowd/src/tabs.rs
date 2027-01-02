@@ -12,6 +12,7 @@
 
 use smithay::desktop::Window;
 use smithay::utils::{Logical, Point};
+use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::shell::xdg::ToplevelSurface;
 use window_frame::Bar;
 
@@ -150,8 +151,13 @@ impl Shell {
 
     /// Asks the programs of all windows of the frame `window` is in to close
     /// them, those behind first: the one the person sees asks them last, and
-    /// so in front.
+    /// so in front. One that lies in a place of another's shows there no
+    /// more, and its program is not asked: what runs in it goes on.
     pub fn close_frame(&mut self, window: &Window) {
+        if let Some(of) = self.windows.close_pane(window) {
+            self.focus(Some(&of));
+            return self.went_to(&of);
+        }
         let front = self.windows.front_tab(window).clone();
         let behind = self.windows.tabs_of(window).iter().filter(|tab| **tab != front);
         let all: Vec<Window> = behind.cloned().chain([front.clone()]).collect();
@@ -201,7 +207,11 @@ impl Shell {
                     self.join_shown(window, &of);
                 }
             }
-            match tabs_protocol::take_ask(window) {
+            let ask = tabs_protocol::take_ask(window);
+            // While the person works in a place of a window of its, a program
+            // has no other tab show there, as it does not put that window away.
+            let stays = window.wl_surface().is_some_and(|its| self.works_in_pane_of(&its));
+            match ask.filter(|ask| !stays || *ask == Ask::MoveOut) {
                 Some(Ask::Turn(by)) => self.turn_tabs(window, by),
                 Some(Ask::MoveOut) => self.move_tab_out(window, None),
                 Some(Ask::MergeAll) => self.merge_tabs(window),

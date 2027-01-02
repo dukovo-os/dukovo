@@ -59,6 +59,7 @@ mod outlines;
 mod paced;
 mod pads;
 mod panels;
+mod panes;
 mod permissions;
 mod picking;
 mod pointers;
@@ -92,6 +93,7 @@ mod suspended;
 mod tab_bar;
 mod tabs;
 mod taskbar;
+mod terminal_pane;
 #[cfg(feature = "test-input")]
 mod test_input;
 // The test driver is used only by the tests of the test input, which a

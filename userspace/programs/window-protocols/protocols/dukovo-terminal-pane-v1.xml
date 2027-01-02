@@ -1,0 +1,202 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+<protocol name="dukovo_terminal_pane_v1">
+  <copyright>
+    Copyright 2026 The Dukovo contributors.
+
+    Licensed under the Apache License, Version 2.0, or the MIT license,
+    at your option.
+  </copyright>
+
+  <description summary="the system's Terminal in a place of an app's window">
+    An app that works with a folder names a place in its window, and the
+    window server lays the system's own Terminal into it. The Terminal is
+    the person's: the system starts it outside the app's sandbox, and the
+    window server draws its title bar and its edge.
+
+    The app says where, and may put a line at the shell's prompt, which
+    the person runs or does not. It is not told what shows there, what is
+    typed there, which commands run or how they end, nor what the
+    Terminal's tabs are called. Nothing that it asks for gives the
+    Terminal the keyboard or takes it away: only the person does that.
+
+    What opens a Terminal, puts a line at its prompt or brings it back
+    from a window of its own answers something the person did: a request
+    names the serial of a key or button event that the app was sent in the
+    last second, which is good for one request. The serial 0 names what
+    reached the app as no such event, and is good for one request too: their
+    yes to the permission a few seconds ago, or an act of their screen
+    reader's in the app in the last second.
+
+    An app has at most 16 Terminals in its windows at a time, over all its
+    programs, and one that starts.
+  </description>
+
+  <interface name="dukovo_terminal_panes_v1" version="1">
+    <description summary="makes the panes of an app's windows">
+      The global a program binds to have a Terminal in its windows. It
+      needs the permission terminal: dukovo_permissions_v1 asks the person
+      for it and says where it stands, and no request here asks. The program
+      keeps its object of that for as long as it has panes.
+    </description>
+
+    <enum name="error">
+      <entry name="too_many" value="0"
+             summary="the program has more than 16 panes"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the object">
+        The panes that it made go on.
+      </description>
+    </request>
+
+    <request name="pane">
+      <description summary="make a pane of a window">
+        The pane is of the window whose own surface this is, and stays of
+        it. An app makes one for each folder whose Terminal is to go on
+        while another shows. It is closed until it is opened.
+      </description>
+      <arg name="id" type="new_id" interface="dukovo_terminal_pane_v1"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+    </request>
+  </interface>
+
+  <interface name="dukovo_terminal_pane_v1" version="1">
+    <description summary="one Terminal in a window of an app">
+      At most one pane of a window shows at a time: the one whose place
+      was named last.
+    </description>
+
+    <enum name="error">
+      <entry name="bad_text" value="0"
+             summary="a folder or a line is empty, too long or not UTF-8"/>
+      <entry name="bad_place" value="1"
+             summary="a place has a width or a height below zero"/>
+    </enum>
+
+    <enum name="state">
+      <description summary="what there is of the Terminal">
+        A program reads a number it does not know as failed.
+      </description>
+      <entry name="closed" value="0"
+             summary="there is none, or it ended"/>
+      <entry name="opening" value="1"
+             summary="it starts"/>
+      <entry name="shown" value="2"
+             summary="it shows in its place"/>
+      <entry name="put_away" value="3"
+             summary="it goes on and does not show, as its place is too small or none"/>
+      <entry name="own_window" value="4"
+             summary="the person gave it a window of its own"/>
+      <entry name="not_now" value="5"
+             summary="nothing the person did led to this, another one starts, or the app has the most"/>
+      <entry name="not_allowed" value="6"
+             summary="the app has not the permission"/>
+      <entry name="no_folder" value="7"
+             summary="the folder is not one that a Terminal opens in"/>
+      <entry name="failed" value="8"
+             summary="the system could not start it"/>
+    </enum>
+
+    <enum name="answer">
+      <description summary="what became of a line">
+        A program reads a number it does not know as not now.
+      </description>
+      <entry name="there" value="0"
+             summary="it is at the prompt, and Enter runs it"/>
+      <entry name="busy" value="1"
+             summary="a command runs, or the person types"/>
+      <entry name="not_this_line" value="2"
+             summary="the shell does not take this line"/>
+      <entry name="not_this_shell" value="3"
+             summary="what runs in the tab takes no lines"/>
+      <entry name="not_now" value="4"
+             summary="nothing the person did led to this, or none shows whole on the screens"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="let go of the Terminal">
+        One in which something runs goes on in a window of its own. Any
+        other ends.
+      </description>
+    </request>
+
+    <request name="open">
+      <description summary="open a Terminal in a folder">
+        Starts a Terminal of the person's whose shell is in this folder.
+        The folder is given by its path, absolute and at most 1024 bytes
+        long, and by a descriptor of the folder itself: a Terminal opens
+        only where both are the same folder, and where no part of the path
+        is a link or has a character that is not seen. What came of it is
+        the event state, and a pane that has a Terminal keeps it.
+      </description>
+      <arg name="folder" type="string"/>
+      <arg name="directory" type="fd"/>
+      <arg name="serial" type="uint" summary="of a key or button event, or 0"/>
+    </request>
+
+    <request name="place">
+      <description summary="say where in the window it shows">
+        From the corner of the window's geometry, in its surface's own
+        coordinates. The place counts from the next commit of the window's
+        surface on, so that what the app draws around it goes with it. What
+        of the place is outside the window's content is left out, and where
+        less than 320 by 120 is left the Terminal is put away. A place of
+        0 by 0 puts it away too.
+      </description>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </request>
+
+    <request name="line">
+      <description summary="put a line at the shell's prompt">
+        The line, at most 1024 bytes, is shown at the prompt of the tab in
+        front with the app's name, and nothing runs. What came of it is the
+        event answer, one for each request. One line is under way at a time,
+        and another is told that it is busy.
+      </description>
+      <arg name="number" type="uint" summary="the app's own, for the answer"/>
+      <arg name="text" type="string"/>
+      <arg name="serial" type="uint" summary="of a key or button event, or 0"/>
+    </request>
+
+    <request name="take_back">
+      <description summary="bring it back from a window of its own"/>
+      <arg name="serial" type="uint" summary="of a key or button event, or 0"/>
+    </request>
+
+    <event name="state">
+      <description summary="what there is of the Terminal now"/>
+      <arg name="state" type="uint" enum="state"/>
+    </event>
+
+    <event name="answer">
+      <description summary="what became of a line"/>
+      <arg name="number" type="uint" summary="the line's"/>
+      <arg name="answer" type="uint" enum="answer"/>
+    </event>
+
+    <event name="command_ended">
+      <description summary="a command ended">
+        The app may look again at what it shows of the folder. Which command
+        it was and how it ended is not said, and several that end within a
+        second may be one event.
+      </description>
+    </event>
+
+    <event name="closed_by_person">
+      <description summary="the person put it away">
+        By a key or by a button of its title bar. What runs in it goes on,
+        and the app gives the room it had to something else. It does not show
+        again until the app has named a place of 0 by 0, which says that it
+        heard of this, and then another.
+      </description>
+    </event>
+  </interface>
+</protocol>

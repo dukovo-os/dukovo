@@ -61,7 +61,7 @@ impl Windows {
     fn rank(&self, window: &Window) -> Rank {
         let screen = self.framed(window).map_or("", |framed| &framed.screen);
         let covers = self.covers(screen);
-        match (self.kept_above(window), covers) {
+        match (self.kept_above(window) && !self.yields_to_pane(window), covers) {
             (false, Some(full)) if self.with_parents(window).any(|of| *of == full) => Rank::Covers,
             (false, _) => Rank::Plain,
             (true, Some(full)) if self.last_worked_in(&full) > self.last_worked_in(window) => {
@@ -89,9 +89,12 @@ impl Windows {
 
     /// The window the keyboard goes to when its window goes: the one in
     /// front that is not kept on top, which never takes it by itself, or
-    /// else the one in front.
+    /// else the one in front. Of one that lies in a place of an app's window
+    /// it is that window, as nobody went into the place.
     pub fn next_for_keys(&self) -> Option<Window> {
         let ordinary = self.space.elements().rev().find(|window| !self.kept_above(window));
-        ordinary.cloned().or_else(|| self.front())
+        let next = ordinary.cloned().or_else(|| self.front())?;
+        let holder = self.pane_of(&next).and_then(|pane| self.parent(pane)).cloned();
+        Some(holder.unwrap_or(next))
     }
 }

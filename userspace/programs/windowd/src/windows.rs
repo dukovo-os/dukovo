@@ -34,11 +34,13 @@ mod groups;
 mod icons;
 mod known;
 pub mod layouts;
+mod panes;
 mod shape;
 mod stack;
 mod stuck;
 pub mod tabs;
 pub use known::{Known, PutBack};
+pub use panes::are_of_one_app;
 pub mod resize;
 mod told;
 mod unseen;
@@ -410,8 +412,11 @@ pub struct Framed {
     used: u64,
     /// Whether it was given the keyboard.
     had_keys: bool,
-    /// The window this one is a dialog of ([`dialogs`]).
+    /// The window this one is a dialog of ([`dialogs`]), or lies in a place
+    /// of.
     parent: Option<Window>,
+    /// Where in the window `parent` it lies, if it does ([`panes`]).
+    pane: Option<panes::Pane>,
     /// Whether its program does not answer ([`crate::answers`]): its title
     /// says so, and its content is dimmed.
     stuck: bool,
@@ -640,7 +645,7 @@ impl Framed {
     /// xdg-shell has no other way to ask. Nothing is sent when the
     /// program was asked for that size already.
     fn keep_within_limits(&self) {
-        if self.resize.is_some() || !matches!(self.fills(), Fills::Nothing) {
+        if self.resize.is_some() || self.in_pane() || !matches!(self.fills(), Fills::Nothing) {
             return;
         }
         let Some(toplevel) = self.window.toplevel() else { return };
@@ -756,6 +761,10 @@ impl Framed {
     /// window now.
     fn laid(&self, theme: &Theme, shape: Shape) -> Layout {
         let row = self.tabs.as_ref().map(tabs::Bar::row);
+        if let Some(size) = self.size_in_pane(theme) {
+            // The frame is as large as the place, whatever its program drew.
+            return Layout::of(theme, (size.w, size.h), Shape::Pane, Bar::Full, None);
+        }
         Windows::layout_of(theme, &self.window, shape).with_tabs(theme, row)
     }
 
@@ -1123,6 +1132,7 @@ impl Windows {
             }
             self.put(index);
         }
+        self.settle_every_pane();
     }
 
     /// `window` with its frame.
@@ -1284,8 +1294,9 @@ impl Windows {
     /// Whether `window` shows: it is not minimized nor behind another tab,
     /// and on a desktop that shows.
     pub fn showing(&self, window: &Window) -> bool {
-        self.framed(window)
-            .is_some_and(|framed| !framed.minimized && !framed.behind && self.on_shown_desk(framed))
+        let held = |framed: &Framed| framed.minimized || framed.behind;
+        self.framed(window).is_some_and(|framed| !held(framed) && self.on_shown_desk(framed))
+            && !self.is_put_away(window)
     }
 
     /// The window last used of those that show on the screen named
@@ -1912,9 +1923,9 @@ impl Windows {
     fn put(&mut self, index: usize) {
         self.lay(index);
         let window = self.framed[index].window.clone();
-        for dialog in self.attached_to(&window) {
-            self.framed[dialog].at = self.attached_at(dialog);
-            self.put(dialog);
+        for fastened in self.fastened_to(&window) {
+            self.framed[fastened].at = self.fastened_at(fastened);
+            self.put(fastened);
         }
     }
 
@@ -2005,7 +2016,7 @@ impl Windows {
         let work = self.work_of(&screen);
         let at = match shape {
             // An attached dialog is placed once it is in the list.
-            Shape::Maximized | Shape::Attached => work.loc,
+            Shape::Maximized | Shape::Attached | Shape::Pane => work.loc,
             Shape::Full => screen.1.loc,
             Shape::Normal => {
                 let before =
@@ -2064,6 +2075,7 @@ impl Windows {
             used: 0,
             had_keys: false,
             parent,
+            pane: None,
             veil: Id::new(),
             stuck: false,
             paused: false,
@@ -2099,11 +2111,12 @@ impl Windows {
     }
 
     /// `window` is gone. Its dialogs are dialogs of the window it was a
-    /// dialog of, as xdg-shell has it.
+    /// dialog of, as xdg-shell has it. Those of one that lay in a place of an
+    /// app's are not the app's.
     pub fn gone(&mut self, window: &Window) {
         self.leave_tabs(window);
         self.space.unmap_elem(window);
-        let parent = self.parent(window).cloned();
+        let parent = self.parent(window).filter(|_| !self.in_pane(window)).cloned();
         self.framed.retain(|framed| framed.window != *window);
         self.forget_icons();
         for orphan in self.orphaned(window, parent.as_ref()) {
@@ -2124,7 +2137,10 @@ impl Windows {
             .framed
             .iter()
             .filter(|framed| !framed.window.alive())
-            .map(|framed| (framed.window.clone(), framed.parent.clone()))
+            .map(|framed| {
+                let of = framed.parent.clone().filter(|_| !framed.in_pane());
+                (framed.window.clone(), of)
+            })
             .collect();
         dead.iter().for_each(|(window, _)| self.leave_tabs(window));
         if !dead.is_empty() {
@@ -2164,14 +2180,21 @@ impl Windows {
         }
         framed.keep_within_limits();
         framed.caught_up(&toplevel);
-        let shape = Windows::shape_of(window, framed.parent.is_some());
+        framed.drew_in_pane(&toplevel);
+        let shape = match framed.pane {
+            Some(_) => Shape::Pane,
+            None => Windows::shape_of(window, framed.parent.is_some()),
+        };
         let before = framed.layout;
         framed.layout = framed.laid(&theme, shape);
         if framed.layout == before && framed.resize.is_none() {
             // An attached dialog of another window than before is under
-            // that window's title bar.
-            if shape == Shape::Attached && self.attached_at(index) != self.framed[index].at {
-                self.framed[index].at = self.attached_at(index);
+            // that window's title bar, and one in another place is there.
+            let moved = self.fastened_at(index) != self.framed[index].at;
+            if matches!(shape, Shape::Attached | Shape::Pane)
+                && (moved || self.showing(window) != self.space.element_location(window).is_some())
+            {
+                self.framed[index].at = self.fastened_at(index);
                 self.put(index);
             }
             return true;
@@ -2212,10 +2235,12 @@ impl Windows {
                 framed.resize = None;
             }
         }
-        if shape == Shape::Attached {
-            self.framed[index].at = self.attached_at(index);
+        if matches!(shape, Shape::Attached | Shape::Pane) {
+            self.framed[index].at = self.fastened_at(index);
         }
         self.put(index);
+        // What of their places is in its content may be another part.
+        self.settle_panes(window);
         if (before.shape == Shape::Full) != (shape == Shape::Full) {
             self.restack();
         }
@@ -2643,7 +2668,7 @@ impl Windows {
     /// as a window the person put there.
     pub fn resize_from(&mut self, window: &Window, edge: Edge) -> bool {
         let Some(framed) = self.framed_mut(window) else { return false };
-        if framed.maximized() || framed.minimized || framed.full || framed.attached() {
+        if framed.maximized() || framed.minimized || framed.full || framed.fastened() {
             return false;
         }
         if framed.zone.take().is_some() {

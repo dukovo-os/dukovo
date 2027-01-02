@@ -689,6 +689,18 @@ mod tests {
     }
 
     #[test]
+    fn a_line_that_an_app_put_at_the_prompt_is_heard_with_who_put_it_there() {
+        // Drawn at once, with the cursor at the end of the line.
+        let before = sheet(&["$ ", "", ""], (0, 2));
+        let after = sheet(&["$ ls -l", "  Put here by “Fern”.", ""], (0, 7));
+        assert_eq!(wrote(&before, &after), "ls -l\nPut here by “Fern”.\n");
+        // And it is heard once, whatever the cursor does after it.
+        let moved =
+            Rows { caret: (0, 2), ..sheet(&["$ ls -l", "  Put here by “Fern”.", ""], (0, 0)) };
+        assert_eq!(wrote(&after, &moved), "");
+    }
+
+    #[test]
     fn what_changes_above_the_cursor_is_new_where_it_is() {
         // A full-screen program's clock in its first row, and a line of
         // status in its last, with the cursor between them.

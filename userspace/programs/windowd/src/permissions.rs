@@ -154,7 +154,7 @@ struct Asked {
 fn choices(kind: Kind, bundle: &str) -> Vec<(Button, Said)> {
     let once = match kind {
         Kind::InputControl => "Allow until I stop it",
-        Kind::ScreenCapture | Kind::Fonts => "Only this time",
+        Kind::ScreenCapture | Kind::GitSettings | Kind::Terminal | Kind::Fonts => "Only this time",
     };
     let (allow, once) = (Button::yes("Allow"), Button::yes(once));
     let mut choices = match kind.holds(bundle) {
@@ -179,6 +179,18 @@ impl Asked {
                 Icon::Key,
                 " wants to use your mouse and keys.",
                 "It can do what you can do, until it closes or the screen locks.",
+            ),
+            Kind::GitSettings => (
+                Icon::Key,
+                " wants to read your name, email and signing key from Git's settings.",
+                "It also sees the folders and servers your rules there name. \
+                 It sees no password and cannot change the settings.",
+            ),
+            Kind::Terminal => (
+                Icon::Key,
+                " wants to show Terminal in its window.",
+                "It cannot read what is there or type in it. \
+                 It can put a line at the prompt, which runs when you press Enter.",
             ),
             Kind::Fonts => (
                 Icon::Note,

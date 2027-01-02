@@ -33,7 +33,7 @@ use crate::picture::Picture;
 
 /// The fewest rows that the keyboard on the screen leaves a dialog or a popup
 /// to lie in: a title and a line, or three rows of a menu.
-const CLEAR_LEAST: i32 = 96;
+pub(super) const CLEAR_LEAST: i32 = 96;
 
 /// What lies over a window's content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,11 +158,6 @@ impl Windows {
         if has_parent && modal(window) { Shape::Attached } else { Framed::drawn_shape(window) }
     }
 
-    /// Whether `window` is a modal dialog fastened to its parent.
-    pub fn attached(&self, window: &Window) -> bool {
-        self.framed(window).is_some_and(Framed::attached)
-    }
-
     /// Makes `window` a dialog of `parent`, or of no window: its
     /// program named that parent, or none. A parent that is `window`
     /// itself or one of its dialogs is none. The window is attached or
@@ -170,7 +165,9 @@ impl Windows {
     pub fn set_parent(&mut self, window: &Window, parent: Option<Window>) {
         let parent = parent.filter(|parent| !self.family_of(window).contains(parent));
         let Some(framed) = self.framed_mut(window) else { return };
-        if framed.parent == parent {
+        // The program of a window that lies in another's place does not
+        // say what it goes with.
+        if framed.parent == parent || framed.in_pane() {
             return;
         }
         framed.parent = parent;
@@ -180,10 +177,10 @@ impl Windows {
     /// The window `window` is fastened to, and the one that is fastened
     /// to, and so on, or the tab in front of the frame that is in: the
     /// window that comes forward, moves and minimizes for it. A window that
-    /// is not attached and alone in its frame is its own.
+    /// is not fastened and alone in its frame is its own.
     pub fn holder(&self, window: &Window) -> Window {
         let mut holder = window.clone();
-        while let Some(framed) = self.framed(&holder).filter(|framed| framed.attached()) {
+        while let Some(framed) = self.framed(&holder).filter(|framed| framed.fastened()) {
             let Some(parent) = framed.parent.clone() else { break };
             holder = parent;
         }
@@ -226,6 +223,18 @@ impl Windows {
     pub(super) fn attached_to(&self, window: &Window) -> Vec<usize> {
         let of = |framed: &Framed| framed.attached() && framed.parent.as_ref() == Some(window);
         (0..self.framed.len()).filter(|index| of(&self.framed[*index])).collect()
+    }
+
+    /// The indices of the windows fastened to `window`.
+    pub(super) fn fastened_to(&self, window: &Window) -> Vec<usize> {
+        let of = |framed: &Framed| framed.fastened() && framed.parent.as_ref() == Some(window);
+        (0..self.framed.len()).filter(|index| of(&self.framed[*index])).collect()
+    }
+
+    /// Where the corner of the window at `index` goes, which is fastened to
+    /// its parent.
+    pub(super) fn fastened_at(&self, index: usize) -> Point<i32, Logical> {
+        self.pane_at(index).unwrap_or_else(|| self.attached_at(index))
     }
 
     /// Whether a modal dialog attached to `window` shows: the window's
@@ -314,12 +323,17 @@ impl Windows {
     }
 
     /// `window` went: its dialogs are dialogs of the window it was a
-    /// dialog of. Returns them.
+    /// dialog of, and what lay in a place of it lies in no window.
+    /// Returns them.
     pub(super) fn orphaned(&mut self, window: &Window, parent: Option<&Window>) -> Vec<Window> {
         let mut orphans = Vec::new();
         for framed in &mut self.framed {
             if framed.parent.as_ref() == Some(window) {
-                framed.parent = parent.cloned();
+                if framed.in_pane() {
+                    framed.leaves_pane();
+                } else {
+                    framed.parent = parent.cloned();
+                }
                 orphans.push(framed.window.clone());
             }
         }

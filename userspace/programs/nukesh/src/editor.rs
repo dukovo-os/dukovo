@@ -38,6 +38,7 @@ use reedline::{
 use crate::colors::Colors;
 use crate::expand::printable;
 use crate::highlight;
+use crate::laid::Lines;
 use crate::parse;
 use crate::shell::Shell;
 use crate::typed::{self, Keys};
@@ -92,10 +93,14 @@ pub struct Editor {
     /// command read last ([`crate::typed`]).
     keys: Keys,
     typed: bool,
+    /// Where lines come from that an app puts at the prompt ([`crate::laid`]).
+    lines: Option<Lines>,
 }
 
 impl Editor {
-    pub fn new(shell: Rc<RefCell<Shell>>) -> Editor {
+    /// The editor for `shell`, at whose prompt `lines` may put some. The plain
+    /// reader takes none.
+    pub fn new(shell: Rc<RefCell<Shell>>, lines: Option<Lines>) -> Editor {
         let fancy = can_edit(&shell.borrow());
         let mut editor = Editor {
             shell,
@@ -109,6 +114,7 @@ impl Editor {
             submitted: None,
             keys: Keys::default(),
             typed: false,
+            lines: lines.filter(|_| fancy),
         };
         if fancy {
             editor.build();
@@ -127,7 +133,7 @@ impl Editor {
         let (editor, file) = buffer_editor(&self.shell.borrow());
         let grown = abbrs.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
         let mut line = new_reedline(vi, colors)
-            .with_edit_mode(self.keys.watch(edit_mode(vi)))
+            .with_edit_mode(self.edit_mode(vi))
             .with_buffer_editor(editor, file)
             .with_abbreviations(grown);
         // OSC 133 marks around the prompt and the line typed, so that
@@ -136,23 +142,41 @@ impl Editor {
         if self.shell.borrow().settings.marks {
             line = line.with_semantic_markers(Some(reedline::Osc133Markers::boxed()));
         }
-        if colors && palette.on("line") {
-            line = line.with_highlighter(Box::new(ShellHighlighter {
-                shell: handle.clone(),
-                colors: (*palette).clone(),
-                known: RefCell::new((String::new(), HashMap::new())),
-            }));
-        }
+        let faded = palette.style("line.hint").to_reedline();
+        let highlighter = (colors && palette.on("line")).then(|| ShellHighlighter {
+            shell: handle.clone(),
+            colors: (*palette).clone(),
+            known: RefCell::new((String::new(), HashMap::new())),
+        });
         // A hint shows only in its colour: without colours it would look
         // typed.
-        if colors && (palette.history_hints || palette.option_help) {
-            let style = palette.style("line.hint").to_reedline();
-            line = line.with_hinter(Box::new(crate::assist::ShellHinter::new(
+        let hinter = (colors && (palette.history_hints || palette.option_help)).then(|| {
+            crate::assist::ShellHinter::new(
                 handle.clone(),
-                style,
+                faded,
                 palette.history_hints,
                 palette.option_help,
-            )));
+            )
+        });
+        if let Some(lines) = &self.lines {
+            line = line
+                .with_line_source(lines.source(self.keys.clone(), handle.clone()))
+                .with_hinter(lines.label(hinter, colors.then_some(faded)));
+            if colors {
+                let inner: Box<dyn Highlighter> = match highlighter {
+                    Some(highlighter) => Box::new(highlighter),
+                    None => Box::new(Plain),
+                };
+                line = line.with_highlighter(lines.shade(inner, faded));
+            }
+        } else {
+            line = line.with_line_source(Box::new(crate::hangup::Keyboard));
+            if let Some(highlighter) = highlighter {
+                line = line.with_highlighter(Box::new(highlighter));
+            }
+            if let Some(hinter) = hinter {
+                line = line.with_hinter(Box::new(hinter));
+            }
         }
         let mut line = line
             .with_completer(Box::new(ShellCompleter(handle.clone())))
@@ -192,6 +216,15 @@ impl Editor {
         self.wakes = wakes;
         // The new editor's history is empty.
         self.synced = None;
+    }
+
+    /// The keys for `vi` or Emacs, watched on their way in.
+    fn edit_mode(&self, vi: bool) -> Box<dyn reedline::EditMode> {
+        let keys = edit_mode(vi);
+        self.keys.watch(match &self.lines {
+            Some(lines) => lines.guard(keys),
+            None => keys,
+        })
     }
 
     /// Shows the prompt (`PS1` expanded) and reads the next command.
@@ -254,9 +287,15 @@ impl Editor {
             }
             KEY_COMMIT => {
                 // Alt+C: the commit sheet (ADR 0288), which puts the
-                // command it makes on the line.
+                // command it makes on the line. It takes the keys meanwhile.
+                if let Some(lines) = &self.lines {
+                    lines.runs();
+                }
                 let made = crate::sheet::run(&self.shell.borrow());
                 if let Some(command) = made {
+                    if let Some(lines) = &self.lines {
+                        lines.replaced();
+                    }
                     line.run_edit_commands(&[
                         EditCommand::Clear,
                         EditCommand::InsertString(command),
@@ -312,9 +351,7 @@ impl Editor {
             self.build();
         } else if vi != self.vi {
             self.vi = vi;
-            let keys = self.keys.clone();
-            let line = self.line.take().map(|line| line.with_edit_mode(keys.watch(edit_mode(vi))));
-            self.line = line;
+            self.line = self.line.take().map(|line| line.with_edit_mode(self.edit_mode(vi)));
         }
         self.sync_history();
         let due = timeout.map_or(0, |t| now_millis() + t.as_millis() as u64);
@@ -323,13 +360,21 @@ impl Editor {
         let prompt = ShellPrompt { left: ps1, right, more: ps2, keys };
         let Some(line) = self.line.as_mut() else { return Ok(Input::Eof) };
         // The editor reads its keys from descriptor 0.
-        let clean = line.current_buffer_contents().is_empty()
-            && typed::at_own_terminal(&self.shell.borrow(), &[0])
-            && typed::nothing_waits();
+        let own = typed::at_own_terminal(&self.shell.borrow(), &[0]);
+        let clean = line.current_buffer_contents().is_empty() && own && typed::nothing_waits();
         self.keys.begin(clean);
+        if let Some(lines) = &self.lines {
+            lines.begin(own);
+        }
         crate::hangup::enter_prompt(&self.shell.borrow());
         let read = line.read_line(&prompt);
+        if read.is_err() {
+            crate::hangup::end_if_gone();
+        }
         crate::hangup::leave_prompt();
+        if let Some(lines) = &self.lines {
+            lines.read(&read);
+        }
         Ok(match read {
             Ok(Signal::HostCommand(key)) => return Err(key),
             Ok(Signal::Success(text)) => {

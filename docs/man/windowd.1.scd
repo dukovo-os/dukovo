@@ -139,6 +139,12 @@ windowd offers these Wayland globals:
 |  *dukovo_permissions_v1*
 :  What an app asks the person for while it runs, such as their screen
    (*PERMISSIONS*, *dukovo-permissions*(7)).
+|  *dukovo_terminal_panes_v1*
+:  The system's Terminal in a place of an app's window, offered to apps
+   alone (*A TERMINAL IN AN APP'S WINDOW*, *dukovo-terminal-pane*(7)).
+|  *dukovo_pane_terminal_v1*
+:  What windowd and the Terminal in such a place say to each other,
+   offered to the one process that windowd had started for it.
 |  *zwp_keyboard_shortcuts_inhibit_manager_v1*
 :  Every key pressed at the program's own window, the desktop's with
    them, offered to programs outside a sandbox alone (*A PROGRAM THAT
@@ -1072,6 +1078,9 @@ less than what the person keeps for themselves:
 |  A window that the person keeps out of recordings and sharing
 :  as it is
 :  a plate
+|  A Terminal in the window of an app (*A TERMINAL IN AN APP'S WINDOW*)
+:  as it is
+:  a plate for that app, and as it is for others
 |  A card that asks the person
 :  a plate
 :  a plate
@@ -1526,6 +1535,33 @@ on its own desktop, for a key or button event that the program was sent, or
 an act of the screen reader's in it, within the last second, which shows
 one window. A request without one is passed over and logged, once a minute at
 the most.
+
+# A TERMINAL IN AN APP'S WINDOW
+
+An app with the permission *terminal* (*dukovo-permissions*(7)) names a place in
+its window, and windowd has *terminal*(1) started for it and lays its window
+there (*dukovo_terminal_panes_v1*, ADR 1476). It is started as from the menu,
+as the person and outside the app's sandbox, for a key or button event that the
+app was sent or an act of the person's screen reader in it, within the last
+second, or for the person's yes to the permission. An app has 16 such places at
+the most, of which one shows in each window, and one Terminal starts at a time.
+One that shows no window within 10 seconds is waited for no more.
+
+The title bar over the place and the line around it are windowd's. A drag of it,
+and its window menu, move the app's window, with which the place goes. The app is
+told of no key or press there, nothing that it captures has the Terminal in it,
+and nothing of the app's lies over it while the person works in it. A place of
+less than 320 by 120 shows nothing. The keyboard goes there by a press, or by
+the keys *pane* and *pane_switch* (*windowd.json*(5)); where the Terminal goes
+while the person types in it, no window has the keyboard until they go to one.
+A screen reader calls it *Terminal, in* and the title of the app's window.
+A press counts once what is under the pointer has been there for half a
+second.
+
+Where the app closes its window or ends, or may have no Terminal any more, the
+Terminal has one second to say that nothing runs in it. Else its window gets a
+frame of its own, and the keyboard if the person typed in it last. One that has
+a frame of its own already goes on in that.
 
 # TOUCHPADS
 
@@ -2435,7 +2471,7 @@ _~/pictures/screenshots/_
 *bundle*(1), *elevate*(8), *desktopd*(8), *desktop.json*(5),
 *launchers*(5), *desktop-reader*(8), *dukovo-accessibility*(7),
 *dukovo-look*(7), *dukovo-frame-clock*(7), *dukovo-global-shortcuts*(7),
-*dukovo-launchers*(7), *dukovo-permissions*(7), *bundled*(8),
-*consoled*(8), *authd*(8), *inputd*(8),
+*dukovo-launchers*(7), *dukovo-permissions*(7), *dukovo-terminal-pane*(7),
+*bundled*(8), *consoled*(8), *authd*(8), *inputd*(8),
 *notifyd*(8), *keymap*(1), *reader*(1),
 *radix-display*(2), *radix-input*(2)

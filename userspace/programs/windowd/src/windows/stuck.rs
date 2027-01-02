@@ -31,7 +31,8 @@ impl Framed {
     /// answer, it says that too.
     pub fn title_shown(&self) -> Cow<'_, str> {
         let more = if self.paused { PAUSED } else { NOT_ANSWERING };
-        match (self.stuck, self.title.as_str()) {
+        let title = if self.in_pane() { super::panes::TITLE } else { self.title.as_str() };
+        match (self.stuck, title) {
             (false, title) => title.into(),
             (true, "") => format!("{UNTITLED}{more}").into(),
             (true, title) => format!("{title}{more}").into(),

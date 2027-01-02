@@ -22,7 +22,8 @@
 //! was not read for frames of glass has nothing looked at at all.
 //!
 //! The frame of an elevated program's window lets nothing show
-//! through (ADR 0875), so nothing is looked at for it. A window that
+//! through (ADR 0875), and that of a window in a place of an app's shows
+//! nothing of the app, so nothing is looked at for them. A window that
 //! lies over two screens has beneath its frame what the screen it is
 //! drawn for has there (ADR 0878).
 
@@ -81,7 +82,7 @@ impl Framed {
     /// bar, holds the rows below the bar the frame goes on under too.
     fn bands(&self, pane: &Pane) -> Option<Vec<Rect>> {
         let shown = self.shown.as_ref()?;
-        if self.elevated || shown.drawn.shape == Shape::Full {
+        if self.elevated || matches!(shown.drawn.shape, Shape::Full | Shape::Pane) {
             return None;
         }
         let mut strips = shown.drawn.strips();

@@ -30,11 +30,13 @@ use alacritty_terminal::event::{Event, EventListener, WindowSize as SizeAnswer};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::term::{ClipboardType, Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::Processor;
+use laid_line::Line;
 use sysapi::terminal::WindowSize;
 use sysapi::{Pid, fd};
 use window_protocols::shell::Progress;
 
 use crate::access::Names;
+use crate::lines::{Laid, ShellLines};
 use crate::{label, palette};
 
 /// How much of what a program wrote is read in one turn.
@@ -162,6 +164,9 @@ pub struct Tab {
     /// pseudo-terminal's.
     terminal: u64,
     names: Names,
+    /// The way to put a line at the shell's prompt, where the tab's program
+    /// takes any.
+    lines: Option<ShellLines>,
 }
 
 impl std::fmt::Debug for Tab {
@@ -205,7 +210,63 @@ impl Tab {
             number: NEXT.fetch_add(1, Ordering::Relaxed),
             terminal: 0,
             names: Names::default(),
+            lines: None,
         }
+    }
+
+    /// The tab's shell takes lines over `lines`.
+    pub fn set_lines(&mut self, lines: ShellLines) {
+        self.lines = Some(lines);
+    }
+
+    /// Asks for `line` to be put at the prompt of the tab's shell, with the
+    /// name `from` of who puts it there; `answer` hears what became of it. It
+    /// is never run for the person ([`crate::lines`]).
+    pub fn lay(&mut self, line: &Line, from: &str, answer: impl FnOnce(Laid) + 'static) {
+        match &mut self.lines {
+            Some(lines) => lines.lay(line, from, answer),
+            None => answer(Laid::NotThisShell),
+        }
+    }
+
+    /// Has `hears` called each time a command ended in the tab's shell, if it
+    /// is one that says so.
+    pub fn on_command_ended(&mut self, hears: impl FnMut() + 'static) {
+        if let Some(lines) = &mut self.lines {
+            lines.on_command_ended(hears);
+        }
+    }
+
+    /// The connection to the tab's shell, to wait on.
+    pub fn waited_lines(&self) -> Option<BorrowedFd<'_>> {
+        self.lines.as_ref().and_then(ShellLines::waited)
+    }
+
+    /// Takes in what the tab's shell said over that connection.
+    pub fn hear_shell(&mut self) {
+        if let Some(lines) = &mut self.lines {
+            lines.hear();
+        }
+    }
+
+    /// Whether the program gets a key that is pressed, or `held` since before.
+    pub fn takes_key(&mut self, held: bool) -> bool {
+        self.lines.as_mut().is_none_or(|lines| lines.takes_key(held))
+    }
+
+    /// A text of the person's goes to the program that they did not type.
+    pub fn is_given_text(&mut self) {
+        if let Some(lines) = &mut self.lines {
+            lines.is_given_text();
+        }
+    }
+
+    /// Whether nothing is lost if the tab closes: its shell waits at a prompt
+    /// with nothing typed there, and nothing else runs in it. Of a program
+    /// that does not say when it waits nobody knows.
+    pub fn is_idle(&self) -> bool {
+        self.lines.as_ref().is_some_and(ShellLines::is_untouched)
+            && u64::try_from(self.child).is_ok_and(label::is_alone)
     }
 
     /// The number the tab is known by for as long as it is open, in

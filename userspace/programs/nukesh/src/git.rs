@@ -18,7 +18,11 @@
 //!
 //! The runs of git in this file are the shell's own, for a hint. They
 //! write nothing and start no program that a repository's settings name
-//! (ADR 1480, [`command`], [`reading`]).
+//! (ADR 1480, [`command`], [`reading`]). Nor does the shell wait on them
+//! for long: a setting can name a pipe or a device, which git reads for
+//! ever, so each run has a limit of time, after which it is ended with all
+//! that it started and the shell goes on without the hint ([`ANSWER_WAIT`],
+//! [`BEHIND_WAIT`]).
 //!
 //! Everything here is a hint that shows the real git command: nothing
 //! runs until Enter, and nothing hides or replaces git.
@@ -29,12 +33,16 @@ use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use ::explain::{Stake, subcommand_words};
+
 use crate::expand::{printable, quote};
 use crate::jobs::Reaped;
+use crate::sys;
 
 /// A repository: its work tree, its git folder (a worktree's own), and
 /// the folder its branches and objects are in.
@@ -58,13 +66,13 @@ pub fn find(start: &Path) -> Option<Repo> {
             let dir = if meta.is_dir() {
                 git
             } else {
-                let text = std::fs::read_to_string(&git).ok()?;
+                let text = read(&git)?;
                 let target = text.trim().strip_prefix("gitdir:")?.trim();
                 work.join(target)
             };
-            let common = match std::fs::read_to_string(dir.join("commondir")) {
-                Ok(text) => dir.join(text.trim()),
-                Err(_) => dir.clone(),
+            let common = match read(&dir.join("commondir")) {
+                Some(text) => dir.join(text.trim()),
+                None => dir.clone(),
             };
             return Some(Repo { work, dir, common });
         }
@@ -74,8 +82,11 @@ pub fn find(start: &Path) -> Option<Repo> {
     }
 }
 
+/// What a repository's file holds. Only a regular file has an end for
+/// sure: a pipe or a device under its name is none.
 fn read(path: &Path) -> Option<String> {
-    std::fs::read_to_string(path).ok()
+    let regular = std::fs::metadata(path).is_ok_and(|meta| meta.is_file());
+    regular.then(|| std::fs::read_to_string(path).ok()).flatten()
 }
 
 /// Where HEAD is. git allows no control character in a name, but the files
@@ -337,6 +348,7 @@ impl Found {
     /// What a run of `git status` in `work` has come to.
     fn take(&mut self, work: &Path, progress: Progress) {
         match progress {
+            Progress::Going(run) if run.started.elapsed() > BEHIND_WAIT => run.stop(),
             Progress::Going(run) => {
                 self.running.insert(work.to_path_buf(), run);
             }
@@ -355,7 +367,10 @@ impl Found {
 /// A git under way beside the shell. Its output is read as it comes, so
 /// that git never waits on a full pipe for long.
 struct Run {
+    /// The first of a process group of its own, so that all it started ends
+    /// with it, and none of them takes a key that is typed for the shell.
     child: Child,
+    started: Instant,
     out: OwnedFd,
     text: Vec<u8>,
     /// The output has ended.
@@ -373,11 +388,20 @@ enum Progress {
 /// takes about a millisecond.
 const SETTINGS_WAIT: Duration = Duration::from_millis(100);
 
+/// How long the shell waits for git's answer to a question of its own while
+/// the person waits too, as at Tab and Alt+E. Git takes well under a second
+/// in all but the largest repositories.
+const ANSWER_WAIT: Duration = Duration::from_secs(2);
+
+/// How long a `git status` may go on behind the prompts, for the repositories
+/// that take longest.
+const BEHIND_WAIT: Duration = Duration::from_mins(1);
+
 impl Run {
     fn start(mut command: Command) -> Option<Run> {
-        let mut child = command.stdout(Stdio::piped()).spawn().ok()?;
+        let mut child = command.stdout(Stdio::piped()).process_group(0).spawn().ok()?;
         let out = OwnedFd::from(child.stdout.take()?);
-        let run = Run { child, out, text: Vec::new(), read: false };
+        let run = Run { child, started: Instant::now(), out, text: Vec::new(), read: false };
         if sysapi::fd::set_nonblocking(&run.out, true).is_err() {
             run.stop();
             return None;
@@ -400,8 +424,16 @@ impl Run {
         }
     }
 
+    /// Its process group, as kill(2) takes one.
+    fn group(&self) -> Option<i32> {
+        i32::try_from(self.child.id()).ok().map(|first| -first)
+    }
+
+    /// Ends git and all that it started.
     fn stop(mut self) {
-        let _ = self.child.kill();
+        if let Some(group) = self.group() {
+            let _ = sys::kill(group, libc::SIGKILL);
+        }
         let _ = self.child.wait();
     }
 
@@ -449,8 +481,10 @@ impl Run {
 /// person's own git commands and not for a hint: the file watcher, the
 /// check of signatures in `git log` and its relatives, and the fetch of
 /// objects that a partial clone left out are off. Without optional locks
-/// git leaves the index as it is, so no hook runs either. What reads the
-/// files themselves takes [`reading`]'s options as well.
+/// git leaves the index as it is, so no hook runs either; a `git diff` of
+/// the work tree alone writes it all the same, so `git status` is asked
+/// instead. What reads the files themselves takes [`reading`]'s options as
+/// well.
 fn command(dir: &Path) -> Command {
     let mut command = Command::new("git");
     command
@@ -557,10 +591,16 @@ fn status_command(repo: &Repo, settings: &[u8]) -> Option<Command> {
     Some(command)
 }
 
-/// What `command` prints, or nothing if it fails.
-fn printed(mut command: Command) -> Option<Vec<u8>> {
-    let out = command.output().ok()?;
-    out.status.success().then_some(out.stdout)
+/// What `command` prints, or nothing if it fails or takes longer than
+/// [`ANSWER_WAIT`].
+fn printed(command: Command) -> Option<Vec<u8>> {
+    match Run::start(command)?.progress(Instant::now() + ANSWER_WAIT, &Reaped::default()) {
+        Progress::Ended(text) => text,
+        Progress::Going(run) => {
+            run.stop();
+            None
+        }
+    }
 }
 
 /// Runs `git status` in `repo` and returns what it says.
@@ -613,6 +653,18 @@ pub fn status(repo: &Repo, wait: Duration, reaped: &Reaped) -> Option<Status> {
         }
         found.last(&repo.work)
     })
+}
+
+/// The process groups of the runs that go on behind the prompts, as kill(2)
+/// takes them: what a hang-up ends with the shell.
+pub fn behind() -> Vec<i32> {
+    FOUND.with_borrow(|found| found.running.values().filter_map(Run::group).collect())
+}
+
+/// Ends the runs that go on behind the prompts, as the shell ends.
+pub fn end_behind() {
+    let running = FOUND.with_borrow_mut(|found| std::mem::take(&mut found.running));
+    running.into_values().for_each(Run::stop);
 }
 
 /// The status, at once if it is fresh enough for Tab's words.
@@ -706,12 +758,6 @@ pub fn output(dir: &Path, args: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&printed(command)?).into_owned())
 }
 
-/// How many commits `range` holds, if it names any.
-fn commits(repo: &Repo, range: &str) -> Option<usize> {
-    let count = output(&repo.work, &["rev-list", "--count", "--end-of-options", range])?;
-    count.trim().parse().ok()
-}
-
 /// A branch, tag or remote branch: its name, the subject of its last
 /// commit and how long ago that was.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -797,7 +843,7 @@ pub fn commands(repo: Option<&Repo>, man_dir: &str) -> Vec<(String, String)> {
             if name.contains("--") || name.starts_with("sh-") || HIDDEN.contains(&name) {
                 continue;
             }
-            let summary = crate::explain::manual_summary(man_dir, &format!("git-{name}"))
+            let summary = ::explain::manual_summary(man_dir, &format!("git-{name}"))
                 .map_or_default(|s| {
                     s.trim_start_matches(&format!("git-{name}"))
                         .trim_start_matches([' ', '-'])
@@ -844,20 +890,6 @@ pub fn next_versions(tags: &[String]) -> Vec<(String, &'static str)> {
             vec![("v0.1.0".into(), "a first version"), ("v1.0.0".into(), "a first stable version")]
         }
     }
-}
-
-/// Words of a git command line past `git` and its own options (`-C`,
-/// `-c` and the rest): the subcommand first.
-pub fn subcommand_words(words: &[String]) -> (usize, Vec<String>) {
-    let mut at = 1;
-    while let Some(word) = words.get(at) {
-        match word.as_str() {
-            "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" => at += 2,
-            w if w.starts_with('-') => at += 1,
-            _ => break,
-        }
-    }
-    (at, words.get(at..).map_or_default(<[String]>::to_vec))
 }
 
 // Fixes, warnings, undos and the next command.
@@ -1000,140 +1032,263 @@ pub fn guardrail(dir: &Path, line: &str) -> Option<String> {
     }
 }
 
-/// Warnings with this repository's numbers, for what cannot be undone:
+/// What a command would lose in a repository, told with its numbers.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Losses {
+    /// What was looked at: a general warning about one of these says no
+    /// more than `says`, which is without a sentence where nothing is lost.
+    pub settled: Vec<Stake>,
+    pub says: Vec<String>,
+}
+
+impl Losses {
+    fn settle(&mut self, stake: Stake, says: impl IntoIterator<Item = String>) {
+        self.settled.push(stake);
+        self.says.extend(says);
+    }
+}
+
+/// What a git command would lose in the repository at `dir`, for Alt+E:
 /// the files a hard reset or a restore throws away and the commits it
 /// moves past, what a forced push replaces, the files a clean deletes,
 /// the commits a branch deleted with -D still has, and the stashes a
 /// clear or drop loses.
-pub fn warnings(dir: &Path, words: &[String]) -> Vec<String> {
-    let Some(repo) = find(dir) else { return Vec::new() };
+pub fn losses(dir: &Path, words: &[String]) -> Losses {
+    let mut out = Losses::default();
+    let Some(repo) = find(dir) else { return out };
+    // What the shell would expand names something else than it reads.
+    if words.iter().any(|w| w.contains(['\'', '"', '\\', '$', '`', '*', '?', '{'])) {
+        return out;
+    }
     let (_, words) = subcommand_words(words);
-    let Some(sub) = words.first().map(String::as_str) else { return Vec::new() };
-    let args = &words[1..];
+    let Some((sub, args)) = words.split_first() else { return out };
     let has = |o: &str| args.iter().any(|a| a == o);
-    let changed = || {
-        run_status(&repo).map(|s| {
-            s.files.iter().filter(|(_, xy)| xy != "??").map(|(p, _)| p.clone()).collect::<Vec<_>>()
-        })
-    };
-    let list = |files: &[String]| {
-        let shown: Vec<String> = files.iter().take(4).map(|file| printable(file)).collect();
-        let more = files.len().saturating_sub(4);
-        if more > 0 { format!("{}, and {more} more", shown.join(", ")) } else { shown.join(", ") }
-    };
-    let mut out = Vec::new();
-    match sub {
+    match sub.as_str() {
         "reset" if has("--hard") => {
-            if let Some(files) = changed()
-                && !files.is_empty()
-            {
-                let word = if files.len() == 1 { "file" } else { "files" };
-                out.push(format!(
-                    "Throws away the changes in {} {word} for good: {}",
-                    files.len(),
-                    list(&files)
-                ));
+            if let Some(status) = run_status(&repo) {
+                let files: Vec<String> = status
+                    .files
+                    .into_iter()
+                    .filter(|(_, state)| state != "??")
+                    .map(|(path, _)| path)
+                    .collect();
+                let says = (!files.is_empty()).then(|| {
+                    let count = counted(files.len(), "file", "files");
+                    format!("Throws away the changes in {count} for good: {}", listed(&files))
+                });
+                out.settle(Stake::Uncommitted, says);
             }
             let target = args.iter().find(|a| !a.starts_with('-')).map_or("HEAD", String::as_str);
-            if let Some(n) = commits(&repo, &format!("{target}..HEAD")).filter(|n| *n > 0) {
+            if let Some(n) = commits(&repo, target, "HEAD").filter(|n| *n > 0) {
                 let branch = head(&repo).and_then(|h| h.branch().map(str::to_string));
                 let what = branch.unwrap_or("HEAD".to_string());
-                let word = if n == 1 { "commit" } else { "commits" };
-                out.push(format!(
-                    "Moves {what} back {n} {word}; they stay findable for 90 days with git reflog"
+                let count = counted(n, "commit", "commits");
+                out.says.push(format!(
+                    "Moves {what} back {count}; they stay findable for 90 days with git reflog"
                 ));
             }
         }
-        "restore" | "checkout"
-            if args.iter().any(|a| a == "." || a == "--") && !has("--staged") =>
-        {
-            if let Some(files) = changed()
-                && !files.is_empty()
-            {
-                out.push(format!("Throws away the changes not committed in {}", list(&files)));
+        "restore" | "checkout" => {
+            if let Some(files) = written_over(&repo, dir, sub, args) {
+                let says = (!files.is_empty()).then(|| {
+                    format!("Throws away the changes not committed in {}", listed(&files))
+                });
+                out.settle(Stake::Uncommitted, says);
             }
         }
-        "push" if has("-f") || has("--force") || args.iter().any(|a| a.starts_with('+')) => {
-            let branch = head(&repo).and_then(|h| h.branch().map(str::to_string));
-            if let Some(branch) = branch {
-                let remote = args
-                    .iter()
-                    .find(|a| !a.starts_with('-'))
-                    .cloned()
-                    .unwrap_or_else(|| "origin".into());
-                let theirs = format!("{remote}/{branch}");
-                if let Some(n) = commits(&repo, &format!("HEAD..{theirs}")) {
-                    let lost = if n == 0 {
-                        "nothing there is missing here now".to_string()
-                    } else {
-                        let word = if n == 1 { "commit" } else { "commits" };
-                        format!("{n} {word} there that you don't have will be lost")
-                    };
-                    out.push(format!("Replaces {theirs} with your {branch}: {lost}"));
-                }
-            }
-            out.push(
-                "Safer: git push --force-with-lease, which stops if someone else pushed".into(),
-            );
-        }
-        "clean"
-            if args
-                .iter()
-                .any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('f'))
-                || has("--force") =>
-        {
-            let mut dry = vec!["clean", "-n"];
-            for a in args {
-                if a.starts_with('-') && !a.starts_with("--") {
-                    for c in a[1..].chars().filter(|c| matches!(c, 'd' | 'x' | 'X')) {
-                        dry.push(match c {
-                            'd' => "-d",
-                            'x' => "-x",
-                            _ => "-X",
-                        });
-                    }
-                }
-            }
-            if let Some(text) = output(&repo.work, &dry) {
-                let files: Vec<String> = text
-                    .lines()
-                    .filter_map(|l| l.strip_prefix("Would remove "))
-                    .map(str::to_string)
-                    .collect();
-                if !files.is_empty() {
-                    out.push(format!(
-                        "Deletes {} files git does not track, for good: {}",
-                        files.len(),
-                        list(&files)
-                    ));
-                }
+        "push" => pushed_over(&repo, args, &mut out),
+        "clean" => {
+            if let Some(files) = cleaned(dir, args) {
+                let says = (!files.is_empty()).then(|| {
+                    let count = counted(files.len(), "file", "files");
+                    format!("Deletes {count} Git does not track, for good: {}", listed(&files))
+                });
+                out.settle(Stake::Untracked, says);
             }
         }
         "branch" if has("-D") || (has("-d") && has("--force")) => {
-            for name in args.iter().filter(|a| !a.starts_with('-')) {
-                let main = main_branch(&repo);
-                if let Some(n) = commits(&repo, &format!("{main}..{name}")).filter(|n| *n > 0) {
-                    let word = if n == 1 { "commit" } else { "commits" };
-                    out.push(format!(
-                        "Deletes {name}, which has {n} {word} not in {main}; git reflog finds them for a while"
-                    ));
-                }
+            let main = main_branch(&repo);
+            let names: Vec<&String> = args.iter().filter(|a| !a.starts_with('-')).collect();
+            let lost: Vec<Option<usize>> =
+                names.iter().map(|name| commits(&repo, &main, name)).collect();
+            let says = names.iter().zip(&lost).filter_map(|(name, n)| {
+                let n = n.filter(|n| *n > 0)?;
+                let count = counted(n, "commit", "commits");
+                Some(format!(
+                    "Deletes {name}, which has {count} not in {main}; git reflog finds them for a while"
+                ))
+            });
+            if lost.iter().all(Option::is_some) {
+                out.settle(Stake::Branch, says);
+            } else {
+                out.says.extend(says);
             }
         }
         "stash" if args.first().is_some_and(|a| a == "clear") => {
             let n = stashes(&repo);
-            if n > 0 {
-                out.push(format!("Deletes all {n} stashes"));
-            }
+            let says = (n > 0).then(|| format!("Deletes {}", counted(n, "stash", "stashes")));
+            out.settle(Stake::Stash, says);
         }
-        "stash" if args.first().is_some_and(|a| a == "drop") => {
-            out.push(
-                "Deletes the stash; git fsck --unreachable can still find it for a while".into(),
-            );
-        }
+        "stash" if args.first().is_some_and(|a| a == "drop") => out.settle(
+            Stake::Stash,
+            ["Deletes the stash; git fsck --unreachable can still find it for a while".into()],
+        ),
         _ => {}
     }
     out
+}
+
+fn counted(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// The first names of `files`, and how many more there are.
+fn listed(files: &[String]) -> String {
+    let shown = files.iter().take(4).map(|file| printable(file)).collect::<Vec<_>>().join(", ");
+    match files.len().saturating_sub(4) {
+        0 => shown,
+        more => format!("{shown}, and {more} more"),
+    }
+}
+
+/// How many commits `to` has that `from` does not.
+fn commits(repo: &Repo, from: &str, to: &str) -> Option<usize> {
+    let range = format!("{from}..{to}");
+    let count = output(&repo.work, &["rev-list", "--count", "--end-of-options", &range])?;
+    count.trim().parse().ok()
+}
+
+/// The changed files that `git restore` or `git checkout` puts back; `None`
+/// where that cannot be told from the words.
+fn written_over(repo: &Repo, dir: &Path, sub: &str, args: &[String]) -> Option<Vec<String>> {
+    let (before, after) = match args.iter().position(|a| a == "--") {
+        Some(at) => (&args[..at], &args[at + 1..]),
+        None => (args, &args[args.len()..]),
+    };
+    let mut names: Vec<&str> = Vec::new();
+    for word in before {
+        match word.as_str() {
+            "-q" | "--quiet" | "-f" | "--force" | "-W" | "--worktree" => {}
+            option if option.starts_with('-') => return None,
+            name => names.push(name),
+        }
+    }
+    let mut paths: Vec<&str> = after.iter().map(String::as_str).collect();
+    // `git checkout HEAD~1 -- file` takes the file from a commit, which
+    // loses what is staged too.
+    let commit = sub == "checkout" && !after.is_empty() && !names.is_empty();
+    if sub == "restore" || names == ["."] {
+        paths.append(&mut names);
+    }
+    if paths.is_empty() {
+        return None;
+    }
+    // One with Git's own signs (gitglossary(7), pathspec) is not a path
+    // alone, so it does not go below the folder's.
+    if paths.iter().any(|path| path.starts_with(':')) {
+        return None;
+    }
+    let below = dir.strip_prefix(&repo.work).ok()?;
+    let settings = printed(settings_command(repo))?;
+    // And not `git diff`, which writes the index whatever its options say, and
+    // so runs the repository's hook.
+    let mut command = status_command(repo, &settings)?;
+    command.args(["--untracked-files=no", "--"]);
+    command.args(paths.into_iter().map(|path| below.join(path)));
+    let status = parse_status(&String::from_utf8_lossy(&printed(command)?));
+    let lost = status.files.into_iter().filter(|(_, state)| commit || !state.ends_with(' '));
+    Some(lost.map(|(path, _)| path).collect())
+}
+
+/// The files that `git clean` deletes, as its dry run lists them; `None`
+/// with an option that is not known to leave it one.
+fn cleaned(dir: &Path, args: &[String]) -> Option<Vec<String>> {
+    // A name in a script of its own stands as it is, and not as numbers.
+    let mut dry = vec!["-c", "core.quotePath=false", "clean", "-n"];
+    let (mut force, mut paths) = (false, Vec::new());
+    let mut words = args.iter().map(String::as_str);
+    for word in words.by_ref() {
+        match word {
+            "--" => break,
+            "-q" | "--quiet" => {}
+            "--force" => force = true,
+            option if option.starts_with('-') => {
+                for letter in option[1..].chars() {
+                    match letter {
+                        'f' => force = true,
+                        'd' => dry.push("-d"),
+                        'x' => dry.push("-x"),
+                        'X' => dry.push("-X"),
+                        'q' => {}
+                        _ => return None,
+                    }
+                }
+            }
+            path => paths.push(path),
+        }
+    }
+    if !force {
+        return None;
+    }
+    dry.push("--");
+    dry.extend(paths);
+    dry.extend(words);
+    let text = output(dir, &dry)?;
+    Some(text.lines().filter_map(|l| l.strip_prefix("Would remove ")).map(str::to_string).collect())
+}
+
+/// What a forced `git push` writes over, branch by branch.
+fn pushed_over(repo: &Repo, args: &[String], out: &mut Losses) {
+    let has = |o: &str| args.iter().any(|a| a == o);
+    let force = has("-f") || has("--force");
+    if ["-d", "--delete", "--all", "--branches", "--mirror", "--tags"].into_iter().any(has) {
+        return;
+    }
+    let branch = head(repo).and_then(|h| h.branch().map(str::to_string));
+    let mut named = args.iter().filter(|a| !a.starts_with('-')).map(String::as_str);
+    let remote = named.next().unwrap_or("origin");
+    let named: Vec<&str> = named.collect();
+    let mut over: Vec<(&str, &str)> = Vec::new();
+    for spec in &named {
+        let name = spec.strip_prefix('+');
+        // One that is deleted, or not forced, writes over nothing.
+        if (!force && name.is_none()) || name.unwrap_or(spec).starts_with(':') {
+            continue;
+        }
+        let name = name.unwrap_or(spec);
+        over.push(name.split_once(':').unwrap_or((name, name)));
+    }
+    if named.is_empty() && force {
+        over.push(("HEAD", "HEAD"));
+    }
+    if over.is_empty() {
+        return;
+    }
+    let mut known = true;
+    for (from, to) in over {
+        let short = |name: &str| match (name.strip_prefix("refs/heads/").unwrap_or(name), &branch) {
+            ("HEAD", Some(branch)) => branch.clone(),
+            (name, _) => name.to_string(),
+        };
+        let theirs = format!("{remote}/{}", short(to));
+        let Some(n) = commits(repo, from, &theirs) else {
+            known = false;
+            continue;
+        };
+        let lost = if n == 0 {
+            "nothing there is missing here now".to_string()
+        } else {
+            let count = counted(n, "commit", "commits");
+            format!("{count} there that you don't have will be lost")
+        };
+        out.says.push(format!("Replaces {theirs} with your {}: {lost}", short(from)));
+    }
+    if known {
+        out.settle(
+            Stake::RemoteHistory,
+            ["Safer: git push --force-with-lease, which stops if someone else pushed".into()],
+        );
+    }
 }
 
 /// How to undo what a git command does, for Alt+E.
@@ -1223,9 +1378,11 @@ pub fn describe(dir: &Path) -> Option<String> {
                 (Some(up), _) => {
                     lines.push(format!("You are on {name}, up to date with {up} as last fetched."));
                 }
-                (None, _) => {
+                (None, Some(_)) => {
                     lines.push(format!("You are on {name}, which is not pushed anywhere yet."));
                 }
+                // Git gave no answer, and the files say nothing of a push.
+                (None, None) => lines.push(format!("You are on {name}.")),
             }
         }
         Head::Detached { short, tag } => {
@@ -1575,9 +1732,17 @@ mod tests {
         let stashes = output(&work, &["stash", "list", "--format=%gd %gs"]);
         assert_eq!(stashes.as_deref(), Some("stash@{0} Signed\n"));
         assert_eq!(ran(&programs), [""; 0], "the stashes");
-        let clean: Vec<String> = ["git", "clean", "-f"].map(String::from).to_vec();
-        assert_eq!(warnings(&work, &clean), ["Deletes 1 files git does not track, for good: new"]);
-        assert_eq!(ran(&programs), [""; 0], "the warnings");
+        for (line, says) in [
+            ("git clean -f", Some("Deletes 1 file Git does not track, for good: new")),
+            ("git restore .", None),
+            ("git checkout HEAD -- .", Some("Throws away the changes not committed in staged")),
+        ] {
+            let words: Vec<String> = line.split(' ').map(String::from).collect();
+            let losses = losses(&work, &words);
+            assert_eq!(losses.settled.len(), 1, "{line}");
+            assert_eq!(losses.says, says.map_or(vec![], |says| vec![says.to_string()]), "{line}");
+            assert_eq!(ran(&programs), [""; 0], "{line}");
+        }
 
         // git itself runs them, so they were there to run. Without the
         // filter's other half, `required` would end a diff before that.
@@ -1679,10 +1844,101 @@ mod tests {
         let asked = Instant::now();
         assert_eq!(status(&repo, Duration::ZERO, &Reaped::default()), None);
         assert!(asked.elapsed() >= SETTINGS_WAIT);
-        // And its git is gone: nothing opens the pipe any more.
+        assert!(!has_a_reader(&pipe), "its git is gone");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Whether something reads `pipe`, or waits to.
+    fn has_a_reader(pipe: &Path) -> bool {
         let mut writer = std::fs::OpenOptions::new();
-        let opened = writer.write(true).custom_flags(libc::O_NONBLOCK).open(&pipe);
-        assert_eq!(opened.unwrap_err().raw_os_error(), Some(libc::ENXIO));
+        match writer.write(true).custom_flags(libc::O_NONBLOCK).open(pipe) {
+            Ok(_) => true,
+            Err(error) if error.raw_os_error() == Some(libc::ENXIO) => false,
+            Err(error) => panic!("{}: {error}", pipe.display()),
+        }
+    }
+
+    /// A repository with a file that git has to read to tell whether it
+    /// changed, and a pipe that nobody writes to, which lies in `.git`, as
+    /// git counts no file there.
+    fn with_a_pipe(name: &str) -> (PathBuf, Repo, PathBuf) {
+        let dir = scratch(name);
+        git(&dir, &["init", "-q", "-b", "main"]);
+        std::fs::write(dir.join("file"), "one\n").unwrap();
+        git(&dir, &["add", "file"]);
+        git(&dir, &["commit", "-q", "-m", "First"]);
+        std::fs::write(dir.join("file"), "two\n").unwrap();
+        let pipe = dir.join(".git/pipe");
+        assert!(Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+        let repo = find(&dir).unwrap();
+        (dir, repo, pipe)
+    }
+
+    #[test]
+    fn a_setting_that_names_a_pipe_does_not_hold_the_shell() {
+        let (dir, repo, pipe) = with_a_pipe("settings-pipe");
+        let config = std::fs::read_to_string(dir.join(".git/config")).unwrap();
+        assert_eq!(run_status(&repo).map(|status| status.changed), Some(1));
+        for (section, key) in
+            [("core", "excludesFile"), ("core", "attributesFile"), ("include", "path")]
+        {
+            let trap = format!("{config}[{section}]\n{key} = {}\n", pipe.display());
+            std::fs::write(dir.join(".git/config"), trap).unwrap();
+
+            // The question of Alt+E, which goes on with what it can tell, and
+            // that of Tab.
+            let asked = Instant::now();
+            let told = describe(&dir).unwrap();
+            assert_eq!(told, "You are on main.", "{key}");
+            assert!(asked.elapsed() >= ANSWER_WAIT, "{key} has git wait");
+            let mut shell = crate::shell::Shell::new("test", false);
+            shell.set_var("PWD", dir.to_str().unwrap());
+            shell.complete_line("git add ", 8);
+            assert!(asked.elapsed() < 10 * ANSWER_WAIT, "{key}: {:?}", asked.elapsed());
+            assert!(!has_a_reader(&pipe), "{key}: no git is left");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_a_git_that_takes_too_long_started_ends_with_it() {
+        let (dir, _, pipe) = with_a_pipe("started");
+        let alias = format!("alias.wait=!cat '{}'; :", pipe.display());
+        assert_eq!(output(&dir, &["-c", &alias, "wait"]), None);
+        // The shell waits for git's own end alone. A reader that is found
+        // here is let go by the look itself, so there is one look.
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!has_a_reader(&pipe));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_status_behind_the_prompts_ends_with_the_shell() {
+        let (dir, repo, pipe) = with_a_pipe("behind");
+        git(&dir, &["config", "core.excludesFile", pipe.to_str().unwrap()]);
+        assert_eq!(status(&repo, Duration::from_millis(300), &Reaped::default()), None);
+        let [group] = behind()[..] else { panic!("it goes on for the next prompt") };
+        sys::kill(group, 0).unwrap();
+        end_behind();
+        assert_eq!(behind(), [0; 0]);
+        assert!(!has_a_reader(&pipe));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_pipe_in_the_place_of_a_repository_s_file_is_not_read() {
+        let (dir, repo, pipe) = with_a_pipe("file-pipe");
+        let head_file = dir.join(".git/HEAD");
+        std::fs::rename(&pipe, &head_file).unwrap();
+        assert_eq!(head(&repo), None);
+        std::fs::rename(&head_file, dir.join(".git/commondir")).unwrap();
+        std::fs::write(&head_file, "ref: refs/heads/main\n").unwrap();
+        assert_eq!(find(&dir), Some(repo));
+        std::fs::rename(dir.join(".git/commondir"), &pipe).unwrap();
+        let folder = dir.join("folder");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::rename(&pipe, folder.join(".git")).unwrap();
+        assert_eq!(find(&folder), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1736,7 +1992,7 @@ mod tests {
         )
         .unwrap();
         let delete: Vec<String> = ["git", "branch", "-D", "old"].map(String::from).to_vec();
-        assert_eq!(warnings(&dir, &delete), [""; 0]);
+        assert_eq!(losses(&dir, &delete), Losses::default());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1765,14 +2021,25 @@ mod tests {
         std::fs::write(dir.join("f"), "changed\n").unwrap();
         std::fs::write(dir.join("junk"), "x\n").unwrap();
         let words = |line: &str| line.split(' ').map(str::to_string).collect::<Vec<_>>();
-        let w = warnings(&dir, &words("git reset --hard HEAD~2"));
-        assert_eq!(w[0], "Throws away the changes in 1 file for good: f");
+        let says = |line: &str| losses(&dir, &words(line)).says;
         assert_eq!(
-            w[1],
-            "Moves main back 2 commits; they stay findable for 90 days with git reflog"
+            says("git reset --hard HEAD~2"),
+            [
+                "Throws away the changes in 1 file for good: f",
+                "Moves main back 2 commits; they stay findable for 90 days with git reflog"
+            ]
         );
-        let w = warnings(&dir, &words("git clean -fd"));
-        assert_eq!(w, ["Deletes 1 files git does not track, for good: junk"]);
+        assert_eq!(says("git clean -fd"), ["Deletes 1 file Git does not track, for good: junk"]);
+        // What follows `--` is a path, whatever it looks like.
+        std::fs::write(dir.join("-x"), "").unwrap();
+        std::fs::write(dir.join("süß"), "").unwrap();
+        assert_eq!(
+            says("git clean -f -- -x süß"),
+            ["Deletes 2 files Git does not track, for good: -x, süß"]
+        );
+        for name in ["-x", "süß"] {
+            std::fs::remove_file(dir.join(name)).unwrap();
+        }
         assert!(undo(&dir, &words("git commit -m x")).unwrap().contains("reset --soft HEAD~1"));
         assert_eq!(guardrail(&dir, "git commit -m x"), None);
         git(&dir, &["checkout", "-q", "--detach"]);
@@ -1781,9 +2048,53 @@ mod tests {
     }
 
     #[test]
-    fn subcommands_come_after_gits_options() {
-        let words: Vec<String> =
-            ["git", "-C", "x", "--no-pager", "log", "-1"].map(String::from).to_vec();
-        assert_eq!(subcommand_words(&words), (4, vec!["log".to_string(), "-1".to_string()]));
+    fn losses_are_those_of_what_the_command_names() {
+        let dir = scratch("losses");
+        git(&dir, &["init", "-q", "-b", "main"]);
+        for name in ["a", "b"] {
+            std::fs::write(dir.join(name), "one\n").unwrap();
+        }
+        git(&dir, &["add", "a", "b"]);
+        git(&dir, &["commit", "-q", "-m", "One"]);
+        git(&dir, &["branch", "side"]);
+        // What was last fetched: the remote's main is a commit ahead.
+        std::fs::write(dir.join("a"), "theirs\n").unwrap();
+        git(&dir, &["commit", "-q", "-am", "Theirs"]);
+        git(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(&dir, &["reset", "-q", "--hard", "HEAD~1"]);
+        let of =
+            |line: &str| losses(&dir, &line.split(' ').map(str::to_string).collect::<Vec<_>>());
+
+        let clean = of("git reset --hard");
+        assert_eq!((clean.settled, clean.says), (vec![Stake::Uncommitted], vec![]));
+        for name in ["a", "b"] {
+            std::fs::write(dir.join(name), "two\n").unwrap();
+        }
+        assert_eq!(of("git checkout -- a").says, ["Throws away the changes not committed in a"]);
+        assert_eq!(of("git restore b").says, ["Throws away the changes not committed in b"]);
+        assert_eq!(of("git restore .").says, ["Throws away the changes not committed in a, b"]);
+        // Nothing is looked at that the words do not tell for sure.
+        for line in ["git restore 'a", "git checkout main", "git restore --staged a"] {
+            assert_eq!(of(line), Losses::default(), "{line}");
+        }
+
+        let push = of("git push -f origin main");
+        assert_eq!(push.settled, [Stake::RemoteHistory]);
+        assert_eq!(
+            push.says[0],
+            "Replaces origin/main with your main: 1 commit there that you don't have will be lost"
+        );
+        assert_eq!(of("git push -f").says, push.says);
+        assert_eq!(
+            of("git push -f origin +side:main").says[0].split(':').next().unwrap(),
+            "Replaces origin/main with your side"
+        );
+        // A branch that is deleted is written over by nothing, and one never
+        // fetched is not known.
+        for line in ["git push -f origin :main", "git push origin main", "git push -f origin side"]
+        {
+            assert_eq!(of(line), Losses::default(), "{line}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

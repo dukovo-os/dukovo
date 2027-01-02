@@ -139,7 +139,7 @@ impl Shell {
         // Where the subcommand is: past git's own options.
         let mut probe: Vec<String> = words[..index].to_vec();
         probe.push("x".into());
-        let (at, _) = git::subcommand_words(&probe);
+        let (at, _) = ::explain::subcommand_words(&probe);
         if at == index {
             if word.starts_with('-') {
                 return None;

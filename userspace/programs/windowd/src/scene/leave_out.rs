@@ -71,6 +71,9 @@ pub enum Hides {
     Private,
     /// The person keeps it out of what apps record and share.
     Kept,
+    /// It lies in a place of a window of the app that the picture is for,
+    /// which shows it and has no right to read it (ADR 1476).
+    InApp,
     /// The person was typing a password or a code in it as they were to mark
     /// a picture for an AI client.
     Secret,
@@ -135,6 +138,10 @@ pub fn has(thing: Thing, whom: For) -> Has {
             Has::Plate
         }
         (Thing::Window(Some(Hides::Kept)), For::Others | For::Client) => Has::Plate,
+        (Thing::Window(Some(Hides::InApp)), For::Others) => Has::Plate,
+        (Thing::Window(Some(Hides::InApp)), For::Person | For::PersonOfOne | For::Client) => {
+            Has::Itself
+        }
         (Thing::Window(Some(Hides::Secret)), For::Client) => Has::Plate,
         (Thing::Window(Some(Hides::Secret)), For::Person | For::PersonOfOne | For::Others) => {
             Has::Itself
@@ -171,6 +178,13 @@ pub fn leaves(windows: &Windows, window: &Window, whom: For) -> bool {
     has(Thing::Window(hides(windows, window)), whom) != Has::Itself
 }
 
+/// Whether what the app `app` captures leaves `window` out.
+pub fn leaves_for(windows: &Windows, window: &Window, app: &str) -> bool {
+    let lies_in_it = windows.lies_in_app(window, app).then_some(Hides::InApp);
+    leaves(windows, window, For::Others)
+        || has(Thing::Window(lies_in_it), For::Others) != Has::Itself
+}
+
 /// Where the windows that a picture for `whom` leaves out show, but for
 /// those that a window in front of them covers whole.
 pub fn places(windows: &Windows, whom: For) -> Vec<Rectangle<i32, Logical>> {
@@ -201,6 +215,8 @@ struct Plate {
 #[derive(Debug)]
 pub struct LeaveOut {
     whom: For,
+    /// The ID of the app that captures the picture, if one does.
+    app: Option<String>,
     windows: Vec<Plate>,
     /// Whether what is typed is secret, or windowd cannot tell.
     secret: bool,
@@ -212,9 +228,18 @@ impl LeaveOut {
     /// What a picture for `whom` of the desktop of `windows` leaves out,
     /// where what is typed is `secret` or not.
     pub fn new(windows: &Windows, whom: For, secret: bool) -> LeaveOut {
+        LeaveOut::of(windows, (whom, None), secret)
+    }
+
+    /// The same of what the app `app` captures.
+    pub fn for_app(windows: &Windows, app: &str, secret: bool) -> LeaveOut {
+        LeaveOut::of(windows, (For::Others, Some(app.to_owned())), secret)
+    }
+
+    fn of(windows: &Windows, (whom, app): (For, Option<String>), secret: bool) -> LeaveOut {
         let zoom = windows.zooms().first().map_or(Zoom::ONE, |(_, zoom)| *zoom);
         let says = said(windows.dress(), zoom);
-        let mut leaves = LeaveOut { whom, windows: Vec::new(), secret, says };
+        let mut leaves = LeaveOut { whom, app, windows: Vec::new(), secret, says };
         leaves.renew(windows, secret);
         leaves
     }
@@ -224,7 +249,10 @@ impl LeaveOut {
     pub fn renew(&mut self, windows: &Windows, secret: bool) {
         self.secret = secret;
         let mut before = std::mem::take(&mut self.windows);
-        let out = |framed: &&Framed| leaves(windows, &framed.window, self.whom);
+        let out = |framed: &&Framed| match &self.app {
+            Some(app) => leaves_for(windows, &framed.window, app),
+            None => leaves(windows, &framed.window, self.whom),
+        };
         let plate = |framed: &Framed| {
             let (zoom, rect, elevated) =
                 (framed.zoom(), framed.drawn().frame, framed.is_elevated());
@@ -449,10 +477,11 @@ mod tests {
 
     #[test]
     fn others_have_no_more_than_the_person() {
-        let hides = [None, Some(Hides::Elevated), Some(Hides::Private), Some(Hides::Kept)];
+        let hides = [Hides::Elevated, Hides::Private, Hides::Kept, Hides::InApp];
+        let hides = hides.map(Some).into_iter().chain([None]);
         let things =
             [Thing::Banner, Thing::Box, Thing::Sign, Thing::Aid, Thing::Keys { secret: false }];
-        for thing in hides.into_iter().map(Thing::Window).chain(things) {
+        for thing in hides.map(Thing::Window).chain(things) {
             let (own, shared) = (has(thing, For::Person), has(thing, For::Others));
             assert!(shared == own || shared != Has::Itself, "{thing:?}");
         }

@@ -42,6 +42,7 @@
 //! with its panels, is [`Headless::desktop`] (`panels`).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fs::File;
 use std::io;
 use std::mem;
 use std::sync::mpsc::{self, Receiver};
@@ -70,9 +71,11 @@ mod panels;
 mod pointer_lock;
 mod popups;
 mod tabs;
+mod terminal_pane;
 
 pub use capture::ColorAsked;
 pub use drag::Brought;
+pub use terminal_pane::Pane;
 
 /// A frame the platform was handed, as the screen would have it.
 #[derive(Clone, Debug, PartialEq)]
@@ -157,6 +160,8 @@ struct Glass {
     starved: bool,
     /// The configures the presenter was told were taken, in turn.
     acknowledged: Vec<u32>,
+    /// Where its frames last said that its panes are, by their numbers.
+    panes: BTreeMap<u32, [i32; 4]>,
 }
 
 impl Glass {
@@ -329,6 +334,10 @@ pub struct Headless {
     captures: Vec<Asked>,
     /// The colors that the person was asked to point at.
     colors: Vec<ColorAsked>,
+    /// The panes of Terminal that the app opened, and whether the window
+    /// server has none to give.
+    panes: Vec<Pane>,
+    lacks_panes: bool,
     /// The serials of the sign-outs the app said it was done with.
     signed_out: Vec<u32>,
     /// How often the app asked for the service that answers AI clients.
@@ -404,6 +413,8 @@ impl Headless {
             verifications: Vec::new(),
             captures: Vec::new(),
             colors: Vec::new(),
+            panes: Vec::new(),
+            lacks_panes: false,
             signed_out: Vec::new(),
             services_wanted: 0,
             links_opened: Vec::new(),
@@ -430,6 +441,7 @@ impl Headless {
         self.server = Server::Back;
         self.captures.clear();
         self.colors.clear();
+        self.panes.clear();
     }
 
     /// Has the app be told `event`, after what it was told already.
@@ -957,6 +969,30 @@ impl Platform for Headless {
         self.asked_capture(id, wants)
     }
 
+    fn shows_terminals(&self) -> bool {
+        !self.lacks_panes
+    }
+
+    fn open_pane(
+        &mut self,
+        pane: u32,
+        window: WindowId,
+        folder: &str,
+        open: &File,
+    ) -> Result<Arc<dyn crate::terminal_pane::Link>, PlatformError> {
+        self.pane_opened(pane, window, folder, open)
+    }
+
+    fn line_in_pane(&mut self, pane: u32, number: u32, line: &str) -> Result<(), PlatformError> {
+        self.open_pane_of(pane)?.lines.push((number, line.to_owned()));
+        Ok(())
+    }
+
+    fn take_pane_back(&mut self, pane: u32) -> Result<(), PlatformError> {
+        self.open_pane_of(pane)?.taken_back += 1;
+        Ok(())
+    }
+
     /// The screen of a test is the app's own window.
     fn picks_colors(&self) -> bool {
         true
@@ -1062,6 +1098,7 @@ impl Platform for Headless {
     }
 
     fn close(&mut self, window: WindowId) {
+        self.close_panes_of(window);
         self.drag_window_closed(window);
         self.return_keyboard(window);
         self.leaves_tabs(window);
@@ -1486,6 +1523,7 @@ impl Presenter for HeadlessPresenter {
             if let Some(serial) = commit.configure {
                 glass.acknowledged.push(serial);
             }
+            glass.panes.extend(commit.panes.iter().map(|placed| (placed.pane, placed.place)));
             let shown = Shown {
                 number: commit.number,
                 width: shape.size.0,
@@ -1516,6 +1554,7 @@ impl Presenter for HeadlessPresenter {
             if let Some(serial) = commit.configure {
                 glass.acknowledged.push(serial);
             }
+            glass.panes.extend(commit.panes.iter().map(|placed| (placed.pane, placed.place)));
             let pixels = vec![argb; size.0 as usize * size.1 as usize];
             let shown = Shown {
                 number: commit.number,
@@ -2036,7 +2075,7 @@ mod tests {
     }
 
     fn commit(number: u64, damage: &[Rect]) -> Commit<'_> {
-        Commit { number, damage, configure: None, scale: 1.0, covers: false }
+        Commit { number, damage, configure: None, scale: 1.0, covers: false, panes: &[] }
     }
 
     #[test]

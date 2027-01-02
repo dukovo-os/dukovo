@@ -68,7 +68,8 @@ struct Sent {
     program: ClientId,
     /// When a key or a button went down for the program last.
     pressed_at: Option<u64>,
-    /// When the press was that led to an administrator's work last.
+    /// When the press was last that led to work outside the program
+    /// ([`Inputs::take_press`]).
     led_at: Option<u64>,
     /// The serials of the key and button events the program was sent in
     /// the last [`PASTE_WINDOW`], with the time of each.
@@ -106,6 +107,9 @@ pub struct Inputs {
     acts: Vec<(ClientId, u64)>,
     /// The programs whose last act a program's input led to.
     driven_acts: Vec<ClientId>,
+    /// The programs whose last act led to work outside them
+    /// ([`Inputs::take_act`]).
+    led_acts: Vec<ClientId>,
     /// The programs that the wheel was turned over in the last
     /// [`PASTE_WINDOW`], with the time of each step that has led to nothing
     /// yet: no more than [`SCROLLS_MOST`].
@@ -192,6 +196,7 @@ impl Inputs {
         self.acts.retain(|(other, at)| other != program && within(*at, now_ns));
         self.acts.push((program.clone(), now_ns));
         self.driven_acts.retain(|other| other != program);
+        self.led_acts.retain(|other| other != program);
         if self.driven {
             self.driven_acts.push(program.clone());
         }
@@ -223,7 +228,8 @@ impl Inputs {
 
     /// Whether `program` was sent the key or button event `serial` in the
     /// last [`PASTE_WINDOW`] before `now_ns`, and the press it belongs to led
-    /// to no administrator's work yet. The press is spent with the answer: a
+    /// to no work outside the program yet: an administrator's, or that of a
+    /// Terminal in its window. The press is spent with the answer: a
     /// press and its release have a serial each, and are one act.
     pub fn take_press(&mut self, program: &ClientId, serial: u32, now_ns: u64) -> bool {
         let sent = self.programs.iter_mut().find(|sent| sent.program == *program);
@@ -233,6 +239,16 @@ impl Inputs {
             return false;
         }
         sent.led_at = sent.pressed_at;
+        true
+    }
+
+    /// As [`Inputs::take_press`], for what the person did in `program` that
+    /// reached it as no key or button event, such as their screen reader's act.
+    pub fn take_act(&mut self, program: &ClientId, now_ns: u64) -> bool {
+        if self.brought_at(program, now_ns).is_none() || self.led_acts.contains(program) {
+            return false;
+        }
+        self.led_acts.push(program.clone());
         true
     }
 
@@ -282,6 +298,12 @@ impl Inputs {
     /// A key or a button went down at `now_ns`.
     pub fn went_down(&mut self, now_ns: u64) {
         self.last_down = Some(now_ns);
+    }
+
+    /// When a key or a button went down last, which tells one press from
+    /// every other.
+    pub fn last_down(&self) -> Option<u64> {
+        self.last_down
     }
 
     /// Whether the person pressed or did anything after `at_ns`, whoever it
@@ -419,6 +441,18 @@ mod tests {
         // The person is at work in that program.
         assert_eq!(inputs.pressed_since(999), Some(&first));
         assert_eq!(inputs.pressed_since(1_000), None);
+    }
+
+    #[test]
+    fn an_act_that_is_no_event_lets_one_thing_in_time() {
+        let (mut inputs, (first, second)) = (Inputs::default(), two());
+        assert!(!inputs.take_act(&first, 1_000), "nobody did anything");
+        inputs.brought(&first, 1_000);
+        assert!(!inputs.take_act(&second, 1_000));
+        assert!(inputs.take_act(&first, 1_000 + PASTE_WINDOW_NS));
+        assert!(!inputs.take_act(&first, 1_000 + PASTE_WINDOW_NS));
+        inputs.brought(&first, 2_000);
+        assert!(!inputs.take_act(&first, 2_001 + PASTE_WINDOW_NS));
     }
 
     #[test]

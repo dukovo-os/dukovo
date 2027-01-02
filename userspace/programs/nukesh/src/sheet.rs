@@ -311,7 +311,7 @@ pub fn run(shell: &crate::shell::Shell) -> Option<String> {
         // Where the cursor is, counted from the sheet's top, for the
         // next draw.
         drawn = lines.len() - below;
-        let event = crossterm::event::read();
+        let event = crate::hangup::next_event();
         let Ok(Event::Key(key)) = event else {
             if event.is_err() {
                 break None;

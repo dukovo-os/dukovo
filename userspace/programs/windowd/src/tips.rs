@@ -27,6 +27,7 @@ pub const fn name(button: Button, shape: Shape) -> &'static str {
     match (button, shape) {
         (Button::Minimize, _) => "Minimize",
         (Button::Maximize, Shape::Normal | Shape::Attached) => "Maximize",
+        (Button::Maximize, Shape::Pane) => "Own window",
         (Button::Maximize, Shape::Maximized | Shape::Full) => "Restore",
         (Button::Close, _) => "Close",
     }

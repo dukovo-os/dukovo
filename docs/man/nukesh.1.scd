@@ -88,6 +88,14 @@ The one-letter options are those of *set*, with these too:
 *--noediting*
 	No line editor; read lines as they come.
 
+*--lines-from* _number_
+	Take lines that an app puts at the prompt from the program that
+	started the shell, over the connected socket that it left open as
+	descriptor _number_ (see *Lines that an app puts there*). Anything
+	else at that number is an error, and the shell exits with 2. A shell
+	that is not interactive closes it. *terminal*(1) starts the shell of
+	a tab with it.
+
 *--verbose*
 	As *-v*.
 
@@ -225,23 +233,63 @@ socket *actions-0* beside the window server's, about three commands:
 It does so for one of them alone, with literal words, on a line made wholly
 of your keys, and holds the command until the service answers or the
 command is ended, for 3 seconds at most. A line that holds anything else is
-not told of: a paste, a completion, a hint you took, a line of the history,
-an abbreviation that grew, an alias's words, a line from another editor, a
-variable or a pattern, a pipe, a list or a redirection. Nor is a command that a script,
-a function, a trap or *PROMPT_COMMAND* runs, nor any command while the
+not told of: a paste, a completion, a hint you took, a line of the history, a
+line that an app put there, also after you changed it, an abbreviation that
+grew, an alias's words, a line from another editor, a variable or a pattern, a
+pipe, a list or a redirection. Nor is a command that a script, a function, a trap or *PROMPT_COMMAND* runs, nor any command while the
 shell's input, output or errors are not the terminal it was started at, as
 after *exec >file*. Without the service, or while it takes no more
 connections, the command runs at once.
+
+## Lines that an app puts there
+
+An app that shows a terminal can put a line at your prompt, to save you from
+copying it. It has not run. It stands there in the color of what you did not
+type, and below it the shell says who put it there:
+
+```
+$ tar -xf photos.tar
+  Put here by “Archivist”. Enter runs it, Ctrl+C takes it away.
+```
+
+You may change it first, and it goes into the history when you run it, as a
+line of yours does.
+
+Enter counts once no key was pressed for half a second, so neither an Enter
+that you hold nor one that you meant for the empty prompt runs the line. Any
+other key in that half second takes the line away for good and does what it
+does at the empty prompt: whoever types comes first. Later, undo (Ctrl+Z)
+brings back a line that you took away.
+
+The shell takes a line only at its own empty prompt. While a command or an
+editor runs, at a question, in the middle of a line, a search or a menu, and
+in a shell that you started in this one, the app hears that the terminal is
+busy. It also takes a line only if all of it is seen and it is what runs: one
+whole command of at most 4,096 bytes, with no control character, nothing
+hidden, no blank other than a space and none at its ends, nothing that the
+history or an abbreviation of yours would change, and short enough to show
+whole in the window with what stands below it.
+
+The app's name comes from the terminal and not from the app, and stands between
+quotes: what is in them is a name, also if it reads as a sentence. The app hears
+that the line is there, and each time a command ended, but not which command
+or how it ended. No program that the shell runs has the connection to the
+terminal, and after *exec* there is none.
+
+What a program in the terminal writes can cover what you see. Ctrl+L draws
+the line again, and Alt+E says what it does.
 
 ## Explain
 
 Alt-E says what the line does, under it, part by part: each program's
 line from its manual page, each option's from its completion file, how
-the parts are joined and where output goes. What cannot be taken back
-comes first, in bold: deleting, overwriting, formatting, changing
-permissions or owners, running as the administrator, running a script
-from the internet, and sending data off the computer. On an empty line
-it says why the last command failed. *explain* _command_ prints the
+the parts are joined and where output goes. Git's commands, options and
+arguments have words of their own: what each does to your files and
+commits. What cannot be taken back comes first, in bold: deleting,
+overwriting, formatting, changing permissions or owners, running as the
+administrator, running a script from the internet, sending data off the
+computer, and the Git commands that lose commits or changes. On an empty
+line it says why the last command failed. *explain* _command_ prints the
 same, and *explain* alone explains each line of its input. Nothing is
 run, passwords and tokens are masked, and when Nebix runs it is asked
 too, on this computer only (ADR 0268).

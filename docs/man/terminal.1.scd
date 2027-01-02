@@ -44,6 +44,24 @@ The shell is the one your account signs in to, which _SHELL_ names. It
 is not started as a login shell: you have signed in, and it has the
 environment terminal was started with.
 
+# IN AN APP'S WINDOW
+
+An app that you allow it can show terminal in a part of its window
+(*windowd*(1), *A TERMINAL IN AN APP'S WINDOW*). The desktop starts one for it
+with *--pane*, which is for the desktop alone: by hand it ends after five
+seconds. It is this same terminal with your shell, outside the app's sandbox,
+and the app neither reads what is there nor types in it. The tabs lie in a row
+beneath the title bar.
+
+The shell starts in the folder that the app names, if the app has that one open
+itself and no link leads there. The app can put a line at the prompt, which is
+marked as its own and runs when you press Enter (*nukesh*(1)). What you drop
+there is not taken if it holds the end of a line or another control character.
+
+If the app closes its window or ends, terminal closes too where every tab is at
+a prompt at which you typed nothing, with nothing else running in it. Else it
+goes on in a window of its own, which says so until you press a key.
+
 # TABS
 
 The tabs lie in the window's title bar, between the parts of the bar
@@ -184,6 +202,13 @@ drop, a key that repeats and text that a program or a menu sends tell
 it nothing. A program's questions, such as those for the colors and the
 version, are answered with fixed words and numbers, never with text the
 program chose.
+
+A line that an app puts at your prompt is no paste: terminal asks the shell to
+show it, and the shell says below it who put it there and runs it only at your
+Enter (*nukesh*(1), *Lines that an app puts there*). A key that you hold from
+before does not reach it. Only Dukovo's own shell is asked, and only where it is
+the shell you sign in to: a tab with another shell, or with a _command_, takes
+no lines.
 
 Text dropped on a window is pasted in its tab in front. Files dropped there are
 typed as their paths with a space after each, between single quotes where a

@@ -33,13 +33,17 @@ pub enum Shape {
     /// With no frame at all, fastened to the window it is a dialog of
     /// and moved with it: a modal dialog.
     Attached,
+    /// In a place of another program's window, and moved with it: with a
+    /// title bar and a thin line around it, which both stay windowd's, and
+    /// no edge to resize it by.
+    Pane,
 }
 
 impl Shape {
     /// Whether a window of this shape has a frame of windowd's: one
     /// that is neither full screen nor attached does.
     pub const fn framed(self) -> bool {
-        matches!(self, Shape::Normal | Shape::Maximized)
+        matches!(self, Shape::Normal | Shape::Maximized | Shape::Pane)
     }
 }
 
@@ -57,7 +61,9 @@ pub enum Bar {
 pub enum Button {
     /// Takes the window off the screen, into the list.
     Minimize,
-    /// Fills the screen with the window, or puts it back.
+    /// Fills the screen with the window, or puts it back. On a window in a
+    /// place of another's ([`Shape::Pane`]) it gives the window a frame of
+    /// its own.
     Maximize,
     /// Asks the window's program to close it.
     Close,
@@ -148,11 +154,18 @@ pub struct Margins {
 }
 
 impl Margins {
+    /// How wide the two lines around the content are, which are all that a
+    /// window in a place of another's has at its sides.
+    const fn lines(theme: &Theme) -> i32 {
+        2 * theme.hairline
+    }
+
     /// The frame around the surface of a window of `shape` whose title
     /// bar is `bar`.
     pub const fn of(theme: &Theme, shape: Shape, bar: Bar) -> Margins {
         let side = match shape {
             Shape::Normal => theme.border,
+            Shape::Pane => Margins::lines(theme),
             Shape::Maximized | Shape::Full | Shape::Attached => 0,
         };
         let top = match (shape, bar) {
@@ -226,6 +239,7 @@ impl Layout {
         match shape {
             Shape::Normal | Shape::Full | Shape::Attached => 0,
             Shape::Maximized => theme.border,
+            Shape::Pane => theme.border - Margins::lines(theme),
         }
     }
 
@@ -311,7 +325,11 @@ impl Layout {
         let pulled = Layout::pulled_in(theme, shape);
         let mut buttons = [Rect::default(); 3];
         let mut right = width - (theme.buttons_right - pulled);
-        for (button, button_width) in buttons.iter_mut().zip(theme.button_widths).rev() {
+        for (at, button) in buttons.iter_mut().enumerate().rev() {
+            // A window in a place of another's goes with that one: it has
+            // nothing to minimize it by.
+            let hidden = shape == Shape::Pane && at == Button::Minimize as usize;
+            let button_width = if hidden { 0 } else { theme.button_widths[at] };
             right -= button_width;
             *button = Rect::new(right, 0, button_width, theme.button_height);
         }
@@ -465,6 +483,16 @@ impl Layout {
         match self.shape {
             Shape::Normal => {}
             Shape::Maximized => return vec![Rect::new(0, 0, width, bar)],
+            Shape::Pane => {
+                let (line, below) = (self.content.x, self.content.bottom());
+                let strips = [
+                    Rect::new(0, 0, width, bar),
+                    Rect::new(0, bar, line, below - bar),
+                    Rect::new(width - line, bar, line, below - bar),
+                    Rect::new(0, below, width, height - below),
+                ];
+                return strips.into_iter().filter(|strip| !strip.is_empty()).collect();
+            }
             Shape::Full | Shape::Attached => return Vec::new(),
         }
         // The line outside the box is `edge` wide.
@@ -505,7 +533,7 @@ impl Layout {
     /// surface.
     pub fn bounds(&self) -> Rect {
         match self.shape {
-            Shape::Maximized | Shape::Full | Shape::Attached => self.frame,
+            Shape::Maximized | Shape::Full | Shape::Attached | Shape::Pane => self.frame,
             Shape::Normal => {
                 let edge = self.edge;
                 let [left, top, right, bottom] = self.reach;
@@ -674,9 +702,39 @@ mod tests {
     }
 
     #[test]
+    fn a_pane_has_a_title_bar_and_two_lines_and_nothing_to_resize_or_minimize_it_by() {
+        let theme = Theme::basic();
+        let margins = Margins::of(&theme, Shape::Pane, Bar::Full);
+        let surface = margins.within((440, 260));
+        assert_eq!(surface, (436, 222));
+        let layout = Layout::of(&theme, surface, Shape::Pane, Bar::Full, None);
+        assert_eq!(layout.frame, Rect::new(0, 0, 440, 260));
+        assert_eq!(layout.content, Rect::new(2, 36, 436, 222));
+        assert_eq!(layout.bounds(), layout.frame);
+        assert_eq!(layout.halo(), vec![]);
+        // Its strips hold all of its frame, each pixel once.
+        let strips = layout.strips();
+        for (x, y) in (0..260).flat_map(|y| (0..440).map(move |x| (x, y))) {
+            let held = strips.iter().filter(|strip| strip.contains(x, y)).count();
+            assert_eq!(held, usize::from(!layout.content.contains(x, y)), "({x}, {y})");
+        }
+        // The title goes up to the two buttons there are.
+        assert!(layout.button(Button::Minimize).is_empty());
+        let own = layout.button(Button::Maximize);
+        assert_eq!(own.right(), layout.button(Button::Close).x);
+        assert_eq!(layout.title.right(), own.x - theme.title_gap);
+        for (x, y) in [(0, 0), (439, 259), (0, 130), (220, 259), (220, 0)] {
+            assert!(!matches!(layout.part_at(x, y), Part::Edge(_)), "({x}, {y})");
+        }
+        assert_eq!(layout.part_at(-1, 130), Part::Outside);
+        assert_eq!(layout.part_at(100, 10), Part::Title);
+        assert_eq!(layout.part_at(own.x + 5, 5), Part::Button(Button::Maximize));
+    }
+
+    #[test]
     fn the_margins_turn_a_frame_into_its_surface_and_back() {
         let theme = Theme::basic();
-        for shape in [Shape::Normal, Shape::Maximized] {
+        for shape in [Shape::Normal, Shape::Maximized, Shape::Pane] {
             for bar in [Bar::Full, Bar::Shared] {
                 let margins = Margins::of(&theme, shape, bar);
                 assert_eq!(margins.within(margins.around((640, 480))), (640, 480));

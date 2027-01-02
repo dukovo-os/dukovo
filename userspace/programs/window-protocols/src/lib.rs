@@ -40,6 +40,7 @@ pub mod frame_clock;
 pub mod global_shortcuts;
 pub mod launchers;
 pub mod look;
+pub mod pane_terminal;
 pub mod permissions;
 pub mod power;
 #[cfg(not(any(target_os = "linux", target_os = "radix")))]
@@ -50,6 +51,7 @@ pub mod session;
 pub mod shell;
 pub mod tabs;
 pub mod taskbar;
+pub mod terminal_pane;
 pub mod test_input;
 pub mod title_bar;
 pub mod typed;

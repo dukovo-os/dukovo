@@ -354,6 +354,10 @@ struct Told {
     app_actions: Option<client::Global>,
     /// The global an app asks for permissions through.
     permissions: Option<client::Global>,
+    /// The global an app has a Terminal in its window by.
+    terminal_panes: Option<client::Global>,
+    /// The global of the Terminal in an app's window.
+    pane_terminal: Option<client::Global>,
     /// The global an app captures through.
     captures: Option<client::Global>,
     /// The global an app proposes shortcuts through.
@@ -2113,6 +2117,8 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
                 "wl_subcompositor" => told.parts = Some(registry.bind(name, 1, handle, ())),
                 "dukovo_app_actions_v1" => told.app_actions = Some((name, version)),
                 "dukovo_permissions_v1" => told.permissions = Some((name, version)),
+                "dukovo_terminal_panes_v1" => told.terminal_panes = Some((name, version)),
+                "dukovo_pane_terminal_v1" => told.pane_terminal = Some((name, version)),
                 "dukovo_capture_v1" => told.captures = Some((name, version)),
                 "dukovo_global_shortcuts_v1" => told.shortcuts = Some((name, version)),
                 "dukovo_launchers_v1" => told.launchers = Some((name, version)),

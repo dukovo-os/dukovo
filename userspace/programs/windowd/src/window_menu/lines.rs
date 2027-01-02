@@ -155,10 +155,14 @@ pub(super) fn named_app(window: &Window) -> Option<String> {
     window.toplevel().map(app_of).filter(|app| !app.is_empty())
 }
 
-/// The lines of the menu of `framed`.
+/// The lines of the menu of `framed`. Of one that is fastened to another, as
+/// what lies in a place of an app's window is, they say how that one is: it
+/// is the one that they move, maximize and keep on top.
 pub(super) fn lines(shell: &Shell, framed: &Framed) -> Lines {
     let window = &framed.window;
-    let (fills, minimized) = (framed.fills(), framed.minimized());
+    let holder = shell.windows.holder(window);
+    let moves = shell.windows.framed(&holder).unwrap_or(framed);
+    let (fills, minimized) = (moves.fills(), moves.minimized());
     let shows = shell.windows.showing(window);
     let free = fills == Fills::Nothing;
     let full = fills == Fills::Screen;
@@ -170,13 +174,13 @@ pub(super) fn lines(shell: &Shell, framed: &Framed) -> Lines {
         // A window that fills a zone or the screen is restored first to be
         // moved or resized.
         line("Move", Does::Move, !free || !shows),
-        line("Size", Does::Size, !free || !shows || framed.fixed()),
+        line("Size", Does::Size, !free || !shows || framed.fixed() || framed.fastened()),
         with_keys(least, keys("snap_down", "Super+Down")),
         with_keys(most, keys("snap_up", "Super+Up")),
         gap(),
         opening(LAYOUTS, Icon::Layouts, Opens::Layouts, full || !shows),
         // A window that is on all desktops has none to be moved to.
-        opening(DESKTOPS, Icon::Desktops, Opens::Desktops, framed.everywhere()),
+        opening(DESKTOPS, Icon::Desktops, Opens::Desktops, moves.everywhere()),
     ];
     if shell.windows.screens().len() > 1 {
         lines.push(opening(SCREENS, Icon::Screen, Opens::Screens, false));
@@ -186,8 +190,8 @@ pub(super) fn lines(shell: &Shell, framed: &Framed) -> Lines {
     let hides = app.as_deref().is_some_and(|app| shell.windows.hidden.contains(app));
     lines.extend([
         gap(),
-        turns("Keep on top", TitleBar::of(window).above(), Does::Above, false),
-        turns("Show on all desktops", framed.everywhere(), Does::Everywhere, false),
+        turns("Keep on top", TitleBar::of(&holder).above(), Does::Above, false),
+        turns("Show on all desktops", moves.everywhere(), Does::Everywhere, false),
         // A program that hides its window itself is not overruled.
         turns("Hide contents in previews", hides || own, Does::Hide, own || app.is_none()),
     ]);

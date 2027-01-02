@@ -322,6 +322,7 @@ impl Told {
             viewport: viewport.clone(),
             acks: Arc::clone(&acks),
             turn: turn.clone(),
+            panes: self.panes.made.clone(),
         };
         self.doors.lock().unwrap_or_else(PoisonError::into_inner).insert(id, surfaces);
         let window = Window {
@@ -453,6 +454,7 @@ impl Told {
 
     /// Ends the window `id`: the presenter finds it no more.
     pub(super) fn close_window(&mut self, id: WindowId) {
+        self.close_panes_of(id);
         self.doors.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
         self.windows.remove(&id);
     }
@@ -832,6 +834,7 @@ impl Told {
             configure: None,
             scale: window.scale(),
             covers: false,
+            panes: &[],
         };
         if let Some(color) = one_color(frame.pixels)
             && presenter.commit_color(id, color, (width, height), &commit)?

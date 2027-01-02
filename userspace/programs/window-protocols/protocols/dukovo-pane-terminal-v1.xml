@@ -1,0 +1,124 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+<protocol name="dukovo_pane_terminal_v1">
+  <copyright>
+    Copyright 2026 The Dukovo contributors.
+
+    Licensed under the Apache License, Version 2.0, or the MIT license,
+    at your option.
+  </copyright>
+
+  <description summary="a Terminal whose window lies in an app's">
+    The Terminal's side of dukovo_terminal_pane_v1. The window server has
+    the system start a Terminal for a pane, and offers this global to that
+    one process and to no other, so what it says comes from the system's
+    own program. No app reaches the Terminal by another way, and the
+    Terminal hears nothing of the app but its name beside a line.
+  </description>
+
+  <interface name="dukovo_pane_terminal_v1" version="1">
+    <description summary="a Terminal's object for the pane it was started for"/>
+
+    <enum name="error">
+      <entry name="bad_window" value="0"
+             summary="a window was named before, or has shown already"/>
+      <entry name="bad_answer" value="1"
+             summary="an answer is to no line, or none that the protocol names"/>
+    </enum>
+
+    <enum name="why">
+      <description summary="why a Terminal is in no pane any more"/>
+      <entry name="closed" value="0"
+             summary="the app let go of it, closed its window or ended"/>
+      <entry name="not_allowed" value="1"
+             summary="the person took the permission back"/>
+      <entry name="own_window" value="2"
+             summary="the app is gone, and its window had a frame of its own before"/>
+    </enum>
+
+    <enum name="answer">
+      <description summary="what became of a line"/>
+      <entry name="there" value="0"
+             summary="it is at the prompt, and Enter runs it"/>
+      <entry name="busy" value="1"
+             summary="a command runs, or the person types"/>
+      <entry name="not_this_line" value="2"
+             summary="the shell does not take this line"/>
+      <entry name="not_this_shell" value="3"
+             summary="what runs in the tab takes no lines"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="the Terminal is done"/>
+    </request>
+
+    <request name="take">
+      <description summary="this window goes into the pane">
+        Said of a window before it first shows, once: the first size that it
+        is asked for is then that of its place.
+      </description>
+      <arg name="window" type="object" interface="xdg_toplevel"/>
+    </request>
+
+    <request name="no_folder">
+      <description summary="the folder is none that it opens in">
+        The Terminal ends after this.
+      </description>
+    </request>
+
+    <request name="laid">
+      <description summary="what became of a line"/>
+      <arg name="number" type="uint" summary="the line's"/>
+      <arg name="answer" type="uint" enum="answer"/>
+    </request>
+
+    <request name="command_ended">
+      <description summary="a command ended in one of its tabs"/>
+    </request>
+
+    <request name="ends">
+      <description summary="nothing runs in it, and it ends">
+        The answer to left where every tab is a shell that waits at an empty
+        prompt. The window does not show again.
+      </description>
+    </request>
+
+    <request name="stays">
+      <description summary="something runs in it">
+        The answer to left otherwise: its window gets a frame of its own. A
+        Terminal that does not answer within a second stays too.
+      </description>
+    </request>
+
+    <event name="folder">
+      <description summary="where its shells start">
+        The folder that the app named and the one that it has open, sent once
+        and first. Neither was looked at.
+      </description>
+      <arg name="path" type="string"/>
+      <arg name="directory" type="fd"/>
+    </event>
+
+    <event name="lay">
+      <description summary="put this line at the prompt of the tab in front">
+        One line is under way at a time. The name is the app's as the system
+        knows it.
+      </description>
+      <arg name="number" type="uint"/>
+      <arg name="text" type="string"/>
+      <arg name="from" type="string"/>
+    </event>
+
+    <event name="left">
+      <description summary="it is in no pane any more">
+        Its window does not show until the Terminal answers with ends or
+        stays. One that the person gave a frame of its own hears own_window,
+        whatever made the app let go. It shows on and answers nothing.
+      </description>
+      <arg name="why" type="uint" enum="why"/>
+    </event>
+  </interface>
+</protocol>

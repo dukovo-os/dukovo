@@ -55,7 +55,6 @@ use crate::clients::Peer;
 use crate::clipboard::input::Inputs;
 use crate::log;
 use crate::permissions::Permissions;
-use crate::scene::leave_out::LeaveOut;
 use crate::shell::Shell;
 
 pub mod color;
@@ -228,6 +227,17 @@ pub struct Picking<'a> {
     pub asks: &'a Asks,
 }
 
+/// A capture that is to be looked at again.
+#[derive(Debug)]
+pub struct Stale {
+    pub object: ObjectId,
+    /// The ID of its app.
+    pub app: String,
+    pub source: Source,
+    /// Where its app wants the pointer.
+    pub pointer: Pointer,
+}
+
 /// Every capture there is.
 #[derive(Debug)]
 pub struct Captures {
@@ -243,8 +253,6 @@ pub struct Captures {
     said: BTreeSet<(u64, Why)>,
     /// Whether the session is locked or not in front.
     away: bool,
-    /// What was left out of the last frame.
-    pub leaves: Option<LeaveOut>,
     /// Where the pointer was as the captures were last looked at.
     pointed: Point<f64, Logical>,
 }
@@ -261,7 +269,6 @@ impl Captures {
             objects: HashMap::new(),
             said: BTreeSet::new(),
             away: false,
-            leaves: None,
             pointed: Point::default(),
         }
     }
@@ -492,7 +499,7 @@ impl Captures {
         now_ns: u64,
         drew: bool,
         pointer: Point<f64, Logical>,
-    ) -> Vec<(ObjectId, Source, Pointer)> {
+    ) -> Vec<Stale> {
         let moved = std::mem::replace(&mut self.pointed, pointer) != pointer;
         let mut stale = Vec::new();
         for capture in &mut self.all {
@@ -500,8 +507,12 @@ impl Captures {
             if capture.stale && capture.takes() && now_ns >= capture.after() {
                 capture.stale = false;
                 capture.looked_ns = Some(now_ns);
-                let (of, pointer) = (capture.source.clone(), capture.asks.pointer);
-                stale.extend(of.map(|of| (capture.object.clone(), of, pointer)));
+                stale.extend(capture.source.clone().map(|source| Stale {
+                    object: capture.object.clone(),
+                    app: capture.bundle.clone(),
+                    source,
+                    pointer: capture.asks.pointer,
+                }));
             }
         }
         stale

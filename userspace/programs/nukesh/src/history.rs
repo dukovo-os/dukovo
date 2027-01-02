@@ -196,7 +196,7 @@ impl Shell {
             return;
         }
         // settings.toml's [history] skip-secrets (ADR 0281).
-        if self.settings.skip_secrets && crate::explain::holds_secret(line) {
+        if self.settings.skip_secrets && ::explain::holds_secret(line) {
             return;
         }
         if has("ignoredups") && self.history.entries.last().is_some_and(|e| e.line == line) {

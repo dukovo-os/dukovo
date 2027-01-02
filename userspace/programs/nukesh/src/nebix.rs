@@ -7,7 +7,7 @@
 //!
 //! Nebix runs on this computer and is asked over its socket only, a JSON
 //! line each way; nothing here reaches the network. What is sent is
-//! masked first (`explain::mask`), and a question that takes more than
+//! masked first (`::explain::mask`), and a question that takes more than
 //! 1.5 seconds is given up on.
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -87,7 +87,7 @@ pub fn next(last: &str, status: i32, folder: &str, guess: Option<&str>) -> Optio
 /// imperative and under 50 characters; at most 5 seconds, as it is asked
 /// for on a key (ADR 0288).
 pub fn commit_subject(diff: &str) -> Option<String> {
-    let diff: String = crate::explain::mask(diff).chars().take(16 * 1024).collect();
+    let diff: String = ::explain::mask(diff).chars().take(16 * 1024).collect();
     let request = format!("{{\"commit\":{}}}", crate::notify::json(&diff));
     let answer = text_of(&ask(&request, Duration::from_secs(5))?);
     let first = answer.lines().next()?.trim().to_string();

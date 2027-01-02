@@ -1213,8 +1213,14 @@ fn a_frame_of_a_popup_that_just_closed_shows_nowhere_and_the_app_goes_on() {
         let mut presenter = pump.platform.presenter().unwrap();
         assert!(presenter.canvas(popup, size.width, size.height).unwrap().is_some());
         pump.platform.close(popup);
-        let commit =
-            Commit { number: 1, damage: &[], configure: Some(1), scale: 1.0, covers: true };
+        let commit = Commit {
+            number: 1,
+            damage: &[],
+            configure: Some(1),
+            scale: 1.0,
+            covers: true,
+            panes: &[],
+        };
         presenter.commit(popup, &commit).unwrap();
         let opaque = 0xff10_2030;
         assert!(presenter.commit_color(popup, opaque, (100, 30), &commit).unwrap());

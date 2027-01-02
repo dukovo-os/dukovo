@@ -494,6 +494,36 @@ series.6 = "#D9578A"
 series.7 = "#0B8021"
 series.8 = "#EC6B63"
 
+# The grounds of the lines of two versions of a text that came, went or stand
+# at another place, and of the words in them that changed. Text in every color
+# of code keeps 4.5:1 on a line. The gap is where one side has no line.
+version.added = "#173232"
+version.added-words = "#2A6D4B"
+version.removed = "#31232D"
+version.removed-words = "#813A39"
+version.moved = "#1A2739"
+version.gap = "#2C4160"
+
+# A chip that is on, such as one thing a list is narrowed to: its ground and
+# its edge, and what is laid over any chip that the pointer is on.
+chip.fill = "#1D4A80"
+chip.border = "#4C8FD6"
+chip.lit = "#6EAFF033"
+
+# What differs between two pictures, over the new one at three tenths of its
+# strength: 3:1 whatever the picture's color is.
+picture.differs = "#FF86E3"
+
+# The two sides of a merge, amber for the one and teal for the other, which are
+# never the colors of what came or went: the grounds of the lines that a side
+# changed and of the words in them, and the edge and the marks of the side.
+merge.one = "#33260F"
+merge.one-words = "#75500F"
+merge.one-edge = "#F0A13A"
+merge.other = "#0C2D36"
+merge.other-words = "#0E5B6B"
+merge.other-edge = "#2FB6CB"
+
 # The shadow of a dialog and of a menu: layers, the lowest first.
 elevation.dialog = [
     { dx = 0, dy = 2, blur = 6, spread = 0, color = "#00000080" },
@@ -746,6 +776,26 @@ series.5 = "#7A62E0"
 series.6 = "#B83270"
 series.7 = "#0A5A18"
 series.8 = "#DE5248"
+
+version.added = "#E3F5E9"
+version.added-words = "#A1DEB5"
+version.removed = "#FDE6E4"
+version.removed-words = "#F8ABA3"
+version.moved = "#E4EBF4"
+version.gap = "#B9C7D8"
+
+chip.fill = "#C9E0FA"
+chip.border = "#4A86C8"
+chip.lit = "#6EAFF033"
+
+picture.differs = "#B0006E"
+
+merge.one = "#FCEFD6"
+merge.one-words = "#F4CD85"
+merge.one-edge = "#B26200"
+merge.other = "#DDF2F5"
+merge.other-words = "#9FDCE6"
+merge.other-edge = "#0B7888"
 
 # The shadow of a dialog and of a menu: layers, the lowest first.
 elevation.dialog = [
@@ -1092,6 +1142,30 @@ series.5 = "#FFD166"
 series.6 = "#6CB2FF"
 series.7 = "#FFFFFF"
 series.8 = "#FFD166"
+
+# The words that changed have dark letters here, and the rest of their lines
+# has light ones.
+version.added = "#00331A"
+version.added-words = "#00A85A"
+version.removed = "#3D0A08"
+version.removed-words = "#FF7A6B"
+version.moved = "#262626"
+version.gap = "#8A8A8A"
+
+# A chip that is on has a thicker edge as well.
+chip.fill = "#000000"
+chip.border = "#FFD166"
+chip.lit = "#00000000"
+
+picture.differs = "#FF7AFF"
+
+# The words alone have a ground here.
+merge.one = "#000000"
+merge.one-words = "#FFC46B"
+merge.one-edge = "#FFC46B"
+merge.other = "#000000"
+merge.other-words = "#7FE9F5"
+merge.other-edge = "#7FE9F5"
 
 # The shadow of a dialog and of a menu: layers, the lowest first.
 elevation.dialog = []

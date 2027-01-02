@@ -339,6 +339,12 @@ impl Sessions {
         serial
     }
 
+    /// Has the system's Terminal started for a place of an app's window.
+    /// Returns the number sessiond answers with.
+    pub fn launch_in_pane(&mut self) -> u32 {
+        self.launch_for_client("terminal-pane", Launches::Behind)
+    }
+
     /// Has what desktopd asked for with `start` started. Returns the number
     /// sessiond answers with.
     pub fn launch(&mut self, start: &Start) -> u32 {

@@ -19,10 +19,10 @@ use window_frame::Shape;
 use window_protocols::capture::{Pointer, Reason};
 
 use super::{Desktop, shown};
-use crate::capture::Source;
 use crate::capture::drawing::{Changed, Drawing, Plane, Pointed};
+use crate::capture::{Source, Stale};
 use crate::link::Link;
-use crate::scene::leave_out::{For, LeaveOut};
+use crate::scene::leave_out::LeaveOut;
 use crate::scene::{Onto, Piece, solid};
 use crate::screen_picture::taking::{On, pieces_of, pointer_over};
 use crate::screens::Pointing;
@@ -37,10 +37,10 @@ where
         // What may not go on has ended before a pixel is drawn for it.
         self.settle_captures();
         let at = self.shell.pointer_at();
-        for (object, source, pointer) in self.shell.captures.take_stale(now_ns, drew, at) {
-            let (mut drawing, most) = self.shell.captures.take_drawing(&object);
-            let changed = self.captured((&source, pointer), &mut drawing, most);
-            self.shell.captures.drawn(now_ns, &object, drawing, changed);
+        for stale in self.shell.captures.take_stale(now_ns, drew, at) {
+            let (mut drawing, most) = self.shell.captures.take_drawing(&stale.object);
+            let changed = self.captured(&stale, &mut drawing, most);
+            self.shell.captures.drawn(now_ns, &stale.object, drawing, changed);
         }
     }
 
@@ -71,27 +71,26 @@ where
         self.shell.windows.by_use().into_iter().map(|framed| &framed.window).find(is)
     }
 
-    /// Has `drawing` be `source` as it is by now, with the pointer as
-    /// `wants` has it, in no more than `most` bytes: what of it changed, or
-    /// none if nothing did.
+    /// Has `drawing` be what the capture `stale` is of as it is by now, with
+    /// the pointer as its app wants it, in no more than `most` bytes: what of
+    /// it changed, or none if nothing did.
     fn captured(
         &mut self,
-        (source, wants): (&Source, Pointer),
+        stale: &Stale,
         drawing: &mut Drawing,
         most: usize,
     ) -> Result<Changed, Box<dyn Error>> {
-        let secret = self.shell.text_input.takes_secrets();
-        // It is kept, so that a plate is the same one in the next frame.
-        let leaves = match self.shell.captures.leaves.take() {
+        let (secret, wants) = (self.shell.text_input.takes_secrets(), stale.pointer);
+        let leaves = match drawing.leaves.take() {
             Some(mut leaves) => {
                 leaves.renew(&self.shell.windows, secret);
                 leaves
             }
-            None => LeaveOut::new(&self.shell.windows, For::Others, secret),
+            None => LeaveOut::for_app(&self.shell.windows, &stale.app, secret),
         };
         self.glaze_over(&leaves)?;
         // What is gone has ended before.
-        let changed = match source {
+        let changed = match &stale.source {
             Source::Window(surface) => {
                 let window = self.captured_by(surface).cloned().ok_or("its window is gone")?;
                 self.captured_window(&window, &leaves, wants, (drawing, most))
@@ -105,7 +104,7 @@ where
                 self.captured_screen((&on, Some(*area)), &leaves, wants, (drawing, most))
             }
         };
-        self.shell.captures.leaves = Some(leaves);
+        drawing.leaves = Some(leaves);
         changed
     }
 

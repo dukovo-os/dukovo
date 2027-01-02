@@ -11,10 +11,12 @@ mod clipboard;
 mod desktop;
 mod keys;
 mod label;
+mod lines;
 mod mouse;
 mod notice;
 mod paint;
 mod palette;
+mod pane;
 mod paste;
 mod pixels;
 mod run;
@@ -39,6 +41,9 @@ const USAGE: &str = "usage: terminal [--stay] [COMMAND [ARGUMENT...]]";
 enum Asked {
     /// The terminal, whose first tab runs this.
     Run(Launch),
+    /// The terminal for a place of an app's window, as the window server has
+    /// it started.
+    Pane,
     /// How the terminal is used.
     Help,
     /// Which terminal this is.
@@ -49,12 +54,16 @@ enum Asked {
 /// option of the terminal's own, or the command its first tab runs in
 /// place of the shell, with its arguments. `--stay` keeps that tab once
 /// the command ended. `--` ends the terminal's options, for a command whose
-/// name starts with a dash.
+/// name starts with a dash. `--pane` stands alone: which folder such a
+/// terminal opens in comes from the window server.
 ///
 /// # Errors
 ///
 /// The option the terminal does not know, or `--stay` with no command.
 fn read(words: Vec<OsString>) -> Result<Asked, String> {
+    if words == ["--pane"] {
+        return Ok(Asked::Pane);
+    }
     let mut command = words;
     let stays = command.first().is_some_and(|word| word == "--stay");
     if stays {
@@ -75,8 +84,9 @@ fn read(words: Vec<OsString>) -> Result<Asked, String> {
 }
 
 fn main() -> ExitCode {
-    let launch = match read(std::env::args_os().skip(1).collect()) {
-        Ok(Asked::Run(launch)) => launch,
+    let started = match read(std::env::args_os().skip(1).collect()) {
+        Ok(Asked::Run(launch)) => Terminal::start(&launch),
+        Ok(Asked::Pane) => Terminal::start_in_pane(),
         Ok(Asked::Help) => {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
@@ -90,7 +100,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match Terminal::start(&launch).and_then(|mut terminal| terminal.run()) {
+    match started.and_then(|mut terminal| terminal.run()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("terminal: {error}");
@@ -136,5 +146,7 @@ mod tests {
         assert_eq!(read(words(&["-h", "top"])), Ok(Asked::Help));
         assert_eq!(read(words(&["--version"])), Ok(Asked::Version));
         assert_eq!(read(words(&["--wide"])), Err("unknown option --wide".to_owned()));
+        assert_eq!(read(words(&["--pane"])), Ok(Asked::Pane));
+        assert_eq!(read(words(&["--pane", "top"])), Err("unknown option --pane".to_owned()));
     }
 }

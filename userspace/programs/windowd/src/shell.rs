@@ -140,6 +140,7 @@ use crate::stuck::Stuck;
 use crate::tabs_protocol;
 use crate::taskbar_protocol;
 use crate::tearing;
+use crate::terminal_pane::{self, Terminals};
 #[cfg(feature = "test-input")]
 use crate::test_input::{self, TestInput};
 use crate::text_input::TextInput;
@@ -148,7 +149,7 @@ use crate::typed::Typed;
 use crate::windows::desks::Desk;
 use crate::windows::resize::answered;
 use crate::windows::zones::Fills;
-use crate::windows::{Known, PutBack, Windows, elevated};
+use crate::windows::{Known, PutBack, Windows, are_of_one_app, elevated};
 
 /// The version of xdg-shell that has the toplevel's suspended state.
 const SUSPENDED_SINCE: u32 = 6;
@@ -223,6 +224,8 @@ pub struct Shell {
     /// Kept for as long as apps may add launchers to the menus.
     _added_launchers: GlobalId,
     _permissions: GlobalId,
+    /// Kept for as long as apps may have a Terminal in their windows.
+    _terminal_panes: GlobalId,
     /// Kept for as long as apps may capture a screen or a window.
     _capture: GlobalId,
     /// Kept for as long as actionsd may have the person asked.
@@ -250,6 +253,9 @@ pub struct Shell {
     waiting: Vec<Window>,
     /// The window the person works in: the one with the keyboard.
     active: Option<Window>,
+    /// The one that they worked in as it went off the screen in its place,
+    /// where no window had the keyboard since.
+    worked_in: Option<Window>,
     /// Where on the desktop the keyboard on the screen is, while it shows.
     keyboard_cover: Option<Rectangle<i32, Logical>>,
     /// The one seat: every keyboard and pointer of the machine.
@@ -325,6 +331,11 @@ pub struct Shell {
     pub added_launchers: AddedLaunchers,
     /// What apps may while they run, and the questions for it.
     pub permissions: Permissions,
+    /// The Terminals in the apps' windows.
+    pub terminals: Terminals,
+    /// When the key went down last that goes into what lies in an app's
+    /// window, where nothing did and the app was sent it.
+    pub pane_key: Option<u64>,
     /// What apps capture.
     pub captures: Captures,
     /// Which shells the Enter the person pressed went to.
@@ -394,6 +405,7 @@ impl Shell {
             _global_shortcuts: global_shortcuts::offer(display),
             _added_launchers: added_launchers::offer(display),
             _permissions: permissions::offer(display),
+            _terminal_panes: terminal_pane::offer(display),
             _capture: capture::offer(display),
             _consent: consent::offer(display),
             _shell: shell_protocol::offer(display),
@@ -425,6 +437,8 @@ impl Shell {
             shortcuts: Shortcuts::new(display, keys::typing(keymap::DEFAULT)),
             added_launchers: AddedLaunchers::new(display),
             permissions: Permissions::new(display),
+            terminals: Terminals::new(display),
+            pane_key: None,
             captures: Captures::new(display),
             typed: Typed::new(display),
             finder: Finder::default(),
@@ -436,6 +450,7 @@ impl Shell {
             suspended: false,
             waiting: Vec::new(),
             active: None,
+            worked_in: None,
             keyboard_cover: None,
             seat,
             windows: Windows::default(),
@@ -561,9 +576,10 @@ impl Shell {
     }
 
     /// Keeps `window` above the other windows, or not, as the person
-    /// asks, and tells a program that hears it.
+    /// asks, and tells a program that hears it. One that is fastened to
+    /// another stays with it: that one is kept there.
     pub fn keep_above(&mut self, window: &Window, above: bool) {
-        self.keep_frame_above(window, above);
+        self.keep_frame_above(&self.windows.holder(window), above);
         self.windows.restack();
         self.changed.windows = true;
     }
@@ -585,12 +601,16 @@ impl Shell {
     }
 
     /// Tells each window what of it the keyboard on the screen covers. Only
-    /// the window the person works in is told of any: what another hears
-    /// would tell its program where on the screen it is.
+    /// the window the person works in is told of any, and the one in a place
+    /// of which that lies, which can name a place further up: what another
+    /// hears would tell its program where on the screen it is.
     fn say_covered(&self) {
+        let has = self.active.as_ref();
+        let pane = has.and_then(|has| self.windows.pane_of(has));
+        let holder = pane.and_then(|pane| self.windows.parent(pane));
+        let worked_in: Vec<&Window> = has.into_iter().chain(holder).collect();
         for window in self.windows.all() {
-            let framed =
-                self.windows.framed(window).filter(|_| self.active.as_ref() == Some(window));
+            let framed = self.windows.framed(window).filter(|_| worked_in.contains(&window));
             let covered = self.keyboard_cover.zip(framed).and_then(|(cover, framed)| {
                 let own = Rectangle::new(framed.geometry_at(), window.geometry().size);
                 let over = own.intersection(cover).filter(|over| !over.is_empty())?;
@@ -800,6 +820,7 @@ impl Shell {
             keyboard.set_focus(self, surface, SERIAL_COUNTER.next_serial());
         }
         self.active = window.cloned();
+        self.worked_in = None;
         self.changed.windows = true;
     }
 
@@ -901,11 +922,24 @@ impl Shell {
     /// Gives the keyboard to the window in front, if the window that
     /// had it is off the screens.
     pub fn pass_on(&mut self) {
-        if self.active.as_ref().is_some_and(|had| !self.windows.showing(had)) {
-            let next = self.windows.next_for_keys();
+        if let Some(had) = self.active.clone().filter(|had| !self.windows.showing(had)) {
+            let next = self.next_after(&had);
             self.work_in(next.as_ref());
         }
         self.changed.windows = true;
+    }
+
+    /// The window that has the keyboard after `went`. Where an app has one in
+    /// a place of its window, the person goes on in the one of the two that
+    /// they worked in last; but what goes by the app's own doing does not lead
+    /// what they type for it into the place.
+    fn next_after(&self, went: &Window) -> Option<Window> {
+        let next = self.windows.next_for_keys()?;
+        let is_its_own = went
+            .wl_surface()
+            .zip(next.wl_surface())
+            .is_none_or(|(went, next)| are_of_one_app(&went, &next));
+        Some(if is_its_own { next } else { self.windows.comes_back_to(&next) })
     }
 
     /// Gives the keyboard to the modal dialog attached to the window
@@ -915,6 +949,58 @@ impl Shell {
         if self.windows.keys_for(&active) != active {
             self.work_in(Some(&active));
         }
+    }
+
+    /// What lies in places of other windows lies where their apps named, if
+    /// `let_go`: while a button is down in one it stays where it is. A window
+    /// whose place is too small to show it loses the keyboard, and no window
+    /// has it until the person goes to one: the app whose place it is made it
+    /// small, and is not to hear what they go on typing.
+    pub fn settle_panes(&mut self, let_go: bool) {
+        if let_go {
+            self.windows.let_panes_go();
+        }
+        let active = self.active.clone();
+        if let Some(active) = active.filter(|active| self.windows.is_put_away(active)) {
+            self.work_in(None);
+            self.worked_in = Some(active);
+        }
+    }
+
+    /// Whether the person worked in `window`, which lies in a place, or in a
+    /// dialog of it, as it went off the screen, and in no window since.
+    pub fn worked_last_in(&self, window: &Window) -> bool {
+        let pane = self.worked_in.as_ref().and_then(|last| self.windows.pane_of(last));
+        self.active.is_none() && pane == Some(window)
+    }
+
+    /// Whether the keyboard can go between the window the person works in and
+    /// what lies in a place of it.
+    pub fn can_cross_pane(&self) -> bool {
+        let Some(active) = self.active() else { return false };
+        self.windows.pane_of(active).or_else(|| self.windows.pane_in(active)).is_some()
+    }
+
+    /// Takes the keyboard from the window the person works in to what lies in
+    /// a place of it, or from there back. On the way back that goes off the
+    /// screen if it `closes`.
+    pub fn cross_pane(&mut self, closes: bool) {
+        let Some(active) = self.active().cloned() else { return };
+        let to = match self.windows.pane_of(&active).cloned() {
+            Some(pane) if closes => return self.close_frame(&pane),
+            Some(pane) => self.windows.parent(&pane).cloned(),
+            None => self.windows.pane_in(&active).cloned(),
+        };
+        if let Some(to) = to {
+            self.focus(Some(&to));
+            self.went_to(&to);
+        }
+    }
+
+    /// Whether the person works in a place of a window of the app of
+    /// `surface`, which is then not to take the keyboard from there.
+    pub fn works_in_pane_of(&self, surface: &WlSurface) -> bool {
+        self.active.as_ref().is_some_and(|active| self.windows.works_in_pane_of(active, surface))
     }
 
     /// Where `popup`, which its positioner places as `positioner` has
@@ -946,6 +1032,8 @@ impl Shell {
             if self.active.as_ref() == Some(window) {
                 area = self.windows.clear_of_keyboard(area);
             }
+            let at = framed.geometry_at() + get_popup_toplevel_coords(&popup);
+            area = self.windows.clear_of_panes(window, area, at + positioner.anchor_rect.loc);
             Some((framed.geometry_at(), area))
         });
         let Some((corner, mut area)) = held else { return positioner.get_geometry() };
@@ -1099,6 +1187,16 @@ impl Shell {
             }
         }
         self.windows.show(window.clone(), self.pointer_at(), known, parent);
+        if let Some(goes_in) = self.terminal_shows(&window) {
+            if goes_in {
+                self.focus(Some(&window));
+                self.went_to(&window);
+            } else {
+                self.keep_in_front();
+            }
+            self.changed.windows = true;
+            return;
+        }
         let in_front = self.show_as_tab(&window, known).unwrap_or(true);
         // A window that is put back where the person is not, or
         // minimized, leaves the keyboard where it is, and so does one
@@ -1109,6 +1207,7 @@ impl Shell {
         // window that had it has it back.
         let asked = self.first_shows(&window);
         let behind = match (self.waits_there(&window), asked) {
+            _ if self.works_in_pane_of(surface) => true,
             _ if self.cards.takes_keys() && self.active.is_some() => true,
             (Some(waits), _) => waits,
             (None, Some(asked)) => asked == Forward::Behind,
@@ -1372,6 +1471,7 @@ impl CompositorHandler for Shell {
             }
         }
         self.show(surface);
+        self.terminal_places_named(surface);
         self.panel_committed(surface);
         if let Some((window, applied)) = applied {
             if applied.aspect {
@@ -1429,11 +1529,15 @@ impl XdgShellHandler for Shell {
         // Else the tab that shows in its place has.
         let parent = self.windows.parent(&window).cloned();
         let parent = parent.or_else(|| self.next_tab(&window));
+        // One that ends in a place of an app's may do so as the person types:
+        // no window has the keyboard until they go to one.
+        let in_pane = self.windows.in_pane(&window);
         self.windows.gone(&window);
+        self.worked_in.take_if(|last| *last == window);
         if self.active.as_ref() == Some(&window) {
             self.active = None;
             let to = parent.filter(|parent| self.windows.showing(parent));
-            let to = to.or_else(|| self.windows.next_for_keys());
+            let to = to.or_else(|| self.next_after(&window)).filter(|_| !in_pane);
             self.work_in(to.as_ref());
         }
         self.changed.windows = true;
@@ -1501,9 +1605,9 @@ impl XdgShellHandler for Shell {
 
     fn maximize_request(&mut self, surface: ToplevelSurface) {
         match self.window(&surface) {
-            // An attached dialog is not maximized, and its window is not
-            // for its program to maximize.
-            Some(window) if self.windows.attached(&window) => {}
+            // A window that is fastened to another is not maximized, and that
+            // one is not for its program to maximize.
+            Some(window) if self.windows.fastened(&window) => {}
             Some(window) => self.windows.maximize(&window),
             // A window that has not shown yet shows maximized.
             None => {
@@ -1525,7 +1629,7 @@ impl XdgShellHandler for Shell {
 
     fn unmaximize_request(&mut self, surface: ToplevelSurface) {
         match self.window(&surface) {
-            Some(window) if self.windows.attached(&window) => {}
+            Some(window) if self.windows.fastened(&window) => {}
             Some(window) => self.windows.unmaximize(&window),
             None => surface.with_pending_state(|state| {
                 state.states.unset(State::Maximized);
@@ -1540,7 +1644,7 @@ impl XdgShellHandler for Shell {
     fn fullscreen_request(&mut self, surface: ToplevelSurface, output: Option<WlOutput>) {
         let named = output.as_ref().and_then(Output::from_resource).map(|screen| screen.name());
         match self.window(&surface) {
-            Some(window) if self.windows.attached(&window) => {}
+            Some(window) if self.windows.fastened(&window) => {}
             Some(window) => self.windows.full(&window, named.as_deref()),
             // A window that has not shown yet shows full screen, on the
             // screen its program named or the one the pointer is on.
@@ -1582,7 +1686,13 @@ impl XdgShellHandler for Shell {
     }
 
     fn minimize_request(&mut self, surface: ToplevelSurface) {
-        if let Some(window) = self.window(&surface) {
+        // The window that another lies in a place of is not for that one's
+        // program to put away, nor for its own while the person types there:
+        // the keys would go to the next window.
+        if let Some(window) = self.window(&surface)
+            && !self.windows.in_pane(&window)
+            && !self.works_in_pane_of(surface.wl_surface())
+        {
             self.minimize(&window);
         }
     }

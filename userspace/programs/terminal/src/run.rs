@@ -29,12 +29,15 @@ use alacritty_terminal::term::TermMode;
 use sysapi::poll::{self, PollFd};
 use sysapi::signal::{self, Caught};
 use sysapi::{fd, process};
+use window_protocols::client::{PaneTerminal, PaneTerminalTold};
+use window_protocols::pane_terminal::Why;
 use xkbcommon::xkb::keysyms as sym;
 
 use crate::clipboard::{Came, Clipboard};
 use crate::desktop::{Desktop, Heard, Number, Pointing};
 use crate::keys::{self, Action};
 use crate::notice::{Notice, Paste};
+use crate::pane::{self, Pane};
 use crate::seat::{Keyboard, Pressed};
 use crate::select;
 use crate::shell::{self, Launch};
@@ -94,6 +97,9 @@ pub struct Terminal {
     /// Why the window server was last lost.
     why: Option<io::Error>,
     windows: Vec<Window>,
+    /// The place of an app's window that the terminal was started for, until
+    /// its window lies there no more.
+    pane: Option<Pane>,
     /// The number of the last window made.
     made: Number,
     /// The windows the keyboard and the pointer are in.
@@ -135,6 +141,9 @@ fn start_tab(launch: &Launch, screen: tab::Size) -> io::Result<Tab> {
     let started = shell::start(launch, screen.of_terminal())?;
     let mut tab = Tab::of(started.master, started.child, started.name, screen);
     tab.set_terminal(started.terminal);
+    if let Some(lines) = started.lines {
+        tab.set_lines(lines);
+    }
     if launch.stays {
         tab.stay();
     }
@@ -150,15 +159,36 @@ impl Terminal {
     /// When the terminal's typeface is not there, there is no window
     /// server to connect to, or the tab's program cannot be started.
     pub fn start(launch: &Launch) -> io::Result<Terminal> {
-        let mut letters = Fonts::load(&font_index::folders::folders())?;
+        let mut terminal = Terminal::connected()?;
+        let tab = start_tab(launch, window::first_screen(&mut terminal.letters))?;
+        terminal.windows.push(Window::new(1, tab, &mut terminal.letters));
+        terminal.made = 1;
+        Ok(terminal)
+    }
+
+    /// The terminal for a place of an app's window, connected to the window
+    /// server the environment names. It has no window until that says which
+    /// folder it opens in.
+    ///
+    /// # Errors
+    ///
+    /// When the terminal's typeface is not there, or there is no window
+    /// server to connect to.
+    pub fn start_in_pane() -> io::Result<Terminal> {
+        let mut terminal = Terminal::connected()?;
+        terminal.pane = Some(Pane::new(Instant::now()));
+        Ok(terminal)
+    }
+
+    /// The terminal with no window, connected to the window server.
+    fn connected() -> io::Result<Terminal> {
+        let letters = Fonts::load(&font_index::folders::folders())?;
         let desktop = Desktop::connect()?;
         let (children, wake) = fd::pipe()?;
         fd::set_nonblocking(&children, true)?;
         fd::set_nonblocking(&wake, true)?;
         CHILDREN.wake_through(wake)?;
         signal::catch(libc::SIGCHLD, &CHILDREN, libc::SA_RESTART | libc::SA_NOCLDSTOP)?;
-        let tab = start_tab(launch, window::first_screen(&mut letters))?;
-        let window = Window::new(1, tab, &mut letters);
         let give_up = Some(Instant::now() + FIND_WITHIN);
         Ok(Terminal {
             letters,
@@ -167,8 +197,9 @@ impl Terminal {
             ready: false,
             full: false,
             why: None,
-            windows: vec![window],
-            made: 1,
+            windows: Vec::new(),
+            pane: None,
+            made: 0,
             keys: None,
             under: None,
             pointing: None,
@@ -187,17 +218,111 @@ impl Terminal {
     /// # Errors
     ///
     /// When the window server is gone and none is found in its place
-    /// in [`FIND_WITHIN`], or waiting fails. The tabs' programs are
-    /// hung up on either way, as their terminals close.
+    /// in [`FIND_WITHIN`], a terminal for a pane is told of none, or waiting
+    /// fails. The tabs' programs are hung up on either way, as their
+    /// terminals close.
     pub fn run(&mut self) -> io::Result<()> {
-        while !self.windows.is_empty() {
+        while !self.windows.is_empty() || self.waits_for_folder() {
             self.show();
             self.wait()?;
             self.act();
+            self.hear_pane()?;
             self.keep_time(Instant::now())?;
             self.close_ended();
         }
         Ok(())
+    }
+
+    /// Whether the folder that a terminal for a pane opens in is still to be
+    /// said.
+    fn waits_for_folder(&self) -> bool {
+        self.pane.as_ref().is_some_and(|pane| pane.until.is_some())
+    }
+
+    /// Does what the window server said of the pane, and tells it what became
+    /// of what it asked.
+    ///
+    /// # Errors
+    ///
+    /// When it did not say in time which folder the terminal opens in, or
+    /// that cannot be done there.
+    fn hear_pane(&mut self) -> io::Result<()> {
+        let Some(pane) = &self.pane else { return Ok(()) };
+        if is_due(pane.until, Instant::now()) {
+            let why = "no window server had this terminal started for an app";
+            return Err(io::Error::new(io::ErrorKind::TimedOut, why));
+        }
+        let Some(desktop) = self.desktop.as_mut().filter(|_| self.ready) else { return Ok(()) };
+        desktop.look_for_pane();
+        for told in desktop.pane.as_ref().map_or_default(PaneTerminal::told) {
+            match told {
+                PaneTerminalTold::Folder { path, open } => self.open_in(&path, &open)?,
+                PaneTerminalTold::Lay { number, line, from } => {
+                    let window = self.windows.iter_mut().find(|window| window.in_pane());
+                    if let Some((pane, window)) = self.pane.as_ref().zip(window) {
+                        pane.lay(window.front_tab(), number, &line, &from);
+                    }
+                }
+                PaneTerminalTold::Left(why) => self.leave_pane(why),
+            }
+        }
+        let link = self.desktop.as_ref().and_then(|desktop| desktop.pane.as_ref());
+        if let Some((pane, link)) = self.pane.as_ref().zip(link) {
+            // That a window server is gone is found when it is read.
+            let _ = pane.tell(link);
+        }
+        Ok(())
+    }
+
+    /// Opens the window for the pane, with the person's shell in the folder
+    /// at `path`, if that is the one that the app has open as `named`.
+    ///
+    /// # Errors
+    ///
+    /// When the shell cannot be started, or the window server is gone.
+    fn open_in(&mut self, path: &str, named: &OwnedFd) -> io::Result<()> {
+        let (Some(pane), Some(desktop)) = (&mut self.pane, &self.desktop) else { return Ok(()) };
+        pane.until = None;
+        let Some(folder) = pane::folder(path, named) else {
+            if let Some(link) = &desktop.pane {
+                let _ = link.no_folder();
+                desktop.flush()?;
+            }
+            return Ok(());
+        };
+        let screen = window::first_screen(&mut self.letters);
+        let start = || start_tab(&Launch::default(), screen);
+        let mut tab = sysapi::fs::in_folder(&folder, start)?;
+        pane.has(&mut tab);
+        self.made += 1;
+        let mut window = Window::new(self.made, tab, &mut self.letters);
+        window.lies_in_pane(true);
+        window.show(desktop)?;
+        self.windows.push(window);
+        Ok(())
+    }
+
+    /// The window lies in no app's any more, because of `why`. It closes where
+    /// nothing runs in it, unless the person had made it a window of its own,
+    /// and else is one like another and says what became of it.
+    fn leave_pane(&mut self, why: Why) {
+        self.pane = None;
+        let Some(at) = self.windows.iter().position(Window::in_pane) else { return };
+        let stays = why == Why::OwnWindow || !self.windows[at].is_idle();
+        let link = self.desktop.as_ref().and_then(|desktop| desktop.pane.as_ref());
+        if let Some(link) = link.filter(|_| why != Why::OwnWindow) {
+            let _ = link.decides(stays);
+        }
+        if stays {
+            let window = &mut self.windows[at];
+            window.lies_in_pane(false);
+            let front = window.front_tab().child();
+            if let Some(notice) = Notice::left(why, Instant::now()) {
+                window.tells(front, notice);
+            }
+        } else {
+            self.windows.remove(at).close();
+        }
     }
 
     /// The place of the window of the number `number`.
@@ -263,6 +388,8 @@ impl Terminal {
         for window in &mut self.windows {
             window.hide();
         }
+        // The one in its place knows of no pane.
+        self.pane.take_if(|pane| pane.until.is_none());
         self.keys = None;
         self.under = None;
         self.keyboard.left();
@@ -284,6 +411,7 @@ impl Terminal {
             due.pull,
             due.find,
             due.give_up,
+            self.pane.as_ref().and_then(|pane| pane.until),
         ]
         .into_iter()
         .chain(tabs.map(Some))
@@ -304,6 +432,10 @@ impl Terminal {
             waited.push(PollFd::optional(tab.waited(), owed));
         }
         let tabs_end = waited.len();
+        for tab in self.windows.iter().flat_map(Window::tabs) {
+            waited.push(PollFd::optional(tab.waited_lines(), libc::POLLIN));
+        }
+        let lines_end = waited.len();
         waited.extend(self.clipboard.waited().map(|(pipe, events)| PollFd::new(pipe, events)));
         match poll::poll_until(&mut waited, due) {
             Ok(_) => {}
@@ -321,13 +453,20 @@ impl Terminal {
             self.lost(error);
         }
         self.take_from_tabs(&ready[2..tabs_end]);
+        let tabs = self.windows.iter_mut().flat_map(Window::tabs_mut);
+        for (tab, &said) in tabs.zip(&ready[tabs_end..lines_end]) {
+            if said != 0 {
+                tab.hear_shell();
+            }
+        }
         if ready[0] != 0 {
             self.reap();
         }
-        for pasted in self.clipboard.ready(&ready[tabs_end..]) {
+        for pasted in self.clipboard.ready(&ready[lines_end..]) {
             let Some(window) = self.window(pasted.window) else { continue };
             match pasted.came {
-                Came::Text(text) => window.pasted(pasted.tab, &text),
+                Came::Dropped(text) if window.in_pane() && !pane::takes_drop(&text) => {}
+                Came::Text(text) | Came::Dropped(text) => window.pasted(pasted.tab, &text),
                 Came::Client { name, of } => {
                     window.tells(pasted.tab, Notice::new(of, &name, Instant::now()));
                 }
@@ -556,6 +695,9 @@ impl Terminal {
             keys::Pressed::Types(bytes) if !bytes.is_empty() && window.front_tab().is_over() => {
                 window.shut(window.front());
             }
+            // A held Enter is none for a line that an app put at the prompt.
+            keys::Pressed::Types(bytes)
+                if !bytes.is_empty() && !window.front_tab().takes_key(serial.is_none()) => {}
             keys::Pressed::Types(bytes) if !bytes.is_empty() => {
                 // The window server has the word before the shell has
                 // the Enter, so it is there when the shell asks.
@@ -631,7 +773,12 @@ impl Terminal {
         let launch = self.launch_from(at);
         let window = &mut self.windows[at];
         match start_tab(&launch, window.screen()) {
-            Ok(tab) => window.open(tab, &mut self.letters),
+            Ok(mut tab) => {
+                if let Some(pane) = self.pane.as_ref().filter(|_| window.in_pane()) {
+                    pane.has(&mut tab);
+                }
+                window.open(tab, &mut self.letters);
+            }
             Err(error) => eprintln!("terminal: a new tab: {error}"),
         }
     }

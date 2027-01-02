@@ -80,7 +80,7 @@ impl Meeting {
     }
 
     /// The serial of the last key or button event that the app was sent.
-    fn last_serial(&mut self) -> u32 {
+    pub(super) fn last_serial(&mut self) -> u32 {
         self.world.settle();
         self.world.ask(&self.program, |client| {
             client.caught_up().unwrap();
@@ -271,6 +271,22 @@ fn control_of_mouse_and_keys_is_never_offered_for_good() {
     assert!(meeting.card());
     meeting.world.answers(Spot::Button(0));
     let answer = Ask::Answer { process: 0, kind: Kind::InputControl, said: Said::Once };
+    assert_eq!(meeting.asks_bundled(), [answer]);
+}
+
+#[test]
+fn git_s_settings_are_asked_about_after_a_press_and_only_for_good() {
+    let mut meeting = Meeting::new();
+    meeting.bundled_says(state(Kind::GitSettings, State::NotAsked));
+    meeting.told();
+    meeting.asks("git.settings", 1);
+    assert!(!meeting.card());
+    assert_eq!(meeting.told(), [answered("git.settings", Outcome::NotNow)]);
+    let serial = meeting.press();
+    meeting.asks("git.settings", serial);
+    assert!(meeting.card());
+    meeting.world.answers(Spot::Button(0));
+    let answer = Ask::Answer { process: 0, kind: Kind::GitSettings, said: Said::Allow };
     assert_eq!(meeting.asks_bundled(), [answer]);
 }
 

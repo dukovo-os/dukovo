@@ -174,6 +174,17 @@ const RESTORE: [Stroke; 6] = [
     ((9.0, 1.0), (9.0, 6.0)),
 ];
 
+/// A frame of its own: an arrow that leaves a box at its corner.
+const OUT: [Stroke; 7] = [
+    ((5.0, 2.0), (0.0, 2.0)),
+    ((1.0, 2.0), (1.0, 9.0)),
+    ((0.0, 9.0), (8.5, 9.0)),
+    ((7.5, 9.5), (7.5, 5.0)),
+    ((4.0, 6.0), (9.0, 1.0)),
+    ((6.0, 1.0), (9.5, 1.0)),
+    ((9.0, 0.5), (9.0, 4.0)),
+];
+
 /// Close: a cross.
 pub(crate) const CLOSE: [Stroke; 2] = [((1.5, 1.5), (8.5, 8.5)), ((8.5, 1.5), (1.5, 8.5))];
 
@@ -312,11 +323,16 @@ fn button(
     button: Button,
 ) {
     let around = layout.button(button);
+    if around.is_empty() {
+        return;
+    }
     // The dark line is at the row's two ends, between the buttons and
     // below them; the row's outer bottom corners are round.
     let (radius, line) = (theme.button_radius, theme.hairline);
     let (left, radii): (i32, Radii) = match button {
         Button::Minimize => (line, [0, 0, 0, radius]),
+        // It is the first of a window that has nothing to minimize it by.
+        Button::Maximize if layout.shape == Shape::Pane => (line, [0, 0, 0, radius]),
         Button::Maximize => (0, [0; 4]),
         Button::Close => (0, [0, 0, radius, 0]),
     };
@@ -366,6 +382,7 @@ fn button(
         (Button::Minimize, _) => &MINIMIZE,
         (Button::Maximize, Shape::Normal | Shape::Attached) => &MAXIMIZE,
         (Button::Maximize, Shape::Maximized | Shape::Full) => &RESTORE,
+        (Button::Maximize, Shape::Pane) => &OUT,
         (Button::Close, _) => &CLOSE,
     };
     let side = theme.mark_side as f32;
@@ -389,7 +406,7 @@ fn button(
 fn plain_box(canvas: &mut Canvas<'_>, theme: &Theme, layout: &Layout, look: &Look<'_>) {
     let tone = theme.tone(look.active, look.elevated);
     let around = layout.frame;
-    if layout.shape == Shape::Maximized {
+    if matches!(layout.shape, Shape::Maximized | Shape::Pane) {
         canvas.fill_rows(around, |y| tone.fill.at(y, around.h));
         return;
     }
@@ -1748,6 +1765,42 @@ pub(crate) mod tests {
         };
         let half = none.towards(maximize, FADE_NS / 2);
         assert!(red(none) < red(half) && red(half) < red(maximize));
+    }
+
+    #[test]
+    fn a_pane_s_frame_is_square_with_lines_all_round_and_a_mark_of_its_own() {
+        let theme = Theme::basic();
+        let layout = Layout::of(&theme, (436, 222), Shape::Pane, Bar::Full, None);
+        let bounds = layout.bounds();
+        let pixels = drawn(&layout, &PLAIN, bounds);
+        let at = |x, y| at(&pixels, bounds, x, y);
+        // No pixel of what it lies over shows at an edge or a corner.
+        let (right, bottom) = (bounds.right() - 1, bounds.bottom() - 1);
+        for (x, y) in (0..=right).flat_map(|x| [(x, 0), (x, bottom)]) {
+            assert_eq!(at(x, y)[3], 255, "({x}, {y})");
+        }
+        for (x, y) in (0..=bottom).flat_map(|y| [(0, y), (1, y), (right - 1, y), (right, y)]) {
+            assert_eq!(at(x, y)[3], 255, "({x}, {y})");
+        }
+        assert_eq!(at(2, 36), [0; 4]);
+        // Its first button has none of the marks of a window's own frame.
+        let mark = |shape: Shape| {
+            let layout = Layout::of(&theme, (436, 222), shape, Bar::Full, None);
+            let bounds = layout.bounds();
+            let pixels = drawn(&layout, &PLAIN, bounds);
+            let button = layout.button(Button::Maximize);
+            let side = theme.mark_side;
+            let corner = (button.x + (button.w - side) / 2, button.y + (button.h - side) / 2);
+            let places = (0..side).flat_map(|y| (0..side).map(move |x| (x, y)));
+            let marks = places.map(|(x, y)| {
+                // How light it is over the button, whose shade goes by the shape.
+                super::tests::at(&pixels, bounds, corner.0 + x, corner.1 + y)[0] > 128
+            });
+            marks.collect::<Vec<_>>()
+        };
+        assert!(mark(Shape::Pane).contains(&true));
+        assert_ne!(mark(Shape::Pane), mark(Shape::Maximized));
+        assert_ne!(mark(Shape::Pane), mark(Shape::Normal));
     }
 
     #[test]

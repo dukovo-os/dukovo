@@ -25,6 +25,20 @@ fn the_card_of_each_permission_is_as_its_picture() {
             "So that Dana can show you where to press.",
         ),
         (
+            Kind::GitSettings,
+            "permission-git-settings",
+            "Changes",
+            "org.lantern.changes",
+            "To put your name on your commits",
+        ),
+        (
+            Kind::Terminal,
+            "permission-terminal",
+            "Changes",
+            "org.lantern.changes",
+            "For a shell in the folder you have open",
+        ),
+        (
             Kind::Fonts,
             "permission-fonts",
             "Poster",

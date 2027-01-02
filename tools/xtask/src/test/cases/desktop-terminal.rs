@@ -23,6 +23,15 @@
 //!   to the shell of the other tab, which Ctrl+Shift+Tab put in front;
 //! - a program in a tab puts text on the clipboard by OSC 52, as micro
 //!   and lazygit of the catalog do (ADR 0892), and Ctrl+V pastes it;
+//! - a line that an app puts at the prompt (ADR 1479) has not run: the
+//!   shell of a tab has the terminal's connection for it and no program
+//!   in the tab has; over a connection of window-test's own, which stands
+//!   in for the app, a line with an end of a line in it is refused, Enter
+//!   pressed again and again while the line comes does not run it and one
+//!   pressed after that does, and a line for an editor or a question comes
+//!   to neither;
+//! - `terminal --pane`, which the desktop starts for an app's window
+//!   (ADR 1476), ends by itself when it is started by hand;
 //! - with the terminal in `title_bars.full` of her windowd.json, the
 //!   desktop draws the whole bar and the tabs lie in a row beneath it;
 //!   without, they are back in the bar;
@@ -53,7 +62,7 @@ pub(super) const DISKS: &[Disk] =
 /// The test.
 pub const CASE: Case = Case {
     name: "desktop-terminal",
-    about: "the terminal, a program of the system (ADRs 0861 to 0866, 1063): alice starts the desktop with it, nothing installed and nothing asked; its window shows with a tab in the title bar; what is typed reaches a shell on a terminal of its own that finds an xterm with 24-bit colour; Ctrl+Shift+T opens a second tab with another shell; a 24-bit colour shows, scrolls away, and is back among the lines kept; a word selected with two clicks and copied with Ctrl+C is pasted with Ctrl+V into the other tab's shell, and so is what a program copied by OSC 52 (ADR 0892); with the full title bar chosen in windowd.json the tabs lie beneath the bar, and are back in it without; the window server is started again and the window is back with both tabs and their shells; closing the tabs ends the desktop",
+    about: "the terminal, a program of the system (ADRs 0861 to 0866, 1063): alice starts the desktop with it, nothing installed and nothing asked; its window shows with a tab in the title bar; what is typed reaches a shell on a terminal of its own that finds an xterm with 24-bit colour; Ctrl+Shift+T opens a second tab with another shell; a 24-bit colour shows, scrolls away, and is back among the lines kept; a word selected with two clicks and copied with Ctrl+C is pasted with Ctrl+V into the other tab's shell, and so is what a program copied by OSC 52 (ADR 0892); a line that an app puts at the prompt is there and not run, whatever Enter was pressed for before, comes to no editor and no question, and no program in the tab has the connection it comes over (ADR 1479); with the full title bar chosen in windowd.json the tabs lie beneath the bar, and are back in it without; the window server is started again and the window is back with both tabs and their shells; closing the tabs ends the desktop",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep",
@@ -105,6 +114,25 @@ const IN_WORD: (i32, i32) = (40, 20);
 /// base64, as OSC 52 carries it.
 const COPY: &str = "osc-52-7713";
 const COPY_BASE64: &str = "b3NjLTUyLTc3MTM=";
+
+/// Writes a script that names the sockets among the descriptors that the shell
+/// which runs it was handed.
+const SOCKETS: &str = "echo 'for n in $(seq 3 99); do if [ -S /devices/fd/$n ]; then echo $n; \
+                       fi; done' > ~/sockets\n";
+
+/// How long after a command of the test's an app puts its line there, so that
+/// the test has typed by then what the line is to meet, and how long the test
+/// waits for it to have come.
+const APP_WAITS: u32 = 3;
+const APP_CAME: Duration = Duration::from_secs(5);
+
+/// How often Enter is pressed while a line comes, and how long after the one
+/// before: together longer than the line takes to come, and each long before
+/// the half second is over that the shell waits for. And how many lines may
+/// find an Enter waiting, for which they make room.
+const ENTERS: u32 = 50;
+const ENTER_TRIES: u32 = 5;
+const BETWEEN_ENTERS: Duration = Duration::from_millis(60);
 
 /// What the screen shows of the terminal's window: where its text's
 /// ground begins, and the tab in front, whose ground is the same and
@@ -243,6 +271,92 @@ fn terminal_of(vm: &mut Vm, mark: &str) -> Result<String, String> {
     Ok(said)
 }
 
+/// Has the app that [`lines_of_an_app`] started put `text` at the prompt in
+/// [`APP_WAITS`] seconds. `text` is what printf makes a line of.
+fn app_lays(vm: &mut Vm, text: &str) -> Result<(), String> {
+    vm.type_text(&format!("(sleep {APP_WAITS}; printf '{text}\\n' > ~/lay) &\n"))
+}
+
+/// The lines that an app puts at the prompt of the tab in front (ADR 1479),
+/// which is as it was afterwards.
+fn lines_of_an_app(vm: &mut Vm) -> Result<(), String> {
+    // The shell has the terminal's connection, and what it runs has not.
+    let started = logged(vm, "started", "\"$(ps -o args= -p $$)\"")?;
+    if !started.contains(" --lines-from ") {
+        return Err(format!("the tab's shell takes no lines: `{started}`"));
+    }
+    vm.type_text(SOCKETS)?;
+    let handed = logged(vm, "handed", "$(sh ~/sockets | wc -l)")?;
+    if handed != "0" {
+        return Err(format!("the tab's shell hands on {handed} sockets to what it runs"));
+    }
+
+    // No app of the image puts lines there, so the test's program does, in a
+    // shell of its own over the same kind of connection.
+    vm.type_text("mkfifo ~/lay; /system/tests/posix/window-test lines ~/lay\n")?;
+    vm.expect("lines: a prompt waits")?;
+    app_lays(vm, "logger by-app return\\r")?;
+    vm.expect("lines: 1 is refused")?;
+
+    // A machine that is slow to draw has an Enter waiting when the line comes,
+    // and the shell takes none then.
+    let mut number = 2;
+    loop {
+        app_lays(vm, "logger by-app enter")?;
+        for _ in 0..ENTERS {
+            vm.press(&["ret"])?;
+            std::thread::sleep(BETWEEN_ENTERS);
+        }
+        let there = format!("lines: {number} is there");
+        if vm.expect_first(&[&there, &format!("lines: {number} is busy")])? == 0 {
+            break;
+        }
+        if number > ENTER_TRIES {
+            return Err("the shell takes no line between two Enters".to_owned());
+        }
+        number += 1;
+    }
+    vm.skip_output();
+    if vm.log().contains("alice: by-app") {
+        return Err("a line ran by an Enter that was not meant for it".to_owned());
+    }
+    vm.press(&["ret"])?;
+    vm.expect("alice: by-app enter")?;
+
+    // In an editor the line's letters would be commands, and at a question
+    // its first one the answer.
+    app_lays(vm, "logger by-app editor")?;
+    // Its first key is a letter's: vi has nothing to say first that waits for
+    // one, such as that it cannot keep its recovery file.
+    vm.type_text("vi ~/note\n")?;
+    std::thread::sleep(APP_CAME);
+    vm.type_text("ikept")?;
+    vm.press(&["esc"])?;
+    vm.type_text(":wq\n")?;
+    vm.expect(&format!("lines: {} is busy", number + 1))?;
+    let note = logged(vm, "note", "\"$(cat ~/note).\"")?;
+    if note != "kept." {
+        return Err(format!("the editor wrote `{note}`, and not what was typed in it"));
+    }
+    app_lays(vm, "logger by-app question")?;
+    vm.type_text("read -n 1 -p 'y/n? ' answer\n")?;
+    std::thread::sleep(APP_CAME);
+    vm.type_text("y")?;
+    vm.expect(&format!("lines: {} is busy", number + 2))?;
+    let answer = logged(vm, "answer", "$answer")?;
+    if answer != "y" {
+        return Err(format!("a line for the prompt came to a question: `{answer}`"));
+    }
+    vm.type_text("exit\n")?;
+    terminal_of(vm, "tab-one-again")?;
+    for late in ["editor", "question"] {
+        if vm.log().contains(&format!("alice: by-app {late}")) {
+            return Err(format!("a line for the prompt ran after the {late}"));
+        }
+    }
+    Ok(())
+}
+
 /// Waits until the terminal's window shows and stays as it is, for a
 /// test that types into it.
 pub(super) fn window_shows(vm: &mut Vm) -> Result<(), String> {
@@ -319,6 +433,13 @@ fn desktop_terminal(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.press(&["ctrl-v"])?;
     vm.type_text("\n")?;
     vm.expect(&format!("alice: pasted {COPY}"))?;
+
+    lines_of_an_app(vm)?;
+
+    // The desktop alone starts one for an app's window. By hand it is told of
+    // no pane, shows no window and ends.
+    vm.type_text("terminal --pane 2>~/alone; logger \"alone $? $(cat ~/alone)\"\n")?;
+    vm.expect("alice: alone 1 terminal: no window server had this terminal started for an app")?;
 
     // The whole bar is the desktop's for the terminal, and the tabs
     // lie beneath it; then it is shared again.

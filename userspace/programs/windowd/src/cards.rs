@@ -53,7 +53,8 @@ mod showing;
 #[cfg(test)]
 mod tests;
 
-use press::{Guard, HOLD_NS, LONG_HOLD_NS};
+pub(crate) use press::HOLD_NS;
+use press::{Guard, LONG_HOLD_NS};
 pub use queue::Owner;
 use queue::{Queue, Waiting};
 pub use reads::{Reads, What};

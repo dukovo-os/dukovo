@@ -136,6 +136,12 @@ impl Keys {
         *self.line() = Keyed { doubted: !clean, ..Keyed::default() };
     }
 
+    /// Something else than the person's keys put text into the line: nothing
+    /// that is read now counts as typed.
+    pub fn doubt(&self) {
+        self.line().doubted = true;
+    }
+
     /// The prompt is drawn.
     pub fn drawn(&self) {
         self.line().undrawn = false;

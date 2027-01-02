@@ -60,6 +60,8 @@ struct Pasting {
 pub enum Came {
     /// The text to paste.
     Text(String),
+    /// The text of what was dropped.
+    Dropped(String),
     /// The name of the AI client that put the text `of` on the clipboard.
     Client { name: String, of: ObjectId },
 }
@@ -198,6 +200,7 @@ impl Clipboard {
                     }
                     let came = match pasting.names.take() {
                         Some(of) => Came::Client { name: text, of },
+                        None if pasting.dropped.is_some() => Came::Dropped(text),
                         None => Came::Text(text),
                     };
                     pasted.push(Pasted { window: pasting.window, tab: pasting.tab, came });

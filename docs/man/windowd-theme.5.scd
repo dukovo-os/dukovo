@@ -521,6 +521,27 @@ written as a dotted key, with a value of the kind it has:
 	with every ground of its scheme; the high-contrast scheme has three
 	colors, repeated, since each series has a shape and a dash of its own.
 
+*version.added*, *version.removed*, *version.moved*
+	The grounds of the lines of two versions of a text that came, went or
+	stand at another place. Text in every color of code keeps a contrast of
+	4.5:1 on them.
+
+*version.added-words*, *version.removed-words*
+	The grounds of the words in such lines that changed.
+
+*version.gap*
+	The hatching where one of the two versions has no line.
+
+*chip.fill*, *chip.border*, *chip.lit*
+	The ground and the edge of a chip that is on, such as one thing that a
+	list is narrowed to, and what is laid over a chip that the pointer is
+	on. The edge keeps a contrast of 3:1 with every ground of its scheme.
+
+*picture.differs*
+	What differs between two pictures that are compared. It is drawn over
+	the new picture at three tenths of that one's strength, and keeps a
+	contrast of 3:1 with it whatever its colors are.
+
 *elevation.dialog*
 	The shadow of a dialog: a list of tables with *dx*, *dy*, *blur*,
 	*spread* and *color*, which is empty for a shadow it does not have.

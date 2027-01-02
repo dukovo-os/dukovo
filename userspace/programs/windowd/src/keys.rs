@@ -175,6 +175,13 @@ pub enum Ask {
     Close,
     /// That window's menu.
     Menu,
+    /// The keyboard goes from that window to what lies in a place of it, or
+    /// from there back. A key that asks this is the program's where there is
+    /// no such place.
+    Pane {
+        /// Whether what lies there goes off the screen on the way back.
+        closes: bool,
+    },
     /// That window is to do what Super with this arrow has it do
     /// ([`crate::windows::zones::after`]): fill a side of its screen
     /// or a part of one, be maximized, restored or minimized.
@@ -244,6 +251,8 @@ fn does(id: &str) -> Option<Does> {
         "look_through" => Does::Look,
         "close" => Does::Ask(Ask::Close),
         "window_menu" => Does::Ask(Ask::Menu),
+        "pane" => Does::Ask(Ask::Pane { closes: true }),
+        "pane_switch" => Does::Ask(Ask::Pane { closes: false }),
         "layouts" => Does::Ask(Ask::Layouts),
         "snap_left" => Does::Ask(Ask::Arrow(Arrow::Left)),
         "snap_right" => Does::Ask(Ask::Arrow(Arrow::Right)),

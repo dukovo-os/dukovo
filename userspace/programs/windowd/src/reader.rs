@@ -185,6 +185,18 @@ fn place_name(zone: Zone) -> &'static str {
     }
 }
 
+/// What the reader calls the window `framed` of `windows`: its title, and of
+/// one that lies in a place of another window in which one that is.
+fn name_of(windows: &Windows, framed: &Framed) -> String {
+    let title = framed.title_shown().into_owned();
+    let holder = windows.parent(&framed.window).filter(|_| framed.in_pane());
+    let holder = holder.and_then(|holder| windows.framed(holder)).map(Framed::title_shown);
+    match holder.filter(|holder| !holder.is_empty()) {
+        Some(holder) => format!("{title}, in {holder}"),
+        None => title,
+    }
+}
+
 /// What a window fills, whether it is off the screens, and the place
 /// of its screen among `windows`' screens.
 fn shape_of(windows: &Windows, framed: &Framed) -> (Fills, bool, usize) {
@@ -565,7 +577,7 @@ impl Reader {
         // that the numbers follow the order the windows came in.
         for framed in all.iter().rev() {
             let Some(toplevel) = framed.window.toplevel() else { continue };
-            let (title, program) = (framed.title_shown().into_owned(), app_of(toplevel));
+            let (title, program) = (name_of(windows, framed), app_of(toplevel));
             let shape = shape_of(windows, framed);
             let kind = match clients::kind_of(toplevel.wl_surface()) {
                 Some(clients::Kind::App(_)) => Kind::App,

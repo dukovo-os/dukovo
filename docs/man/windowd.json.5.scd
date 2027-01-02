@@ -979,6 +979,8 @@ snap_down         Super+Down
 screen_before     Super+Shift+Left
 screen_after      Super+Shift+Right
 clear             Super+D
+pane              Ctrl+`
+pane_switch       Ctrl+F6
 overview          Super+Tab
 desktop_new       Super+Ctrl+D
 desktop_close     Super+Ctrl+F4

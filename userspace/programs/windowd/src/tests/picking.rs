@@ -30,7 +30,7 @@ fn offered(world: &World) -> Vec<(String, bool)> {
     picks.map(|piece| (piece.words, piece.off.is_some())).collect()
 }
 
-fn names(world: &World) -> Vec<String> {
+pub(super) fn names(world: &World) -> Vec<String> {
     offered(world).into_iter().map(|(name, _)| name).collect()
 }
 

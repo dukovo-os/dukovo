@@ -1600,7 +1600,9 @@ where
         self.clients.let_go(&mut self.display, &mut self.shell);
         self.settle_stuck();
         self.shell.sessions.set_front(self.screens.front());
+        self.shell.settle_panes(self.held.is_empty());
         self.shell.refresh();
+        self.shell.settle_terminals();
         let unsent = self.shell.appearance.flush();
         self.said.extend(unsent);
         if let Some(pointer) = self.shell.seat.get_pointer() {
@@ -2182,7 +2184,9 @@ where
     /// sessiond answered the start windowd numbered `serial`: the process
     /// of the program, or of the app's runner, or why there is none.
     pub fn app_started(&mut self, serial: u32, started: Result<u64, &str>) {
-        if self.shell.started_for_client(serial, started) || self.sessiond_launched(serial, started)
+        if self.shell.started_for_client(serial, started)
+            || self.sessiond_launched(serial, started)
+            || self.shell.terminal_started(serial, started)
         {
             return;
         }
@@ -2412,12 +2416,14 @@ where
         let takes_first =
             marks || self.shell.cards.takes_keys() || self.shell.drives.switch.takes_keys();
         let whole = asked.is_some() && !takes_first;
+        let crosses = self.shell.can_cross_pane();
         let own = |table: &keys::Table, held: &ModifiersState, code: u16| {
             // A key of the person's own is no program's while desktopd is
             // away or hangs: it does nothing.
             let is_own = matches!(table.desktop(held, code, false), Some((Key::Own, _)));
             let nobody = || is_own.then_some(Kept::Nobody);
-            let ask = || table.ask(held, code).map(Kept::Ask);
+            let goes = |ask: &Ask| crosses || !matches!(ask, Ask::Pane { .. });
+            let ask = || table.ask(held, code).filter(goes).map(Kept::Ask);
             its.and_then(|its| its.kept(table, held, code)).or_else(nobody).or_else(ask)
         };
         let mut switched = Vec::new();
@@ -2497,6 +2503,9 @@ where
                 } else if rests {
                     Kept::Nobody
                 } else {
+                    if matches!(shell.shortcuts.own.ask(held, code), Some(Ask::Pane { .. })) {
+                        shell.pane_key = shell.clipboard.inputs.last_down();
+                    }
                     return FilterResult::Forward;
                 };
                 kept.push(code);
@@ -2856,8 +2865,9 @@ where
     /// banner's, and so neither the window manager's nor a program's:
     /// a press on a banner, which dismisses a notification, or on the mark
     /// of the AI clients, which opens their list, and the release that
-    /// follows it. A press while another button is held belongs with that
-    /// one.
+    /// follows it. So is one where a window came into a place of another's, or
+    /// left it, too short a time ago to have been seen: it is nobody's. A
+    /// press while another button is held belongs with that one.
     fn banner_takes(
         &mut self,
         time_ns: u64,
@@ -2878,7 +2888,11 @@ where
         } else if self.status.iter().any(|status| status.holds(at)) || self.on_title_mark(at) {
             self.list_clients();
         } else if !self.banners.pressed(&dress, at, time_ns) {
-            return false;
+            let under = self.under_at(at);
+            let changed = |on: &Window| self.shell.windows.changed_just_now(on, at, time_ns);
+            if !under.window().is_some_and(changed) {
+                return false;
+            }
         }
         self.on_banner.push(code);
         self.shell.changed.windows = true;
@@ -2941,6 +2955,7 @@ where
         self.held.retain(|held| *held != code);
         if pressed {
             self.held.push(code);
+            under.window().iter().for_each(|on| self.shell.windows.hold_pane(on));
         }
         // The program under the pointer hears of the button; over a
         // frame, and while the window manager has the pointer, none is.
@@ -3558,6 +3573,7 @@ where
             self.area_due(),
             self.picturing.due(),
             self.shell.captures.due(self.shell.pointer_at()),
+            self.shell.terminals.due(now_ns),
         ];
         due.into_iter().flatten().min()
     }
@@ -3598,7 +3614,10 @@ where
         if self.shell.answers.tick(now_ns) | self.manager.rested(&mut self.shell, now_ns) {
             self.settle();
         }
-        if self.manager.hint(&self.shell, now_ns) | self.corner_step(now_ns) {
+        if self.shell.terminals_tick(now_ns)
+            | self.manager.hint(&self.shell, now_ns)
+            | self.corner_step(now_ns)
+        {
             self.settle();
         }
         let edging = self.drag_edge_step(now_ns);
@@ -3715,6 +3734,11 @@ where
                 self.spoiled = 0;
                 if drawn.is_ok() && card_drawn {
                     self.shell.cards.drawn(now_ns);
+                }
+                if drawn.is_ok() {
+                    // A window can have its middle off the screens.
+                    let is_drawn = |at| self.screens.is_drawn(self.screens.within(at));
+                    self.shell.windows.panes_drawn(now_ns, is_drawn);
                 }
                 drawn
             }

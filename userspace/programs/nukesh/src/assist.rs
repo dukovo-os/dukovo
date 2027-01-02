@@ -213,7 +213,7 @@ fn empty_line_hint(shell: &Shell, last: &str, status: i32, folder: &str) -> (Str
             .map(str::to_string)
             .or(git),
     };
-    let better = crate::nebix::next(&crate::explain::mask(last), status, folder, guess.as_deref());
+    let better = crate::nebix::next(&::explain::mask(last), status, folder, guess.as_deref());
     match better.or(guess) {
         Some(command) => (command.clone(), command),
         None => (String::new(), String::new()),

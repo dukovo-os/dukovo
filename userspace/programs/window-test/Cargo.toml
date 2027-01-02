@@ -19,6 +19,8 @@ display = { path = "../display" }
 # The test patterns and the lines that say what each screen shows, which
 # the boot tests on the host read (tools/xtask/src/test/screens.rs).
 display-pattern = { path = "../display-pattern" }
+# The messages to the shell that puts an app's line at its prompt (ADR 1479).
+laid-line = { path = "../laid-line" }
 # The libc crate with its Radix module, which ob patches in from the
 # rust-std port (ADR 0070).
 libc = "0.2.191"

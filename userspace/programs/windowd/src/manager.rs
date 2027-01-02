@@ -930,7 +930,7 @@ impl Manager {
                     let click = Click { window: window.clone(), at, time_ns, opens, is_up: false };
                     self.clicked = Some(click);
                     let tab = tabs::only(&window, part, (code, at));
-                    self.hold = moved(window, code, at, tab);
+                    self.hold = moved(shell.windows.holder(&window), code, at, tab);
                 }
             }
             (BTN_LEFT, Part::Button(button)) => {
@@ -1375,9 +1375,11 @@ impl Manager {
             // What Alt+F4 closes is what the person looks at: a menu, and
             // not the window behind it.
             (Ask::Close, Hold::None) if shell.menu_has_keys() => shell.close_menu(),
+            (Ask::Pane { closes }, Hold::None) => shell.cross_pane(closes),
             (Ask::Close | Ask::Menu | Ask::Arrow(_) | Ask::ToScreen { .. }, Hold::None) => {
                 let Some(window) = shell.active().cloned() else { return };
                 let Some(framed) = shell.windows.framed(&window) else { return };
+                let holder = shell.windows.holder(&window);
                 match ask {
                     Ask::Close => shell.close_frame(&window),
                     Ask::Menu => {
@@ -1385,7 +1387,7 @@ impl Manager {
                         self.menu(shell, window, under_bar);
                     }
                     Ask::ToScreen { back } => shell.windows.next_screen(&window, back),
-                    Ask::Arrow(arrow) => match zones::after(framed.fills(), arrow) {
+                    Ask::Arrow(arrow) => match zones::after(shell.windows.fills(&holder), arrow) {
                         Then::Fill(fills) => {
                             shell.windows.fill(&window, fills);
                             if matches!(fills, Fills::Zone(_)) {
@@ -1411,7 +1413,9 @@ impl Manager {
         match asked {
             // A full-screen window has no place to be moved to.
             Asked::Move(window, _) if shell.windows.fills(&window) == Fills::Screen => {}
-            Asked::Move(window, code) => self.hold = moved(window, code, at, None),
+            Asked::Move(window, code) => {
+                self.hold = moved(shell.windows.holder(&window), code, at, None);
+            }
             Asked::Resize(window, edge, code) => self.by_edge(shell, window, edge, code, at),
             Asked::Menu(window, at) => self.menu(shell, window, at),
             Asked::Stuck(window) => self.show_stuck(shell, &window),
@@ -1796,8 +1800,8 @@ fn goes_on(shell: &Shell) -> GoesOn {
     (rows, does, stops)
 }
 
-/// The hold of `window` by its title bar, with the button `code` held
-/// and the pointer at `at`.
+/// The hold of `window` by its title bar, or by that of one fastened to it,
+/// with the button `code` held and the pointer at `at`.
 fn moved(window: Window, code: u16, at: Point<f64, Logical>, tab: Option<Box<TabHold>>) -> Hold {
     let bar = SnapBar::default();
     let shake = Shake::from(at.x);
@@ -1835,8 +1839,13 @@ pub(crate) fn window_of(listed: &[Window], first: usize, row: usize) -> Option<&
     row.checked_sub(first).and_then(|at| listed.get(at))
 }
 
-/// Maximizes `window`, or restores it if it is maximized.
+/// Maximizes `window`, or restores it if it is maximized. One that lies in a
+/// place of another's has a frame of its own again.
 fn toggle(shell: &mut Shell, window: &Window) {
+    if shell.windows.in_pane(window) {
+        shell.windows.take_from_pane(window);
+        return shell.focus(Some(window));
+    }
     if shell.windows.framed(window).is_some_and(Framed::maximized) {
         shell.windows.restore(window);
     } else {

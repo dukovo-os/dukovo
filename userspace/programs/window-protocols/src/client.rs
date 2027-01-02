@@ -19,8 +19,9 @@
 //! screens show their numbers (`dukovo_screens_v1`), showing the window
 //! of another process (`dukovo_find_window_v1`, ADR 1239), what a
 //! window needs to know of a drag from another program
-//! (`dukovo_drag_v1`, ADR 1227), and which windows go together as tabs
-//! (`dukovo_tabs_v1`).
+//! (`dukovo_drag_v1`, ADR 1227), which windows go together as tabs
+//! (`dukovo_tabs_v1`), and both sides of the Terminal in an app's window
+//! (`dukovo_terminal_pane_v1`, `dukovo_pane_terminal_v1`, ADR 1476).
 //! actionsd's side of `dukovo_consent_v1` (ADR 1048) is in
 //! `client/consent.rs`, with an app's of `dukovo_app_actions_v1`,
 //! desktopd's side of `dukovo_shell_v1` (ADR 1202) in `client/shell.rs`,
@@ -59,6 +60,7 @@ mod find_window;
 mod global_shortcuts;
 mod held_key;
 mod launchers;
+mod pane_terminal;
 mod permissions;
 mod power;
 mod screens;
@@ -66,6 +68,7 @@ mod session_object;
 mod shell;
 mod tabs;
 mod taskbar;
+mod terminal_pane;
 mod test_input;
 mod typed;
 pub mod web;
@@ -77,6 +80,7 @@ pub use find_window::{FindWindow, Found};
 pub use global_shortcuts::{GlobalShortcuts, Told as ShortcutTold};
 pub use held_key::HeldKey;
 pub use launchers::{Launchers, Picture as LauncherPicture, Told as LauncherTold};
+pub use pane_terminal::{PaneTerminal, Told as PaneTerminalTold};
 pub use permissions::{Permissions, Told as PermissionTold};
 pub use power::{Power, Told as PowerTold};
 pub use screens::ScreenNumbers;
@@ -92,6 +96,7 @@ pub use shell::{
 };
 pub use tabs::{Among, Tabs, Told as TabsTold};
 pub use taskbar::Taskbar;
+pub use terminal_pane::{TerminalPane, TerminalPanes, Told as PaneTold};
 pub use test_input::{FramesSaid, TestInput, TextInputSaid, TreeSaid, WindowSaid, WindowsSaid};
 pub use typed::TypedEnter;
 

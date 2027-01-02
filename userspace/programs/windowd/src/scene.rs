@@ -954,6 +954,10 @@ fn window(
     }
     if let Some((id, around)) = framed.around() {
         pieces.push(filled(id, onto.rect(around), Colour::BLACK, onto));
+    } else if let Some(line) = line.filter(|_| framed.in_pane()) {
+        // The app around it neither shows through what the program leaves
+        // see-through nor where it has yet to draw its new size.
+        pieces.push(filled(framed.ground(), fit.rect(drawn.content), line, onto));
     } else if let Some(line) = line
         && !(fit.is_pixel_for_pixel() && onto.zoom.fract() == 0.0)
         // A window that is faint shows what lies under it all the same.

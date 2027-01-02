@@ -45,7 +45,8 @@
 //! of actionsd(8) and its command, and is an app as `notes`
 //! ([`actions`]). `meeting` is an app that captures the screen
 //! ([`meeting`]). As `library` it is an app that adds launchers to the
-//! menus ([`library`]).
+//! menus ([`library`]), and as `lines` one that puts lines at the prompt of a
+//! shell ([`lines`]).
 //!
 //! `in-desktop` starts the desktop itself, with the program in it, once
 //! consoled is there to lend the screens. A boot test's command starts
@@ -58,8 +59,10 @@ mod access;
 mod actions;
 mod apps;
 mod cost;
+mod files;
 mod keys;
 mod library;
+mod lines;
 mod looks;
 mod mcp_client;
 mod mcp_files;
@@ -515,8 +518,11 @@ fn main() -> ExitCode {
         ["notes"] => return quietly(actions::app(false)),
         ["notes", "propose"] => return quietly(actions::app(true)),
         ["library", ref asked @ ..] => return quietly(library::run(asked)),
+        ["lines", pipe] => return quietly(lines::run(pipe)),
         ["meeting"] => return quietly(meeting::app()),
         ["relays", name, file] => return quietly(actions::relays(name, Path::new(file))),
+        ["locks", file] => return quietly(files::locks(Path::new(file))),
+        ["takes-back", app, folder] => return quietly(files::takes_back(app, folder)),
         ["mcp", ref script @ ..] => return quietly(mcp_client::run(script)),
         ["steps"] => steps(false),
         ["steps", "pointer-drawn"] => steps(true),

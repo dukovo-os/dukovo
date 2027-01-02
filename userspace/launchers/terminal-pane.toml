@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The terminal in a place of an app's window, which windowd(1) has started
+# when the app asks for one (launchers(5), terminal(1)). In no menu: no person
+# opens it, and by itself it has no window to be in.
+id = "terminal-pane"
+name = "Terminal"
+summary = "The terminal in the window of an app"
+program = "/system/commands/terminal"
+arguments = ["--pane"]
+icon = "icons/terminal.svg"
+listed = false

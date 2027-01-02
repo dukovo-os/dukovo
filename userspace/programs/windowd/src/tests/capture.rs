@@ -100,7 +100,11 @@ fn memory(told: Vec<Told>) -> Option<OwnedFd> {
 impl Sharing {
     /// An app of whose permission bundled says `stands`.
     pub(super) fn that(stands: State) -> Sharing {
-        let mut meeting = Meeting::new();
+        Sharing::of(Meeting::new(), stands)
+    }
+
+    /// The app of `meeting`, of whose permission bundled says `stands`.
+    pub(super) fn of(mut meeting: Meeting, stands: State) -> Sharing {
         meeting.bundled_says(state(Permission::ScreenCapture, stands));
         let captures = meeting.world.ask(&meeting.program, |client| client.captures().unwrap());
         let window = meeting.world.desktop.surfaces().swap_remove(0);

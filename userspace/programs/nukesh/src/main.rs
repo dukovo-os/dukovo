@@ -11,7 +11,7 @@
 //!
 //! ```text
 //! nukesh [--posix] [--login] [--norc] [--noprofile] [--rcfile file]
-//!        [-abefhimnprstuvxBCEHPT] [-o option] [-O shopt]
+//!        [--lines-from number] [-abefhimnprstuvxBCEHPT] [-o option] [-O shopt]
 //!        [-c command [name [argument...]] | -s [argument...] | [script [argument...]]]
 //! nukesh --colors [--check] [file...]
 //! nukesh --diff-highlight | --diff-pager
@@ -45,6 +45,7 @@ mod highlight;
 mod history;
 mod interactive;
 mod jobs;
+mod laid;
 mod nebix;
 mod notify;
 mod pattern;
@@ -87,6 +88,9 @@ struct Invocation {
     /// `--private`: nothing of the session is kept (ADR 0267).
     private: bool,
     rcfile: Option<String>,
+    /// `--lines-from`: where lines come from that an app puts at the prompt
+    /// (ADR 1479), taken as the option is read, before anything is run.
+    lines: Option<laid::Lines>,
     /// `set -o` options in the order given, with `-` (true) or `+`.
     options: Vec<(String, bool)>,
     /// `-O` and `+O`.
@@ -96,7 +100,7 @@ struct Invocation {
 
 const USAGE: &str =
     "usage: nukesh [--posix] [--login] [--norc] [--noprofile] [--private] [--rcfile file]
-              [-abefhimnprstuvxBCEHPT] [-o option] [-O shopt]
+              [--lines-from number] [-abefhimnprstuvxBCEHPT] [-o option] [-O shopt]
               [-c command [name [argument...]] | -s [argument...] | [script [argument...]]]
        nukesh --colors [--check] [file...]
        nukesh --diff-highlight | --diff-pager
@@ -168,6 +172,8 @@ fn run(args: &[String]) -> i32 {
     let interactive = invocation.interactive
         || (command_text.is_none() && script.is_none() && sys::isatty(0) && sys::isatty(2));
     shell.interactive = interactive;
+    // Only a prompt takes lines.
+    let lines = invocation.lines.take().filter(|_| interactive);
     shell.login = invocation.login;
     shell.shopts.insert("login_shell", invocation.login);
     shell.source = Rc::from(if script.is_some() || command_text.is_some() {
@@ -276,7 +282,7 @@ fn run(args: &[String]) -> i32 {
         return shell.run_exit_trap(status);
     }
     if interactive {
-        return interactive::run(shell);
+        return interactive::run(shell, lines);
     }
     let source: Rc<str> = Rc::from(name.as_str());
     let result = shell.run_fd(0, source);
@@ -303,6 +309,15 @@ fn parse_args(args: &[String], invocation: &mut Invocation) -> Result<(), String
                 let file =
                     args.get(i).ok_or_else(|| format!("{arg}: option requires an argument"))?;
                 invocation.rcfile = Some(file.clone());
+            }
+            "--lines-from" => {
+                i += 1;
+                let number =
+                    args.get(i).ok_or_else(|| format!("{arg}: option requires an argument"))?;
+                let taken = number.parse().map_err(|_| "not a number".to_string()).and_then(|n| {
+                    laid::Lines::from_parent(n).map_err(|error| sys::describe(&error))
+                });
+                invocation.lines = Some(taken.map_err(|why| format!("{arg}: {number}: {why}"))?);
             }
             // colors.toml(5): shown, or checked (ADR 0258).
             "--colors" if i == 1 => sys::exit_now(colors::command(&args[2..])),

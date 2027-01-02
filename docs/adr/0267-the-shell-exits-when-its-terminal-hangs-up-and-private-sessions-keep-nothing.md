@@ -15,6 +15,7 @@ crossterm 0.29, under reedline, loops for ever when `read` on a terminal that hu
 ## Decision
 
 - **Hang-up at the prompt:** before each prompt the shell readies, in memory, the jobs to tell and the history lines not yet saved. A SIGHUP that comes while it waits for a line sends SIGHUP to the jobs (SIGCONT to stopped ones), appends those lines to the history file with plain `open`/`write`/`close`, and `_exit(129)`s from the handler, as bash does. While a command runs, SIGHUP goes to its trap or the default as before.
+- **A terminal that goes with no SIGHUP:** a shell that the terminal does not control gets none, and a shell may ignore it. The shell itself waits for each key with poll(2), which tells of the hang-up, at the prompt and in the commit sheet, and asks crossterm only once something is there. A terminal that is gone ends the shell as SIGHUP does, and where SIGHUP is ignored the input is at its end.
 - **`nukesh --private`:** nothing is kept: no command record, no folder ranks, no history file, no notices to other consoles, and no folder resume. The prompt shows a `private` badge. Alt+E and every other feature still work.
 
 ## Consequences
