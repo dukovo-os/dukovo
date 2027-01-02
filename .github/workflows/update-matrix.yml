@@ -248,7 +248,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .cache/memtest
-          key: memtest-${{ hashFiles('tools/xtask/src/memtest.rs') }}
+          key: memtest-${{ hashFiles('tools/xtask/src/memtest.rs', 'tools/xtask/memtest/**') }}
 
       # ./ob setup runs ./ob doctor, which asks for mdBook too.
       - name: Install mdBook

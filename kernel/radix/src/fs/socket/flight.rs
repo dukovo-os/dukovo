@@ -41,6 +41,7 @@ use radix_vfs::{In, Slice};
 
 use super::End;
 use super::datagram::Inbox;
+use crate::fs::patience::Patience;
 use crate::fs::pipe::{self, ATOMIC, Files, Pipe};
 
 /// Held while a send of Unix sockets checks the queues and puts them in.
@@ -104,13 +105,13 @@ impl In for After<'_> {
 /// Sends `data`, which holds a byte at least, on `end`'s connection with
 /// `files`, among which a Unix socket rides, as `End::send` sends: its
 /// first [`ATOMIC`] bytes go whole with the files once the rule lets them
-/// in, and the rest after, as a write does. Waits for room unless
-/// `non_blocking`.
+/// in, and the rest after, as a write does. Waits for room as
+/// `patience` says.
 pub(super) fn send_stream(
     end: &End,
     data: &dyn In,
     files: Files,
-    non_blocking: bool,
+    patience: Patience,
     signal: bool,
 ) -> Result<usize, Status> {
     if end.shut_write.load(Ordering::Acquire) {
@@ -133,8 +134,8 @@ pub(super) fn send_stream(
         drop(held);
         match wrote {
             Ok(_) => break,
-            Err(err) if err == Kernel::WouldBlock.status(0) && !non_blocking => {
-                end.tx.wait_writable(first)?;
+            Err(err) if err == Kernel::WouldBlock.status(0) && patience.waits() => {
+                end.tx.wait_writable(first, patience)?;
             }
             Err(err) => return Err(err),
         }
@@ -145,19 +146,19 @@ pub(super) fn send_stream(
     // The rest as any write, which gives a short count rather than an
     // error once some has gone, and so raises no SIGPIPE, as on Linux.
     let rest = After { data, skip: first };
-    Ok(first + end.tx.write_files(&rest, None, non_blocking, false).unwrap_or(0))
+    Ok(first + end.tx.write_files(&rest, None, patience, false).unwrap_or(0))
 }
 
 /// Sends `data` as one record on `end`'s connection, which keeps records'
 /// bounds (ADR 0633), with `files`, among which a Unix socket rides, as
 /// `End::send` sends: whole, with the files, once the rule lets them in.
 /// The record is copied into the kernel first, as a stream's first bytes
-/// are. Waits for room unless `non_blocking`.
+/// are. Waits for room as `patience` says.
 pub(super) fn send_record(
     end: &End,
     data: &dyn In,
     files: Files,
-    non_blocking: bool,
+    patience: Patience,
 ) -> Result<usize, Status> {
     if end.shut_write.load(Ordering::Acquire) {
         return pipe::broken(0, false);
@@ -180,8 +181,8 @@ pub(super) fn send_record(
         });
         drop(held);
         match wrote {
-            Err(err) if err == Kernel::WouldBlock.status(0) && !non_blocking => {
-                end.tx.wait_writable(copied.len())?;
+            Err(err) if err == Kernel::WouldBlock.status(0) && patience.waits() => {
+                end.tx.wait_writable(copied.len(), patience)?;
             }
             wrote => return wrote,
         }

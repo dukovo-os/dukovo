@@ -816,12 +816,13 @@ mod tests {
         // The refusal is the one elevate::plan gives for a command that is in
         // neither folder, which authd passes on as its refusal.
         let root = crate::elevate::root_account(std::iter::empty());
-        let command = [b"dukovo-check".to_vec(), b"--last".to_vec()];
+        let program = crate::admind::actions::lab::MISSING_PROGRAM;
+        let command = [program.into(), b"--last".to_vec()];
         let why = crate::elevate::plan(accounts::request::Mode::Command, &command, b"/", &root)
             .unwrap_err();
         let failure = refusal(Attempt::Other, &why);
         assert_eq!(failure.kind, Kind::NoProgram);
-        assert_eq!(failure.detail, "dukovo-check: command not found");
+        assert_eq!(failure.detail, format!("{program}: command not found"));
         assert_eq!(failure.body()["error"]["id"], "ADM-129");
         // Any other refusal of a command is still authd's own.
         for other in [

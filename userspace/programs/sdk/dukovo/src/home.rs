@@ -6,7 +6,10 @@
 //! | | Linux and Dukovo | macOS | Windows |
 //! |---|---|---|---|
 //! | SDKs, toolchains, machines | `~/.local/share/dukovo` | `~/Library/Application Support/dukovo` | `%LOCALAPPDATA%\dukovo` |
-//! | The developer's key and choices | `~/.config/dukovo` | the same | `%APPDATA%\dukovo` |
+//! | The developer's choices, and the key | `~/.config/dukovo` | the same | `%APPDATA%\dukovo` |
+//!
+//! On Dukovo the key is bundle(1)'s own, in `~/.local/share/bundle`, so that
+//! an app packed with either is signed by one key.
 //!
 //! `XDG_DATA_HOME` and `XDG_CONFIG_HOME` move the two on Linux and Dukovo,
 //! unless they hold no whole path, which their specification has ignored.
@@ -25,8 +28,10 @@ const OURS: &str = "dukovo";
 pub struct Home {
     /// What can be fetched or made again: SDKs, toolchains, machines.
     data: PathBuf,
-    /// The developer's own: the key, the choices.
+    /// The developer's own choices.
     config: PathBuf,
+    /// The developer's key.
+    key: PathBuf,
 }
 
 impl Home {
@@ -55,7 +60,7 @@ impl Home {
             // rustup and Cargo are told of folders below it, and look for
             // them from elsewhere.
             let all = std::path::absolute(&all).ok()?;
-            return Some(Home { config: all.join("config"), data: all });
+            return Some(Home::all_in(all));
         }
         let (data, config) = match system {
             "windows" => (folder("LOCALAPPDATA")?, folder("APPDATA")?),
@@ -71,13 +76,21 @@ impl Home {
                 (at("XDG_DATA_HOME", ".local/share")?, at("XDG_CONFIG_HOME", ".config")?)
             }
         };
-        Some(Home { data: data.join(OURS), config: config.join(OURS) })
+        let config = config.join(OURS);
+        let key = if system == "radix" { data.join("bundle") } else { config.clone() };
+        Some(Home { data: data.join(OURS), config, key })
     }
 
-    /// Both folders in `all`, as `DUKOVO_HOME` puts them, for a test.
+    /// Every folder in `all`.
+    fn all_in(all: PathBuf) -> Home {
+        let config = all.join("config");
+        Home { key: config.clone(), config, data: all }
+    }
+
+    /// Every folder in `all`, as `DUKOVO_HOME` puts them, for a test.
     #[cfg(test)]
     pub(crate) fn in_folder(all: &Path) -> Home {
-        Home { data: all.to_path_buf(), config: all.join("config") }
+        Home::all_in(all.to_path_buf())
     }
 
     /// The folder of everything that can be fetched or made again.
@@ -110,10 +123,16 @@ impl Home {
         self.data.join("machines")
     }
 
-    /// The folder of the developer's key and choices.
+    /// The folder of the developer's choices.
     #[must_use]
     pub fn config(&self) -> &Path {
         &self.config
+    }
+
+    /// The folder of the developer's key.
+    #[must_use]
+    pub fn key(&self) -> &Path {
+        &self.key
     }
 }
 
@@ -141,6 +160,18 @@ mod tests {
         assert_eq!(windows.config(), Path::new("/r/dukovo"));
         let one = of("windows", &[("DUKOVO_HOME", "/one")]).unwrap();
         assert_eq!((one.sdks(), one.config()), ("/one/sdk".into(), Path::new("/one/config")));
+    }
+
+    #[test]
+    fn on_dukovo_the_key_is_bundles_and_elsewhere_with_the_choices() {
+        let key = |system: &str, set: &[(&str, &str)]| of(system, set).unwrap().key;
+        assert_eq!(key("radix", &[]), Path::new("/home/alex/.local/share/bundle"));
+        assert_eq!(key("radix", &[("XDG_DATA_HOME", "/big")]), Path::new("/big/bundle"));
+        assert_eq!(key("linux", &[]), Path::new("/home/alex/.config/dukovo"));
+        let all = [("DUKOVO_HOME", "/one")];
+        for system in ["radix", "linux"] {
+            assert_eq!(key(system, &all), Path::new("/one/config"));
+        }
     }
 
     #[test]

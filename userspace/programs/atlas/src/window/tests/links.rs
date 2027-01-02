@@ -5,6 +5,7 @@
 //! that it is for, and one that names nothing opens none.
 
 use dukui::clipboard::ClipboardData;
+use file_kit::search::Finder;
 use file_kit::work::Docd;
 use file_work::ask::Ask;
 use file_work::plan::Act;
@@ -125,7 +126,9 @@ fn a_file_or_a_folder_shows_in_the_folder_that_it_is_in_and_once_there() {
 #[test]
 fn a_search_that_was_typed_elsewhere_goes_on_here() {
     let home = home();
-    let mut app = opened(&home, &[&file_kit::asked::search("größe & \"plan\"")]);
+    // None answers there, so the files of the computer are not searched.
+    let common = home.common().finding_with(Finder::at(home.path(".find"), home.path("")));
+    let mut app = opened_with(common, &[&file_kit::asked::search("größe & \"plan\"")]);
     assert_eq!(titles(&mut app), ["größe & \"plan\", everywhere"]);
 }
 

@@ -37,6 +37,11 @@ awk -v old="$old" -v new="$new" -v sum="$sum" '
 	exit 1
 }
 mv Cargo.lock.new Cargo.lock
+# Each program holds std. A shared library of it, which std asks for too, is
+# of no use to any: Linux's rustc leaves it out, as it reads the target from a
+# file, but Dukovo's, which has the target built in, would link one.
+grep -q '^crate-type = \["dylib", "rlib"\]$' std/Cargo.toml
+sed -i 's/^crate-type = .*/crate-type = ["rlib"]/' std/Cargo.toml
 # The patches change vendored crates, whose files no longer match the
 # checksums Cargo was given for them.
 for crate in "vendor/libc-$new" vendor/unwinding-0.2.10; do

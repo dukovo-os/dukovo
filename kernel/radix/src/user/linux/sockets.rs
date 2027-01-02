@@ -1364,6 +1364,10 @@ fn unix_getsockopt(
 ) -> Result<OptionValue> {
     let state = || results(me, user, slot, file::SOCKET_STATE, [0; 8]).map_err(socket_error);
     let kind = || option(me, user, slot, SocketOption::UnixKind, None).map_err(socket_error);
+    if let Some(time) = lx::time_option(name) {
+        let value = option(me, user, slot, time.native, None).map_err(socket_error)?;
+        return lx::get_value(lx::SOL_SOCKET, time, value, room).map_err(Error::Errno);
+    }
     let value = match name {
         lx::SO_PEERCRED => {
             let mut out = [0u8; lx::TIMEVAL_SIZE];
@@ -1493,7 +1497,9 @@ fn inet_setsockopt(
 
 /// `setsockopt` on Unix socket `slot`: the buffers' sizes, which have one
 /// size, and a local socket's address reuse and keep-alive, which mean
-/// nothing, are taken; `SO_PASSCRED` is the native `pass_credentials`.
+/// nothing, are taken; `SO_PASSCRED` is the native `pass_credentials`, and
+/// `SO_RCVTIMEO` and `SO_SNDTIMEO` the most time a receive and a send wait
+/// (ADR 1449).
 fn unix_setsockopt(
     me: &ThreadRef,
     user: &UserRef,
@@ -1504,6 +1510,11 @@ fn unix_setsockopt(
 ) -> Result<()> {
     if level != lx::SOL_SOCKET {
         return fail(ENOPROTOOPT);
+    }
+    if let Some(time) = lx::time_option(name) {
+        let value = lx::set_value(level, time, value).map_err(Error::Errno)?;
+        option(me, user, slot, time.native, Some(value)).map_err(socket_error)?;
+        return Ok(());
     }
     let Some(&int) = value.as_chunks::<4>().0.first() else {
         return if matches!(

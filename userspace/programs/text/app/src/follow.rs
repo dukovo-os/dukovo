@@ -42,15 +42,29 @@ pub enum Found {
     Anew,
 }
 
-/// A log that is followed.
-#[derive(Debug)]
-pub struct Follow {
+/// How far a log is read: where the next look goes on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Spot {
     place: PathBuf,
     /// When the file that was read was made, to see that another took its
     /// name.
     made: Option<DateTime>,
     /// How many of its bytes are in the text.
     read: u64,
+}
+
+impl Spot {
+    /// After the first `read` bytes of the file at `place`.
+    #[must_use]
+    pub fn new(place: PathBuf, read: u64) -> Spot {
+        Spot { place, made: None, read }
+    }
+}
+
+/// A log that is followed.
+#[derive(Debug)]
+pub struct Follow {
+    spot: Spot,
     form: Form,
     /// The bytes of a letter, or of a line's end, that is not whole yet.
     cut: Vec<u8>,
@@ -66,9 +80,7 @@ impl Follow {
     #[must_use]
     pub fn new(file: &FileRef, read: u64, form: Form) -> Option<Follow> {
         can_follow(form).then(|| Follow {
-            place: file.place(),
-            made: None,
-            read,
+            spot: Spot::new(file.place(), read),
             form,
             cut: Vec::new(),
             at_end: true,
@@ -76,28 +88,33 @@ impl Follow {
         })
     }
 
-    /// What a look needs: the place, when the file was made and how far it
-    /// was read.
+    /// How far it is read.
     #[must_use]
-    pub fn from(&self) -> (PathBuf, Option<DateTime>, u64) {
-        (self.place.clone(), self.made, self.read)
+    pub fn spot(&self) -> &Spot {
+        &self.spot
     }
 
-    /// The text that `found` adds, of a log that began anew after `mark`.
+    /// How many bytes of the file are in the text.
+    #[must_use]
+    pub fn read(&self) -> u64 {
+        self.spot.read
+    }
+
+    /// The text that `found` adds, which a look from [`Follow::spot`] found,
+    /// of a log that began anew after `mark`.
     pub fn add(&mut self, found: Found, mark: &str) -> String {
         let bytes = match found {
             Found::More { bytes, made } => {
-                self.made = made;
+                self.spot.made = made;
                 bytes
             }
             Found::Anew => {
-                self.read = 0;
+                (self.spot.made, self.spot.read) = (None, 0);
                 self.cut.clear();
-                self.made = None;
                 return format!("{mark}\n");
             }
         };
-        self.read += bytes.len() as u64;
+        self.spot.read += bytes.len() as u64;
         let mut all = std::mem::take(&mut self.cut);
         all.extend(bytes);
         self.cut = all.split_off(all.len() - unfinished(&all, self.form.encoding));
@@ -128,14 +145,14 @@ pub fn can_follow(form: Form) -> bool {
     }
 }
 
-/// Looks for more at `place` than the `read` bytes that came from the file
-/// that was made at `made`.
+/// Looks for more than what is read.
 ///
 /// # Errors
 ///
 /// When the file cannot be read. While a log is moved away and the next one
 /// is not there yet, there is nothing more.
-pub fn look(place: PathBuf, made: Option<DateTime>, read: u64) -> Result<Found, FileError> {
+pub fn look(from: &Spot) -> Result<Found, FileError> {
+    let Spot { ref place, made, read } = *from;
     let there = FileRef::at(place);
     let info = match there.metadata_blocking() {
         Ok(info) => info,
@@ -218,7 +235,7 @@ mod tests {
         let mut follow = following(Form::default());
         more(&mut follow, b"one\n");
         assert_eq!(follow.add(Found::Anew, "-- anew --"), "-- anew --\n");
-        assert_eq!(follow.from().2, 0);
+        assert_eq!(follow.read(), 0);
     }
 
     #[test]

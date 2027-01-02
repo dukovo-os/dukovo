@@ -337,6 +337,7 @@ fn a_socket_shows_16_panes_at_most_and_a_session_opens_4_sockets() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "Dukovo has 256 pseudo-terminals in all")]
 fn an_account_keeps_its_terminals_up_to_its_limit_and_admind_256_panes() {
     let mut terminals = world();
     assert!(terminals.room_for_terminal(ALICE, 2).is_ok());

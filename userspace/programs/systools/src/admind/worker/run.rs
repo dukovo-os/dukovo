@@ -309,18 +309,6 @@ mod tests {
     }
 
     #[test]
-    fn the_checks_command_is_in_neither_folder_of_commands_yet() {
-        // checks.last runs it. This test is the one to change, with the
-        // route's in routes/tests/act.rs, when the command is installed.
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let program = crate::admind::actions::checks::PROGRAM;
-        let fault =
-            runtime.block_on(run(json!({ "argv": [program, "--last", "--json"] }))).unwrap_err();
-        assert_eq!(fault.id, Kind::NoProgram.id());
-        assert_eq!(fault.detail, "dukovo-check: command not found");
-    }
-
-    #[test]
     fn a_command_reads_its_input_and_then_its_end_and_without_one_reads_its_end_at_once() {
         let dir = std::env::temp_dir().join(format!("admind-input-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

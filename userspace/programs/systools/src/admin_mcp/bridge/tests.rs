@@ -120,7 +120,6 @@ fn a_request_is_on_its_way_until_it_is_answered_and_the_oldest_are_forgotten() {
 }
 
 /// `stream`, whose reads fail once they have waited [`PATIENCE`].
-#[expect(clippy::disallowed_methods, reason = "a test runs on Linux, whose sockets take a limit")]
 fn patient(stream: UnixStream) -> UnixStream {
     stream.set_read_timeout(Some(PATIENCE)).unwrap();
     stream

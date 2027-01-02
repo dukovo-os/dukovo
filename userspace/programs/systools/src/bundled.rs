@@ -53,7 +53,6 @@ use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -125,8 +124,6 @@ const SYSTEM_COMMANDS: &str = "/system/commands";
 const REQUEST_TIME: Duration = Duration::from_secs(10);
 /// How long the install sheet's question waits for its answer.
 const ANSWER_TIME: Duration = Duration::from_mins(10);
-/// The most connections answered at once.
-const CONNECTIONS_MAX: usize = 16;
 /// How long a permission's question waits for the person: authd's own
 /// wait, and a little more.
 const CHOICE_TIME: Duration = Duration::from_mins(6);
@@ -162,13 +159,17 @@ mod menus;
 mod openers;
 mod permitted;
 mod programs;
+mod questions;
 mod runs;
+mod serving;
 mod web;
 mod went_out;
 
 use self::app_data::{Store, Tree};
 use self::asks::Asks;
+use self::questions::{Questions, Turn};
 use self::runs::{Account, Watcher};
+use self::serving::Serving;
 use self::went_out::Goes;
 
 /// Makes `fd`'s file root's, with `mode`.
@@ -220,7 +221,8 @@ struct Shared {
     accounts: Mutex<Vec<Arc<Account>>>,
     /// The connections that follow a person's launchers (ADR 1203).
     followers: Mutex<Vec<Arc<menus::Follower>>>,
-    connections: AtomicUsize,
+    /// The requests that are answered, and those that wait for it.
+    serving: Arc<Serving>,
     /// Held while a catalog's client reads or fetches, one at a time.
     catalogs: Mutex<()>,
     /// Set, and signalled, to have the bundles that update by themselves
@@ -241,6 +243,8 @@ struct Shared {
     added: added::Added,
     /// The runs that wait for the person's answer before they reach it.
     asks: Asks,
+    /// The permissions that people are being asked about (ADR 1451).
+    questions: Questions,
     /// The programs of the system that AI clients use (ADR 1266).
     programs: programs::Programs,
     /// The bundles that come with the system (ADR 1407).
@@ -301,7 +305,7 @@ impl Shared {
             watchers: Mutex::new(Vec::new()),
             accounts: Mutex::new(Vec::new()),
             followers: Mutex::new(Vec::new()),
-            connections: AtomicUsize::new(0),
+            serving: Arc::default(),
             catalogs: Mutex::new(()),
             wake: (Mutex::new(Wake::default()), Condvar::new()),
             tonight: Mutex::new(()),
@@ -309,6 +313,7 @@ impl Shared {
             in_force: true,
             data: Store::new(true),
             asks: Asks::default(),
+            questions: Questions::default(),
             programs: programs::Programs::default(),
             openers: openers::Kept::default(),
             added: added::Added::default(),
@@ -620,6 +625,12 @@ fn readable(stream: &UnixStream, deadline: Instant) -> io::Result<()> {
             Err(e) => return Err(e),
         }
     }
+}
+
+/// Whether the asker closed its end of `stream`, its request read: nothing
+/// comes after that but an answer bundled asked for.
+fn hung_up(stream: &UnixStream) -> bool {
+    readable(stream, Instant::now()).is_ok()
 }
 
 /// A name nobody else uses for a folder of bundled's in a place.
@@ -3776,6 +3787,25 @@ fn ask(
         return Ok(accounts::request::ELSEWHERE.into());
     };
     let terminal = place(&at);
+    // From here it waits for the person, and for the runs they are asked
+    // about before it.
+    let _aside = shared.serving.aside(asker);
+    let question = questions::Question {
+        uid: asker,
+        id: id.into(),
+        permission: permission.into(),
+        place: terminal.clone(),
+    };
+    let Turn::Asks(asking) = shared.questions.turn(question) else {
+        return Ok(accounts::request::CANCELLED.into());
+    };
+    if let Some(choice) = shared.answered(asker, &installed, permission, &asked) {
+        return Ok(choice.word().into());
+    }
+    if hung_up(&connection.stream) {
+        // It was ended as it waited: nobody is asked for it.
+        return Ok(accounts::request::CANCELLED.into());
+    }
     let user = account(asker)?;
     let question =
         if found.tier == Tier::Warning { Question::Warning } else { Question::Permission };
@@ -3783,7 +3813,12 @@ fn ask(
         format!("{} asks to: {}", named(&manifest), grants::phrase(found, Some(&request), &asked));
     let text = develop::with_folder(&shared.lock(), &user, id, permission, text);
     let word = ask_person(&at, &user.name, question, &text)?;
-    let Some(choice) = Choice::from_word(&word) else { return Ok(word) };
+    let Some(choice) = Choice::from_word(&word) else {
+        if word == accounts::request::CANCELLED {
+            asking.closed();
+        }
+        return Ok(word);
+    };
     let words = shown_words(&asked);
     let said = match choice {
         Choice::Once => {
@@ -6866,7 +6901,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         watchers: Mutex::new(Vec::new()),
         accounts: Mutex::new(Vec::new()),
         followers: Mutex::new(Vec::new()),
-        connections: AtomicUsize::new(0),
+        serving: Arc::default(),
         catalogs: Mutex::new(()),
         // What a withdrawal stops or leaves is acted on as it starts.
         wake: (Mutex::new(Wake { withdrawals: true, ..Wake::default() }), Condvar::new()),
@@ -6875,6 +6910,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         in_force,
         data: Store::new(out_of_homes),
         asks: Asks::default(),
+        questions: Questions::default(),
         programs: programs::Programs::default(),
         openers,
         added,
@@ -6898,24 +6934,23 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     }
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
-        // authd's connections, one for each run of an app and each desktop,
-        // are not among those that people's programs may fill.
         let Some(asker) = asker(&stream) else { continue };
-        let counted = usize::from(asker != 0);
-        if shared.connections.fetch_add(counted, Ordering::SeqCst) >= CONNECTIONS_MAX
-            && counted != 0
-        {
-            shared.connections.fetch_sub(counted, Ordering::SeqCst);
-            let mut stream = stream;
+        let busy = |mut stream: UnixStream| {
             let _ = stream.write_all(&Answer::Error("bundled is busy: try again".into()).bytes());
+        };
+        let Some(mut admitted) = shared.serving.admit(asker) else {
+            busy(stream);
             continue;
-        }
+        };
         let answering = Arc::clone(&shared);
         let started = std::thread::Builder::new().name("answer".into()).spawn(move || {
+            if !admitted.turn() {
+                return busy(stream);
+            }
             let lasts = serve(&answering, stream, asker);
-            answering.connections.fetch_sub(counted, Ordering::SeqCst);
-            // It lasts as long as its reader, so it holds no request's
-            // place, and has a bound of its own.
+            drop(admitted);
+            // It lasts as long as its reader, so it is no request that is
+            // answered, and has a bound of its own.
             match lasts {
                 Some(Lasts::Menus(following)) => following.run(&answering),
                 Some(Lasts::Page(page)) => page.run(&answering),
@@ -6925,7 +6960,6 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
             }
         });
         if started.is_err() {
-            shared.connections.fetch_sub(counted, Ordering::SeqCst);
             eprintln!("bundled: cannot start a thread for a connection");
         }
     }
@@ -7646,6 +7680,14 @@ mod tests {
         assert_eq!(theirs.len(), WATCHERS_MAX);
         assert_eq!(theirs.last().map(String::as_str), Some("org.example.mail"));
         drop((runners, only));
+    }
+
+    #[test]
+    fn a_run_that_ended_as_it_waited_has_hung_up() {
+        let (ours, runner) = UnixStream::pair().unwrap();
+        assert!(!hung_up(&ours));
+        drop(runner);
+        assert!(hung_up(&ours));
     }
 
     #[test]

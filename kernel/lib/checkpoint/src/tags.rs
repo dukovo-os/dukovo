@@ -362,9 +362,13 @@ pub mod file {
     /// fails as one to a pipe nobody reads: 1. Absent while the other end
     /// is open.
     pub const PEER_CLOSED: u32 = 31;
+    /// The most nanoseconds a receive and a send of a Unix socket wait
+    /// (SO_RCVTIMEO and SO_SNDTIMEO), 0 for no limit. Absent when neither
+    /// has one.
+    pub const TIME_LIMITS: u32 = 32;
 
     /// Every tag, in order.
-    pub const ALL: [u32; 31] = [
+    pub const ALL: [u32; 32] = [
         TOKEN,
         KIND,
         STATUS,
@@ -396,6 +400,7 @@ pub mod file {
         LOCK,
         QUEUE_WATCH,
         PEER_CLOSED,
+        TIME_LIMITS,
     ];
 
     /// The tags that may appear more than once.

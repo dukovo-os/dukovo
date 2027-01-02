@@ -43,15 +43,21 @@ jobs:
   # fetching or building anything, and the cache is named by them, so a
   # cache of the same name holds every port up to date, and a run that
   # finds one builds nothing and restores nothing here. Otherwise the job
-  # restores the nearest cache, the newest built on the same C library
-  # before any other, builds what ob's stamps say changed, and saves the
-  # result under its own name; on a pull request too, for its next push.
-  # The nightly run restores nothing and builds every port from scratch,
-  # so that a port that builds only on top of an older build of itself is
-  # found. The ports of Python applications are left out of the stamps and
-  # the build alike: they are built on the wheels, which take ci.yml's
-  # wheels job some 40 minutes from nothing, so that job builds them after
-  # the wheels, and its cache holds them (ADR 0936).
+  # restores the newest cache of the same C library, builds what ob's
+  # stamps say changed, and saves the result under its own name; on a pull
+  # request too, for its next push. The ports of Python applications are
+  # left out of the stamps and the build alike: they are built on the
+  # wheels, which take ci.yml's wheels job some 40 minutes from nothing, so
+  # that job builds them after the wheels, and its cache holds them (ADR
+  # 0936).
+  #
+  # Every port is built on the C library, so without a cache of the same one
+  # each has to be built, which takes one machine over two hours. Then this
+  # job builds the ports that an image needs, the jobs of `parts` each a
+  # third of the others on top of them, and `join` puts them together and
+  # saves the cache (ADR 1450). The nightly run restores nothing and builds
+  # them so too, so that a port that builds only on top of an older build of
+  # itself is found.
   host:
     name: Ports
     runs-on: ubuntu-24.04
@@ -69,6 +75,7 @@ jobs:
       key: ${{ steps.name.outputs.key }}
       prefix: ${{ steps.name.outputs.prefix }}
       std: ${{ steps.name.outputs.std }}
+      every: ${{ steps.every.outputs.every }}
     steps:
       - uses: actions/checkout@v4
 
@@ -86,6 +93,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ". -> target"
+          shared-key: ports
 
       # rust-cache saves target/ after deleting what is not Cargo's from
       # it, and goes on past what it fails to delete, so parts of the
@@ -127,43 +135,61 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
 
-      - name: Restore the nearest ports built before
+      - name: Restore the newest ports of the same C library
+        id: nearest
         if: steps.cached.outputs.cache-hit != 'true' && github.event_name != 'schedule'
         uses: ./.github/actions/restore-ports
         with:
           key: ${{ steps.name.outputs.key }}
-          restore-keys: |
-            ${{ steps.name.outputs.libc }}
-            ${{ steps.name.outputs.prefix }}
+          restore-keys: ${{ steps.name.outputs.libc }}
 
-      # A port that hangs fails here, not at the job's six hours; a build
-      # of every port, after a change to the C library or the system call
-      # interface, took about 140 minutes on 2027-01-01. ADR 0933 has the
-      # job split in place of a longer limit, which is this one until then.
+      - name: See whether every port has to be built
+        id: every
+        env:
+          CACHED: ${{ steps.cached.outputs.cache-hit }}
+          NEAREST: ${{ steps.nearest.outputs.matched-key }}
+        run: |
+          if [ "$CACHED" = true ] || [ -n "$NEAREST" ]; then echo every=false; else echo every=true; fi \
+            | tee -a "$GITHUB_OUTPUT"
+
+      # A port that hangs fails here, not at the job's six hours.
       - name: ./ob ports --no-python-apps
-        if: steps.cached.outputs.cache-hit != 'true'
-        timeout-minutes: 180
+        if: steps.cached.outputs.cache-hit != 'true' && steps.every.outputs.every == 'false'
+        timeout-minutes: 120
         run: ./ob ports --no-python-apps
+
+      - name: ./ob ports --image
+        if: steps.every.outputs.every == 'true'
+        timeout-minutes: 60
+        run: ./ob ports --image
+
+      - name: Pack the image's ports
+        if: steps.every.outputs.every == 'true'
+        run: |
+          tar --zstd -cf "$RUNNER_TEMP/ports-image.tar.zst" \
+            out/sysroot out/toolchain out/ports target/ports/sources -C "$RUNNER_TEMP" stamps.txt
+
+      - name: Hand on the image's ports
+        if: steps.every.outputs.every == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ports-image
+          path: ${{ runner.temp }}/ports-image.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+          overwrite: true
 
       # The cache is saved under the stamps worked out before the build,
       # so the stamps the build wrote must be those. They differ only if
       # something a port's build makes went into a stamp, which would
       # name every cache wrongly from then on.
       - name: Check the built ports' stamps
-        if: steps.cached.outputs.cache-hit != 'true'
-        run: |
-          status=0
-          while read -r port stamp; do
-            built=$(cat "out/ports/$port.stamp" 2>/dev/null || echo none)
-            if [ "$built" != "$stamp" ]; then
-              echo "::error::Port $port was built to stamp $built, but ./ob ports stamps gave $stamp"
-              status=1
-            fi
-          done < "$RUNNER_TEMP/stamps.txt"
-          exit "$status"
+        if: steps.cached.outputs.cache-hit != 'true' && steps.every.outputs.every == 'false'
+        run: .github/scripts/check-port-stamps.sh "$RUNNER_TEMP/stamps.txt"
 
       - name: Save the built ports
-        if: steps.cached.outputs.cache-hit != 'true'
+        if: steps.cached.outputs.cache-hit != 'true' && steps.every.outputs.every == 'false'
         uses: actions/cache/save@v4
         with:
           path: |
@@ -172,6 +198,119 @@ jobs:
             out/ports
             target/ports/sources
           key: ${{ steps.name.outputs.key }}
+
+  # The ports that no image needs, in three parts that take about as long
+  # as each other. No part needs a port of another. A part that nears an
+  # hour wants one more beside it, in the list here.
+  parts:
+    name: Ports of bundles
+    needs: host
+    if: needs.host.outputs.every == 'true'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install host packages
+        uses: ./.github/actions/apt-install
+        with:
+          packages: >-
+            gcc flex gawk scdoc mandoc
+            clang-20 lld-20 llvm-20 libclang-rt-20-dev meson ninja-build cmake bison pkgconf autoconf
+            zlib1g-dev libssl-dev libffi-dev libbz2-dev liblzma-dev
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+          shared-key: ports
+          save-if: false
+
+      - name: Drop what the Rust cache kept of the ports' sources
+        run: |
+          if [ -e target/ports ]; then
+            chmod -R u+w target/ports
+            rm -rf target/ports
+          fi
+
+      # npm builds the ports of web front ends (ADR 0904).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ports-image
+          path: ${{ runner.temp }}
+
+      - name: Unpack the image's ports
+        run: |
+          tar -xf "$RUNNER_TEMP/ports-image.tar.zst"
+          rm "$RUNNER_TEMP/ports-image.tar.zst"
+          touch "$RUNNER_TEMP/unpacked"
+
+      - name: ./ob ports --part
+        timeout-minutes: 90
+        run: ./ob ports --part "${{ matrix.part }}/${{ strategy.job-total }}"
+
+      # What changed since: by the time a file's inode last changed, which
+      # no installer sets, as some set the time of the file itself.
+      - name: Pack what this part built
+        run: |
+          find out/sysroot out/toolchain out/ports target/ports/sources \
+            -cnewer "$RUNNER_TEMP/unpacked" \( ! -type d -o -empty \) -print0 \
+            | tar --zstd --null --no-recursion -T - -cf "$RUNNER_TEMP/ports-part-${{ matrix.part }}.tar.zst"
+
+      - name: Hand on what this part built
+        uses: actions/upload-artifact@v4
+        with:
+          name: ports-part-${{ matrix.part }}
+          path: ${{ runner.temp }}/ports-part-${{ matrix.part }}.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+          overwrite: true
+
+  # The image's ports and every part as one tree, as one machine would have
+  # built it, in the cache that the run's other jobs restore.
+  join:
+    name: Every port
+    needs: [host, parts]
+    if: needs.host.outputs.every == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ports-*
+          path: ${{ runner.temp }}/parts
+          merge-multiple: true
+
+      - name: Unpack the ports
+        run: |
+          for part in "$RUNNER_TEMP"/parts/ports-image.tar.zst "$RUNNER_TEMP"/parts/ports-part-*.tar.zst; do
+            tar -xf "$part"
+            rm "$part"
+          done
+
+      - name: Check the built ports' stamps
+        run: .github/scripts/check-port-stamps.sh stamps.txt
+
+      - name: Save the built ports
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            out/sysroot
+            out/toolchain
+            out/ports
+            target/ports/sources
+          key: ${{ needs.host.outputs.key }}
 
   # The ports as the build container builds them (ADR 0330), cached as
   # ci.yml's container job caches them, so that a pull request into the
@@ -209,10 +348,10 @@ jobs:
         if: steps.restore.outputs.cache-hit != 'true'
         run: echo "stamps=$(cat out/ports/*.stamp 2>/dev/null | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
-      - name: ./ob --container ports --no-python-apps
+      - name: ./ob --container ports --image
         if: steps.restore.outputs.cache-hit != 'true'
-        timeout-minutes: 180
-        run: ./ob --container ports --no-python-apps
+        timeout-minutes: 90
+        run: ./ob --container ports --image
 
       - name: See whether a port was built
         id: built

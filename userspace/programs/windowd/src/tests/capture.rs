@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 use std::fs::File;
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::{FileExt, MetadataExt};
+use std::path::Path;
 
 use input::abi::{BTN_LEFT, KEY_A};
 use manifest::bundle::permissions::at_use::{Kind as Permission, State, Told as Says};
@@ -833,14 +834,31 @@ fn a_hundred_captures_that_ended_leave_windowd_nothing_to_hold() {
     let node = |file: &File| file.metadata().unwrap().ino();
     let nodes: BTreeSet<u64> = kept.iter().map(node).collect();
     assert_eq!(nodes.len(), 100);
-    let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+    let process = if cfg!(target_os = "radix") { "/processes" } else { "/proc" };
+    let process = Path::new(process).join(std::process::id().to_string());
+    let maps = std::fs::read_to_string(process.join("maps")).unwrap();
     let mapped = maps.lines().filter_map(|line| line.split_whitespace().nth(4)?.parse().ok());
     assert_eq!(mapped.filter(|node: &u64| nodes.contains(node)).count(), 0);
-    let open = std::fs::read_dir("/proc/self/fd").unwrap().filter_map(|entry| {
-        let node = std::fs::metadata(entry.ok()?.path()).ok()?.ino();
-        nodes.contains(&node).then_some(())
-    });
-    assert_eq!(open.count(), 100);
+    let open = nodes_open(&process);
+    assert_eq!(open.iter().filter(|node| nodes.contains(node)).count(), 100);
+}
+
+/// The node of each descriptor of the process whose folder is `process`.
+#[cfg(target_os = "radix")]
+fn nodes_open(process: &Path) -> Vec<u64> {
+    let files = std::fs::read_to_string(process.join("files")).unwrap();
+    let descriptors = files.lines().filter(|line| line.starts_with("fd="));
+    let node = |line: &str| line.split(' ').find_map(|word| word.strip_prefix("id="))?.parse().ok();
+    descriptors.filter_map(node).collect()
+}
+
+/// The node of each descriptor of the process whose folder is `process`.
+#[cfg(not(target_os = "radix"))]
+fn nodes_open(process: &Path) -> Vec<u64> {
+    let node = |entry: std::io::Result<std::fs::DirEntry>| {
+        Some(std::fs::metadata(entry.ok()?.path()).ok()?.ino())
+    };
+    std::fs::read_dir(process.join("fd")).unwrap().filter_map(node).collect()
 }
 
 #[test]

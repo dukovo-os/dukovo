@@ -271,10 +271,11 @@ Exits with status 1 when a required tool is missing."
 Builds the Radix kernel for its own target (kernel/targets/), writes the
 kernel symbol table into it, and places it in out/sysroot/boot/radix. Then
 writes the C headers of the system call interface (abi/*.ridl) into
-out/sysroot/system/include/radix, builds the ports that changed (see
-`./ob help ports`) and the C test programs, builds the user programs
-(userspace/, for userspace/targets/), places their test image in
-out/sysroot/boot/usertests, and writes the boot archive.
+out/sysroot/system/include/radix, builds those of the ports that the image
+needs and that changed (`./ob ports` builds them all) and the C test
+programs, builds the user programs (userspace/, for userspace/targets/),
+places their test image in out/sysroot/boot/usertests, and writes the boot
+archive.
 
   --debug      Build with assertions, overflow checks and the lock checker on
   --release    Build with optimization (the default from dukovo.toml)"
@@ -324,6 +325,7 @@ reaches. If `adopt` fails, the restored build must not be used."
         }
         "ports" => {
             "Usage: ./ob ports [--rebuild <name>]... [--no-python-apps] [--compilers]
+       ./ob ports [--rebuild <name>]... (--image | --part <number>/<count>)
        ./ob ports outdated [--tsv]
        ./ob ports audit
        ./ob ports stamps [--no-python-apps] [--compilers]
@@ -369,7 +371,14 @@ cache of the built ports by them.
   --no-python-apps   Leave out the ports of Python applications and the ports
                      that need one: build, fetch and print the stamps of
                      the others only
-  --compilers        Take the compilers that run on Dukovo too"
+  --compilers        Take the compilers that run on Dukovo too
+  --image            Build only the ports that an image needs, as `./ob build`
+                     does
+  --part <n>/<m>     Build the ports an image needs, and of the others, but
+                     those of Python applications and the compilers, only part
+                     n of m that take about as long as each other: CI's Ports
+                     job builds each on a machine of its own when every port
+                     has to be built (ADR 1450)"
         }
         "image" => {
             "Usage: ./ob image [--iso | --installed | --cloud | --lab [--lab-key <file>] [--lab-password <file>]]
@@ -1542,8 +1551,10 @@ impl Args {
 /// run on Dukovo, which take hours to build (ADR 1442), with `--compilers`.
 fn port_set(args: &mut Args) -> ports::PortSet {
     ports::PortSet {
+        bundles: true,
         python_apps: !args.flag("--no-python-apps"),
         compilers: args.flag("--compilers"),
+        part: None,
     }
 }
 
@@ -1614,7 +1625,19 @@ fn dispatch(argv: Vec<String>) -> Result<()> {
             userspace::build(&ctx, profile).map(|_| ())
         }
         "ports" => {
-            match args.positional().as_deref() {
+            // Before the command's first word, which may be their value.
+            let mut rebuild = Vec::new();
+            while let Some(name) = args.value("--rebuild")? {
+                rebuild.push(name);
+            }
+            let part = args.value("--part")?;
+            let word = args.positional();
+            if let Some(word) = &word
+                && (part.is_some() || !rebuild.is_empty())
+            {
+                bail!("`./ob ports {word}` takes no --rebuild and no --part");
+            }
+            match word.as_deref() {
                 Some("outdated") => {
                     let tsv = args.flag("--tsv");
                     args.finish()?;
@@ -1633,11 +1656,14 @@ fn dispatch(argv: Vec<String>) -> Result<()> {
                 Some(other) => bail!("`./ob ports` has no `{other}`; see `./ob help ports`"),
                 None => {}
             }
-            let mut rebuild = Vec::new();
-            while let Some(name) = args.value("--rebuild")? {
-                rebuild.push(name);
-            }
-            let set = port_set(&mut args);
+            let set = match (args.flag("--image"), part) {
+                (true, Some(_)) => bail!("--image and --part cannot be combined"),
+                (true, None) => ports::PortSet::IMAGE,
+                (false, Some(part)) => {
+                    ports::PortSet { part: Some(part.parse()?), ..ports::PortSet::BASE }
+                }
+                (false, None) => port_set(&mut args),
+            };
             args.finish()?;
             userspace::install_headers(&ctx)?;
             if set.python_apps {

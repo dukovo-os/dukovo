@@ -1256,14 +1256,15 @@ pub(crate) fn under(mount: &Mount, node: &NodeRef) -> Option<Location> {
 }
 
 /// Lists the view's folder `at`, with the directory `under` it, from
-/// `cursor`: the directory's names that the folder does not have, then
-/// the folder's own, whose cursors start at [`OWN`] (ADR 0640). `who`
-/// must be able to read the directory, as the folder shows its status.
+/// `cursor`: the directory's names that the folder does not have, up to
+/// the directory's `end`, then the folder's own, whose cursors start at
+/// [`OWN`] (ADR 0640). `who` must be able to read the directory, as the
+/// folder shows its status.
 pub(crate) fn list_over(
     who: &Who,
     at: &Location,
     under: &Location,
-    cursor: u64,
+    (cursor, end): (u64, u64),
     f: ListFn<'_>,
 ) -> Result<()> {
     who.check(&*under.node, want::READ)?;
@@ -1273,6 +1274,9 @@ pub(crate) fn list_over(
         let own = names_in(&at.node)?;
         let mut stopped = false;
         under.node.list(cursor, &mut |after, name, kind| {
+            if after > end {
+                return false;
+            }
             if own.split(|&b| b == 0).any(|mine| mine == name.as_bytes()) {
                 return true;
             }

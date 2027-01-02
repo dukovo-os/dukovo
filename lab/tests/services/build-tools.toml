@@ -135,7 +135,7 @@ root = true
 expect = "installed io.github.rust-lang.mdbook"
 [[step]]
 run = "env BUNDLES=/applications sh /users/lab/build-tools.sh ninja"
-expect = "ninja 5 of 5"
+expect = "ninja 6 of 6"
 [[step]]
 run = "env BUNDLES=/applications sh /users/lab/build-tools.sh cmake"
 expect = "cmake 10 of 10"

@@ -62,7 +62,7 @@ const LONGEST: Duration = Duration::from_millis(400);
 /// what else is wanted.
 const PIECE: Duration = Duration::from_millis(50);
 /// How many files are looked at between two looks at the clock.
-const CLOCK_EVERY: usize = 32;
+pub(super) const CLOCK_EVERY: usize = 32;
 /// How long changes are gathered before the next look at them. The first is
 /// looked at right away.
 const GATHER: Duration = Duration::from_millis(200);

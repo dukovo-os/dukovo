@@ -382,6 +382,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "Dukovo is measured against Linux on Linux")]
     fn the_result_file_names_the_pinned_linux_and_every_row_both_sides_measured() {
         let ctx = Ctx::load(false).unwrap();
         let runs = vec![run(0.4, 0.4, (30.0, 40.0)), run(0.4, 0.401, (31.0, 41.0))];

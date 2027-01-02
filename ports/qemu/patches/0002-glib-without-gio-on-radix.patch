@@ -1,0 +1,62 @@
+SPDX-FileCopyrightText: 1995-2026 The GLib contributors
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: LGPL-2.1-or-later
+
+GLib on Radix, as QEMU uses it: the library itself with GObject, GModule
+and GThread. GIO, its library for files, networks and D-Bus, and what is
+made of it are left out, as is GVariant's database, which only GIO reads
+and which is a project of its own. Radix does not tell the name of an open
+file, so g_unix_fd_query_path() says that it cannot, as on the Hurd.
+
+--- a/glib/glib/glib-unix.c
++++ b/glib/glib/glib-unix.c
+@@ -996,15 +996,17 @@
+     }
+ 
+   return g_strdup (file_path);
+-#elif defined (__GNU__)
++#elif defined (__GNU__) || defined (__radix__)
+   /*
++   * Radix does not tell the file's name either.
++   *
+    * Hurd allows to open("/dev/fd/%u") to open the very same fd, but it's not
+    * possible to get the file name from it, see:
+    * - https://gitlab.gnome.org/GNOME/glib/-/merge_requests/4396#note_2279923
+    * - https://gitlab.gnome.org/GNOME/glib/-/commit/8c3fda5c8d3
+    */
+   g_set_error (error, G_FILE_ERROR, G_FILE_ERROR_NOSYS,
+-               "g_unix_fd_query_path() not supported on HURD");
++               "g_unix_fd_query_path() not supported on this system");
+   return NULL;
+ #else
+   #error "g_unix_fd_query_path() not supported on this platform"
+--- a/glib/meson.build
++++ b/glib/meson.build
+@@ -2295,8 +2295,10 @@
+ endif
+ 
+ # Import the gvdb sources as a subproject to avoid having the copylib in-tree
+-subproject('gvdb', default_options: {'tests': false})
+-gvdb_dep = dependency('gvdb')
++if host_system != 'radix'
++  subproject('gvdb', default_options: {'tests': false})
++  gvdb_dep = dependency('gvdb')
++endif
+ 
+ libm = cc.find_library('m', required : false)
+ libffi_dep = dependency('libffi', version : '>= 3.0.0', default_options: {'werror': false, 'tests': false, 'doc': false})
+@@ -2818,9 +2820,11 @@
+ subdir('gobject')
+ subdir('gthread')
+ subdir('gmodule')
+-subdir('gio')
+-subdir('girepository')
+-subdir('fuzzing')
++if host_system != 'radix'
++  subdir('gio')
++  subdir('girepository')
++  subdir('fuzzing')
++endif
+ if get_option('tests')
+   subdir('tests')
+ endif

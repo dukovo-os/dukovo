@@ -113,6 +113,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "it reads what Linux says in /proc")]
     fn a_recorded_stack_gives_the_programs_own_addresses_innermost_first() {
         let mut record = caller_of_it();
         let exe = std::env::current_exe().unwrap();
@@ -140,6 +141,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "it reads what Linux says in /proc")]
     fn a_file_the_app_names_is_not_opened() {
         // This program's functions have names where it lies, and that is no
         // folder of the system's.
@@ -151,6 +153,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "it reads what Linux says in /proc")]
     fn a_stack_that_holds_anything_gives_no_more_than_it_can() {
         // The C library stands for the program: this one takes long to read.
         let mut record = caller_of_it();

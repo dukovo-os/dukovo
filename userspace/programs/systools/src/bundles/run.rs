@@ -1539,6 +1539,9 @@ fn start_chosen(
     }
     if your_access_too {
         your_access(found, said).map_err(fail)?;
+        if let Some(required) = your_jit(found, &sealed.manifest, said).map_err(fail)? {
+            sandbox::give_own_jit(required).map_err(|why| fail(format!("{}: {why}", found.id)))?;
+        }
         by.runs(&sealed.manifest);
         // As a program of the system's: with all the caller holds, and so
         // with no view, where a developer's folder is at its own path.
@@ -1741,8 +1744,8 @@ impl Linux<'_> {
     }
 }
 
-/// What a command of a Linux bundle that runs with your access is given
-/// of memory.jit (ADR 0624): what its bundle asks, once you allowed it.
+/// What a command that runs with your access is given of memory.jit (ADRs
+/// 0624 and 1443): what its bundle asks, once you allowed it.
 /// With your access, it is given nothing else of its permissions: it has
 /// all of yours.
 fn your_jit(found: &Found, manifest: &Manifest, said: &[Grant]) -> Result<Option<bool>, String> {
@@ -1806,7 +1809,15 @@ pub(crate) mod sandbox {
     use std::io::BufReader;
     use std::os::unix::net::UnixStream;
 
-    use super::Plan;
+    use super::{Plan, Ports};
+
+    pub fn give_own_jit(_required: bool) -> Result<(), String> {
+        Err("bundles run on Dukovo".into())
+    }
+
+    pub(crate) fn listens() -> Vec<(Ports, bool)> {
+        Vec::new()
+    }
 
     /// Built for another system, for tests: there is no sandbox to run in.
     pub fn run(_plan: &Plan<'_>, _watching: Option<BufReader<UnixStream>>) -> Result<i32, String> {
@@ -1834,7 +1845,9 @@ pub(crate) mod sandbox {
     use radix_abi::directory::{self, OpenFlags};
     use radix_abi::{Status, jit, network, process, startup};
 
-    use super::{ALWAYS, DISCOVERY, Given, NETWORK, Plan, left_of, say_within, stopped_line, tree};
+    use super::{
+        ALWAYS, DISCOVERY, Given, NETWORK, Plan, Ports, left_of, say_within, stopped_line, tree,
+    };
     use crate::bundles::advice::{self, Following, Listening};
     use crate::bundles::handed::{self, Handed};
     use crate::bundles::own_domain::{self, OwnDomain};
@@ -2432,17 +2445,54 @@ pub(crate) mod sandbox {
     /// session, a program that requires it does not start, and one that
     /// asks for it as optional runs without it.
     pub(crate) fn give_jit(child: u32, required: bool) -> Result<(), String> {
-        let held = capability::info(&SYS, startup::SLOT_JIT);
-        if !held.is_ok_and(|info| info.kind == ObjectKind::Jit) {
-            return if required {
-                Err("it requires memory.jit, and only a sign-in session gives it: this one \
-                     holds no jit capability"
-                    .into())
-            } else {
-                Ok(())
-            };
+        if !holds_jit(required)? {
+            return Ok(());
         }
         jit::allow(&SYS, startup::SLOT_JIT, child).map_err(failed("giving it memory.jit".into()))
+    }
+
+    /// Gives this process memory.jit, as [`give_jit`] does, for the
+    /// program that takes its place. The kernel lets no process give it
+    /// to itself, so a child, which has a copy of the jit capability and
+    /// of one to this process, gives it and ends (ADR 1443): the program
+    /// keeps the number, the group and the terminal it was started with,
+    /// as every command that runs with your access does.
+    pub(crate) fn give_own_jit(required: bool) -> Result<(), String> {
+        if !holds_jit(required)? {
+            return Ok(());
+        }
+        // The child gets copies of what may be copied and passed on.
+        let rights = Rights(Rights::CONTROL.bits() | Rights::COPY.bits() | Rights::TRANSFER.bits());
+        let own = sysapi::kernel::new_descriptor(|to| {
+            capability::derive(&SYS, startup::SLOT_PROCESS, to, rights, 0)
+        })
+        .map_err(failed("a capability to this process".into()))?;
+        let forked = sysapi::process::fork().map_err(|e| format!("giving it memory.jit: {e}"))?;
+        let giver = match forked {
+            sysapi::process::Fork::Child => {
+                let given = jit::allow(&SYS, startup::SLOT_JIT, sysapi::kernel::slot_of(&own));
+                sysapi::process::exit_now(i32::from(given.is_err()))
+            }
+            sysapi::process::Fork::Parent(giver) => giver,
+        };
+        match sysapi::process::wait(giver) {
+            Ok(status) if status.success() => Ok(()),
+            Ok(_) => Err("the kernel did not give it memory.jit".into()),
+            Err(e) => Err(format!("giving it memory.jit: {e}")),
+        }
+    }
+
+    /// Whether the session holds the jit capability. Not to hold it fails
+    /// what requires memory.jit; what only asks for it runs without.
+    fn holds_jit(required: bool) -> Result<bool, String> {
+        let held = capability::info(&SYS, startup::SLOT_JIT)
+            .is_ok_and(|info| info.kind == ObjectKind::Jit);
+        if required && !held {
+            return Err("it requires memory.jit, and only a sign-in session gives it: this one \
+                        holds no jit capability"
+                .into());
+        }
+        Ok(held)
     }
 
     /// The caller's network capabilities, in their slots: each with its
@@ -2458,6 +2508,21 @@ pub(crate) mod sandbox {
                 let ports = network::ports(&SYS, slot).ok()?;
                 Some((slot, info.rights, ports.first, ports.first.saturating_add(ports.count)))
             })
+            .collect()
+    }
+
+    /// The ports that the caller may listen on, none of them required, for
+    /// a program that runs with their access.
+    pub(crate) fn listens() -> Vec<(Ports, bool)> {
+        let ports = |first: u32, past: u32| {
+            let first = u16::try_from(first).ok()?;
+            let last = u16::try_from(past.checked_sub(1)?).ok()?;
+            (first <= last).then_some((Ports { first, last }, false))
+        };
+        held()
+            .into_iter()
+            .filter(|(_, rights, ..)| rights.bits() & Rights::RECEIVE.bits() != 0)
+            .filter_map(|(.., first, past)| ports(first, past))
             .collect()
     }
 

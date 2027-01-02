@@ -109,7 +109,7 @@ impl Stage {
     /// The person of a test, who is an administrator.
     fn person() -> Person {
         let shown = crate::super_menu::Person { name: "Dana Reyes".into(), picture: None };
-        Person { uid: 1000, shown, administrator: true, guest: false }
+        Person { uid: crate::scratch::NOBODY, shown, administrator: true, guest: false }
     }
 
     /// As [`Stage::made`], for `person`. Its notifications come from the

@@ -274,6 +274,7 @@ fn a_file_that_went_can_be_saved_again() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "without docd only Linux says where a file went")]
 fn a_file_thrown_away_is_said_to_be_in_the_trash_and_stays_as_it_is_there() {
     let mut app = TestApp::new(app());
     let trip = app.open_document("Trip.letter", "Dear lake");

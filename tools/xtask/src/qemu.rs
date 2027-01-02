@@ -51,19 +51,33 @@ pub fn find_ovmf() -> Option<(PathBuf, PathBuf)> {
         .iter()
         .map(|&(code, vars)| (PathBuf::from(code), PathBuf::from(vars)))
         .find(|(code, vars)| code.is_file() && vars.is_file())
+        .or_else(|| firmware_of_qemu("edk2-x86_64-code.fd"))
+}
+
+/// The firmware that QEMU brings itself, as its bundle on Dukovo does:
+/// `code` and the empty variable store, in one of the folders QEMU says it
+/// reads its own files from.
+fn firmware_of_qemu(code: &str) -> Option<(PathBuf, PathBuf)> {
+    let out = Command::new("qemu-system-x86_64").args(["-L", "help"]).output().ok()?;
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|folder| Path::new(folder.trim()))
+        .map(|folder| (folder.join(code), folder.join("edk2-i386-vars.fd")))
+        .find(|(code, vars)| code.is_file() && vars.is_file())
 }
 
 /// Finds the code and the empty variable store of OVMF's Secure Boot build:
 /// `OB_OVMF_SECURE_CODE` and `OB_OVMF_SECURE_VARS` together, or else a pair
-/// of [`OVMF_SECURE_PATHS`]. The two are taken as a pair, never one from
-/// each place: a store of another build's size is a firmware that does not
-/// start.
+/// of [`OVMF_SECURE_PATHS`], or QEMU's own. The two are taken as a pair,
+/// never one from each place: a store of another build's size is a firmware
+/// that does not start.
 pub fn find_ovmf_secure() -> Option<(PathBuf, PathBuf)> {
     secure_ovmf(
         std::env::var_os("OB_OVMF_SECURE_CODE"),
         std::env::var_os("OB_OVMF_SECURE_VARS"),
         Path::is_file,
     )
+    .or_else(|| firmware_of_qemu("edk2-x86_64-secure-code.fd"))
 }
 
 /// [`find_ovmf_secure`] with the environment's two variables and the test
@@ -339,10 +353,16 @@ impl Machine {
         }
     }
 
-    /// A ready-to-spawn QEMU command.
-    pub fn command(&self) -> Command {
+    /// A ready-to-spawn QEMU command. What the guest writes to an image that
+    /// is to stay as it is (`snapshot=on`) QEMU keeps in a file without a
+    /// name: on Linux in /var/tmp, and on Dukovo, whose `/tmp` is in memory,
+    /// in `dir`.
+    pub fn command(&self, dir: &Path) -> Command {
         let mut cmd = Command::new("qemu-system-x86_64");
         cmd.args(self.args());
+        if crate::doctor::on_dukovo() {
+            cmd.env("TMPDIR", dir);
+        }
         cmd
     }
 }
@@ -368,7 +388,7 @@ pub fn prepare_ovmf(ctx: &Ctx, firmware: Firmware, name: &str) -> Result<(PathBu
         })?
     };
     let copy = ctx.out.join("qemu").join(format!("{name}-vars.fd"));
-    process::copy(&vars, &copy)?;
+    process::copy_to_write(&vars, &copy)?;
     Ok((code, copy))
 }
 
@@ -381,8 +401,11 @@ pub fn require_qemu() -> Result<()> {
     Ok(())
 }
 
+/// Whether QEMU can open a window. Dukovo's QEMU has none to open, on a
+/// desktop either (ADR 1444).
 fn has_display() -> bool {
-    std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some()
+    !crate::doctor::on_dukovo()
+        && (std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some())
 }
 
 /// The GDB script `ob run --gdb` writes: it loads the kernel's symbols,
@@ -537,7 +560,9 @@ pub fn run_command(ctx: &Ctx, args: &mut Args) -> Result<()> {
         );
     }
     eprintln!();
-    let status = process::status(ctx, &mut machine.command())?;
+    let dir = ctx.out.join("qemu");
+    std::fs::create_dir_all(&dir).context(|| format!("creating {}", dir.display()))?;
+    let status = process::status(ctx, &mut machine.command(&dir))?;
     match status.code() {
         // 33 is a clean exit through isa-debug-exit (the `qemu-exit` flag).
         Some(0 | 33) => Ok(()),

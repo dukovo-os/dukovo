@@ -789,6 +789,17 @@ const BUILD_TOOLS_FILES: u8 = 88;
 /// a run that names such a test makes it ([`needs_compilers`]).
 const COMPILERS_FILES: u8 = 89;
 
+/// [`Disk::fat`] for a [`BUNDLE_FILES`] disk that holds QEMU's bundle, the
+/// script of checks and a copy of the test image for it to start, for the
+/// `qemu` test ([`cases::qemu::make_disk`]).
+const QEMU_FILES: u8 = 96;
+
+/// [`Disk::fat`] for a [`BUNDLE_FILES`] disk that holds every bundle that
+/// Dukovo is built with on Dukovo, and this tree, for the `self-build` test
+/// ([`cases::self_build::make_disk`]). Only a run that names it makes it
+/// ([`needs_compilers`]).
+const SELF_BUILD_FILES: u8 = 95;
+
 /// [`Disk::fat`] for a disk of zeros, sparse on the host, that a test makes
 /// a Btrfs on and fills, which the host then checks with `btrfs check`
 /// ([`btrfs_checked`]): `dirty-limit`'s, larger than the machine's memory.
@@ -2243,6 +2254,7 @@ mod go_suite;
 pub(crate) mod linux_bench;
 mod linux_suite;
 mod matrix;
+mod on_dukovo;
 mod phase11;
 mod phase12;
 mod phase13;
@@ -2340,7 +2352,7 @@ fn case_budget(case: &Case, timeout: Duration) -> Duration {
 /// Whether `case` installs the compilers that run on Dukovo, whose ports
 /// take hours to build (ADR 1442).
 fn needs_compilers(case: &Case) -> bool {
-    case.disks.iter().any(|disk| disk.fat == COMPILERS_FILES)
+    case.disks.iter().any(|disk| matches!(disk.fat, COMPILERS_FILES | SELF_BUILD_FILES))
 }
 
 /// `cases` without those that only a run that names them takes: the ones
@@ -2391,6 +2403,8 @@ fn needs_packing(case: &Case) -> bool {
                 | POSTGRESQL_SERVICE_FILES
                 | PYTHON_FILES
                 | PYTHON_WHEELS_FILES
+                | QEMU_FILES
+                | SELF_BUILD_FILES
                 | WEBSITES_FILES
         )
     })
@@ -4482,6 +4496,9 @@ fn boot_tests_of(
 }
 
 fn unit_tests(ctx: &Ctx) -> Result<()> {
+    if doctor::on_dukovo() {
+        return on_dukovo::unit_tests(ctx);
+    }
     // Found here, not when windowd's tests fail to link after the
     // minutes the suites before them take.
     let absent = doctor::window_test_libraries_absent();
@@ -6573,6 +6590,16 @@ fn make_disks(
             made.push(image);
             continue;
         }
+        if disk.fat == QEMU_FILES {
+            cases::qemu::make_disk(ctx, disk, &image.path, base)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == SELF_BUILD_FILES {
+            cases::self_build::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
         if disk.fat == CADDY_FILES {
             cases::caddy::make_disk(ctx, disk, &image.path)?;
             made.push(image);
@@ -7462,7 +7489,8 @@ const FONT_BUNDLES: &str = "org.dukovo.fonts";
 /// ([`GO_APPS_FILES`]), the developer tools' on theirs
 /// ([`DEV_TOOLS_FILES`]), the build tools' on theirs
 /// ([`BUILD_TOOLS_FILES`]), the compilers' on theirs
-/// ([`COMPILERS_FILES`]), the games' on theirs ([`GAMES_FILES`]),
+/// ([`COMPILERS_FILES`]), QEMU's on its test's ([`QEMU_FILES`]), the
+/// games' on theirs ([`GAMES_FILES`]),
 /// Ollama's, Hollama's and Open WebUI's on their tests'
 /// ([`OLLAMA_FILES`], [`HOLLAMA_FILES`], [`OPEN_WEBUI_FILES`]), the
 /// Linux base's and Node.js's on the disks of the tests that run Linux
@@ -7477,6 +7505,7 @@ fn make_bundle_files(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> 
         !name.starts_with(cases::python::OLDER_LINE_PREFIX)
             && !name.starts_with(cases::go_toolchain::BUNDLE_PREFIX)
             && !name.starts_with(cases::ollama::BUNDLE_PREFIX)
+            && !name.starts_with(cases::qemu::BUNDLE_PREFIX)
             && !name.starts_with(cases::linux_view::BUNDLE_PREFIX)
             && !name.starts_with(cases::linux_node::BUNDLE_PREFIX)
             && !name.starts_with(cases::hollama::BUNDLE_PREFIX)
@@ -8058,7 +8087,7 @@ impl Vm {
             .map_err(|err| format!("creating {}: {err}", stderr_log.display()))?;
         let mut log = std::fs::File::create(&log_path)
             .map_err(|err| format!("creating {}: {err}", log_path.display()))?;
-        let mut cmd = machine.command();
+        let mut cmd = machine.command(dir);
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(stderr);
         if verbose {
             eprintln!("+ {}", process::render(&cmd));

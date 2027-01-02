@@ -53,7 +53,7 @@ use radix_vfs::{
 };
 
 use crate::chunk::{Profiles, kind};
-use crate::cow::Writer;
+use crate::cow::{Broken, Writer};
 use crate::dir::Entries;
 use crate::files::Files;
 use crate::format::{Key, item, name_hash, tree};
@@ -192,6 +192,8 @@ pub(crate) struct Inner {
     /// The bytes of dirty pages that metadata has room for the items of, as
     /// last counted under the transaction.
     may_wait: AtomicU64,
+    /// Whether somebody was told of the change that failed half made.
+    broken_told: AtomicBool,
 }
 
 /// A mounted Btrfs filesystem.
@@ -265,6 +267,14 @@ impl BtrfsFs {
     pub fn disks(&self) -> (usize, usize) {
         let volume = &self.inner.volume;
         (volume.disks().iter().filter(|d| !d.gone()).count(), volume.missing())
+    }
+
+    /// The change that failed half made, if one did, to whoever asks first:
+    /// nothing is written since, and the disks keep the last commit until
+    /// the filesystem is mounted again.
+    pub fn broken_off(&self) -> Option<Broken> {
+        let broken = self.inner.reading()?.writer.broken()?;
+        (!self.inner.broken_told.swap(true, Ordering::Relaxed)).then_some(broken)
     }
 
     /// The device IDs of the disks that are not there, by which a replace
@@ -482,6 +492,7 @@ impl Inner {
             data_reserved: AtomicU64::new(0),
             data_room: AtomicU64::new(0),
             may_wait: AtomicU64::new(0),
+            broken_told: AtomicBool::new(false),
         })?)
     }
 

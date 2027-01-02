@@ -344,6 +344,7 @@ problem-report 158
 problem-report-access 135
 python 218
 python-wheels 900
+qemu 420
 rcu 21
 rdisk 57
 reboot-into 138
@@ -377,6 +378,7 @@ secure-boot-revoked-stub 66
 secure-boot-stick 69
 security-keys 185
 send-receive 121
+self-build 12600
 serial-firmware 75
 service-bundle 96
 service-graph 59

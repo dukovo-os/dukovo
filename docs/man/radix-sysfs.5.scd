@@ -791,7 +791,7 @@ _/kernel/raid/_*n*_/events_
 	progress it carries, or *-*; and *text*, the firmware's own
 	description, or *-*. *text* is always last and may hold *=*.
 
-_/kernel/raid/_*n*_/health/*id*_
+_/kernel/raid/_*n*/health/*id*
 	One file for each physical disk the controller has, in a volume or
 	not, binary: the disk's health record, as *GET_HEALTH* writes it
 	(*radix-block*(2)), 1032 bytes: a kind, 32 bits little-endian (1 for
@@ -803,7 +803,7 @@ _/kernel/raid/_*n*_/health/*id*_
 	*ENOENT* for a disk that is no longer there. *diskhealth*(8) reads
 	it.
 
-_/kernel/raid/_*n*_/test/*id*_
+_/kernel/raid/_*n*/test/*id*
 	One file for each physical disk, binary: how the tests it runs of
 	itself go, as *SELF_TEST* writes it (*radix-block*(2)), 528 bytes: a
 	kind, 32 bits little-endian (1 for ATA, 3 for SCSI), whether a test

@@ -14,7 +14,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::string::{String, ToString};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::vec::Vec;
 use std::{format, vec};
 
@@ -1386,6 +1386,37 @@ fn times_are_kept() {
         (1_000_000_000_000_000_000, 1_500_000_000_000_000_000)
     );
     fsck(&volume.unmount());
+}
+
+/// The time a program gives a file stays, also when the file is just being
+/// written back with the time that its data changed.
+#[test]
+fn a_time_set_while_the_file_is_written_back_stays() {
+    const FILES: u64 = 1000;
+    let volume = Volume::new(&mkfs(16, &[]));
+    let root = volume.root();
+    for n in 1..=FILES {
+        let node = make_file(&root, &format!("f{n}"), b"data");
+        let begun = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let synced = scope.spawn(|| {
+                begun.store(true, Ordering::Release);
+                node.sync()
+            });
+            while !begun.load(Ordering::Acquire) {
+                std::hint::spin_loop();
+            }
+            // At another moment of the write-back each time.
+            (0..n * 20).for_each(|_| std::hint::spin_loop());
+            node.set_times(None, Some(n)).unwrap();
+            synced.join().unwrap().unwrap();
+        });
+        assert_eq!(node.stat().modified, n);
+    }
+    drop(root);
+    let root = volume.remount().root();
+    let other = |n: &u64| walk(&root, &format!("f{n}")).unwrap().stat().modified != *n;
+    assert_eq!((1..=FILES).filter(other).collect::<Vec<_>>(), []);
 }
 
 #[test]

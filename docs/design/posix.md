@@ -876,8 +876,9 @@ a program finds the library it was built with or does not start.
 ## The locale
 
 The `locales` port compiles C.UTF-8 from glibc 2.42's locale sources
-with the host's `localedef` (ADR 0073). mlibc reads glibc's compiled
-format; it looks in `LOCPATH`, then `/system/libraries/locale`.
+with glibc's `localedef`, built from the same source (ADR 0073, 1447).
+mlibc reads glibc's compiled format; it looks in `LOCPATH`, then
+`/system/libraries/locale`.
 
 ## Lock order
 

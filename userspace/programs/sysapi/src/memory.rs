@@ -659,6 +659,7 @@ pub fn copy_bytes(to: &mut [u8], from: &[u8]) {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
     use std::os::fd::AsFd;
 
     use super::*;
@@ -687,6 +688,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "it reads what Linux says in /proc")]
     fn memory_that_was_freed_goes_back_once_that_is_asked_for() {
         // Blocks of 32 KiB are cut from the heap: each is held there by the
         // small one after it.

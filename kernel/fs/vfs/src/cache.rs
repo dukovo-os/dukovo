@@ -355,6 +355,18 @@ impl FileCache {
         self.state.lock().modified = modified;
     }
 
+    /// Runs `f` with the file's size and when its data last changed, which
+    /// nothing changes meanwhile but `f`. A filesystem that keeps both in a
+    /// record of its own writes them there so, and sets the time in both so:
+    /// a write-back that had read the time before would else put it over the
+    /// one that was set. `f` is called with the lock that [`Self::sync`]
+    /// holds as it writes.
+    pub fn with_modified<R>(&self, f: impl FnOnce(u64, &mut u64) -> R) -> R {
+        let mut state = self.state.lock();
+        let State { size, modified, .. } = &mut *state;
+        f(*size, modified)
+    }
+
     /// How many pages it holds.
     pub fn pages(&self) -> usize {
         self.state.lock().pages.len()

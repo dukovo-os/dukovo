@@ -2160,7 +2160,8 @@ mod tests {
             started: crate::startup::Started { session: 1, server: 1 },
         };
         let shown = crate::super_menu::Person::default();
-        let person = Person { uid: 1000, shown, administrator: false, guest: false };
+        let uid = crate::scratch::NOBODY;
+        let person = Person { uid, shown, administrator: false, guest: false };
         Desk::new(person, places, Follows::TheSystem)
     }
 

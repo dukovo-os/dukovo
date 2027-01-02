@@ -162,8 +162,7 @@ impl Session<Quiet> {
     pub fn connect(socket: &Path) -> Result<Session<Quiet>, Error> {
         let broken = |err: io::Error| Error::Broken(format!("{}: {err}", socket.display()));
         let stream = UnixStream::connect(socket).map_err(broken)?;
-        // Radix's Unix sockets take no SO_RCVTIMEO or SO_SNDTIMEO: each
-        // read and write waits by poll instead.
+        // Each read and write waits QUIET_MAX at most.
         Session::start(Quiet::new(stream, QUIET_MAX).map_err(broken)?)
     }
 }

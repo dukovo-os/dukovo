@@ -204,6 +204,17 @@ pub fn copy(from: &Path, to: &Path) -> Result<()> {
         .map_err(|err| Error::new(format!("copying {} to {}: {err}", from.display(), to.display())))
 }
 
+/// Copies `from` to `to` as a new file that may be written to. [`copy`] keeps
+/// the mode of `from`, and a bundle's files on Dukovo are for reading alone.
+pub fn copy_to_write(from: &Path, to: &Path) -> Result<()> {
+    if let Some(parent) = to.parent() {
+        create_dir(parent)?;
+    }
+    std::fs::read(from)
+        .and_then(|bytes| std::fs::write(to, bytes))
+        .map_err(|err| Error::new(format!("copying {} to {}: {err}", from.display(), to.display())))
+}
+
 /// Writes `text` to `path` as an executable file for a test to run. A shell
 /// writes it rather than this process: a file this process held open to
 /// write is also open in any child another test forks meanwhile, until that
@@ -249,6 +260,21 @@ mod tests {
         assert!(run_patiently(&ctx, &mut cmd, &[Duration::ZERO; 5]).is_ok());
         assert_eq!(count(), 3, "it stops at the first success");
         std::fs::remove_file(&tries).unwrap();
+    }
+
+    #[test]
+    fn a_copy_to_write_may_be_written_to_though_its_source_may_not() {
+        let folder = std::env::temp_dir().join(format!("ob-copy-to-write-{}", std::process::id()));
+        let (from, to) = (folder.join("from"), folder.join("made/to"));
+        create_dir(&folder).unwrap();
+        std::fs::write(&from, "empty").unwrap();
+        let mut mode = from.metadata().unwrap().permissions();
+        mode.set_readonly(true);
+        std::fs::set_permissions(&from, mode).unwrap();
+        copy_to_write(&from, &to).unwrap();
+        assert!(!to.metadata().unwrap().permissions().readonly());
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "empty");
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

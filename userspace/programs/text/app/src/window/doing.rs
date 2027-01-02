@@ -87,7 +87,10 @@ impl Editor {
             EditorCommand::ToEnd => self.at_end(true),
             EditorCommand::AtEnd(is_at_end) => self.at_end(is_at_end),
             EditorCommand::LookForMore => self.look_for_more(cx),
-            EditorCommand::Added(found) => self.added(found.into_inner(), cx),
+            EditorCommand::Added(found) => {
+                let (from, found) = found.into_inner();
+                self.added(&from, found, cx);
+            }
             EditorCommand::ColorIt => {
                 if let Some(colors) = &mut self.colors {
                     colors.color_large(&self.doc.get().text);

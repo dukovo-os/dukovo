@@ -585,8 +585,7 @@ pub fn ask(name: &str, request: &str) -> io::Result<String> {
     String::from_utf8(answer).map_err(|_| io::Error::other("wgd's answer is not text"))
 }
 
-/// Waits up to `limit` for `stream` to be readable: whether it is. Radix's
-/// Unix sockets have no SO_RCVTIMEO.
+/// Waits up to `limit` for `stream` to be readable: whether it is.
 pub fn readable(stream: &impl std::os::fd::AsFd, limit: Duration) -> io::Result<bool> {
     sysapi::poll::wait_readable(stream, limit)
 }

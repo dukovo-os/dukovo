@@ -34,6 +34,12 @@ is a line of tab-separated words; *bundle*(1) speaks it, and for the
 requests under LAUNCHERS and WHAT OPENS FILES AND LINKS, the desktop's
 programs.
 
+It answers 16 requests at once, and the next ones wait for their turn, for a
+minute at most; one that waited longer is told that bundled is busy. So is one
+of an account that has 256 requests there already, or one more than the 512 of
+all accounts together. Root's requests are not counted, and wait for nobody's
+(ADR 1453).
+
 # PLACES
 
 A bundle is installed for everyone, in _/applications/NAME_, or for one
@@ -469,8 +475,8 @@ anyone's.
 With *follow*, the connection stays, and the whole list comes again when
 it changes: after an install, an update or a removal, and when an update
 starts or stops waiting. The follower says nothing more; one that takes a
-list too slowly is closed. Such connections are not among the 16 that
-bundled answers at once: an account has at most 8, and all of them
+list too slowly is closed. Such connections are not among the requests
+that bundled counts: an account has at most 8, and all of them
 together at most 64.
 
 *launcher-icon* _ID_ _FILE_ answers with an *ok* line that carries a
@@ -624,6 +630,14 @@ draws, reads or answers. *bundle grant* asks the same way, *Y* or *N*.
 An answer for good is recorded, and every answer is a security event of
 the audit log. A terminal that is not a console's is answered
 *elsewhere*, and nothing is given.
+
+Several runs of an app that want the same permission at once, as a build
+starts a compiler, are asked about one at a time in each terminal or screen
+session (ADR 1451). When its turn comes, a run has what was answered for
+good meanwhile, and is asked about only if nothing was. A question that the
+person closes, or leaves for 5 minutes, is closed for the runs that waited
+behind it. A run that waits is not among the 16 requests that bundled
+answers at once.
 
 The web console asks the same questions for a server without a screen
 (ADR 1430). For it *authd*(8) starts, as root, a command that asks

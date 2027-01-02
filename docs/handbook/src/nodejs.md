@@ -90,6 +90,13 @@ $ semver 1.2.3 -i minor
 A command of a package installed so runs with the line it was installed
 with.
 
+## Servers
+
+A server that you start with `node`, or that a package starts, listens on
+the ports that you may listen on: 1024 and up. A lower one is refused with
+`EACCES`, as on Linux. Other computers reach it once the firewall lets them
+(see [The firewall](networking.md#the-firewall)).
+
 ## What it has and what it lacks
 
 Node.js is the release as Node.js made it, so what it has is what it has

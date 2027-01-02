@@ -9,10 +9,12 @@
 # ports built on it. -O3 is what upstream builds with. The Makefiles test
 # the compiler for threads, zlib, liblzma and liblz4 by linking a
 # program; their answers are given here instead, as Radix has them all.
+# They install on the systems whose names they know: Dukovo, where this is
+# built too (ob(1)), gets what Linux does.
 set -eu
 
 cd "$PORT_SRC"
-make="make -j$JOBS CC=$CC AR=$AR CFLAGS=-O3 PREFIX=/system DESTDIR=$SYSROOT"
+make="make -j$JOBS CC=$CC AR=$AR CFLAGS=-O3 PREFIX=/system DESTDIR=$SYSROOT UNAME=Linux"
 # Into the folders Dukovo names (radix-files(7)).
 make="$make bindir=/system/commands libdir=/system/libraries mandir=/system/resources/man"
 features="HAVE_PTHREAD=1 HAVE_ZLIB=1 HAVE_LZMA=1 HAVE_LZ4=1"

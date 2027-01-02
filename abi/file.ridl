@@ -198,8 +198,9 @@ flags SocketFlags: u32 {
 
 /// A socket's option, which `socket_option` reads and sets, as POSIX's
 /// `getsockopt` and `setsockopt` name them. A boolean is 0 or 1. A Unix
-/// socket has pass_credentials and unix_kind alone; a network socket has
-/// the others.
+/// socket has pass_credentials and unix_kind, which no other has, and
+/// receive_timeout and send_timeout (ADR 1449); a network socket has all
+/// but the first two.
 enum SocketOption: u32 {
     /// SO_REUSEADDR, a boolean. A port is free once the socket bound to
     /// it is closed, so for a stream socket it changes nothing, but it is
@@ -237,7 +238,8 @@ enum SocketOption: u32 {
     /// for no limit; one that waits longer fails with would_block.
     receive_timeout = 10;
     /// SO_SNDTIMEO: likewise for a send, and for a stream socket's
-    /// connect, which then fails with in_progress.
+    /// connect, which then fails with in_progress, a Unix socket's with
+    /// would_block.
     send_timeout = 11;
     /// TCP_KEEPIDLE: the seconds a stream socket's connection with
     /// keep_alive is quiet before its first probe, 1 to 32,767; 7,200 to

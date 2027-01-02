@@ -237,6 +237,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "Dukovo shows its machine's devices in /kernel")]
     fn areas_that_find_nothing_to_check_are_skipped_and_said_so() {
         // A machine that shows none of /kernel's classes, as a build
         // machine does, has nothing for these areas.

@@ -31,7 +31,7 @@ use radix_cap::Rights;
 use radix_checkpoint::Writer;
 use radix_checkpoint::file::{
     DatagramState, FileRecord, Message, NO_ID, Peer as PeerRecord, Phase as RecordPhase,
-    SocketState, Stream, Waiting, may_take_name,
+    SocketState, Stream, TimeLimits, Waiting, may_take_name,
 };
 use radix_checkpoint::tags::file as tag;
 use radix_mm::{Flags, HEAP, Kmalloc};
@@ -172,6 +172,11 @@ pub fn describe(
         shut_write: false,
         backlog: 0,
     };
+    let limits = TimeLimits {
+        receive_ns: socket.receive_timeout_ns.load(Ordering::Relaxed),
+        send_ns: socket.send_timeout_ns.load(Ordering::Relaxed),
+    };
+    limits.write(into.writer);
     if !name.bytes().is_empty() {
         into.writer.bytes(tag::NAME, name.bytes());
     }
@@ -393,6 +398,8 @@ pub fn restore(
         }
     }
     socket.pass_credentials.store(state.pass_credentials, Ordering::Release);
+    socket.receive_timeout_ns.store(record.time_limits.receive_ns, Ordering::Relaxed);
+    socket.send_timeout_ns.store(record.time_limits.send_ns, Ordering::Relaxed);
     if let Some(datagram) = &socket.datagram {
         let inbox = datagram.inbox_ref();
         if inbox.held().0 != 0 {

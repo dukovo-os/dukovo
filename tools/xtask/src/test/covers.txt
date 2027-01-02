@@ -1497,6 +1497,10 @@ problem-report-access userspace/defaults/spark/services/reportd.toml userspace/p
 problem-report-access userspace/programs/systools/src/authd.rs userspace/programs/systools/src/login.rs
 problem-report-access userspace/programs/systools/src/reportd.rs userspace/programs/systools/src/reportd/
 problem-report-access userspace/programs/systools/src/reports.rs userspace/programs/systools/src/reports/
+qemu ports/qemu/ ports/pixman/ ports/libffi/ ports/libiconv/ ports/zlib/ ports/zstd/
+qemu tools/xtask/src/ports.rs tools/xtask/src/bundles.rs tools/xtask/src/licenses.rs tools/xtask/src/qemu.rs
+qemu userspace/programs/dkv/ userspace/programs/manifest/ userspace/programs/systools/src/bundled.rs
+qemu userspace/programs/systools/src/bundles/
 quiet-boot kernel/lib/fbcon/ kernel/radix/src/console.rs kernel/radix/src/input/
 rcu kernel/lib/sync/
 rdisk userspace/programs/disk/ userspace/programs/systools/src/mkfs.rs
@@ -1623,6 +1627,8 @@ secure-key userspace/programs/consoled/ userspace/programs/display/ userspace/pr
 send-receive kernel/fs/btrfs/ kernel/radix/src/user/files.rs ports/diffutils/ ports/uutils-coreutils/
 send-receive userspace/programs/systools/src/subvolume.rs userspace/programs/systools/src/subvolume/
 send-receive userspace/programs/systools/src/snap.rs userspace/programs/systools/src/facl.rs
+self-build ob tools/xtask/on-dukovo.sh tools/xtask/src/doctor.rs tools/xtask/src/ports.rs
+self-build tools/xtask/src/grub.rs tools/xtask/src/memtest.rs ports/llvm/ ports/rust/ ports/qemu/
 serial-firmware kernel/arch/x86_64/src/acpi.rs kernel/lib/acpi/src/spcr.rs kernel/radix/src/serial/
 serial-firmware userspace/programs/slots/src/serial.rs userspace/programs/systools/src/serial.rs
 serial-firmware userspace/programs/systools/src/serial_console.rs

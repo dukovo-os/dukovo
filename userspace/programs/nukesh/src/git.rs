@@ -1607,6 +1607,7 @@ mod tests {
     /// A repository whose settings differ with the folder git reads them
     /// from, and that puts its files where git would read others.
     #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "a path by way of /proc/self is Linux's")]
     fn settings_are_read_from_where_status_reads_them() {
         let dir = scratch("elsewhere");
         let [work, files, programs] = ["work", "files", "programs"].map(|name| dir.join(name));

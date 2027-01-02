@@ -224,6 +224,11 @@ pub struct ProcessObject {
     /// Its I/O class and level (radix-process(2)'s `io_priority`): the
     /// class in bits 8 to 15, the level in bits 0 to 7.
     io_priority: AtomicU32,
+    /// Held while the scheduling of one of its threads is changed from
+    /// outside, and by `exec` from when its new thread takes the old one's
+    /// until it has the old one's place and number
+    /// ([`posix::priority`]).
+    pub(super) rescheduling: Mutex<()>,
     /// The arguments its program started with, each ending with a NUL, up
     /// to ARGS_KEPT bytes (`/processes/<n>/cmdline`): a forked child's are
     /// its parent's, as on Linux; none before `exec` otherwise.
@@ -490,6 +495,7 @@ fn object(
         disk_written_bytes: AtomicU64::new(0),
         file_size_limit: AtomicU64::new(UNLIMITED),
         io_priority: AtomicU32::new(0),
+        rescheduling: Mutex::new(()),
         args: SpinLock::new(None),
         child_events: AtomicU64::new(0),
         child_notify: SpinLock::new(None),
@@ -879,6 +885,7 @@ impl ProcessObject {
             disk_written_bytes: _,
             file_size_limit: _,
             io_priority: _,
+            rescheduling: _,
             args,
             posix: _,
             child_events: _,

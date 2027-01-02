@@ -7,8 +7,12 @@
 # page, and the static liblz4 with its headers for the ports built on it.
 # -O3 is what upstream builds with. The Makefiles test the compiler for
 # threads by linking a program; Radix has them, so lz4 compresses on
-# several processors whichever way that test goes.
+# several processors whichever way that test goes. They know a system by
+# its name, which the command in $UNAME tells them, and install on those they
+# know: Dukovo, where this is built too (ob(1)), gets what Linux does.
 set -eu
+
+export UNAME='echo Linux'
 
 cd "$PORT_SRC"
 make="make -j$JOBS CC=$CC AR=$AR CFLAGS=-O3 PREFIX=/system DESTDIR=$SYSROOT BUILD_SHARED=no"

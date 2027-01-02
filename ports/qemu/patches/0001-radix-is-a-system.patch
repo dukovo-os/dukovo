@@ -1,0 +1,70 @@
+SPDX-FileCopyrightText: 2003-2026 The QEMU contributors
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: GPL-2.0-or-later
+
+QEMU on Radix. Its configure knows the system by what the compiler
+defines. QEMU finds its firmware from where its program is, as it is
+installed in a folder of its own: the kernel gives the program's path in
+the auxiliary vector (AT_EXECFN), as Linux does. Only the system writes to
+/var/tmp, so what a computer writes to a disk with snapshot=on is kept where
+other temporary files are, which TMPDIR names. Its wrap file is for an older
+libslirp, whose build had another name for the library.
+
+--- a/block.c
++++ b/block.c
+@@ -870,7 +870,7 @@
+     g_autofree char *filename = NULL;
+ 
+     tmpdir = g_get_tmp_dir();
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__radix__)
+     /*
+      * See commit 69bef79 ("block: use /var/tmp instead of /tmp for -snapshot")
+      *
+--- a/configure
++++ b/configure
+@@ -358,6 +358,8 @@
+   cross_compile="yes"
+ elif check_define __GNU__; then
+   host_os=gnu
++elif check_define __radix__; then
++  host_os=radix
+ else
+   # This is a fatal error, but don't report it yet, because we
+   # might be going to just print the --help text, or it might
+--- a/subprojects/slirp.wrap
++++ b/subprojects/slirp.wrap
+@@ -3,4 +3,4 @@
+ revision = 26be815b86e8d49add8c9a8b320239b9594ff03d
+ 
+ [provide]
+-slirp = libslirp_dep
++slirp = libslirp_libdep
+--- a/util/cutils.c
++++ b/util/cutils.c
+@@ -35,6 +35,10 @@
+ #include <sys/sysctl.h>
+ #endif
+ 
++#ifdef __radix__
++#include <sys/auxv.h>
++#endif
++
+ #ifdef __HAIKU__
+ #include <kernel/image.h>
+ #endif
+@@ -1114,6 +1118,14 @@
+             }
+         }
+     }
++#elif defined(__radix__)
++    {
++        /* The path the kernel started, as the auxiliary vector has it. */
++        const char *path = (const char *)getauxval(AT_EXECFN);
++        if (path) {
++            p = realpath(path, buf);
++        }
++    }
+ #elif defined(__HAIKU__)
+     {
+         image_info ii;

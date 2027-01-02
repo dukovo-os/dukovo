@@ -606,6 +606,10 @@ fn the_program_of_a_window_is_the_one_of_the_same_version_and_fetched_once() {
 }
 
 #[test]
+#[cfg_attr(
+    target_os = "radix",
+    ignore = "on Dukovo the program comes in a bundle, which `bundle update` replaces"
+)]
 fn update_replaces_a_downloaded_program_and_leaves_an_installed_one() {
     let scene = Scene::new("update");
     let file = scene.dir.join("newer");

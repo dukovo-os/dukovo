@@ -304,7 +304,7 @@ fn answer(
     run: Option<&UnixStream>,
 ) -> Result<Answer, String> {
     let gone = "the desktop did not answer";
-    // Radix's Unix sockets take no SO_RCVTIMEO: the wait is by poll.
+    // The wait is by poll, for the whole answer and for `run` too.
     stream.set_nonblocking(true).map_err(|err| err.to_string())?;
     let until = Instant::now() + patience;
     let mut line = Vec::new();

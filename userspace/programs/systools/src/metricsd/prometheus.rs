@@ -1132,7 +1132,7 @@ mod tests {
         assert!(ok.starts_with("HTTP/1.1 200 "), "{ok}");
         endpoint.stop();
         // Stopped, it lets go of the address.
-        assert!(TcpListener::bind(address).is_ok());
+        assert!(crate::stand_in::gets_its_port(|| TcpListener::bind(address)));
     }
 
     /// An alertd that answers `lines` and then closes, at a socket of the

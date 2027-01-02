@@ -98,12 +98,18 @@ impl Kept {
         if programs.len() == self.last.len() && programs.iter().zip(&self.last).all(same) {
             return Ok((self.last.clone(), true));
         }
+        let copying = |program: &Path| format!("copying {}", program.display());
+        // Before the folder is made, which would make that of a project anew
+        // that went away.
+        for program in programs {
+            fs::metadata(program).context(|| copying(program))?;
+        }
         self.count += 1;
         let folder = self.folder.join(self.count.to_string());
         fs::create_dir_all(&folder).context(|| format!("making {}", folder.display()))?;
         let copy = |program: &PathBuf| {
             let to = folder.join(program.file_name().unwrap_or_default());
-            fs::copy(program, &to).context(|| format!("copying {}", program.display()))?;
+            fs::copy(program, &to).context(|| copying(program))?;
             Ok(to)
         };
         let copies = programs.iter().map(copy).collect::<Result<Vec<_>>>()?;
@@ -203,6 +209,18 @@ mod tests {
         assert!(text(&second).is_some());
         drop(kept);
         assert_eq!(text(&second), None);
+    }
+
+    #[test]
+    fn the_folder_of_a_project_that_went_away_is_not_made_anew() {
+        let folder = Scratch::new("kept-gone");
+        folder.write("project/notes", "one");
+        let project = folder.path().join("project");
+        let mut kept = Kept::new(&project.join("watch"), Held::default()).unwrap();
+        fs::rename(&project, folder.path().join("aside")).unwrap();
+        let why = kept.keep(&[project.join("notes")]).unwrap_err();
+        assert!(why.to_string().starts_with("copying "), "{why}");
+        assert!(!project.exists());
     }
 
     #[test]

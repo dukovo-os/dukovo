@@ -314,21 +314,22 @@ impl BtrfsNode {
             return Ok(());
         }
         cache.sync(&FileBacking(self))?;
-        let (size, modified, _) = cache.status();
-        let inode = self.inode();
-        if inode.size == size && inode.mtime == modified {
-            return Ok(());
-        }
-        self.fs.write_back(|txn| {
-            let mut files = txn.files(&self.fs.volume, self.subvol);
-            files.whole(|f| {
-                f.change_inode(self.ino, |d| {
-                    put_u64(d, at::SIZE, size);
-                    put_time(d, at::MTIME, modified);
-                    put_time(d, at::CTIME, modified.max(inode.ctime));
-                })
-            })?;
-            self.reload(&files)
+        cache.with_modified(|size, &mut modified| {
+            let inode = self.inode();
+            if inode.size == size && inode.mtime == modified {
+                return Ok(());
+            }
+            self.fs.write_back(|txn| {
+                let mut files = txn.files(&self.fs.volume, self.subvol);
+                files.whole(|f| {
+                    f.change_inode(self.ino, |d| {
+                        put_u64(d, at::SIZE, size);
+                        put_time(d, at::MTIME, modified);
+                        put_time(d, at::CTIME, modified.max(inode.ctime));
+                    })
+                })?;
+                self.reload(&files)
+            })
         })
     }
 
@@ -1520,6 +1521,22 @@ impl Node for BtrfsNode {
         }
     }
 
+    /// One past the index of its last entry: each new name gets a higher
+    /// one than all there are, also one that replaces another.
+    fn list_end(&self) -> Result<u64> {
+        self.is_dir()?;
+        if !self.fs.writable() {
+            return Ok(u64::MAX);
+        }
+        let _reading = self.fs.reading();
+        let key = Key::last(self.ino, item::DIR_INDEX);
+        let last = Cursor::seek_last(&self.fs.volume, &self.tree()?, &key)?;
+        Ok(match last.as_ref().and_then(Cursor::get) {
+            Some((key, _)) if key.is(self.ino, item::DIR_INDEX) => key.offset + 1,
+            _ => 0,
+        })
+    }
+
     fn read(&self, offset: u64, out: &mut dyn Out) -> Result<usize> {
         match &self.cache {
             Some(cache) => cache.read(offset, out, &FileBacking(self)),
@@ -1628,27 +1645,33 @@ impl Node for BtrfsNode {
     fn set_times(&self, accessed: Option<u64>, modified: Option<u64>) -> Result<()> {
         self.may_change()?;
         let time = now();
-        self.fs.change(|txn| {
-            let mut files = txn.files(&self.fs.volume, self.subvol);
-            files.whole(|f| {
-                f.change_inode(self.ino, |d| {
-                    if let Some(accessed) = accessed {
-                        put_time(d, at::ATIME, accessed);
-                    }
-                    if let Some(modified) = modified {
-                        put_time(d, at::MTIME, modified);
-                    }
-                    put_time(d, at::CTIME, time);
-                })
-            })?;
-            self.reload(&files)
-        })?;
-        // The page cache keeps the time its data changed, which the next
-        // flush writes: it takes the new one.
-        if let (Some(cache), Some(modified)) = (&self.cache, modified) {
-            cache.set_modified(modified);
+        let change = || {
+            self.fs.change(|txn| {
+                let mut files = txn.files(&self.fs.volume, self.subvol);
+                files.whole(|f| {
+                    f.change_inode(self.ino, |d| {
+                        if let Some(accessed) = accessed {
+                            put_time(d, at::ATIME, accessed);
+                        }
+                        if let Some(modified) = modified {
+                            put_time(d, at::MTIME, modified);
+                        }
+                        put_time(d, at::CTIME, time);
+                    })
+                })?;
+                self.reload(&files)
+            })
+        };
+        match (&self.cache, modified) {
+            // The page cache keeps the time its data changed, which the next
+            // flush writes: it takes the new one with the item.
+            (Some(cache), Some(modified)) => cache.with_modified(|_, kept| {
+                change()?;
+                *kept = modified;
+                Ok(())
+            }),
+            _ => change(),
         }
-        Ok(())
     }
 
     fn sync(&self) -> Result<()> {

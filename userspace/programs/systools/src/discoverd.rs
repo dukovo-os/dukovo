@@ -210,9 +210,9 @@ fn label(hostname: &str) -> String {
 const REQUEST_WAIT: Duration = Duration::from_secs(5);
 
 /// Calls `each` with each line `stream` sends, without its end, until it
-/// ends, `each` says to stop, or `wait` passes (TimedOut), by poll: Radix's
-/// Unix sockets take no SO_RCVTIMEO. A line is LINE_MAX bytes at most, or
-/// cut there; with `cap`, so is all of what is read.
+/// ends, `each` says to stop, or `wait` passes (TimedOut), by poll, as the
+/// time is for them all. A line is LINE_MAX bytes at most, or cut there;
+/// with `cap`, so is all of what is read.
 fn lines(
     stream: &UnixStream,
     wait: Duration,

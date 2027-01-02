@@ -77,9 +77,13 @@ fn built_kernel(ctx: &Ctx) -> Option<PathBuf> {
 /// The commands `ob test unit` runs for the boot workspace on the host: the
 /// libraries, and the boot manager's library alone (`--lib --tests`: its
 /// program is UEFI only).
-pub fn host_tests(ctx: &Ctx) -> Vec<std::process::Command> {
-    let mut libraries = cargo(ctx, "test");
-    let mut manager = cargo(ctx, "test");
+pub fn host_tests(ctx: &Ctx) -> [std::process::Command; 2] {
+    tests_with(ctx, [cargo(ctx, "test"), cargo(ctx, "test")])
+}
+
+/// [`host_tests`] made from `commands`, two that test the boot workspace.
+pub fn tests_with(ctx: &Ctx, commands: [std::process::Command; 2]) -> [std::process::Command; 2] {
+    let [mut libraries, mut manager] = commands;
     for library in HOST_LIBRARIES {
         libraries.args(["-p", library]);
     }
@@ -90,7 +94,7 @@ pub fn host_tests(ctx: &Ctx) -> Vec<std::process::Command> {
     if let Some(kernel) = built_kernel(ctx) {
         libraries.env("RADIX_KERNEL", kernel);
     }
-    vec![libraries, manager]
+    [libraries, manager]
 }
 
 /// The commands `ob lint` runs for the boot workspace's host code, with

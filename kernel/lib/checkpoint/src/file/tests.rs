@@ -137,6 +137,35 @@ fn a_listening_socket_keeps_its_waiting_connections_and_flights() {
 }
 
 #[test]
+fn a_socket_keeps_the_most_time_its_calls_wait() {
+    let state = SocketState {
+        kind: 1,
+        phase: Phase::Fresh,
+        pass_credentials: false,
+        shut_read: false,
+        shut_write: false,
+        backlog: 0,
+    };
+    let limits = TimeLimits { receive_ns: 5_000_000_000, send_ns: 0 };
+    let limited = record(FileKind::UnixSocket, |writer| {
+        state.write(writer);
+        limits.write(writer);
+    });
+    assert_eq!(FileRecord::read(&limited).unwrap().time_limits, limits);
+    // None is as a record made before sockets had them.
+    let plain = record(FileKind::UnixSocket, |writer| state.write(writer));
+    let without = record(FileKind::UnixSocket, |writer| {
+        state.write(writer);
+        TimeLimits::default().write(writer);
+    });
+    assert_eq!(plain, without);
+    assert_eq!(FileRecord::read(&plain).unwrap().time_limits, TimeLimits::default());
+    // Only a Unix socket has them.
+    let alone = record(FileKind::Pipe, |writer| limits.write(writer));
+    assert_eq!(FileRecord::read(&alone).unwrap_err(), RecordError::Invalid(tag::TIME_LIMITS));
+}
+
+#[test]
 fn a_flight_carries_a_file() {
     let bytes = record(FileKind::UnixSocket, |writer| writer.words(tag::FLIGHT, &[0, 0]));
     assert_eq!(FileRecord::read(&bytes).unwrap_err(), RecordError::Invalid(tag::FLIGHT));

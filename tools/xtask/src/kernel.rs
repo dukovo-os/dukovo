@@ -82,14 +82,19 @@ pub fn cargo(ctx: &Ctx, subcommand: &str) -> Result<std::process::Command> {
         // Building `core` for a soft-float target makes Cargo print a
         // future-incompatibility notice about `core` itself on every build.
         .env("CARGO_FUTURE_INCOMPAT_REPORT_FREQUENCY", "never");
-    // radix-uacpi compiles uACPI's C with the ports' Clang (ADR 0200).
+    name_clang(&mut cmd);
+    Ok(cmd)
+}
+
+/// Tells `cmd`, a Cargo command for the kernel workspace, which Clang the
+/// ports are built with: radix-uacpi compiles uACPI's C with it (ADR 0200).
+pub fn name_clang(cmd: &mut std::process::Command) {
     if let Some((clang, _)) = ports::find_clang() {
         cmd.env("RADIX_CLANG", clang);
     }
     if let Some(ar) = ports::find_clangs_tool("llvm-ar") {
         cmd.env("RADIX_AR", ar);
     }
-    Ok(cmd)
 }
 
 /// Cargo output directory of the kernel workspace.
@@ -168,8 +173,16 @@ pub fn copy_for_image(ctx: &Ctx, from: &Path, to: &Path) -> Result<()> {
     process::run(ctx, std::process::Command::new(objcopy(ctx)?).arg("--strip-debug").arg(to))
 }
 
-/// The pinned toolchain's `llvm-objcopy`, from its `llvm-tools` component.
+/// The pinned toolchain's `llvm-objcopy`, from its `llvm-tools` component;
+/// on Dukovo, whose Rust has none, that of Clang's LLVM, which is the LLVM
+/// that Rust is built on (ADR 1442).
 pub(crate) fn objcopy(ctx: &Ctx) -> Result<PathBuf> {
+    if doctor::on_dukovo() {
+        let Some(path) = ports::find_clangs_tool("llvm-objcopy") else {
+            bail!("there is no llvm-objcopy; run `./ob doctor`");
+        };
+        return Ok(path);
+    }
     let Some(sysroot) = doctor::sysroot(ctx) else {
         bail!("cannot find the pinned toolchain; run `./ob setup`");
     };

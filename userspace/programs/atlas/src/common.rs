@@ -946,10 +946,11 @@ impl Common {
         cx.spawn_blocking(self.apps.look(), CommonCommand::Apps).replacing("apps");
     }
 
-    /// Reads again what opens files.
+    /// Reads again what opens files. A test says it itself, whatever the
+    /// Dukovo that it may run on has (`with_openers`).
     fn read_openers(cx: &mut ModelCx<Common>) {
         let language = dukui::system::locale().to_string();
-        cx.spawn_blocking(move || Table::read(&language).ok(), CommonCommand::Openers)
-            .replacing("openers");
+        let read = move || if cfg!(test) { None } else { Table::read(&language).ok() };
+        cx.spawn_blocking(read, CommonCommand::Openers).replacing("openers");
     }
 }

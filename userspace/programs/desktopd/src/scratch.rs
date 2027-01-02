@@ -7,6 +7,10 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+/// The number of a person that no computer has, so that no service of a
+/// person's own answers a test.
+pub(crate) const NOBODY: u32 = 4_000_000_000;
+
 /// An empty folder that no other test has.
 pub(crate) fn folder(name: &str) -> PathBuf {
     static CALLS: AtomicUsize = AtomicUsize::new(0);

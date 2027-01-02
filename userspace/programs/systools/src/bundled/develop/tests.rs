@@ -953,6 +953,10 @@ fn an_app_that_is_removed_ends_before_its_data_goes() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "an account of Dukovo has a folder of its own for applications"
+)]
 fn removing_a_line_in_a_folder_takes_its_add_ons_too() {
     let mut shared = computer();
     shared.data = Store::new(false);

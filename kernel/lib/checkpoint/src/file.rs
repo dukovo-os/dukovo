@@ -522,6 +522,30 @@ impl SocketState {
     }
 }
 
+/// The most time a Unix socket's calls wait, in nanoseconds: 0 for no
+/// limit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TimeLimits {
+    /// A receive or an `accept` (SO_RCVTIMEO).
+    pub receive_ns: u64,
+    /// A send or a `connect` (SO_SNDTIMEO).
+    pub send_ns: u64,
+}
+
+impl TimeLimits {
+    /// Writes them as a [`tag::TIME_LIMITS`] entry, if there is one.
+    pub fn write(self, writer: &mut Writer<'_>) {
+        if self != TimeLimits::default() {
+            writer.words(tag::TIME_LIMITS, &[self.receive_ns, self.send_ns]);
+        }
+    }
+
+    fn read(field: &Field<'_>) -> Result<TimeLimits, RecordError> {
+        let [receive_ns, send_ns] = field.words::<2>()?;
+        Ok(TimeLimits { receive_ns, send_ns })
+    }
+}
+
 impl Peer {
     /// Writes it as a [`tag::PEER`] entry.
     pub fn write(self, writer: &mut Writer<'_>) {
@@ -1092,6 +1116,8 @@ pub struct FileRecord<'a> {
     pub pipe: Option<PipeEnd>,
     /// A Unix socket's state.
     pub socket: Option<SocketState>,
+    /// The most time a Unix socket's calls wait.
+    pub time_limits: TimeLimits,
     /// A socket's or memory file's name, empty for none.
     pub name: &'a [u8],
     /// A socket's peer's name, empty for none.
@@ -1147,6 +1173,7 @@ impl<'a> FileRecord<'a> {
             owner: None,
             pipe: None,
             socket: None,
+            time_limits: TimeLimits::default(),
             name: &[],
             peer_name: &[],
             peer: None,
@@ -1195,6 +1222,7 @@ impl<'a> FileRecord<'a> {
                 }
                 tag::PIPE => record.pipe = Some(PipeEnd::read(&field)?),
                 tag::SOCKET => record.socket = Some(SocketState::read(&field)?),
+                tag::TIME_LIMITS => record.time_limits = TimeLimits::read(&field)?,
                 tag::NAME => record.name = field.value,
                 tag::PEER_NAME => record.peer_name = field.value,
                 tag::PEER => {
@@ -1251,6 +1279,9 @@ impl<'a> FileRecord<'a> {
         }
         if record.peer_closed && record.stream.is_none() {
             return Err(RecordError::Invalid(tag::PEER_CLOSED));
+        }
+        if record.time_limits != TimeLimits::default() && record.socket.is_none() {
+            return Err(RecordError::Invalid(tag::TIME_LIMITS));
         }
         record.check_records()?;
         Ok(record)

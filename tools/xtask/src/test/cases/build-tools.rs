@@ -9,19 +9,21 @@
 //! them and a script of checks, which is the lab's too
 //! (lab/tests/services/build-tools.sh). Alice grows the root over the room,
 //! then installs each for herself, in her own applications folder; each
-//! one's first run asks, with a warning, whether it may run with her
-//! access, is allowed always, and says its version. The script then gives
+//! is first run three times at once, as a build runs its tools: one run
+//! asks, with a warning, whether it may run with her access, is allowed
+//! always, and all three say their version (ADR 1451). The script then gives
 //! each work of the kind a build gives it, and counts the checks that
-//! held: Ninja makes what is out of date and nothing more; CMake and Meson
-//! set up, build, test and install projects that call the system Radix,
-//! and CMake packs, downloads and reads JSON with the libraries it is
-//! built with; bash runs a script of its own kind; perl loads modules with
-//! compiled code and runs a process; autoreconf writes a project's
-//! configure script with the macros of the other bundles, which then calls
-//! the system x86_64-pc-radix and installs the project; mtools and xorriso
-//! make, fill, list and read images of disks; and mdBook makes a book with
-//! its search. Last, every other command of theirs, and each other name
-//! they answer to, runs once. The power button ends it.
+//! held: Ninja makes what is out of date and nothing more, and runs 40
+//! commands at once (ADR 1453); CMake and Meson set up, build, test and
+//! install projects that call the system Radix, and CMake packs, downloads
+//! and reads JSON with the libraries it is built with; bash runs a script
+//! of its own kind; perl loads modules with compiled code and runs a
+//! process; autoreconf writes a project's configure script with the macros
+//! of the other bundles, which then calls the system x86_64-pc-radix and
+//! installs the project; mtools and xorriso make, fill, list and read
+//! images of disks; and mdBook makes a book with its search. Last, every
+//! other command of theirs, and each other name they answer to, runs once.
+//! The power button ends it.
 
 use super::super::*;
 use super::go_commands::shows_within;
@@ -75,7 +77,7 @@ const BUNDLES: &[(&str, &str, &str)] = &[
 
 /// Each part of the checks, and how many it makes.
 const PARTS: &[(&str, u32)] = &[
-    ("ninja", 5),
+    ("ninja", 6),
     ("cmake", 10),
     ("meson", 4),
     ("bash", 3),
@@ -106,7 +108,7 @@ const DISKS: &[Disk] = &[
 /// The test.
 pub const CASE: Case = Case {
     name: "build-tools",
-    about: "the catalog's build tools do a build's work and find each other (ADRs 1440 and 1441): CMake, Ninja, Meson, GNU Bash, Perl, GNU Autoconf, Automake and Libtool, mtools, xorriso and mdBook, with Python, GNU Make, GNU m4 and pkgconf, installed for one person from their .dkv files on a root grown to 1.5 GiB, each asking at its first run whether it may run with her access; Ninja makes what is out of date and nothing more; CMake and Meson set up, build, test and install projects that call the system Radix; bash runs a script of its own kind; perl loads modules with compiled code; autoreconf writes a project's configure script with Automake's, Libtool's and pkgconf's macros from their own bundles, and the script calls the system x86_64-pc-radix and installs the project; mtools makes, fills and reads a FAT image, and xorriso one of a CD; mdBook makes a book with its search",
+    about: "the catalog's build tools do a build's work and find each other (ADRs 1440 and 1441): CMake, Ninja, Meson, GNU Bash, Perl, GNU Autoconf, Automake and Libtool, mtools, xorriso and mdBook, with Python, GNU Make, GNU m4 and pkgconf, installed for one person from their .dkv files on a root grown to 1.5 GiB, each asking once, of three first runs at the same time, whether it may run with her access; Ninja makes what is out of date and nothing more, and runs 40 of a bundle's commands at once; CMake and Meson set up, build, test and install projects that call the system Radix; bash runs a script of its own kind; perl loads modules with compiled code; autoreconf writes a project's configure script with Automake's, Libtool's and pkgconf's macros from their own bundles, and the script calls the system x86_64-pc-radix and installs the project; mtools makes, fills and reads a FAT image, and xorriso one of a CD; mdBook makes a book with its search",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // As a normal boot: Spark starts the services, bundled among them.
@@ -142,12 +144,14 @@ fn build_tools(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.expect_screen(&["Resized device id 1 of '/system/settings' to "])?;
 
     // For herself, in ~/applications; each runs with her access, so its
-    // first run asks, with a warning, and is allowed always. The tools
-    // then run each other without a question.
+    // first run asks, with a warning, and is allowed always. Of three that
+    // run at once one asks, and a second question would stay unanswered.
+    // The tools then run each other without a question.
     for (n, &(file, version, says)) in BUNDLES.iter().enumerate() {
         let name = format!("install{n}");
         succeeds(vm, &name, &format!("bundle install --yes {VOLUME}/{file}"), SECONDS)?;
-        run_answering_until(vm, &format!("clear; {version}"), says, SECONDS)?;
+        let three = format!("for n in 1 2 3; do {version} > said$n 2>&1 & done; wait; cat said?");
+        run_answering_until(vm, &format!("clear; {three}"), says, SECONDS)?;
     }
 
     for &(part, checks) in PARTS {

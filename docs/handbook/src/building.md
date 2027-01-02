@@ -78,8 +78,7 @@ Rust uses it as the linker for `ob` itself and for mdBook; the kernel links
 with `rust-lld`. Clang 20 or later, LLD, LLVM's tools, compiler-rt, Meson
 and Ninja build the C library and the other ported software for Dukovo,
 through wrappers `ob` writes (ADR 0069); Ubuntu 24.04 and Linux Mint 22
-have Clang 20 in their updates. The C.UTF-8 locale is compiled with the
-host's `localedef`, which every glibc system has.
+have Clang 20 in their updates. They build GRUB and memtest86+ too.
 
 btrfs-progs makes the filesystems Radix's Btrfs tests read. Ubuntu 24.04
 and Linux Mint 22 have version 6.6, which lacks options the tests use, so
@@ -114,6 +113,48 @@ its version and uses it.
 Debian 12 and Ubuntu 22.04 (Linux Mint 21) have no `rustup` package and
 no Clang 20: install rustup from <https://rustup.rs> and Clang 20 from
 LLVM's packages at <https://apt.llvm.org>, or build in the container.
+
+## Building on Dukovo itself
+
+Dukovo builds Dukovo. What `ob` needs there are bundles of the
+[catalog](build-tools.md), the [compilers](compilers.md) and QEMU among
+them, and `./ob doctor` prints the command for each that is missing:
+
+```
+$ git clone https://github.com/dukovo-os/dukovo.git
+$ cd dukovo
+$ ./ob doctor
+$ ./ob image
+$ ./ob run
+```
+
+`ob` itself is built first, which takes a few minutes: some of the crates
+it is made of do not know Dukovo, and it fetches those and changes them.
+The Rust of the catalog is the one the newest Dukovo is built with. A
+tree from before or after a change of Rust's version needs the bundle of
+that time, and `./ob doctor` says so.
+
+Give the machine 8 GB of memory or more, 16 GB for `./ob test unit`, and
+40 GB of free disk space. `ob` runs one Rust compiler for every 4 GB at
+once, and no more than there are processors; `CARGO_BUILD_JOBS` in the
+environment sets another number. Sign in to work: what QEMU needs to run
+another computer, memory it may write machine code to, comes with a
+session, and the first start of QEMU asks for it.
+
+Three things differ from Linux. Dukovo has no KVM, so `./ob run` and
+`./ob test boot` emulate the computer's processor, which takes many times
+as long. QEMU opens no window, so `./ob run` shows the serial console in
+your terminal. And the tests that compare Dukovo with Linux, or have Linux's
+programs make and check disks, need a Linux machine: `./ob test unit` names
+those it leaves out, and `./ob doctor` lists the programs as notes. CI runs
+them all for a change you send.
+
+The boot test `self-build` does all of this by itself: on Linux, `./ob test
+boot --case self-build` starts a Dukovo machine, installs the bundles there,
+builds this tree's last commit into an image, starts a Dukovo built on
+Dukovo and runs the unit tests there. It needs the compilers' bundles
+(`./ob ports --compilers`), 16 GB of memory for the machine and the
+internet, and takes hours, so it runs only when it is named.
 
 ## Booting Dukovo in QEMU
 

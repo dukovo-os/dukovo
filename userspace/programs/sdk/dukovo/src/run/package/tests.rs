@@ -110,7 +110,14 @@ fn a_package_of_somebody_else_never_runs_under_the_id_of_its_release() {
     let line = ["run", "--release-id", "counter.dkv"].map(String::from);
     let (_, given) = crate::cli::read(crate::commands::COMMANDS, &line).unwrap();
     let error = run(&env, &given, &file).unwrap_err();
-    assert_eq!(error.message, "--release-id is for a build of your own");
+    // On Dukovo an app runs on the computer itself, which never gives it the
+    // ID of its release.
+    let why = if cfg!(target_os = "radix") {
+        "--release-id works on the test machine only"
+    } else {
+        "--release-id is for a build of your own"
+    };
+    assert_eq!(error.message, why);
 }
 
 /// The package of the project in `project`, staged, signed and packed as

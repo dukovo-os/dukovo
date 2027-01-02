@@ -70,10 +70,10 @@ impl Writer {
             return Ok(());
         }
         let result = self.commit_inner(volume);
-        if result.is_err() {
+        if let Err(why) = result {
             // What is in memory is half committed; the disk keeps the last
             // commit.
-            self.break_off();
+            self.break_off(why);
         }
         result
     }

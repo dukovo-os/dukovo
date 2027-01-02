@@ -367,6 +367,17 @@ fn process_substitution_is_a_word_outside_posix_mode() {
 }
 
 #[test]
+fn an_ampersand_before_a_redirection_ends_the_command_in_posix_mode() {
+    let ends = |posix| {
+        let options = Options { posix, ..Options::default() };
+        let parsed = Parser::new("a &> file", Rc::from("test"), 1, options).parse().unwrap();
+        parsed.commands[0].items.iter().map(|(_, sep)| *sep).collect::<Vec<_>>()
+    };
+    assert_eq!(ends(false), [Sep::Seq]);
+    assert_eq!(ends(true), [Sep::Async, Sep::Seq]);
+}
+
+#[test]
 fn patterns_in_double_brackets_are_extended() {
     // As in bash, extglob is on for the right of `==` in `[[ ]]`.
     assert!(parse("[[ x == @(a|b) ]]", "test").is_ok());
