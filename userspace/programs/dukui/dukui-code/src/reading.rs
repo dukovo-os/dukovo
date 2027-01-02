@@ -104,7 +104,7 @@ fn language(name: &str) -> Option<Language> {
 
 /// The theme's color for a part of code. What holds others together, such as
 /// commas, is as the text is.
-fn color(part: Token) -> Option<Color> {
+pub(crate) fn color(part: Token) -> Option<Color> {
     Some(match part {
         Token::Comment | Token::Struck | Token::Time | Token::Debug => Color::Muted,
         Token::String | Token::Code | Token::Added | Token::Info => Color::Ok,

@@ -1,0 +1,40 @@
+errors: 0
+
+lists:
+
+defines:
+  16: port (more than once)
+  17: name (more than once)
+  22: gone
+  33: i (more than once)
+  35: i (more than once)
+
+uses:
+  14: set
+  16: 1
+  18: echo
+  19: echo
+  20: chmod
+  23: ip name true
+  25: ip name
+  26: trap
+  27: echo name
+  28: command
+  31: wireguard-go name
+  32: trap
+  34: ip name
+  35: i
+  36: i
+  37: echo name
+  38: exit
+  40: sleep
+  42: echo name
+  44: echo
+  45: exit
+  47: wg name port
+  50: ip name
+  51: ip name
+  52: echo name
+  53: echo
+  54: :
+  55: sleep

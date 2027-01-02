@@ -1,0 +1,26 @@
+What a merge makes of three texts, by the tables of the language. A person
+reads and writes these; tests/whole.rs says how.
+
+=== A list is in the order that somebody wrote
+--- before
+- near
+--- one
+- near
+- ship
+--- other
+- near
+- tide
+--- result: open
+- near
+
+=== Steps with numbers would both have the next one
+--- before
+1. Cast off.
+--- one
+1. Cast off.
+2. Hoist the sail.
+--- other
+1. Cast off.
+2. Steer north.
+--- result: open
+1. Cast off.

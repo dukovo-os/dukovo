@@ -26,7 +26,7 @@ use sysapi::deadline::Deadline;
 use sysapi::net::connect_now;
 use sysapi::poll::{PollFd, poll};
 
-use crate::talk::Talk;
+use crate::talk::{Talk, earlier};
 use crate::text::Text;
 use crate::{Plain, locked};
 
@@ -40,12 +40,19 @@ const AGAIN: Duration = Duration::from_mins(1);
 /// just be starting again. Each time it has none, it is given twice as long.
 const SOON: Duration = Duration::from_millis(500);
 
+/// How long a parser stays that no text needs. An app that merges one file after
+/// the other has a text for a moment each time, and coded starts four parsers
+/// for it in a minute and no more.
+const KEPT: Duration = Duration::from_secs(20);
+
 /// The texts of an app by their numbers.
 pub(crate) type Texts = BTreeMap<u32, Arc<Mutex<Text>>>;
 
 /// The way to the parser.
 pub(crate) struct Link {
     socket: PathBuf,
+    /// How long a parser stays that no text needs.
+    kept: Duration,
     texts: Mutex<Numbered>,
     /// Wakes the thread; none where it could not start.
     bell: OnceLock<Option<PipeWriter>>,
@@ -63,13 +70,14 @@ struct Numbered {
 impl Link {
     /// The app's own, to coded.
     pub(crate) fn of_app() -> Arc<Link> {
-        static LINK: LazyLock<Arc<Link>> = LazyLock::new(|| Link::to(Path::new(SOCKET)));
+        static LINK: LazyLock<Arc<Link>> = LazyLock::new(|| Link::to(Path::new(SOCKET), KEPT));
         Arc::clone(&LINK)
     }
 
-    pub(crate) fn to(socket: &Path) -> Arc<Link> {
+    pub(crate) fn to(socket: &Path, kept: Duration) -> Arc<Link> {
         Arc::new(Link {
             socket: socket.to_owned(),
+            kept,
             texts: Mutex::default(),
             bell: OnceLock::new(),
             is_called: AtomicBool::new(false),
@@ -117,11 +125,17 @@ impl Link {
         let mut again: Option<(Instant, bool)> = None;
         // How long until then, once a parser was lost.
         let mut soon: Option<Duration> = None;
+        // When the parser goes, while no text needs it.
+        let mut goes: Option<Instant> = None;
         loop {
             let texts = locked(&self.texts).texts.clone();
             let wants_parser = texts.values().any(|text| locked(text).wants_parser());
+            goes = talk
+                .as_ref()
+                .filter(|_| !wants_parser)
+                .map(|_| goes.unwrap_or_else(|| Instant::now() + self.kept));
             if !wants_parser {
-                talk = None;
+                talk = talk.filter(|_| goes.is_some_and(|at| at > Instant::now()));
             } else if talk.is_none() && again.is_none_or(|(at, _)| at <= Instant::now()) {
                 let parser = self.parser();
                 again = match (&parser, soon.filter(|soon| *soon < AGAIN)) {
@@ -148,7 +162,7 @@ impl Link {
             let mut wakes = again.filter(|(_, wakes)| *wakes && wants_parser).map(|(at, _)| at);
             if let Some(told) = &mut talk {
                 match told.tell(&texts) {
-                    Ok(next) => wakes = next,
+                    Ok(next) => wakes = earlier(next, goes),
                     Err(_) => {
                         told.end(&texts);
                         (talk, soon) = (None, Some(SOON));

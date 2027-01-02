@@ -1,0 +1,164 @@
+errors: 0
+
+lists:
+  line 7, in any order with ,
+    Lines
+    is_space
+  line 8, in any order with ,
+    self
+    Kind
+  line 6, in any order
+    crate::compare::Change
+    crate::lines
+    crate::words
+  line 47, in order with ,
+    words: Vec<(u64, u32)>
+    weight: u32
+  line 63, in order with ,
+    words
+    weight
+  line 75, in order
+    std::cmp::Ordering::Equal => {
+    std::cmp::Ordering::Less => mine += 1,
+    std::cmp::Ordering::Greater => theirs += 1,
+
+defines:
+  12: LIKE
+  16: WEIGHED_MAX
+  19: AHEAD
+  22: READ_MAX
+  29: pairs
+  29: change (more than once)
+  29: old (more than once)
+  29: new (more than once)
+  30: read (more than once)
+  30: lines (more than once)
+  30: range (more than once)
+  33: from (more than once)
+  33: to (more than once)
+  34: found (more than once)
+  41: old (more than once)
+  41: new (more than once)
+  46: Contents
+  47: words of Contents
+  48: weight of Contents
+  52: of of impl Contents
+  52: line (more than once)
+  53: text (more than once)
+  54: words (more than once)
+  56: piece (more than once)
+  57: piece (more than once)
+  62: weight (more than once)
+  62: length (more than once)
+  67: likeness of impl Contents
+  67: other (more than once)
+  68: whole (more than once)
+  72: shared (more than once)
+  72: mine (more than once)
+  72: theirs (more than once)
+  73: a (more than once)
+  73: b (more than once)
+  89: number_of
+  89: word (more than once)
+  90: byte (more than once)
+  90: number (more than once)
+  90: byte (more than once)
+  96: best_pairs
+  96: from (more than once)
+  96: to (more than once)
+  97: width (more than once)
+  99: sums (more than once)
+  100: likenesses (more than once)
+  101: old (more than once)
+  102: new (more than once)
+  103: like (more than once)
+  105: apart (more than once)
+  106: paired (more than once)
+  110: pairs (more than once)
+  111: old (more than once)
+  111: new (more than once)
+  113: like (more than once)
+  114: sum (more than once)
+  127: quick_pairs
+  127: from (more than once)
+  127: to (more than once)
+  128: pairs (more than once)
+  129: next (more than once)
+  130: old (more than once)
+  130: line (more than once)
+  131: ahead (more than once)
+  132: new (more than once)
+  132: new (more than once)
+
+uses:
+  6: compare Change
+  7: lines Lines is_space
+  8: words Kind
+  28: must_use
+  29: Change Lines Lines Vec
+  30: Lines std ops Range Vec Contents
+  31: lines iter range clone map Contents of collect
+  33: read old change old read new change new
+  34: from len to len WEIGHED_MAX
+  35: best_pairs from to
+  37: quick_pairs from to
+  39: found
+  40: into_iter
+  41: map change old start old change new start new
+  42: collect
+  47: Vec
+  51: Contents
+  52: Self
+  53: String from_utf8_lossy line line len min READ_MAX
+  54: Vec words pieces text
+  55: into_iter
+  56: filter piece kind Kind Space
+  57: map
+  58: number_of text as_bytes piece range clone piece range len
+  60: collect
+  61: words sort_unstable
+  62: words iter map length sum
+  63: Self words weight
+  67: Self
+  68: weight other weight
+  69: whole
+  73: Some Some words get mine other words get theirs
+  74: a cmp b
+  75: std cmp Ordering Equal
+  76: shared a
+  77: mine theirs mine theirs
+  79: std cmp Ordering Less mine
+  80: std cmp Ordering Greater theirs
+  83: shared whole
+  90: word iter filter is_space byte fold
+  91: number u64 from byte wrapping_mul
+  96: Contents Contents Vec
+  97: to len
+  99: vec from len width
+  100: vec from len to len
+  101: from len rev
+  102: to len rev
+  103: from old likeness to new
+  104: likenesses old to len new like
+  105: sums old width new max sums old width new
+  106: like LIKE like sums old width new
+  107: sums old width new apart max paired
+  110: Vec new
+  112: old from len new to len
+  113: likenesses old to len new
+  114: sums old width new
+  115: like LIKE sum like sums old width new
+  116: pairs push old new
+  117: old new old new
+  118: sum sums old width new
+  119: old
+  121: new
+  124: pairs
+  127: Contents Contents Vec
+  128: Vec new
+  130: from iter enumerate
+  131: next to len min next AHEAD
+  132: Some ahead into_iter find line likeness to new LIKE
+  133: pairs push old new
+  134: next new
+  137: pairs

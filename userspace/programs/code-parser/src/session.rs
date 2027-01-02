@@ -16,17 +16,22 @@ use std::os::fd::OwnedFd;
 use std::time::{Duration, Instant};
 
 use dukui_code_protocol::{
-    DOCUMENTS_MAX, FromParser, Malformed, NoColors, Replace, SHOWN_MAX, Span, TEXTS_MAX, ToParser,
-    frame,
+    Answer, DOCUMENTS_MAX, FromParser, Malformed, NoColors, Question, Replace, SHOWN_MAX, Span,
+    TEXTS_MAX, ToParser, frame,
 };
 
 use crate::document::{Document, Progress};
 use crate::syntax::Queries;
 use crate::text::Text;
+use crate::walk::Untold;
 
 /// How long the look for colors may take: many times what the part takes
 /// that a screen shows.
 const COLORS_MAX: Duration = Duration::from_millis(200);
+
+/// How long the look through all of a text may take for a [`Question`]. One of
+/// the size that people write takes some hundredths of a second.
+const LOOK_MAX: Duration = Duration::from_secs(2);
 
 /// From which size on the colors do not wait for the parse. A smaller text is
 /// read again in less than a millisecond.
@@ -58,11 +63,13 @@ struct Open {
     early: Option<Option<Colored>>,
     wants_folds: bool,
     around: Option<Range<usize>>,
+    question: Option<Question>,
 }
 
 impl Open {
     fn has_work(&self) -> bool {
-        let is_asked = self.is_due || self.wants_folds || self.around.is_some();
+        let is_asked =
+            self.is_due || self.wants_folds || self.around.is_some() || self.question.is_some();
         is_asked || !self.document.is_read()
     }
 
@@ -119,10 +126,38 @@ impl Open {
         } else if let Some(range) = self.around.take() {
             let around = self.document.around(&self.within(&range));
             Some(FromParser::Around { document, revision, range, around })
+        } else if let Some(question) = self.question {
+            let answer = self.answer_whole(question, stops)?;
+            self.question = None;
+            Some(FromParser::Answered { document, revision, answer })
         } else {
             let folds = self.document.folds(stops)?;
             self.wants_folds = false;
             Some(FromParser::Folds { document, revision, folds })
+        }
+    }
+}
+
+impl Open {
+    /// Answers what is asked of the whole text; none when `stops` said to go
+    /// on later.
+    fn answer_whole(&self, question: Question, stops: &mut dyn FnMut() -> bool) -> Option<Answer> {
+        let (until, mut is_late) = (Instant::now() + LOOK_MAX, false);
+        let mut stops = || {
+            is_late = Instant::now() >= until;
+            is_late || stops()
+        };
+        let document = &self.document;
+        let answer = match question {
+            Question::Structure => {
+                document.structure(&mut stops).map(|told| Answer::Structure(Some(told)))
+            }
+            Question::Names => document.names(&mut stops).map(|told| Answer::Names(Some(told))),
+            Question::Errors => document.errors(&mut stops).map(|told| Answer::Errors(Some(told))),
+        };
+        match answer {
+            Err(Untold::Stopped) if !is_late => None,
+            answer => Some(answer.unwrap_or(Answer::none(question))),
         }
     }
 }
@@ -183,6 +218,7 @@ impl Session {
                         early: None,
                         wants_folds: false,
                         around: None,
+                        question: None,
                     },
                 );
             }
@@ -224,6 +260,11 @@ impl Session {
             ToParser::Around { document, range } => {
                 if let Some(open) = self.texts.get_mut(&document) {
                     open.around = Some(range);
+                }
+            }
+            ToParser::Ask { document, question } => {
+                if let Some(open) = self.texts.get_mut(&document) {
+                    open.question = Some(question);
                 }
             }
             ToParser::Close { document } => {
@@ -284,7 +325,7 @@ impl Session {
 mod tests {
     use std::io::Write;
 
-    use dukui_code_protocol::{Language, Span, Token};
+    use dukui_code_protocol::{Item, Language, List, Span, Structure, Token};
 
     use super::*;
 
@@ -373,6 +414,37 @@ mod tests {
         assert_eq!(around.brackets, Some((0..1, 3..4)));
         assert_eq!(folds, &[Range { start: 0, end: 4 }]);
         assert_eq!(hear(&mut session, vec![]), []);
+    }
+
+    #[test]
+    fn a_question_about_a_whole_text_is_answered_once_of_the_state_after_all_edits() {
+        let mut session = Session::default();
+        open(&mut session, 1, "[1, 2");
+        let ask = |question| ToParser::Ask { document: 1, question };
+        let told = |revision, answer| FromParser::Answered { document: 1, revision, answer };
+        let errors = hear(&mut session, vec![ask(Question::Errors)]);
+        assert_eq!(errors, [told(1, Answer::Errors(Some(1)))]);
+        let parts = vec![Replace { range: 5..5, text: "]" }];
+        let edit = ToParser::Edit { document: 1, revision: 2, parts };
+        let item = |at: usize| Item { range: at..at + 1, key: at..at + 1 };
+        let list = List { items: vec![item(1), item(4)], ordered: true, separator: Some(',') };
+        let structure = Structure { lists: vec![list], errors: 0 };
+        let lists = hear(&mut session, vec![ask(Question::Structure), edit]);
+        assert_eq!(lists, [told(2, Answer::Structure(Some(structure)))]);
+        assert_eq!(hear(&mut session, vec![]), []);
+    }
+
+    #[test]
+    fn a_text_without_a_grammar_has_no_answer() {
+        let mut session = Session::default();
+        let (language, length) = (Language::Log, 1);
+        let open = ToParser::Open { document: 1, revision: 1, language, length };
+        session.hear(open, Some(file("a")), &mut Vec::new()).unwrap();
+        for question in [Question::Structure, Question::Names, Question::Errors] {
+            let answers = hear(&mut session, vec![ToParser::Ask { document: 1, question }]);
+            let none = Answer::none(question);
+            assert_eq!(answers, [FromParser::Answered { document: 1, revision: 1, answer: none }]);
+        }
     }
 
     #[test]

@@ -1,0 +1,511 @@
+What a merge makes of three texts, by the tables of the language. A person
+reads and writes these; tests/whole.rs says how.
+
+=== Both import something
+--- before
+use std::fmt;
+
+fn main() {}
+--- one
+use std::fmt;
+use std::io;
+
+fn main() {}
+--- other
+use std::fmt;
+use core::{cell, mem};
+
+fn main() {}
+--- result: List
+use std::fmt;
+use std::io;
+use core::{cell, mem};
+
+fn main() {}
+
+=== Each adds a name to a list of names, and a comment goes with its name
+--- before
+use crate::{
+    near,
+    ship,
+};
+--- one
+use crate::{
+    harbor,
+    near,
+    ship,
+};
+--- other
+use crate::{
+    // For the charts.
+    chart,
+    near,
+    ship,
+};
+--- result: List
+use crate::{
+    // For the charts.
+    chart,
+    harbor,
+    near,
+    ship,
+};
+
+=== An attribute goes with its line
+--- before
+use a::near;
+
+fn main() {}
+--- one
+use a::near;
+#[cfg(test)]
+use b::ship;
+
+fn main() {}
+--- other
+use a::near;
+#[cfg(unix)]
+use c::tide;
+
+fn main() {}
+--- result: List
+use a::near;
+#[cfg(test)]
+use b::ship;
+#[cfg(unix)]
+use c::tide;
+
+fn main() {}
+
+=== Both import names of one module: one line would be better
+--- before
+use a::near;
+
+fn main() {}
+--- one
+use a::near;
+use b::{ship, tide};
+
+fn main() {}
+--- other
+use a::near;
+use b::{moon};
+
+fn main() {}
+--- result: open
+use a::near;
+
+fn main() {}
+
+=== Both import one name
+--- before
+use a::near;
+
+fn main() {}
+--- one
+use a::near;
+use b::Ship;
+
+fn main() {}
+--- other
+use a::near;
+use b::{Ship, Tide};
+
+fn main() {}
+--- result: open
+use a::near;
+
+fn main() {}
+
+=== Both add a module
+--- before
+mod near;
+
+fn main() {}
+--- one
+mod near;
+mod ship;
+
+fn main() {}
+--- other
+mod near;
+pub mod tide;
+
+fn main() {}
+--- result: List
+mod near;
+mod ship;
+pub mod tide;
+
+fn main() {}
+
+=== Modules in order of their names stay in it
+--- before
+mod chart;
+pub mod near;
+mod shore;
+mod tide;
+
+fn main() {}
+--- one
+mod chart;
+pub mod near;
+mod ship;
+mod shore;
+mod tide;
+
+fn main() {}
+--- other
+mod chart;
+pub mod near;
+pub(crate) mod port;
+mod shore;
+mod tide;
+
+fn main() {}
+--- result: List
+mod chart;
+pub mod near;
+pub(crate) mod port;
+mod ship;
+mod shore;
+mod tide;
+
+fn main() {}
+
+=== A module that lends its macros to those below it has its place
+--- before
+mod near;
+
+fn main() {}
+--- one
+mod near;
+#[macro_use]
+mod macros;
+
+fn main() {}
+--- other
+mod near;
+mod tide;
+
+fn main() {}
+--- result: open
+mod near;
+
+fn main() {}
+
+=== Both derive a trait
+--- before
+#[derive(
+    Clone,
+)]
+struct Ship;
+--- one
+#[derive(
+    Clone,
+    Debug,
+)]
+struct Ship;
+--- other
+#[derive(
+    Clone,
+    serde::Serialize,
+)]
+struct Ship;
+--- result: List
+#[derive(
+    Clone,
+    Debug,
+    serde::Serialize,
+)]
+struct Ship;
+
+=== Variants, fields and arms have an order
+--- before
+enum Sign {
+    Lamp,
+}
+
+struct Ship {
+    speed: u8,
+}
+
+fn of(sign: Sign) -> u8 {
+    match sign {
+        Sign::Lamp => 1,
+    }
+}
+--- one
+enum Sign {
+    Lamp,
+    Mole,
+}
+
+struct Ship {
+    speed: u8,
+    name: String,
+}
+
+fn of(sign: Sign) -> u8 {
+    match sign {
+        Sign::Lamp => 1,
+        Sign::Mole => 2,
+    }
+}
+--- other
+enum Sign {
+    Lamp,
+    Buoy,
+}
+
+struct Ship {
+    speed: u8,
+    depth: u8,
+}
+
+fn of(sign: Sign) -> u8 {
+    match sign {
+        Sign::Lamp => 1,
+        Sign::Buoy => 3,
+    }
+}
+--- result: open, open, open
+enum Sign {
+    Lamp,
+}
+
+struct Ship {
+    speed: u8,
+}
+
+fn of(sign: Sign) -> u8 {
+    match sign {
+        Sign::Lamp => 1,
+    }
+}
+
+=== A function moved there and changed here
+--- before
+fn near(a: Place) {
+    let all = list(a);
+    sort(all);
+    first(all)
+}
+
+fn main() {
+    run();
+}
+
+fn ship() {
+    sail();
+}
+--- one
+fn main() {
+    run();
+}
+
+fn ship() {
+    sail();
+}
+
+fn near(a: Place) {
+    let all = list(a);
+    sort(all);
+    first(all)
+}
+--- other
+fn near(a: Place) {
+    let all = list(a);
+    sort(all, a);
+    first(all)
+}
+
+fn main() {
+    run();
+}
+
+fn ship() {
+    sail();
+}
+--- result: Moved
+fn main() {
+    run();
+}
+
+fn ship() {
+    sail();
+}
+
+fn near(a: Place) {
+    let all = list(a);
+    sort(all, a);
+    first(all)
+}
+
+=== Two right changes that do not read together
+--- before
+fn a() {
+    if near() {
+        b();
+    }
+    c();
+}
+--- one
+fn a() {
+    if near() {
+        b();
+    } else { ship(); }
+    c();
+}
+--- other
+fn a() {
+    if near() {
+        b();
+    }
+    else { tide(); }
+}
+--- result: open
+fn a() {
+    if near() {
+        b();
+    }
+    c();
+}
+
+=== Both import one name, from two modules
+--- before
+use a::near;
+
+fn main() {}
+--- one
+use a::near;
+use std::io::Result;
+
+fn main() {}
+--- other
+use a::near;
+use std::fmt::{self, Result};
+
+fn main() {}
+--- result: open
+use a::near;
+
+fn main() {}
+
+=== A name that is called otherwise is another one
+--- before
+use a::near;
+
+fn main() {}
+--- one
+use a::near;
+use std::io::Result;
+
+fn main() {}
+--- other
+use a::near;
+use std::fmt::Result as Said;
+
+fn main() {}
+--- result: List
+use a::near;
+use std::fmt::Result as Said;
+use std::io::Result;
+
+fn main() {}
+
+=== Both import all of a module, and re-export
+--- before
+use a::near;
+
+fn main() {}
+--- one
+use a::near;
+pub use b::*;
+
+fn main() {}
+--- other
+use a::near;
+pub(crate) use c::*;
+
+fn main() {}
+--- result: List
+use a::near;
+pub use b::*;
+pub(crate) use c::*;
+
+fn main() {}
+
+=== Names in a list, of two modules
+--- before
+use crate::{
+    near,
+};
+--- one
+use crate::{
+    a::Ship,
+    near,
+};
+--- other
+use crate::{
+    b::Ship,
+    near,
+};
+--- result: open
+use crate::{
+    near,
+};
+
+=== A macro that is written between modules
+--- before
+mod near;
+
+fn main() {}
+--- one
+mod near;
+macro_rules! sail { () => {} }
+
+fn main() {}
+--- other
+mod near;
+mod tide;
+
+fn main() {}
+--- result: open
+mod near;
+
+fn main() {}
+
+=== A group of its own under a comment
+--- before
+use a::near;
+
+// What the charts need.
+use b::ship;
+
+fn main() {}
+--- one
+use a::near;
+
+// What the charts need.
+use b::ship;
+use b::tide;
+
+fn main() {}
+--- other
+use a::near;
+
+// What the charts need.
+use b::moon;
+use b::ship;
+
+fn main() {}
+--- result: 
+use a::near;
+
+// What the charts need.
+use b::moon;
+use b::ship;
+use b::tide;
+
+fn main() {}

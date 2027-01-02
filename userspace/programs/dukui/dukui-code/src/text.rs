@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use dukui::{Edit, TextDocument};
-use dukui_code_protocol::{Around, Language, SHOWN_MAX, Span, TEXT_MAX};
+use dukui_code_protocol::{Answer, Around, Language, Question, SHOWN_MAX, Span, TEXT_MAX};
 
 use crate::moves::Moves;
 use crate::{LARGE, Plain, State};
@@ -69,10 +69,14 @@ pub(crate) struct Text {
     pub(crate) shows: Asked<Range<usize>>,
     pub(crate) wants_folds: bool,
     pub(crate) looks_around: Asked<Range<usize>>,
+    /// What is asked of the whole text, and of it again after each change.
+    pub(crate) question: Option<Question>,
     is_colored: bool,
     spans: Vec<Span>,
     folds: Vec<Range<usize>>,
     around: Option<Around>,
+    /// The answer for the text as it is, until it is taken.
+    answer: Option<Answer>,
     pub(crate) on_answer: Arc<dyn Fn() + Send + Sync>,
 }
 
@@ -88,10 +92,12 @@ impl Text {
             shows: Asked::NOTHING,
             wants_folds: false,
             looks_around: Asked::NOTHING,
+            question: None,
             is_colored: false,
             spans: Vec::new(),
             folds: Vec::new(),
             around: None,
+            answer: None,
             on_answer: Arc::new(|| {}),
         };
         text.begin(1, document);
@@ -130,6 +136,7 @@ impl Text {
         self.folds.clear();
         self.around = None;
         self.looks_around.what = None;
+        self.answer = None;
     }
 
     /// The number of the state it is in, and the text.
@@ -140,8 +147,10 @@ impl Text {
 
     /// Whether the app asked for anything that a parser can say.
     pub(crate) fn wants_parser(&self) -> bool {
-        let is_asked =
-            self.shows.what.is_some() || self.wants_folds || self.looks_around.what.is_some();
+        let is_asked = self.shows.what.is_some()
+            || self.wants_folds
+            || self.looks_around.what.is_some()
+            || self.question.is_some();
         is_asked && matches!(self.plain, None | Some(Plain::NoService))
     }
 
@@ -177,6 +186,7 @@ impl Text {
         }
         self.around = None;
         self.looks_around.what = None;
+        self.answer = None;
         let last = self.steps.last_mut().expect("a text has a state");
         last.document = Some(document.clone());
         if self.steps.len() > STEPS_MAX {
@@ -206,6 +216,21 @@ impl Text {
         (self.spans.get(first..last).unwrap_or_default().to_vec(), !is_asked)
     }
 
+    /// The colors in `part`, once they are the last ones, and whether the
+    /// parser is to be asked. It is for a text that is not edited.
+    pub(crate) fn part(&mut self, part: Range<usize>) -> (Option<Vec<Span>>, bool) {
+        if self.shows.what.as_ref() != Some(&part) {
+            self.around = None;
+            // The parser may color a large text from what is around the part
+            // before it has read all, and says nothing more when the colors
+            // stay. What is around a place it says after the last ones.
+            self.looks_around.ask(part.start..part.start);
+            self.shows.ask(part);
+            return (None, true);
+        }
+        (self.around.is_some().then(|| mem::take(&mut self.spans)), false)
+    }
+
     /// What can be folded, and whether the parser is to be asked for it.
     pub(crate) fn folds(&mut self) -> (Vec<Range<usize>>, bool) {
         let is_asked = mem::replace(&mut self.wants_folds, true);
@@ -220,6 +245,16 @@ impl Text {
         self.around = None;
         self.looks_around.ask(range);
         (None, true)
+    }
+
+    /// The answer to `question` about the text as it is, once, and whether the
+    /// parser is to be asked.
+    pub(crate) fn ask(&mut self, question: Question) -> (Option<Answer>, bool) {
+        if self.question != Some(question) {
+            (self.question, self.answer) = (Some(question), None);
+            return (None, true);
+        }
+        (self.answer.take(), false)
     }
 
     /// The states after `told`, each an edit away from the one before; none
@@ -279,6 +314,16 @@ impl Text {
         true
     }
 
+    /// As [`color`](Text::color), for the answer to what is asked of the whole
+    /// text, if it is about the last state.
+    pub(crate) fn tell_answer(&mut self, number: u64, answer: Answer) -> bool {
+        if self.last().0 != number || self.question != Some(answer.question()) {
+            return false;
+        }
+        self.answer = Some(answer);
+        true
+    }
+
     /// The text gets no colors. Says whether that is news.
     pub(crate) fn refuse(&mut self, why: Plain) -> bool {
         self.forget();
@@ -331,6 +376,20 @@ mod tests {
         typed(&mut document, 0..1, "");
         text.change(&document);
         assert_eq!(text.spans(&(2..3)), (numbers(&[2]), false));
+    }
+
+    #[test]
+    fn the_colors_of_a_part_are_taken_once_the_last_ones_are_said() {
+        let mut text = Text::new(Language::Json, &TextDocument::from("1 2 3"));
+        assert_eq!(text.part(0..3), (None, true));
+        text.color(1, numbers(&[0]));
+        assert_eq!(text.part(0..3), (None, false), "another answer may follow");
+        text.color(1, numbers(&[0, 2]));
+        assert!(text.surround(1, &(0..0), Around::default()));
+        assert_eq!(text.part(0..3), (Some(numbers(&[0, 2])), false));
+        assert_eq!(text.part(3..5), (None, true), "what was said was of the part before");
+        assert!(!text.surround(1, &(0..0), Around::default()));
+        assert_eq!(text.part(3..5), (None, false));
     }
 
     #[test]

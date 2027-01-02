@@ -1,0 +1,97 @@
+errors: 0
+
+lists:
+  line 28, in any order
+    import http.server
+    import json
+    import ssl
+    import sys
+    import threading
+    import urllib.parse
+  line 55, in order with ,
+    "slack"
+    "discord"
+    "matrix"
+
+defines:
+  35: LOG (more than once)
+  36: LOCK (more than once)
+  39: kind_of
+  39: path (more than once)
+  43: first (more than once)
+  47: words_of
+  47: kind (more than once)
+  47: body (more than once)
+  52: data (more than once)
+  55: key (more than once)
+  59: Receiver
+  60: protocol_version (more than once)
+  62: log_message of Receiver
+  62: self (more than once)
+  65: take of Receiver
+  65: self (more than once)
+  66: size (more than once)
+  67: body (more than once)
+  68: kind (more than once)
+  69: auth (more than once)
+  70: title (more than once)
+  71: text (more than once)
+  72: line (more than once)
+  75: log (more than once)
+  77: status (more than once)
+  77: answer (more than once)
+  84: do_POST (more than once)
+  85: do_PUT (more than once)
+  88: main
+  89: port (more than once)
+  90: server (more than once)
+  91: context (more than once)
+  93: socket (more than once)
+
+uses:
+  28: http server
+  29: json
+  30: ssl
+  31: sys
+  32: threading
+  33: urllib parse
+  36: threading Lock
+  41: path startswith
+  43: urllib parse unquote path split path startswith
+  44: first first
+  49: kind
+  50: body
+  52: json loads body
+  53: ValueError
+  54: body
+  55: kind
+  56: str data get key key
+  59: http server BaseHTTPRequestHandler
+  66: int self headers get
+  67: self rfile read size decode
+  68: kind_of self path
+  69: self headers get startswith
+  70: self headers get
+  71: join words_of kind body splitlines
+  72: kind self command self path auth
+  73: title
+  74: line title
+  75: LOCK open LOG encoding
+  76: log write line text
+  77: kind
+  78: self send_response status
+  79: self send_header
+  80: self send_header str len answer
+  81: self end_headers
+  82: self wfile write answer
+  84: take
+  85: take
+  89: int sys argv
+  90: http server ThreadingHTTPServer port Receiver
+  91: ssl SSLContext ssl PROTOCOL_TLS_SERVER
+  92: context load_cert_chain
+  93: server context wrap_socket server socket server_side
+  94: print flush
+  95: server serve_forever
+  98: __name__
+  99: main

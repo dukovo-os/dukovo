@@ -1,0 +1,188 @@
+What a merge makes of three texts, by the tables of the language. A person
+reads and writes these; tests/whole.rs says how.
+
+=== Both import something
+--- before
+import near
+
+near.start()
+--- one
+import near
+import ship
+
+near.start()
+--- other
+import near
+from tide import low, high
+
+near.start()
+--- result: List
+import near
+import ship
+from tide import low, high
+
+near.start()
+
+=== Each adds a name from one module
+--- before
+from chart import (
+    near,
+)
+--- one
+from chart import (
+    near,
+    ship as boat,
+)
+--- other
+from chart import (
+    near,
+    tide,
+)
+--- result: List
+from chart import (
+    near,
+    ship as boat,
+    tide,
+)
+
+=== The future comes before all else
+--- before
+"""Charts."""
+
+near()
+--- one
+"""Charts."""
+from __future__ import annotations
+
+near()
+--- other
+"""Charts."""
+import near
+
+near()
+--- result: open
+"""Charts."""
+
+near()
+
+=== After a star the last module counts
+--- before
+import near
+
+near.start()
+--- one
+import near
+from ship import *
+
+near.start()
+--- other
+import near
+from tide import *
+
+near.start()
+--- result: open
+import near
+
+near.start()
+
+=== A set has no order, and a dictionary has one
+--- before
+KNOWN = {
+    "near",
+}
+SPEED = {
+    "near": 1,
+}
+--- one
+KNOWN = {
+    "near",
+    "ship",
+}
+SPEED = {
+    "near": 1,
+    "ship": 2,
+}
+--- other
+KNOWN = {
+    "near",
+    "tide",
+}
+SPEED = {
+    "near": 1,
+    "tide": 3,
+}
+--- result: List, open
+KNOWN = {
+    "near",
+    "ship",
+    "tide",
+}
+SPEED = {
+    "near": 1,
+}
+
+=== One name from two modules: the last one counts
+--- before
+import near
+
+near.start()
+--- one
+import near
+from ship import load
+
+near.start()
+--- other
+import near
+from tide import high, load
+
+near.start()
+--- result: open
+import near
+
+near.start()
+
+=== Within a try the first that is missing ends the rest
+--- before
+try:
+    import near
+except ImportError:
+    near = None
+--- one
+try:
+    import near
+    import ship
+except ImportError:
+    near = None
+--- other
+try:
+    import near
+    import tide
+except ImportError:
+    near = None
+--- result: open
+try:
+    import near
+except ImportError:
+    near = None
+
+=== Within a function
+--- before
+def start():
+    import near
+    near.start()
+--- one
+def start():
+    import near
+    import ship
+    near.start()
+--- other
+def start():
+    import near
+    import tide
+    near.start()
+--- result: List
+def start():
+    import near
+    import ship
+    import tide
+    near.start()

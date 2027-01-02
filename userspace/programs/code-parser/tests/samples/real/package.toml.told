@@ -1,0 +1,100 @@
+errors: 0
+
+lists:
+  line 5, in any order
+    name
+    description
+    version.workspace
+    edition.workspace
+    license.workspace
+    repository.workspace
+    publish.workspace
+  line 14, in any order with ,
+    path
+  line 18, in any order with ,
+    path
+  line 22, in any order with ,
+    "std"
+  line 22, in any order with ,
+    version
+    default-features
+    features
+  line 29, in any order with ,
+    version
+    default-features
+  line 14, in any order
+    dukui-code-protocol
+    libc (and above)
+    sysapi
+    tree-sitter (and above)
+    tree-sitter-bash
+    tree-sitter-css
+    tree-sitter-diff
+    tree-sitter-html
+    tree-sitter-ini
+    tree-sitter-json
+    tree-sitter-md
+    tree-sitter-python
+    tree-sitter-rust
+    tree-sitter-toml-ng
+    tree-sitter-yaml
+  line 37, in any order with ,
+    path
+  line 38, in any order with ,
+    path
+  line 39, in any order with ,
+    "testing"
+  line 39, in any order with ,
+    path
+    features
+  line 36, in any order
+    coded (and above)
+    dukui
+    dukui-code
+  line 42, in any order
+    workspace
+
+defines:
+  4: package
+  5: name of package
+  6: description of package
+  7: version.workspace of package
+  8: edition.workspace of package
+  9: license.workspace of package
+  10: repository.workspace of package
+  11: publish.workspace of package
+  13: dependencies
+  14: dukui-code-protocol of dependencies
+  14: path (more than once)
+  17: libc of dependencies
+  18: sysapi of dependencies
+  18: path (more than once)
+  22: tree-sitter of dependencies
+  22: version (more than once)
+  22: default-features (more than once)
+  22: features (more than once)
+  23: tree-sitter-bash of dependencies
+  24: tree-sitter-css of dependencies
+  25: tree-sitter-diff of dependencies
+  26: tree-sitter-html of dependencies
+  27: tree-sitter-ini of dependencies
+  28: tree-sitter-json of dependencies
+  29: tree-sitter-md of dependencies
+  29: version (more than once)
+  29: default-features (more than once)
+  30: tree-sitter-python of dependencies
+  31: tree-sitter-rust of dependencies
+  32: tree-sitter-toml-ng of dependencies
+  33: tree-sitter-yaml of dependencies
+  35: dev-dependencies
+  37: coded of dev-dependencies
+  37: path (more than once)
+  38: dukui of dev-dependencies
+  38: path (more than once)
+  39: dukui-code of dev-dependencies
+  39: path (more than once)
+  39: features (more than once)
+  41: lints
+  42: workspace of lints
+
+uses:

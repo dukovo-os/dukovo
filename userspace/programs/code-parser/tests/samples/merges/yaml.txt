@@ -1,0 +1,90 @@
+What a merge makes of three texts, by the tables of the language. A person
+reads and writes these; tests/whole.rs says how.
+
+=== Both add a key, with what is above and in it
+--- before
+jobs:
+  near:
+    runs: here
+--- one
+jobs:
+  near:
+    runs: here
+  # Each night.
+  ship:
+    runs: there
+    steps: [1, 2]
+--- other
+jobs:
+  near:
+    runs: here
+  tide:
+    runs: at sea
+--- result: List
+jobs:
+  near:
+    runs: here
+  # Each night.
+  ship:
+    runs: there
+    steps: [1, 2]
+  tide:
+    runs: at sea
+
+=== Steps have an order
+--- before
+steps:
+  - near
+--- one
+steps:
+  - near
+  - ship
+--- other
+steps:
+  - near
+  - tide
+--- result: open
+steps:
+  - near
+
+=== A name for a value comes before its use
+--- before
+near: &near
+  speed: 1
+--- one
+near: &near
+  speed: 1
+ship: *near
+--- other
+near: &near
+  speed: 1
+tide: 2
+--- result: open
+near: &near
+  speed: 1
+
+=== A key in quotes is the same key
+--- before
+near: 1
+--- one
+near: 1
+ship: 2
+--- other
+near: 1
+"ship": 3
+--- result: open
+near: 1
+
+=== Two keys with the same value
+--- before
+near: on
+--- one
+near: on
+ship: off
+--- other
+near: on
+tide: off
+--- result: List
+near: on
+ship: off
+tide: off

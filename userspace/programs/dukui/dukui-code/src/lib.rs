@@ -24,6 +24,11 @@
 //! # Ok::<(), dukui::document::EditError>(())
 //! ```
 //!
+//! A text that nobody edits needs none: [`colors`] is a task that ends with
+//! the colors of all of it. What a merge has to know of code comes so too:
+//! [`structure`] and [`names`] are of one text, and [`merged`] brings three
+//! together.
+//!
 //! A text stays plain where there is no coded, as on another system than
 //! Dukovo, and [`Highlighter::state`] says why. A parser that ends takes
 //! nothing of the app's with it: the texts are sent to another. Code that
@@ -32,12 +37,14 @@
 #![forbid(unsafe_code)]
 
 mod moves;
+mod once;
 mod reading;
 #[cfg_attr(
     not(any(target_os = "linux", target_os = "radix")),
     expect(dead_code, reason = "no parser says anything there")
 )]
 mod text;
+mod whole;
 
 #[cfg(any(target_os = "linux", target_os = "radix"))]
 mod link;
@@ -51,10 +58,19 @@ use std::ops::Range;
 #[cfg(feature = "testing")]
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+#[cfg(feature = "testing")]
+use std::time::Duration;
 
+#[cfg(feature = "testing")]
+use dukui::Decorations;
 use dukui::TextDocument;
+#[cfg(feature = "testing")]
+use dukui::merging::{Merge, Names, Rules, Structure};
+use dukui_code_protocol::{Answer, Question};
 pub use dukui_code_protocol::{Around, Language, Span, Token};
+pub use once::colors;
 pub use reading::CodeColors;
+pub use whole::{merged, names, structure};
 
 use crate::link::Link;
 use crate::text::Text;
@@ -100,16 +116,54 @@ pub struct Service(Arc<Link>);
 
 #[cfg(feature = "testing")]
 impl Service {
-    /// The coded that listens at `socket`, for a test.
+    /// The coded that listens at `socket`, for a test. A parser stays for half
+    /// a second when no text needs it.
     #[must_use]
     pub fn at(socket: &Path) -> Service {
-        Service(Link::to(socket))
+        Service(Link::to(socket, Duration::from_millis(500)))
     }
 
     /// As [`Highlighter::new`], with a parser from there.
     #[must_use]
     pub fn highlighter(&self, language: Language, document: &TextDocument) -> Highlighter {
         Highlighter::with(Arc::clone(&self.0), language, document)
+    }
+
+    /// As [`colors()`], with a parser from there.
+    pub fn colors(
+        &self,
+        name: &str,
+        document: &TextDocument,
+    ) -> impl Future<Output = Decorations> + Send + use<> {
+        once::Once::new(|| Arc::clone(&self.0), name, document)
+    }
+
+    /// As [`structure()`], with a parser from there.
+    pub fn structure(
+        &self,
+        name: &str,
+        document: &TextDocument,
+    ) -> impl Future<Output = Structure> + Send + use<> {
+        whole::structure_by(&self.0, name, document)
+    }
+
+    /// As [`names()`], with a parser from there.
+    pub fn names(
+        &self,
+        name: &str,
+        document: &TextDocument,
+    ) -> impl Future<Output = Names> + Send + use<> {
+        whole::names_by(&self.0, name, document)
+    }
+
+    /// As [`merged()`], with a parser from there.
+    pub fn merged(
+        &self,
+        name: &str,
+        texts: [&[u8]; 3],
+        rules: &Rules,
+    ) -> impl Future<Output = Merge> + Send + use<> {
+        whole::merged_by(Arc::clone(&self.0), name, texts, *rules)
     }
 }
 
@@ -171,6 +225,14 @@ impl Highlighter {
         spans
     }
 
+    /// What `part` of the text is made of, once that is known for good.
+    /// Nothing else is asked of the same text beside it.
+    fn part(&self, part: Range<usize>) -> Option<Vec<Span>> {
+        let (spans, is_called) = locked(&self.text).part(part);
+        self.call(is_called);
+        spans
+    }
+
     /// What can be folded, in the order of where it starts, each from its
     /// first byte to its last. It is asked for again once nobody has typed
     /// for a moment.
@@ -189,6 +251,13 @@ impl Highlighter {
         let (around, is_called) = locked(&self.text).around(range);
         self.call(is_called);
         around
+    }
+
+    /// The answer to `question` about the text as it is, once.
+    fn ask(&self, question: Question) -> Option<Answer> {
+        let (answer, is_called) = locked(&self.text).ask(question);
+        self.call(is_called);
+        answer
     }
 
     /// Whether the text has its colors, and why not.

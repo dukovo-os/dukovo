@@ -8,6 +8,8 @@
 #[cfg(feature = "testing")]
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+#[cfg(feature = "testing")]
+use std::time::Duration;
 
 use crate::text::Text;
 use crate::{Plain, locked};
@@ -21,7 +23,7 @@ impl Link {
     }
 
     #[cfg(feature = "testing")]
-    pub(crate) fn to(_socket: &Path) -> Arc<Link> {
+    pub(crate) fn to(_socket: &Path, _kept: Duration) -> Arc<Link> {
         Link::of_app()
     }
 

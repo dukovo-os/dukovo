@@ -1,0 +1,249 @@
+What a merge makes of three texts, by the tables of the language. A person
+reads and writes these; tests/whole.rs says how.
+
+=== Both add a dependency
+--- before
+[dependencies]
+fontdb = "0.20"
+--- one
+[dependencies]
+fontdb = "0.20"
+# Reads the charts.
+harbor = { version = "1", features = ["tide"] }
+--- other
+[dependencies]
+fontdb = "0.20"
+regex = "1.11" # Of names.
+--- result: List
+[dependencies]
+fontdb = "0.20"
+# Reads the charts.
+harbor = { version = "1", features = ["tide"] }
+regex = "1.11" # Of names.
+
+=== A table in order stays in order
+--- before
+[dependencies]
+anyhow = "1"
+fontdb = "0.20"
+toml = "0.9"
+--- one
+[dependencies]
+anyhow = "1"
+fontdb = "0.20"
+regex = "1.11"
+toml = "0.9"
+--- other
+[dependencies]
+anyhow = "1"
+fontdb = "0.20"
+harbor = "1"
+toml = "0.9"
+--- result: List
+[dependencies]
+anyhow = "1"
+fontdb = "0.20"
+harbor = "1"
+regex = "1.11"
+toml = "0.9"
+
+=== One key with two values is for the person
+--- before
+[dependencies]
+fontdb = "0.20"
+--- one
+[dependencies]
+fontdb = "0.20"
+# The one that reads charts.
+harbor = "1"
+--- other
+[dependencies]
+fontdb = "0.20"
+harbor = "2"
+--- result: open
+[dependencies]
+fontdb = "0.20"
+
+=== The members of a workspace are a set
+--- before
+[workspace]
+members = [
+    "near",
+]
+--- one
+[workspace]
+members = [
+    "near",
+    "ship",
+]
+--- other
+[workspace]
+members = [
+    "near",
+    "tide",
+]
+--- result: List
+[workspace]
+members = [
+    "near",
+    "ship",
+    "tide",
+]
+
+=== What a feature turns on is one too
+--- before
+[features]
+default = [
+    "near",
+]
+--- one
+[features]
+default = [
+    "near",
+    "ship",
+]
+--- other
+[features]
+default = [
+    "near",
+    "tide",
+]
+--- result: List
+[features]
+default = [
+    "near",
+    "ship",
+    "tide",
+]
+
+=== Any other array has an order
+--- before
+[build]
+steps = [
+    "near",
+]
+--- one
+[build]
+steps = [
+    "near",
+    "ship",
+]
+--- other
+[build]
+steps = [
+    "near",
+    "tide",
+]
+--- result: open
+[build]
+steps = [
+    "near",
+]
+
+=== A key in quotes is the same key
+--- before
+[dependencies]
+fontdb = "0.20"
+--- one
+[dependencies]
+fontdb = "0.20"
+harbor = "1"
+--- other
+[dependencies]
+fontdb = "0.20"
+"harbor" = "2"
+--- result: open
+[dependencies]
+fontdb = "0.20"
+
+=== A dotted key is a part of the table with its name
+--- before
+[dependencies]
+fontdb = "0.20"
+--- one
+[dependencies]
+fontdb = "0.20"
+harbor.version = "1"
+--- other
+[dependencies]
+fontdb = "0.20"
+harbor = { path = "../harbor" }
+--- result: open
+[dependencies]
+fontdb = "0.20"
+
+=== Two dotted keys of one table
+--- before
+[dependencies]
+fontdb = "0.20"
+--- one
+[dependencies]
+fontdb = "0.20"
+harbor.version = "1"
+--- other
+[dependencies]
+fontdb = "0.20"
+harbor.features = ["tide"]
+--- result: List
+[dependencies]
+fontdb = "0.20"
+harbor.features = ["tide"]
+harbor.version = "1"
+
+=== Two programs of a package
+--- before
+[package]
+name = "near"
+--- one
+[package]
+name = "near"
+
+[[bin]]
+name = "ship"
+--- other
+[package]
+name = "near"
+
+[[bin]]
+name = "tide"
+--- result: open
+[package]
+name = "near"
+
+=== Two keys with the same value
+--- before
+[lib]
+test = false
+--- one
+[lib]
+test = false
+bench = true
+--- other
+[lib]
+test = false
+doctest = true
+--- result: List
+[lib]
+test = false
+bench = true
+doctest = true
+
+=== A key that is there twice by itself is an error that stays one
+--- before
+[lib]
+test = false
+--- one
+[lib]
+test = false
+bench = true
+bench = false
+--- other
+[lib]
+test = false
+doctest = true
+--- result: List
+[lib]
+test = false
+bench = true
+bench = false
+doctest = true

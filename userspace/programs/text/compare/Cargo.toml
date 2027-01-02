@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "text-compare"
+description = "Two versions of a text compared by lines and words, and three merged by rules"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Names equal lines by numbers, and finds the changes of texts whose lines
+# repeat too often for the histogram, in bounded time. Its printer of patches
+# stays out.
+imara-diff = { version = "0.2", default-features = false }
+# The key of a place of a merge, the same in every version of Dukovo.
+sha2 = { version = "0.10.9", default-features = false }
+# Where words end, in every script.
+unicode-segmentation = "1.13"
+
+[lints]
+workspace = true

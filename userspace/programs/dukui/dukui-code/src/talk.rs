@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use dukui::TextDocument;
 use dukui_code_protocol::frame::{FRAME_MAX, Reader, put};
-use dukui_code_protocol::{FromParser, Malformed, NoColors, Replace, ToParser};
+use dukui_code_protocol::{FromParser, Malformed, NoColors, Question, Replace, ToParser};
 use sysapi::memory::MemoryFile;
 use sysapi::net::{receive_with_fds, send_once_with_fds};
 
@@ -55,8 +55,11 @@ struct Told {
     around: u64,
     /// The state whose folds were asked for.
     folds: Option<u64>,
-    /// What it has not answered yet: the colors, the folds, what is around.
-    awaited: [bool; 3],
+    /// What was asked of the whole text last, and in which state.
+    question: Option<(u64, Question)>,
+    /// What it has not answered yet: the colors, the folds, what is around,
+    /// what was asked of the whole.
+    awaited: [bool; 4],
     /// Since when it has something to answer.
     asked: Instant,
 }
@@ -64,6 +67,7 @@ struct Told {
 const COLORS: usize = 0;
 const FOLDS: usize = 1;
 const AROUND: usize = 2;
+const WHOLE: usize = 3;
 
 impl Told {
     fn asks(&mut self, what: usize) {
@@ -85,6 +89,7 @@ struct Owed {
     colors: u64,
     folds: u64,
     around: u64,
+    answers: u64,
     refusals: u64,
     /// How often it said that it works, and since when it runs.
     worked: u64,
@@ -100,7 +105,15 @@ const WORKS_MORE: u64 = 2;
 
 impl Owed {
     fn new() -> Owed {
-        Owed { colors: 0, folds: 0, around: 0, refusals: 0, worked: 0, since: Instant::now() }
+        Owed {
+            colors: 0,
+            folds: 0,
+            around: 0,
+            answers: 0,
+            refusals: 0,
+            worked: 0,
+            since: Instant::now(),
+        }
     }
 
     /// Takes off what `said` is.
@@ -109,6 +122,7 @@ impl Owed {
             FromParser::Colored { .. } => &mut self.colors,
             FromParser::Folds { .. } => &mut self.folds,
             FromParser::Around { .. } => &mut self.around,
+            FromParser::Answered { .. } => &mut self.answers,
             FromParser::Refused { .. } => &mut self.refusals,
             FromParser::Working => {
                 self.worked += 1;
@@ -223,6 +237,13 @@ impl Talk {
             self.owed.around += 1;
             asks.push(ToParser::Around { document, range });
         }
+        let question = text.question.map(|question| (told.step, question));
+        if let Some((_, asked)) = question.filter(|_| told.question != question) {
+            told.question = question;
+            told.asks(WHOLE);
+            self.owed.answers += 1;
+            asks.push(ToParser::Ask { document, question: asked });
+        }
         let mut next = None;
         if text.wants_folds && told.folds != Some(told.step) {
             let rests = text.changed + REST;
@@ -278,7 +299,8 @@ impl Talk {
             shown: 0,
             around: 0,
             folds: None,
-            awaited: [false; 3],
+            question: None,
+            awaited: [false; 4],
             asked: Instant::now(),
         };
         self.told.insert(document, told);
@@ -356,6 +378,7 @@ fn take(told: &mut BTreeMap<u32, Told>, texts: &Texts, said: FromParser) -> Resu
     let (FromParser::Colored { document, .. }
     | FromParser::Folds { document, .. }
     | FromParser::Around { document, .. }
+    | FromParser::Answered { document, .. }
     | FromParser::Refused { document, .. }) = said
     else {
         return Ok(());
@@ -384,6 +407,12 @@ fn take(told: &mut BTreeMap<u32, Told>, texts: &Texts, said: FromParser) -> Resu
             let brackets = around.brackets.iter().flat_map(|(open, close)| [open, close]);
             hold(&whole, around.node.iter().chain(brackets))?;
             tell(text, |text| text.surround(revision, &range, around));
+        }
+        FromParser::Answered { revision, answer, .. } => {
+            its.awaited[WHOLE] &= revision != its.step;
+            let Some(whole) = known(text, its, revision) else { return Ok(()) };
+            hold(&whole, answer.places())?;
+            tell(text, |text| text.tell_answer(revision, answer));
         }
         FromParser::Refused { why, .. } => {
             told.remove(&document);
@@ -446,14 +475,15 @@ fn file_of(text: &TextDocument) -> io::Result<File> {
     Ok(File::from(MemoryFile::sealed_with(text.chunks().map(str::as_bytes))?))
 }
 
-fn earlier(one: Option<Instant>, other: Option<Instant>) -> Option<Instant> {
+/// The one of two times that comes first.
+pub(crate) fn earlier(one: Option<Instant>, other: Option<Instant>) -> Option<Instant> {
     one.into_iter().chain(other).min()
 }
 
 #[cfg(test)]
 mod tests {
     use dukui::Edit;
-    use dukui_code_protocol::{Language, Span, Token};
+    use dukui_code_protocol::{Answer, Language, Names, Span, Token};
 
     use super::*;
     use crate::State;
@@ -500,6 +530,7 @@ mod tests {
                         ToParser::Show { range, .. } => format!("show {range:?}"),
                         ToParser::Folds { .. } => "folds".to_owned(),
                         ToParser::Around { range, .. } => format!("around {range:?}"),
+                        ToParser::Ask { question, .. } => format!("ask {question:?}"),
                         ToParser::Close { .. } => "close".to_owned(),
                     });
                 }
@@ -543,6 +574,31 @@ mod tests {
         assert_eq!(shown.told(), ["open 6", "folds"], "nobody has looked at it yet");
         shown.texts.clear();
         assert_eq!(shown.told(), ["close"]);
+    }
+
+    #[test]
+    fn a_question_is_asked_once_of_each_state_and_its_answer_is_of_that_text() {
+        let mut shown = Shown::new("[1]");
+        shown.told();
+        let ask = |shown: &Shown| locked(&shown.texts[&1]).ask(Question::Errors).0;
+        assert_eq!(ask(&shown), None);
+        assert_eq!(shown.told(), ["ask Errors"]);
+        assert_eq!(shown.told(), [""; 0]);
+        let answered = |revision, answer| FromParser::Answered { document: 1, revision, answer };
+        shown.edit(0..1, "");
+        assert_eq!(shown.told(), ["edit 2", "ask Errors"]);
+        shown.say(&answered(1, Answer::Errors(Some(0)))).unwrap();
+        assert_eq!(ask(&shown), None, "it was of the text before");
+        shown.say(&answered(2, Answer::Errors(Some(1)))).unwrap();
+        assert_eq!(ask(&shown), Some(Answer::Errors(Some(1))));
+        assert!(shown.say(&answered(2, Answer::Errors(None))).is_err(), "nobody asked");
+
+        let mut shown = Shown::new("é1");
+        locked(&shown.texts[&1]).ask(Question::Names);
+        shown.told();
+        let names = Names { defined: Vec::new(), used: vec![0..1, 1..2] };
+        let why = shown.say(&answered(1, Answer::Names(Some(names)))).unwrap_err();
+        assert_eq!(why.kind(), ErrorKind::InvalidData, "a name begins within a letter");
     }
 
     #[test]

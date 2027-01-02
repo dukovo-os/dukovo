@@ -1,0 +1,156 @@
+errors: 0
+
+lists:
+  line 10, in any order with ,
+    "kind"
+    "name"
+    "value"
+    "installed"
+  line 16, in any order with ,
+    "kind"
+    "name"
+    "value"
+  line 21, in any order with ,
+    "kind"
+    "name"
+    "value"
+  line 9, in order with ,
+    {
+    {
+    {
+  line 3, in any order with ,
+    "number"
+    "started"
+    "slot"
+    "stage"
+    "outcome"
+    "items"
+  line 30, in any order with ,
+    "level"
+    "from"
+    "name"
+    "text"
+  line 36, in any order with ,
+    "level"
+    "from"
+    "name"
+    "text"
+  line 42, in any order with ,
+    "level"
+    "from"
+    "name"
+    "text"
+  line 48, in any order with ,
+    "level"
+    "from"
+    "name"
+    "text"
+  line 54, in any order with ,
+    "level"
+    "from"
+    "name"
+    "text"
+  line 60, in any order with ,
+    "level"
+    "from"
+    "name"
+    "text"
+  line 66, in any order with ,
+    "level"
+    "from"
+    "name"
+    "text"
+  line 29, in order with ,
+    {
+    {
+    {
+    {
+    {
+    {
+    {
+  line 74, in order with ,
+    "logd"
+    "authd"
+    "consoled"
+    "netd"
+    "sshd"
+  line 82, in any order with ,
+    "path"
+    "percent"
+  line 86, in any order with ,
+    "path"
+    "percent"
+  line 90, in any order with ,
+    "path"
+    "percent"
+  line 81, in order with ,
+    {
+    {
+    {
+  line 2, in any order with ,
+    "start"
+    "changed"
+    "log"
+    "failed"
+    "essential"
+    "full"
+
+defines:
+  2: start
+  3: number of start
+  4: started of start
+  5: slot of start
+  6: stage of start
+  7: outcome of start
+  8: items of start
+  10: kind (more than once)
+  11: name (more than once)
+  12: value (more than once)
+  13: installed (more than once)
+  16: kind (more than once)
+  17: name (more than once)
+  18: value (more than once)
+  21: kind (more than once)
+  22: name (more than once)
+  23: value (more than once)
+  27: changed
+  28: log
+  30: level (more than once)
+  31: from (more than once)
+  32: name (more than once)
+  33: text (more than once)
+  36: level (more than once)
+  37: from (more than once)
+  38: name (more than once)
+  39: text (more than once)
+  42: level (more than once)
+  43: from (more than once)
+  44: name (more than once)
+  45: text (more than once)
+  48: level (more than once)
+  49: from (more than once)
+  50: name (more than once)
+  51: text (more than once)
+  54: level (more than once)
+  55: from (more than once)
+  56: name (more than once)
+  57: text (more than once)
+  60: level (more than once)
+  61: from (more than once)
+  62: name (more than once)
+  63: text (more than once)
+  66: level (more than once)
+  67: from (more than once)
+  68: name (more than once)
+  69: text (more than once)
+  72: failed
+  73: essential
+  80: full
+  82: path (more than once)
+  83: percent (more than once)
+  86: path (more than once)
+  87: percent (more than once)
+  90: path (more than once)
+  91: percent (more than once)
+
+uses:

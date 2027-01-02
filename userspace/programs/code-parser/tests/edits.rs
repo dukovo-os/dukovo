@@ -121,6 +121,26 @@ fn edits_that_come_while_a_text_is_read_are_not_lost() {
     }
 }
 
+/// Holds the names, the lists and the errors of `document` to its `text`.
+fn hold_what_a_merge_asks(document: &Document, text: &str) {
+    if let Ok(names) = document.names(&mut || false) {
+        let defined = names.defined.into_iter().flat_map(|name| [Some(name.at), name.within]);
+        assert!(defined.flatten().chain(names.used).all(|range| text.get(range).is_some()));
+    }
+    let Ok(structure) = document.structure(&mut || false) else { return };
+    assert_eq!(document.errors(&mut || false), Ok(structure.errors), "{text}");
+    for list in structure.lists {
+        let mut end = 0;
+        for item in list.items {
+            let (range, key) = (item.range, item.key);
+            assert!(end <= range.start && !range.is_empty(), "{range:?} after {end}");
+            assert!(range.start <= key.start && key.end <= range.end, "{key:?} in {range:?}");
+            assert!(text.get(range.clone()).is_some() && text.get(key).is_some());
+            end = range.end;
+        }
+    }
+}
+
 #[test]
 fn what_is_told_of_any_text_is_within_it_and_in_order() {
     let queries = Queries::default();
@@ -151,6 +171,7 @@ fn what_is_told_of_any_text_is_within_it_and_in_order() {
                 let brackets = around.brackets.into_iter().flat_map(|(open, close)| [open, close]);
                 assert!(brackets.chain(around.node).all(|range| text.get(range).is_some()));
             }
+            hold_what_a_merge_asks(&document, text);
         }
     }
 }

@@ -18,15 +18,18 @@ use std::cmp::Reverse;
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
-use dukui_code_protocol::{Around, Language, Malformed, Replace, Span};
+use dukui_code_protocol::{Around, Language, Malformed, Names, Replace, Span, Structure};
 use tree_sitter::{InputEdit, ParseOptions, Parser, Tree};
 
 use crate::around::around;
 use crate::colors::{By, colors, go_on};
 use crate::folds::folds;
 use crate::island::Island;
+use crate::names::names;
+use crate::structure::{errors, structure};
 use crate::syntax::{Queries, Syntax};
 use crate::text::Text;
+use crate::walk::Untold;
 
 /// How long one parse may work in all. The largest text that an honest app
 /// sends takes a few seconds on a slow computer.
@@ -267,6 +270,39 @@ impl Document {
             (Some(syntax), Some(tree)) => folds(&self.text, tree, syntax, stops),
             _ => Some(Vec::new()),
         }
+    }
+
+    /// The lists of the text, and how many errors it has. The text is read.
+    ///
+    /// # Errors
+    ///
+    /// [`Untold`], when `stops` says to stop or there is no answer.
+    pub fn structure(&self, stops: &mut dyn FnMut() -> bool) -> Result<Structure, Untold> {
+        let (syntax, tree) = self.whole()?;
+        structure(&self.text, tree, syntax, stops)
+    }
+
+    /// The names of the text, which is read.
+    ///
+    /// # Errors
+    ///
+    /// As [`Document::structure`].
+    pub fn names(&self, stops: &mut dyn FnMut() -> bool) -> Result<Names, Untold> {
+        let (syntax, tree) = self.whole()?;
+        names(&self.text, tree, syntax, stops)
+    }
+
+    /// How many errors the text has, which is read.
+    ///
+    /// # Errors
+    ///
+    /// As [`Document::structure`].
+    pub fn errors(&self, stops: &mut dyn FnMut() -> bool) -> Result<usize, Untold> {
+        errors(self.whole()?.1, stops)
+    }
+
+    fn whole(&self) -> Result<(Syntax, &Tree), Untold> {
+        self.syntax.zip(self.tree.as_ref()).ok_or(Untold::TooMuch)
     }
 
     /// What is around `range`.

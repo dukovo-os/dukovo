@@ -1,0 +1,36 @@
+What a merge makes of three texts, by the tables of the language. A person
+reads and writes these; tests/whole.rs says how.
+
+=== The first pattern that fits counts
+--- before
+case $1 in
+near) near ;;
+esac
+--- one
+case $1 in
+near) near ;;
+ship) ship ;;
+esac
+--- other
+case $1 in
+near) near ;;
+*) tide ;;
+esac
+--- result: open
+case $1 in
+near) near ;;
+esac
+
+=== Different lines that read together
+--- before
+near
+ship
+--- one
+near -a
+ship
+--- other
+near
+ship -b
+--- result: Neighbors
+near -a
+ship -b

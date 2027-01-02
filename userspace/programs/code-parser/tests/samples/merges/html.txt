@@ -1,0 +1,22 @@
+What a merge makes of three texts, by the tables of the language. A person
+reads and writes these; tests/whole.rs says how.
+
+=== A page shows its parts in their order
+--- before
+<ul>
+<li>near</li>
+</ul>
+--- one
+<ul>
+<li>near</li>
+<li>ship</li>
+</ul>
+--- other
+<ul>
+<li>near</li>
+<li>tide</li>
+</ul>
+--- result: open
+<ul>
+<li>near</li>
+</ul>

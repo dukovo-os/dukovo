@@ -7,8 +7,9 @@
 //!
 //! The input is a byte for the language and the text, and after each byte
 //! 0xff, which no text has, an edit: where in two bytes, how much goes in
-//! one, and what comes there. Whatever they are, each color, fold and bracket
-//! lies in the text, in order and on characters' bounds.
+//! one, and what comes there. Whatever they are, each color, fold, bracket,
+//! name and item of a list lies in the text, in order and on characters'
+//! bounds.
 //! `code-parser/tests/edits.rs` holds the trees to those of a new reading.
 
 #![forbid(unsafe_code)]
@@ -61,6 +62,29 @@ fn look(document: &mut Document, text: &str, at: usize) {
     let brackets = around.brackets.into_iter().flat_map(|(open, close)| [open, close]);
     for place in folds.into_iter().chain(around.node).chain(brackets) {
         assert!(text.get(place).is_some());
+    }
+    look_at_the_whole(document, text);
+}
+
+/// Looks at what a merge asks about a text. It may be too much to tell.
+fn look_at_the_whole(document: &Document, text: &str) {
+    if let Ok(names) = document.names(&mut || false) {
+        let defined = names.defined.into_iter().flat_map(|name| [Some(name.at), name.within]);
+        for place in defined.flatten().chain(names.used) {
+            assert!(text.get(place).is_some());
+        }
+    }
+    let errors = document.errors(&mut || false);
+    let Ok(structure) = document.structure(&mut || false) else { return };
+    assert!(errors.is_ok_and(|errors| errors == structure.errors));
+    for list in structure.lists {
+        let mut end = 0;
+        for item in list.items {
+            assert!(end <= item.range.start && !item.range.is_empty());
+            assert!(item.range.start <= item.key.start && item.key.end <= item.range.end);
+            assert!(text.get(item.range.clone()).is_some() && text.get(item.key).is_some());
+            end = item.range.end;
+        }
     }
 }
 
