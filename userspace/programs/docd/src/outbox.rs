@@ -111,10 +111,13 @@ impl Outbox {
         true
     }
 
-    /// Has the writer end once all that waits is written.
-    pub fn finish(&self) {
-        self.waiting().finished = true;
+    /// Has the writer end once all that waits is written. Says whether
+    /// anything does.
+    pub fn finish(&self) -> bool {
+        let mut waiting = self.waiting();
+        waiting.finished = true;
         self.changed.notify_all();
+        !waiting.closed && waiting.bytes > 0
     }
 
     /// Has it end now.

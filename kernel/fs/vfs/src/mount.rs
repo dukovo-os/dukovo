@@ -1689,13 +1689,30 @@ impl Vfs {
     }
 
     /// Lists the directory at `at` from `cursor`, which `who` must be able
-    /// to read.
-    pub fn list(&self, who: &Who, at: &Location, cursor: u64, f: ListFn<'_>) -> Result<()> {
+    /// to read, up to `end`, where [`Vfs::list_end`] said that it ends when
+    /// the listing began.
+    pub fn list(
+        &self,
+        who: &Who,
+        at: &Location,
+        cursor: u64,
+        end: u64,
+        f: ListFn<'_>,
+    ) -> Result<()> {
         if let Some(below) = crate::view::under(&at.mount, &at.node) {
-            return crate::view::list_over(who, at, &below, cursor, f);
+            return crate::view::list_over(who, at, &below, (cursor, end), f);
         }
         who.check(&*at.node, want::READ)?;
-        at.node.list(cursor, f)
+        at.node.list(cursor, &mut |after, name, kind| after <= end && f(after, name, kind))
+    }
+
+    /// Where a listing of the directory at `at` that begins now ends: the
+    /// names added to it later are not in it.
+    pub fn list_end(&self, at: &Location) -> Result<u64> {
+        match crate::view::under(&at.mount, &at.node) {
+            Some(below) => below.node.list_end(),
+            None => at.node.list_end(),
+        }
     }
 
     /// Mounts `fs` on the directory `path` beneath `base`.

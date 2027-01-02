@@ -1,0 +1,49 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+A group that no line of /etc/group names is no error, as an account that
+/etc/passwd does not name is none: getgrgid_r() and getgrnam_r() return 0
+with a null result, and getgrgid() and getgrnam() leave errno as it was,
+as POSIX says. They failed with ESRCH, which a program that asks whether
+there is such a group takes for groups that cannot be read.
+
+--- a/options/posix/generic/grp.cpp
++++ b/options/posix/generic/grp.cpp
+@@ -223,7 +223,8 @@
+ 	});
+ 
+ 	if (err) {
+-		errno = err;
++		if (err != ESRCH)
++			errno = err;
+ 		return nullptr;
+ 	}
+ 
+@@ -237,7 +238,7 @@
+ 	});
+ 
+ 	if (err) {
+-		return err;
++		return err == ESRCH ? 0 : err;
+ 	}
+ 
+ 	err = copy_to_buffer(grp, buffer, size);
+@@ -257,7 +258,8 @@
+ 	});
+ 
+ 	if (err) {
+-		errno = err;
++		if (err != ESRCH)
++			errno = err;
+ 		return nullptr;
+ 	}
+ 
+@@ -272,7 +274,7 @@
+ 	});
+ 
+ 	if (err) {
+-		return err;
++		return err == ESRCH ? 0 : err;
+ 	}
+ 
+ 	err = copy_to_buffer(grp, buffer, size);

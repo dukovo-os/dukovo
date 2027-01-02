@@ -270,6 +270,7 @@ impl TestApp {
     /// starts at the first call that needs it running.
     #[must_use]
     pub fn new(app: App) -> TestApp {
+        crate::file::service::leave_the_persons_alone();
         let clock = Rc::new(Cell::new(fixed_clock()));
         TestApp {
             waiting: Some(app),

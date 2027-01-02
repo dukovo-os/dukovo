@@ -494,6 +494,19 @@ pub fn set_policy(policy: Policy) -> io::Result<()> {
     Ok(())
 }
 
+/// The calling thread's policy, as sched_getscheduler(2) gives it: `None`
+/// for one that is not fair.
+#[must_use]
+pub fn policy() -> Option<Policy> {
+    // SAFETY: sched_getscheduler takes a number; 0 is the calling thread.
+    match unsafe { libc::sched_getscheduler(0) } {
+        libc::SCHED_OTHER => Some(Policy::Other),
+        libc::SCHED_BATCH => Some(Policy::Batch),
+        libc::SCHED_IDLE => Some(Policy::Idle),
+        _ => None,
+    }
+}
+
 // mlibc exports these (its patch 0043), but the libc crate's Radix module
 // does not declare them.
 #[cfg(target_os = "radix")]
@@ -852,8 +865,9 @@ pub fn fault() -> ! {
 mod tests {
     use super::{
         CPU_SET_BITS, Policy, UsageOf, Who, allowed_cpus, current_umask, end_after, euid, fork,
-        kill, limit, priority, set_allowed_cpus, set_env, set_limit, set_policy, set_priority,
-        set_thread_name, thread_count, thread_name, try_wait, uid, usage, wait_with, with_umask,
+        kill, limit, policy, priority, set_allowed_cpus, set_env, set_limit, set_policy,
+        set_priority, set_thread_name, thread_count, thread_name, try_wait, uid, usage, wait_with,
+        with_umask,
     };
     use std::ffi::OsStr;
     use std::os::unix::process::ExitStatusExt;
@@ -893,22 +907,16 @@ mod tests {
         assert_eq!(ended.status.signal(), Some(libc::SIGPROF));
     }
 
-    /// The calling thread's policy, as sched_getscheduler(2) gives it.
-    fn policy_now() -> libc::c_int {
-        // SAFETY: sched_getscheduler takes a number; 0 is the calling thread.
-        unsafe { libc::sched_getscheduler(0) }
-    }
-
     #[test]
     fn a_thread_s_policy_is_its_own_and_its_new_threads() {
         let made = std::thread::spawn(|| {
             set_policy(Policy::Idle).unwrap();
-            let own = policy_now();
-            let child = std::thread::spawn(policy_now).join().unwrap();
+            let own = policy();
+            let child = std::thread::spawn(policy).join().unwrap();
             (own, child)
         });
-        assert_eq!(made.join().unwrap(), (libc::SCHED_IDLE, libc::SCHED_IDLE));
-        assert_eq!(policy_now(), libc::SCHED_OTHER, "only the thread that asked moved");
+        assert_eq!(made.join().unwrap(), (Some(Policy::Idle), Some(Policy::Idle)));
+        assert_eq!(policy(), Some(Policy::Other), "only the thread that asked moved");
     }
 
     #[test]
@@ -1016,6 +1024,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "it reads what Linux says in /proc")]
     fn the_ids_are_the_c_library_s() {
         let status = std::fs::read_to_string("/proc/self/status").unwrap();
         let line = status.lines().find(|line| line.starts_with("Uid:")).unwrap();

@@ -106,12 +106,12 @@ size as a disk until the next boot.
 
 # HEALTH AND TESTS OF DISKS
 
-_/kernel/raid/_*n*_/health/*id*_ has a file for each physical disk, in a
+_/kernel/raid/_*n*/health/*id* has a file for each physical disk, in a
 volume or not, where _id_ is the disk's device ID in _disks_. Reading it
 asks the disk, through the controller, for its SMART data or log pages,
 and gives the record that *diskhealth*(8) reads. Only root may read it.
 Opening it fails with *ENOTSUP* when the disk keeps no record, as QEMU's
-disks do not. _/kernel/raid/_*n*_/test/*id*_ gives how the tests that the
+disks do not. _/kernel/raid/_*n*/test/*id* gives how the tests that the
 disk runs of itself go, in the same way (ADR 0671).
 
 # EVENTS

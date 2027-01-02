@@ -958,6 +958,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "Dukovo's loopback network has one address")]
     fn a_crowd_from_many_addresses_holds_512_places_at_most_and_leaves_the_console_answering() {
         // The crowd and admind's side of it take about 1,200 descriptors,
         // more than some systems let a process have unless it asks.

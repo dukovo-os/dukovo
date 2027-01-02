@@ -37,11 +37,11 @@ use radix_vfs::{In, KArc, Out, mem};
 
 use super::flight::{self, Queue};
 use super::{Name, Peer, Received};
+use crate::fs::patience::Patience;
 use crate::fs::pipe::{self, Files};
 use crate::sched::{self, wait};
 use crate::user::Fifo;
 use crate::user::posix::poll::{self, Polled};
-use crate::user::posix::signal::{Restart, interrupted};
 
 /// What the pollers of every datagram socket count themselves in for
 /// room in its peer's inbox: the peer can change while a poll lasts,
@@ -252,27 +252,27 @@ impl Inbox {
     }
 
     /// Waits until a datagram of `len` bytes would go in, or would fail at
-    /// once.
-    fn wait_room(&self, len: usize) -> Result<(), Status> {
-        wait::wait_until(self.key(), "datagram send", || {
+    /// once; fails with would_block once `patience` ends.
+    fn wait_room(&self, len: usize, patience: Patience) -> Result<(), Status> {
+        patience.wait(self.key(), "datagram send", || {
             !self.full(len)
                 || self.closed.load(Ordering::Acquire)
                 || self.shut_read.load(Ordering::Acquire)
                 || sched::interrupted()
-        });
+        })?;
         if sched::interrupted() {
-            return Err(interrupted(Restart::Always));
+            return Err(patience.interrupted());
         }
         Ok(())
     }
 
-    /// Takes the next datagram into `out`, waiting for one unless
-    /// `non_blocking`, with the files that came with it: what `out` has no
+    /// Takes the next datagram into `out`, waiting for one as `patience`
+    /// says, with the files that came with it: what `out` has no
     /// room for is lost. With `peek` it stays, and copies of its files
     /// come. Once its socket was shut for reading, a receive that would
     /// wait returns nothing at once, from no one, and one that may not
     /// wait fails with would_block, as on Linux.
-    fn take(&self, out: &mut dyn Out, non_blocking: bool, peek: bool) -> Result<Received, Status> {
+    fn take(&self, out: &mut dyn Out, patience: Patience, peek: bool) -> Result<Received, Status> {
         loop {
             {
                 let mut queue = self.queue.lock();
@@ -311,20 +311,17 @@ impl Inbox {
                     }
                     return received;
                 }
-                if self.shut_read.load(Ordering::Acquire) && !non_blocking {
+                if self.shut_read.load(Ordering::Acquire) && patience.waits() {
                     return Ok(Received::NOTHING);
                 }
             }
-            if non_blocking {
-                return Err(Kernel::WouldBlock.status(0));
-            }
-            wait::wait_until(self.key(), "datagram receive", || {
+            patience.wait(self.key(), "datagram receive", || {
                 self.count.load(Ordering::Acquire) > 0
                     || self.shut_read.load(Ordering::Acquire)
                     || sched::interrupted()
-            });
+            })?;
             if sched::interrupted() && self.count.load(Ordering::Acquire) == 0 {
-                return Err(interrupted(Restart::Always));
+                return Err(patience.interrupted());
             }
         }
     }
@@ -501,8 +498,8 @@ impl Datagram {
     }
 
     /// Sends `data`, with `files`, as one datagram to the socket it is
-    /// connected to, from it as `from` for `sender`, waiting for room
-    /// unless `non_blocking`; returns how many bytes went, all of them.
+    /// connected to, from it as `from` for `sender`, waiting for room as
+    /// `patience` says; returns how many bytes went, all of them.
     /// Fails with not_connected if it is not, and with refused once that
     /// socket has gone, when it forgets it and throws away what waits, as
     /// Linux does.
@@ -512,14 +509,14 @@ impl Datagram {
         files: Option<Files>,
         from: Name,
         sender: Peer,
-        non_blocking: bool,
+        patience: Patience,
     ) -> Result<usize, Status> {
         let peer = self.peer().ok_or(Kernel::NotConnected.status(0))?;
         self.may_send(data.len())?;
         let message = Message::new(data, files, from, sender)?;
         let refused = Kernel::Refused.status(0);
         let sent = match peer.upgrade() {
-            Some(target) => self.deliver(&target, message, non_blocking),
+            Some(target) => self.deliver(&target, message, patience),
             None => Err(refused),
         };
         if sent == Err(refused) {
@@ -539,29 +536,29 @@ impl Datagram {
         files: Option<Files>,
         from: Name,
         sender: Peer,
-        non_blocking: bool,
+        patience: Patience,
     ) -> Result<usize, Status> {
         let message = Message::new(data, files, from, sender)?;
         let target = target()?;
-        self.deliver(&target, message, non_blocking)
+        self.deliver(&target, message, patience)
     }
 
-    /// Puts `message` in `target`, waiting for room unless
-    /// `non_blocking`; returns how many bytes it holds.
+    /// Puts `message` in `target`, waiting for room as `patience` says;
+    /// returns how many bytes it holds.
     fn deliver(
         &self,
         target: &Inbox,
         message: Box<Message, Kmalloc>,
-        non_blocking: bool,
+        patience: Patience,
     ) -> Result<usize, Status> {
         let len = message.data.len();
         let mut message = message;
         loop {
             match target.try_put(message, &self.inbox) {
                 Ok(()) => return Ok(len),
-                Err((err, back)) if err == Kernel::WouldBlock.status(0) && !non_blocking => {
+                Err((err, back)) if err == Kernel::WouldBlock.status(0) && patience.waits() => {
                     message = back;
-                    target.wait_room(len)?;
+                    target.wait_room(len, patience)?;
                 }
                 Err((err, _)) => return Err(err),
             }
@@ -572,10 +569,10 @@ impl Datagram {
     pub(super) fn receive(
         &self,
         out: &mut dyn Out,
-        non_blocking: bool,
+        patience: Patience,
         peek: bool,
     ) -> Result<Received, Status> {
-        self.inbox.take(out, non_blocking, peek)
+        self.inbox.take(out, patience, peek)
     }
 
     /// The size of the next datagram, 0 if none waits.

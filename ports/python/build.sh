@@ -17,7 +17,7 @@
 #
 # A cross build of CPython runs a Python of the same version on the build
 # machine, to freeze modules and write the build's own files, so one is
-# built first, for Linux, in host/. python3 is a dynamic program (the
+# built first, for that machine, in host/. python3 is a dynamic program (the
 # compiler wrapper's -dynamic, ADR 0071) that exports its symbols
 # (-Wl,--export-dynamic, patch 0007), as the extension modules the dynamic
 # linker loads call the interpreter through them, and as Debian builds it,
@@ -63,13 +63,20 @@ mkdir -p "$ssl"
 ln -sfn "$openssl/include" "$ssl/include"
 ln -sfn "$openssl/libraries" "$ssl/lib"
 
-# The build machine's Python, with what the build machine has.
+# The build machine's Python, with what the build machine has. Dukovo has
+# no libraries for programs to be built with, so there it takes the ports',
+# which are for it. config.guess does not know it.
 mkdir -p "$PORT_BUILD/host"
 cd "$PORT_BUILD/host"
-env CC=cc CXX=c++ AR=ar RANLIB=ranlib NM=nm STRIP=strip CFLAGS=-O2 \
-	PKG_CONFIG_LIBDIR= PKG_CONFIG_SYSROOT_DIR= CONFIG_SITE= \
+if [ "$(uname -s)" = Dukovo ]; then
+	set -- --build=x86_64-pc-none --with-openssl="$ssl" \
+		CPPFLAGS="-I$SYSROOT/system/include" LDFLAGS="-L$SYSROOT/system/libraries"
+else
+	set -- PKG_CONFIG_LIBDIR= PKG_CONFIG_SYSROOT_DIR=
+fi
+env CC=cc CXX=c++ AR=ar RANLIB=ranlib NM=nm STRIP=strip CFLAGS=-O2 CONFIG_SITE= \
 	"$PORT_SRC/configure" --prefix="$PORT_BUILD/host-install" --without-ensurepip \
-	--disable-test-modules >configure.log 2>&1 || {
+	--disable-test-modules "$@" >configure.log 2>&1 || {
 	tail -n 40 configure.log >&2
 	exit 1
 }

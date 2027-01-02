@@ -379,6 +379,7 @@ fn what_nobody_takes_in_time_is_dropped_and_counted() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "it reads what Linux says in /proc")]
 fn what_is_mapped_to_run_is_known_though_the_call_that_said_it_was_dropped() {
     let (stacks, [first, next]) = stacks::tests::said_twice();
     let (to, waiting) = mpsc::channel();

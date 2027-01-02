@@ -260,7 +260,9 @@ fn every_app_is_in_open_with_and_one_not_made_for_the_kind_never_opens_it_always
 fn keys_alone_have_another_app_open_a_kind_from_then_on() {
     let home = home();
     let docd = opens_nothing(&home, acts);
-    let mut app = on(&home, &docd);
+    let (bundled, told) = keeps_what_is_chosen(&home);
+    let common = home.common().served_by(Docd::new(&docd.socket)).with_openers(table());
+    let mut app = atlas(&home, common.with_bundled(&bundled));
     app.type_text("plan");
     app.press("shift+f10");
     app.type_text("preview");
@@ -281,6 +283,27 @@ fn keys_alone_have_another_app_open_a_kind_from_then_on() {
     app.settle();
     let plan = vec![home.path("documents/plan.txt")];
     assert_eq!(asked_to_open(&docd), (plan, Some(With::of("nano")), false));
+    assert_eq!(told.recv_timeout(PATIENCE).unwrap(), "choose\tme\tnano\ttext/plain\n");
+}
+
+/// A bundled that keeps each app that is chosen for a kind. It gives what it
+/// is asked.
+fn keeps_what_is_chosen(home: &Scratch) -> (PathBuf, Receiver<String>) {
+    let socket = PathBuf::from(home.path("bundled"));
+    let listener = UnixListener::bind(&socket).unwrap();
+    let (sender, told) = channel();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let stream = stream.unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            (&stream).write_all(b"ok kept\n").unwrap();
+            if sender.send(line).is_err() {
+                return;
+            }
+        }
+    });
+    (socket, told)
 }
 
 /// What bundled says of Meander, which `refusal` keeps from being installed.

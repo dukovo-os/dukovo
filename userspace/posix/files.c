@@ -244,7 +244,13 @@ static void directories(void) {
 	CHECK(stat("/tmp/files-dir/relative", &st) == 0);
 	CHECK(chdir("..") == 0 && getcwd(cwd, sizeof(cwd)) && !strcmp(cwd, "/tmp"));
 	CHECK(unlink("files-dir/relative") == 0);
+	// A directory removed while it is open takes nothing more.
+	int gone = open("files-dir", O_RDONLY | O_DIRECTORY);
+	CHECK(gone >= 0);
 	CHECK(rmdir("files-dir") == 0);
+	CHECK_ERROR(openat(gone, "file", O_WRONLY | O_CREAT, 0644), ENOENT);
+	CHECK_ERROR(mkdirat(gone, "sub", 0755), ENOENT);
+	close(gone);
 	CHECK(chdir("/") == 0);
 	CHECK_ERROR(chdir("/nowhere"), ENOENT);
 	// /system is read-only.
@@ -288,6 +294,13 @@ static void times(void) {
 	CHECK(futimes(fd, older) == 0);
 	CHECK(fstat(fd, &st) == 0 && st.st_atim.tv_nsec == 4000 && st.st_mtim.tv_sec == 5);
 	CHECK(futimens(fd, set) == 0);
+	// When it was made no call sets, and a new name does not change it.
+	struct timespec made = st.st_birthtim;
+	CHECK(made.tv_sec == st.st_birthtime && made.tv_sec <= now && made.tv_sec > now - 3600);
+	CHECK(rename("/tmp/files-times", "/tmp/files-made") == 0);
+	CHECK(stat("/tmp/files-made", &st) == 0 && st.st_birthtim.tv_sec == made.tv_sec);
+	CHECK(st.st_birthtim.tv_nsec == made.tv_nsec);
+	CHECK(rename("/tmp/files-made", "/tmp/files-times") == 0);
 	close(fd);
 	// A descriptor open to read sets them, and not that of another process,
 	// which is handed no more than the reading.
@@ -1394,6 +1407,39 @@ static void large_folder(void) {
 	CHECK(rmdir("/tmp/files-large") == 0);
 }
 
+// A folder in which each name that is listed has another made: the listing
+// ends at the names there were when it began (ADR 1454), here one of many
+// calls to the kernel, and one from the start again has them all.
+static void growing_folder(void) {
+	enum { ENTRIES = 500 };
+	CHECK(mkdir("/tmp/files-growing", 0755) == 0);
+	char path[64];
+	for(int i = 0; i < ENTRIES; i++) {
+		snprintf(path, sizeof(path), "/tmp/files-growing/%05d", i);
+		CHECK(mkdir(path, 0755) == 0);
+	}
+	DIR *dir = opendir("/tmp/files-growing");
+	CHECK(dir != NULL);
+	int listed = 0;
+	while(dir && listed <= 2 * ENTRIES && readdir(dir)) {
+		snprintf(path, sizeof(path), "/tmp/files-growing/new-%05d", listed++);
+		CHECK(mkdir(path, 0755) == 0);
+	}
+	// With `.` and `..`, for which two were made.
+	CHECK(listed == ENTRIES + 2);
+	if(dir)
+		rewinddir(dir);
+	int again = 0;
+	struct dirent *entry;
+	while(dir && (entry = readdir(dir)))
+		again += !strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..") ||
+			unlinkat(dirfd(dir), entry->d_name, AT_REMOVEDIR) == 0;
+	if(dir)
+		closedir(dir);
+	CHECK(again == ENTRIES + listed + 2);
+	CHECK(rmdir("/tmp/files-growing") == 0);
+}
+
 // The folders by their plain names and by Unix's (ADRs 0113 and 0114):
 // each Unix name is a link to the folder that holds what it held, and
 // the .hidden of the root and of /system list them, so that ls leaves
@@ -2356,6 +2402,7 @@ int main(void) {
 	RUN(kept_around);
 	RUN(tmpfs_space);
 	RUN(large_folder);
+	RUN(growing_folder);
 	RUN(folder_names);
 	RUN(named_descriptors);
 	RUN(names_beneath_descriptors);

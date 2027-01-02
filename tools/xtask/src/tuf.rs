@@ -48,10 +48,7 @@ pub fn check(ctx: &Ctx) -> Result<()> {
     let suite = suite(ctx)?;
     let python = venv(ctx)?;
     step("Building the TUF client's conformance CLI for the host");
-    let mut cmd = crate::userspace::host_cargo_of(ctx, "build", &["tuf"])?;
-    cmd.args(["--bin", "tuf-conformance"]);
-    process::run(ctx, &mut cmd)?;
-    let client = ctx.target.join("programs-host/debug/tuf-conformance");
+    let client = crate::userspace::host_program(ctx, "tuf", "tuf-conformance", false)?;
     let xfails = client.with_extension("xfails");
     fs::copy(ctx.root.join(XFAILS), &xfails)
         .context(|| format!("copying {XFAILS} to {}", xfails.display()))?;

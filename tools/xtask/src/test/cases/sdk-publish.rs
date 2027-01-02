@@ -180,12 +180,10 @@ fn copy(ctx: &Ctx, from: &Path, to: &Path) -> Result<(), String> {
 /// Publishes the bundle's versions, and makes the disk of them.
 pub fn make_disk(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> {
     let failed = |err: Error| err.to_string();
-    let mut build =
-        crate::userspace::host_cargo_of(ctx, "build", &["dukovo"]).map_err(failed)?;
-    process::run(ctx, &mut build).map_err(failed)?;
+    let program = crate::userspace::host_program(ctx, "dukovo", "dukovo", false).map_err(failed)?;
     let folder = ctx.root.join(DIR);
     image::fresh_dir(&folder).map_err(failed)?;
-    let desk = Desk { folder, program: ctx.target.join("programs-host/debug/dukovo") };
+    let desk = Desk { folder, program };
     let key = publisher_key(0x61)?;
     desk.write("key", &key.file("sdk-publish", &[0x61; 32]))?;
     desk.write(

@@ -12,7 +12,7 @@
 
 use dukui::prelude::*;
 use dukui::{Sender, TextDocument};
-use dukui_code::{Highlighter, Plain, State, Token as Code};
+use dukui_code::{Highlighter, Language, Plain, State, Token as Code};
 
 use crate::kinds::Kind;
 use crate::window::EditorCommand;
@@ -41,7 +41,7 @@ impl Colors {
     pub fn new(kind: Kind, text: &TextDocument, window: &Sender<EditorCommand>) -> Colors {
         let window = window.clone();
         let reader = kind.language().map(|language| {
-            Highlighter::new(language, text)
+            highlighter(language, text)
                 // A window that is closed has no colors to show.
                 .on_answer(move || {
                     window.send(EditorCommand::Colored);
@@ -119,6 +119,25 @@ impl Colors {
         }
         self.look(text);
     }
+}
+
+/// The colors of `text`, from a parser of coded(8).
+#[cfg(not(test))]
+fn highlighter(language: Language, text: &TextDocument) -> Highlighter {
+    Highlighter::new(language, text)
+}
+
+/// The same without a coded: the computer's own would color the tests'
+/// pictures on Dukovo, and nowhere else.
+#[cfg(test)]
+fn highlighter(language: Language, text: &TextDocument) -> Highlighter {
+    use std::path::Path;
+    use std::sync::LazyLock;
+
+    use dukui_code::Service;
+
+    static NONE: LazyLock<Service> = LazyLock::new(|| Service::at(Path::new("/nowhere/coded")));
+    NONE.highlighter(language, text)
 }
 
 /// The theme's color for a part of code. What holds others together, such as

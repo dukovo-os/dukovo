@@ -78,8 +78,15 @@ struct Everyones {
 
 impl Default for Kept {
     fn default() -> Kept {
+        // Each test keeps what it writes apart from every other's, and from
+        // the computer's.
+        let at = if cfg!(test) {
+            (super::state("defaults"), super::state("defaults-for-everyone"))
+        } else {
+            (FOLDER.to_owned(), EVERYONES.to_owned())
+        };
         Kept {
-            at: (FOLDER.to_owned(), EVERYONES.to_owned()),
+            at,
             people: Mutex::default(),
             everyones: Mutex::default(),
             changing: Mutex::default(),

@@ -85,6 +85,7 @@ fn until(relay: &mut Relay<'_>, mut done: impl FnMut(Turn) -> bool) {
 
 /// One test, since a process hears its signals in one place.
 #[test]
+#[cfg_attr(target_os = "radix", ignore = "it starts a session with setsid(1), which is Linux's")]
 fn a_box_has_a_terminal_of_its_own_whose_keys_and_size_are_the_persons() {
     let person = Person::new();
     let mut terminal = Terminal::open([person.terminal.as_fd(); 3]).unwrap();

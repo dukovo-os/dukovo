@@ -9,11 +9,13 @@
 # the C library reads, in /system/libraries/locale. Other languages
 # come with their translations, after 1.0.
 #
-# Only data is taken, no code: the locale sources, of which the Free
-# Software Foundation claims no copyright, and their character tables,
-# made from the Unicode Character Database under the Unicode License v3
-# (localedata/unicode-gen/unicode-license.txt). glibc 2.42's tables are
-# Unicode 16.0's.
+# Only data is taken for the image, no code: the locale sources, of
+# which the Free Software Foundation claims no copyright, and their
+# character tables, made from the Unicode Character Database under the
+# Unicode License v3 (localedata/unicode-gen/unicode-license.txt). glibc
+# 2.42's tables are Unicode 16.0's. glibc's program that compiles them
+# is built from the same source and runs on the build machine (ADR
+# 1447).
 name = "locales"
 version = "2.42"
 summary = "the C.UTF-8 locale and English's, compiled from glibc's locale data"
@@ -21,9 +23,9 @@ license = "Unicode-3.0"
 homepage = "https://www.gnu.org/software/libc/"
 image = ["system/libraries/locale/"]
 notices = ["localedata/unicode-gen/unicode-license.txt"]
-# glibc's flaws are in its code, which this port does not build, so the
+# glibc's flaws are in its library, which this port does not build, so the
 # daily scan does not ask about them (ADR 0537).
-data_only = "only the locale sources and character maps are taken, and the host's localedef compiles them; no glibc code is built"
+data_only = "only what glibc's localedef writes from the locale sources is taken, and it runs on nothing else; no glibc code is in the image"
 
 # The GitHub mirror of https://sourceware.org/git/glibc.git.
 [source]

@@ -1215,6 +1215,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "ob on Dukovo loads no library")]
     fn a_dynamic_program_names_the_libraries_it_loads() {
         let me = std::fs::read(std::env::current_exe().unwrap()).unwrap();
         let needed = needed_libraries(&me);

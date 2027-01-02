@@ -52,8 +52,7 @@ pub fn tell(request: &Request) {
     let told = std::os::unix::net::UnixStream::connect(accounts::SOCKET).and_then(|stream| {
         net::send_with_fds(&stream, &request.encode(), &[])?;
         stream.shutdown(Shutdown::Write)?;
-        // Radix's sockets take no SO_RCVTIMEO: the answer is waited for
-        // without blocking.
+        // The answer is waited for without blocking.
         stream.set_nonblocking(true)?;
         let until = std::time::Instant::now() + TELL_TIME;
         let mut answer = [0u8; 64];

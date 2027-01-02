@@ -757,7 +757,7 @@ impl Parser {
     fn separator(&mut self) -> Option<Sep> {
         self.skip_blanks();
         match self.peek() {
-            Some('&') if !self.at("&&") && !self.at("&>") => {
+            Some('&') if !self.at("&&") && (self.options.posix || !self.at("&>")) => {
                 self.pos += 1;
                 Some(Sep::Async)
             }

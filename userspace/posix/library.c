@@ -15,7 +15,8 @@
 // that realloc shrinks a long way gives back what it no longer needs, as
 // CPython's pipe reads want; and each thread's cache of freed blocks
 // (ADR 0657); and the large blocks kept after free (ADR 0810); and the
-// memory of small ones that goes back to the system (ADR 1340).
+// memory of small ones that goes back to the system (ADR 1340); and sorts,
+// which are neither deep nor slow for any order of a list.
 
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -1075,6 +1076,158 @@ static void found_by_python(void) {
 	CHECK(getaddrinfo("fe80::1%no-such-interface", "80", &hints, &result) == EAI_NONAME);
 }
 
+// How many elements the long lists of sorts() have: few enough that a sort
+// that takes the time of a square, or a nested call for each, still ends.
+#define SORTED 20000
+
+// A list that is sorted. Its elements are numbers of `values`, which say
+// their order.
+struct sorting {
+	int *values;
+	// An adversary to quicksorts (McIlroy, "A Killer Adversary for
+	// Quicksort", 1999): every value is `undecided`, which is above all
+	// others, until the sort compares two such. It then makes the one that
+	// looks like the pivot the next smallest, so each split gains little.
+	int undecided, decided, pivot;
+	// How often elements were compared, and how deep on the stack.
+	long compares;
+	uintptr_t deepest;
+};
+
+static int compare_sorting(const void *a, const void *b, void *arg) {
+	struct sorting *list = arg;
+	int x = *(const int *)a, y = *(const int *)b, *values = list->values;
+	uintptr_t here = (uintptr_t)__builtin_frame_address(0);
+	if(here < list->deepest)
+		list->deepest = here;
+	list->compares++;
+	if(list->undecided) {
+		if(values[x] == list->undecided && values[y] == list->undecided)
+			values[x == list->pivot ? x : y] = list->decided++;
+		if(values[x] == list->undecided)
+			list->pivot = x;
+		else if(values[y] == list->undecided)
+			list->pivot = y;
+	}
+	return (values[x] > values[y]) - (values[x] < values[y]);
+}
+
+// The list that qsort sorts, as it hands its compare function no argument.
+static struct sorting *qsorted;
+
+static int compare_qsorted(const void *a, const void *b) {
+	return compare_sorting(a, b, qsorted);
+}
+
+// The orders of the long lists.
+enum order {
+	ASCENDING,
+	DESCENDING,
+	EQUAL,
+	FEW_VALUES,
+	UP_AND_DOWN,
+	LAST_IS_LEAST,
+	SHUFFLED,
+	HOSTILE,
+	ORDERS,
+};
+
+static int value_in(enum order order, int i) {
+	switch(order) {
+		case ASCENDING: return i;
+		case DESCENDING: return SORTED - i;
+		case EQUAL: return 1;
+		case FEW_VALUES: return i % 7;
+		case UP_AND_DOWN: return i < SORTED / 2 ? i : SORTED - i;
+		case LAST_IS_LEAST: return i == SORTED - 1 ? -1 : i;
+		case SHUFFLED: return (int)(i * 7919L % SORTED);
+		default: return SORTED;
+	}
+}
+
+// Sorts a list of `order` with qsort_r, or with qsort.
+static void sorts_in(enum order order, int with_argument) {
+	static int values[SORTED], elements[SORTED];
+	static char seen[SORTED];
+	struct sorting list = {.values = values, .undecided = order == HOSTILE ? SORTED : 0,
+			.pivot = -1, .deepest = UINTPTR_MAX};
+	for(int i = 0; i < SORTED; i++) {
+		values[i] = value_in(order, i);
+		elements[i] = i;
+		seen[i] = 0;
+	}
+	if(with_argument) {
+		qsort_r(elements, SORTED, sizeof(int), compare_sorting, &list);
+	} else {
+		qsorted = &list;
+		qsort(elements, SORTED, sizeof(int), compare_qsorted);
+	}
+	// Every element is still there, in order.
+	int lost = 0, unsorted = 0;
+	for(int i = 0; i < SORTED; i++) {
+		lost += seen[elements[i]]++;
+		unsorted += i && values[elements[i - 1]] > values[elements[i]];
+	}
+	uintptr_t stack = (uintptr_t)__builtin_frame_address(0) - list.deepest;
+	if(lost || unsorted || list.compares > 4L * SORTED * 15 || stack > 8192)
+		printf("library: order %d: %d lost, %d unsorted, %ld compares, %lu bytes of stack\n",
+				order, lost, unsorted, list.compares, (unsigned long)stack);
+	CHECK(lost == 0);
+	CHECK(unsorted == 0);
+	// At most 4 * n * log2(n) comparisons, and some frames for each halving.
+	CHECK(list.compares <= 4L * SORTED * 15);
+	CHECK(stack <= 8192);
+}
+
+static int compare_first_bytes(const void *a, const void *b) {
+	return *(const unsigned char *)a - *(const unsigned char *)b;
+}
+
+// A compare function that contradicts itself.
+static int compare_at_random(const void *a, const void *b) {
+	static unsigned state = 1;
+	(void)a;
+	(void)b;
+	state = state * 1103515245 + 12345;
+	return (int)(state >> 16 & 3) - 1;
+}
+
+// qsort and qsort_r sort a list of any order with about n * log(n)
+// comparisons and little stack. They took the last element as the pivot, so
+// a list that is sorted already, or whose elements are all equal, had a nested
+// call for each element, and took the time of a square: linkers sort such
+// lists, and ended on threads with small stacks.
+static void sorts(void) {
+	for(int order = 0; order < ORDERS; order++) {
+		sorts_in(order, 0);
+		sorts_in(order, 1);
+	}
+	// Short lists of every length, of small elements and large, with nothing
+	// touched beside them, whatever the compare function says.
+	static const size_t sizes[] = {1, 3, 8, 40};
+	for(size_t s = 0; s < sizeof(sizes) / sizeof(sizes[0]); s++) {
+		size_t size = sizes[s];
+		for(size_t count = 0; count <= 70; count++) {
+			unsigned char room[72 * 40], *list = room + size;
+			int wrong = 0;
+			for(int contradicts = 0; contradicts < 2; contradicts++) {
+				memset(room, 0xee, sizeof(room));
+				for(size_t i = 0; i < count; i++)
+					memset(list + i * size, (int)(i * 37 % 61), size);
+				qsort(list, count, size, contradicts ? compare_at_random : compare_first_bytes);
+				for(size_t i = 0; i < size; i++)
+					wrong += room[i] != 0xee || list[count * size + i] != 0xee;
+				for(size_t i = 0; i < count; i++) {
+					for(size_t k = 1; k < size; k++)
+						wrong += list[i * size + k] != list[i * size];
+					wrong += !contradicts && i && list[(i - 1) * size] > list[i * size];
+				}
+			}
+			CHECK(wrong == 0);
+		}
+	}
+}
+
 int main(void) {
 	check_start("library");
 	RUN(allocations);
@@ -1093,5 +1246,6 @@ int main(void) {
 	RUN(stacks);
 	RUN(masks);
 	RUN(found_by_python);
+	RUN(sorts);
 	return check_end();
 }

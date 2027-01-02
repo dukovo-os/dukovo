@@ -233,9 +233,9 @@ pub enum EditorCommand {
     /// It is time to see whether the log has more.
     #[command(internal)]
     LookForMore,
-    /// What was added to the log.
+    /// What was added to the log since it was read so far.
     #[command(internal)]
-    Added(Carried<Result<follow::Found, FileError>>),
+    Added(Carried<(follow::Spot, Result<follow::Found, FileError>)>),
     /// How AI clients get to the file.
     #[command(internal)]
     Reached(Reach),

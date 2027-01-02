@@ -80,6 +80,12 @@ fi
 
 if ! command -v cargo >/dev/null 2>&1; then
     echo "ob: error: Rust is not installed" >&2
+    if [ "$(uname -s)" = Dukovo ]; then
+        echo "ob: hint: install it and its linker, then run ./ob doctor:" >&2
+        echo "ob: hint:   bundle install org.llvm.llvm" >&2
+        echo "ob: hint:   bundle install org.rust-lang.rust" >&2
+        exit 1
+    fi
     echo "ob: hint: install rustup (your distribution's rustup package, or https://rustup.rs)," >&2
     echo "ob: hint: then run ./ob setup; or use ./ob --container <command> with Podman or Docker" >&2
     exit 1
@@ -87,6 +93,10 @@ fi
 
 if ! command -v cc >/dev/null 2>&1; then
     echo "ob: error: no C compiler (cc), which Rust needs as its linker for ob itself" >&2
+    if [ "$(uname -s)" = Dukovo ]; then
+        echo "ob: hint: bundle install org.llvm.llvm" >&2
+        exit 1
+    fi
     echo "ob: hint: install build-essential (Debian, Ubuntu, Mint), gcc (Fedora) or base-devel (Arch)" >&2
     exit 1
 fi
@@ -100,8 +110,21 @@ binary="$target_dir/debug/xtask"
 if [ ! -x "$binary" ]; then
     echo "==> Building the ob build tool (first run only)" >&2
 fi
+cargo_config=
+if [ "$(uname -s)" = Dukovo ]; then
+    # Dukovo builds itself: some crates are changed for it first.
+    . "$root/tools/xtask/on-dukovo.sh"
+fi
 # Built from the root, so that rustup takes the tree's pinned toolchain
 # (rust-toolchain.toml) when ob is run from another folder, where it would
 # take the default one.
-(cd "$root" && cargo build --quiet --manifest-path tools/xtask/Cargo.toml --target-dir "$target_dir")
+(cd "$root" && cargo build --quiet --manifest-path tools/xtask/Cargo.toml \
+    --target-dir "$target_dir" ${cargo_config:+--config "$cargo_config"})
+# The unit tests of the services hold hundreds of connections at a time, with
+# both ends of each: more files than the 1,024 that a program may have open
+# unless it asks for more, on Dukovo and on most Linux systems.
+files=$(ulimit -n)
+if [ "$files" != unlimited ] && [ "$files" -lt 4096 ]; then
+    ulimit -S -n 4096 2>/dev/null || :
+fi
 OB_ROOT=$root OB_TARGET_DIR=$target_dir exec "$binary" "$@"

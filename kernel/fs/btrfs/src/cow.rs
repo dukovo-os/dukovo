@@ -28,6 +28,8 @@
 //! begun leaves the transaction half made: the writer then refuses every
 //! change and commit, so the disk keeps the last commit whole.
 
+use core::panic::Location;
+
 use radix_vfs::mem::{self, KBox, KVec};
 use radix_vfs::{Error, Result};
 
@@ -139,8 +141,18 @@ pub struct Writer {
     /// What the log of fsyncs keeps (ADR 0154), boxed so that a writer
     /// moved by value on the mount's path stays small.
     pub(crate) logging: KBox<Logging>,
-    /// Whether a change failed half made.
-    broken: bool,
+    /// The change that failed half made, if one did.
+    broken: Option<Broken>,
+}
+
+/// The change that failed half made, after which a [`Writer`] refuses
+/// every other.
+#[derive(Clone, Copy, Debug)]
+pub struct Broken {
+    /// What it failed with.
+    pub why: Error,
+    /// The place in this crate that asked for it.
+    pub at: &'static Location<'static>,
 }
 
 /// A reference change a copy of a shared block calls for, made once the
@@ -205,7 +217,7 @@ impl Writer {
             snapshots: mem::vec(),
             delayed: mem::vec(),
             logging: mem::boxed(Logging::new())?,
-            broken: false,
+            broken: None,
         })
     }
 
@@ -343,10 +355,9 @@ impl Writer {
     /// Runs a change, then the reference changes its copies of shared
     /// blocks left, and refuses every later change if it fails half made:
     /// anything but the item being there, or not, when it should not.
+    #[track_caller]
     fn guard<R>(&mut self, volume: &Volume, f: impl FnOnce(&mut Writer) -> Result<R>) -> Result<R> {
-        if self.broken {
-            return Err(Error::ReadOnly);
-        }
+        self.check_whole()?;
         let mut result = f(self);
         if !self.delayed.is_empty()
             && !matches!(result, Err(e) if !matches!(e, Error::Exists | Error::NotFound | Error::TooBig))
@@ -357,25 +368,33 @@ impl Writer {
         if let Err(e) = result
             && !matches!(e, Error::Exists | Error::NotFound | Error::TooBig)
         {
-            self.broken = true;
+            self.break_off(e);
         }
         result
     }
 
     /// Refuses every later change and commit: what is in memory is half
-    /// made.
-    pub(crate) fn break_off(&mut self) {
-        self.broken = true;
+    /// made, as what its caller was asked for failed with `why`.
+    #[track_caller]
+    pub(crate) fn break_off(&mut self, why: Error) {
+        // What fails next fails of it.
+        self.broken.get_or_insert(Broken { why, at: Location::caller() });
+    }
+
+    /// The change that failed half made, if one did.
+    pub(crate) fn broken(&self) -> Option<Broken> {
+        self.broken
     }
 
     /// Fails if a change failed half made.
     pub(crate) fn check_whole(&self) -> Result<()> {
-        if self.broken { Err(Error::ReadOnly) } else { Ok(()) }
+        if self.broken.is_some() { Err(Error::ReadOnly) } else { Ok(()) }
     }
 
     /// Inserts an item of `size` bytes with key `key` into tree `tree`,
     /// and lets `fill` write its data. Fails with [`Error::Exists`] if the
     /// tree has an item with that key.
+    #[track_caller]
     pub fn insert_with(
         &mut self,
         volume: &Volume,
@@ -415,12 +434,14 @@ impl Writer {
     }
 
     /// Inserts the item `key` with data `data` into tree `tree`.
+    #[track_caller]
     pub fn insert(&mut self, volume: &Volume, tree: u64, key: &Key, data: &[u8]) -> Result<()> {
         self.insert_with(volume, tree, key, data.len(), |out| out.copy_from_slice(data))
     }
 
     /// Changes the data of item `key` of tree `tree` in place. Fails with
     /// [`Error::NotFound`] if there is no such item.
+    #[track_caller]
     pub fn update<R>(
         &mut self,
         volume: &Volume,
@@ -443,6 +464,7 @@ impl Writer {
 
     /// Deletes item `key` of tree `tree`. Fails with [`Error::NotFound`]
     /// if there is no such item.
+    #[track_caller]
     pub fn delete(&mut self, volume: &Volume, tree: u64, key: &Key) -> Result<()> {
         let done = self.guard(volume, |w| {
             let mut path = w.search(volume, tree, key, Want::Delete)?;
@@ -462,6 +484,7 @@ impl Writer {
     /// blocks above it, as a change below it would, if the tree's walk
     /// down to `key` reaches it there; returns whether it did. A balance
     /// moves a block group's tree blocks so (ADR 0159).
+    #[track_caller]
     pub(crate) fn copy_block(
         &mut self,
         volume: &Volume,
@@ -501,6 +524,7 @@ impl Writer {
 
     /// Changes the size of item `key` of tree `tree` to `size`, keeping
     /// the start of its data; new bytes are zero.
+    #[track_caller]
     pub fn resize(&mut self, volume: &Volume, tree: u64, key: &Key, size: usize) -> Result<()> {
         if size > Block::max_item(volume.superblock().nodesize) {
             return Err(Error::TooBig);

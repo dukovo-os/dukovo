@@ -135,7 +135,9 @@ pub fn method(user: &UserRef, label: u32, args: &[u64; 8]) -> Result<Answer> {
                 if !permitted {
                     return Err(error(Kernel::NotPermitted));
                 }
-                set_policy(&thread, &target, a.policy, a.priority)?;
+                with_settled(&thread, &target, |thread, target| {
+                    set_policy(thread, target, a.policy, a.priority)
+                })?;
             }
             let results =
                 process::SchedulingResults { policy: old.policy, priority: old.priority.into() };
@@ -143,7 +145,7 @@ pub fn method(user: &UserRef, label: u32, args: &[u64; 8]) -> Result<Answer> {
         }
         process::SET_AFFINITY => {
             let a = process::SetAffinityArgs::decode(args)?;
-            let (thread, _, permitted) = thread_named(user, a.thread)?;
+            let (thread, target, permitted) = thread_named(user, a.thread)?;
             if !permitted {
                 return Err(error(Kernel::NotPermitted));
             }
@@ -159,8 +161,10 @@ pub fn method(user: &UserRef, label: u32, args: &[u64; 8]) -> Result<Answer> {
             let words = core::array::from_fn(|i| {
                 u64::from_le_bytes(bytes[i * 8..i * 8 + 8].try_into().unwrap_or([0; 8]))
             });
-            sched::set_affinity(&thread, CpuSet::from_words(words))
-                .map_err(|_| Kernel::InvalidArgument.status(1))?;
+            with_settled(&thread, &target, |thread, _| {
+                sched::set_affinity(thread, CpuSet::from_words(words))
+            })
+            .map_err(|_| Kernel::InvalidArgument.status(1))?;
             answer(label, 0, [0; 8])
         }
         process::AFFINITY => {
@@ -391,23 +395,49 @@ fn priority(user: &UserRef, which: PriorityWhich, who: u64, set: Option<i32>) ->
             failure = Some(Kernel::NotPermitted);
             continue;
         }
-        // RLIMIT_NICE allows nice levels down to 20 less it.
-        let limit = target.process.posix.lock().limits.get(LimitKind::Nice).current;
-        let floor = 20 - limit.min(40) as i64;
-        let mut scheduling = target.scheduling.lock();
-        if nice < i32::from(scheduling.nice) && i64::from(nice) < floor {
-            failure = Some(Kernel::OverLimit);
-            continue;
+        match with_settled(thread, target, |thread, target| set_nice(thread, target, nice)) {
+            Ok(()) => lowest = lowest.min(nice),
+            Err(kind) => failure = Some(kind),
         }
-        scheduling.nice = nice as i8;
-        // The level is in range, so the policy is valid.
-        let _ = sched::set_policy(thread, scheduling.policy());
-        lowest = lowest.min(nice);
     }
     match failure {
         Some(kind) => Err(error(kind)),
         None => Ok(lowest),
     }
+}
+
+/// Runs `change` on the thread that has `thread`'s number now: when its
+/// process has begun to run another program since it was named, that is the
+/// program's first thread, which has what this one had. None begins
+/// meanwhile, or the change would be made to the thread that leaves, after
+/// the one that comes took what it has ([`ProcessObject::rescheduling`]).
+///
+/// [`ProcessObject::rescheduling`]: crate::user::process::ProcessObject::rescheduling
+fn with_settled<R>(
+    thread: &ThreadRef,
+    target: &UserRef,
+    change: impl FnOnce(&ThreadRef, &UserRef) -> R,
+) -> R {
+    let _settled = target.process.rescheduling.lock();
+    match find_thread(&target.process, thread.id()) {
+        Some((thread, target)) => change(&thread, &target),
+        None => change(thread, target),
+    }
+}
+
+/// Gives `thread`, `target`'s, the nice level `nice`, which is in range, as
+/// RLIMIT_NICE allows: levels down to 20 less it.
+fn set_nice(thread: &ThreadRef, target: &UserRef, nice: i32) -> core::result::Result<(), Kernel> {
+    let limit = target.process.posix.lock().limits.get(LimitKind::Nice).current;
+    let floor = 20 - limit.min(40) as i64;
+    let mut scheduling = target.scheduling.lock();
+    if nice < i32::from(scheduling.nice) && i64::from(nice) < floor {
+        return Err(Kernel::OverLimit);
+    }
+    scheduling.nice = nice as i8;
+    // The level is in range, so the policy is valid.
+    let _ = sched::set_policy(thread, scheduling.policy());
+    Ok(())
 }
 
 /// `scheduling` with `set`: gives `thread`, `target`'s, `policy` at real-

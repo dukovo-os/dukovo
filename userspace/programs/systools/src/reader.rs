@@ -735,7 +735,7 @@ fn send(line: &str) -> Result<(), Fail> {
 fn ask_status() -> io::Result<String> {
     let mut stream = UnixStream::connect(SOCKET)?;
     stream.write_all(b"status\n")?;
-    // By poll: Radix's Unix sockets take no SO_RCVTIMEO.
+    // By poll: the time is for the whole answer, not for each read.
     let until = std::time::Instant::now() + ANSWER_WAIT;
     let mut answer = Vec::new();
     let mut buffer = [0u8; 256];

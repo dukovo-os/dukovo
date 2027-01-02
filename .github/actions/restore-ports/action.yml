@@ -36,6 +36,9 @@ outputs:
   cache-hit:
     description: "'true' when the cache of the key itself was restored, on either try"
     value: ${{ steps.first.outputs.cache-hit == 'true' || steps.again.outputs.cache-hit == 'true' }}
+  matched-key:
+    description: The key of the cache that was restored, on either try, or nothing
+    value: ${{ steps.first.outputs.cache-matched-key || steps.again.outputs.cache-matched-key }}
 runs:
   using: composite
   steps:

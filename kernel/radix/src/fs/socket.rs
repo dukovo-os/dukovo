@@ -47,7 +47,7 @@
 
 use crate::user::logins::Login;
 use core::any::Any;
-use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use alloc::sync::Weak;
 
@@ -65,6 +65,7 @@ use radix_vfs::{In, KArc, Kind, Node, NodeRef, Out, SocketBinding, Stat, mem, ne
 
 use self::datagram::{Datagram, Inbox};
 use self::flight::Queue;
+use super::patience::Patience;
 use super::pipe::{self, Files, Pipe};
 use super::{Description, FileObject, FileRef};
 use crate::sched::{self, wait::WaitCount};
@@ -73,7 +74,6 @@ use crate::user::account::AccountRef;
 use crate::user::credentials::Credentials;
 use crate::user::posix::lineage::Lineage;
 use crate::user::posix::poll::{self, Polled};
-use crate::user::posix::signal::{Restart, interrupted};
 use crate::user::process::ProcessRef;
 
 pub mod checkpoint;
@@ -303,8 +303,8 @@ impl End {
         Ok((end(&one, &other, first_peer), end(&other, &one, second_peer)))
     }
 
-    /// Receives up to `out.len()` bytes into `out`, waiting for some
-    /// unless `non_blocking`, with the files that came with them; returns
+    /// Receives up to `out.len()` bytes into `out`, waiting for some as
+    /// `patience` says, with the files that came with them; returns
     /// 0 once the other end has stopped writing and all it wrote has been
     /// read. With `peek`, the bytes and files stay for the next receive,
     /// and copies of the files come (MSG_PEEK, ADR 0341). A connection
@@ -315,25 +315,25 @@ impl End {
     pub fn receive(
         &self,
         out: &mut dyn Out,
-        non_blocking: bool,
+        patience: Patience,
         peek: bool,
     ) -> Result<(usize, usize, Option<Files>), Status> {
         if self.shut_read.load(Ordering::Acquire) {
             return Ok((0, 0, None));
         }
         if self.rx.keeps_records() {
-            return self.rx.read_record(out, non_blocking, peek);
+            return self.rx.read_record(out, patience, peek);
         }
         let (count, files) = if peek {
-            self.rx.peek_files(out, non_blocking)?
+            self.rx.peek_files(out, patience)?
         } else {
-            self.rx.read_files(out, non_blocking)?
+            self.rx.read_files(out, patience)?
         };
         Ok((count, count, files))
     }
 
     /// Sends `data`, with `files` riding on its first byte, waiting for
-    /// room unless `non_blocking`; fails with gone, after SIGPIPE if
+    /// room as `patience` says; fails with gone, after SIGPIPE if
     /// `signal`, once the other end has stopped reading or this one was
     /// shut for writing. A connection that keeps records' bounds sends
     /// `data` as one record, whole, with `files` riding on it, and never
@@ -342,7 +342,7 @@ impl End {
         &self,
         data: &dyn In,
         files: Option<Files>,
-        non_blocking: bool,
+        patience: Patience,
         signal: bool,
     ) -> Result<usize, Status> {
         let records = self.tx.keeps_records();
@@ -350,9 +350,9 @@ impl End {
             return pipe::broken(0, signal && !records);
         }
         if records {
-            return self.tx.write_record(data, files, non_blocking);
+            return self.tx.write_record(data, files, patience);
         }
-        self.tx.write_files(data, files, non_blocking, signal)
+        self.tx.write_files(data, files, patience, signal)
     }
 
     /// Shuts it for reading, for writing, or both: POSIX's `shutdown`.
@@ -465,10 +465,10 @@ impl Listener {
     }
 
     /// Queues `end`, the listening side of a new connection, for
-    /// `accept`, waiting for room unless `non_blocking`; fails with
+    /// `accept`, waiting for room as `patience` says; fails with
     /// refused once the socket has gone. An end that does not go in goes
     /// once the queue is unlocked, as its pipes take their own locks.
-    fn enqueue(&self, end: End, non_blocking: bool) -> Result<(), Status> {
+    fn enqueue(&self, end: End, patience: Patience) -> Result<(), Status> {
         loop {
             {
                 let mut queue = self.queue.lock();
@@ -488,23 +488,25 @@ impl Listener {
                     return Ok(());
                 }
             }
-            if non_blocking {
-                return Err(Kernel::WouldBlock.status(0));
-            }
-            self.connecting.wait_until(self.connect_key(), "socket connect", || {
-                self.waiting.load(Ordering::Acquire) < self.backlog.load(Ordering::Acquire)
-                    || self.closed.load(Ordering::Acquire)
-                    || sched::interrupted()
-            });
+            patience.wait_counted(
+                &self.connecting,
+                self.connect_key(),
+                "socket connect",
+                || {
+                    self.waiting.load(Ordering::Acquire) < self.backlog.load(Ordering::Acquire)
+                        || self.closed.load(Ordering::Acquire)
+                        || sched::interrupted()
+                },
+            )?;
             if sched::interrupted() {
-                return Err(interrupted(Restart::Always));
+                return Err(patience.interrupted());
             }
         }
     }
 
-    /// Takes the connection that has waited longest, waiting for one
-    /// unless `non_blocking`.
-    fn accept(&self, non_blocking: bool) -> Result<End, Status> {
+    /// Takes the connection that has waited longest, waiting for one as
+    /// `patience` says.
+    fn accept(&self, patience: Patience) -> Result<End, Status> {
         loop {
             {
                 let mut queue = self.queue.lock();
@@ -515,16 +517,14 @@ impl Listener {
                     return Ok(end);
                 }
             }
-            if non_blocking {
-                return Err(Kernel::WouldBlock.status(0));
-            }
-            // Woken alone for a connection: one interrupted meanwhile still
-            // takes it, rather than leave it to threads that sleep on.
-            self.accepting.wait_until(self.accept_key(), "socket accept", || {
+            // Woken alone for a connection: one interrupted or out of time
+            // meanwhile still takes it, rather than leave it to threads
+            // that sleep on.
+            patience.wait_counted(&self.accepting, self.accept_key(), "socket accept", || {
                 self.waiting.load(Ordering::Acquire) > 0 || sched::interrupted()
-            });
+            })?;
             if sched::interrupted() && self.waiting.load(Ordering::Acquire) == 0 {
-                return Err(interrupted(Restart::Always));
+                return Err(patience.interrupted());
             }
         }
     }
@@ -663,6 +663,11 @@ pub struct Socket {
     /// SO_PASSCRED: whether the program asked for the credentials of what
     /// it receives (`receive_unix`).
     pass_credentials: AtomicBool,
+    /// SO_RCVTIMEO: how long a receive or an `accept` waits at most, in
+    /// nanoseconds; 0 for as long as it takes.
+    receive_timeout_ns: AtomicU64,
+    /// SO_SNDTIMEO: how long a send or a `connect` waits at most.
+    send_timeout_ns: AtomicU64,
     /// A stream socket's own pollers and watches, which learn when it
     /// connects or listens, and look at its connection or listener from
     /// then on.
@@ -685,6 +690,8 @@ impl Socket {
             datagram,
             records,
             pass_credentials: AtomicBool::new(false),
+            receive_timeout_ns: AtomicU64::new(0),
+            send_timeout_ns: AtomicU64::new(0),
             polled: Polled::new(),
             touched: AtomicBool::new(false),
         }
@@ -732,8 +739,19 @@ impl Socket {
         self.end.get().ok_or(Kernel::NotConnected.status(0))
     }
 
+    /// How long a receive or an `accept` may wait, from now.
+    fn to_receive(&self, non_blocking: bool) -> Patience {
+        Patience::within(non_blocking, self.receive_timeout_ns.load(Ordering::Relaxed))
+    }
+
+    /// How long a send or a `connect` may wait, from now.
+    fn to_send(&self, non_blocking: bool) -> Patience {
+        Patience::within(non_blocking, self.send_timeout_ns.load(Ordering::Relaxed))
+    }
+
     /// Receives up to `out.len()` bytes into `out`, waiting for some
-    /// unless `non_blocking`, with the files that came with them: as
+    /// unless `non_blocking`, for the time a receive has at most
+    /// (SO_RCVTIMEO), with the files that came with them: as
     /// [`End::receive`] does on a stream socket's connection, the next
     /// record on a sequenced packet socket's, and the next datagram on a
     /// datagram socket, of which what `out` has no room for is lost. With
@@ -747,19 +765,20 @@ impl Socket {
     ) -> Result<Received, Status> {
         self.touch();
         if let Some(datagram) = &self.datagram {
-            return datagram.receive(out, non_blocking, peek);
+            return datagram.receive(out, self.to_receive(non_blocking), peek);
         }
         let end = self.connected()?;
-        let (count, size, files) = end.receive(out, non_blocking, peek)?;
+        let (count, size, files) = end.receive(out, self.to_receive(non_blocking), peek)?;
         let (from, sender) = *end.peer.lock();
         Ok(Received { count, size, files, from, sender })
     }
 
     /// Sends `data`, with `files`, for `sender`, waiting for room unless
-    /// `non_blocking`: on a stream socket's connection as [`End::send`]
-    /// does, one record on a sequenced packet socket's, and on a datagram
-    /// socket as one datagram to the socket it is connected to. A Unix
-    /// socket among `files` goes under the rule of [`flight`].
+    /// `non_blocking`, for the time a send has at most (SO_SNDTIMEO): on a
+    /// stream socket's connection as [`End::send`] does, one record on a
+    /// sequenced packet socket's, and on a datagram socket as one datagram
+    /// to the socket it is connected to. A Unix socket among `files` goes
+    /// under the rule of [`flight`].
     pub fn send(
         &self,
         data: &dyn In,
@@ -769,19 +788,20 @@ impl Socket {
         signal: bool,
     ) -> Result<usize, Status> {
         self.touch();
+        let patience = self.to_send(non_blocking);
         if let Some(datagram) = &self.datagram {
             let from = self.state.lock().name;
-            return datagram.send_to_peer(data, files, from, sender, non_blocking);
+            return datagram.send_to_peer(data, files, from, sender, patience);
         }
         let end = self.connected()?;
         match files {
             Some(files) if pipe::sockets_among(&files) > 0 && self.records => {
-                flight::send_record(end, data, files, non_blocking)
+                flight::send_record(end, data, files, patience)
             }
             Some(files) if pipe::sockets_among(&files) > 0 => {
-                flight::send_stream(end, data, files, non_blocking, signal)
+                flight::send_stream(end, data, files, patience, signal)
             }
-            files => end.send(data, files, non_blocking, signal),
+            files => end.send(data, files, patience, signal),
         }
     }
 
@@ -884,11 +904,18 @@ impl Socket {
     }
 
     /// Reads, and with `set` changes, one of its options (radix-file(2)'s
-    /// `socket_option`), returning it as it was: pass_credentials, and
-    /// unix_kind, which is read only. The others are a network socket's,
-    /// which fail with not_supported.
+    /// `socket_option`), returning it as it was: pass_credentials, the
+    /// most time a receive and a send wait, which a call under way does
+    /// not look at again, and unix_kind, which is read only. The others
+    /// are a network socket's, which fail with not_supported.
     pub fn option(&self, option: SocketOption, set: Option<u64>) -> Result<u64, Status> {
+        let time = |kept: &AtomicU64| match set {
+            Some(value) => kept.swap(value, Ordering::Relaxed),
+            None => kept.load(Ordering::Relaxed),
+        };
         match option {
+            SocketOption::ReceiveTimeout => Ok(time(&self.receive_timeout_ns)),
+            SocketOption::SendTimeout => Ok(time(&self.send_timeout_ns)),
             SocketOption::PassCredentials => {
                 let old = match set {
                     Some(value) => self.pass_credentials.swap(value != 0, Ordering::AcqRel),
@@ -1240,8 +1267,9 @@ pub fn listen(socket: &Socket, backlog: u32, process: Peer) -> Result<(), Status
 /// Connects `socket` to the socket named `named`, a node of the tree
 /// (radix-directory(2)'s `connect_socket`), for `process`. A
 /// stream socket connects to one that listens, waiting for room in its
-/// queue unless `non_blocking`; a datagram socket sends there from here
-/// on, and takes datagrams from there alone (`Datagram::connect`).
+/// queue unless `non_blocking`, for the time its sends have at most; a
+/// datagram socket sends there from here on, and takes datagrams from there
+/// alone (`Datagram::connect`).
 pub fn connect(
     socket: &Socket,
     named: &NodeRef,
@@ -1262,7 +1290,8 @@ pub fn connect(
         }
         state.name
     };
-    let connected = connect_to(socket, named, name, process, non_blocking).map(|end| {
+    let patience = socket.to_send(non_blocking);
+    let connected = connect_to(socket, named, name, process, patience).map(|end| {
         // It is busy, so no other call set its end.
         let _ = socket.end.set(end);
     });
@@ -1292,7 +1321,7 @@ fn connect_to(
     named: &NodeRef,
     name: Name,
     process: &ProcessRef,
-    non_blocking: bool,
+    patience: Patience,
 ) -> Result<End, Status> {
     let binding = Binding::of(named)?;
     if binding.inbox.is_some() || binding.records != socket.records {
@@ -1307,17 +1336,17 @@ fn connect_to(
     // Once the other side is queued, it can be accepted and write to the
     // pipe this end reads.
     socket.state.lock().connecting = Some(end.rx.clone());
-    listener.enqueue(theirs, non_blocking)?;
+    listener.enqueue(theirs, patience)?;
     Ok(end)
 }
 
 /// Takes a connection that waits at `socket`, which listens, waiting for
-/// one unless `non_blocking`, and puts a description of a new socket,
-/// connected, with the listening one's name and type, in `user`'s slot
-/// `to`, with `flags`. A connection that cannot go in the slot, as
-/// another thread filled it first, goes back to the front of the queue,
-/// so none is lost, unless a Unix socket rides in it
-/// (`Listener::give_back`). A datagram socket fails with not_supported.
+/// one unless `non_blocking`, for the time its receives have at most, and
+/// puts a description of a new socket, connected, with the listening one's
+/// name and type, in `user`'s slot `to`, with `flags`. A connection that
+/// cannot go in the slot, as another thread filled it first, goes back to
+/// the front of the queue, so none is lost, unless a Unix socket rides in
+/// it (`Listener::give_back`). A datagram socket fails with not_supported.
 pub fn accept(
     user: &crate::user::UserRef,
     socket: &Socket,
@@ -1330,7 +1359,7 @@ pub fn accept(
     }
     let listener = socket.listener.get().ok_or(Kernel::InvalidArgument.status(0))?;
     socket.touch();
-    let end = listener.accept(non_blocking)?;
+    let end = listener.accept(socket.to_receive(non_blocking))?;
     // The new socket can be sent nowhere until it is in the slot and has
     // the end, which can go back until then.
     let accepted = Socket::new(Phase::Accepting, listener.name, None, socket.records);
@@ -1356,12 +1385,12 @@ pub fn accept(
 /// Sends `data`, with `files`, as one datagram from `socket` for `sender`
 /// to the datagram socket named by the node `find` finds
 /// (radix-directory(2)'s `send_datagram`), waiting for room unless
-/// `non_blocking`; returns how many bytes went, all of them. A stream
-/// socket fails with connected if it is connected, else with
-/// not_supported, before the name is looked up, as on Linux, and so does
-/// a sequenced packet socket, whose sends the C libraries make without
-/// the name, as Linux ignores it; so does a datagram that cannot go from
-/// `socket` at all (`Datagram::may_send`).
+/// `non_blocking`, for the time `socket`'s sends have at most; returns how
+/// many bytes went, all of them. A stream socket fails with connected if it
+/// is connected, else with not_supported, before the name is looked up, as
+/// on Linux, and so does a sequenced packet socket, whose sends the C
+/// libraries make without the name, as Linux ignores it; so does a datagram
+/// that cannot go from `socket` at all (`Datagram::may_send`).
 pub fn send_datagram(
     socket: &Socket,
     data: &dyn In,
@@ -1378,7 +1407,8 @@ pub fn send_datagram(
     datagram.may_send(data.len())?;
     let from = socket.state.lock().name;
     let mut target = || inbox_named(&find()?).map(|(inbox, _)| inbox);
-    datagram.send_to(&mut target, data, files, from, sender, non_blocking)
+    let patience = socket.to_send(non_blocking);
+    datagram.send_to(&mut target, data, files, from, sender, patience)
 }
 
 /// The socket `node` is, if it is one.

@@ -60,6 +60,16 @@ impl Played {
         self.asked.lock().unwrap().clone()
     }
 
+    /// Waits until it was asked something that has no answer yet. The window
+    /// doesn't settle before the answer comes, so it is left alone.
+    pub(crate) fn wait_until_asked(&self) {
+        let begun = Instant::now();
+        while self.asked().is_empty() {
+            assert!(begun.elapsed() < PATIENCE, "not asked");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// The last thing that it was asked to connect to.
     pub(crate) fn connects(&self) -> Connect {
         match self.asked().pop() {

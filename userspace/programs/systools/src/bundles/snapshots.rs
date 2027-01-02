@@ -809,6 +809,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "a name on Dukovo is text")]
     fn a_copy_is_byte_for_byte_whatever_the_names_are() {
         let (path, dir) = scratch("bytes");
         let odd = |bytes| Path::new(OsStr::from_bytes(bytes));

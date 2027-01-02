@@ -7,7 +7,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 - Status: Accepted; `files.home`
   gives no app's data, which `files.app-data` alone does, since [1099](1099-app-data-leaves-the-home-and-bundled-hands-it-to-each-app.md);
-  the web console asks too, since [1430](1430-an-apps-permission-can-be-answered-in-the-web-console-with-a-proof-for-each-answer.md)
+  the web console asks too, since [1430](1430-an-apps-permission-can-be-answered-in-the-web-console-with-a-proof-for-each-answer.md);
+  runs of an app that want the same permission are asked about one at a time, since [1451](1451-a-permission-is-asked-one-run-at-a-time.md)
 - Date: 2026-11-01
 
 ## Context

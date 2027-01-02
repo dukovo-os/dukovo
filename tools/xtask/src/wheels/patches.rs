@@ -139,7 +139,8 @@ mod tests {
             archive(&dir, &[dir.join("0001-a.patch"), dir.join("3.2.1/0002-b.patch")]).unwrap();
         let file = dir.join("out.tar");
         std::fs::write(&file, bytes).unwrap();
-        // `tar -tv` prints times in the local zone; the archive says 1970 in UTC.
+        // GNU's `tar -tv` and Dukovo's print the same in other words, and
+        // times in the local zone; the archive says 1970 in UTC.
         let listed = std::process::Command::new("tar")
             .arg("-tvf")
             .arg(&file)
@@ -150,8 +151,12 @@ mod tests {
         assert!(listed.status.success(), "{text}{}", String::from_utf8_lossy(&listed.stderr));
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 2, "{text}");
-        assert!(lines[0].starts_with("-rw-r--r-- 0/0 "), "{text}");
-        assert!(lines[0].contains(" 12 1970-01-01 00:00 0001-a.patch"), "{text}");
+        let words: Vec<&str> = lines[0].split([' ', '/', '-']).filter(|w| !w.is_empty()).collect();
+        assert!(lines[0].starts_with("-rw-r--r-- "), "{text}");
+        for word in ["0", "12", "1970"] {
+            assert!(words.contains(&word), "no {word}: {text}");
+        }
+        assert!(lines[0].ends_with(" 0001-a.patch"), "{text}");
         assert!(lines[1].ends_with(" 3.2.1/0002-b.patch"), "{text}");
         std::fs::remove_dir_all(dir).unwrap();
     }

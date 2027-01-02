@@ -14,7 +14,7 @@ version = "1.53.0~git20261108"
 summary = "eSpeak NG, the speech synthesizer, and its voices"
 license = "GPL-3.0-or-later AND Unicode-DFS-2016"
 homepage = "https://github.com/espeak-ng/espeak-ng"
-depends = ["mlibc"]
+depends = ["mlibc", "llvm-runtimes"]
 notices = ["COPYING", "COPYING.UCD"]
 
 [source]

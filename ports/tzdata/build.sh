@@ -16,7 +16,9 @@ set -eu
 
 cp -R "$PORT_SRC/." "$PORT_BUILD/"
 cd "$PORT_BUILD"
-make -s CC=cc VERSION=2026f zic tzdata.zi
+# The source knows by its system whether the C library has mempcpy, and it
+# does not know Dukovo, which builds too (ob(1)). glibc and mlibc have it.
+make -s CC=cc CFLAGS="$CFLAGS -DHAVE_MEMPCPY=1" VERSION=2026f zic tzdata.zi
 
 out="$SYSROOT/system/resources/zoneinfo"
 rm -rf "$out"

@@ -115,7 +115,8 @@ The program's root holds, each at its path:
 - the folders of the network that a bundle that connects out and reaches
   the local network is given (*bundle*(1), PERMISSIONS), and the network
   itself: it may connect out and reach the machines on your networks. It
-  may not listen on a port.
+  may not listen on a port, as a Linux bundle's command that runs with your
+  access may (*bundle*(1)).
 
 Nothing else of your files is in it: not your home, not other programs'
 data, not the drives you plug in. It acts for you, with the rights your

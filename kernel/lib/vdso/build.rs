@@ -12,7 +12,8 @@
 //!
 //! Clang is `$RADIX_CLANG`, which `ob` sets to the Clang the ports are
 //! built with, or else the newest `clang-N` on `PATH`, or `clang`, as for
-//! uACPI. The linker is `$RADIX_LLD`, or the toolchain's `rust-lld`.
+//! uACPI. The linker is `$RADIX_LLD`, or the toolchain's `rust-lld`, or the
+//! one on `PATH`.
 //!
 //! Only x86-64 has a vDSO: for other targets the image is empty.
 
@@ -135,17 +136,22 @@ fn clang() -> PathBuf {
     if let Some(path) = env::var_os("RADIX_CLANG") {
         return PathBuf::from(path);
     }
-    let paths: Vec<PathBuf> =
-        env::var_os("PATH").map_or_default(|p| env::split_paths(&p).collect());
-    let find = |program: &str| paths.iter().map(|dir| dir.join(program)).find(|p| p.is_file());
     (CLANG_MIN..CLANG_MIN + 20)
         .rev()
-        .find_map(|major| find(&format!("clang-{major}")))
-        .or_else(|| find("clang"))
+        .find_map(|major| on_path(&format!("clang-{major}")))
+        .or_else(|| on_path("clang"))
         .unwrap_or_else(|| panic!("the vDSO needs Clang {CLANG_MIN} or later; run `./ob doctor`"))
 }
 
-/// `$RADIX_LLD`, or the `rust-lld` of the toolchain building this crate.
+/// The program `name` on `PATH`.
+fn on_path(name: &str) -> Option<PathBuf> {
+    let paths = env::var_os("PATH")?;
+    env::split_paths(&paths).map(|dir| dir.join(name)).find(|path| path.is_file())
+}
+
+/// `$RADIX_LLD`, or the `rust-lld` of the toolchain building this crate, or
+/// the one on `PATH`, as rustc looks for it: Dukovo's Rust has none of its
+/// own, and its LLVM has it (ADR 1442).
 fn lld() -> PathBuf {
     if let Some(path) = env::var_os("RADIX_LLD") {
         return PathBuf::from(path);
@@ -158,8 +164,12 @@ fn lld() -> PathBuf {
         .unwrap_or_else(|err| panic!("cannot run {rustc:?}: {err}"));
     let sysroot = String::from_utf8(output.stdout).expect("the sysroot is a path");
     let lld = Path::new(sysroot.trim()).join("lib/rustlib").join(host).join("bin/rust-lld");
-    assert!(lld.is_file(), "the toolchain has no rust-lld at {}", lld.display());
-    lld
+    if lld.is_file() {
+        return lld;
+    }
+    on_path("rust-lld").unwrap_or_else(|| {
+        panic!("there is no rust-lld at {} and none on PATH; run `./ob doctor`", lld.display())
+    })
 }
 
 /// Whether `image` is a vDSO the kernel may map as it is: an x86-64

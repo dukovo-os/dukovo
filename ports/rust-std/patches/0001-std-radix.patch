@@ -585,7 +585,34 @@ diff -ruN a/std/src/sys/fs/unix.rs b/std/src/sys/fs/unix.rs
      target_vendor = "apple",
  ))]
  use libc::dirfd;
-@@ -1033,6 +1034,7 @@
+@@ -668,6 +669,7 @@
+     #[cfg(not(any(
+         target_os = "freebsd",
+         target_os = "openbsd",
++        target_os = "radix",
+         target_os = "vita",
+         target_vendor = "apple",
+         target_os = "cygwin",
+@@ -692,6 +694,18 @@
+         ))
+     }
+ 
++    #[cfg(target_os = "radix")]
++    pub fn created(&self) -> io::Result<SystemTime> {
++        // Both are 0 where the filesystem keeps no such time.
++        if (self.stat.st_birthtime, self.stat.st_birthtime_nsec) == (0, 0) {
++            return Err(io::const_error!(
++                io::ErrorKind::Unsupported,
++                "creation time is not available for the filesystem",
++            ));
++        }
++        SystemTime::new(self.stat.st_birthtime as i64, self.stat.st_birthtime_nsec as i64)
++    }
++
+     #[cfg(target_os = "vita")]
+     pub fn created(&self) -> io::Result<SystemTime> {
+         SystemTime::new(self.stat.st_ctime as i64, 0)
+@@ -1033,6 +1047,7 @@
                  target_os = "fuchsia",
                  target_os = "hurd",
                  target_os = "illumos",
@@ -593,7 +620,7 @@ diff -ruN a/std/src/sys/fs/unix.rs b/std/src/sys/fs/unix.rs
                  target_vendor = "apple",
              ) => {
                  let fd = cvt(unsafe { dirfd(self.dir.dirp.0) })?;
-@@ -1274,6 +1276,7 @@
+@@ -1274,6 +1289,7 @@
              target_os = "qnx",
              target_os = "hurd",
              target_os = "l4re",
@@ -601,7 +628,7 @@ diff -ruN a/std/src/sys/fs/unix.rs b/std/src/sys/fs/unix.rs
          ))]
          unsafe fn os_datasync(fd: c_int) -> c_int {
              libc::fdatasync(fd)
-@@ -1290,6 +1293,7 @@
+@@ -1290,6 +1306,7 @@
              target_os = "qnx",
              target_os = "hurd",
              target_os = "l4re",
@@ -609,7 +636,7 @@ diff -ruN a/std/src/sys/fs/unix.rs b/std/src/sys/fs/unix.rs
              target_vendor = "apple",
          )))]
          unsafe fn os_datasync(fd: c_int) -> c_int {
-@@ -1303,6 +1307,7 @@
+@@ -1303,6 +1320,7 @@
                  target_os = "freebsd",
                  target_os = "fuchsia",
                  target_os = "hurd",
@@ -617,7 +644,7 @@ diff -ruN a/std/src/sys/fs/unix.rs b/std/src/sys/fs/unix.rs
                  target_os = "linux",
                  target_os = "netbsd",
                  target_os = "openbsd",
-@@ -1327,6 +1332,7 @@
+@@ -1327,6 +1345,7 @@
                  target_os = "freebsd",
                  target_os = "fuchsia",
                  target_os = "hurd",
@@ -625,7 +652,7 @@ diff -ruN a/std/src/sys/fs/unix.rs b/std/src/sys/fs/unix.rs
                  target_os = "linux",
                  target_os = "netbsd",
                  target_os = "openbsd",
-@@ -1351,6 +1357,7 @@
+@@ -1351,6 +1370,7 @@
                  target_os = "freebsd",
                  target_os = "fuchsia",
                  target_os = "hurd",
@@ -633,7 +660,7 @@ diff -ruN a/std/src/sys/fs/unix.rs b/std/src/sys/fs/unix.rs
                  target_os = "linux",
                  target_os = "netbsd",
                  target_os = "openbsd",
-@@ -1387,6 +1394,7 @@
+@@ -1387,6 +1407,7 @@
                  target_os = "freebsd",
                  target_os = "fuchsia",
                  target_os = "hurd",
@@ -641,7 +668,7 @@ diff -ruN a/std/src/sys/fs/unix.rs b/std/src/sys/fs/unix.rs
                  target_os = "linux",
                  target_os = "netbsd",
                  target_os = "openbsd",
-@@ -1423,6 +1431,7 @@
+@@ -1423,6 +1444,7 @@
                  target_os = "freebsd",
                  target_os = "fuchsia",
                  target_os = "hurd",

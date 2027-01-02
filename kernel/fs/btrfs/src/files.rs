@@ -271,10 +271,11 @@ impl Files<'_> {
     /// Runs the change `f`, which checked what it could first: if it
     /// fails, it is half made, and the writer refuses every later change
     /// and commit.
+    #[track_caller]
     pub(crate) fn whole<R>(&mut self, f: impl FnOnce(&mut Self) -> Result<R>) -> Result<R> {
         let result = f(self);
-        if result.is_err() {
-            self.w.break_off();
+        if let Err(why) = result {
+            self.w.break_off(why);
         }
         result
     }

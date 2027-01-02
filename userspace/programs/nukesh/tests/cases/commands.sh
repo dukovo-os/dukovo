@@ -31,3 +31,15 @@ cd /tmp; export -p | sed -n '/OLDPWD/s/=.*//p'; cd - > /dev/null
 [ -n "$BASH" ] && echo "BASH set"
 # set -k: assignments after the name go to the command's environment too.
 set -k; g() { echo "g:$#:$*:[$k]"; }; g k=1 a k=2 b; echo e=6 "q=1" q\=2; set +k; echo e=6
+# A PATH assigned for a command is where the command is looked for, past
+# what the shell has hashed, which stays as it was.
+dir=$(mktemp -d); mkdir "$dir/a" "$dir/b"
+for d in a b; do echo "echo in $d" > "$dir/$d/which1"; chmod 755 "$dir/$d/which1"; done
+(
+	PATH=$dir/a:$PATH; f() { which1; }
+	which1; PATH=$dir/b:$PATH which1; PATH=$dir/b:$PATH command which1
+	PATH=$dir/b:$PATH f; PATH=$dir/b:$PATH eval which1; PATH=$dir/b:$PATH type which1 | sed "s,$dir,,"
+	PATH=/nowhere PATH+=:$dir/b which1; PATH=/nowhere which1 2>/dev/null; echo "status $?"
+	which1; type which1 | sed "s,$dir,,"; (PATH=$dir/b:$PATH exec which1)
+)
+rm -r "$dir"

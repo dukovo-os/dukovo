@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Reads and writes on a Unix socket that end at a time. Radix's Unix
-//! sockets take no SO_RCVTIMEO or SO_SNDTIMEO, so the stream is made
-//! non-blocking and each read or write that would block waits by poll
-//! for what is left of the time: of a time for them all, or of a time
-//! for each, as SO_RCVTIMEO and SO_SNDTIMEO would give.
+//! Reads and writes on a Unix socket that end at a time: one time for
+//! them all, which a peer that sends a byte now and then cannot draw out,
+//! or a time for each, as SO_RCVTIMEO and SO_SNDTIMEO give. The stream is
+//! made non-blocking, and each read or write that would block waits by
+//! poll for what is left of the time.
 
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};

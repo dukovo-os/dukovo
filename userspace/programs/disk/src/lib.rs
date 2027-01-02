@@ -62,7 +62,8 @@ pub mod size;
 pub mod table;
 pub mod types;
 
-#[cfg(test)]
+// Its tools are Linux's alone.
+#[cfg(all(test, target_os = "linux"))]
 mod tests;
 
 use std::io;

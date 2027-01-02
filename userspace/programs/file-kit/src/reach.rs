@@ -258,6 +258,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "it reads what Linux says in /proc")]
     fn a_name_that_its_folder_does_not_list_leads_nowhere() {
         // The kernel has a folder for each thread, and lists those of whole
         // programs.

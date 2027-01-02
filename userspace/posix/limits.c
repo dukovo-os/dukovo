@@ -105,6 +105,40 @@ static void priorities(void) {
 	CHECK_ERROR(getpriority(42, 0), EINVAL);
 }
 
+// Run again by `niced_as_they_begin` after exec: says its nice level once
+// its parent lets it.
+static int say_priority(void) {
+	char go;
+	return read(STDIN_FILENO, &go, 1) == 1 ? getpriority(PRIO_PROCESS, 0) : 1;
+}
+
+// A program's descriptors that close on exec close while it begins. Its
+// parent, which waits for that, may be faster than the rest of exec, and
+// the level it sets stays.
+static void niced_as_they_begin(void) {
+	for(int i = 0; i < 50; i++) {
+		int begun[2], go[2];
+		CHECK(pipe2(begun, O_CLOEXEC) == 0 && pipe2(go, O_CLOEXEC) == 0);
+		pid_t child = check_fork();
+		if(child == 0) {
+			dup2(go[0], STDIN_FILENO);
+			execl(self, self, "say-priority", NULL);
+			_exit(127);
+		}
+		close(begun[1]);
+		close(go[0]);
+		char byte;
+		CHECK(read(begun[0], &byte, 1) == 0);
+		CHECK(setpriority(PRIO_PROCESS, (id_t)child, 10) == 0);
+		CHECK(write(go[1], "", 1) == 1);
+		int status;
+		CHECK(waitpid(child, &status, 0) == child);
+		CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 10);
+		close(begun[0]);
+		close(go[1]);
+	}
+}
+
 static void policies(void) {
 	struct sched_param param = {0};
 	CHECK(sched_getscheduler(0) == SCHED_OTHER);
@@ -388,7 +422,9 @@ static void file_mask(void) {
 	mode_t old = umask(077);
 	CHECK(old == 022);
 	CHECK(umask(old) == 077);
-	CHECK(umask(01777) == 022);
+	// Only the bits of rights are kept. Clang refuses more in a constant.
+	mode_t more = 01777;
+	CHECK(umask(more) == 022);
 	CHECK(umask(old) == 0777);
 }
 
@@ -396,8 +432,11 @@ int main(int argc, char **argv) {
 	self = argv[0];
 	if(argc > 1 && !strcmp(argv[1], "after-exec"))
 		return after_exec();
+	if(argc > 1 && !strcmp(argv[1], "say-priority"))
+		return say_priority();
 	check_start("limits");
 	RUN(priorities);
+	RUN(niced_as_they_begin);
 	RUN(policies);
 	RUN(affinity);
 	RUN(limits);

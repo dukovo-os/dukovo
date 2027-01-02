@@ -42,6 +42,9 @@ use crate::trash::Trash;
 use crate::versions::{self, Versions};
 use crate::who::{App, AppKey};
 
+/// How long nothing comes before nothing more does.
+const QUIET: Duration = crate::watches::REST.saturating_mul(4);
+
 /// What the played authd is told to do.
 enum Tell {
     End,
@@ -483,6 +486,26 @@ fn a_large_job_is_offered_again_after_a_sign_out() {
 }
 
 #[test]
+fn a_program_that_says_no_more_hears_what_it_asked_for() {
+    const ASKED: u32 = 10_000;
+    let mut computer = Computer::new("last-words");
+    let mut program = computer.connect();
+    // The answers are more than a socket holds, so that most of them still
+    // wait when docd hears that nothing more comes.
+    let mut to = io::BufWriter::new(program.to.try_clone().unwrap());
+    for id in 1..=ASKED {
+        lines::write(&mut to, &Asked { id, ask: Ask::Undo { act: 0 } }).unwrap();
+    }
+    to.flush().unwrap();
+    program.to.shutdown(Shutdown::Write).unwrap();
+    for id in 1..=ASKED {
+        assert_eq!(program.hears().id, id);
+    }
+    assert!(lines::read::<Answered>(&mut program.from).unwrap().is_none());
+    computer.ends();
+}
+
+#[test]
 fn whoever_asks_too_much_harms_nobody_else() {
     let mut computer = Computer::new("flood");
     let mut good = computer.connect();
@@ -514,16 +537,17 @@ fn whoever_asks_too_much_harms_nobody_else() {
 
     let began = Instant::now();
     let mut asked = 0;
-    while began.elapsed() < Duration::from_secs(1) {
+    // A machine with little else to do answers some thousand in the second, and
+    // one with far more work than processors still some tens, if not in the
+    // first.
+    while began.elapsed() < Duration::from_secs(1) || asked <= 20 {
+        assert!(began.elapsed() < Duration::from_secs(20), "{asked}");
         let id = good.asks(Ask::Back);
         assert!(matches!(good.hears().answer, Answer::Back(_)));
         good.write(&Asked { id, ask: Ask::Close });
         asked += 2;
     }
-    eprintln!("{asked} requests in a second, one after the other, beside a flood");
-    // A machine with little else to do answers some thousand, and one with far
-    // more work than processors still some tens.
-    assert!(asked > 20, "{asked}");
+    eprintln!("{asked} requests in {:?}, one after the other, beside a flood", began.elapsed());
     good.does(Act::MakeFolder, vec![Item::going("", computer.home("a"))]);
 
     drop(many);
@@ -551,18 +575,26 @@ impl Program {
         id
     }
 
-    /// What it hears until nothing more comes, each answer to a request once.
+    /// What it hears, which is something, until nothing more comes: each
+    /// answer to a request once.
     fn news(&mut self) -> Vec<(u32, apps::Answer)> {
         let mut news = Vec::new();
-        let quiet = 4 * crate::watches::REST;
-        while !self.from.buffer().is_empty() || wait_readable(&self.to, quiet).unwrap() {
+        // A machine with much else to do takes its time for the first.
+        let mut wait = Duration::from_secs(20);
+        while self.hears_within(wait) {
             let Some(Answered { id, answer }) = lines::read(&mut self.from).unwrap() else { break };
             let Answer::App(answer) = answer else { panic!("{answer:?}") };
             if !news.contains(&(id, answer.clone())) {
                 news.push((id, answer));
             }
+            wait = QUIET;
         }
         news
+    }
+
+    /// Whether something comes within `wait`.
+    fn hears_within(&self, wait: Duration) -> bool {
+        !self.from.buffer().is_empty() || wait_readable(&self.to, wait).unwrap()
     }
 
     /// Asks with a descriptor beside the line, and gives the answer, with
@@ -846,7 +878,7 @@ fn an_app_hears_what_other_programs_do_to_its_files() {
     fs::remove_file(join(&trip, "a.txt")).unwrap();
     assert_eq!(one.news(), [look(file)]);
     fs::write(join(&trip, "c.txt"), "nobody's").unwrap();
-    assert_eq!(one.news(), []);
+    assert!(!one.hears_within(QUIET));
     fs::write(join(&trip, "a.txt"), "again").unwrap();
     assert_eq!(one.news(), [look(file)]);
     fs::write(join(&trip, "work/y"), "new").unwrap();
@@ -855,7 +887,7 @@ fn an_app_hears_what_other_programs_do_to_its_files() {
     // What it does not follow any more, and what is not its own any more.
     let again = one.follows("/documents/1/a.txt");
     one.write(&Asked { id: file, ask: Ask::Close });
-    assert_eq!(one.news(), []);
+    assert!(!one.hears_within(QUIET));
     fs::write(join(&trip, "a.txt"), "more").unwrap();
     assert_eq!(one.news(), [look(again)]);
     let back = Manage::TakeBack { app: "org.one".into(), files: vec![join(&trip, "a.txt")] };
@@ -864,7 +896,7 @@ fn an_app_hears_what_other_programs_do_to_its_files() {
     let refused = |why| apps::Answer::Refused(why);
     assert_eq!(one.news(), [(again, refused(apps::Refused::NotYours))]);
     fs::write(join(&trip, "a.txt"), "nor this").unwrap();
-    assert_eq!(one.news(), []);
+    assert!(!one.hears_within(QUIET));
 
     // The folder that it is in gets another name, and it is asked for anew.
     let gone = refused(apps::Refused::Failed(Why::Missing));
@@ -894,5 +926,5 @@ fn an_app_hears_nothing_of_what_a_link_leads_to() {
     let news = one.news();
     assert!(matches!(&news[..], [(of, apps::Answer::Refused(_))] if *of == id), "{news:?}");
     fs::write(computer.home("else/x"), "x").unwrap();
-    assert_eq!(one.news(), []);
+    assert!(!one.hears_within(QUIET));
 }

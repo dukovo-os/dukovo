@@ -7,16 +7,17 @@
 //! grub-mkrescue copied before, with every module its distribution built.
 //!
 //! The release's tarball is fetched once, checked against its SHA-256,
-//! and built with the build machine's C compiler into
-//! `.cache/grub/<version>`, which holds what `make install` puts there
-//! for each platform; [`RECIPE`] names what the build depends on, so a
-//! change to it builds GRUB again.
+//! and built with Clang and LLD, which the ports are built with too (ADR
+//! 1446), into `.cache/grub/<version>`, which holds what `make install`
+//! puts there for each platform; [`RECIPE`] and the compiler's version
+//! name what the build depends on, so a change to either builds GRUB
+//! again.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::process::{self, step};
-use crate::{Context, Ctx, Error, Result};
+use crate::{Context, Ctx, Error, Result, ports};
 
 /// The release built.
 pub const VERSION: &str = "2.12";
@@ -52,16 +53,25 @@ const CONFIGURE: &[&str] = &[
 /// repository has it after the release.
 const EXTRA_DEPS: &str = "depends bli part_gpt\n";
 
-/// What a build depends on, kept beside it: when this changes, GRUB is
-/// built again.
+/// What a build depends on besides the compiler, kept beside it: when this
+/// changes, GRUB is built again.
 const RECIPE: &str =
-    "grub 2.12, f3c97391, extra_deps bli part_gpt, configure flags of grub.rs, recipe 2";
+    "grub 2.12, f3c97391, extra_deps bli part_gpt, configure flags of grub.rs, recipe 4";
 
 /// What the unpacked sources and the build directories are called in what
 /// GRUB's code writes down (its assertions and fatal errors carry
 /// `__FILE__`, and its modules debug information), in the place of where
 /// they are: the images' GRUB is then the same on every machine (ADR 0535).
 const WORK_NAME: &str = "/build/grub";
+
+/// The LLVM tools that make GRUB's images and modules, by the variable
+/// `configure` takes each in.
+const TARGET_TOOLS: [(&str, &str); 4] = [
+    ("TARGET_OBJCOPY", "objcopy"),
+    ("TARGET_STRIP", "strip"),
+    ("TARGET_NM", "nm"),
+    ("TARGET_RANLIB", "ranlib"),
+];
 
 /// The platforms built: GRUB's name for each, and what `configure` is
 /// told for it.
@@ -160,8 +170,8 @@ fn cache(ctx: &Ctx) -> PathBuf {
 ///
 /// # Errors
 ///
-/// If it cannot be fetched or built: the tools GRUB's build needs (a C
-/// compiler, make, bison, flex, gawk) are missing, say.
+/// If it cannot be fetched or built: the tools GRUB's build needs (Clang,
+/// LLD, LLVM's tools, make, bison, flex, gawk) are missing, say.
 pub fn build(ctx: &Ctx) -> Result<Grub> {
     let dir = cache(ctx);
     let built = Grub {
@@ -170,8 +180,10 @@ pub fn build(ctx: &Ctx) -> Result<Grub> {
         efi: dir.join("x86_64-efi/lib/grub/x86_64-efi"),
         copying: dir.join("COPYING"),
     };
+    let toolchain = ports::find_toolchain(ctx)?;
+    let recipe = format!("{RECIPE}\n{}", toolchain.identity());
     let stamp = dir.join("recipe");
-    if std::fs::read_to_string(&stamp).is_ok_and(|text| text == RECIPE)
+    if std::fs::read_to_string(&stamp).is_ok_and(|text| text == recipe)
         && built.mkimage.exists()
         && built.pc.join("boot.img").exists()
         && built.efi.join("kernel.img").exists()
@@ -221,7 +233,21 @@ pub fn build(ctx: &Ctx) -> Result<Grub> {
             .arg(format!("--with-platform={platform}"))
             .arg(format!("--target={target}"))
             .args(CONFIGURE)
+            .args(build_machine())
             .arg("AWK=gawk")
+            .arg(format!("CC={}", toolchain.clang().display()))
+            .arg(format!("TARGET_CC={}", toolchain.clang().display()))
+            .args(TARGET_TOOLS.map(|(variable, name)| {
+                format!("{variable}={}", toolchain.host_tool(name).display())
+            }))
+            // Without `-static`, LLD puts the name of a loader in the
+            // images, in the middle of what GRUB takes for its own code.
+            // And since version 21 it refuses code below the image's base,
+            // which is 4 MiB unless it is told: GRUB's is far lower.
+            .arg(format!(
+                "TARGET_LDFLAGS=--ld-path={} -static -Wl,--image-base=0",
+                toolchain.host_tool("ld").display()
+            ))
             // `configure` sets `-Os` only when the variable is empty.
             .arg(format!("TARGET_CFLAGS=-Os -ffile-prefix-map={}={WORK_NAME}", work.display()))
             .current_dir(&build);
@@ -234,9 +260,16 @@ pub fn build(ctx: &Ctx) -> Result<Grub> {
         logged(ctx, &mut install, &build.join("install.log"))?;
     }
     process::copy(&source.join("COPYING"), &built.copying)?;
-    std::fs::write(&stamp, RECIPE).context(|| format!("writing {}", stamp.display()))?;
+    std::fs::write(&stamp, recipe).context(|| format!("writing {}", stamp.display()))?;
     let _ = std::fs::remove_dir_all(&work);
     Ok(built)
+}
+
+/// What `configure` is told of the machine GRUB's own programs are built
+/// on and for, where it cannot tell: it does not know Dukovo, and builds
+/// its programs there as for a system it knows nothing of.
+fn build_machine() -> Option<&'static str> {
+    crate::doctor::on_dukovo().then_some("--build=x86_64-pc-none")
 }
 
 /// Runs `cmd` with its output in `log`, whose end a failure shows.

@@ -1057,7 +1057,9 @@ fn a_program_hears_whose_the_file_is_that_it_may_not_change() {
     let is_root = sysapi::process::uid() == 0;
     fs::set_permissions(&mine, fs::Permissions::from_mode(0o444)).unwrap();
     assert_eq!(of(mine), (None, is_root));
-    let theirs = of("/etc/passwd".into());
+    // By the folder it is in: Dukovo's /etc is a link.
+    let accounts = fs::canonicalize("/etc/passwd").unwrap();
+    let theirs = of(accounts.to_str().unwrap().into());
     assert_eq!(theirs, if is_root { (None, true) } else { (Some("root".into()), false) });
 }
 

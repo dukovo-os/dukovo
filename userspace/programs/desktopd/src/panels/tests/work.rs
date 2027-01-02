@@ -148,7 +148,7 @@ fn a_file_is_shown_in_its_folder_by_atlas() {
     assert_eq!(asked_of_atlas(&stage, page), Some((Does::OpenItsFolder, vec![path.clone()])));
     drop(stage);
     // For a press in the program that asked, the desktop starts it by the token
-    // of that press. There is no Atlas where the tests run.
+    // of that press. None is started where the tests run.
     let mut stage = shown(true);
     assert!(launched(&mut stage).is_empty());
     stage.app.window(2);
@@ -277,7 +277,7 @@ fn a_link_that_no_app_has_opens_with_the_app_that_the_person_chooses() {
     stage.app.settle();
     let asked = stage.asked();
     assert_eq!(opens_here(&mut stage, &asked), "org.two/main");
-    // It is started, and is not there where the tests run.
+    // It is started, which fails where the tests run.
     let said = said_after(&mut stage);
     assert!(said.iter().any(|said| said.starts_with("Web could not be started")), "{said:?}");
 }

@@ -1667,7 +1667,7 @@ mod tests {
     fn a_crate_a_recipe_lists_is_asked_by_its_name_and_version() {
         let crates = recipe(
             "rust-crates",
-            "rust-src = true\n[[crate]]\nname = \"tokio\"\nversion = \"1.54.1\"\nsha256 = \"ab\"\n\
+            "[[crate]]\nname = \"tokio\"\nversion = \"1.54.1\"\nsha256 = \"ab\"\n\
              license = \"MIT\"",
         );
         let plan = plan(&[crates], &GoMods::new());
@@ -2406,7 +2406,7 @@ source = "registry+https://registry.example.org/index"
             recipe("zip", &format!("{ARCHIVE}\n[upstream]\nnone = \"no repository\"")),
             recipe(
                 "rust-crates",
-                "rust-src = true\n[[crate]]\nname = \"tokio\"\nversion = \"1.54.1\"\n\
+                "[[crate]]\nname = \"tokio\"\nversion = \"1.54.1\"\n\
                  sha256 = \"ab\"\nlicense = \"MIT\"\n[[crate]]\nname = \"nix\"\n\
                  version = \"0.31.3\"\nsha256 = \"ab\"\nlicense = \"MIT\"",
             ),

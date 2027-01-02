@@ -713,6 +713,7 @@ mod tests {
 
     use super::*;
     use crate::hull_dns::files::Entry;
+    use crate::stand_in::gets_its_port;
 
     /// What was bound: the segment, the UDP address and the TCP one.
     type Seen = Arc<Mutex<Vec<(String, SocketAddr, SocketAddr)>>>;
@@ -767,11 +768,21 @@ mod tests {
         stop: Arc<AtomicBool>,
     }
 
+    /// Sockets on one port of the loopback. One that is free over UDP may be
+    /// another test's over TCP.
+    fn on_one_port() -> (UdpSocket, TcpListener) {
+        let pair = || {
+            let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+            let tcp = TcpListener::bind(udp.local_addr().unwrap()).ok()?;
+            Some((udp, tcp))
+        };
+        (0..100).find_map(|_| pair()).expect("a port that is free over both")
+    }
+
     impl Upstream {
         fn start() -> Upstream {
-            let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+            let (udp, tcp) = on_one_port();
             let address = udp.local_addr().unwrap();
-            let tcp = TcpListener::bind(address).unwrap();
             let asked = Arc::new(Mutex::new(Vec::new()));
             let stop = Arc::new(AtomicBool::new(false));
             let (log, flag) = (asked.clone(), stop.clone());
@@ -982,8 +993,8 @@ mod tests {
         servers.serve(&[network("blue", "podman2", &[])]);
         assert_eq!(servers.names(), ["blue"]);
         // The ports are free again.
-        UdpSocket::bind(gone).unwrap();
-        TcpListener::bind(gone_tcp).unwrap();
+        assert!(gets_its_port(|| UdpSocket::bind(gone)));
+        assert!(gets_its_port(|| TcpListener::bind(gone_tcp)));
         // Another segment is another server.
         servers.serve(&[network("blue", "podman3", &[])]);
         assert_eq!(bound.lock().unwrap().len(), 3);

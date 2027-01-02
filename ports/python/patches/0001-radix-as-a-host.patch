@@ -9,12 +9,13 @@ for any other. This names Radix (x86_64-pc-radix): sys.platform is
 "radix", and the platform's name in a build's files is radix-x86_64. A
 thread's name holds 15 bytes, as on Linux, which the kernel shares: Python
 cuts a longer one to fit, as it does there.
+On Dukovo itself, whose uname gives the system's name and not its
+kernel's, a build for the machine it runs on is for Radix too.
 
 diff --git a/configure b/configure
-index 6f7ff1b..999d521 100755
 --- a/configure
 +++ b/configure
-@@ -4178,6 +4178,9 @@ then
+@@ -4201,6 +4201,9 @@
  	*-*-wasi*)
  	    ac_sys_system=WASI
  	    ;;
@@ -24,7 +25,19 @@ index 6f7ff1b..999d521 100755
  	*)
  		# for now, limit cross builds to known configurations
  		MACHDEP="unknown"
-@@ -4685,6 +4688,9 @@ printf "%s\n" "$IPHONEOS_DEPLOYMENT_TARGET" >&6; }
+@@ -4209,7 +4212,10 @@
+ 	ac_sys_release=
+     else
+ 	ac_sys_system=`uname -s`
+-	if test "$ac_sys_system" = "AIX" \
++	if test "$ac_sys_system" = "Dukovo"; then
++		ac_sys_system=Radix
++		ac_sys_release=
++	elif test "$ac_sys_system" = "AIX" \
+ 	-o "$ac_sys_system" = "UnixWare" -o "$ac_sys_system" = "OpenUNIX"; then
+ 		ac_sys_release=`uname -v`
+ 	else
+@@ -4708,6 +4714,9 @@
  	wasm32-*-* | wasm64-*-*)
  		_host_ident=$host_cpu
  		;;
@@ -34,7 +47,7 @@ index 6f7ff1b..999d521 100755
  	*)
  		# for now, limit cross builds to known configurations
  		MACHDEP="unknown"
-@@ -32393,6 +32399,7 @@ case "$ac_sys_system" in
+@@ -32580,6 +32589,7 @@
    iOS) _PYTHREAD_NAME_MAXLEN=63;;
    FreeBSD*) _PYTHREAD_NAME_MAXLEN=19;; # gh-131268
    OpenBSD*) _PYTHREAD_NAME_MAXLEN=23;; # gh-131268
@@ -43,10 +56,9 @@ index 6f7ff1b..999d521 100755
  esac
  if test -n "$_PYTHREAD_NAME_MAXLEN"; then
 diff --git a/configure.ac b/configure.ac
-index 9923805..4b9bb50 100644
 --- a/configure.ac
 +++ b/configure.ac
-@@ -360,6 +360,9 @@ then
+@@ -376,6 +376,9 @@
  	*-*-wasi*)
  	    ac_sys_system=WASI
  	    ;;
@@ -56,7 +68,19 @@ index 9923805..4b9bb50 100644
  	*)
  		# for now, limit cross builds to known configurations
  		MACHDEP="unknown"
-@@ -833,6 +836,9 @@ if test "$cross_compiling" = yes; then
+@@ -384,7 +387,10 @@
+ 	ac_sys_release=
+     else
+ 	ac_sys_system=`uname -s`
+-	if test "$ac_sys_system" = "AIX" \
++	if test "$ac_sys_system" = "Dukovo"; then
++		ac_sys_system=Radix
++		ac_sys_release=
++	elif test "$ac_sys_system" = "AIX" \
+ 	-o "$ac_sys_system" = "UnixWare" -o "$ac_sys_system" = "OpenUNIX"; then
+ 		ac_sys_release=`uname -v`
+ 	else
+@@ -849,6 +855,9 @@
  	wasm32-*-* | wasm64-*-*)
  		_host_ident=$host_cpu
  		;;
@@ -66,7 +90,7 @@ index 9923805..4b9bb50 100644
  	*)
  		# for now, limit cross builds to known configurations
  		MACHDEP="unknown"
-@@ -8084,6 +8090,7 @@ case "$ac_sys_system" in
+@@ -8173,6 +8182,7 @@
    iOS) _PYTHREAD_NAME_MAXLEN=63;;
    FreeBSD*) _PYTHREAD_NAME_MAXLEN=19;; # gh-131268
    OpenBSD*) _PYTHREAD_NAME_MAXLEN=23;; # gh-131268

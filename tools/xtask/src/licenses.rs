@@ -497,6 +497,9 @@ pub fn install(ctx: &Ctx, staging: &Path, extras: &Extras<'_>) -> Result<String>
 /// anyone copy them, changed or not, as long as the notice stays.
 /// LLVM's regular expressions (ADR 1442) are Henry Spencer's of 1994, under
 /// an earlier wording of the license PostgreSQL's are.
+/// The UEFI firmware in QEMU's bundle (ADR 1444) is under EDK II's license,
+/// the BSD one with a grant of patents beside it, which the Secure Boot
+/// objects of [`FIRMWARE_ALLOW`] are under too.
 const BUNDLE_EXTRA_ALLOW: &[&str] = &[
     "Artistic-2.0",
     "BlueOak-1.0.0",
@@ -539,6 +542,7 @@ const BUNDLE_EXTRA_ALLOW: &[&str] = &[
     "LGPL-2.0-or-later WITH Libtool-exception",
     "FSFULLR",
     "FSFULLRWD",
+    "BSD-2-Clause-Patent",
 ];
 
 /// What a bundle says of its licenses (ADR 0370): every component of the

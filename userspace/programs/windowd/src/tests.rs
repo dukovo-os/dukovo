@@ -107,6 +107,7 @@ mod window_menu;
 mod zoomed;
 
 use std::cell::RefCell;
+use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::rc::{Rc, Weak};
 use std::sync::mpsc::{self, Sender, TryRecvError};
@@ -183,6 +184,26 @@ struct World {
     card: Rc<FakeCard>,
     /// The programs that did something here, for [`World::all_pong`].
     asked: Vec<Weak<Sender<Job>>>,
+}
+
+impl Drop for World {
+    /// Lets the programs go before the desktop. windowd's process ends with
+    /// its desktop; the tests' goes on, and what Smithay holds for a window
+    /// that is still there, such as the file of its pixels, would stay open
+    /// to its end.
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            return;
+        }
+        let waited_on = self.desktop.waited_on();
+        let connections = waited_on.filter_map(|fd| fd.try_clone_to_owned().ok());
+        let connections: Vec<UnixStream> = connections.map(UnixStream::from).collect();
+        for connection in &connections {
+            // One whose program is gone already has nothing to end.
+            let _ = connection.shutdown(Shutdown::Both);
+        }
+        self.desktop.programs_wrote(0..connections.len());
+    }
 }
 
 /// How wide the menu of `entries` is as built.

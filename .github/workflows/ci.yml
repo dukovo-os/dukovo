@@ -157,7 +157,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .cache/memtest
-          key: memtest-${{ hashFiles('tools/xtask/src/memtest.rs') }}
+          key: memtest-${{ hashFiles('tools/xtask/src/memtest.rs', 'tools/xtask/memtest/**') }}
 
       - name: Install mdBook
         run: |
@@ -361,7 +361,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .cache/memtest
-          key: memtest-${{ hashFiles('tools/xtask/src/memtest.rs') }}
+          key: memtest-${{ hashFiles('tools/xtask/src/memtest.rs', 'tools/xtask/memtest/**') }}
 
       # ./ob setup runs ./ob doctor, which asks for mdBook too.
       - name: Install mdBook
@@ -833,7 +833,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .cache/memtest
-          key: memtest-${{ hashFiles('tools/xtask/src/memtest.rs') }}
+          key: memtest-${{ hashFiles('tools/xtask/src/memtest.rs', 'tools/xtask/memtest/**') }}
 
       # Go's build cache for Radix, which the go-runtime boot test fills
       # as it builds its programs with the toolchain of the go port: the
@@ -1126,7 +1126,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .cache/memtest
-          key: memtest-${{ hashFiles('tools/xtask/src/memtest.rs') }}
+          key: memtest-${{ hashFiles('tools/xtask/src/memtest.rs', 'tools/xtask/memtest/**') }}
 
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install
@@ -1205,7 +1205,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .cache/memtest
-          key: memtest-${{ hashFiles('tools/xtask/src/memtest.rs') }}
+          key: memtest-${{ hashFiles('tools/xtask/src/memtest.rs', 'tools/xtask/memtest/**') }}
 
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install

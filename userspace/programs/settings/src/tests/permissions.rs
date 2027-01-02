@@ -134,6 +134,7 @@ fn what_an_app_has_to_close_for_is_asked_about_first() {
     assert!(stage.app.find(Role::CheckBox, photos).is_checked());
     assert!(holds.lock().unwrap().asked.is_empty());
     stage.app.click(Role::CheckBox, photos);
+    stage.app.settle();
     stage.app.click(Role::Button, "When it closes");
     stage.until(|app| app.names(Role::Label).iter().any(|name| name == "has it until it closes"));
     let photos = "take-permission files.folder closes org.example.photos";

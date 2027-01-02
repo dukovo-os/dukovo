@@ -364,8 +364,8 @@ _/processes/meminfo_
 	how much of it is free (*swapon*(8)), and *hardware_corrupted*, the
 	memory a machine check said went bad, which is out of use for good or
 	leaves use when freed (Linux's *HardwareCorrupted*; *dukovo-boot*(7)).
-	Last, for each memory node _N_ of the machine, *node*_N_*_total* and
-	*node*_N_*_free*: the memory of that node the kernel manages and what
+	Last, for each memory node _N_ of the machine, *nodeN\_total* and
+	*nodeN\_free*: the memory of that node the kernel manages and what
 	of it is free, in KiB, as Linux's
 	_/sys/devices/system/node/node_N_/meminfo_ shows them. They show where
 	the pages of a resource domain that names memory nodes

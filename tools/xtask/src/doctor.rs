@@ -123,6 +123,90 @@ struct Requirement {
     fallback: Option<String>,
 }
 
+/// Where a build host that is Dukovo itself has what ob needs from (ADR
+/// 1445).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum OnDukovo {
+    /// The catalog's bundle of this ID.
+    Bundle(&'static str),
+    /// Dukovo has it, without a bundle.
+    System,
+    /// Nowhere: nothing that builds or runs Dukovo needs it, only tests,
+    /// which compare Dukovo with Linux or ask Linux's own programs.
+    Tests,
+}
+
+/// Each thing of [`requirements`] by its name, and where Dukovo has it from.
+/// What is not here is not asked for on Dukovo.
+const ON_DUKOVO: &[(&str, OnDukovo)] = &[
+    ("Rust toolchain", OnDukovo::Bundle(RUST)),
+    ("Rust sources", OnDukovo::Bundle(RUST)),
+    ("AArch64 target", OnDukovo::Bundle(RUST)),
+    ("UEFI target", OnDukovo::Bundle(RUST)),
+    ("QEMU", OnDukovo::Bundle(QEMU)),
+    ("OVMF", OnDukovo::Bundle(QEMU)),
+    ("C compiler", OnDukovo::Bundle(LLVM)),
+    ("musl-gcc", OnDukovo::Tests),
+    ("flex", OnDukovo::Bundle("io.github.westes.flex")),
+    ("gawk", OnDukovo::Bundle("org.gnu.gawk")),
+    ("xorriso", OnDukovo::Bundle("org.gnu.xorriso")),
+    ("mtools", OnDukovo::Bundle("org.gnu.mtools")),
+    ("dosfstools", OnDukovo::Tests),
+    ("gdisk", OnDukovo::Tests),
+    ("fdisk", OnDukovo::Tests),
+    ("btrfs-progs", OnDukovo::Tests),
+    ("exfatprogs", OnDukovo::Tests),
+    ("e2fsprogs", OnDukovo::Tests),
+    ("ntfs-3g", OnDukovo::Tests),
+    ("udftools", OnDukovo::Tests),
+    ("UDFclient", OnDukovo::Tests),
+    ("genisoimage", OnDukovo::Tests),
+    ("The Sleuth Kit", OnDukovo::Tests),
+    ("dislocker", OnDukovo::Tests),
+    ("OpenSSH's server", OnDukovo::Tests),
+    ("Samba", OnDukovo::Tests),
+    ("Samba's client", OnDukovo::Tests),
+    ("libbde", OnDukovo::Tests),
+    ("Clang", OnDukovo::Bundle(LLVM)),
+    ("compiler-rt", OnDukovo::Bundle(LLVM)),
+    ("LLD", OnDukovo::Bundle(LLVM)),
+    ("LLVM tools", OnDukovo::Bundle(LLVM)),
+    ("Meson", OnDukovo::Bundle("com.mesonbuild.meson")),
+    ("Ninja", OnDukovo::Bundle("org.ninja-build.ninja")),
+    ("CMake", OnDukovo::Bundle("org.cmake.cmake")),
+    ("git", OnDukovo::System),
+    ("patch", OnDukovo::System),
+    ("curl", OnDukovo::System),
+    ("Python 3", OnDukovo::Bundle("org.python.python")),
+    ("xz", OnDukovo::System),
+    ("pkg-config", OnDukovo::Bundle("io.github.pkgconf.pkgconf")),
+    ("Perl", OnDukovo::Bundle("org.perl.perl")),
+    ("Bash", OnDukovo::System),
+    ("m4", OnDukovo::Bundle("org.gnu.m4")),
+    ("Autoconf", OnDukovo::Bundle("org.gnu.autoconf")),
+    ("make", OnDukovo::Bundle("org.gnu.make")),
+    ("Bison", OnDukovo::Bundle("org.gnu.bison")),
+    ("scdoc", OnDukovo::Bundle("site.srht.sircmpwn.scdoc")),
+    ("mandoc", OnDukovo::System),
+    ("Node.js", OnDukovo::Bundle("org.nodejs.node")),
+    ("mdBook", OnDukovo::Bundle("io.github.rust-lang.mdbook")),
+];
+
+/// The requirements that Dukovo does without: its Rust is a bundle, and the
+/// ports build the libraries that the build machine's Python is made with.
+#[cfg(test)]
+const LINUX_ALONE: &[&str] = &["rustup", "C libraries"];
+
+/// The bundles of the compilers and of QEMU.
+const RUST: &str = "org.rust-lang.rust";
+const LLVM: &str = "org.llvm.llvm";
+const QEMU: &str = "org.qemu.qemu";
+
+/// Whether ob runs on Dukovo.
+pub fn on_dukovo() -> bool {
+    std::env::consts::OS == "radix"
+}
+
 /// Package managers, in the order the report prints them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Distro {
@@ -239,8 +323,15 @@ pub fn toolchain_channel(ctx: &Ctx) -> Result<String> {
         .ok_or_else(|| Error::new(format!("{} has no toolchain.channel", path.display())))
 }
 
+/// The pinned toolchain's channel, if this machine has the toolchain.
 fn pinned_toolchain(ctx: &Ctx) -> Option<String> {
     let channel = toolchain_channel(ctx).ok()?;
+    if on_dukovo() {
+        // No rustup: one version of the bundle is installed, and its
+        // manifest, in the folder rustc calls its own, says which.
+        let manifest = std::fs::read_to_string(rustc_sysroot()?.join("manifest.json")).ok()?;
+        return is_nightly_of(&manifest, &channel).then_some(channel);
+    }
     let out = Command::new("rustup").args(["toolchain", "list"]).output().ok()?;
     let listed = String::from_utf8_lossy(&out.stdout).lines().any(|line| {
         line.starts_with(&format!("{channel}-")) || line.split_whitespace().next() == Some(&channel)
@@ -248,8 +339,26 @@ fn pinned_toolchain(ctx: &Ctx) -> Option<String> {
     listed.then_some(channel)
 }
 
+/// Whether the Rust bundle whose manifest is `manifest` is the toolchain
+/// `channel`: its version ends in the nightly's date (ports/rust).
+fn is_nightly_of(manifest: &str, channel: &str) -> bool {
+    let Ok(manifest) = serde_json::from_str::<serde_json::Value>(manifest) else { return false };
+    let version = manifest["version"].as_str().unwrap_or_default();
+    let date = channel.strip_prefix("nightly-").unwrap_or_default().replace('-', "");
+    !date.is_empty() && version.rsplit('.').next() == Some(&date)
+}
+
+/// The folder that the installed `rustc` takes for its toolchain's.
+fn rustc_sysroot() -> Option<PathBuf> {
+    let out = Command::new("rustc").args(["--print", "sysroot"]).output().ok()?;
+    out.status.success().then(|| PathBuf::from(String::from_utf8_lossy(&out.stdout).trim()))
+}
+
 /// The pinned toolchain's sysroot.
 pub fn sysroot(ctx: &Ctx) -> Option<PathBuf> {
+    if on_dukovo() {
+        return pinned_toolchain(ctx).and_then(|_| rustc_sysroot());
+    }
     // Ask the pinned toolchain directly; `rustup run` never installs anything.
     let channel = pinned_toolchain(ctx)?;
     let out = Command::new("rustup")
@@ -331,9 +440,9 @@ fn requirements() -> Vec<Requirement> {
             fallback: None,
         },
         Requirement {
-            name: "GCC",
-            purpose: "builds GRUB from its pinned source, for the images' boot loader",
-            found: |_| program_version("gcc", "--version"),
+            name: "C compiler",
+            purpose: "links ob itself, and builds what the ports' builds run on the way",
+            found: |_| program_version("cc", "--version"),
             packages: Packages { apt: Some("gcc"), dnf: Some("gcc"), pacman: Some("gcc") },
             fallback: None,
         },
@@ -648,17 +757,6 @@ fn requirements() -> Vec<Requirement> {
             fallback: None,
         },
         Requirement {
-            name: "localedef",
-            purpose: "compiles the C.UTF-8 locale",
-            found: |_| process::find_program("localedef").map(|p| p.display().to_string()),
-            packages: Packages {
-                apt: Some("libc-bin"),
-                dnf: Some("glibc-common"),
-                pacman: Some("glibc"),
-            },
-            fallback: None,
-        },
-        Requirement {
             name: "git",
             purpose: "fetches the ports' sources",
             found: |_| program_version("git", "--version"),
@@ -720,6 +818,28 @@ fn requirements() -> Vec<Requirement> {
             fallback: None,
         },
         Requirement {
+            name: "Perl",
+            purpose: "runs the builds of OpenSSL and PostgreSQL, and Autoconf",
+            // The first line of what --version says is empty.
+            found: |_| program_version("perl", "-eprint qq(Perl $^V)"),
+            packages: all("perl"),
+            fallback: None,
+        },
+        Requirement {
+            name: "Bash",
+            purpose: "runs the builds of Go and of ports whose scripts are for it",
+            found: |_| program_version("bash", "--version"),
+            packages: all("bash"),
+            fallback: None,
+        },
+        Requirement {
+            name: "m4",
+            purpose: "writes out the macros of Autoconf, Bison and flex",
+            found: |_| program_version("m4", "--version"),
+            packages: all("m4"),
+            fallback: None,
+        },
+        Requirement {
             name: "Autoconf",
             purpose: "makes OpenSSH's configure script from the release's commit",
             found: |_| program_version("autoconf", "--version"),
@@ -777,21 +897,61 @@ fn requirements() -> Vec<Requirement> {
 
 /// `ob doctor`.
 pub fn doctor(ctx: &Ctx) -> Result<()> {
-    if std::env::consts::OS != "linux" || std::env::consts::ARCH != "x86_64" {
-        return Err(Error::new("ob builds Dukovo on x86-64 Linux hosts")
+    if !(on_dukovo() || cfg!(target_os = "linux")) || std::env::consts::ARCH != "x86_64" {
+        return Err(Error::new("ob builds Dukovo on Linux and on Dukovo itself, on x86-64")
             .hint("on macOS or Windows, use `./ob --container <command>` with Podman or Docker"));
     }
     println!("Checking the build host for Dukovo {}\n", crate::VERSION);
     let mut missing = Vec::new();
     for req in requirements() {
+        let from = where_on_dukovo(req.name);
+        if on_dukovo() && from.is_none() {
+            continue;
+        }
         match (req.found)(ctx) {
             Some(detail) => println!("  ok       {:<15} {detail}", req.name),
+            None if on_dukovo() && from == Some(OnDukovo::Tests) => println!(
+                "  note     {:<15} not on Dukovo; only the tests that use it need it",
+                req.name
+            ),
             None => {
                 println!("  MISSING  {:<15} {}", req.name, req.purpose);
                 missing.push(req);
             }
         }
     }
+    if on_dukovo() {
+        println!(
+            "  note     {:<15} `./ob run --gdb`, `./ob lab` and `./ob test` with kani, fuzz, tla, \
+             corpus or riscv",
+            "Linux alone"
+        );
+        println!(
+            "  note     {:<15} not on Dukovo; QEMU emulates the processor, which takes many times \
+             as long",
+            "KVM"
+        );
+    } else {
+        print_notes();
+    }
+    println!();
+
+    if missing.is_empty() {
+        println!("Everything is installed. Next: ./ob run");
+        return Ok(());
+    }
+    if on_dukovo() {
+        print_fix_on_dukovo(&missing);
+    } else {
+        print_fixes(&missing, detect_distro());
+    }
+    Err(Error::new(format!("{} requirement(s) missing", missing.len()))
+        .hint("install them with the commands above, then run ./ob doctor again"))
+}
+
+/// Prints the tools that only some of ob's commands and tests need, each as
+/// found or as a note that says how to install it on Linux.
+fn print_notes() {
     match program_version("gdb", "--version") {
         Some(version) => println!("  ok       {:<15} {version}", "GDB"),
         None => println!(
@@ -938,15 +1098,6 @@ pub fn doctor(ctx: &Ctx) -> Result<()> {
             qemu::kvm_fix()
         );
     }
-    println!();
-
-    if missing.is_empty() {
-        println!("Everything is installed. Next: ./ob run");
-        return Ok(());
-    }
-    print_fixes(&missing, detect_distro());
-    Err(Error::new(format!("{} requirement(s) missing", missing.len()))
-        .hint("install them with the commands above, then run ./ob doctor again"))
 }
 
 /// Prints `programs` as found, or as a note naming the absent ones:
@@ -964,6 +1115,49 @@ fn note_programs(name: &str, programs: &[&str], needed_by: &str, packages: &str)
             "  note     {name:<15} {} not installed; only {needed_by} need them (packages {packages})",
             absent.join(", ")
         );
+    }
+}
+
+/// Where Dukovo has the requirement `name` from; none for what a build on
+/// Dukovo does without.
+fn where_on_dukovo(name: &str) -> Option<OnDukovo> {
+    ON_DUKOVO.iter().find(|(named, _)| *named == name).map(|(_, from)| *from)
+}
+
+/// Every bundle that a build on Dukovo is made with, each once.
+pub fn bundles_on_dukovo() -> Vec<&'static str> {
+    let names: Vec<&str> = ON_DUKOVO.iter().map(|(name, _)| *name).collect();
+    bundles_of(&names)
+}
+
+/// The bundles that have what is missing, each once.
+fn bundles_of(missing: &[&str]) -> Vec<&'static str> {
+    let mut bundles = Vec::new();
+    for name in missing {
+        if let Some(OnDukovo::Bundle(id)) = where_on_dukovo(name)
+            && !bundles.contains(&id)
+        {
+            bundles.push(id);
+        }
+    }
+    bundles
+}
+
+fn print_fix_on_dukovo(missing: &[Requirement]) {
+    let names: Vec<&str> = missing.iter().map(|req| req.name).collect();
+    let bundles = bundles_of(&names);
+    if bundles.contains(&RUST) && rustc_sysroot().is_some() {
+        println!(
+            "The installed Rust is not the one of rust-toolchain.toml: update the bundle, or\n\
+             check out the commit that it was made for.\n"
+        );
+    }
+    if !bundles.is_empty() {
+        println!("Install the missing bundles with:");
+        for id in bundles {
+            println!("  bundle install {id}");
+        }
+        println!();
     }
 }
 
@@ -1006,6 +1200,11 @@ fn print_fixes(missing: &[Requirement], distro: Option<Distro>) {
 
 /// `ob setup`.
 pub fn setup(ctx: &Ctx) -> Result<()> {
+    if on_dukovo() {
+        // The toolchain is a bundle, which its person installs.
+        doctor(ctx)?;
+        return patched::ensure_all(ctx);
+    }
     if process::find_program("rustup").is_none() {
         return Err(Error::new("rustup is not installed").hint(
             "install rustup from your distribution or https://rustup.rs, then run ./ob setup again",
@@ -1027,6 +1226,61 @@ pub fn setup(ctx: &Ctx) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A requirement added for Linux has to say where Dukovo has it from, or
+    /// be one of the few that Dukovo does without.
+    #[test]
+    fn each_requirement_says_where_dukovo_has_it() {
+        let asked: Vec<&str> = requirements().iter().map(|req| req.name).collect();
+        let mut left_out = asked.clone();
+        left_out.retain(|name| where_on_dukovo(name).is_none());
+        assert_eq!(left_out, LINUX_ALONE, "asked for on Linux and not in ON_DUKOVO");
+        for (at, (name, _)) in ON_DUKOVO.iter().enumerate() {
+            assert!(asked.contains(name), "{name} is in ON_DUKOVO and asked for nowhere");
+            assert!(!ON_DUKOVO[..at].iter().any(|(n, _)| n == name), "{name} is there twice");
+        }
+    }
+
+    /// On Dukovo `ob` is built with the patched copy of each of its crates
+    /// that the ports patch (tools/xtask/on-dukovo.sh), which passes over a
+    /// patch for another version than the one locked: such a crate would
+    /// stop `ob` from building there.
+    #[test]
+    fn each_crate_of_obs_that_the_ports_patch_is_at_a_patched_version() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut patched: Vec<(String, String)> = Vec::new();
+        for patch in std::fs::read_dir(root.join("ports/rust-crates/patches")).unwrap() {
+            let file = patch.unwrap().file_name().into_string().unwrap();
+            let crate_ = file.strip_suffix(".patch").unwrap();
+            let (name, version) = crate_.rsplit_once('-').unwrap();
+            patched.push((name.to_string(), version.to_string()));
+        }
+        let of_libc = root.join("ports/rust-std/patches/0004-libc-radix.patch");
+        let of_libc = std::fs::read_to_string(of_libc).unwrap();
+        let (_, version) = of_libc.split_once("+++ b/vendor/libc-").unwrap();
+        patched.push(("libc".to_string(), version.split('/').next().unwrap().to_string()));
+
+        let lock = std::fs::read_to_string(root.join("Cargo.lock")).unwrap();
+        let lock: toml::Value = toml::from_str(&lock).unwrap();
+        let mut found = 0;
+        for package in lock["package"].as_array().unwrap() {
+            let (name, version) =
+                (package["name"].as_str().unwrap(), package["version"].as_str().unwrap());
+            if patched.iter().any(|(n, _)| n == name) {
+                found += 1;
+                assert!(
+                    patched.iter().any(|(n, v)| n == name && v == version),
+                    "{name} {version} has no patch of its version: lock the patched one"
+                );
+            }
+        }
+        assert!(found > 5, "only {found} of ob's crates are patched");
+    }
+
+    #[test]
+    fn the_bundles_to_install_are_named_once() {
+        assert_eq!(bundles_of(&["Clang", "QEMU", "LLD", "git", "gdisk", "OVMF"]), [LLVM, QEMU]);
+    }
 
     #[test]
     fn detects_distributions() {

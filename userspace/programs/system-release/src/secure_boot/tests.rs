@@ -45,7 +45,7 @@ fn words(list: &[&str]) -> Vec<String> {
 /// words in the file `calls` of `dir`.
 fn fake_helper(dir: &Path, signing: &Path, ca: &Path, form: &str) -> PathBuf {
     let script = format!(
-        r#"#!/usr/bin/python3
+        r#"#!/usr/bin/env python3
 import subprocess, sys
 args = sys.argv[1:]
 with open({calls:?}, "a") as log:

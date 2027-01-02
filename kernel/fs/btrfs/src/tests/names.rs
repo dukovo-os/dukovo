@@ -101,6 +101,45 @@ fn a_renamed_or_removed_name_is_never_found_where_it_was() {
     assert_eq!(id(&b, "second"), Ok(again));
 }
 
+/// The name after `cursor` in `dir`, and the cursor after it.
+fn after(dir: &NodeRef, cursor: u64) -> Option<(u64, String)> {
+    let mut found = None;
+    dir.list(cursor, &mut |next, name, _| {
+        found = Some((next, name.to_string()));
+        false
+    })
+    .unwrap();
+    found
+}
+
+/// As `find -exec sed -i` does: each file that the listing gives is
+/// written anew and renamed over the old one, which puts its name last.
+#[test]
+fn a_listing_has_an_end_before_the_names_that_are_replaced_while_it_goes_on() {
+    let fs = mounted();
+    let root = fs.root();
+    let dir = root.create("dir", Kind::Directory, DIR).unwrap();
+    assert!(after(&dir, dir.list_end().unwrap()).is_none());
+    for name in ["a", "b", "c"] {
+        dir.create(name, Kind::File, FILE).unwrap();
+    }
+    let end = dir.list_end().unwrap();
+    let (mut cursor, mut seen) = (0, Vec::new());
+    while let Some((next, name)) = after(&dir, cursor)
+        && next <= end
+    {
+        dir.create("new", Kind::File, FILE).unwrap();
+        dir.rename("new", &*dir, &name).unwrap();
+        cursor = next;
+        seen.push(name);
+    }
+    assert_eq!(seen, ["a", "b", "c"]);
+    // The three are there, after where that listing ended.
+    assert!(after(&dir, 0).is_some_and(|(next, name)| next > end && name == "a"));
+    assert!(dir.list_end().unwrap() > end);
+    assert!(root.lookup("dir").unwrap().lookup("a").unwrap().list_end().is_err());
+}
+
 #[test]
 fn a_name_whose_node_went_is_looked_up_again() {
     let fs = mounted();

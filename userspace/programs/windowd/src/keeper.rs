@@ -762,8 +762,8 @@ mod tests {
     /// on the pipe handed down for it. The shell's own redirections
     /// take no number of two digits, so the pipe is written by its
     /// path.
-    const UP: &str = "echo up > /proc/self/fd/$up";
-    const SHOWN: &str = "echo shown > /proc/self/fd/$up";
+    const UP: &str = "echo up > /dev/fd/$up";
+    const SHOWN: &str = "echo shown > /dev/fd/$up";
 
     #[test]
     fn the_command_starts_once_the_desktop_is_up_and_its_end_ends_the_desktop_with_its_status() {
@@ -784,7 +784,7 @@ mod tests {
              echo $((count + 1)) > $folder/count\n\
              open=yes\n\
              for number in $(echo $3 | tr , ' '); do\n\
-             [ -S /proc/self/fd/$number ] || open=no; done\n\
+             [ -S /dev/fd/$number ] || open=no; done\n\
              echo \"$1 $2 $open${4:+ $4}\" >> $folder/starts\n\
              case $count in 0) exit 75;; 1) kill -SEGV $$;; *) exit 0;; esac";
         let mut kept = Kept::screen("screen", script);
@@ -818,7 +818,7 @@ mod tests {
             "{UP}\ncount=$(cat $folder/count 2>/dev/null || echo 0)\n\
              echo $((count + 1)) > $folder/count\n\
              first=${{handed%%,*}}; rest=${{handed#*,}}; second=${{rest%%,*}}\n\
-             open=no; [ -S /proc/self/fd/$first ] && [ -S /proc/self/fd/$second ] && open=yes\n\
+             open=no; [ -S /dev/fd/$first ] && [ -S /dev/fd/$second ] && open=yes\n\
              echo \"$count:$again:$open\" >> $folder/starts\n\
              case $count in 0) exit 75;; 1) kill -SEGV $$;; *) exit 0;; esac"
         );
@@ -860,7 +860,7 @@ mod tests {
         let script = format!(
             "count=$(cat $folder/count 2>/dev/null || echo 0)\n\
              echo $((count + 1)) > $folder/count\n\
-             [ $count = 0 ] && printf 'up\\nshown\\n' > /proc/self/fd/$up\n\
+             [ $count = 0 ] && printf 'up\\nshown\\n' > /dev/fd/$up\n\
              [ $count = 0 ] && while [ -e $folder/{NOTE} ]; do sleep 0.01; done\n\
              exit 75"
         );

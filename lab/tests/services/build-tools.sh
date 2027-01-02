@@ -51,7 +51,9 @@ prints() {
 }
 
 # A rule run for two files at once, one from the other's, and then
-# nothing left to do; what one file is made from, as a build asks for.
+# nothing left to do; what one file is made from, as a build asks for. Then
+# 40 runs of a bundle's command at the same time, as of a compiler: more than
+# bundled answers at once (ADR 1453).
 ninja_steps() {
 	cat >build.ninja <<'END'
 rule upper
@@ -65,6 +67,12 @@ END
 	check ninja-done prints 'no work to do' ninja
 	check ninja-query prints one.txt ninja -t query two.txt
 	check ninja-clean prints 'Cleaning... 2 files.' ninja -t clean
+	{
+		echo 'rule version'
+		echo '  command = ninja --version > $out'
+		for n in $(seq 40); do echo "build version$n.txt: version"; done
+	} >many.ninja
+	check ninja-many ninja -f many.ninja -j 40
 }
 
 # A project without a compiler: what CMake calls the system, a file made

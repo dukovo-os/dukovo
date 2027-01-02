@@ -220,10 +220,13 @@ kernel when the program starts and in a child after *fork*, and marks
 them as it opens and closes descriptors. A capability that reaches a
 free slot some other way is found when the kernel answers *occupied* to
 the call that would fill it, and the C library marks that descriptor
-taken and chooses the next. One emptied some other way, such as a
-capability revoked from outside the program, stays taken until the
-program closes it: a new descriptor is then the lowest free one after
-it, never the same one twice. A program with the dynamic linker shares
+taken and chooses the next. An *open* with *O_CREAT*, or of a named
+pipe, can't be done twice, so the kernel keeps its slot from the start,
+and a descriptor that another thread receives goes in the next free one
+(ADR 1456). A slot emptied some other way, such as by a capability
+revoked from outside the program, stays taken until the program closes
+it: a new descriptor is then the lowest free one after it, never the
+same one twice. A program with the dynamic linker shares
 one table between it and the C library, since both open files. Beside
 it the C library notes which family each descriptor's socket is of, as
 *socket*, *socketpair* and *accept* make them and *dup* and *dup2* copy
@@ -278,7 +281,10 @@ blocks it has, its number (*st_ino*), the number of the mount it is on
 last read (*st_atim*). Reading a file does not change *st_atim*, as with
 Linux's *noatime*: it is when the file was made, or what a program set.
 *st_ctim* is when the file's names, times or contents last changed on
-tmpfs and Btrfs, and *st_mtim* on FAT and exFAT. *st_nlink* is its number
+tmpfs and Btrfs, and *st_mtim* on FAT and exFAT. *st_birthtim* is when the
+file was made, or 0 where that is not known (ADR 1452): Linux's *struct
+stat* has no such time, and its name, with *st_birthtime* for the seconds,
+is FreeBSD's. Rust's *Metadata::created* gives it. *st_nlink* is its number
 of names (1 for a directory), and *st_rdev* a device node's number.
 *st_mode*'s permission bits, *st_uid* and *st_gid* are what tmpfs, Btrfs
 and ext4 keep (ADR 0213). FAT and exFAT keep none, so their files and
@@ -455,13 +461,17 @@ connection that has waited longest. *getsockname*, *getpeername*,
 *recvfrom* and *accept* give a socket's name as it was bound, or an
 unnamed *AF_UNIX* address. *getsockopt* answers *SO_TYPE*, *SO_DOMAIN*,
 *SO_PROTOCOL*, *SO_ERROR*, *SO_ACCEPTCONN*, *SO_RCVBUF*, *SO_SNDBUF*,
-*SO_PASSCRED* and *SO_PEERCRED*, which gives the process at the other
+*SO_RCVTIMEO*, *SO_SNDTIMEO*, *SO_PASSCRED* and *SO_PEERCRED*, which gives the process at the other
 end, and the user and group it acted for, as they were when the
 connection was made: for the connecting end, when the other began to
 listen. A pair of datagram sockets has the process that made it at each
 end. A datagram socket that is not of a pair has no process to give: it
 answers process 0 and, as Linux does, no user and no group (the largest
-*uid_t* and *gid_t*), never user 0.
+*uid_t* and *gid_t*), never user 0. *SO_RCVTIMEO* sets the most time a
+receive or an *accept* of a local socket of any kind waits, and
+*SO_SNDTIMEO* the most a send or a *connect* does: one that waits longer
+fails with EAGAIN, or returns what it sent, and one that a signal handler
+interrupts fails with EINTR, *SA_RESTART* or not, as on Linux (ADR 1449).
 
 *AF_UNIX* datagram sockets keep each datagram whole (*SOCK_DGRAM*,
 protocol 0). *socketpair* makes two, each connected to the other. A

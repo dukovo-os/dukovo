@@ -154,11 +154,16 @@ fn a_lent_number_is_neither_closed_nor_replaced() {
 
 fn a_closed_standard_number_is_closed_for_the_program_started() {
     // Standard output is closed in children only, so that this test's own
-    // lines still show.
-    let closed = sh("test -e /proc/$$/fd/1", || numbered::close(1).unwrap());
-    assert_eq!(closed, 1, "the program finds 1 closed");
-    assert_eq!(sh("test -e /proc/$$/fd/1", || {}), 0, "and open when it is open");
-    let reopened = sh("test -e /proc/$$/fd/1", || {
+    // lines still show. The copy fails when 1 is closed. Dukovo's shell
+    // cannot tell: it is a Rust program, and the runtime of those opens the
+    // null device in place of a standard number that is closed.
+    const OPEN: &str = "{ true 3>&1; } 2>/dev/null";
+    if cfg!(target_os = "linux") {
+        let closed = sh(OPEN, || numbered::close(1).unwrap());
+        assert_ne!(closed, 0, "the program finds 1 closed");
+    }
+    assert_eq!(sh(OPEN, || {}), 0, "and open when it is open");
+    let reopened = sh(OPEN, || {
         numbered::close(1).unwrap();
         assert!(!numbered::is_open(1) && numbered::lend(1).is_err());
         let null = numbered::open(Path::new("/dev/null"), libc::O_WRONLY, 0).unwrap();

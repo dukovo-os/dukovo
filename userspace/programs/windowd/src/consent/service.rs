@@ -216,7 +216,7 @@ mod tests {
     #[test]
     fn a_client_that_waits_has_the_service_started_with_its_four_descriptors() {
         let script = r#"IFS=, read -r clients store apps desktop rest <<< "$1"
-            [ -S /proc/self/fd/$clients ] && [ -z "$rest" ] && [ "$LANGUAGE" = de-AT:en-US ] || exit 1
+            [ -S /dev/fd/$clients ] && [ -z "$rest" ] && [ "$LANGUAGE" = de-AT:en-US ] || exit 1
             printf store >&"$store"; printf apps >&"$apps"; printf desktop >&"$desktop""#;
         let mut rig = rig("start", script);
         let service = &mut rig.service;

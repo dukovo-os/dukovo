@@ -742,6 +742,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "it reads what Linux says in /proc")]
     fn a_trace_of_this_program_names_its_functions() {
         let mut taken = None;
         middle(&mut taken);

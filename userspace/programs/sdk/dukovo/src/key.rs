@@ -4,15 +4,12 @@
 //! The developer key, which signs the apps a developer packs, and
 //! `dukovo key`.
 //!
-//! Its files are [`dkv::developer`]'s, in the folder of the developer's own
-//! choices ([`Home::config`]). On Dukovo itself they are bundle(1)'s own, so
-//! that an app packed with either is signed by one key. It is made the first
-//! time something is signed and never replaced by itself.
+//! Its files are [`dkv::developer`]'s, in the folder [`Home::key`]. It is
+//! made the first time something is signed and never replaced by itself.
 //!
 //! The key is never printed. Only its public half is shown, and the one way
 //! out of its file is a copy locked with a password.
 
-use std::ffi::OsString;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
@@ -112,7 +109,7 @@ pub const KEY: Command = Command {
 ///
 /// If there is a key file that cannot be read.
 pub fn on_this_computer(env: &Env) -> Result<Option<Key>> {
-    Key::read(&folder(env)).map_err(Error::new)
+    Key::read(env.home.key()).map_err(Error::new)
 }
 
 /// The developer key, made if there is none, which is said once.
@@ -121,11 +118,11 @@ pub fn on_this_computer(env: &Env) -> Result<Option<Key>> {
 ///
 /// If the key cannot be read, or made.
 pub fn get(env: &Env) -> Result<Key> {
-    let folder = folder(env);
-    if let Some(key) = Key::read(&folder).map_err(Error::new)? {
+    let folder = env.home.key();
+    if let Some(key) = Key::read(folder).map_err(Error::new)? {
         return Ok(key);
     }
-    let key = Key::make(&folder, &*random()?, &*random()?).map_err(Error::new)?;
+    let key = Key::make(folder, &*random()?, &*random()?).map_err(Error::new)?;
     let path = shown_path(&key.path, std::env::home_dir().as_deref());
     env.say.news(
         Tone::Good,
@@ -212,7 +209,7 @@ pub fn find(env: &Env, is_wanted: impl Fn(&PublicKey) -> bool) -> Result<Option<
 ///
 /// As for [`find`].
 pub fn kept(env: &Env, is_wanted: impl Fn(&PublicKey) -> bool) -> Result<Option<Key>> {
-    Key::find(&folder(env), is_wanted).map_err(Error::new)
+    Key::find(env.home.key(), is_wanted).map_err(Error::new)
 }
 
 /// The value of the environment's `name`, if it is not empty.
@@ -240,26 +237,6 @@ fn opened(named: &str, text: &str, password: Option<&str>) -> Result<SecretKey> 
         SecretKey::read(text)
     };
     secret.map_err(|why| Error::new(format!("{named}: {why}")))
-}
-
-/// The folder the key is in.
-fn folder(env: &Env) -> PathBuf {
-    folder_of(std::env::consts::OS, env.home.config(), &|name| {
-        std::env::var_os(name).filter(|value| !value.is_empty())
-    })
-}
-
-/// bundle(1)'s folder on Dukovo, unless `DUKOVO_HOME` moves everything, and
-/// the developer's own choices' folder everywhere else.
-fn folder_of(system: &str, config: &Path, variable: &dyn Fn(&str) -> Option<OsString>) -> PathBuf {
-    if system != "radix" || variable("DUKOVO_HOME").is_some() {
-        return config.to_path_buf();
-    }
-    variable("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|data| data.is_absolute())
-        .or_else(|| variable("HOME").map(|home| Path::new(&home).join(".local/share")))
-        .map_or_else(|| config.to_path_buf(), |data| data.join("bundle"))
 }
 
 /// `count` bytes nobody can guess.
@@ -390,7 +367,7 @@ fn take(env: &Env, given: &Given) -> Result<()> {
     let text = text.ok_or_else(|| Error::new(format!("{} is not there", file.display())))?;
     let secret = opened(&file.display().to_string(), &text, None)?;
     let public = secret.public();
-    let kept = use_in(&folder(env), &secret, given.has("replace"))?;
+    let kept = use_in(env.home.key(), &secret, given.has("replace"))?;
     let mut text = format!("this key signs your apps: {}", public.encoded());
     if let Some(kept) = &kept {
         text.push_str(&format!("\nThe key that was there is in {}", kept.display()));
@@ -405,10 +382,10 @@ fn take(env: &Env, given: &Given) -> Result<()> {
 ///
 /// If it cannot be made or written.
 pub fn make_another(env: &Env) -> Result<Key> {
-    let folder = folder(env);
+    let folder = env.home.key();
     let secret = SecretKey::generate(&Zeroizing::new(random::<40>()?)).map_err(Error::new)?;
-    use_in(&folder, &secret, true)?;
-    let made = Key::read(&folder).map_err(Error::new)?;
+    use_in(folder, &secret, true)?;
+    let made = Key::read(folder).map_err(Error::new)?;
     made.ok_or_else(|| Error::new("the new key was not made"))
 }
 
@@ -527,16 +504,5 @@ mod tests {
             press(&mut password, KeyEvent::new(KeyCode::Char('a'), none));
         }
         assert_eq!(password.len(), PASSWORD_MAX);
-    }
-
-    #[test]
-    fn on_dukovo_the_key_is_bundles_and_elsewhere_with_the_choices() {
-        let config = Path::new("/c/dukovo");
-        let set = |name: &str| (name == "HOME").then(|| OsString::from("/home/alex"));
-        let at = folder_of("radix", config, &set);
-        assert_eq!(at, Path::new("/home/alex").join(".local/share").join("bundle"));
-        assert_eq!(folder_of("linux", config, &set), config);
-        let moved = |name: &str| (name == "DUKOVO_HOME").then(|| OsString::from("/one"));
-        assert_eq!(folder_of("radix", config, &moved), config);
     }
 }

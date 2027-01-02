@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0933. A build of every port is given 120 minutes
 
-- Status: Accepted
+- Status: Superseded by [1450](1450-ci-builds-every-port-on-four-machines.md)
 - Date: 2026-12-06
 
 ## Context

@@ -19,22 +19,25 @@ quiet() {
 	}
 }
 
+# configure asks the C library for no more than POSIX, except on the
+# systems it knows, which are not Radix nor Dukovo, where this is built too
+# (ob(1)). _GNU_SOURCE gets what it asks of glibc on Linux, whose interface
+# Radix's C library follows (radix-posix(7)).
+gnu=-D_GNU_SOURCE
+
 # tic for the build machine: the C library only, and tic.
 mkdir -p "$PORT_BUILD/host"
 cd "$PORT_BUILD/host"
-quiet env CC=cc "$PORT_SRC/configure" --without-shared --without-debug --without-ada \
+quiet env CC=cc CPPFLAGS="$gnu" "$PORT_SRC/configure" --without-shared --without-debug --without-ada \
 	--without-cxx --without-cxx-binding --without-tests --without-manpages \
 	--disable-db-install
 quiet make -j"$JOBS" -C include
 quiet make -j"$JOBS" -C ncurses
 quiet make -j"$JOBS" -C progs tic
 
-# configure does not know Radix, so it would ask the C library for no
-# more than POSIX; _GNU_SOURCE gets what it asks of glibc on Linux,
-# whose interface Radix's C library follows (radix-posix(7)).
 mkdir -p "$PORT_BUILD/radix"
 cd "$PORT_BUILD/radix"
-quiet x86_64-radix-configure "$PORT_SRC" CPPFLAGS=-D_GNU_SOURCE --with-build-cc=cc \
+quiet x86_64-radix-configure "$PORT_SRC" CPPFLAGS="$gnu" --with-build-cc=cc \
 	--without-shared --with-normal --without-debug --without-ada \
 	--without-cxx --without-cxx-binding --without-tests \
 	--enable-widec --disable-lib-suffixes --enable-overwrite \

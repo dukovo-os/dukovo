@@ -963,6 +963,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "it needs GNU's tar")]
     fn an_archive_is_the_layout_in_one_tar_that_names_the_image_in_full() {
         let dir = scratch("archive");
         let ctx = network_ctx("archive");

@@ -633,7 +633,8 @@ fn statuses(answers: &[Vec<u8>], keys: &Keys) -> Vec<u32> {
 
 #[test]
 fn the_worker_seeds_reach_the_commands() {
-    let root = folder().join("..").join(format!("smbd-seeds-{}", std::process::id()));
+    // Not in `folder()`, which the other test may make afresh meanwhile.
+    let root = std::env::temp_dir().join(format!("smbd-seeds-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(root.join("sub")).unwrap();
     let root = fs::canonicalize(&root).unwrap();

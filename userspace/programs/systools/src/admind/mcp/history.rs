@@ -517,6 +517,6 @@ mod tests {
         history.flush();
         assert_eq!(history.newest(10).len(), 1);
         assert_eq!(history.last_request(), 0);
-        assert!(History::default().load(Path::new("/proc/self/mem/none")).is_err());
+        assert!(History::default().load(Path::new("/dev/null/none")).is_err());
     }
 }

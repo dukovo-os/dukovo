@@ -184,7 +184,7 @@ fn ask_spark(line: &str) -> Result<Vec<u8>, String> {
     let socket = crate::power::CONTROL;
     let failed = |e: std::io::Error| format!("{socket}: {}", util::strip_os_error(&e));
     let stream = UnixStream::connect(socket).map_err(failed)?;
-    // Radix's Unix sockets take no SO_RCVTIMEO: the wait is by poll.
+    // One time for the line and the whole answer.
     let mut timed = Deadline::new(&stream, ANSWER_WAIT).map_err(failed)?;
     timed.write_all(format!("{line}\n").as_bytes()).map_err(failed)?;
     let _ = stream.shutdown(Shutdown::Write);

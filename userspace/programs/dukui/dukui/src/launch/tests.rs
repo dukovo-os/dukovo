@@ -279,6 +279,7 @@ fn what_is_no_whole_request_is_not_taken() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "a name on Dukovo is text")]
 fn a_name_that_is_no_text_is_handed_over_as_it_is() {
     let folder = Folder::new();
     let app = folder.app();

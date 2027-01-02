@@ -11,6 +11,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <link.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -181,14 +182,34 @@ static inline long check_read_page_faults(void) {
 	return strtol(minor + strlen("\nminor_faults: "), NULL, 10) + strtol(major + strlen("\nmajor_faults: "), NULL, 10);
 }
 
+// Reads a byte of each page of an object's code, so that all of it is mapped.
+static inline int check_map_code(struct dl_phdr_info *object, size_t size, void *data) {
+	(void)size;
+	(void)data;
+	for(int i = 0; i < object->dlpi_phnum; i++) {
+		if(object->dlpi_phdr[i].p_type != PT_LOAD || !(object->dlpi_phdr[i].p_flags & PF_X))
+			continue;
+		const volatile char *code = (const volatile char *)(object->dlpi_addr + object->dlpi_phdr[i].p_vaddr);
+		size_t length = object->dlpi_phdr[i].p_memsz;
+		for(size_t at = 0; at < length; at += 4096)
+			(void)code[at];
+		if(length)
+			(void)code[length - 1];
+	}
+	return 0;
+}
+
 // The page faults the process has taken, for a count of those between two
-// calls: neither call takes one that such a count has in it. What the first
-// call does after the text is made, as it finds the numbers in it, would
-// fault on the C library's code, so it is done twice.
+// calls: neither the calls nor the code between them take one that such a
+// count has in it. So the first call maps the program's code, which goes on
+// to a new page wherever the compiler put it, and is done twice, as it reads
+// data of the C library's after the text is made.
 static inline long check_page_faults(void) {
 	static int is_mapped;
-	if(!is_mapped)
+	if(!is_mapped) {
+		dl_iterate_phdr(check_map_code, NULL);
 		is_mapped = check_read_page_faults() >= 0;
+	}
 	return check_read_page_faults();
 }
 

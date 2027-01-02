@@ -289,6 +289,7 @@ fn what_the_page_cannot_tell_is_asked_of_the_kernel() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "the image makes Linux's calls")]
 fn linuxs_functions_read_the_page_or_make_linuxs_calls() {
     let mapped = Mapped::new();
     // The test takes far fewer than 10^9 ticks: the time of day stays
@@ -351,6 +352,7 @@ fn linuxs_functions_read_the_page_or_make_linuxs_calls() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "the image makes Linux's calls")]
 fn getcpu_reads_the_cpus_number_as_the_page_says() {
     let mapped = Mapped::new();
     // SAFETY: the address is of the image's function of this type.

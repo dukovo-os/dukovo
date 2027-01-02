@@ -103,8 +103,11 @@ impl Crates {
     /// If the crates do not build, or rustdoc writes another format.
     pub fn read(ctx: &Ctx) -> Result<Crates> {
         let mut cmd = userspace::host_cargo_of(ctx, "doc", &CRATES)?;
+        // In the variable that the ports' Cargo adds its own flags to: on
+        // Dukovo it is the one that builds this.
+        let flags = ["-Zunstable-options", "--output-format=json", "--cap-lints=allow"];
         cmd.args(["--no-deps", "--features", "dukui/testing"])
-            .env("RUSTDOCFLAGS", "-Z unstable-options --output-format json --cap-lints allow");
+            .env("CARGO_ENCODED_RUSTDOCFLAGS", flags.join("\x1f"));
         process::run(ctx, &mut cmd)?;
         let folder = ctx.target.join("programs-host/doc");
         let read =

@@ -1,0 +1,159 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+qsort() and qsort_r() take n * log(n) comparisons and log(n) nested calls
+for a list of any order. They took the last element as the pivot and called
+themselves for both sides, so a list that is sorted already, or whose
+elements are all equal, had a nested call for each element and took the time
+of a square. 32,000 such elements were enough to run off the 2 MiB stack of
+a thread: LLVM's linker, which sorts such lists, ended that way now and then.
+
+--- a/options/ansi/generic/stdlib.cpp
++++ b/options/ansi/generic/stdlib.cpp
+@@ -437,15 +437,24 @@
+ 	return nullptr;
+ }
+ 
++// Sorts the `count` elements of `size` bytes at `base`. A list takes at most
++// C * n * log(n) comparisons and log2(n) nested calls, whatever its order is:
++// a program may sort a long list that is sorted already, or whose elements
++// are all equal, on a thread with a small stack.
+ template<typename Compare>
+ static void qsort_impl(void *base, size_t count, size_t size, Compare compare) {
+-	auto compare_idx = [&] (size_t i, size_t j) -> int {
++	// A range of at most this many elements is sorted by insertion.
++	constexpr size_t smallRange = 12;
++
++	auto less_idx = [&] (size_t i, size_t j) -> bool {
+ 		auto *pi = reinterpret_cast<uint8_t *>(base) + i * size;
+ 		auto *pj = reinterpret_cast<uint8_t *>(base) + j * size;
+-		return compare(pi, pj);
++		return compare(pi, pj) < 0;
+ 	};
+ 
+ 	auto swap_idx = [&] (size_t i, size_t j) {
++		if (i == j)
++			return;
+ 		auto *pi = reinterpret_cast<uint8_t *>(base) + i * size;
+ 		auto *pj = reinterpret_cast<uint8_t *>(base) + j * size;
+ 		for (size_t k = 0; k < size; ++k) {
+@@ -453,35 +462,97 @@
+ 		}
+ 	};
+ 
+-	// Partition the range [begin, end) and return the position of the pivot.
++	auto insertion_sort = [&] (size_t begin, size_t end) {
++		for (size_t i = begin + 1; i < end; ++i) {
++			for (size_t j = i; j > begin && less_idx(j, j - 1); --j)
++				swap_idx(j, j - 1);
++		}
++	};
++
++	// Moves element `root` of the heap of `n` elements at `begin` down to its place.
++	auto sift_down = [&] (size_t begin, size_t root, size_t n) {
++		while (2 * root + 1 < n) {
++			auto child = 2 * root + 1;
++			if (child + 1 < n && less_idx(begin + child, begin + child + 1))
++				++child;
++			if (!less_idx(begin + root, begin + child))
++				return;
++			swap_idx(begin + root, begin + child);
++			root = child;
++		}
++	};
++
++	auto heap_sort = [&] (size_t begin, size_t end) {
++		auto n = end - begin;
++		for (size_t i = n / 2; i > 0; --i)
++			sift_down(begin, i - 1, n);
++		for (size_t i = n - 1; i > 0; --i) {
++			swap_idx(begin, begin + i);
++			sift_down(begin, 0, i);
++		}
++	};
++
++	// Partitions the range [begin, end) of at least three elements around the
++	// median of its first, middle and last one, and returns where that one is then.
+ 	auto partition = [&] (size_t begin, size_t end) -> size_t {
+-		__ensure(begin < end);
+-		// Invariant: every element before i is compares smaller or equal to the pivot.
+-		auto pivot = end - 1;
+-		size_t i = begin;
+-		for (size_t j = begin; j < pivot; ++j) {
+-			if (compare_idx(j, pivot) <= 0) {
+-				swap_idx(i, j);
++		auto middle = begin + (end - begin) / 2;
++		auto last = end - 1;
++		if (less_idx(middle, begin))
++			swap_idx(middle, begin);
++		if (less_idx(last, middle)) {
++			swap_idx(last, middle);
++			if (less_idx(middle, begin))
++				swap_idx(middle, begin);
++		}
++
++		// The pivot waits at `begin`. Both sides stop at elements equal to it, so
++		// that equal elements are split in halves. The bounds hold even if
++		// `compare` contradicts itself.
++		swap_idx(begin, middle);
++		auto i = begin;
++		auto j = end;
++		while (true) {
++			do {
+ 				++i;
+-			}
++			} while (i < last && less_idx(i, begin));
++			do {
++				--j;
++			} while (j > begin && less_idx(begin, j));
++			if (i >= j)
++				break;
++			swap_idx(i, j);
+ 		}
+-		swap_idx(i, pivot);
+-		return i;
++		swap_idx(begin, j);
++		return j;
+ 	};
+ 
+-	// Sort the range [begin, end).
+-	// TODO: If we are doing more than C * log_2(n) iterations for some C,
+-	//       fall back to a guaranteed O(log n) implementation.
+-	auto quick_sort = [&] (this auto self, size_t begin, size_t end) {
+-		__ensure(begin <= end);
+-		if (end - begin <= 1)
+-			return;
+-		auto pivot = partition(begin, end);
+-		self(begin, pivot);
+-		self(pivot + 1, end);
++	// Sorts the range [begin, end), which may be split `splits` more times in a row.
++	auto quick_sort = [&] (this auto self, size_t begin, size_t end, size_t splits) -> void {
++		while (end - begin > smallRange) {
++			if (!splits) {
++				heap_sort(begin, end);
++				return;
++			}
++			--splits;
++
++			// The smaller side has at most half of the elements, which bounds the depth.
++			auto pivot = partition(begin, end);
++			if (pivot - begin < end - pivot) {
++				self(begin, pivot, splits);
++				begin = pivot + 1;
++			} else {
++				self(pivot + 1, end, splits);
++				end = pivot;
++			}
++		}
++		insertion_sort(begin, end);
+ 	};
+ 
+-	quick_sort(0, count);
++	// Twice as often as halving the list takes.
++	size_t splits = 0;
++	for (size_t n = count; n > 1; n /= 2)
++		splits += 2;
++	quick_sort(0, count, splits);
+ }
+ 
+ void qsort(void *base, size_t count, size_t size,

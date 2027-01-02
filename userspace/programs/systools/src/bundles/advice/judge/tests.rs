@@ -296,16 +296,20 @@ fn memory_to_write_and_run_and_a_serial_port_have_their_permissions() {
 fn a_notification_is_said_only_where_notifyd_would_have_taken_it() {
     let mut judge = judge(Path::new("/nowhere"));
     let notify = || connect_socket("system/live/notify/socket");
-    // No notifyd runs here.
-    assert_eq!(refused(&mut judge, &notify().status(not_found())), None);
-    for row in &mut judge.table {
-        for opens in &mut row.refused {
-            if let Opens::Socket { outside, .. } = opens {
-                *outside = "/";
+    let lost = notify().status(not_found());
+    // Where every socket's folder is outside.
+    let all_are_at = |judge: &mut Judge, place| {
+        for row in &mut judge.table {
+            for opens in &mut row.refused {
+                if let Opens::Socket { outside, .. } = opens {
+                    *outside = place;
+                }
             }
         }
-    }
-    let lost = notify().status(not_found());
+    };
+    all_are_at(&mut judge, "/nowhere");
+    assert_eq!(refused(&mut judge, &lost), None);
+    all_are_at(&mut judge, "/");
     says(&mut judge, &lost, "notifications", "1 notification not shown");
     judge.given.names = vec!["notifications".into(), "display".into()];
     assert_eq!(refused(&mut judge, &lost), None);

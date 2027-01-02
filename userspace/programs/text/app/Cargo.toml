@@ -26,6 +26,8 @@ dukui-shared = { path = "../../dukui/dukui-shared" }
 [dev-dependencies]
 # Windows driven without a window server, with golden pictures.
 dukui = { path = "../../dukui/dukui", features = ["testing"] }
+# Code that no service of the computer's colors.
+dukui-code = { path = "../../dukui/dukui-code", features = ["testing"] }
 # What an AI client says and is told.
 serde_json = "1.0.140"
 

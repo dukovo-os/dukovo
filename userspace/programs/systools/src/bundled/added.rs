@@ -74,7 +74,10 @@ pub(super) struct Added {
 
 impl Default for Added {
     fn default() -> Added {
-        Added { folder: FOLDER.into(), people: Mutex::default() }
+        // Each test keeps what it writes apart from every other's, and from
+        // the computer's.
+        let folder = if cfg!(test) { super::state("added") } else { FOLDER.to_owned() };
+        Added { folder: folder.into(), people: Mutex::default() }
     }
 }
 

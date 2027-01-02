@@ -20,13 +20,19 @@ set -eu
 options="-DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DBUILD_TESTING=OFF
 -DENABLE_TESTS=OFF -DUSE_MBROLA=OFF -DUSE_LIBSONIC=OFF -DUSE_LIBPCAUDIO=OFF -DUSE_ASYNC=OFF
 -DUSE_SPEECHPLAYER=OFF -DUSE_KLATT=ON -DESPEAK_BUILD_MANPAGES=OFF -DEXTRA_ru=OFF -Wno-dev"
+# mlibc's sys/endian.h is an empty file, which eSpeak NG's check takes
+# for the BSDs' header and reads le16toh() from: it is told the header is
+# not there, and reads <endian.h>, where mlibc defines them, as glibc does,
+# which has no sys/endian.h.
+options="$options -DHAVE_SYS_ENDIAN_H=0"
 
 # The build machine's espeak-ng, and the data it compiles. CMake would
-# take Radix's toolchain from the environment.
+# take Radix's toolchain and compilers from the environment.
 host=$PORT_BUILD/host
 # shellcheck disable=SC2086 # the options are words
 {
-	env -u CMAKE_TOOLCHAIN_FILE -u PKG_CONFIG_LIBDIR -u PKG_CONFIG_SYSROOT_DIR CC=cc CFLAGS=-O2 \
+	env -u CMAKE_TOOLCHAIN_FILE -u PKG_CONFIG_LIBDIR -u PKG_CONFIG_SYSROOT_DIR \
+		CC=cc CXX=c++ CFLAGS=-O2 CXXFLAGS=-O2 \
 		cmake -S "$PORT_SRC" -B "$host" $options &&
 		cmake --build "$host" -j "$JOBS" --target data
 } >"$PORT_BUILD/host.log" 2>&1 || {
@@ -36,14 +42,10 @@ host=$PORT_BUILD/host
 
 # Radix's espeak-ng, which looks for the data where Dukovo keeps it
 # (patches/0001).
-# mlibc's sys/endian.h is an empty file, which eSpeak NG's check takes
-# for the BSDs' header and reads le16toh() from: it is told the header is
-# not there, and reads <endian.h>, where mlibc defines them.
 radix=$PORT_BUILD/radix
 # shellcheck disable=SC2086
 {
 	cmake -S "$PORT_SRC" -B "$radix" $options -DCMAKE_TOOLCHAIN_FILE="$CMAKE_TOOLCHAIN_FILE" \
-		-DHAVE_SYS_ENDIAN_H=0 \
 		-DCMAKE_INSTALL_PREFIX="$PREFIX" -DESPEAK_DATA_DIR="$PREFIX/resources/espeak-ng-data" &&
 		cmake --build "$radix" -j "$JOBS" --target espeak-ng-bin
 } >"$PORT_BUILD/radix.log" 2>&1 || {
