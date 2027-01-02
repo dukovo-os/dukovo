@@ -144,6 +144,10 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
              summary="a store of its own, in memory, gone with the page"/>
       <entry name="scripts" value="2"
              summary="HTML may run scripts; other pages always may"/>
+      <entry name="anywhere" value="4"
+             summary="every https origin is a site, for a window in which a
+                      person signs in, where one provider sends them on to
+                      another"/>
     </enum>
 
     <enum name="remote_pictures">
@@ -545,7 +549,9 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
         keysym, and the text what it types, or empty. The number counts up
         with each key. When the page has no use for a key that went down,
         the engine says so with key_unused, and the program does with it
-        what it does outside a page.
+        what it does outside a page. A program offers what is on the
+        clipboard before a key by which the person pastes, so that a page
+        that has that key pastes it as it would anywhere.
       </description>
       <arg name="number" type="uint"/>
       <arg name="time" type="uint"/>
@@ -589,8 +595,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <description summary="a form of what is about to be pasted or dropped">
         One form of it, by its media type: text/plain, text/html,
         text/uri-list or image/png, of at most 67108864 bytes. The next
-        paste, or the next drag that comes over the page, takes the forms
-        offered since the last one.
+        paste, the next key that goes down, the next drag that comes over
+        the page or its drop takes the forms offered since the last of them.
       </description>
       <arg name="type" type="string"/>
       <arg name="file" type="fd"/>
@@ -616,7 +622,10 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
     <request name="drag_over">
       <description summary="something is dragged over the page">
-        The engine answers with drag_takes when that changes.
+        The engine answers with drag_takes when that changes. What was
+        offered since the last drag says only which forms there are: a
+        program offers each without its content, since the person may drag
+        something past a page that is not for it.
       </description>
       <arg name="x" type="fixed"/>
       <arg name="y" type="fixed"/>
@@ -627,7 +636,10 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     <request name="drag_left"/>
 
     <request name="drop">
-      <description summary="it is let go where it was last"/>
+      <description summary="it is let go where it was last">
+        The page gets the forms offered since the first drag_over, with
+        their content.
+      </description>
     </request>
 
     <request name="drag_ended">

@@ -294,6 +294,22 @@ impl<C: Commands> Uses<C> for C {
     }
 }
 
+/// Lets the views of a test's group written by hand show the standard
+/// commands, as `#[derive(Commands)]` does for every other.
+#[cfg(test)]
+macro_rules! shows_standard {
+    ($group:ty) => {
+        impl crate::command::Uses<crate::Standard> for $group {
+            fn route() -> crate::command::Route {
+                crate::command::Route::Standard
+            }
+        }
+    };
+}
+
+#[cfg(test)]
+pub(crate) use shows_standard;
+
 /// Where a command held in a view goes when it is sent.
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -325,6 +341,10 @@ pub enum Route {
     /// To the control that shows the popup it is on, or that it is on
     /// itself, whose own it is (`controls::own`).
     Shower,
+    /// To what handles the standard command it is, by the window's rule: what
+    /// the nearest element around the one that holds it offers for that, else
+    /// what the command's key would reach.
+    Standard,
 }
 
 impl Route {

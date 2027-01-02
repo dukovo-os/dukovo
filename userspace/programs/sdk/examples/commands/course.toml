@@ -1,0 +1,40 @@
+format = 1
+prefix = "course"
+
+[commands.add-points]
+flags = ["bridge"]
+description = "Adds the points of an exercise. A page of the school's may send it."
+args = [{ name = "points", type = "u32" }]
+returns = "u32"
+
+[commands.first-lesson]
+description = "Shows the first lesson."
+uses = ["link.open"]
+
+[commands.letter]
+description = "Shows the letter of the week."
+uses = ["link.open"]
+
+[commands.sign-in]
+description = "Signs in at the school."
+uses = ["network.outbound"]
+
+[commands.sign-out]
+description = "Signs out, and forgets what the lessons kept on this computer."
+
+[internal.goes]
+args = [{ name = "value", type = "native" }]
+value = "value"
+uses = ["link.open"]
+
+[internal.pictures]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.signed-in]
+args = [{ name = "value", type = "result", of = "secret" }]
+value = "value"
+
+[internal.forgotten]
+args = [{ name = "value", type = "result" }]
+value = "value"

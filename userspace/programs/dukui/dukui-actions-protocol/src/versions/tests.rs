@@ -84,6 +84,7 @@ fn a_service_of_version_1_is_told_nothing_that_it_does_not_know() {
                     }
                     Held::Link { client, .. } => client.key = "7f".into(),
                     Held::Marked { .. } => continue,
+                    held => panic!("version 1 has no word for {held:?}"),
                 }
                 FromApp::Ask(ask)
             }

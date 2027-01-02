@@ -1271,6 +1271,20 @@ icon-pictures = Pictures
 icon-disk = Disk
 icon-server = Server
 
+# The heading over what the person's apps added, such as web apps.
+added-by-apps = Added by your apps
+added-by-apps-words = web apps sites pwa remove uninstall
+added-by-apps-note = What you let an app add to the Super menu, such as a web app of your browser. Only you see it.
+added-by-apps-by = Added by { $app }
+added-by-apps-remove = Remove...
+# What the screen reader calls the button of one.
+added-by-apps-remove-named = Remove... { $name }
+added-by-apps-question = Remove { $name }?
+added-by-apps-goes = It goes out of the Super menu, and { $app } lets go of it too. What it saved in { $app } stays until you clear it there.
+added-by-apps-stayed = It was not removed: { $why }
+added-by-apps-remove-it = Remove it
+added-by-apps-removing = It is being removed.
+
 ## Screen capture
 
 screen-capture = Screen capture

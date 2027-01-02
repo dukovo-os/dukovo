@@ -206,6 +206,12 @@ keywords = ["video", "camera"]
 size = 48
 
 [[icon]]
+name = "chevron-down"
+shows = "A chevron pointing down"
+keywords = ["expand", "arrow"]
+size = 16
+
+[[icon]]
 name = "chevron-up"
 shows = "A chevron pointing up"
 keywords = ["collapse", "arrow"]

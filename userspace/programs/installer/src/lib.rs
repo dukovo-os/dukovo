@@ -12,6 +12,7 @@
 //!   checks it against its SHA-256 (ADR 0319).
 //! - [`install`] runs the steps, in order, from checking the release's
 //!   signatures to saving the answers in the new system; start there.
+//! - [`bundles`] hands the new system the bundles that come with it.
 //! - [`copy`] copies the release into the new slot, checking each file
 //!   against the signed list as it is written.
 //! - [`settings`] writes the new system's settings and accounts.
@@ -31,6 +32,7 @@
 #![forbid(unsafe_code)]
 
 pub mod answers;
+pub mod bundles;
 pub mod copy;
 pub mod disks;
 pub mod download;

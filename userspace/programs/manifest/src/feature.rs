@@ -128,7 +128,7 @@ pub fn check_id(id: &str) -> Result<(), String> {
 /// Checks the form of a bundle's ID, as `org.nginx.nginx` or with its
 /// line, `org.postgresql.postgresql@17`: bundle(1) checks the rest when
 /// the bundle is installed.
-fn check_bundle(id: &str) -> Result<(), String> {
+pub(crate) fn check_bundle(id: &str) -> Result<(), String> {
     let fits = (3..=128).contains(&id.len())
         && id.contains('.')
         && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.@".contains(&b))

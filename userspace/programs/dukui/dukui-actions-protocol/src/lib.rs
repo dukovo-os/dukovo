@@ -73,7 +73,9 @@
 //! call is asked about ([`Shown::stricter`]), what the desktop does for it
 //! ([`Shown::acts`]), that the trusted prompt asks ([`Shown::by_prompt`]) and
 //! what the person answered there ([`End::Declined`]), holds work
-//! ([`ToApp::Hold`]), and knows a client for good ([`Client::key`]).
+//! ([`ToApp::Hold`]), knows a client for good ([`Client::key`]), and asks for
+//! what a web page of the app set going ([`Held::PageCommand`],
+//! [`Held::PageLink`]).
 
 #![forbid(unsafe_code)]
 
@@ -559,6 +561,27 @@ pub enum Held {
         client: Client,
         /// The call that began it.
         call: CallNumber,
+        /// The whole address.
+        address: String,
+    },
+    /// A command that a web page the app shows sent over the bridge, or that
+    /// the chain of one reached.
+    PageCommand {
+        /// The page's origin, such as `https://learn.example.org`.
+        site: String,
+        /// The ID of the command that the page sent.
+        began: String,
+        /// The ID of the one that waits: the same, or a stricter one of its
+        /// chain.
+        action: String,
+        /// What the card is to say.
+        shown: Shown,
+    },
+    /// An address that a web page the app shows would open in the browser
+    /// with nothing that the person did.
+    PageLink {
+        /// The page's origin.
+        site: String,
         /// The whole address.
         address: String,
     },

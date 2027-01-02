@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# ANCHOR: uses
+uses = [{ interface = "dukovo.web/1", need = "required" }]
+
+[permissions]
+"network.outbound" = "Shows the lessons from the school's site."
+# ANCHOR_END: uses
+
+# ANCHOR: folder
+[files]
+folders = ["web"]
+# ANCHOR_END: folder

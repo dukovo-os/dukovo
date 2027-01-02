@@ -358,6 +358,8 @@ struct Told {
     captures: Option<client::Global>,
     /// The global an app proposes shortcuts through.
     shortcuts: Option<client::Global>,
+    /// The global an app adds launchers through.
+    launchers: Option<client::Global>,
     /// The global through which a program says what its windows hold,
     /// and the screen reader's, which only the reader is offered.
     describes: Option<client::Global>,
@@ -2113,6 +2115,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
                 "dukovo_permissions_v1" => told.permissions = Some((name, version)),
                 "dukovo_capture_v1" => told.captures = Some((name, version)),
                 "dukovo_global_shortcuts_v1" => told.shortcuts = Some((name, version)),
+                "dukovo_launchers_v1" => told.launchers = Some((name, version)),
                 "wl_compositor" => {
                     told.compositor = Some(registry.bind(name, version.min(6), handle, ()));
                 }

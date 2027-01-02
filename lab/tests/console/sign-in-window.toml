@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# sign-in-window(1) on a machine in the lab, where no app asks for it: it
+# says who opens it, and with no desktop it opens nothing. A page shown in
+# it, and what the app that asked gets, is checked by hand, as the web
+# engine is not in the image.
+about = "the window in which a person signs in with an account elsewhere says that the desktop opens it, and with no desktop that it cannot reach one (ADR 1406)"
+
+[[step]]
+run = "sign-in-window"
+exit = 2
+expect = "the desktop opens it, for an app that asks to sign in"
+[[step]]
+run = "sign-in-window dukovo://sign-in/1"
+exit = 1
+expect = "it cannot reach the desktop"

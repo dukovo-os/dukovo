@@ -235,6 +235,38 @@ fn a_window_that_comes_forward_leaves_an_open_menu_the_keyboard_and_has_it_after
 }
 
 #[test]
+fn a_window_that_the_person_chose_in_a_menu_has_the_keyboard_and_the_menu_is_done_with() {
+    for goes_on in [false, true] {
+        let (mut world, window, desk) = with_a_window();
+        let other = world.program();
+        world.show(&other, (320, 200), 6);
+        let menu = shows(&desk, &mut world, MENU, Keyboard::OnDemand, true);
+        world.click(100, 100);
+        assert_eq!(keyboard_on(&desk, &mut world), Some(menu));
+        // As at a press on a notification of a program that runs.
+        desk.does(&mut world, |client| {
+            client.caught_up()?;
+            let press = client.input_serial().ok_or("it was not pressed in")?;
+            client.desktop()?.open_here(9, "", press).map_err(|_| "it is gone".to_owned())
+        });
+        let mut told = desk.does(&mut world, Client::desktop_told).into_iter();
+        let token = told.find_map(|told| match told {
+            ShellTold::OpensFor { pressed: true, activation, .. } => Some(activation),
+            _ => None,
+        });
+        let token = token.expect("it was a press");
+        if goes_on {
+            world.tap(KEY_A);
+        }
+        world.comes_forward(&window, token);
+        assert!(world.works_in(&window) && !world.works_in(&other));
+        let told = desk.told(&mut world, menu);
+        assert_eq!(told.contains(&PanelTold::Dismissed), !goes_on, "{told:?}");
+        assert_eq!(keyboard_on(&desk, &mut world), goes_on.then_some(menu));
+    }
+}
+
+#[test]
 fn what_is_typed_before_a_menu_shows_is_given_to_it_in_order() {
     let (mut world, window, desk) = with_a_window();
     shows(&desk, &mut world, TASKBAR, Keyboard::None, false);

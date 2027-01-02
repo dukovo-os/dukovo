@@ -48,6 +48,13 @@ pub enum Identity {
         /// The process, with which it ends.
         process: u64,
     },
+    /// The pages of one site that an app shows.
+    Page {
+        /// The app.
+        app: AppKey,
+        /// The site's origin, or nothing for pages that no site sent.
+        site: String,
+    },
     /// Whatever runs in this box of the person's: a program in a box can do
     /// all that another in it can. A box with another folder, another
     /// program or the internet is another client.
@@ -65,7 +72,7 @@ impl Identity {
     /// it has.
     pub fn ends_with(&self) -> Option<u64> {
         match self {
-            Identity::App(_) | Identity::Boxed(_) => None,
+            Identity::App(_) | Identity::Page { .. } | Identity::Boxed(_) => None,
             Identity::Typed { shell } => Some(*shell),
             Identity::Process { process } | Identity::Plugin { process, .. } => Some(*process),
         }

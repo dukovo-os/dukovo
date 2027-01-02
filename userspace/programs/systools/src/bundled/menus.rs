@@ -5,7 +5,8 @@
 //! list of a person's and everyone's, the same list again each time it
 //! changes for a connection that follows it, and a launcher's icon from
 //! its sealed bundle. The apps a person runs from their developer's folders
-//! (ADR 1244) are among them, as long as the folder holds one that may run.
+//! (ADR 1244) are among them, as long as the folder holds one that may run,
+//! and so are the launchers that their apps added ([`super::added`]).
 //!
 //! A follower has a thread of its own, which does all its writing, so a
 //! reader that is slow holds up no install: whoever changes something only
@@ -374,6 +375,7 @@ fn with_developed(
         let theirs = declared(&one.app, manifest, false);
         all.extend(theirs.map(|l| Launcher { developed: Some(from.clone()), ..l }));
     }
+    with_added(shared, uid, &mut all);
     let registry = shared.lock();
     for launcher in &mut all {
         let bundle = launcher.id.split_once('/').map_or(&*launcher.id, |(bundle, _)| bundle);
@@ -382,6 +384,24 @@ fn with_developed(
     drop(registry);
     all.sort_by(|a, b| a.id.cmp(&b.id));
     all
+}
+
+/// Adds to `all`, the launchers that the manifests declare, those that the
+/// apps added themselves for the account `uid` ([`super::added`]), and which
+/// of them are gone.
+fn with_added(shared: &Shared, uid: u32, all: &mut Vec<Launcher>) {
+    let mut apps = BTreeSet::new();
+    let mut added = Vec::new();
+    for launcher in all.iter_mut().filter(|launcher| launcher.adds) {
+        let Some((app, _)) = launcher.id.split_once('/') else { continue };
+        if apps.insert(app.to_owned()) {
+            added.extend(shared.added.launchers(uid, app, launcher));
+            launcher.removed = shared.added.removed(uid, app);
+        }
+    }
+    // One that a newer version of the app declares stands for both.
+    added.retain(|one| all.iter().all(|launcher| launcher.id != one.id));
+    all.extend(added);
 }
 
 /// The launchers of the bundles `installed`, each with whether it was
@@ -413,6 +433,7 @@ fn declared(
     update_waits: bool,
 ) -> impl Iterator<Item = Launcher> {
     let publisher = &manifest.publisher.name.0;
+    let adds = manifest.added_launchers().is_some();
     manifest.launchers().into_iter().map(move |l| Launcher {
         id: format!("{}/{}", app.id, l.id),
         name: l.name.map_or_default(|n| n.0),
@@ -428,11 +449,15 @@ fn declared(
         maker: 0,
         version: app.version.clone(),
         developed: None,
+        added: false,
+        adds,
+        removed: Vec::new(),
     })
 }
 
 /// `launcher-icon ID FILE`: the icon `file` of the launcher `id`, of the app
-/// the asker runs from a folder, their bundle or everyone's, open to read.
+/// the asker runs from a folder, their bundle or everyone's, or of one that
+/// the app added, open to read.
 ///
 /// # Errors
 ///
@@ -441,6 +466,9 @@ fn declared(
 pub(super) fn icon(shared: &Shared, asker: u32, id: &str, file: &str) -> Result<OwnedFd, String> {
     let (bundle, launcher) =
         id.split_once('/').ok_or_else(|| format!("{id} is not a bundle's launcher"))?;
+    if let Some(picture) = shared.added.picture(asker, (bundle, launcher), file)? {
+        return Ok(picture);
+    }
     if let Some((folder, manifest)) = develop::opened(shared, asker, bundle)? {
         named_icon(&manifest, launcher, file)?;
         return open_beneath(&folder, file).map_err(|e| format!("{id}'s icon {file}: {e}"));

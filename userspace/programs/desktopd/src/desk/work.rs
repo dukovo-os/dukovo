@@ -92,6 +92,10 @@ impl WorkCommand {
 /// question goes after it.
 const CHOOSER: &str = "choose";
 
+/// The launcher of the window to sign in at for an app, and its page, after
+/// which the number of the sign-in goes.
+const SIGN_IN: &str = "sign-in";
+
 /// How many starts wait for the window server's word at the most. It gives
 /// it at once, so there are more only if it hangs.
 const WAITING_MOST: usize = 64;
@@ -283,7 +287,8 @@ impl Desk {
                 let start = Start { with, name, terminal: false, files: vec![link], asked: None };
                 return self.start(start, Some(activation), cx);
             }
-            Some(Starts::Which(_) | Starts::Chooser(_) | Starts::Recents) | None => return,
+            Some(Starts::Which(_) | Starts::Chooser(_) | Starts::SignIn(_) | Starts::Recents)
+            | None => return,
         };
         let sent = start.asked.as_ref().and_then(|by| by.sent.clone());
         let opens = WorkCommand::Opens(Box::new(start), activation);
@@ -340,6 +345,10 @@ impl Desk {
                 // press. The window has the keyboard all the same: it goes
                 // by the window of the app's that it is a dialog of.
                 self.launch(ATLAS, Some(page), None, How::Quiet, cx);
+            }
+            // As a chooser is.
+            WorkCommand::Starts(Starts::SignIn(number)) => {
+                self.launch(SIGN_IN, Some(format!("{SIGN_IN}/{number}")), None, How::Quiet, cx);
             }
             WorkCommand::Starts(Starts::Recents) => self.read_recent(cx),
             WorkCommand::Used(used) => {

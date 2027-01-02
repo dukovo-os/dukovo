@@ -35,6 +35,7 @@ mod settings;
 mod tasks;
 mod terminal;
 mod testing;
+mod web_pages;
 mod windows;
 mod words;
 

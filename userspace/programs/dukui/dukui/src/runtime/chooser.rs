@@ -52,6 +52,8 @@ pub(crate) struct Ask {
     name: String,
     /// The file whose folder it begins in.
     beside: Option<FileRef>,
+    /// Whether the app only reads what it gets, a folder.
+    reads: bool,
 }
 
 /// Who asked, and what becomes of the answer.
@@ -65,7 +67,7 @@ pub(crate) enum By {
 
 impl Ask {
     pub(crate) fn new(mode: Mode, title: Option<Text>, kinds: Vec<FileKind>, name: String) -> Ask {
-        Ask { mode, title, kinds, name, beside: None }
+        Ask { mode, title, kinds, name, beside: None, reads: false }
     }
 
     /// The ask for a chooser that begins in the folder of `file`, if there is
@@ -73,6 +75,11 @@ impl Ask {
     pub(crate) fn beside(mut self, file: Option<FileRef>) -> Ask {
         self.beside = file;
         self
+    }
+
+    /// The ask of an app that changes nothing in the folder.
+    pub(crate) fn only_reads(self) -> Ask {
+        Ask { reads: true, ..self }
     }
 
     pub(crate) fn dialog_kind(&self) -> DialogKind {

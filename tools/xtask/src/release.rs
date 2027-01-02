@@ -28,6 +28,7 @@ use std::sync::OnceLock;
 
 use sha2::{Digest, Sha256};
 
+use crate::comes_with::Folder;
 use crate::config::Profile;
 use crate::deploy::{self, Server};
 use crate::identity::hex;
@@ -759,7 +760,7 @@ fn build_in(
     tree: &Path,
     out: &Path,
 ) -> Result<String> {
-    image::stage_system(ctx, kernel, programs, tree)?;
+    image::stage_system(ctx, kernel, programs, Folder::configured(ctx)?.as_ref(), tree)?;
     step(&format!("Listing the release into {}", ctx.display(out)));
     if out.exists() {
         std::fs::remove_dir_all(out).context(|| format!("removing {}", out.display()))?;

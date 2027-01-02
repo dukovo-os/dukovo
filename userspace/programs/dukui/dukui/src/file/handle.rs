@@ -64,6 +64,11 @@ impl FileHandle {
         FileHandle { file, access, position: 0, busy: Busy::Idle, read: Vec::new(), failed: None }
     }
 
+    /// The open file itself, for another process that is to have it.
+    pub(crate) fn into_std(self) -> io::Result<File> {
+        Arc::try_unwrap(self.file).or_else(|file| file.try_clone())
+    }
+
     /// Waits until no write or seek is under way, then gives a failed
     /// write's error, once. A read under way is dropped: whatever follows
     /// it does not want its bytes.

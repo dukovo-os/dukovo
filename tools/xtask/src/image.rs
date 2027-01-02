@@ -36,7 +36,10 @@ use crate::process::{self, step};
 use crate::secure_boot_cloud;
 use disk::blockfile::BlockFile;
 
+use manifest::comes_with::ON_MEDIUM;
+
 use crate::boot::{self, Boot};
+use crate::comes_with::Folder;
 use crate::grub::{self, Grub};
 use crate::identity::Ids;
 use crate::sdk::machine;
@@ -302,6 +305,7 @@ pub fn build_release(
         crate::bail!("a release is carried by the stick and the ISO, which install it");
     }
     let carried = overrides.release.as_deref();
+    let comes_with = Folder::configured(ctx)?;
     let kernel = kernel::build(ctx, profile)?;
     // The lab's tests need systools' lab routes, which no other image has.
     let whom = match kind {
@@ -329,7 +333,8 @@ pub fn build_release(
             Menu::Installed(make_root(ctx, &kernel, &programs, &staging, &root, extras)?)
         }
         Kind::Stick => {
-            make_live(ctx, &kernel, &programs, carried, &ctx.out.join("live-staging"), &live)?;
+            let staging = ctx.out.join("live-staging");
+            make_live(ctx, (&kernel, &programs), comes_with.as_ref(), carried, &staging, &live)?;
             Menu::Live
         }
         Kind::Iso => Menu::Live,
@@ -337,7 +342,8 @@ pub fn build_release(
     // The ISO's release, staged where the stick's is.
     let release = match kind {
         Kind::Iso => {
-            Some(stage_release(ctx, &kernel, &programs, carried, &ctx.out.join("live-staging"))?)
+            let staging = ctx.out.join("live-staging");
+            Some(stage_release(ctx, (&kernel, &programs), comes_with.as_ref(), carried, &staging)?)
         }
         _ => None,
     };
@@ -1192,7 +1198,15 @@ fn make_iso(
         Some(release) => {
             let mut graft = std::ffi::OsString::from(format!("/{}=", release::SUBVOLUME));
             graft.push(release);
-            cmd.arg("-graft-points").arg(&spec.staging).arg(graft)
+            cmd.arg("-graft-points").arg(&spec.staging).arg(graft);
+            // And what comes with it, which was staged beside it.
+            let bundles = release.with_file_name(ON_MEDIUM);
+            if bundles.is_dir() {
+                let mut graft = std::ffi::OsString::from(format!("/{ON_MEDIUM}="));
+                graft.push(bundles);
+                cmd.arg(graft);
+            }
+            &mut cmd
         }
         None => cmd.arg(&spec.staging),
     }
@@ -1351,7 +1365,7 @@ pub fn make_root(
         set_mode(&staging.join(name), 0o755)?;
     }
     let system = staging.join(SUBVOLUMES[0]);
-    stage_system(ctx, kernel, programs, &system)?;
+    stage_system(ctx, kernel, programs, Folder::configured(ctx)?.as_ref(), &system)?;
     if let Some(dir) = extras.rescue {
         step("Making Rescue of the slot's release, for the EFI system partition");
         fresh_dir(dir)?;
@@ -1449,26 +1463,28 @@ enabled = true
 /// [`release::SUBVOLUME`] holds the signed release of the system's slot,
 /// or the repository `carried`, staged in `staging` first, as the update
 /// server will serve it ([`stage_release`]). The installer installs from
-/// it, after checking it against the root the live system trusts.
+/// it, after checking it against the root the live system trusts. The
+/// bundles of `comes_with` are in a subvolume beside it (ADR 1407).
 pub fn make_live(
     ctx: &Ctx,
-    kernel: &Path,
-    programs: &userspace::Programs,
+    built: (&Path, &userspace::Programs),
+    comes_with: Option<&Folder>,
     carried: Option<&Path>,
     staging: &Path,
     output: &Path,
 ) -> Result<()> {
-    let repository = stage_release(ctx, kernel, programs, carried, staging)?;
+    stage_release(ctx, built, comes_with, carried, staging)?;
+    let filesystem = staging.join("filesystem");
     step(&format!("Making the DUKOVO_LIVE Btrfs {}", ctx.display(output)));
     // Room for the release a quarter over, before zstd shrinks it, and
     // what Btrfs keeps for itself.
-    let bytes = (tree_bytes(&repository)? * 5 / 4 + (64 << 20)).next_multiple_of(1 << 20);
+    let bytes = (tree_bytes(&filesystem)? * 5 / 4 + (64 << 20)).next_multiple_of(1 << 20);
     let made = rootfs::make(
-        &staging.join("filesystem"),
+        &filesystem,
         output,
         bytes,
         LIVE_LABEL,
-        &[release::SUBVOLUME],
+        if comes_with.is_some() { &[release::SUBVOLUME, ON_MEDIUM] } else { &[release::SUBVOLUME] },
         &Ids::new(VERSION, image_time(ctx), "live"),
         &[],
     );
@@ -1484,22 +1500,29 @@ pub fn make_live(
 /// the repository in its `release` directory (ADR 0433). With
 /// `carried`, a repository laid out already, the project's release as the
 /// server serves it (ADR 0779), that is copied in, and nothing is signed.
+/// The files of the bundles of `comes_with` go beside the repository, and
+/// their list into the slot, which a carried release has already.
 pub fn stage_release(
     ctx: &Ctx,
-    kernel: &Path,
-    programs: &userspace::Programs,
+    (kernel, programs): (&Path, &userspace::Programs),
+    comes_with: Option<&Folder>,
     carried: Option<&Path>,
     staging: &Path,
 ) -> Result<PathBuf> {
     fresh_dir(staging)?;
-    let repository = staging.join("filesystem").join(release::SUBVOLUME);
+    let filesystem = staging.join("filesystem");
+    let repository = filesystem.join(release::SUBVOLUME);
+    if let Some(folder) = comes_with {
+        step("Copying the bundles that come with the system onto the image");
+        folder.put_files(&filesystem)?;
+    }
     if let Some(carried) = carried {
         step(&format!("Copying the release in {} onto the image", ctx.display(carried)));
         copy_tree(carried, &repository)?;
         return Ok(repository);
     }
     let system = staging.join("system");
-    stage_system(ctx, kernel, programs, &system)?;
+    stage_system(ctx, kernel, programs, comes_with, &system)?;
     release::make(ctx, &system, &repository)?;
     Ok(repository)
 }
@@ -1513,11 +1536,13 @@ pub fn stage_release(
 /// test key: the boot archive's boot manager and the memory test come
 /// signed, and the startup images are signed as they are made
 /// ([`crate::secure_boot`]). The same tree is a root's `@system.a` and the
-/// stick's release.
+/// stick's release. It lists the bundles of `comes_with` as those that come
+/// with it.
 pub fn stage_system(
     ctx: &Ctx,
     kernel: &Path,
     programs: &userspace::Programs,
+    comes_with: Option<&Folder>,
     system: &Path,
 ) -> Result<()> {
     let bootfs = &programs.bootfs;
@@ -1562,6 +1587,9 @@ pub fn stage_system(
                 )
             })
             .context(|| format!("writing {}", path.display()))?;
+    }
+    if let Some(folder) = comes_with {
+        folder.put_list(system, image_time(ctx))?;
     }
     add_startup(ctx, kernel, &programs.startup, &system.join(SLOT_STARTUP), image_time(ctx))?;
     // After the slot's other files: the images name the kernel and the

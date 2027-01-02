@@ -3,16 +3,20 @@
 
 //! The cards an app asks for, for work it holds until the person answers:
 //! a command or an address that a client's chain reached, and work of the
-//! app's own that would use what clients changed.
+//! app's own that would use what clients changed. Also a command that a web
+//! page the app shows sent it over the bridge, or an address that a page
+//! would open.
 //!
 //! An app may ask only about a call it was given and ran, and what the card
 //! says of the client is what the service knows of that call. An app that
-//! names another client gets a no. A no is always safe: the app does not go
+//! names another client gets a no. Which site a page is of only the app
+//! knows, so what the service holds it to is its manifest: the sites that
+//! may send a command at all. A no is always safe: the app does not go
 //! on with what it held.
 
 use std::collections::BTreeMap;
 
-use consent::{Asks, Item, Marked, Wants};
+use consent::{Asks, Change, Item, Marked, Wants};
 use dukui_actions_protocol::{Answer as ToldApp, Ask, Digest, Held, ToApp};
 use manifest::bundle::actions::Action;
 use window_protocols::consent::{Answer, TEXT_MOST};
@@ -67,6 +71,9 @@ impl Calls {
         let round = after.map_or(0, |round| round + 1);
         let whose = match &ask.held {
             Held::Marked { .. } => Some((0, stranger(app, &app.id))),
+            Held::PageCommand { site, .. } | Held::PageLink { site, .. } => {
+                state.catalog.app(app).map(|app| (0, page(app, site)))
+            }
             Held::Command { client, call, .. } | Held::Link { client, call, .. } => {
                 let began = peer.began.get(call).filter(|began| began.client == client.number);
                 began.map(|began| (began.client, began.who.clone()))
@@ -158,7 +165,8 @@ impl Calls {
         }
         match &work.held {
             Held::Command { .. } => self.advance_command(state, number, now),
-            Held::Link { address, .. } => {
+            Held::PageCommand { .. } => self.advance_page(state, number, now),
+            Held::Link { address, .. } | Held::PageLink { address, .. } => {
                 let address = address.clone();
                 let digest = Digest::of_link(&address);
                 self.show_own(state, number, Asks::Link { address }, (digest, Vec::new()), now);
@@ -192,6 +200,44 @@ impl Calls {
             Before::Card(_) | Before::Has(_) => {
                 self.answer_app(state, number, Err(Told::TakenBack));
             }
+        }
+    }
+
+    /// A command of a page's is asked about each time.
+    fn advance_page(&mut self, state: &mut State, number: Number, now: Now) {
+        let Some(open) = self.open.get(&number) else { return };
+        let Kind::Work(Work { held: Held::PageCommand { site, began, action, shown }, .. }) =
+            &open.kind
+        else {
+            return;
+        };
+        let lets_page = |app: &App| {
+            let began = app.action(began).filter(|began| began.scriptable);
+            let sites = began.and_then(|began| began.bridge.as_deref()).unwrap_or_default();
+            sites.iter().any(|listed| listed.0 == *site)
+        };
+        let offered = open.action(&state.catalog).filter(|(app, _)| lets_page(app));
+        let Some((app, _)) = offered else {
+            return self.answer_app(state, number, Err(Told::NotAllowed));
+        };
+        if state.grants.keeps_from(&open.who, &app.key, action) {
+            return self.answer_app(state, number, Err(Told::NotAllowed));
+        }
+        let notes = card::notes(&state.log, &app.key, &[], shown, now);
+        let change = notes.map(|notes| Change {
+            through: if began == action {
+                String::new()
+            } else {
+                card::title(&state.catalog, &app.key, began)
+            },
+            ..card::change(app, action, shown.clone(), notes)
+        });
+        let digest = shown.digest();
+        match change {
+            Ok(change) => {
+                self.show_own(state, number, Asks::Change(change), (digest, Vec::new()), now);
+            }
+            Err(why) => self.answer_app(state, number, Err(why.told())),
         }
     }
 
@@ -289,6 +335,13 @@ impl Calls {
             (Held::Marked { wants, .. }, Some(app)) => {
                 let (wants, app) = (*wants, app.clone());
                 self.marks_answered(state, &app, wants, own, answer, now)
+            }
+            (Held::PageCommand { action, .. }, Some(app)) => {
+                let app = state.catalog.app(app).filter(|_| answer == Answer::Never);
+                if let Some(app) = app {
+                    state.grants.keep_from(&open.who, app, action, now);
+                }
+                state.grants.counted(&open.who, answer, now)
             }
             _ => state.grants.counted(&open.who, answer, now),
         };
@@ -392,7 +445,7 @@ impl Work {
     fn began_with(&self) -> Option<CallNumber> {
         match &self.held {
             Held::Command { call, .. } | Held::Link { call, .. } => Some(*call),
-            Held::Marked { .. } => None,
+            Held::PageCommand { .. } | Held::PageLink { .. } | Held::Marked { .. } => None,
         }
     }
 }
@@ -439,6 +492,22 @@ fn whose(marks: &[Kept], app: &AppKey) -> Vec<Named> {
     });
     let each: BTreeMap<Identity, Named> = whose.map(|who| (who.identity.clone(), who)).collect();
     each.into_values().collect()
+}
+
+/// The pages of `site` that `app` shows.
+fn page(app: &App, site: &str) -> Named {
+    // Any other origin is one that no server has.
+    let has_site = site.starts_with("https://") || site.starts_with("http://");
+    let site = if has_site { site } else { "" };
+    let shown = card::shown(app);
+    Named {
+        identity: Identity::Page { app: app.key.clone(), site: site.to_owned() },
+        owner: Owner::App(app.key.clone()),
+        inside: None,
+        local: true,
+        name: if site.is_empty() { shown.name.clone() } else { site.to_owned() },
+        shown: consent::Client::Page { app: shown, site: site.to_owned() },
+    }
 }
 
 /// Who stands for a page or a program that `app` names, and for a client

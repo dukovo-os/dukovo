@@ -426,6 +426,7 @@ impl TestApp {
             Action::SetValue(value) => {
                 (Asked::SetValue, Some(Offered::SetValue), value.to_string())
             }
+            Action::SetText(text) => (Asked::SetValue, Some(Offered::SetValue), text),
             Action::SetSelection(bytes) => {
                 let Some(argument) = selection(&node.lines, bytes.clone()) else {
                     panic!("{what} has no text at bytes {bytes:?} to select");

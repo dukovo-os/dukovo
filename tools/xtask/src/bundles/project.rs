@@ -79,6 +79,7 @@ fn says_more(spec: &BundleRecipe) -> bool {
         || spec.runs_with != RunsWith::default()
         || !spec.aliases.is_empty()
         || !spec.programs.is_empty()
+        || spec.fonts.is_some()
         || !spec.services.is_empty()
         || !spec.permissions.is_empty()
         || spec.data.is_some()

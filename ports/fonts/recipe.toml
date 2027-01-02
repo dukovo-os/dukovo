@@ -1,0 +1,140 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The fonts of the world's scripts, as a bundle of the Dukovo catalog that
+# every program reads (ADR 1313): the image has the letters of Latin, Greek
+# and Cyrillic, symbols and emoji, and this has every other script that
+# people write today, but for Chinese, Japanese and Korean, which are as
+# large as all of these together and are a bundle of their own (fonts-cjk).
+#
+# The scripts are the "recommended" and the "limited use" ones of Unicode's
+# UAX #31, and Mongolian. Each has the Noto project's sans serif face; the
+# recommended ones, which books and newspapers are set in, have the serif
+# one too. Arabic has Naskh, and Urdu the Nastaliq that its readers expect.
+# Regular and bold are taken, and no other weight.
+#
+# Noto Serif, and Arimo, Tinos and Cousine, are for documents and web pages.
+# The last three have the widths of Arial, Times New Roman and Courier New,
+# so that a page or a document made with those keeps its lines.
+#
+# They are the hinted TrueType files as their projects publish them; nothing
+# is built. All are under the SIL Open Font License 1.1, which lets them be
+# bundled and asks that a changed font not keep the name; these are not
+# changed.
+#
+# The Noto project's repository has no tags: the version is the day of the
+# commit.
+name = "fonts"
+version = "2026.11.29"
+summary = "fonts for the world's scripts, and for documents and web pages"
+license = "OFL-1.1"
+homepage = "https://notofonts.github.io/"
+notices = ["fonts/LICENSE"]
+data_only = "only the published font files are taken; none of the projects' build scripts run"
+
+[source]
+git = "https://github.com/notofonts/notofonts.github.io.git"
+commit = "e785e59e4275d8f69cdb745a2c45a1d02fd50414"
+paths = [
+    "fonts/NotoNaskhArabic/hinted/ttf",
+    "fonts/NotoNastaliqUrdu/hinted/ttf",
+    "fonts/NotoSansAdlam/hinted/ttf",
+    "fonts/NotoSansArabic/hinted/ttf",
+    "fonts/NotoSansArmenian/hinted/ttf",
+    "fonts/NotoSansBalinese/hinted/ttf",
+    "fonts/NotoSansBamum/hinted/ttf",
+    "fonts/NotoSansBatak/hinted/ttf",
+    "fonts/NotoSansBengali/hinted/ttf",
+    "fonts/NotoSansCanadianAboriginal/hinted/ttf",
+    "fonts/NotoSansChakma/hinted/ttf",
+    "fonts/NotoSansCham/hinted/ttf",
+    "fonts/NotoSansCherokee/hinted/ttf",
+    "fonts/NotoSansDevanagari/hinted/ttf",
+    "fonts/NotoSansEthiopic/hinted/ttf",
+    "fonts/NotoSansGeorgian/hinted/ttf",
+    "fonts/NotoSansGujarati/hinted/ttf",
+    "fonts/NotoSansGurmukhi/hinted/ttf",
+    "fonts/NotoSansHanifiRohingya/hinted/ttf",
+    "fonts/NotoSansHebrew/hinted/ttf",
+    "fonts/NotoSansJavanese/hinted/ttf",
+    "fonts/NotoSansKannada/hinted/ttf",
+    "fonts/NotoSansKayahLi/hinted/ttf",
+    "fonts/NotoSansKhmer/hinted/ttf",
+    "fonts/NotoSansLao/hinted/ttf",
+    "fonts/NotoSansLepcha/hinted/ttf",
+    "fonts/NotoSansLimbu/hinted/ttf",
+    "fonts/NotoSansLisu/hinted/ttf",
+    "fonts/NotoSansMalayalam/hinted/ttf",
+    "fonts/NotoSansMandaic/hinted/ttf",
+    "fonts/NotoSansMeeteiMayek/hinted/ttf",
+    "fonts/NotoSansMiao/hinted/ttf",
+    "fonts/NotoSansMongolian/hinted/ttf",
+    "fonts/NotoSansMyanmar/hinted/ttf",
+    "fonts/NotoSansNKo/hinted/ttf",
+    "fonts/NotoSansNewTaiLue/hinted/ttf",
+    "fonts/NotoSansNewa/hinted/ttf",
+    "fonts/NotoSansOlChiki/hinted/ttf",
+    "fonts/NotoSansOriya/hinted/ttf",
+    "fonts/NotoSansOsage/hinted/ttf",
+    "fonts/NotoSansSaurashtra/hinted/ttf",
+    "fonts/NotoSansSinhala/hinted/ttf",
+    "fonts/NotoSansSundanese/hinted/ttf",
+    "fonts/NotoSansSylotiNagri/hinted/ttf",
+    "fonts/NotoSansSyriac/hinted/ttf",
+    "fonts/NotoSansTaiLe/hinted/ttf",
+    "fonts/NotoSansTaiTham/hinted/ttf",
+    "fonts/NotoSansTaiViet/hinted/ttf",
+    "fonts/NotoSansTamil/hinted/ttf",
+    "fonts/NotoSansTelugu/hinted/ttf",
+    "fonts/NotoSansThaana/hinted/ttf",
+    "fonts/NotoSansThai/hinted/ttf",
+    "fonts/NotoSansTifinagh/hinted/ttf",
+    "fonts/NotoSansVai/hinted/ttf",
+    "fonts/NotoSansWancho/hinted/ttf",
+    "fonts/NotoSansYi/hinted/ttf",
+    "fonts/NotoSerif/hinted/ttf",
+    "fonts/NotoSerifArmenian/hinted/ttf",
+    "fonts/NotoSerifBengali/hinted/ttf",
+    "fonts/NotoSerifDevanagari/hinted/ttf",
+    "fonts/NotoSerifEthiopic/hinted/ttf",
+    "fonts/NotoSerifGeorgian/hinted/ttf",
+    "fonts/NotoSerifGujarati/hinted/ttf",
+    "fonts/NotoSerifGurmukhi/hinted/ttf",
+    "fonts/NotoSerifHebrew/hinted/ttf",
+    "fonts/NotoSerifKannada/hinted/ttf",
+    "fonts/NotoSerifKhmer/hinted/ttf",
+    "fonts/NotoSerifLao/hinted/ttf",
+    "fonts/NotoSerifMalayalam/hinted/ttf",
+    "fonts/NotoSerifMyanmar/hinted/ttf",
+    "fonts/NotoSerifNPHmong/hinted/ttf",
+    "fonts/NotoSerifOriya/hinted/ttf",
+    "fonts/NotoSerifSinhala/hinted/ttf",
+    "fonts/NotoSerifTamil/hinted/ttf",
+    "fonts/NotoSerifTelugu/hinted/ttf",
+    "fonts/NotoSerifThai/hinted/ttf",
+    "fonts/NotoSerifTibetan/hinted/ttf",
+]
+
+[[extra]]
+path = "arimo"
+git = "https://github.com/googlefonts/arimo.git"
+commit = "4a6255f269916ae7ad3fc2706b0935e7621396b8"
+license = "OFL-1.1"
+
+[[extra]]
+path = "cousine"
+git = "https://github.com/googlefonts/cousine.git"
+commit = "c0fbdb438443968c884a5c13f5f9bee916a7f89b"
+license = "OFL-1.1"
+
+[[extra]]
+path = "tinos"
+git = "https://github.com/googlefonts/tinos.git"
+commit = "3b4482a99b80ea5fc75f187b1be3120a3f5905b3"
+license = "OFL-1.1"
+
+[bundle]
+id = "org.dukovo.fonts"
+name = "World Fonts"
+description = "Letters for 56 scripts, from Arabic and Devanagari to Yi, for every app and for the desktop. It also has Noto Serif, and Arimo, Tinos and Cousine, which take the room of Arial, Times New Roman and Courier New, so that documents and web pages made with those keep their lines. Chinese, Japanese and Korean are in a bundle of their own."
+fonts = "fonts"

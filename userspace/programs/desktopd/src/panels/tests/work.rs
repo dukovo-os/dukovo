@@ -48,6 +48,21 @@ fn opens_here(stage: &mut Stage, asked: &[ShellRequest]) -> String {
 }
 
 #[test]
+fn the_window_to_sign_in_at_is_opened_by_its_number() {
+    let mut stage = Stage::new(&[]);
+    starts(&mut stage, Starts::SignIn(3));
+    let asked = stage.asked();
+    let [ShellRequest::Launch { launcher, task, how, .. }] = &asked[..] else {
+        panic!("{asked:?}")
+    };
+    assert_eq!((launcher.as_str(), task.as_deref()), ("sign-in", Some("sign-in/3")));
+    assert_eq!(*how, How::Quiet);
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../launchers");
+    let window = launchers::system_launcher(&folder, "sign-in").unwrap();
+    assert_eq!(window.command(task.as_deref()).unwrap()[1..], ["dukovo://sign-in/3"]);
+}
+
+#[test]
 fn an_app_that_cannot_be_started_with_a_file_says_why() {
     let mut stage = Stage::new(&[]);
     let start = Start {

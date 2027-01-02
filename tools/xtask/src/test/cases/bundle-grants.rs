@@ -147,9 +147,9 @@ fn bundle_grants(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.expect_screen(&["gave org.example.notes files.folder (documents=read)", "status 0"])?;
     answer_prompt(vm, "$", "clear; notes; echo \"status $?\"")?;
     vm.expect_screen(&["documents 1", "downloads 1", "note", "status 0"])?;
-    answer_prompt(vm, "$", "clear; bundle info org.example.notes | grep -e said -e allowed")?;
+    answer_prompt(vm, "$", "clear; bundle info org.example.notes | grep -e Settled -e allowed")?;
     vm.expect_screen(&[
-        "You said:",
+        "Settled permissions:",
         "devices.serial: not allowed, since",
         "files.folder: allowed: documents=read, since",
     ])?;

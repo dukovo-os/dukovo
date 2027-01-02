@@ -8,9 +8,9 @@
 //! commands and services, so a person who would delete one is asked the
 //! Super menu's question instead. [`Question`] is that question, for a
 //! dialog of the program's own: what it says at each stage, and its
-//! choice. [`facts`], [`remove`] and [`remove_for_everyone`] have bundled
-//! do the work. Each of these waits for an answer, and is not for the
-//! thread that draws.
+//! choice. [`facts`], [`Removal::remove`], [`remove`] and
+//! [`remove_for_everyone`] have bundled do the work. Each of these waits for
+//! an answer, and is not for the thread that draws.
 
 #![forbid(unsafe_code)]
 
@@ -19,6 +19,7 @@ pub mod install;
 mod question;
 
 pub use crate::bundled::{
-    Data, ELEVATE, Facts, SOCKET, as_administrator, bundle_of, facts, remove, remove_for_everyone,
+    Data, ELEVATE, Facts, Removal, SOCKET, as_administrator, bundle_of, facts, remove,
+    remove_for_everyone,
 };
 pub use crate::question::{Question, Stage, was_removed};

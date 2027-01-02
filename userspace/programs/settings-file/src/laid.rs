@@ -42,6 +42,11 @@ pub(crate) trait Laid: Default + 'static {
     /// One of the keys, for "not a key such as".
     const EXAMPLE: &'static str;
 
+    /// The settings that the files are laid over.
+    fn built() -> Self {
+        Self::default()
+    }
+
     /// The keys that the system's file fixes.
     fn fixed(&mut self) -> &mut BTreeSet<String>;
 }
@@ -125,7 +130,7 @@ fn lay_fixed<T: Laid>(set: &mut T, reading: &mut Reading<'_>, value: &Value, who
 /// laid over them, and what is wrong in the two. A file that is not there is
 /// not wrong.
 pub(crate) fn read_both<T: Laid>(system: &Path, personal: Option<&Path>) -> (T, Vec<String>) {
-    let mut set = T::default();
+    let mut set = T::built();
     let mut wrong = Vec::new();
     let files = [(Some(system), Whose::System), (personal, Whose::Person)];
     for (file, whose) in files {

@@ -75,11 +75,12 @@ AI client or a web page says so in its first line.
 
 ## When the app is closed
 
-While the app runs, a press on a button runs its command. If the app is
-closed, the press starts it, and the commands of the last run are gone. Give
-`App::on_notification` an internal command to hear of the press. It gets a
-`NotificationEvent`, which names the notification's ID and the command ID of
-the button. It also says when a notification was closed or refused.
+While the app runs, a press on a button runs its command and brings the window
+that the person used last in front. If the app is closed, the press starts it,
+and the commands of the last run are gone. Give `App::on_notification` an
+internal command to hear of the press. It gets a `NotificationEvent`, which
+names the notification's ID and the command ID of the button. It also says when
+a notification was closed or refused.
 
 ## Limits
 

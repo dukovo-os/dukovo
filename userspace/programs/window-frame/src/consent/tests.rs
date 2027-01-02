@@ -679,6 +679,15 @@ fn an_apps_own_icon_is_made_the_size_of_its_box_and_a_wrong_one_is_left_out() {
     };
     assert!(shown(2, &red).as_chunks::<PIXEL>().0.iter().all(|pixel| *pixel == [0, 0, 255, 255]));
     assert!(shown(3, &red).iter().all(|&byte| byte == 0));
+    // A larger picture loses none of its pixels, and what does not cover
+    // leaves no color.
+    let stripes = [[255, 0, 0, 255], [0, 255, 0, 0]].concat().repeat(8 * 16);
+    let halves = shown(16, &stripes);
+    assert!(
+        halves.as_chunks::<PIXEL>().0.iter().all(|&[blue, green, red, _]| {
+            (blue, green) == (0, 0) && (126..=128).contains(&red)
+        })
+    );
 }
 
 #[test]

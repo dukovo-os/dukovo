@@ -317,6 +317,13 @@ impl<C> Dialog<C> {
         self
     }
 
+    /// What stands under the words of a task dialog that asks for more than a
+    /// button.
+    pub(crate) fn fields(mut self, fields: Element<C>) -> Dialog<C> {
+        self.body = Some(fields.width(Length::Fill));
+        self
+    }
+
     /// What the dialog shows and what its dismissal does.
     pub(crate) fn into_open(self) -> Open {
         let dismissal = self.cancel.clone().map(Press::Act);

@@ -233,8 +233,14 @@ pub struct BundleRecipe {
     /// links ([`crate::bundles::project`]).
     #[serde(default)]
     pub app: Option<String>,
+    /// The folder of the fonts it brings for every program, such as `fonts`
+    /// (manifest.json(5)'s `entries.fonts`, ADR 1313). A bundle of fonts
+    /// has nothing else in it, so no command, program or permission.
+    #[serde(default)]
+    pub fonts: Option<String>,
     /// The commands it gives, each a program `bin/<command>` that runs
     /// as `runs_with` says.
+    #[serde(default)]
     pub commands: Vec<String>,
     /// How its commands run (manifest.json(5)'s `runs_with`): with the
     /// access of whoever runs them, as command-line tools do, which the
@@ -983,12 +989,15 @@ fn check(ctx: &Ctx, recipe: &Recipe, dir: &Path) -> Result<()> {
                 && !s.starts_with(['.', '-'])
         };
         // A bundle of libraries alone gives no command, and its manifest
-        // still names a program (manifest.json(5)).
-        let mut named = bundle.commands.iter().chain(&bundle.programs);
-        if (bundle.commands.is_empty() && bundle.programs.is_empty()) || !named.all(|c| plain(c)) {
+        // still names a program (manifest.json(5)); one of fonts names
+        // neither.
+        let mut named = bundle.commands.iter().chain(&bundle.programs).peekable();
+        if named.peek().is_none() != bundle.fonts.is_some()
+            || !named.chain(&bundle.fonts).all(|name| plain(name))
+        {
             return Err(Error::new(format!(
-                "{what}: a bundle gives commands or programs, each a name of letters, digits, \
-                 `-`, `_` and `.`"
+                "{what}: a bundle gives commands or programs, or a folder of fonts and neither, \
+                 each a name of letters, digits, `-`, `_` and `.`"
             )));
         }
         if bundle.runtime.as_deref().is_some_and(|runtime| runtime != "linux") {

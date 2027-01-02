@@ -53,6 +53,8 @@ enum Desk {
     Dragged(Option<DropOperation>),
 }
 
+crate::command::shows_standard!(Desk);
+
 impl Commands for Desk {
     fn id(&self) -> &'static str {
         match self {

@@ -79,6 +79,7 @@ pub(crate) mod stops;
 pub(crate) mod tonight;
 pub(crate) mod tracing;
 pub(crate) mod uses;
+pub(crate) mod web;
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, IsTerminal, Write};
@@ -182,6 +183,9 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     }
     if subcommand.as_deref() == Some(crate::signin::RUNNER_WORD) {
         return started::main(args);
+    }
+    if subcommand.as_deref() == Some(web::WORD) {
+        return web::main(args);
     }
     if subcommand.as_deref() == Some(boxed::WORD) {
         return boxed::main(args);
@@ -1655,7 +1659,8 @@ fn done(input: &mut BufReader<UnixStream>, what: &str) -> Result<i32, Fail> {
     }
 }
 
-/// A line of `bundle info` for what the person said of a permission.
+/// A line of `bundle info` for a permission that is settled, by the person or
+/// by the list of what comes with the system.
 fn said_line(grant: &grants::Grant) -> String {
     let when = util::time_text(i64::try_from(grant.since).unwrap_or(0), "%Y-%m-%d", true);
     let what = match grant.said {
@@ -1673,7 +1678,7 @@ fn sentence(text: &str) -> String {
     format!("{}{}", first.unwrap_or_default(), chars.as_str())
 }
 
-/// `bundle info ID`: an installed bundle's sheet, what you said of its
+/// `bundle info ID`: an installed bundle's sheet, what is settled of its
 /// permissions, where it is and when it was installed; with `json`, those
 /// facts as bundled's document.
 fn info(id: &str, json: bool) -> Result<i32, Fail> {
@@ -1690,7 +1695,7 @@ fn info(id: &str, json: bool) -> Result<i32, Fail> {
             Answer::Note(note) => println!("  {}", sentence(&note)),
             Answer::Ok(what) => {
                 if !said.is_empty() {
-                    println!("  You said:");
+                    println!("  Settled permissions:");
                     said.sort_by(|a, b| a.permission.cmp(&b.permission));
                     for grant in &said {
                         println!("{}", said_line(grant));
@@ -1710,6 +1715,16 @@ fn info(id: &str, json: bool) -> Result<i32, Fail> {
     }
 }
 
+/// Whether the bundle `id` is installed for everyone and not for the person
+/// who asks.
+fn is_everyones_alone(id: &str) -> bool {
+    let Ok((_stream, mut input)) = ask(&Request::Info { id: id.into(), json: true }, None) else {
+        return false;
+    };
+    let Ok(Answer::Document(facts)) = answer(&mut input) else { return false };
+    serde_json::from_str(&facts).is_ok_and(|facts: serde_json::Value| facts["for_everyone"] == true)
+}
+
 /// `bundle remove ID`: removes it, after asking whether to delete its
 /// settings and data unless `--keep-data` or `--purge` answers.
 pub(crate) fn remove(id: &str, everyone: bool, data: Option<bool>) -> Result<i32, Fail> {
@@ -1718,6 +1733,8 @@ pub(crate) fn remove(id: &str, everyone: bool, data: Option<bool>) -> Result<i32
         Some(purge) => purge,
         // Removing for everyone leaves each person's data.
         None if everyone => false,
+        // bundled refuses it, so there is nothing to ask.
+        None if is_everyones_alone(id) => false,
         None if io::stdin().is_terminal() => {
             agree("Also delete its settings and data? [k]eep or [d]elete: ", &['d'])?
         }

@@ -1469,6 +1469,57 @@ fn a_launchers_counts_are_bounded() {
     }
 }
 
+/// A version 2 manifest whose app adds launchers as `fields` say.
+fn with_added(fields: &str) -> String {
+    version_two(&format!(",\n  \"entries\": {{ \"added_launchers\": {{ {fields} }} }}"))
+}
+
+#[test]
+fn an_added_launcher_starts_the_program_with_its_id_in_the_arguments() {
+    let text = with_added(r#""program": "app", "arguments": ["--site={id}", "--quiet"]"#);
+    let manifest = from_json(&text).unwrap();
+    let added = manifest.added_launchers().unwrap();
+    assert_eq!(added.arguments_of("maps-2"), ["--site=maps-2", "--quiet"]);
+    // An app that says nothing of them adds none.
+    assert!(from_json(&with_launcher(MAIN)).unwrap().added_launchers().is_none());
+}
+
+#[test]
+fn added_launchers_run_a_program_of_the_bundle_and_give_it_the_id_once() {
+    for (fields, why) in [
+        (
+            r#""program": "other", "arguments": ["{id}"]"#,
+            "added launchers run other, which programs does not name",
+        ),
+        (
+            r#""program": "app", "arguments": ["--site"]"#,
+            "one argument of added launchers holds {id}, and once",
+        ),
+        (
+            r#""program": "app", "arguments": ["{id}", "{id}"]"#,
+            "one argument of added launchers holds {id}, and once",
+        ),
+    ] {
+        let said = error(&with_added(fields));
+        assert!(said.ends_with(why), "{said}");
+    }
+    let many = vec![r#""a""#; launchers::ARGUMENTS_MAX].join(", ");
+    let said = error(&with_added(&format!(r#""program": "app", "arguments": ["{{id}}", {many}]"#)));
+    assert!(said.ends_with("added launchers give at most 16 arguments"), "{said}");
+}
+
+#[test]
+fn the_id_of_an_added_launcher_is_one_word_and_longer_than_a_launchers() {
+    let longest = "a".repeat(launchers::ADDED_ID_MAX);
+    for id in ["maps", "0-9", &longest] {
+        assert_eq!(launchers::check_added_id(id), Ok(()), "{id}");
+    }
+    for id in ["", "-maps", "Maps", "a/b", "a.b", &format!("{longest}a")] {
+        assert!(launchers::check_added_id(id).is_err(), "{id}");
+    }
+    assert!(launchers::check_launcher_id(&longest).is_err());
+}
+
 /// What `entries`, `data` and a translation hold in manifest version 2, one
 /// field a line, without the words that describe them.
 #[cfg(feature = "schema")]

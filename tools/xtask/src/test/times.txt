@@ -22,7 +22,13 @@
 # that main's run of 4e57c317 (2026-12-26) outgrew by 15 percent and 5
 # seconds has what that run took, and one that main's runs of 1fe0e108,
 # a4d3ddad and b0aa8526 (2026-12-28) outgrew by 20 seconds and 15 percent
-# has the middle of the three.
+# has the middle of the three. The lines of admin-permission, ai-desktop,
+# ai-settings, build-tools, bundle-fonts, bundle-run, capture-bar,
+# code-service, help, linux-view, screen-capture, settings-unlocked,
+# system-monitor, text-editor, text-system-file, tune-battery, and of the
+# tests that build programs of their own, dukui-actions, dukui-permissions,
+# sdk-trace and sdk-watch, are the middle of main's run of 71566b96 and two
+# runs of the change after it (2027-01-02).
 #
 # What a run makes once for several tests, the catalog's bundles and the
 # programs of DukUI's windows, is in no test's line: test.rs counts it
@@ -35,6 +41,7 @@
 accounts 37
 acpi-power 144
 acpi-thermal 45
+added-launchers 250
 admin 161
 admin-accounts 254
 admin-actions 1718
@@ -48,6 +55,7 @@ admin-journal 134
 admin-logs 77
 admin-mcp 100
 admin-move 190
+admin-permission 151
 admin-reports 89
 admin-security 392
 admin-server 113
@@ -57,6 +65,8 @@ admin-trials 359
 admin-updates 325
 admin-websites 497
 aer 112
+ai-desktop 292
+ai-settings 286
 aml-off 30
 ansible 121
 apei 62
@@ -99,24 +109,28 @@ btrfs-raid-pull 72
 btrfs-stress 220
 btrfs-tools 53
 btrfs-write 60
+build-tools 304
 bundle-feed 266
 bundle-folder-move 115
 bundle-folder-names 165
+bundle-fonts 116
 bundle-grants 100
 bundle-keyring 63
 bundle-leaves-nothing 207
 bundle-lines 116
-bundle-run 154
+bundle-run 206
 bundle-update 85
 bundles 140
 caddy 115
 caps 29
+capture-bar 326
 card-reader 91
 catalog-bundles 91
 catalog-install 145
 catalog-waves 104
 catalog-withdraw 101
 certificates 146
+code-service 81
 consent-cards 300
 compilers 1200
 console-access 67
@@ -180,12 +194,13 @@ disk-raw-4k 29
 disk-readers 139
 disk-writers 62
 dukovo-check 240
-dukui-actions 860
+dukui-actions 1009
 dukui-documents 435
 dukui-frames 82
-dukui-gallery 149
-dukui-game-canvas 142
+dukui-gallery 40
+dukui-game-canvas 41
 dukui-input 55
+dukui-permissions 698
 dukui-reconnect 52
 dukui-text 46
 dukui-time 73
@@ -220,6 +235,7 @@ hardware-profile 233
 hardware-screens 65
 hardware-topology 100
 held-sockets 74
+help 294
 help-session 61
 hollama 110
 i2c 31
@@ -253,7 +269,7 @@ keyring 84
 limits 79
 linux-node 161
 linux-programs 75
-linux-view 68
+linux-view 90
 live-bios 72
 live-dvd 94
 live-uefi 62
@@ -337,14 +353,15 @@ sched-mutex 36
 sched-pi 29
 sched-rt 38
 screen 27
+screen-capture 448
 sd-card-change 88
 sdk-advice 140
 sdk-develop 290
 sdk-machine 360
 sdk-mark 360
 sdk-publish 100
-sdk-trace 200
-sdk-watch 140
+sdk-trace 328
+sdk-watch 355
 secure-boot 107
 secure-boot-own-keys 158
 secure-boot-rescue 157
@@ -364,6 +381,7 @@ session-reader 400
 session-sign-in 332
 session-sleep 389
 session-switching 330
+settings-unlocked 418
 signin 146
 slot-switch 62
 smap 28
@@ -397,12 +415,15 @@ storage-tools 63
 storage-uas 72
 storage-usb 62
 swap 93
+system-monitor 359
+text-editor 321
+text-system-file 852
 timers 240
 tlb 30
 tls 29
 troubleshoot 146
 tune 73
-tune-battery 160
+tune-battery 189
 uefi-cdrom 46
 uefi-usb 21
 update-bad-network 104

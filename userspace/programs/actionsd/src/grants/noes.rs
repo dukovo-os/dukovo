@@ -33,6 +33,13 @@ pub enum Against {
         /// The plug-in's name.
         name: String,
     },
+    /// The pages of one site that an app shows.
+    Page {
+        /// The app.
+        app: AppKey,
+        /// The site's origin.
+        site: String,
+    },
     /// Each process this one answers for.
     Owner {
         /// Who.
@@ -59,6 +66,7 @@ impl Against {
             Identity::Plugin { app, name, .. } => {
                 Against::Plugin { app: app.clone(), name: name.clone() }
             }
+            Identity::Page { app, site } => Against::Page { app: app.clone(), site: site.clone() },
             Identity::Typed { shell } => Against::Shell { shell: *shell },
             Identity::Boxed(boxed) => Against::Boxed { boxed: boxed.clone() },
             Identity::Process { .. } => Against::Owner { owner: who.owner.clone() },
@@ -78,7 +86,9 @@ impl Against {
     /// The app that answers for whom it is against.
     pub(super) fn app(&self) -> Option<&AppKey> {
         match self {
-            Against::App { app } | Against::Plugin { app, .. } => Some(app),
+            Against::App { app } | Against::Plugin { app, .. } | Against::Page { app, .. } => {
+                Some(app)
+            }
             Against::Owner { owner: Owner::App(app) } => Some(app),
             Against::Owner { .. } | Against::Boxed { .. } | Against::Shell { .. } => None,
         }

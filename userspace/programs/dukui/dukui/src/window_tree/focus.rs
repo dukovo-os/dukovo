@@ -341,6 +341,11 @@ impl WindowTree {
     pub(crate) fn move_focus(&mut self, step: Step) -> Option<Moved> {
         let root = self.root.as_ref()?;
         let mut chooses = false;
+        let backward = match step {
+            Step::Next => Some(false),
+            Step::Previous => Some(true),
+            Step::Forward | Step::Backward => None,
+        };
         let target = match step {
             Step::Next | Step::Previous => {
                 let stops = self.stops();
@@ -373,6 +378,13 @@ impl WindowTree {
                 items.get(next)?.clone()
             }
         };
+        if let Some(backward) = backward
+            && let Some(node) =
+                self.root.as_mut().and_then(|root| super::node_at_mut(root, &target))
+            && let Some(widget) = &mut node.state
+        {
+            widget.tab_comes(backward);
+        }
         let moved = self.set_focus(Some(target));
         self.note_led();
         moved.map(|moved| Moved { chooses, ..moved })
@@ -490,8 +502,8 @@ impl WindowTree {
         entered.and_then(|stop| self.set_focus(Some(stop))).or(moved)
     }
 
-    /// Where the focus goes in a cover that was made since the focus was last
-    /// put or looked for: what is marked `.initial_focus()` in it, or its
+    /// Where the focus goes in a cover, or in what takes it as it comes, that
+    /// was made since the focus was last put or looked for: what is marked `.initial_focus()` in it, or its
     /// first stop. None while a surface over the window has the focus.
     fn stop_of_new_cover(&self) -> Option<Vec<usize>> {
         let layer = self.focus.path.as_deref().and_then(|path| path.first());
@@ -500,7 +512,8 @@ impl WindowTree {
         }
         let mut cover = None;
         walk(self.root.as_ref()?, &mut Vec::new(), &mut |node, at| {
-            if node.serial >= self.focus.made_from && covers(node) {
+            let takes = covers(node) || node.modifiers.takes_focus;
+            if node.serial >= self.focus.made_from && takes {
                 cover = Some(at.to_vec());
             }
         });

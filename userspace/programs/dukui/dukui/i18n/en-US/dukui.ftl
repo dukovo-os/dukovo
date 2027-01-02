@@ -1089,7 +1089,7 @@ dukui-notification-reply = Reply
 
 dukui-sign-in-canceled = Signing in was canceled.
 dukui-sign-in-busy = Another sign-in is open.
-dukui-sign-in-no-browser = Signing in needs a web browser, and none is installed yet.
+dukui-sign-in-no-window = The window to sign in could not be opened.
 
 # Menus (section 20.1): the standard menus' titles, the Find submenu, and
 # the reason of a standard item that nothing in the window handles.
@@ -2319,3 +2319,78 @@ dukui-capture-not-now = The system did not ask what to capture. Press the button
 dukui-capture-not-allowed = The app may not capture the screen. You can allow it in Settings.
 dukui-capture-gone = What was captured before is no longer there. Pick again.
 dukui-capture-failed = The system could not make a picture of it.
+
+# A web page in an app's window (`web_view`).
+
+# Why a standard command can't run on a page.
+dukui-web-first = There is no page before this one.
+dukui-web-last = There is no page after this one.
+dukui-web-is-loaded = The page is loaded.
+dukui-web-largest = The page is as large as it gets.
+dukui-web-smallest = The page is as small as it gets.
+dukui-web-nothing-found = Nothing is found on the page.
+dukui-web-nothing-to-undo = There is nothing to undo on the page.
+dukui-web-nothing-to-redo = There is nothing to redo on the page.
+dukui-web-nothing-to-cut = Nothing on the page is selected that can be cut.
+dukui-web-nothing-to-copy = Nothing on the page is selected.
+dukui-web-no-field = The cursor is in no field of the page.
+
+# Why a page is not there. Under it stands the site's name.
+dukui-web-no-network = The computer is not connected to the internet.
+dukui-web-no-such-name = There is no site with this address.
+dukui-web-no-answer = The site does not answer.
+dukui-web-not-secure = The site can't prove that it is the one it says it is, so it is not shown.
+dukui-web-not-allowed = This app may not go to this address.
+dukui-web-not-found = This page is missing from the app.
+dukui-web-other = The page can't be shown.
+dukui-web-crashed = The page stopped working.
+dukui-web-out-of-memory = The page used more memory than it may.
+dukui-web-no-engine = Web pages can't be shown on this computer.
+dukui-web-reload = Reload
+
+# Where web pages can't be shown.
+dukui-web-open-outside = Open in the Web Browser
+
+# The bar over a letter or another page that names pictures from elsewhere.
+dukui-web-held-back = Pictures from the web are not loaded. Loading them can tell the sender that you read this.
+dukui-web-load-pictures = Load Pictures
+dukui-web-always-load-pictures = Always Load Pictures from This Sender
+dukui-web-hide-pictures = Dismiss
+
+# The find bar of a page, whose other words are those of the editor's.
+dukui-web-find = Find
+dukui-web-match-case = Match case
+dukui-web-end-find = Close
+
+# What a page asks. $site is its host, such as "example.org"; what the page
+# says stands under it.
+dukui-web-says = { $site } says
+dukui-web-page-says = This page says
+dukui-web-ok = OK
+dukui-web-yes = OK
+dukui-web-no = Cancel
+dukui-web-type = Answer
+dukui-web-no-more = Don't let this page ask again
+dukui-web-leave = Leave this page?
+dukui-web-leave-why = What you entered on it may be lost.
+dukui-web-leave-yes = Leave
+dukui-web-leave-no = Stay
+dukui-web-sign-in = Sign in to { $site }
+# $words is what the site says of itself.
+dukui-web-site-says = The site says: { $words }
+dukui-web-name = Name
+dukui-web-password = Password
+dukui-web-sign-in-yes = Sign In
+
+# A file that a page has the person save: how much of it is there.
+dukui-web-download-part = { $part } of { $whole }
+dukui-web-download-done = Saved
+dukui-web-download-failed = Not saved
+dukui-web-stop-download = Stop
+dukui-web-hide-download = Dismiss
+
+# In the context menu of a page.
+dukui-web-open-link = Open link
+dukui-web-copy-link = Copy link
+dukui-web-copy-picture = Copy picture
+dukui-web-save-picture = Save picture as

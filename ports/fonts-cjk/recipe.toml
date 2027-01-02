@@ -1,0 +1,35 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# Noto Sans CJK, as a bundle of the Dukovo catalog that every program reads
+# (ADR 1313): the letters of Chinese, Japanese and Korean, which take as much
+# room as those of all other scripts together, so that who reads none of them
+# can remove it alone.
+#
+# Two files are taken, regular and bold. Each is a collection of ten faces
+# that share their outlines: the same character is drawn as Japan, Korea,
+# China, Taiwan and Hong Kong each write it, in proportional and in fixed
+# widths. Every other weight would add 19 MB. They are the files as the Noto
+# project publishes them; nothing is built. The fonts are under the SIL Open
+# Font License 1.1.
+#
+# The release is Sans 2.004, written as a bundle's version is: numbers
+# without a leading zero, and a patch number.
+name = "fonts-cjk"
+version = "2.4.0"
+summary = "fonts for Chinese, Japanese and Korean"
+license = "OFL-1.1"
+homepage = "https://github.com/notofonts/noto-cjk"
+data_only = "only the published font files are taken; none of the project's build scripts run"
+
+[source]
+git = "https://github.com/notofonts/noto-cjk.git"
+commit = "523d033d6cb47f4a80c58a35753646f5c3608a78"
+tag = "Sans2.004"
+paths = ["Sans/OTC"]
+
+[bundle]
+id = "org.dukovo.fonts-cjk"
+name = "Chinese, Japanese and Korean Fonts"
+description = "Noto Sans CJK in regular and bold, for every app and for the desktop. Each character is drawn as the text's language writes it: in Japan, in Korea, in China, in Taiwan or in Hong Kong."
+fonts = "fonts"

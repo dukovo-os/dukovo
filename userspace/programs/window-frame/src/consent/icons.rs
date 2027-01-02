@@ -63,7 +63,8 @@ pub(super) fn disc(canvas: &mut Canvas<'_>, at: Rect, color: Colour) {
     canvas.round(at, all_round(at.w / 2), |_| color);
 }
 
-/// Draws an app's own picture, made the size of the box `at`.
+/// Draws an app's own picture, made the size of the box `at`: each pixel of
+/// the box is what those of the picture that it stands for make together.
 fn picture(canvas: &mut Canvas<'_>, at: Rect, size: i32, pixels: &[u8]) {
     let from = Rect::new(0, 0, size, size);
     // A picture that is not its size's pixels is left out, as is one of
@@ -71,11 +72,30 @@ fn picture(canvas: &mut Canvas<'_>, at: Rect, size: i32, pixels: &[u8]) {
     if size <= 0 || at.is_empty() || pixels.len() != Canvas::bytes_of(&from) {
         return;
     }
+    let sources = pixels.as_chunks::<PIXEL>().0;
+    // The picture's rows or columns that the one at `place` of `of` stands
+    // for, at least one.
+    let stood_for = |place: i32, of: i32| {
+        let from = place * size / of;
+        from..((place + 1) * size / of).max(from + 1)
+    };
     let mut scaled = Vec::with_capacity(Canvas::bytes_of(&at));
     for y in 0..at.h {
         for x in 0..at.w {
-            let index = ((y * size / at.h) * size + x * size / at.w) as usize * PIXEL;
-            scaled.extend_from_slice(&pixels[index..index + PIXEL]);
+            let (mut colors, mut covers, mut count) = ([0u64; 3], 0u64, 0u64);
+            for row in stood_for(y, at.h) {
+                for column in stood_for(x, at.w) {
+                    let [red, green, blue, cover] = sources[(row * size + column) as usize];
+                    // A color counts for as much as it covers.
+                    for (sum, part) in colors.iter_mut().zip([red, green, blue]) {
+                        *sum += u64::from(part) * u64::from(cover);
+                    }
+                    covers += u64::from(cover);
+                    count += 1;
+                }
+            }
+            scaled.extend(colors.map(|sum| (sum / covers.max(1)) as u8));
+            scaled.push((covers / count) as u8);
         }
     }
     canvas.picture(at, &scaled);

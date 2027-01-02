@@ -6,19 +6,18 @@
 //! never sees the page. The app gets back the address the provider sent the
 //! person to, or why there is none.
 //!
-//! The runtime holds the request (`runtime/sign_in.rs`). The session is the
-//! person's own dialog: it never opens for a client or a web page. No web
-//! browser is installed yet, so a running app is answered with a reason
-//! that says so (docs/deferred.md), and a test answers with
-//! `app.answer_authenticate`.
+//! The runtime holds the request (`runtime/sign_in.rs`), and docd(8) has
+//! the desktop open the system's own window for it over the app's
+//! (ADR 1406). That is the person's own dialog: it never opens for a client
+//! or a web page. A test answers with `app.answer_authenticate`.
 
 use std::marker::PhantomData;
 
-use crate::{Component, Cx, Model, ModelCx, Text, Url};
+use crate::{Component, Cx, Model, ModelCx, Secret, Text, Url};
 
 /// What a sign-in's answer becomes: the address the person was sent back
 /// to, or why the sign-in did not finish.
-pub(crate) type Answer<C> = Box<dyn FnOnce(Result<String, Text>) -> C>;
+pub(crate) type Answer<C> = Box<dyn FnOnce(Result<Secret, Text>) -> C>;
 
 /// A sign-in asked for.
 pub(crate) struct SignInCall {
@@ -52,6 +51,14 @@ macro_rules! calls {
             /// begins with `callback`, or from why there is none. The
             /// command names `network.outbound` in its `uses`.
             ///
+            /// `callback` is an address by the app's ID as its scheme, such
+            /// as `org.example.course:/signed-in`, or by a scheme that its
+            /// manifest says it opens. The answer is a [`Secret`], as the
+            /// code in it signs in as the person. It is what the provider
+            /// says and no proof of who signed in: check its `state`, and
+            /// trade its code for a token with the proof key you began with
+            /// (PKCE).
+            ///
             /// The session is the person's own: in a chain begun by a
             /// client or a web page it never opens, and `make` gets `Err`
             /// at once. Its answer begins a new chain of the person's when
@@ -61,7 +68,7 @@ macro_rules! calls {
                 &mut self,
                 url: Url,
                 callback: impl Into<String>,
-                make: impl FnOnce(Result<String, Text>) -> T::Command + 'static,
+                make: impl FnOnce(Result<Secret, Text>) -> T::Command + 'static,
             ) -> Authentication<'_> {
                 let index = self.core.sign_ins.len();
                 self.core.sign_ins.push(SignInCall {

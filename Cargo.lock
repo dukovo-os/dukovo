@@ -1455,6 +1455,7 @@ dependencies = [
  "desktop-keys",
  "jiff",
  "libc",
+ "manifest",
  "serde_json",
  "sysapi",
 ]

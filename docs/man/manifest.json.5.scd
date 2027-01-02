@@ -464,7 +464,8 @@ below), and *plugins* (1.10).
 
 *entries* = { *launchers* = [...], *opens* = [...], *types* = [...],
 *fonts* = {...}, *settings* = [...], *file_actions* = [...], *start* = {...},
-*search* = {...}, *notices* = [...], *shortcuts* = [...] }
+*search* = {...}, *notices* = [...], *shortcuts* = [...],
+*added_launchers* = {...} }
 	How its apps show on the desktop, from manifest version 2, a preview
 	until Dukovo 1.0.0 (ADR 1203). Each of at most 16 *launchers* has an
 	*id*, unique in the bundle, a *program* of *programs*, and if wanted
@@ -473,8 +474,14 @@ below), and *plugins* (1.10).
 	*display* and names none has one made from its first program.
 	*opens* and *types* say what they open (OPENING FILES AND LINKS), and
 	*fonts* that the bundle brings fonts for every program (FONTS).
-	*settings* are its pages in Settings (SETTINGS PAGES). The last five
-	are what it adds to the system (WHAT AN APP ADDS).
+	*settings* are its pages in Settings (SETTINGS PAGES). *file_actions*,
+	*start*, *search*, *notices* and *shortcuts* are what it adds to the
+	system (WHAT AN APP ADDS).
+	*added_launchers* = { *program*, *arguments* } lets the app add
+	launchers while it runs, each of which the person agrees to
+	(*dukovo-launchers*(7)): the program of *programs* that they all
+	start, and its arguments, at most 16, one of which holds _{id}_ where
+	the launcher's ID goes.
 
 *translations* = { _"language"_: { *name*, *summary*, *description*, *why*,
 *settings*, *entries* } }
@@ -1077,5 +1084,5 @@ The *actions* of a notes app, with one of its commands and one skill:
 
 # SEE ALSO
 
-*bundle*(1), *dukui-commands*(5), *launchers*(5), *service.toml*(5),
-*service*(8)
+*bundle*(1), *dukovo-launchers*(7), *dukui-commands*(5), *launchers*(5),
+*service.toml*(5), *service*(8)

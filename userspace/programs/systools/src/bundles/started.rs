@@ -48,14 +48,14 @@
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::fd::{AsFd, RawFd};
+use std::os::fd::{AsFd, OwnedFd, RawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use accounts::request::Request;
 use dkv::develop::{LINE_MOST, News, TRACE_MOST, between_lines};
@@ -465,9 +465,50 @@ fn wait(
 /// who asked last passed it on.
 static KEYS_SENT: [Caught; OF_KEYS.len()] = [const { Caught::new() }; OF_KEYS.len()];
 
-/// The runner was sent one of [`TO_THE_APP`], each of which writes its
-/// number to the pipe [`listen`] waits on.
+/// The runner was sent one of [`TO_THE_APP`] but SIGHUP, each of which
+/// writes its number to the pipe [`listen`] waits on.
 static RUNNER_SENT: Caught = Caught::new();
+
+/// The runner was sent SIGHUP, which writes to the same pipe. It is apart
+/// so that who sent it is known.
+static RUNNER_HUNG_UP: Caught = Caught::new();
+
+/// How long the runner's own hangup may come after what the same hangup did
+/// to who asked: a login session's processes are hung up one after another.
+const HANGUP_TIME: Duration = Duration::from_millis(100);
+
+/// Which record the runner keeps of `signal`, one of [`TO_THE_APP`].
+fn runner_s(signal: libc::c_int) -> &'static Caught {
+    if signal == libc::SIGHUP { &RUNNER_HUNG_UP } else { &RUNNER_SENT }
+}
+
+/// Has each of [`TO_THE_APP`] that the runner is sent write its number to
+/// `wake`.
+fn wake_runner(wake: OwnedFd) -> io::Result<()> {
+    RUNNER_HUNG_UP.wake_through(wake.try_clone()?)?;
+    RUNNER_SENT.wake_through(wake)
+}
+
+/// Whether authd, which started the runner, hung up its whole login session
+/// as the person signed out. The app is in that session and has had the
+/// hangup, and takes a second one for the word to end at once.
+fn session_hung_up() -> bool {
+    RUNNER_HUNG_UP
+        .sender()
+        .is_some_and(|sender| u32::try_from(sender) == Ok(std::os::unix::process::parent_id()))
+}
+
+/// Whether `hung_up` comes true within [`HANGUP_TIME`].
+fn soon(hung_up: impl Fn() -> bool) -> bool {
+    let end = Instant::now() + HANGUP_TIME;
+    while !hung_up() {
+        if Instant::now() >= end {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    true
+}
 
 /// The app this runner has is one that is killed [`END_TIME`] after it was
 /// asked to end. It is so once for each time the app starts.
@@ -580,7 +621,7 @@ impl Run {
         // one a desktop started is in a session of its own.
         let keys = OF_KEYS.into_iter().zip(&KEYS_SENT).filter(|_| self.link.is_some());
         let caught = keys
-            .chain(TO_THE_APP.map(|passed| (passed, &RUNNER_SENT)))
+            .chain(TO_THE_APP.map(|passed| (passed, runner_s(passed))))
             .try_for_each(|(passed, sent)| signal::catch(passed, sent, libc::SA_RESTART));
         caught.map_err(|e| format!("its signals: {}", util::strip_os_error(&e)))?;
         *stage = Stage::Runs(process);
@@ -717,10 +758,17 @@ fn say_on(link: &Mutex<UnixStream>, said: &Said) {
 
 /// Passes on to the app each signal that comes on the link, until who asked
 /// ends, and each that the runner itself was sent, which `sent` reads. A
-/// runner with no link has but the second.
-fn listen(link: Option<BufReader<UnixStream>>, sent: impl AsFd, stage: &Arc<Mutex<Stage>>) {
+/// runner with no link has but the second. `hung_up` says whether the app
+/// was hung up with its login session ([`session_hung_up`]), and is hung up
+/// no more.
+fn listen(
+    link: Option<BufReader<UnixStream>>,
+    sent: impl AsFd,
+    stage: &Arc<Mutex<Stage>>,
+    hung_up: impl Fn() -> bool,
+) {
     let Some(mut link) = link else {
-        while pass_on_read(&sent, stage) {}
+        while pass_on_read(&sent, stage, &hung_up) {}
         return;
     };
     loop {
@@ -735,33 +783,34 @@ fn listen(link: Option<BufReader<UnixStream>>, sent: impl AsFd, stage: &Arc<Mute
         }
         let [said, signalled] = fds.map(|fd| fd.revents() != 0);
         if signalled {
-            pass_on_read(&sent, stage);
+            pass_on_read(&sent, stage, &hung_up);
         }
         if said || time.is_some() {
             let line = line(&mut link);
             let signal = line.and_then(|line| line.strip_prefix("signal ")?.parse().ok());
             let Some(signal) = signal else { break };
-            pass_on(signal, stage);
+            pass_on(signal, stage, signal == libc::SIGHUP && soon(&hung_up));
         }
     }
-    hang_up(stage);
+    hang_up(stage, soon(&hung_up));
 }
 
 /// Waits for signals the runner was sent, and passes them on. Whether more
 /// may come.
-fn pass_on_read(sent: impl AsFd, stage: &Arc<Mutex<Stage>>) -> bool {
+fn pass_on_read(sent: impl AsFd, stage: &Arc<Mutex<Stage>>, hung_up: impl Fn() -> bool) -> bool {
     let mut signals = [0u8; 16];
     let read = elevate::read_some(&sent, &mut signals);
-    for &signal in &signals[..read] {
-        pass_on(signal.into(), stage);
+    for signal in signals[..read].iter().copied().map(libc::c_int::from) {
+        pass_on(signal, stage, signal == libc::SIGHUP && hung_up());
     }
     read > 0
 }
 
 /// Sends the app `signal`, which the program that asked was sent, or the
 /// runner. A key's reaches all the group, so the app has one already that
-/// the runner was sent too, if it is in the group still.
-fn pass_on(signal: libc::c_int, stage: &Arc<Mutex<Stage>>) {
+/// the runner was sent too, if it is in the group still; `has_it` says that
+/// it has this one for another reason.
+fn pass_on(signal: libc::c_int, stage: &Arc<Mutex<Stage>>, has_it: bool) {
     let now = locked(stage);
     match *now {
         // Its action is the default one until the app starts.
@@ -773,7 +822,7 @@ fn pass_on(signal: libc::c_int, stage: &Arc<Mutex<Stage>>) {
             let at = OF_KEYS.iter().position(|&key| key == signal);
             let runner_too = at.is_some_and(|at| KEYS_SENT[at].take());
             let together = process::group_of(app).is_ok_and(|g| g == process::process_group());
-            if !(runner_too && together) {
+            if !(has_it || runner_too && together) {
                 let _ = process::kill(app, signal);
             }
         }
@@ -786,9 +835,9 @@ fn pass_on(signal: libc::c_int, stage: &Arc<Mutex<Stage>>) {
 }
 
 /// Who asked ended before the app, killed or not: the app and what it
-/// started hang up, as when their terminal closes, and go on if they were
-/// stopped, to end.
-fn hang_up(stage: &Arc<Mutex<Stage>>) {
+/// started hang up, as when their terminal closes, unless they `had_it`
+/// already, and go on if they were stopped, to end.
+fn hang_up(stage: &Arc<Mutex<Stage>>, had_it: bool) {
     let mut now = locked(stage);
     match *now {
         Stage::Before => process::exit_now(1),
@@ -797,7 +846,9 @@ fn hang_up(stage: &Arc<Mutex<Stage>>) {
             // is no longer found as its child.
             for process in run::tree(app) {
                 if let Ok(process) = i32::try_from(process) {
-                    let _ = process::kill(process, libc::SIGHUP);
+                    if !had_it {
+                        let _ = process::kill(process, libc::SIGHUP);
+                    }
                     let _ = process::kill(process, libc::SIGCONT);
                 }
             }
@@ -936,12 +987,12 @@ fn started(id: &str, run: &mut Run, choice: Choice, shows: Option<Shows>) -> Res
     // The handler does not wait for room, as the asker's does not.
     let (sent, wake) = sysapi::fd::pipe().map_err(|e| util::failed(&"a pipe", e))?;
     sysapi::fd::set_nonblocking(&wake, true)
-        .and_then(|()| RUNNER_SENT.wake_through(wake))
+        .and_then(|()| wake_runner(wake))
         .map_err(|e| util::failed(&"its signals", e))?;
     let stage = Arc::clone(&run.stage);
     std::thread::Builder::new()
         .name("signals".into())
-        .spawn(move || listen(input, sent, &stage))
+        .spawn(move || listen(input, sent, &stage, session_hung_up))
         .map_err(|e| util::failed(&"following its signals", e))?;
     if order.nice > 0 {
         let _ = process::set_priority(Who::Process(0), order.nice);
@@ -1278,7 +1329,7 @@ mod tests {
         let saved: Vec<_> = caught().map(|signal| signal::save(signal).unwrap()).collect();
         let (sent, wake) = sysapi::fd::pipe().unwrap();
         sysapi::fd::set_nonblocking(&sent, true).unwrap();
-        RUNNER_SENT.wake_through(wake).unwrap();
+        wake_runner(wake).unwrap();
         let (proof, bundled) = UnixStream::pair().unwrap();
         let (link, _asker) = UnixStream::pair().unwrap();
         let run = run_of(proof, link, Arc::new(Mutex::new(Stage::Before)));
@@ -1303,16 +1354,16 @@ mod tests {
         let _keys = KEYS.lock().unwrap_or_else(PoisonError::into_inner);
         let (mut together, stage) = app(false);
         KEYS_SENT[0].flag().store(true, Ordering::SeqCst);
-        pass_on(libc::SIGINT, &stage);
+        pass_on(libc::SIGINT, &stage, false);
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(together.try_wait().unwrap(), None, "it was sent the key itself");
         // The next that who asked passes on is one the runner was not sent.
-        pass_on(libc::SIGINT, &stage);
+        pass_on(libc::SIGINT, &stage, false);
         assert_eq!(together.wait().unwrap().signal(), Some(libc::SIGINT));
         // An app that left the group was sent none.
         let (mut apart, stage) = app(true);
         KEYS_SENT[0].flag().store(true, Ordering::SeqCst);
-        pass_on(libc::SIGINT, &stage);
+        pass_on(libc::SIGINT, &stage, false);
         assert_eq!(apart.wait().unwrap().signal(), Some(libc::SIGINT));
     }
 
@@ -1331,7 +1382,7 @@ mod tests {
                 }
                 let listening = Arc::clone(&stage);
                 let listener = std::thread::spawn(move || {
-                    listen(Some(BufReader::new(runners)), sent, &listening);
+                    listen(Some(BufReader::new(runners)), sent, &listening, || false);
                 });
                 assert_eq!(app.wait().unwrap().signal(), Some(signal));
                 *locked(&stage) = Stage::Ended;
@@ -1346,7 +1397,7 @@ mod tests {
         let (mut app, stage) = app(true);
         let (sent, wake) = sysapi::fd::pipe().unwrap();
         let mut wake = std::io::PipeWriter::from(wake);
-        let listener = std::thread::spawn(move || listen(None, sent, &stage));
+        let listener = std::thread::spawn(move || listen(None, sent, &stage, || false));
         wake.write_all(&[libc::SIGTERM as u8]).unwrap();
         assert_eq!(app.wait().unwrap().signal(), Some(libc::SIGTERM));
         drop(wake);
@@ -1359,8 +1410,31 @@ mod tests {
         let (link, runners) = UnixStream::pair().unwrap();
         let (sent, _wake) = sysapi::fd::pipe().unwrap();
         drop(link);
-        listen(Some(BufReader::new(runners)), sent, &stage);
+        listen(Some(BufReader::new(runners)), sent, &stage, || false);
         assert_eq!(app.wait().unwrap().signal(), Some(libc::SIGHUP));
+    }
+
+    #[test]
+    fn an_app_hung_up_with_its_session_is_hung_up_by_nobody_else() {
+        let (mut app, stage) = app(true);
+        let (mut link, runners) = UnixStream::pair().unwrap();
+        let (sent, wake) = sysapi::fd::pipe().unwrap();
+        // The runner's own hangup, the one who asked had, and its end.
+        std::io::PipeWriter::from(wake).write_all(&[libc::SIGHUP as u8]).unwrap();
+        link.write_all(signal_line(libc::SIGHUP).as_bytes()).unwrap();
+        drop(link);
+        listen(Some(BufReader::new(runners)), sent, &stage, || true);
+        assert_eq!(app.try_wait().unwrap(), None);
+        // What is no hangup reaches it as ever.
+        pass_on(libc::SIGTERM, &stage, false);
+        assert_eq!(app.wait().unwrap().signal(), Some(libc::SIGTERM));
+    }
+
+    #[test]
+    fn a_hangup_of_the_session_may_come_a_moment_after_its_effect() {
+        let begun = Instant::now();
+        assert!(soon(|| begun.elapsed() >= Duration::from_millis(20)));
+        assert!(!soon(|| false));
     }
 
     #[test]
@@ -1372,7 +1446,7 @@ mod tests {
         let mut run = run_of(proof, link, Arc::clone(&stage));
         let (sent, _wake) = sysapi::fd::pipe().unwrap();
         drop(asker);
-        listen(Some(input), sent, &stage);
+        listen(Some(input), sent, &stage, || false);
         assert!(!run.begin_again().unwrap());
     }
 
@@ -1401,8 +1475,8 @@ mod tests {
         let (mut app, stage) = app(true);
         app.kill().unwrap();
         *locked(&stage) = Stage::Ended;
-        pass_on(libc::SIGTERM, &stage);
-        hang_up(&stage);
+        pass_on(libc::SIGTERM, &stage, false);
+        hang_up(&stage, false);
         assert_eq!(app.wait().unwrap().signal(), Some(libc::SIGKILL));
     }
 }

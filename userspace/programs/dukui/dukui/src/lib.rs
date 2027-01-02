@@ -163,6 +163,7 @@ pub mod text;
 pub mod time;
 mod url;
 mod verify;
+pub mod web;
 pub mod widget;
 mod window;
 mod window_tree;

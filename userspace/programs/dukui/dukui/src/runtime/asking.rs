@@ -131,12 +131,51 @@ struct Card {
     works: Vec<Work>,
 }
 
+/// Whose chain a card is asked for that is not the app's own.
+#[derive(Clone, Debug)]
+enum Whose {
+    /// That of a client's call.
+    Call(ClientCall),
+    /// That of a page of `site`, which began with the command `began`.
+    Page { site: String, began: &'static str },
+}
+
+impl Whose {
+    fn call(&self) -> Option<&ClientCall> {
+        match self {
+            Whose::Call(call) => Some(call),
+            Whose::Page { .. } => None,
+        }
+    }
+
+    /// Whether both are of the one call or the one site, whose cards count
+    /// together.
+    fn is_same(&self, other: &Whose) -> bool {
+        match (self, other) {
+            (Whose::Call(call), Whose::Call(other)) => call == other,
+            (Whose::Page { site, .. }, Whose::Page { site: other, .. }) => site == other,
+            (Whose::Call(_), Whose::Page { .. }) | (Whose::Page { .. }, Whose::Call(_)) => false,
+        }
+    }
+}
+
+/// For the log.
+impl std::fmt::Display for Whose {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Whose::Call(call) => write!(f, "a call of {:?}", call.client.name),
+            Whose::Page { site, .. } => write!(f, "a page of {site}"),
+        }
+    }
+}
+
 /// What a card asks about.
 enum About {
-    /// A command that the chain of a client's call reached.
-    Command { call: ClientCall, action: &'static str, refusal: Refusal },
+    /// A command that a client's or a page's chain reached, or that a page
+    /// sent itself.
+    Command { whose: Whose, action: &'static str, refusal: Refusal },
     /// An address that such a chain would open.
-    Link { call: ClientCall, address: String },
+    Link { whose: Whose, address: String },
     /// The use of `identifier` by `command` or its work, in a chain of the
     /// app's own that these marks hold back: to open `address`, if it is
     /// that.
@@ -162,6 +201,9 @@ pub(super) struct Link {
     pub(super) chain: Arc<Chain>,
     pub(super) work: WorkOf,
     pub(super) url: Url,
+    /// Whether the person followed it in a web page, so that no card asks
+    /// them whether the page may open it.
+    pub(super) followed: bool,
     /// The marks the person allowed for it, on the cards before, by their
     /// numbers.
     pub(super) allowed: Vec<u64>,
@@ -268,11 +310,11 @@ impl Asking {
         if let Some(card) = self.cards.iter().find(|card| card.about.is_same(about)) {
             return card.works.len() < SHARING_MOST;
         }
-        let calls = || self.cards.iter().filter_map(|card| card.about.call());
+        let others = || self.cards.iter().filter_map(|card| card.about.whose());
         self.cards.len() < ASKS_MOST
-            && about.call().is_none_or(|call| {
-                calls().count() < ASKS_MOST - OWN_CARDS
-                    && calls().filter(|other| *other == call).count() < CALL_CARDS_MOST
+            && about.whose().is_none_or(|whose| {
+                others().count() < ASKS_MOST - OWN_CARDS
+                    && others().filter(|other| other.is_same(whose)).count() < CALL_CARDS_MOST
             })
     }
 
@@ -298,10 +340,10 @@ impl About {
         wants(self).is_some_and(|wanted| wants(other) == Some(wanted))
     }
 
-    /// The client's call whose chain it is about.
-    fn call(&self) -> Option<&ClientCall> {
+    /// Whose chain it is about, for one that is not the app's own.
+    fn whose(&self) -> Option<&Whose> {
         match self {
-            About::Command { call, .. } | About::Link { call, .. } => Some(call),
+            About::Command { whose, .. } | About::Link { whose, .. } => Some(whose),
             About::Marked { .. } => None,
         }
     }
@@ -328,12 +370,8 @@ impl About {
 impl std::fmt::Display for About {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            About::Command { call, action, .. } => {
-                write!(f, "{action}, which a call of {:?} reached", call.client.name)
-            }
-            About::Link { call, .. } => {
-                write!(f, "a link that a call of {:?} would open", call.client.name)
-            }
+            About::Command { whose, action, .. } => write!(f, "{action}, which {whose} reached"),
+            About::Link { whose, .. } => write!(f, "a link that {whose} would open"),
             About::Marked { identifier, command, met, .. } => {
                 write!(f, "{identifier} for {command} after {} mark(s)", met.len())?;
                 let mut before = " of";
@@ -396,11 +434,13 @@ impl Runtime {
         ClientCall { client, call, connection, may_act: None, administered: None }
     }
 
-    /// Whether work of the client's call that began `chain` waits for a
-    /// card's answer.
+    /// Whether work of the client's call or of the page's that began `chain`
+    /// waits for a card's answer.
     pub(crate) fn holds_work_of(&self, chain: &Chain) -> bool {
-        let chains = self.asking.works().filter_map(Work::holds);
-        chain.call().is_some() && chains.map(|chain| chain.call()).any(|call| call == chain.call())
+        self.asking.works().filter_map(Work::holds).any(|held| match chain.call() {
+            Some(call) => held.call() == Some(call),
+            None => held.age() == chain.age(),
+        })
     }
 
     /// The person took the app back from the client that left `marks`: they
@@ -444,7 +484,8 @@ impl Runtime {
         self.forget_service();
         let asking = &mut self.asking;
         asking.connection += 1;
-        let over = |card: &mut Card| !hope || card.about.call().is_some();
+        let is_call = |whose: &Whose| whose.call().is_some();
+        let over = |card: &mut Card| !hope || card.about.whose().is_some_and(is_call);
         let refused =
             asking.cards.extract_if(.., over).map(|card| (card, no("no service shows it")));
         asking.answered.extend(refused);
@@ -523,19 +564,36 @@ impl Runtime {
     /// Whether a command that `refusal` holds back is one to ask about.
     pub(super) fn is_asked_about(&self, chain: &Chain, refusal: Refusal) -> bool {
         matches!(refusal, Refusal::Stricter(_) | Refusal::Change)
-            && self.call_to_ask_for(chain).is_some()
+            && self.to_ask_of_command(chain).is_some()
     }
 
-    /// The client's call that a card for `chain` names. The protocol has
-    /// none for what a page's chain reaches, or one that a client's set going
-    /// apart, and the service knows none that came over another connection.
-    fn call_to_ask_for(&self, chain: &Chain) -> Option<ClientCall> {
-        let call = chain.call().filter(|call| call.connection == self.asking.connection);
-        call.filter(|_| self.asking.asks()).cloned()
+    /// Whom a card for `chain` names. The protocol has nobody for one that a
+    /// client's or a page's set going apart, and the service knows no call
+    /// that came over another connection.
+    fn to_ask_for(&self, chain: &Chain) -> Option<Whose> {
+        if !self.asking.asks() {
+            return None;
+        }
+        match chain.origin() {
+            Origin::Page(site) => {
+                Some(Whose::Page { site: site.as_str().to_owned(), began: chain.first() })
+            }
+            _ => {
+                let call = chain.call().filter(|call| call.connection == self.asking.connection);
+                call.cloned().map(Whose::Call)
+            }
+        }
+    }
+
+    /// Whom a card for a command of `chain` names. Of a page's chains only
+    /// those that began over the bridge have one, as the service looks up
+    /// what the manifest lets the page send.
+    fn to_ask_of_command(&self, chain: &Chain) -> Option<Whose> {
+        self.to_ask_for(chain).filter(|_| chain.is_waited_for())
     }
 
     fn command_pass(&mut self, item: &Queued, refusal: Refusal, yes: Option<Yes>) -> Pass {
-        let Some(call) = self.call_to_ask_for(&item.chain) else { return Pass::No(refusal) };
+        let Some(whose) = self.to_ask_of_command(&item.chain) else { return Pass::No(refusal) };
         let version = self.version_spoken();
         let follows = match yes {
             Some(yes)
@@ -543,11 +601,13 @@ impl Runtime {
                     .shown(item.to, &*item.command)
                     .is_ok_and(|shown| shown.in_version(version).digest() == yes.to) =>
             {
+                // It is the chain's first command, or comes after that one.
+                item.chain.was_asked();
                 return Pass::Go;
             }
             yes => yes.map(|yes| yes.ask),
         };
-        Pass::Ask(About::Command { call, action: item.command.id(), refusal }, follows)
+        Pass::Ask(About::Command { whose, action: item.command.id(), refusal }, follows)
     }
 
     /// Whether `chain` may go on to `used`, the identifiers that `command`
@@ -614,7 +674,10 @@ impl Runtime {
         if !chain.is_outside() {
             return self.marks_pass(&chain, work.id, &[used], Some(link), yes);
         }
-        let Some(call) = self.call_to_ask_for(&chain) else {
+        if link.followed {
+            return Pass::Go;
+        }
+        let Some(whose) = self.to_ask_for(&chain) else {
             return Pass::No(Refusal::Marked(used));
         };
         let address = link.url.as_str().to_owned();
@@ -622,7 +685,7 @@ impl Runtime {
             Some(yes) if Digest::of_link(&address) == yes.to => return Pass::Go,
             yes => yes.map(|yes| yes.ask),
         };
-        Pass::Ask(About::Link { call, address }, follows)
+        Pass::Ask(About::Link { whose, address }, follows)
     }
 
     /// Opens `link`, asks the person first, or fails its chain when it may

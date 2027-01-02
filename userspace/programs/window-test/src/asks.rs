@@ -6,12 +6,15 @@
 //! (`dukovo_consent_v1`, ADR 1048), an app for actionsd to come to it
 //! (`dukovo_app_actions_v1`), for a shortcut that works in every window
 //! (`dukovo_global_shortcuts_v1`, ADR 1087), for a permission
-//! (`dukovo_permissions_v1`, ADR 1270), and for a picture of a screen or a
-//! window (`dukovo_capture_v1`, ADR 1274).
+//! (`dukovo_permissions_v1`, ADR 1270), for a picture of a screen or a
+//! window (`dukovo_capture_v1`, ADR 1274), and to add launchers to the menus
+//! (`dukovo_launchers_v1`, ADR 1408).
 
 use wayland_client::Proxy;
 use wayland_client::backend::ObjectId;
-use window_protocols::client::{AppActions, Captures, Consent, GlobalShortcuts, Permissions};
+use window_protocols::client::{
+    AppActions, Captures, Consent, GlobalShortcuts, Launchers, Permissions,
+};
 
 use super::{Client, Outcome};
 
@@ -64,6 +67,20 @@ impl Client {
         self.caught_up()?;
         Ok(shortcuts)
     }
+
+    /// Binds the object an app adds launchers through.
+    ///
+    /// # Errors
+    ///
+    /// When the window server does not offer `dukovo_launchers_v1`, or it is
+    /// gone.
+    pub fn adds_launchers(&mut self) -> Outcome<Launchers> {
+        let (Some(registry), Some(global)) = (&self.told.registry, self.told.launchers) else {
+            return Err("the window server offers no dukovo_launchers_v1".to_owned());
+        };
+        Ok(Launchers::bind(&self.connection.backend(), &registry.id(), global)?)
+    }
+
     /// Binds the object an app asks for permissions through.
     ///
     /// # Errors

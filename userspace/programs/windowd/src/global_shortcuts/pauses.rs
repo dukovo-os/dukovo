@@ -2,12 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! How long an app whose card brought no yes has to wait for its next one
-//! (ADR 1087), so that no app keeps a card on the screen until the person
-//! allows it to be rid of it.
+//! (ADR 1087), for a shortcut and for a launcher it adds (ADR 1408) each, so
+//! that no app keeps a card on the screen until the person allows it to be
+//! rid of it.
 //!
 //! The pauses go by the bundle's ID, which an app cannot choose: a new
-//! connection, object or command is the same app's. They are kept in
-//! memory, for as long as the desktop runs.
+//! connection, object or command is the same app's. Those of one launcher
+//! go by its full ID, beside the app's own. They are kept in memory, for as
+//! long as the desktop runs.
 
 use std::collections::BTreeMap;
 
@@ -21,6 +23,8 @@ pub const MOST_NS: u64 = 60 * FIRST_NS;
 /// How the last cards of an app went, since the person allowed one.
 #[derive(Debug, Default)]
 struct Pause {
+    /// How many brought no yes.
+    in_a_row: u32,
     /// How long the last pause was, if there was one.
     length: u64,
     /// When it is over.
@@ -31,14 +35,28 @@ struct Pause {
 
 /// The apps whose last card brought no yes, by bundle ID.
 #[derive(Debug, Default)]
-pub struct Pauses(BTreeMap<String, Pause>);
+pub struct Pauses {
+    of: BTreeMap<String, Pause>,
+    /// How many cards in a row bring no yes before the first pause.
+    free: u32,
+}
 
 impl Pauses {
+    /// Pauses that begin with the card of the number `card` in a row that
+    /// brings no yes, rather than with the first.
+    pub fn from_the(card: u32) -> Pauses {
+        Pauses { free: card - 1, ..Pauses::default() }
+    }
+
     /// A card of `bundle` was refused, or went unanswered, at `now_ns`.
     pub fn begin(&mut self, now_ns: u64, bundle: &str) {
-        let pause = self.0.entry(bundle.to_owned()).or_default();
-        let length = pause.length.saturating_mul(2).clamp(FIRST_NS, MOST_NS);
-        *pause = Pause { length, until: now_ns.saturating_add(length), took_back: false };
+        let pause = self.of.entry(bundle.to_owned()).or_default();
+        pause.took_back = false;
+        pause.in_a_row = pause.in_a_row.saturating_add(1);
+        if pause.in_a_row > self.free {
+            pause.length = pause.length.saturating_mul(2).clamp(FIRST_NS, MOST_NS);
+            pause.until = now_ns.saturating_add(pause.length);
+        }
     }
 
     /// `bundle` took a card back at `now_ns` while it showed, as when it
@@ -46,7 +64,7 @@ impl Pauses {
     /// on, the card counts as one that went unanswered, or an app would
     /// begin its minute anew forever.
     pub fn took_back(&mut self, now_ns: u64, bundle: &str) {
-        let pause = self.0.entry(bundle.to_owned()).or_default();
+        let pause = self.of.entry(bundle.to_owned()).or_default();
         if std::mem::replace(&mut pause.took_back, true) {
             self.begin(now_ns, bundle);
         }
@@ -54,12 +72,12 @@ impl Pauses {
 
     /// The person allowed a card of `bundle`.
     pub fn forget(&mut self, bundle: &str) {
-        self.0.remove(bundle);
+        self.of.remove(bundle);
     }
 
     /// Whether `bundle` has to wait for its next card at `now_ns`.
     pub fn holds(&self, now_ns: u64, bundle: &str) -> bool {
-        self.0.get(bundle).is_some_and(|pause| now_ns < pause.until)
+        self.of.get(bundle).is_some_and(|pause| now_ns < pause.until)
     }
 }
 
@@ -85,6 +103,22 @@ mod tests {
         pauses.forget(NOTES);
         pauses.begin(now, NOTES);
         assert!(!pauses.holds(now + FIRST_NS, NOTES));
+    }
+
+    #[test]
+    fn a_pause_may_begin_with_a_later_card_in_a_row() {
+        let mut pauses = Pauses::from_the(3);
+        for now in [1, 2] {
+            pauses.begin(now, NOTES);
+            assert!(!pauses.holds(now, NOTES), "{now}");
+        }
+        pauses.begin(3, NOTES);
+        assert!(pauses.holds(2 + FIRST_NS, NOTES) && !pauses.holds(3 + FIRST_NS, NOTES));
+        pauses.begin(FIRST_NS * 2, NOTES);
+        assert!(pauses.holds(FIRST_NS * 4 - 1, NOTES), "and doubles from there");
+        pauses.forget(NOTES);
+        pauses.begin(5, NOTES);
+        assert!(!pauses.holds(5, NOTES), "they are counted anew");
     }
 
     #[test]

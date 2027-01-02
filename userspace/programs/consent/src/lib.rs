@@ -115,6 +115,16 @@ pub enum Client {
         /// The plug-in's name, as the app gives it.
         name: String,
     },
+    /// A web page that an app shows, which asks for the app's own commands
+    /// or opens an address.
+    Page {
+        /// The app.
+        app: App,
+        /// The origin of its site, such as `https://learn.example.org`.
+        /// Empty for a page that no site sent, such as one of the app's own.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        site: String,
+    },
     /// A program in a box of the person's, which has some of their folders
     /// and nothing else of theirs.
     Boxed {
@@ -542,6 +552,10 @@ impl Client {
             Client::Plugin { app, name } => {
                 app.check()?;
                 needed("the plug-in's name", name, NAME_MOST)
+            }
+            Client::Page { app, site } => {
+                app.check()?;
+                fits("the page's site", site, NAME_MOST)
             }
             Client::Boxed { program, name, path } => {
                 needed("the program's name", program, NAME_MOST)?;

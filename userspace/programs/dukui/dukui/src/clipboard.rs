@@ -81,6 +81,13 @@ impl DataKind {
         DataKind::Own(OwnKind { type_id, name: std::any::type_name::<T>() })
     }
 
+    /// The kind of all that a web page's own drag carries.
+    pub(crate) fn of_page() -> DataKind {
+        struct Page;
+        let name = std::any::type_name::<Page>();
+        DataKind::Own(OwnKind { type_id: std::any::TypeId::of::<Page>(), name })
+    }
+
     /// Every kind the clipboard holds.
     pub(crate) const ALL: [DataKind; 7] = [
         DataKind::Text,

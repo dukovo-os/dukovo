@@ -1261,8 +1261,10 @@ impl Open {
             Kind::Complete { action, .. } => (action, &[ActionKind::Query, ActionKind::Prompt]),
             Kind::Prompt { prompt, .. } => (&prompt.0, &[ActionKind::Prompt]),
             Kind::Work(work) => match &work.held {
-                Held::Command { action, .. } => (action, &[ActionKind::Command]),
-                Held::Link { .. } | Held::Marked { .. } => return None,
+                Held::Command { action, .. } | Held::PageCommand { action, .. } => {
+                    (action, &[ActionKind::Command])
+                }
+                Held::Link { .. } | Held::PageLink { .. } | Held::Marked { .. } => return None,
             },
         })
     }
@@ -1299,9 +1301,10 @@ impl Open {
     /// With whose cards its own take turns.
     fn turn(&self) -> Turn {
         match (&self.kind, &self.app) {
-            (Kind::Work(Work { held: Held::Marked { .. }, .. }), Some(app)) => {
-                Turn::App(app.clone())
+            (Kind::Work(Work { held: Held::Command { .. } | Held::Link { .. }, .. }), _) => {
+                Turn::Client(self.client)
             }
+            (Kind::Work(_), Some(app)) => Turn::App(app.clone()),
             _ => Turn::Client(self.client),
         }
     }

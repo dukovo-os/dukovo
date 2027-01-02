@@ -64,11 +64,21 @@ struct Drawing {
     /// Those of its own device pixels that the scene can touch: the box is
     /// often much larger, so that all sprites of a kind have one middle.
     touched: Bounds,
+    /// Its pixels, where it was made of them.
+    given: Option<Texels>,
     /// Its pixels, and then those of each halving, made as they first show:
     /// the ones a renderer with the machine's own instructions draws, and
     /// the ones a renderer without any draws, as a golden image's does.
     /// Those may differ by the last bit of a channel.
     levels: [[OnceLock<Texels>; HALVINGS + 1]; 2],
+}
+
+/// Two are equal when one is a clone of the other: what is drawn alike twice
+/// is two sprites.
+impl PartialEq for Sprite {
+    fn eq(&self, other: &Sprite) -> bool {
+        self.is(other)
+    }
 }
 
 impl Sprite {
@@ -94,9 +104,34 @@ impl Sprite {
         Sprite::recorded(scene, size)
     }
 
+    /// A sprite of pixels that something else drew: `width` by `height` of
+    /// them, for a display of `scale` device pixels to a logical one, from
+    /// `rows`, each blue first and alpha last with its colors multiplied by
+    /// that. This is how a Wayland buffer in the format `argb8888` has them.
+    /// A color that is more than its alpha is held to it, so pixels from
+    /// another program can't be anything but pixels. `None` where a side is 0
+    /// or more than 16,384 or the rows are not that many or that long.
+    #[must_use]
+    pub fn from_rows<'p>(
+        (width, height): (u16, u16),
+        scale: f64,
+        rows: impl IntoIterator<Item = &'p [u8]>,
+    ) -> Option<Sprite> {
+        if width == 0 || height == 0 || width.max(height) > LARGEST {
+            return None;
+        }
+        let texels = Texels::from_rows(width.into(), height.into(), rows)?;
+        let scene = Arc::new(Scene::in_gray(scale));
+        let size = Size::new(f64::from(width) / scale, f64::from(height) / scale);
+        let touched = Bounds { x0: 0, y0: 0, x1: width.into(), y1: height.into() };
+        let levels = Default::default();
+        let drawing = Drawing { size, scene, touched, given: Some(texels), levels };
+        Some(Sprite { drawing: Arc::new(drawing) })
+    }
+
     fn recorded(scene: Arc<Scene>, size: Size) -> Sprite {
         let (touched, levels) = (scene.bounds(), Default::default());
-        Sprite { drawing: Arc::new(Drawing { size, scene, touched, levels }) }
+        Sprite { drawing: Arc::new(Drawing { size, scene, touched, given: None, levels }) }
     }
 
     /// The box it was drawn in, in logical pixels.
@@ -148,7 +183,10 @@ impl Sprite {
     /// Its pixels halved `halvings` times as a renderer at `level` draws
     /// them, if they are made.
     pub(crate) fn texels(&self, halvings: usize, level: Level) -> Option<&Texels> {
-        self.levels(level)[halvings].get()
+        match &self.drawing.given {
+            Some(given) if halvings == 0 => Some(given),
+            _ => self.levels(level)[halvings].get(),
+        }
     }
 
     fn levels(&self, level: Level) -> &[OnceLock<Texels>; HALVINGS + 1] {
@@ -158,11 +196,15 @@ impl Sprite {
     /// Makes its pixels halved `halvings` times, drawn on `workers`.
     pub(crate) fn make(&self, halvings: usize, renderer: &Renderer, workers: &dyn TileWorkers) {
         let levels = self.levels(renderer.level());
-        levels[0]
-            .get_or_init(|| Texels::drawn(&self.drawing.scene, self.pixels(), renderer, workers));
-        for halved in 1..=halvings {
-            levels[halved].get_or_init(|| {
-                let finer = levels[halved - 1].get().expect("each level is made after the finer");
+        if self.drawing.given.is_none() {
+            levels[0].get_or_init(|| {
+                Texels::drawn(&self.drawing.scene, self.pixels(), renderer, workers)
+            });
+        }
+        for (finer, level) in levels[1..=halvings].iter().enumerate() {
+            level.get_or_init(|| {
+                let finer = self.texels(finer, renderer.level());
+                let finer = finer.expect("each level is made after the finer");
                 finer.halved()
             });
         }
@@ -213,6 +255,30 @@ impl Texels {
             .flat_map(|row| &row[ring..ring + usize::from(width)])
             .all(|&[.., alpha]| alpha == u8::MAX);
         texels
+    }
+
+    /// `rows` of `width` pixels, `height` of them, blue first.
+    fn from_rows<'p>(
+        width: usize,
+        height: usize,
+        rows: impl IntoIterator<Item = &'p [u8]>,
+    ) -> Option<Texels> {
+        let ring = usize::from(RING);
+        let mut texels = Texels::clear(width, height);
+        let mut least = u8::MAX;
+        let mut rows = rows.into_iter();
+        for to in texels.data.chunks_exact_mut(width + 2 * ring).skip(ring).take(height) {
+            let (from, []) = rows.next()?.as_chunks::<4>() else { return None };
+            if from.len() != width {
+                return None;
+            }
+            for (to, &[blue, green, red, alpha]) in to[ring..][..width].iter_mut().zip(from) {
+                *to = [red.min(alpha), green.min(alpha), blue.min(alpha), alpha];
+                least = least.min(alpha);
+            }
+        }
+        texels.opaque = least == u8::MAX;
+        rows.next().is_none().then_some(texels)
     }
 
     /// Clear pixels, `width` by `height` in their ring.

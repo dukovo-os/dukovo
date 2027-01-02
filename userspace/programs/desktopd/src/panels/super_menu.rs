@@ -28,8 +28,8 @@ use uninstall::Facts;
 
 use super::lay::Over;
 use super::{
-    Dragged, EDGE, Landed, acts, beside, drags, dropped_on_app, lay, lines, over, own_picture,
-    points, portrait, takes, takes_files,
+    Dragged, EDGE, Landed, acts, beside, center, drags, dropped_on_app, lay, lines, over,
+    own_picture, points, portrait, takes, takes_files,
 };
 use crate::desk::{Desk, DeskCommand, Open, WorkCommand, from_seconds};
 use crate::desktop_files::{DesktopFiles, DesktopFilesCommand, Shower};
@@ -228,12 +228,18 @@ fn on(
     Window::new(shown).panel(Panel { dismiss: true, ..over(screen, "super-menu", place) })
 }
 
-/// Opens the menu on `screen`, at `at`, from a panel. One that is open on
-/// another screen, or at something else, closes first.
-pub(super) fn open<T: Component>(at: &At, screen: ScreenId, desk: &Shared<Desk>, cx: &mut Cx<T>) {
+/// Closes the menu, if it is open.
+pub(super) fn close<T: Component>(desk: &Shared<Desk>, cx: &mut Cx<T>) {
     if let Some(open) = desk.get().open() {
         cx.close_window_id(open.window);
     }
+}
+
+/// Opens the menu on `screen`, at `at`, from a panel. One that is open on
+/// another screen, or at something else, closes first, and so does the center.
+pub(super) fn open<T: Component>(at: &At, screen: ScreenId, desk: &Shared<Desk>, cx: &mut Cx<T>) {
+    close(desk, cx);
+    center::close(&Shared::of_app(), cx);
     let number = desk.get().next_opening();
     let window = cx.open_window(on(screen, at, desk, cx.now(), number));
     cx.send(desk, DeskCommand::Opened(Open { window, screen, number }));
@@ -755,8 +761,10 @@ impl SuperMenu {
             }
         };
         let desk = self.desk.get();
+        // What bundled knows is of the app that added one, not of that one.
+        let added = desk.apps().get(&app).is_some_and(|its| its.launcher.added);
         if let View::Details(_) = self.menu.view()
-            && let Some(bundle) = uninstall::bundle_of(&app).map(str::to_owned)
+            && let Some(bundle) = uninstall::bundle_of(&app).filter(|_| !added).map(str::to_owned)
             && self.facts.as_ref().is_none_or(|(of, _)| *of != app)
         {
             let (socket, id) = (desk.places().bundled.clone(), app.clone());

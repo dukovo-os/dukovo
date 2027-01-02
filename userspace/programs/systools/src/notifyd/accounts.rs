@@ -492,6 +492,7 @@ impl Accounts {
         desktop: Desktop,
         id: u64,
         action: Option<&str>,
+        activation: Option<String>,
         clock: Clock,
     ) -> Result<Vec<Event>, String> {
         let (home, kept) = self.find(desktop.account, id)?;
@@ -506,7 +507,8 @@ impl Accounts {
         }
         let pressed = action.or(open);
         let told = pressed.filter(|_| button(pressed).is_none_or(|button| button.does.is_none()));
-        let answer = told.map(|name| Answer { action: Some(name.into()), ..Answer::default() });
+        let answer =
+            told.map(|name| Answer { action: Some(name.into()), activation, ..Answer::default() });
         let stays = kept.note.progress.is_some();
         Ok(self.answered(desktop, home, &kept, answer, stays, clock))
     }

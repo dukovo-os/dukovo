@@ -12,5 +12,5 @@ description = "Signs in on the service's own page."
 uses = ["network.outbound"]
 
 [internal.answered]
-args = [{ name = "value", type = "result", of = "string" }]
+args = [{ name = "value", type = "result", of = "secret" }]
 value = "value"

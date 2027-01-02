@@ -137,6 +137,9 @@ pub(crate) struct Modifiers {
     pub(crate) keep_direction: bool,
     /// Whether the element takes the focus when its window opens.
     pub(crate) initial_focus: bool,
+    /// Whether the element takes the focus from the window's own view when it
+    /// comes, as a find bar does.
+    pub(crate) takes_focus: bool,
     /// Whether the window first gives the focus to what is outside the
     /// element, if anything there takes it.
     pub(crate) focused_last: bool,

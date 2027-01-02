@@ -126,6 +126,16 @@ Files on their way from one program to another, by a drag or the clipboard, go
 by a ticket: a word that nobody can guess, good for one use within 30 seconds
 (ADR 1227).
 
+# SIGNING IN ELSEWHERE, FOR AN APP
+
+An app that works with an account at another company asks docd to have the person
+signed in there (ADR 1406). docd has the desktop open *sign-in-window*(1) over
+the app's window, and gives the app the address at which the company's page went
+back to it, or says that the person closed the window. The address has to be by
+the app's ID as its scheme, or by a scheme whose links that app alone opens
+(*bundle*(1), *default*). docd names the app in the window from what it knows of
+who asked. An app has one such window at a time, and it closes when the app ends.
+
 # EARLIER VERSIONS
 
 When an app says so, docd keeps a copy of a document as it is on the disk (ADR
@@ -331,5 +341,5 @@ log, and 2 for a mistake in the command line.
 
 # SEE ALSO
 
-*atlas*(1), *open*(1), *file-job*(8), *file-worker*(8), *findd*(8),
+*atlas*(1), *open*(1), *sign-in-window*(1), *file-job*(8), *file-worker*(8), *findd*(8),
 *files.json*(5), *documents.json*(5), *authd*(8), *bundled*(8), *service*(8), *sshd*(8), *timed*(8)

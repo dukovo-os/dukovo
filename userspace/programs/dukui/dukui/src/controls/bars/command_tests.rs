@@ -33,6 +33,8 @@ pub(super) enum Cmd {
     Open(u32),
 }
 
+crate::command::shows_standard!(Cmd);
+
 impl Commands for Cmd {
     fn id(&self) -> &'static str {
         match self {

@@ -51,7 +51,7 @@ use std::path::Path;
 use accounts::User;
 use accounts::request::{Answer, Launched, Opens, StartedFor};
 use display::apps::Noted;
-use manifest::bundle::launchers::check_launcher_id;
+use manifest::bundle::launchers::check_added_id;
 use manifest::bundle::ways::check_way;
 use radix_abi::process::LoginKind;
 
@@ -453,9 +453,10 @@ fn to_notifyd(socket: &Path, account: u32, session: u64) -> Result<OwnedFd, Stri
     })
 }
 
-/// Checks the IDs of `launched`, which become arguments of a program.
+/// Checks the IDs of `launched`, which become arguments of a program. The app
+/// may have added the launcher itself, whose ID can be longer.
 fn check_launched(launched: &Launched) -> Result<(), String> {
-    check_launcher_id(&launched.launcher)?;
+    check_added_id(&launched.launcher)?;
     launched.task.as_deref().map_or(Ok(()), check_way)
 }
 

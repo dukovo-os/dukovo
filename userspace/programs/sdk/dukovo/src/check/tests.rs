@@ -159,6 +159,44 @@ fn a_permission_the_code_uses_and_bundle_toml_does_not_ask_is_an_error_at_its_li
 }
 
 #[test]
+fn an_app_with_web_pages_says_so_in_bundle_toml() {
+    let main = "fn new() {\n    WebPage::open(WebSource::url(\"https://example.org\"));\n}\n";
+    let folder = project("web", BUNDLE, &[("src/main.rs", main)]);
+    let script = folder.0.join("program");
+    std::fs::write(&script, "#!/bin/sh\n").unwrap();
+    let read = of_project(&folder.0).unwrap();
+    let found = of_program(&read, Some(&script), None).unwrap();
+    assert_eq!(rules(&found), [("web-pages", Level::Error)]);
+    assert_eq!(found[0].place.as_ref().unwrap().line, 2);
+    let fix = found[0].fix.as_ref().unwrap().lines().last().unwrap().to_owned();
+
+    std::fs::write(folder.0.join("bundle.toml"), format!("{BUNDLE}{fix}\n")).unwrap();
+    let read = of_project(&folder.0).unwrap();
+    assert_eq!(of_program(&read, Some(&script), None).unwrap(), []);
+}
+
+#[test]
+fn an_apps_own_pages_go_into_its_bundle() {
+    let main = "fn new() {\n    WebPage::open(WebSource::asset(\"index.html\"));\n}\n";
+    let bundle =
+        format!("{BUNDLE}uses = [{{ interface = \"dukovo.web/1\", need = \"required\" }}]\n");
+    let folder = project("own-pages", &bundle, &[("src/main.rs", main)]);
+    let script = folder.0.join("program");
+    std::fs::write(&script, "#!/bin/sh\n").unwrap();
+    let read = of_project(&folder.0).unwrap();
+    let found = of_program(&read, Some(&script), None).unwrap();
+    assert_eq!(rules(&found), [("web-folder", Level::Error)]);
+    assert_eq!(found[0].place.as_ref().unwrap().line, 2);
+
+    std::fs::create_dir(folder.0.join("web")).unwrap();
+    std::fs::write(folder.0.join("web/index.html"), "<p>One</p>").unwrap();
+    let whole = format!("{bundle}[files]\nfolders = [\"web\"]\n");
+    std::fs::write(folder.0.join("bundle.toml"), whole).unwrap();
+    let read = of_project(&folder.0).unwrap();
+    assert_eq!(of_program(&read, Some(&script), None).unwrap(), []);
+}
+
+#[test]
 fn what_a_program_with_names_uses_is_what_its_names_say() {
     let folder = project("named", BUNDLE, &[("src/main.rs", "a.notify(1);\n")]);
     let project = Project::read(&folder.0).unwrap();

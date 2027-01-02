@@ -653,9 +653,18 @@ fn remove_developed(app: &App, rules: Rules) -> Option<Line> {
     rules.uninstall.then(|| line("uninstall", t!("remove-developed-line"), action))
 }
 
+/// The line that removes what an app added. Nothing is uninstalled with it, so
+/// no rule about that keeps it away.
+fn remove_added(app: &App) -> Option<Line> {
+    let action = Action::Uninstall(app.launcher.id.clone());
+    Some(line("uninstall", t!("remove-developed-line"), action))
+}
+
 /// The lines about an app: what is known of it, and the one that removes it.
 fn about(app: &App, rules: Rules) -> Vec<Line> {
-    let lines = if app.is_developed() {
+    let lines = if app.launcher.added {
+        [Some(details(app)), remove_added(app)]
+    } else if app.is_developed() {
         [folder_line(app), remove_developed(app, rules)]
     } else if app.own.is_some() {
         let id = app.launcher.id.clone();

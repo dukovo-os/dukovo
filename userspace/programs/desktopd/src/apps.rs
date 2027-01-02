@@ -71,7 +71,8 @@ impl Apps {
     /// launcher has its bundle in its ID, so one without is passed over: it
     /// cannot take the place of an app of the system's. Of two launchers with
     /// one ID the first counts. A bundle's that is called as another app is
-    /// shows with its publisher, and one that runs from its developer's folder
+    /// shows with its publisher, or with the app that added it, and one that
+    /// runs from its developer's folder
     /// with [`mark_of`], so that nobody takes it for the other.
     #[must_use]
     pub fn join(bundles: &[Launcher], system: &[System], own: &[Own], language: &Language) -> Apps {
@@ -86,6 +87,13 @@ impl Apps {
         for app in apps.iter_mut().filter(|app| app.is_developed()) {
             app.launcher.name += mark_of(&app.launcher.id);
         }
+        // An app chooses the name of what it adds, and could call it as the
+        // app of somebody else.
+        let adders: HashMap<String, String> = apps
+            .iter()
+            .filter(|app| app.launcher.added)
+            .filter_map(|app| Some((app.launcher.id.clone(), adder(&apps, app)?)))
+            .collect();
         let mut called: HashMap<String, u32> = HashMap::new();
         for app in &apps {
             *called.entry(language.plain(&app.launcher.name)).or_default() += 1;
@@ -93,7 +101,8 @@ impl Apps {
         for app in apps.iter_mut().filter(|app| !app.elevates()) {
             let launcher = &mut app.launcher;
             if called.get(&language.plain(&launcher.name)).is_some_and(|&n| n > 1) {
-                launcher.name = format!("{} ({})", launcher.name, launcher.publisher);
+                let whose = adders.get(&launcher.id).unwrap_or(&launcher.publisher);
+                launcher.name = format!("{} ({whose})", launcher.name);
             }
         }
         let mut apps: Vec<(Vec<u8>, App)> =
@@ -109,6 +118,12 @@ impl Apps {
     #[must_use]
     pub fn get(&self, id: &str) -> Option<&App> {
         self.by_id.get(id).map(|&at| &self.apps[at])
+    }
+
+    /// What people call the app that added `app`, if one did.
+    #[must_use]
+    pub fn adder(&self, app: &App) -> Option<String> {
+        adder(&self.apps, app)
     }
 
     /// The ID of the app that `said` is the settings' name of
@@ -129,6 +144,12 @@ impl Apps {
     pub fn listed(&self) -> impl Iterator<Item = &App> {
         self.apps.iter().filter(|app| app.launcher.listed)
     }
+}
+
+/// What people call the app of `apps` that added `app`, if one did.
+fn adder(apps: &[App], app: &App) -> Option<String> {
+    let all = apps.iter().map(|app| &app.launcher);
+    launchers::added::adder(all, &app.launcher).map(|by| by.name.clone())
 }
 
 /// What differs between two lists, by ID, each in the order of its list.
@@ -389,6 +410,31 @@ mod tests {
         assert!(apps.get("logs").unwrap().systems);
         assert!(!apps.get("org.b.zoo/main").unwrap().systems);
         assert!(apps.get("org.b.none/main").is_none());
+    }
+
+    #[test]
+    fn what_an_app_added_shows_which_did_where_it_is_called_as_another() {
+        let of = |id: &str, name: &str, added| Launcher {
+            publisher: "Example".into(),
+            added,
+            ..launcher(id, name, "1")
+        };
+        let hidden = Launcher { listed: false, ..of("a.web/check", "Check", false) };
+        let all = [
+            of("a.web/maps", "Maps", true),
+            of("a.web/settings", "Settings", true),
+            hidden,
+            of("a.web/main", "Browser", false),
+            of("b.maps/main", "Maps", false),
+        ];
+        let system = [system("settings", "Settings")];
+        let apps = joined(&all, &system);
+        let name = |id: &str| apps.get(id).unwrap().launcher.name.clone();
+        assert_eq!(name("a.web/maps"), "Maps (Browser)");
+        assert_eq!(name("b.maps/main"), "Maps (Example)");
+        assert_eq!(name("a.web/settings"), "Settings (Browser)");
+        assert_eq!(apps.adder(apps.get("a.web/maps").unwrap()), Some("Browser".into()));
+        assert_eq!(apps.adder(apps.get("a.web/main").unwrap()), None);
     }
 
     #[test]

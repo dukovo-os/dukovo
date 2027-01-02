@@ -45,6 +45,10 @@ pub enum Open {
     Chooser(u64),
     /// It is the window of this chooser.
     Choosing(u64),
+    /// The person signs in for it in the window of this sign-in.
+    SignIn(u64),
+    /// It is that window.
+    Signing(u64),
     /// What is in a file is read.
     Inside,
     /// It follows a file in its hands.

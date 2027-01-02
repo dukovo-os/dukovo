@@ -19,9 +19,11 @@
 //! default, and a line there.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
+use manifest::comes_with::{self, Bundle, ComesWith};
 use serde_json::Value;
 
 pub use crate::laid::Whose;
@@ -834,12 +836,38 @@ impl Laid for Desktop {
     const KNOWN_BY: &'static str = "the desktop";
     const EXAMPLE: &'static str = "wallpaper.picture";
 
+    fn built() -> Desktop {
+        Desktop::built()
+    }
+
     fn fixed(&mut self) -> &mut BTreeSet<String> {
         &mut self.fixed
     }
 }
 
 impl Desktop {
+    /// The settings where neither file sets any: those of the default, with
+    /// the launchers pinned that the system comes with
+    /// (comes-with.toml(5)).
+    pub fn built() -> Desktop {
+        let mut desktop = Desktop::default();
+        let text = fs::read_to_string(Path::new("/system").join(comes_with::FILE));
+        // A list that does not read pins nothing. bundled(8) says why.
+        if let Some(list) = text.ok().and_then(|text| comes_with::from_toml(&text).ok()) {
+            desktop.pin_first(&list);
+        }
+        desktop
+    }
+
+    /// Pins what `list` has pinned after the first pin, which is Atlas.
+    fn pin_first(&mut self, list: &ComesWith) {
+        let pins: Vec<String> = list.bundles.iter().filter_map(Bundle::pin).collect();
+        for pinned in [&mut self.taskbar.pinned, &mut self.super_menu.pinned] {
+            let fitting = pins.iter().filter(|id| names_a_launcher(id)).cloned();
+            pinned.splice(1..1, fitting);
+        }
+    }
+
     /// Lays the settings of `text`, the JSON of the file `file`, over
     /// these: `whose` says if it is the system's file or the person's.
     /// Returns what is wrong in the text, a line for each thing; a key
@@ -868,8 +896,6 @@ mod known;
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-
     use super::*;
 
     /// The settings of the system's file with `system` and the person's
@@ -879,6 +905,23 @@ mod tests {
         let mut wrong = desktop.lay("system", system, Whose::System);
         wrong.extend(desktop.lay("person", person, Whose::Person));
         (desktop, wrong)
+    }
+
+    #[test]
+    fn what_the_system_comes_with_is_pinned_after_atlas_until_the_person_pins() {
+        let list = "comes_with_version = 1\n\
+            [[bundle]]\nid = \"org.example.browser\"\nkey = \"k\"\ncatalog = \"dukovo\"\n\
+            with = \"desktop\"\npinned = \"browser\"\n\
+            [[bundle]]\nid = \"org.example.engine\"\nkey = \"k\"\ncatalog = \"dukovo\"\n\
+            with = \"desktop\"\npinned = \"no launcher\"\n";
+        let mut desktop = Desktop::default();
+        desktop.pin_first(&comes_with::from_toml(list).unwrap());
+        let browser = "org.example.browser/browser";
+        assert_eq!(desktop.taskbar.pinned, ["atlas", browser, "terminal", "settings"]);
+        assert_eq!(desktop.super_menu.pinned, ["atlas", browser, "terminal", "settings", "help"]);
+        let wrong = desktop.lay("p", r#"{"taskbar": {"pinned": ["settings"]}}"#, Whose::Person);
+        assert!(wrong.is_empty(), "{wrong:?}");
+        assert_eq!(desktop.taskbar.pinned, ["settings"]);
     }
 
     #[test]

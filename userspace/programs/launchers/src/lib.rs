@@ -10,7 +10,10 @@
 //! list again each time it changes. A list is lines of tab-separated
 //! fields, a `launcher` line for each, its `keyword` and `task` lines
 //! after it, and `end`. One that runs from its developer's folder has a
-//! `folder` line too. An `error` line says why there is no list.
+//! `folder` line too, one of an app that may add launchers itself (ADR
+//! 1408) an `adds` line, with a `removed` line for each that is gone and the
+//! app was not told of, and one that an app added an `added` line. An
+//! `error` line says why there is no list.
 //!
 //! The answer to [`icon_request`] is one `ok` line with a read-only
 //! descriptor to the icon. A reader takes it with recvmsg(2), as
@@ -24,15 +27,18 @@
 //! [`own`] reads and writes, and [`run`] is a command of theirs on its way
 //! to authd(8), which starts it.
 //!
-//! Which of them open a kind of files is in [`openers`], and what each app may
-//! do in [`permitted`]. No app changes what is in [`trusted`].
+//! Having bundled keep one that an app adds is in [`added`]. Which of them
+//! open a kind of files is in [`openers`], and what each app may do in
+//! [`permitted`]. No app changes what is in [`trusted`].
 //!
 //! What goes wrong shows in the system log, which `log` shows: a reader
 //! names each file it passes over, and bundled each bundle.
 
 #![forbid(unsafe_code)]
 
+pub mod added;
 pub mod adds;
+mod ask;
 pub mod clear;
 pub mod openers;
 pub mod own;
@@ -47,7 +53,8 @@ use std::path::Path;
 
 use manifest::bundle::FromFolder;
 use manifest::bundle::launchers::{
-    ID_MAX, KEYWORD_MAX, KEYWORDS_MAX, NAME_MAX, SUMMARY_MAX, TASKS_MAX, check_launcher_id,
+    ADDED_ID_MAX, ID_MAX, KEYWORD_MAX, KEYWORDS_MAX, NAME_MAX, SUMMARY_MAX, TASKS_MAX,
+    check_added_id, check_launcher_id,
 };
 use manifest::bundle::{id_said, said_of};
 
@@ -80,6 +87,14 @@ const FOLDER_MAX: usize = 1024;
 /// How many characters say which build is in a developer's folder: a
 /// SHA-256 hash in hexadecimal.
 const BUILD_LEN: usize = 64;
+
+/// The line of a launcher that its app added, and that of one whose app may
+/// add others.
+const ADDED: &str = "added";
+const ADDS: &str = "adds";
+
+/// The line with the ID in its app of one that the person removed.
+const REMOVED: &str = "removed";
 
 /// An app as a menu shows it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -122,6 +137,16 @@ pub struct Launcher {
     /// Where its developer runs it from, for one that is not installed
     /// (ADR 1244): the desktop marks it.
     pub developed: Option<Developed>,
+    /// Whether its app added it while it ran, as the person agreed to (ADR
+    /// 1408): it is theirs alone, and goes without its app. Its name and
+    /// its words are the app's own.
+    pub added: bool,
+    /// Whether its app may add launchers.
+    pub adds: bool,
+    /// The IDs, in the app, of those that the app added and that are gone
+    /// since, until the app was told. The first launcher of such an app has
+    /// them.
+    pub removed: Vec<String>,
 }
 
 /// The folder an app runs from, which its developer works on.
@@ -217,7 +242,31 @@ pub fn icon_request(id: &str, file: &str) -> String {
     format!("launcher-icon\t{id}\t{file}\n")
 }
 
+/// The request that keeps the launcher `id`, which an app wants to add and
+/// the person agreed to (ADR 1408), called `name` and with the words
+/// `summary`. It goes with one descriptor, of its picture, a PNG.
+#[must_use]
+pub fn add_request(id: &str, name: &str, summary: &str) -> String {
+    let [name, summary] = [field(name, NAME_MAX), field(summary, SUMMARY_MAX)];
+    format!("launcher-add\t{id}\t{name}\t{summary}\n")
+}
+
+/// The request that removes the launcher `id`, which an app added. The list
+/// says so until the app was told ([`told_request`]).
+#[must_use]
+pub fn remove_request(id: &str) -> String {
+    format!("launcher-remove\t{id}\n")
+}
+
+/// The request that says that the app was told that its launcher `id` is
+/// gone.
+#[must_use]
+pub fn told_request(id: &str) -> String {
+    format!("launcher-told\t{id}\n")
+}
+
 /// Checks a launcher's full ID: `BUNDLE/LAUNCHER`, `own/NAME`, or one word.
+/// An app may have added the bundle's launcher itself, whose ID can be longer.
 ///
 /// # Errors
 ///
@@ -227,7 +276,7 @@ pub fn check_id(id: &str) -> Result<(), String> {
         Some((own::OWN, name)) => check_launcher_id(name),
         Some((bundle, launcher)) => {
             manifest::bundle::check_full_id(bundle)?;
-            check_launcher_id(launcher)
+            check_added_id(launcher)
         }
         None => check_launcher_id(id),
     }
@@ -268,6 +317,13 @@ pub fn write(launchers: &[Launcher]) -> Vec<u8> {
             // one still says that the app is being developed.
             let folder = if folder.len() > FOLDER_MAX { "" } else { folder };
             out += &format!("folder\t{}\t{build}\n", field(folder, FOLDER_MAX));
+        }
+        for (_, word) in [(l.added, ADDED), (l.adds, ADDS)].iter().filter(|(is, _)| *is) {
+            out += word;
+            out.push('\n');
+        }
+        for id in l.removed.iter().take(added::OF_APP_MAX) {
+            out += &format!("{REMOVED}\t{}\n", field(id, ADDED_ID_MAX));
         }
         for word in l.keywords.iter().take(KEYWORDS_MAX) {
             out += &format!("keyword\t{}\n", field(word, KEYWORD_MAX));
@@ -347,6 +403,19 @@ pub fn read(input: &mut impl BufRead) -> io::Result<Option<Vec<Launcher>>> {
                 let last = last.ok_or_else(|| bad("a folder no launcher takes"))?;
                 last.developed = Some(developed(folder, build)?);
             }
+            [word @ (ADDED | ADDS)] => {
+                let last = launchers.last_mut();
+                let last = last.ok_or_else(|| bad(format!("{word} before any launcher")))?;
+                let says = if *word == ADDED { &mut last.added } else { &mut last.adds };
+                *says = true;
+            }
+            [REMOVED, id] => {
+                let last = launchers.last_mut();
+                let last = last.filter(|l| l.adds && l.removed.len() < added::OF_APP_MAX);
+                let last = last.ok_or_else(|| bad("a removed launcher of no app that adds any"))?;
+                check_added_id(id).map_err(bad)?;
+                last.removed.push((*id).into());
+            }
             ["keyword", word] => {
                 let last = launchers.last_mut().filter(|l| l.keywords.len() < KEYWORDS_MAX);
                 let last = last.ok_or_else(|| bad("a keyword no launcher takes"))?;
@@ -403,6 +472,9 @@ fn launcher(fields: &[&str]) -> io::Result<Launcher> {
         maker: 0,
         version: text(version, VERSION_MAX)?,
         developed: None,
+        added: false,
+        adds: false,
+        removed: Vec::new(),
     })
 }
 
@@ -456,7 +528,32 @@ mod tests {
             maker: 0,
             version: "1.0.0".into(),
             developed: None,
+            added: false,
+            adds: false,
+            removed: Vec::new(),
         }
+    }
+
+    /// A browser, and a web app that it added.
+    fn browser() -> [Launcher; 2] {
+        let app = Launcher { listed: true, publisher: "Example".into(), ..Launcher::default() };
+        [
+            Launcher {
+                id: "org.example.browser/main".into(),
+                name: "Browser".into(),
+                everyones: true,
+                adds: true,
+                removed: vec!["mail".into(), "a".repeat(64)],
+                ..app.clone()
+            },
+            Launcher {
+                id: format!("org.example.browser/{}-2", "a".repeat(32)),
+                name: "Maps".into(),
+                summary: "maps.example.org".into(),
+                added: true,
+                ..app
+            },
+        ]
     }
 
     fn notes() -> Launcher {
@@ -513,7 +610,8 @@ mod tests {
 
     #[test]
     fn a_list_reads_as_it_was_written() {
-        let lists = [vec![mosaic(), notes(), logs()], Vec::new()];
+        let [app, page] = browser();
+        let lists = [vec![mosaic(), notes(), logs()], vec![app, page], Vec::new()];
         let bytes: Vec<u8> = lists.iter().flat_map(|list| write(list)).collect();
         let mut input = bytes.as_slice();
         for list in &lists {
@@ -548,6 +646,10 @@ mod tests {
             "nonsense\nend\n".into(),
             "keyword\tmines\nend\n".into(),
             "task\tdaily\tToday\nend\n".into(),
+            "added\nend\n".into(),
+            "adds\nend\n".into(),
+            format!("{first}\nremoved\tmaps\nend\n"),
+            format!("{first}\nadds\nremoved\tMaps\nend\n"),
             format!("{first}\n"),
             format!("{first}\textra\nend\n"),
             good.replace("\tme\t", "\tthem\t"),
@@ -577,6 +679,10 @@ mod tests {
         for id in ["org.dukovo.mosaic/main", "org.python.python@3.13/main", "own/notes", "logs"] {
             assert_eq!(check_id(id), Ok(()), "{id}");
         }
+        // Only an app adds one of a long ID.
+        let long = "a".repeat(ID_MAX + 1);
+        assert_eq!(check_id(&format!("org.example.browser/{long}")), Ok(()));
+        assert!(check_id(&long).is_err() && check_id(&format!("own/{long}")).is_err());
         for id in ["own/", "own/My notes", "own/a/b", "theirs/notes", "/notes", "own/../x", ""] {
             assert!(check_id(id).is_err(), "{id}");
         }

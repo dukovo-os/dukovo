@@ -27,8 +27,16 @@ pub const PATH: &str = "system/libraries/libdukui_shared.so";
 const LIBRARY: &str = "dukui-shared";
 
 /// The programs of the system that share it: each one that shows windows.
-pub const PROGRAMS: [&str; 7] =
-    ["atlas", "code-test", "desktopd", "help", "monitor", "settings", "text-editor"];
+pub const PROGRAMS: [&str; 8] = [
+    "atlas",
+    "code-test",
+    "desktopd",
+    "help",
+    "monitor",
+    "settings",
+    "sign-in-window",
+    "text-editor",
+];
 
 /// What rustc takes for each program and for the library: that it loads
 /// libraries, since every program on Radix is static otherwise.

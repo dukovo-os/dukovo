@@ -863,7 +863,9 @@ impl Notifyd {
     fn person_does(&mut self, i: usize, desktop: Desktop, request: Request, clock: Clock) {
         let account = desktop.account;
         self.answers_with(i, clock, |accounts| match request {
-            Request::Press { id, action } => accounts.press(desktop, id, action.as_deref(), clock),
+            Request::Press { id, action, activation } => {
+                accounts.press(desktop, id, action.as_deref(), activation, clock)
+            }
             Request::Reply { id, text } => accounts.reply(desktop, id, &text, clock),
             Request::Clear { ids } => Ok(accounts.clear(account, &ids, clock)),
             Request::ClearAll => Ok(accounts.clear_all(account, clock)),

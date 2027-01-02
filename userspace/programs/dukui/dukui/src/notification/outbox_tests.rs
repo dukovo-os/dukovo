@@ -236,10 +236,18 @@ fn a_notifyd_that_goes_away_and_comes_back_is_asked_again() {
     outbox.listen();
     let (mut answers, request, _) = notifyd.take();
     assert_eq!(request, Request::Answers);
-    Notifyd::answer(&mut answers, r#"{"answer":{"id":1,"key":"a","action":"chat.show"}}"#);
+    Notifyd::answer(
+        &mut answers,
+        r#"{"answer":{"id":1,"key":"a","action":"chat.show","activation":"b1"}}"#,
+    );
     assert_eq!(
         heard(&outbox),
-        [Heard::Answer { key: Some("a".into()), action: Some("chat.show".into()), reply: None }]
+        [Heard::Answer {
+            key: Some("a".into()),
+            action: Some("chat.show".into()),
+            activation: Some("b1".into()),
+            reply: None,
+        }]
     );
     outbox.post(keyed("a", "first"));
     outbox.post(keyed("b", "second"));

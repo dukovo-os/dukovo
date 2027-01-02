@@ -68,6 +68,10 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 /// the desktop. It is past the statuses of the signals.
 pub const START_AGAIN: i32 = 213;
 
+/// The interface that an app which shows web pages uses. The system starts
+/// a web engine for such an app (bundle(1), WEB PAGES).
+pub const WEB_PAGES: &str = "dukovo.web/1";
+
 /// The version of the format this reads, the newest there is. Every
 /// version from 1 is read.
 pub const VERSION: u32 = 2;

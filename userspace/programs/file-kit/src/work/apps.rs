@@ -14,6 +14,7 @@ use file_work::apps::{
 };
 use file_work::plan::Seen;
 use file_work::said::Group;
+use file_work::sign_in::Signing;
 use file_work::versions::{Drafted, VersionsUse};
 
 use super::{Docd, Failure, Told};
@@ -35,6 +36,8 @@ pub enum Starts {
         /// Who asks.
         by: Asker,
     },
+    /// The window of the sign-in with this number.
+    SignIn(u64),
     /// Nothing: the list of [`Docd::recent`] is another than before.
     Recents,
 }
@@ -205,6 +208,23 @@ impl Docd {
     /// ends: then the chooser closes. Letting go of it is choosing nothing.
     pub fn choosing(&self, chooser: u64) -> Told<Choosing> {
         self.0.choosing(chooser)
+    }
+
+    /// Where the person is to sign in, in the window of the sign-in with the
+    /// number `sign_in`. It ends as [`Docd::choosing`] does; letting go of it
+    /// says that they did not.
+    pub fn signing(&self, sign_in: u64) -> Told<Signing> {
+        self.0.signing(sign_in)
+    }
+
+    /// The person came back to the app at `address`, in the window of the
+    /// sign-in with the number `sign_in`.
+    ///
+    /// # Errors
+    ///
+    /// Why docd did not take it.
+    pub async fn signed_in(&self, sign_in: u64, address: String) -> Result<(), Failure> {
+        self.0.manage(Manage::SignedIn { sign_in, address }).await.and_then(|answer| done(&answer))
     }
 
     /// What this program, which is the desktop then, is to start for docd.

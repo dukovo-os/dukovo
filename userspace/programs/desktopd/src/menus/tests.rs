@@ -135,6 +135,25 @@ fn an_apps_menu_has_what_can_be_done_with_it() {
 }
 
 #[test]
+fn what_an_app_added_is_removed_alone_by_whoever_sees_it() {
+    const MAPS: &str = "org.a.web/maps";
+    let maps = Launcher {
+        id: MAPS.into(),
+        name: "Maps".into(),
+        added: true,
+        listed: true,
+        ..Launcher::default()
+    };
+    let apps = Apps::join(&[maps], &[], &[], &Language::new("en"));
+    // The rule about uninstalling apps is about the app that added it.
+    let menu = app(MAPS, &apps, &Desktop::default(), Rules::default());
+    let removes = found(&menu, "uninstall");
+    assert_eq!(english(&removes.words), "Remove it...");
+    assert_eq!(removes.action, Some(Action::Uninstall(MAPS.into())));
+    assert!(ids(&menu).contains(&"details"), "what is known of it still shows");
+}
+
+#[test]
 fn an_app_that_runs_from_a_folder_is_removed_and_never_uninstalled() {
     const NOTES: &str = "org.a.notes.dev/main";
     let task = Task { id: "new".into(), name: "New note".into() };

@@ -28,7 +28,7 @@ use crate::key::ElementKey;
 use crate::pool::{self, BlockingKind, JobId};
 use crate::power::Background;
 use crate::recording::batch::Brought;
-use crate::runtime::Chosen;
+use crate::runtime::{Chosen, SignedIn};
 use crate::stored::store::{FileId, Written};
 use crate::subscription::stream::{Flowed, unboxed};
 use crate::{DateTime, FileError, Origin, Text, log};
@@ -73,6 +73,8 @@ pub(crate) struct Outcome {
     pub(crate) touched: bool,
     /// What the person chose in the desktop's choosers.
     pub(crate) chosen: Vec<Chosen>,
+    /// How sign-ins went.
+    pub(crate) signed_in: Vec<SignedIn>,
     /// The tasks of clients' calls that the app stopped, each by the chain
     /// of its call, with why, when the app said.
     pub(crate) stopped: Vec<(Arc<Chain>, Option<Text>)>,
@@ -104,7 +106,7 @@ impl Outcome {
             Some(TaskEnd::Canceled(why)) => Some(why.clone()),
             Some(TaskEnd::Replaced) | None => None,
         };
-        if chain.call().is_some() {
+        if chain.is_waited_for() {
             self.stopped.push((Arc::clone(chain), why));
         }
     }
@@ -346,6 +348,16 @@ impl Tasks {
             _ => false,
         };
         self.live.len() - self.live.values().filter(waits).count() - self.held.len()
+    }
+
+    /// Whether a subscription's stream has something to give that did not
+    /// come yet.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn has_waking_streams(&self) -> bool {
+        self.live.values().any(|live| match (&live.make, &live.state) {
+            (Make::Flow, State::Running { task, .. }) => !task.is_idle(),
+            _ => false,
+        })
     }
 
     /// Has background tasks run at `pace` from now on.
@@ -854,6 +866,7 @@ impl Tasks {
                 Event::Stored { file, written } => out.stored.push((file, written)),
                 Event::StoredTouched => out.touched = true,
                 Event::Chosen(chosen) => out.chosen.push(chosen),
+                Event::SignedIn(signed_in) => out.signed_in.push(signed_in),
             }
         }
     }
@@ -946,7 +959,7 @@ impl Tasks {
         let Some(live) = self.live.get_mut(&task) else { return };
         let State::Running { task: shared, .. } = &live.state else { return };
         let Some(report) = shared.take_report() else { return };
-        if live.chain.call().is_some() {
+        if live.chain.is_waited_for() {
             out.told.push((Arc::clone(&live.chain), report.clone()));
         }
         if let Some(make) = &mut live.on_progress

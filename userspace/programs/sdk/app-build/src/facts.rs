@@ -44,6 +44,8 @@ const RECORD_MAX: usize = 512;
 /// The function DukUI's `notify` calls, so that its name is in a program
 /// that posts notifications.
 const NOTIFIES: &str = "dukovo_posts_notifications";
+/// The function DukUI's `WebPage::open` calls, for the same reason.
+const SHOWS_WEB_PAGES: &str = "dukovo_shows_web_pages";
 /// Parts of the names of functions that connect to other computers: Rust's
 /// own and tokio's sockets, and DukUI's note that it is about to.
 const CONNECTS: &[&str] = &[
@@ -104,8 +106,10 @@ pub struct Facts {
     pub stored: BTreeSet<(String, u32)>,
     /// What it does that needs a permission.
     pub uses: BTreeSet<Use>,
+    /// Whether it shows web pages, for which the system starts it an engine.
+    pub web_pages: bool,
     /// Whether it has the names of its functions, without which
-    /// [`Facts::uses`] cannot be seen.
+    /// [`Facts::uses`] and [`Facts::web_pages`] cannot be seen.
     pub named: bool,
 }
 
@@ -124,6 +128,7 @@ pub fn read(path: &Path) -> Result<Facts> {
     if let Some(names) = elf.section(NAMES, NAMES_MAX)? {
         facts.named = true;
         let has = |part: &str| names.windows(part.len()).any(|window| window == part.as_bytes());
+        facts.web_pages = has(SHOWS_WEB_PAGES);
         if has(NOTIFIES) {
             facts.uses.insert(Use::Notifications);
         }
@@ -347,14 +352,16 @@ pub(crate) mod tests {
         let part = ("notes".into(), "commands note".into());
         assert_eq!(facts.offers, [(part, "0f".into())].into());
         assert_eq!(facts.uses, [Use::Notifications, Use::NetworkOutbound].into());
-        assert!(facts.named);
+        assert!(facts.named && !facts.web_pages);
     }
 
     #[test]
     fn a_program_that_listens_is_seen_to_and_one_without_names_is_said_to_be_stripped() {
-        let names = b"\0_RNvCs1_3std3net3tcpNtB5_11TcpListener4bind\0";
+        let names = b"\0_RNvCs1_3std3net3tcpNtB5_11TcpListener4bind\0\
+                      _RNvNtNtCs1_5dukui3web4page22dukovo_shows_web_pages\0";
         let facts = read_bytes("listen", &elf(&[(NAMES, names)])).unwrap();
         assert_eq!(facts.uses, [Use::NetworkListen].into());
+        assert!(facts.web_pages);
         let facts = read_bytes("stripped", &elf(&[])).unwrap();
         assert!(!facts.named && facts.uses.is_empty());
         assert_eq!(read_bytes("script", b"#!/bin/sh\necho\n").unwrap(), Facts::default());

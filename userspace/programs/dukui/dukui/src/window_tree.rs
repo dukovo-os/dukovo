@@ -851,9 +851,14 @@ impl WindowTree {
             self.focus_at_or_around(&path);
         }
         if action == Action::ScrollIntoView {
-            // The scrolls around the node bring it into sight; the widget
-            // itself has nothing to do.
+            // The scrolls around the node bring it into sight. A part can be
+            // scrolled in its widget besides, which only that one knows.
             self.reveal(&path);
+            if part.is_some() {
+                let chain = [path];
+                let own = self.deliver_to_part(&chain, part, &Event::Action(action));
+                return Dispatched { handled: true, ..own };
+            }
             return Dispatched { handled: true, ..Dispatched::default() };
         }
         if action == Action::ShowMenu && part.is_none() {
@@ -952,6 +957,11 @@ impl WindowTree {
             (Asks::ShowContextMenu, _) => Action::ShowMenu,
             (Asks::SetValue, Some(ActionData::NumericValue(value))) if value.is_finite() => {
                 Action::SetValue(*value)
+            }
+            (Asks::SetValue, Some(ActionData::Value(text)))
+                if !self.adapter_of(node).is_numeric(node) =>
+            {
+                Action::SetText(text.to_string())
             }
             (Asks::SetValue, Some(ActionData::Value(value))) => match value.trim().parse::<f64>() {
                 Ok(value) if value.is_finite() => Action::SetValue(value),
@@ -1419,6 +1429,11 @@ impl WindowTree {
         focused.and_then(|node| node.state.as_ref()).is_some_and(|state| state.holds_keys())
     }
 
+    /// Whether the pointer is over the widget numbered `serial`.
+    pub(crate) fn hovers(&self, serial: u64) -> bool {
+        self.path_of_serial(serial).is_some_and(|path| self.hover.contains(&path))
+    }
+
     /// The widget with the focus, by its serial, if it wants the pointer held
     /// for it ([`AnyWidget::locks_pointer`](crate::widget::AnyWidget::locks_pointer)).
     pub(crate) fn locks_pointer(&self) -> Option<u64> {
@@ -1426,11 +1441,11 @@ impl WindowTree {
         focused.state.as_ref()?.locks_pointer().then_some(focused.serial)
     }
 
-    /// Whether the widget with the focus takes the key at `code` before the
+    /// Whether the widget with the focus takes `key` before the
     /// window does ([`AnyWidget::captures`](crate::widget::AnyWidget::captures)).
-    pub(crate) fn focus_captures(&self, code: KeyCode) -> bool {
+    pub(crate) fn focus_captures(&self, key: &dukui_platform::KeyEvent) -> bool {
         let focused = self.focus().and_then(|path| self.node(path));
-        focused.and_then(|node| node.state.as_ref()).is_some_and(|state| state.captures(code))
+        focused.and_then(|node| node.state.as_ref()).is_some_and(|state| state.captures(key))
     }
 
     /// Whether Tab is the focused widget's own, and F6 leads out of it

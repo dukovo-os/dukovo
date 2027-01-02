@@ -2664,10 +2664,11 @@ where
         loop {
             told.retain(|(id, told)| !self.picker_told(*id, *told));
             for (id, told) in told {
-                let Shell { cards, shortcuts, permissions, .. } = &mut self.shell;
+                let Shell { cards, shortcuts, permissions, added_launchers, .. } = &mut self.shell;
                 if trial.as_ref().is_some_and(|trial| *trial == id) {
                     tried = Some((id, told));
-                } else if !shortcuts.told(now_ns, &dress, cards, id, told)
+                } else if !added_launchers.told(now_ns, id, told)
+                    && !shortcuts.told(now_ns, &dress, cards, id, told)
                     && !permissions.told(now_ns, id, told)
                     && !self.shell.after_told(id, told)
                     && !self.asked_picture_told(id, told)
@@ -2675,10 +2676,20 @@ where
                     self.shell.client_told(now_ns, id, told);
                 }
             }
-            let Shell { windows, cards, shortcuts, permissions, changed, .. } = &mut self.shell;
+            let Shell {
+                windows,
+                cards,
+                shortcuts,
+                permissions,
+                added_launchers,
+                desktopd,
+                changed,
+                ..
+            } = &mut self.shell;
             // Asked for a new card alone, as this runs at every turn.
             let on = || windows.on_at(pointer);
             shortcuts.settle(now_ns, &dress, cards);
+            added_launchers.settle(now_ns, &desktopd.owners.launchers, &dress, cards);
             permissions.settle(now_ns, &dress, cards);
             changed.windows |= cards.settle(now_ns, &dress, on, self.banners.areas());
             told = cards.take_told();

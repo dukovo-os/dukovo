@@ -63,6 +63,10 @@ const SHOWN: Duration = Duration::from_secs(6);
 /// anyone makes by hand in the minute that the next may take.
 const WAITING_MOST: usize = 64;
 
+/// What the numbers have by which the window server is asked about presses,
+/// and those of the desktop's other questions do not ([`Desk`]).
+const NOTES_OWN: u32 = 1 << 31;
+
 /// The longest wait between two asks for the connection.
 const RETRY_MOST: Duration = Duration::from_secs(60);
 
@@ -88,6 +92,9 @@ pub enum NotesCommand {
     Ended(u64),
     /// Ask notifyd.
     Ask(Request),
+    /// The person pressed this notification or the button of this name, and a
+    /// window of its sender's may come in front for it.
+    Press(u64, String),
     /// Ask notifyd, and put there what it answers, or why it cannot be asked.
     AskFor(Request, Answer),
     /// Time passed.
@@ -118,6 +125,7 @@ impl Commands for NotesCommand {
             NotesCommand::Seconds(_) => "notes.seconds",
             NotesCommand::Ended(_) => "notes.ended",
             NotesCommand::Ask(_) => "notes.ask",
+            NotesCommand::Press(..) => "notes.press",
             NotesCommand::AskFor(..) => "notes.ask-for",
             NotesCommand::Tick => "notes.tick",
             NotesCommand::System(_) => "notes.system",
@@ -158,6 +166,9 @@ pub struct Plan {
     pub does: Option<Does>,
     /// The launcher to start.
     pub start: Option<String>,
+    /// Whether the sender hears of it, and may bring a window of its own in
+    /// front.
+    pub comes: bool,
     /// The window to bring forward.
     pub raise: Option<u64>,
 }
@@ -183,6 +194,11 @@ pub struct Notes {
     /// other with "done" or an error. One that somebody waits for has them
     /// beside it.
     unanswered: VecDeque<Option<(Request, Answer)>>,
+    /// The presses that wait for the token of their app's window, by the
+    /// number that the window server was asked for it under.
+    pressed: HashMap<u32, Request>,
+    /// The last of these numbers.
+    press: u32,
     /// What the person asked while there was no connection.
     waiting: Vec<Request>,
     /// Which connection this is, so that an old one is not heard.
@@ -313,7 +329,9 @@ impl Notes {
     pub fn launcher<'a>(note: &Notification, apps: &'a Apps) -> Option<&'a str> {
         let mut all = apps.all();
         let app = match note.group() {
-            Group::App(said) => all.find(|app| app.launcher.said_bundle().as_ref() == Some(&said)),
+            Group::App(said) => all.find(|app| {
+                !app.launcher.added && app.launcher.said_bundle().as_ref() == Some(&said)
+            }),
             Group::Program(name) => apps.get(&name).filter(|app| app.systems),
             Group::System => None,
         };
@@ -432,7 +450,7 @@ impl Notes {
     ) -> Option<Plan> {
         let note = self.get(id)?;
         let action = action.or(note.open.as_deref());
-        let mut plan = Plan { request: None, does: None, start: None, raise: None };
+        let mut plan = Plan { request: None, does: None, start: None, comes: false, raise: None };
         let Some(action) = action else {
             // One of work that was cut off, which has two answers.
             let is_work = note.key.as_ref().is_some_and(|key| key.starts_with(work::KEY));
@@ -449,11 +467,13 @@ impl Notes {
         };
         let found = note.actions.iter().find(|of| of.id == action);
         plan.does = found.and_then(|of| of.does.clone());
-        plan.request = Some(Request::Press { id, action: Some(action.to_owned()) });
+        let action = Some(action.to_owned());
+        plan.request = Some(Request::Press { id, action, activation: None });
         // An app that does not listen is started by the person's own press:
         // notifyd keeps the answer until it does.
         let listens =
             note.bundle.as_ref().is_none_or(|bundle| self.listening.iter().any(|l| l == bundle));
+        plan.comes = plan.does.is_none() && listens;
         if plan.does.is_none() && !listens {
             plan.start = Notes::launcher(note, apps).map(str::to_owned);
         }
@@ -813,6 +833,13 @@ impl Notes {
                 }
             }
             ShellEvent::Notifications(None) => self.lost(cx),
+            ShellEvent::OpensFor { token, activation: given, .. } => {
+                let Some(mut press) = self.pressed.remove(&token) else { return };
+                if let Request::Press { activation, .. } = &mut press {
+                    *activation = Some(given).filter(|given| !given.is_empty());
+                }
+                self.ask_or_wait(press);
+            }
             ShellEvent::Session(session) => {
                 (self.front, self.locked) = (session.front, session.locked);
                 self.tell_full_screen();
@@ -970,6 +997,17 @@ impl Notes {
                 }
             }
             NotesCommand::Ask(request) => self.ask_or_wait(request),
+            NotesCommand::Press(id, action) => {
+                let press = Request::Press { id, action: Some(action), activation: None };
+                self.asked(&press);
+                // The desktop's own numbers count up from one.
+                self.press = self.press.wrapping_add(1) | NOTES_OWN;
+                self.pressed.insert(self.press, press);
+                // Any program of the person's may call itself what an app of
+                // the system's is called, and is not to be taken for it.
+                let launcher = String::new();
+                cx.ask_shell(ShellRequest::OpenHere { token: self.press, launcher });
+            }
             NotesCommand::AskFor(request, slot) => self.ask_for(request, slot),
             // The time was counted off above.
             NotesCommand::Tick => {}
