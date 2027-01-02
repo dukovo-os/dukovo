@@ -4,11 +4,14 @@
 //! An XTS-AES key, used with the processor's instructions where it has
 //! them, and in software elsewhere.
 
+use core::ops::Range;
+
 use radix_block::mem::{self, KBox, NoMemory};
+pub use radix_hw::aes::Piece;
 use radix_hw::aes::{self, XtsKey};
 use radix_hw::vectors;
 
-use crate::soft::{self, Aes};
+use crate::soft::{self, Aes, BATCH};
 
 /// The most pieces encrypted with the vector registers lent once: sixteen
 /// pages, 64 KiB, keep other threads off the CPU for some ten microseconds,
@@ -81,19 +84,19 @@ impl Xts {
 
     /// Encrypts `pieces`, one after another, which together are `units`:
     /// each of at most a page, and whole units.
-    pub fn encrypt(&self, units: Units, pieces: &mut dyn Iterator<Item = &mut [u8]>) {
+    pub fn encrypt(&self, units: Units, pieces: &mut dyn Iterator<Item = Piece<'_>>) {
         self.run(units, pieces, true);
     }
 
     /// Decrypts `pieces`, as [`Xts::encrypt`] encrypted them.
-    pub fn decrypt(&self, units: Units, pieces: &mut dyn Iterator<Item = &mut [u8]>) {
+    pub fn decrypt(&self, units: Units, pieces: &mut dyn Iterator<Item = Piece<'_>>) {
         self.run(units, pieces, false);
     }
 
-    fn run(&self, units: Units, pieces: &mut dyn Iterator<Item = &mut [u8]>, encrypt: bool) {
+    fn run(&self, units: Units, pieces: &mut dyn Iterator<Item = Piece<'_>>, encrypt: bool) {
         let Units { bytes: unit, first, step } = units;
         let mut number = first;
-        let mut next = |piece: &[u8]| {
+        let mut next = |piece: &Piece<'_>| {
             let at = number;
             number = number.wrapping_add(step.wrapping_mul((piece.len() / unit) as u64));
             at
@@ -104,7 +107,7 @@ impl Xts {
                 while pieces.peek().is_some() {
                     let ran = vectors::lend(&mut |vectors| {
                         for piece in pieces.by_ref().take(PIECES) {
-                            let at = next(piece);
+                            let at = next(&piece);
                             if encrypt {
                                 key.encrypt(vectors, piece, unit, at, step);
                             } else {
@@ -117,15 +120,31 @@ impl Xts {
                 }
             }
             Engine::Software(data, tweak) => {
-                for piece in pieces {
-                    let mut at = next(piece);
-                    for unit in piece.chunks_exact_mut(unit) {
-                        soft::xts(data, tweak, at, unit, encrypt);
-                        at = at.wrapping_add(step);
+                for mut piece in pieces {
+                    let mut number = next(&piece);
+                    for at in (0..piece.len()).step_by(unit) {
+                        let tweak = tweak.encrypt_value(u128::from(number));
+                        software(data, tweak, &mut piece, at..at + unit, encrypt);
+                        number = number.wrapping_add(step);
                     }
                 }
             }
         }
+    }
+}
+
+/// The unit at `place` of `piece`, whose first tweak is `tweak`, in
+/// software: some of its blocks at a time, in memory of their own, as
+/// others may be changing the piece's.
+#[inline(never)]
+fn software(data: &Aes, tweak: u128, piece: &mut Piece<'_>, place: Range<usize>, encrypt: bool) {
+    let mut blocks = [0; 16 * BATCH];
+    let (mut tweak, end) = (tweak, place.end);
+    for at in place.step_by(blocks.len()) {
+        let blocks = &mut blocks[..(end - at).min(16 * BATCH)];
+        piece.read(at, blocks);
+        tweak = soft::xts_part(data, tweak, blocks, encrypt);
+        piece.write(at, blocks);
     }
 }
 

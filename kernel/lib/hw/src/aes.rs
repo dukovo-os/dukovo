@@ -17,6 +17,9 @@
 //! has only while they are lent to it: each function asks for the proof
 //! ([`Vectors`]).
 
+mod piece;
+
+pub use self::piece::Piece;
 use crate::vectors::Vectors;
 
 /// The least bytes encrypted together, which a unit is whole times of: the
@@ -95,22 +98,22 @@ impl XtsKey {
         true
     }
 
-    /// Encrypts `bytes`, whole units of `unit` bytes each, a multiple of
+    /// Encrypts `piece`, whole units of `unit` bytes each, a multiple of
     /// [`LEAST`]: the first is the unit numbered `first`, and each next one
     /// `step` further.
-    pub fn encrypt(&self, vectors: &Vectors, bytes: &mut [u8], unit: usize, first: u64, step: u64) {
-        self.units(vectors, bytes, unit, first, step, true);
+    pub fn encrypt(&self, vectors: &Vectors, piece: Piece<'_>, unit: usize, first: u64, step: u64) {
+        self.units(vectors, piece, unit, first, step, true);
     }
 
-    /// Decrypts `bytes`, as [`XtsKey::encrypt`] encrypted them.
-    pub fn decrypt(&self, vectors: &Vectors, bytes: &mut [u8], unit: usize, first: u64, step: u64) {
-        self.units(vectors, bytes, unit, first, step, false);
+    /// Decrypts `piece`, as [`XtsKey::encrypt`] encrypted it.
+    pub fn decrypt(&self, vectors: &Vectors, piece: Piece<'_>, unit: usize, first: u64, step: u64) {
+        self.units(vectors, piece, unit, first, step, false);
     }
 
     fn units(
         &self,
         vectors: &Vectors,
-        bytes: &mut [u8],
+        mut piece: Piece<'_>,
         unit: usize,
         first: u64,
         step: u64,
@@ -118,14 +121,14 @@ impl XtsKey {
     ) {
         assert!(self.engine != Engine::None, "encrypting without a key");
         assert!(
-            unit >= LEAST && unit.is_multiple_of(LEAST) && bytes.len().is_multiple_of(unit),
+            unit >= LEAST && unit.is_multiple_of(LEAST) && piece.len().is_multiple_of(unit),
             "encrypting {} bytes in units of {unit}",
-            bytes.len()
+            piece.len()
         );
         let mut number = first;
-        for unit in bytes.chunks_exact_mut(unit) {
+        for at in (0..piece.len()).step_by(unit) {
             let tweak = self.first_tweak(vectors, number);
-            self.unit(vectors, unit, tweak, encrypt);
+            self.unit(vectors, &mut piece, at..at + unit, tweak, encrypt);
             number = number.wrapping_add(step);
         }
     }
@@ -199,9 +202,10 @@ mod x86_64 {
 
     use core::arch::asm;
     use core::arch::x86_64::{__cpuid, __cpuid_count};
+    use core::ops::Range;
     use core::sync::atomic::{AtomicU8, Ordering};
 
-    use super::{Engine, XtsKey};
+    use super::{Engine, Piece, XtsKey};
     use crate::vectors::Vectors;
 
     /// What [`engine`] found: 0 not asked yet, 1 none, 2 and 3 the two.
@@ -308,14 +312,16 @@ mod x86_64 {
     /// are AES-NI's instructions for a round and the last one.
     macro_rules! eight {
         ($round:literal, $last:literal, $keys:expr, $rounds:expr, $unit:expr, $tweak:expr) => {{
+            let (from, to, len) = $unit;
             let mut tweaks = Tweaks([0; 16]);
-            let batches = $unit.len() / 128;
+            let batches = len / 128;
             // SAFETY: the processor has AES-NI (`Engine::Eight`), and the
             // vector registers are lent. The assembly reads the
             // `$rounds + 1` round keys at RDI, a schedule, which has room
             // for 15 and is aligned; reads the tweak at R8; writes the
-            // first eight of `tweaks` at R9, aligned; and reads and writes
-            // RCX times 128 bytes from RDX, which the unit has, RCX not 0.
+            // first eight of `tweaks` at R9, aligned; and reads RCX times
+            // 128 bytes from R10, each once, and writes as many from RDX,
+            // which the unit's two sides have, RCX not 0.
             unsafe {
                 asm!(
                     // XMM15: 0x87 and 1, what a bit that leaves the high
@@ -329,7 +335,7 @@ mod x86_64 {
                     "2:",
                     ".irp i, 0, 1, 2, 3, 4, 5, 6, 7",
                     "movdqa [r9 + 16 * \\i], xmm8",
-                    "movdqu xmm\\i, [rdx + 16 * \\i]",
+                    "movdqu xmm\\i, [r10 + 16 * \\i]",
                     "pxor xmm\\i, xmm8",
                     // The next tweak: both halves shifted left by one, and
                     // XMM15's half for each top bit that left.
@@ -358,12 +364,14 @@ mod x86_64 {
                     "pxor xmm\\i, [r9 + 16 * \\i]",
                     "movdqu [rdx + 16 * \\i], xmm\\i",
                     ".endr",
+                    "add r10, 128",
                     "add rdx, 128",
                     "dec rcx",
                     "jnz 2b",
                     out("rax") _,
                     inout("rcx") batches => _,
-                    inout("rdx") $unit.as_mut_ptr() => _,
+                    inout("rdx") to => _,
+                    inout("r10") from => _,
                     in("rsi") $rounds * 16,
                     in("rdi") $keys.as_ptr(),
                     in("r8") &raw const $tweak,
@@ -378,13 +386,14 @@ mod x86_64 {
     /// The same, sixteen at a time, two in each register.
     macro_rules! sixteen {
         ($round:literal, $last:literal, $keys:expr, $rounds:expr, $unit:expr, $tweak:expr) => {{
+            let (from, to, len) = $unit;
             let mut tweaks = Tweaks([0; 16]);
             tweaks.0[0] = $tweak;
             tweaks.0[1] = double($tweak);
-            let batches = $unit.len() / 256;
+            let batches = len / 256;
             // SAFETY: as above, with the processor's VAES, VPCLMULQDQ and
             // AVX2 (`Engine::Sixteen`), all sixteen of `tweaks`, and 256
-            // bytes of the unit each time.
+            // bytes of the unit's sides each time.
             unsafe {
                 asm!(
                     "mov eax, 0x87",
@@ -392,7 +401,7 @@ mod x86_64 {
                     "vinserti128 ymm15, ymm15, xmm15, 1",
                     "vmovdqa ymm8, [r9]",
                     "2:",
-                    "vpxor ymm0, ymm8, [rdx]",
+                    "vpxor ymm0, ymm8, [r10]",
                     "vmovdqa [r9], ymm8",
                     // The other pairs' tweaks, each the first's times
                     // x^(2i): both halves shifted left by 2i; what leaves
@@ -407,7 +416,7 @@ mod x86_64 {
                     "vpxor ymm11, ymm11, ymm10",
                     ".if \\i < 8",
                     "vmovdqa [r9 + 32 * \\i], ymm11",
-                    "vpxor ymm\\i, ymm11, [rdx + 32 * \\i]",
+                    "vpxor ymm\\i, ymm11, [r10 + 32 * \\i]",
                     ".endif",
                     ".endr",
                     // The ninth pair starts the next sixteen.
@@ -431,13 +440,15 @@ mod x86_64 {
                     "vpxor ymm\\i, ymm\\i, [r9 + 32 * \\i]",
                     "vmovdqu [rdx + 32 * \\i], ymm\\i",
                     ".endr",
+                    "add r10, 256",
                     "add rdx, 256",
                     "dec rcx",
                     "jnz 2b",
                     "vzeroupper",
                     out("rax") _,
                     inout("rcx") batches => _,
-                    inout("rdx") $unit.as_mut_ptr() => _,
+                    inout("rdx") to => _,
+                    inout("r10") from => _,
                     in("rsi") $rounds * 16,
                     in("rdi") $keys.as_ptr(),
                     in("r9") tweaks.0.as_mut_ptr(),
@@ -484,8 +495,18 @@ mod x86_64 {
             block
         }
 
-        /// Encrypts or decrypts `unit`, whose first tweak is `tweak`.
-        pub(super) fn unit(&self, _: &Vectors, unit: &mut [u8], tweak: u128, encrypt: bool) {
+        /// Encrypts or decrypts the unit at `place` of `piece`, whose first
+        /// tweak is `tweak`.
+        pub(super) fn unit(
+            &self,
+            _: &Vectors,
+            piece: &mut Piece<'_>,
+            place: Range<usize>,
+            tweak: u128,
+            encrypt: bool,
+        ) {
+            let (from, to) = piece.pointers(place.start, place.len());
+            let unit = (from, to, place.len());
             match (self.engine, encrypt) {
                 (Engine::None, _) => {}
                 (Engine::Eight, true) => {
@@ -515,7 +536,9 @@ mod x86_64 {
 /// Elsewhere there are none: no key is ever set.
 #[cfg(not(target_arch = "x86_64"))]
 mod none {
-    use super::{Engine, XtsKey};
+    use core::ops::Range;
+
+    use super::{Engine, Piece, XtsKey};
     use crate::vectors::Vectors;
 
     pub(super) fn engine() -> Engine {
@@ -536,7 +559,15 @@ mod none {
             0
         }
 
-        pub(super) fn unit(&self, _: &Vectors, _: &mut [u8], _: u128, _: bool) {}
+        pub(super) fn unit(
+            &self,
+            _: &Vectors,
+            _: &mut Piece<'_>,
+            _: Range<usize>,
+            _: u128,
+            _: bool,
+        ) {
+        }
     }
 }
 

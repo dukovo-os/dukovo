@@ -18,7 +18,7 @@ use radix_block::{
     Segment, SegmentMut, SelfTest, SelfTestState, check,
 };
 
-use radix_crypt::xts::{self, KeyError, Units, Xts};
+use radix_crypt::xts::{self, KeyError, Piece, Units, Xts};
 
 use crate::cipher::{Aes, Method, Sectors};
 use crate::format::{self, ENTRIES, Error, Layout, Metadata, Place, Volume};
@@ -154,7 +154,7 @@ impl Unlocked {
         match &self.key {
             Key::Xts(key) => {
                 let units = Units { bytes: size as usize, first: at / size, step: 1 };
-                let mut pieces = core::iter::once(bytes);
+                let mut pieces = core::iter::once(Piece::in_place(bytes));
                 if encrypt {
                     key.encrypt(units, &mut pieces);
                 } else {

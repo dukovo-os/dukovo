@@ -241,12 +241,14 @@ impl Borrower {
 
     /// Encrypts and decrypts the page, whose bytes are `seed`'s.
     fn run(&mut self, seed: u64) {
-        let units = radix_crypt::xts::Units { bytes: 4096, first: seed, step: 8 };
+        use radix_crypt::xts::{Piece, Units};
+
+        let units = Units { bytes: 4096, first: seed, step: 8 };
         let bytes = self.page.bytes_mut();
         bytes.fill(seed as u8);
-        self.key.encrypt(units, &mut core::iter::once(&mut bytes[..]));
+        self.key.encrypt(units, &mut core::iter::once(Piece::in_place(bytes)));
         let hidden = bytes.iter().any(|&byte| byte != seed as u8);
-        self.key.decrypt(units, &mut core::iter::once(&mut bytes[..]));
+        self.key.decrypt(units, &mut core::iter::once(Piece::in_place(bytes)));
         if !hidden || bytes.iter().any(|&byte| byte != seed as u8) {
             FPU_GARBLED.fetch_add(1, Ordering::Relaxed);
         }

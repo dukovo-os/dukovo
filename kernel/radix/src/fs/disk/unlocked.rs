@@ -159,8 +159,8 @@ pub(super) fn open_encrypted(
     if in_use(name.as_str()) {
         return Err(FileError::InUse.status(0));
     }
-    // A swap area on it reads and writes by frames.
-    let lent = Lent { read: Arch::read_frames, write: Arch::write_frames };
+    // Swapping, and a program's own transfers, read and write by frames.
+    let lent = Lent { from: Arch::frames_into, in_place: Arch::frames_in_place };
     let unlocked =
         Encrypted::open(device.clone(), spec, key).map_err(encrypted_status)?.with_lent(lent);
     info!(

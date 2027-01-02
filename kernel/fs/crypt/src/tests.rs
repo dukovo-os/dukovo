@@ -1,16 +1,16 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
 use std::{vec, vec::Vec};
 
 use radix_block::mem::{CachePage, SHORT};
 use radix_block::ram::RamDisk;
-use radix_block::{BlockDevice, DeviceRef, Error, Segment, SegmentMut, Write};
+use radix_block::{BlockDevice, DeviceRef, Error, Info, Segment, SegmentMut, Write};
 
 use crate::device::{Encrypted, Lent, OpenError, RESERVE, Spec};
-use crate::xts::{KeyError, Units, Xts};
+use crate::xts::{KeyError, Piece, Units, Xts};
 
 /// Bytes that look random and are the same each time.
 fn noise(len: usize, seed: u64) -> Vec<u8> {
@@ -70,6 +70,11 @@ fn read(device: &dyn BlockDevice, sector: u64, len: usize) -> Vec<u8> {
     pages.iter().flat_map(|page| page.bytes().iter().copied()).take(len).collect()
 }
 
+/// The bytes at the fake address `phys`, with the result in `to`.
+fn into((phys, to): (u64, &mut [u8])) -> Piece<'_> {
+    Piece::fake_into(phys, to)
+}
+
 /// The processor's instructions and the software encrypt alike, for both
 /// key sizes, each unit and numbers near the end of their range, and each
 /// reads what the other wrote.
@@ -85,13 +90,24 @@ fn both_engines_agree() {
             let units = Units { bytes: unit, first, step };
             let mut a = plain.clone();
             let mut b = plain.clone();
-            fast.encrypt(units, &mut a.chunks_mut(4096));
-            soft.encrypt(units, &mut b.chunks_mut(4096));
+            fast.encrypt(units, &mut a.chunks_mut(4096).map(Piece::in_place));
+            soft.encrypt(units, &mut b.chunks_mut(4096).map(Piece::in_place));
             assert!(a == b, "{len} {unit}");
             assert!(a != plain);
-            fast.decrypt(units, &mut b.chunks_mut(4096));
-            soft.decrypt(units, &mut a.chunks_mut(4096));
+            fast.decrypt(units, &mut b.chunks_mut(4096).map(Piece::in_place));
+            soft.decrypt(units, &mut a.chunks_mut(4096).map(Piece::in_place));
             assert!(a == plain && b == plain, "{len} {unit}");
+
+            // And into other memory, which leaves the first as it was.
+            for xts in [&fast, &soft] {
+                let mut out = vec![0; plain.len()];
+                let from = plain.chunks(4096).map(|piece| piece.as_ptr() as u64);
+                xts.encrypt(units, &mut from.zip(out.chunks_mut(4096)).map(into));
+                assert!(out != plain);
+                a.iter_mut().zip(&out).for_each(|(a, out)| *a = *out);
+                fast.decrypt(units, &mut a.chunks_mut(4096).map(Piece::in_place));
+                assert!(a == plain, "{len} {unit}");
+            }
         }
     }
 }
@@ -121,7 +137,9 @@ fn a_write_is_encrypted_in_its_place() {
     assert!(raw[..from].iter().chain(&raw[from + plain.len()..]).all(|&b| b == 0));
     let mut expected = plain;
     let units = Units { bytes: 4096, first: 77 + 16, step: 8 };
-    Xts::software(&key(64)).unwrap().encrypt(units, &mut expected.chunks_mut(4096));
+    Xts::software(&key(64))
+        .unwrap()
+        .encrypt(units, &mut expected.chunks_mut(4096).map(Piece::in_place));
     assert!(raw[from..][..expected.len()] == expected);
 }
 
@@ -162,72 +180,105 @@ fn writes_go_on_with_memory_short() {
     assert!(read(&device, 2000, plain.len() - 8192) == plain[8192..]);
 }
 
-/// The memory lent to [`LENT`]'s devices: address `n` is byte `n` of it.
-static MEMORY: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+/// How the devices of the tests reach lent memory: pages of the tests.
+const LENT: Lent = Lent { from: Piece::fake_into, in_place: Piece::fake_in_place };
 
-const LENT: Lent = Lent {
-    read: |from, out| {
-        let from = from as usize;
-        out.copy_from_slice(&MEMORY.lock().unwrap()[from..from + out.len()]);
-    },
-    write: |to, bytes| {
-        let to = to as usize;
-        MEMORY.lock().unwrap()[to..to + bytes.len()].copy_from_slice(bytes);
-    },
-};
+/// A disk that reads into lent memory, as the kernel's do.
+struct Reaching(Arc<RamDisk>);
 
-/// Swapping names its pages by their addresses: they go out encrypted and
-/// come back, with a page free or without.
+impl BlockDevice for Reaching {
+    fn info(&self) -> Info {
+        self.0.info()
+    }
+
+    fn read(&self, sector: u64, segments: &mut [SegmentMut<'_>]) -> Result<(), Error> {
+        self.0.read(sector, segments)
+    }
+
+    fn write(&self, sector: u64, segments: &[Segment<'_>]) -> Result<(), Error> {
+        self.0.write(sector, segments)
+    }
+
+    fn flush(&self) -> Result<(), Error> {
+        self.0.flush()
+    }
+
+    fn read_frames(&self, sector: u64, frames: &[(u64, u32)]) -> Result<(), Error> {
+        let mut at = sector * 512;
+        for &(phys, len) in frames {
+            let mut bytes = vec![0; len as usize];
+            self.0.dump(at, &mut bytes);
+            radix_hw::fake_memory_write(phys, &bytes);
+            at += u64::from(len);
+        }
+        Ok(())
+    }
+}
+
+/// Swapping names its pages by their addresses, as a program's transfers do:
+/// they go out encrypted, stay as they are, and come back, with a page free
+/// or without.
 #[test]
 fn lent_memory_goes_out_and_comes_back() {
-    let (_, device) = disk(4096, Spec { unit: 512, ..SPEC }, &key(64));
+    let spec = Spec { unit: 512, ..SPEC };
     // More than go through the kept pages at once, the last a part of one.
     let plain = noise(4096 * (RESERVE + 2), 5);
-    let mut frames: Vec<_> = (0..=RESERVE as u64).map(|n| (n * 4096, 4096)).collect();
-    frames.push((4096 * (RESERVE as u64 + 1) + 1024, 1536));
     let sent = 4096 * (RESERVE + 1);
     let last = sent + 1024..sent + 1024 + 1536;
-    assert_eq!(device.write_frames(0, &frames), Err(Error::Unsupported));
-    assert_eq!(device.read_frames(0, &frames), Err(Error::Unsupported));
-    let device = device.with_lent(LENT);
     for (short, sector) in [(false, 8), (true, 1001)] {
-        *MEMORY.lock().unwrap() = plain.clone();
+        let (disk, device) = disk(4096, spec, &key(64));
+        let memory = pages(&plain);
+        let mut frames: Vec<_> = memory.iter().map(|page| (page.phys(), 4096)).collect();
+        frames[RESERVE + 1] = (memory[RESERVE + 1].phys() + 1024, 1536);
+        assert_eq!(device.write_frames(0, &frames), Err(Error::Unsupported));
+        assert_eq!(device.read_frames(0, &frames), Err(Error::Unsupported));
+        // Nor does it read there on a disk that cannot.
+        let device = device.with_lent(LENT);
+        assert_eq!(device.read_frames(0, &frames), Err(Error::Unsupported));
+
+        let reaching: DeviceRef = Arc::new(Reaching(disk));
+        let device = Encrypted::open(reaching, spec, &key(64)).unwrap().with_lent(LENT);
+        let bytes = || memory.iter().flat_map(|page| page.bytes().to_vec()).collect::<Vec<_>>();
         SHORT.store(short, Ordering::Relaxed);
         let wrote = device.write_frames(sector, &frames);
-        MEMORY.lock().unwrap().fill(0);
+        assert!(bytes() == plain, "{short}");
+        for page in &memory {
+            radix_hw::fake_memory_write(page.phys(), &[0; 4096]);
+        }
         let came = device.read_frames(sector, &frames);
         SHORT.store(false, Ordering::Relaxed);
         assert_eq!((wrote, came), (Ok(()), Ok(())), "{short}");
-        let memory = MEMORY.lock().unwrap().clone();
-        assert!(memory[..sent] == plain[..sent] && memory[last.clone()] == plain[last.clone()]);
-        assert!(memory[sent..last.start].iter().chain(&memory[last.end..]).all(|&b| b == 0));
+        let bytes = bytes();
+        assert!(bytes[..sent] == plain[..sent] && bytes[last.clone()] == plain[last.clone()]);
+        assert!(bytes[sent..last.start].iter().chain(&bytes[last.end..]).all(|&b| b == 0));
         // As a write from pages would have put it.
         let back = read(&device, sector, sent + 1536);
         assert!(back[..sent] == plain[..sent] && back[sent..] == plain[last.clone()]);
+
+        assert_eq!(device.write_frames(4090, &frames), Err(Error::OutOfRange));
+        device.retire();
+        assert_eq!(device.write_frames(8, &frames), Err(Error::Io));
+        assert_eq!(device.read_frames(8, &frames), Err(Error::Io));
     }
-    assert_eq!(device.write_frames(4090, &frames), Err(Error::OutOfRange));
-    device.retire();
-    assert_eq!(device.write_frames(8, &frames), Err(Error::Io));
-    assert_eq!(device.read_frames(8, &frames), Err(Error::Io));
 }
 
-/// A device that is only read keeps a page to read into lent memory
-/// through, and writes nothing from there.
+/// A device that is only read reads into lent memory, and writes nothing
+/// from there.
 #[test]
 fn lent_memory_and_a_device_that_is_only_read() {
     let (disk, device) = disk(1024, SPEC, &key(64));
     let plain = noise(4096, 6);
     write(&device, 8, &plain).unwrap();
     let spec = Spec { read_only: true, ..SPEC };
-    let device = Encrypted::open(disk, spec, &key(64)).unwrap().with_lent(Lent {
-        read: |_, _| unreachable!("nothing is written"),
-        write: |to, bytes| assert!(to == 4096 && bytes == noise(4096, 6)),
-    });
+    let reaching: DeviceRef = Arc::new(Reaching(disk));
+    let device = Encrypted::open(reaching, spec, &key(64)).unwrap().with_lent(LENT);
+    let page = CachePage::new().unwrap();
     SHORT.store(true, Ordering::Relaxed);
-    let came = device.read_frames(8, &[(4096, 4096)]);
+    let came = device.read_frames(8, &[(page.phys(), 4096)]);
     SHORT.store(false, Ordering::Relaxed);
     assert_eq!(came, Ok(()));
-    assert_eq!(device.write_frames(8, &[(4096, 4096)]), Err(Error::ReadOnly));
+    assert!(page.bytes() == plain);
+    assert_eq!(device.write_frames(8, &[(page.phys(), 4096)]), Err(Error::ReadOnly));
 }
 
 /// Several writes reach the device together.

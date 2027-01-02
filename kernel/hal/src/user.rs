@@ -31,6 +31,8 @@
 
 use core::fmt;
 
+use radix_hw::aes::Piece;
+
 /// The registers of a system call: its number and its ten argument words
 /// as the program passed them. The handler overwrites them with the
 /// call's status and its ten result words, which the program gets back.
@@ -790,6 +792,15 @@ pub trait UserMode: crate::Threads {
 
     /// Copies RAM at `phys` into `dst`.
     fn read_frames(phys: u64, dst: &mut [u8]);
+
+    /// As much RAM from `phys` as `to` has room for, to be encrypted or
+    /// decrypted into `to` ([`Piece`]). Its owner lends it, and may be
+    /// changing it.
+    fn frames_into(phys: u64, to: &mut [u8]) -> Piece<'_>;
+
+    /// `len` bytes of RAM from `phys`, to be encrypted or decrypted where
+    /// they are. Their owner lends them, and may be changing them.
+    fn frames_in_place(phys: u64, len: usize) -> Piece<'static>;
 
     /// [`UserMode::read_frames`] into a `dst` that is mapped
     /// write-combining, such as a framebuffer: by the copy

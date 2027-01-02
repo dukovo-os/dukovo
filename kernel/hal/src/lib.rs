@@ -48,6 +48,7 @@ pub use boot::{
 };
 pub use hyperv::{Hyperv, Synic};
 pub use idle::{FirmwareState, IdleState};
+pub use radix_hw::aes::Piece;
 pub use radix_hw::pci::Address as PciAddress;
 pub use radix_hw::{Dma, Mmio, MsiMessage, Page};
 pub use user::{

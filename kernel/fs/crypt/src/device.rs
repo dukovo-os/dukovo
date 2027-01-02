@@ -3,17 +3,19 @@
 
 //! Part of a block device, encrypted, as a block device of its own.
 //!
-//! A read comes in place and is decrypted there. A write is encrypted in
+//! A read comes in place and is decrypted there. A write is encrypted into
 //! pages of its own, for the caller's stay as they are, and programs may
 //! be changing them. Those pages are taken only from memory that is free
 //! right then: writing back and swapping are how memory becomes free, so
 //! they must not wait for it. When there is none, the write goes through
 //! [`RESERVE`] pages the device keeps for that, one caller at a time.
 //!
-//! Swapping names its pages by their physical addresses
-//! ([`BlockDevice::write_frames`]). Both ways then go through such pages,
-//! copied to and from by the functions of [`Lent`]: what is on its way to
-//! a swapped page is never there encrypted.
+//! Swapping, and a program's own transfers to and from its memory, name
+//! their pages by physical addresses ([`BlockDevice::write_frames`]), which
+//! the functions of [`Lent`] reach. They go the same two ways. A program
+//! that looks at its memory before its read is done may find it encrypted
+//! there, and one that changes it meanwhile gets noise: its own, and no more
+//! than it could write to the disk.
 
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -25,7 +27,7 @@ use radix_block::{
 };
 use radix_sync::Mutex;
 
-use crate::xts::{KeyError, Units, Xts};
+use crate::xts::{KeyError, Piece, Units, Xts};
 
 /// The pages a device keeps for when memory is short.
 pub const RESERVE: usize = 16;
@@ -79,10 +81,11 @@ impl From<mem::NoMemory> for OpenError {
 /// whoever asks for it owns and lends for the request.
 #[derive(Clone, Copy)]
 pub struct Lent {
-    /// Copies the bytes at an address out.
-    pub read: fn(u64, &mut [u8]),
-    /// Copies bytes to an address.
-    pub write: fn(u64, &[u8]),
+    /// As many bytes at an address as there are in the other memory, which
+    /// the result goes into.
+    pub from: fn(u64, &mut [u8]) -> Piece<'_>,
+    /// This many bytes at an address, with the result in their place.
+    pub in_place: fn(u64, usize) -> Piece<'static>,
 }
 
 /// What a write encrypts.
@@ -113,11 +116,17 @@ impl<'a> Plain<'a> {
         }
     }
 
-    /// Copies part `index` into `out`, which is as long.
-    fn copy(self, index: usize, out: &mut [u8]) {
+    /// Part `index`, which is encrypted into its place in `page`.
+    fn piece<'b>(self, index: usize, page: &'b mut Page) -> Piece<'b>
+    where
+        'a: 'b,
+    {
+        let to = &mut page.bytes_mut()[self.place(index)];
         match self {
-            Plain::Pages(segments) => segments[index].page.read(segments[index].offset, out),
-            Plain::Lent(frames, lent) => (lent.read)(frames[index].0, out),
+            Plain::Pages(segments) => {
+                Piece::of_page(segments[index].page, segments[index].offset, to)
+            }
+            Plain::Lent(frames, lent) => (lent.from)(frames[index].0, to),
         }
     }
 
@@ -188,8 +197,7 @@ impl Encrypted {
             discard_sectors: if spec.discards { inner.discard_sectors } else { 0 },
             ..inner
         };
-        // Reading takes one of them, and only into lent memory.
-        let kept = if info.read_only { 1 } else { RESERVE };
+        let kept = if info.read_only { 0 } else { RESERVE };
         let mut reserve = mem::vec_with_capacity(kept)?;
         for _ in 0..kept {
             mem::push(&mut reserve, CachePage::new()?)?;
@@ -250,14 +258,8 @@ impl Encrypted {
     /// Encrypts `plain`, which goes at `sector`, into its places in
     /// `pages`, of which there are at least as many as it has parts.
     fn encrypt_into(&self, sector: u64, plain: Plain<'_>, pages: &mut [CachePage]) {
-        let pages = &mut pages[..plain.len()];
-        for (index, page) in pages.iter_mut().enumerate() {
-            // Copied first, and encrypted there: a program may be changing
-            // the page through a mapping.
-            plain.copy(index, &mut page.bytes_mut()[plain.place(index)]);
-        }
-        let mut pieces = (pages.iter_mut().enumerate())
-            .map(|(index, page)| &mut page.bytes_mut()[plain.place(index)]);
+        let pages = pages[..plain.len()].iter_mut();
+        let mut pieces = pages.enumerate().map(|(index, page)| plain.piece(index, page));
         self.key.encrypt(self.units(sector), &mut pieces);
     }
 
@@ -338,41 +340,6 @@ impl Encrypted {
         Ok(self.device.write_all(&told))
     }
 
-    /// Reads from `sector` into `frames` of lent memory. The request was
-    /// checked.
-    fn get_lent(&self, sector: u64, frames: &[(u64, u32)], lent: Lent) -> Result<(), Error> {
-        let (Ok(mut pages), Ok(mut parts)) =
-            (spare_pages(frames.len()), mem::spare_vec(frames.len()))
-        else {
-            return self.get_lent_short(sector, frames, lent);
-        };
-        for (page, &(_, len)) in pages.iter_mut().zip(frames) {
-            // Room was made above.
-            let _ = parts.push_within_capacity(SegmentMut { page, offset: 0, len: len as usize });
-        }
-        self.read(sector, &mut parts)?;
-        for (part, &(phys, len)) in parts.iter().zip(frames) {
-            (lent.write)(phys, &part.page.bytes()[..len as usize]);
-        }
-        Ok(())
-    }
-
-    /// As [`Encrypted::get_lent`], with memory short: through a page kept
-    /// for it, one part at a time.
-    #[cold]
-    fn get_lent_short(&self, sector: u64, frames: &[(u64, u32)], lent: Lent) -> Result<(), Error> {
-        let mut pages = self.reserve.lock();
-        let page = pages.first_mut().ok_or(Error::Io)?;
-        let mut at = sector;
-        for &(phys, len) in frames {
-            let len = len as usize;
-            self.read(at, &mut [SegmentMut { page, offset: 0, len }])?;
-            (lent.write)(phys, &page.bytes()[..len]);
-            at += len as u64 / SECTOR;
-        }
-        Ok(())
-    }
-
     /// How to reach lent memory for a request for `sector` and `frames`,
     /// which it checks.
     fn check_lent(&self, sector: u64, frames: &[(u64, u32)]) -> Result<Lent, Error> {
@@ -388,17 +355,13 @@ impl Encrypted {
 /// `count` pages and room for a list of as many segments, if they are free
 /// right now.
 fn spare<'a>(count: usize) -> Result<(KVec<CachePage>, KVec<Segment<'a>>), mem::NoMemory> {
-    Ok((spare_pages(count)?, mem::spare_vec(count)?))
-}
-
-/// `count` pages, if they are free right now.
-fn spare_pages(count: usize) -> Result<KVec<CachePage>, mem::NoMemory> {
+    let list = mem::spare_vec(count)?;
     let mut pages = mem::spare_vec(count)?;
     for _ in 0..count {
         // Room was made above.
         let _ = pages.push_within_capacity(CachePage::spare()?);
     }
-    Ok(pages)
+    Ok((pages, list))
 }
 
 /// Adds the places of `plain` in `pages` to `list`, which has room.
@@ -423,7 +386,7 @@ impl BlockDevice for Encrypted {
         self.device.read(self.spec.start + sector, segments)?;
         let mut pieces = segments.iter_mut().map(|s| {
             let range = s.offset..s.offset + s.len;
-            &mut s.page.bytes_mut()[range]
+            Piece::in_place(&mut s.page.bytes_mut()[range])
         });
         self.key.decrypt(self.units(sector), &mut pieces);
         Ok(())
@@ -441,7 +404,10 @@ impl BlockDevice for Encrypted {
 
     fn read_frames(&self, sector: u64, frames: &[(u64, u32)]) -> Result<(), Error> {
         let lent = self.check_lent(sector, frames)?;
-        self.get_lent(sector, frames, lent)
+        self.device.read_frames(self.spec.start + sector, frames)?;
+        let mut pieces = frames.iter().map(|&(phys, len)| (lent.in_place)(phys, len as usize));
+        self.key.decrypt(self.units(sector), &mut pieces);
+        Ok(())
     }
 
     fn write_frames(&self, sector: u64, frames: &[(u64, u32)]) -> Result<(), Error> {

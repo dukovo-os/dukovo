@@ -46,13 +46,19 @@ back and swapped out.
 
 - An encrypted swap area works when memory is at its end, slowly.
 - An open volume holds 64 KiB for good.
-- What swapping and programs read and write straight from and to their own
-  pages goes through the kernel's pages on an encrypted volume, and is
-  copied once more there: no page of a program ever holds what is
-  encrypted.
+- What swapping and programs read straight into their own pages is
+  decrypted there, as Linux's dm-crypt does it. A program that looks at its
+  memory before its read is done may find it encrypted, and one that changes
+  it meanwhile gets noise. Neither learns more than the disk itself says.
+- What they write straight from their own pages is encrypted into the
+  kernel's, in one pass that reads each byte once. So a program that changes
+  its memory meanwhile changes only what is written.
 
 ## Alternatives considered
 
+- **Reading through the kernel's pages too,** so that no page of a program
+  ever holds what is encrypted. Reading and writing a mebibyte so was 13 to
+  15 percent slower than on Linux, as each was copied once more.
 - **Encrypting in place and decrypting again after the write.** The page
   would read as noise meanwhile to a program that has it mapped.
 - **Waiting for memory, and ending a program when there is none.** The

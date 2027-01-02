@@ -64,11 +64,72 @@ fn meets_ieee_1619() {
     for (key, number, start, end) in cases {
         for key in keys(&bytes(key)) {
             let mut unit = plain.clone();
-            lend(&mut |vectors| key.encrypt(vectors, &mut unit, 512, number, 1));
+            lend(&mut |vectors| key.encrypt(vectors, Piece::in_place(&mut unit), 512, number, 1));
             assert_eq!(hex(&unit[..32]), start);
             assert_eq!(hex(&unit[480..]), end);
-            lend(&mut |vectors| key.decrypt(vectors, &mut unit, 512, number, 1));
+            lend(&mut |vectors| key.decrypt(vectors, Piece::in_place(&mut unit), 512, number, 1));
             assert_eq!(unit, plain);
+        }
+    }
+}
+
+/// Bytes that look random and are the same each time.
+fn noise(len: usize) -> Vec<u8> {
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    (0..len)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as u8
+        })
+        .collect()
+}
+
+/// Every engine makes the same of units of every length, wherever the bytes
+/// start and the result goes: to where they are, or to other memory, which
+/// leaves them as they were and touches nothing beside it.
+#[test]
+fn engines_agree_wherever_the_bytes_are() {
+    for bits in [32, 64] {
+        let keys = keys(&noise(bits));
+        for (round, blocks) in (1..=17).chain([32, 64]).enumerate() {
+            let (unit, number) = (LEAST * blocks, u64::MAX - round as u64);
+            let plain = noise(2 * unit);
+            let mut expected: Option<Vec<u8>> = None;
+            for key in &keys {
+                for (from, to) in [(0, 0), (1, 0), (0, 1), (16, 8), (31, 33), (7 * round, round)] {
+                    let mut source = Vec::from_iter(std::iter::repeat_n(0xa5, from));
+                    source.extend(&plain);
+                    let kept = source.clone();
+                    let mut out = std::vec![0x5a; to + 2 * unit + 40];
+                    let phys = source[from..].as_ptr() as u64;
+                    let place = to..to + 2 * unit;
+                    lend(&mut |vectors| {
+                        let piece = Piece::fake_into(phys, &mut out[place.clone()]);
+                        key.encrypt(vectors, piece, unit, number, 1);
+                    });
+                    assert!(source == kept, "{unit} from {from}");
+                    assert!(out[..to].iter().chain(&out[place.end..]).all(|&byte| byte == 0x5a));
+                    let expected = expected.get_or_insert_with(|| out[place.clone()].to_vec());
+                    assert!(out[place.clone()] == *expected, "{unit} from {from} to {to}");
+
+                    lend(&mut |vectors| {
+                        let piece = Piece::in_place(&mut source[from..]);
+                        key.encrypt(vectors, piece, unit, number, 1);
+                    });
+                    assert!(source[from..] == *expected, "{unit} at {from}");
+
+                    let phys = source[from..].as_ptr() as u64;
+                    lend(&mut |vectors| {
+                        let piece = Piece::fake_into(phys, &mut out[place.clone()]);
+                        key.decrypt(vectors, piece, unit, number, 1);
+                        key.decrypt(vectors, Piece::fake_in_place(phys, 2 * unit), unit, number, 1);
+                    });
+                    assert!(out[place] == plain, "{unit} back from {from} to {to}");
+                    assert!(source == kept, "{unit} back at {from}");
+                }
+            }
         }
     }
 }

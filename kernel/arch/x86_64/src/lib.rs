@@ -87,9 +87,9 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use radix_hal::cmdline::CommandLine;
 use radix_hal::{
     Aml, BootParams, Cpu, CpuInfo, CpuLocal, CpuPlace, Devices, Fault, FaultTest, Holding,
-    InterruptController, Ipi, MapPageError, PageEdit, PageTable, PciSegment, Platform, Scanned,
-    Shootdowns, SignalFrame, Smp, StackWord, SyscallRegs, Threads, Timer, UserAccess, UserFault,
-    UserMode,
+    InterruptController, Ipi, MapPageError, PageEdit, PageTable, PciSegment, Piece, Platform,
+    Scanned, Shootdowns, SignalFrame, Smp, StackWord, SyscallRegs, Threads, Timer, UserAccess,
+    UserFault, UserMode,
 };
 
 /// The x86-64 implementation of the HAL traits.
@@ -1402,6 +1402,14 @@ impl UserMode for Arch {
 
     fn read_frames(phys: u64, dst: &mut [u8]) {
         user::read_frames(phys, dst);
+    }
+
+    fn frames_into(phys: u64, to: &mut [u8]) -> Piece<'_> {
+        user::frames_into(phys, to)
+    }
+
+    fn frames_in_place(phys: u64, len: usize) -> Piece<'static> {
+        user::frames_in_place(phys, len)
     }
 
     fn read_frames_in_order(phys: u64, dst: &mut [u8]) {

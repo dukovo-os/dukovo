@@ -78,10 +78,15 @@ pub const BATCH: usize = 32;
 /// again. The first tweak is the number encrypted with `tweak`, and each
 /// next one the last times x in GF(2^128).
 pub fn xts(data: &Aes, tweak: &Aes, number: u64, unit: &mut [u8], encrypt: bool) {
-    let mut t = tweak.encrypt_value(u128::from(number));
+    xts_part(data, tweak.encrypt_value(u128::from(number)), unit, encrypt);
+}
+
+/// [`xts`] of some of a unit's blocks, `part`, whose first tweak is `t`.
+/// Returns the tweak of the block after them.
+pub fn xts_part(data: &Aes, mut t: u128, part: &mut [u8], encrypt: bool) -> u128 {
     let mut blocks = [Block::default(); BATCH];
     let mut tweaks = [0u128; BATCH];
-    for chunk in unit.chunks_mut(16 * BATCH) {
+    for chunk in part.chunks_mut(16 * BATCH) {
         let (words, _) = chunk.as_chunks_mut::<16>();
         for ((word, block), kept) in words.iter().zip(&mut blocks).zip(&mut tweaks) {
             *kept = t;
@@ -98,4 +103,5 @@ pub fn xts(data: &Aes, tweak: &Aes, number: u64, unit: &mut [u8], encrypt: bool)
             *word = (u128::from_le_bytes((*block).into()) ^ kept).to_le_bytes();
         }
     }
+    t
 }
