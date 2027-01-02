@@ -27,6 +27,8 @@ fn system(id: &str, name: &str, program: &str, arguments: &[&str], terminal: boo
         pages: Vec::new(),
         links: None,
         app: None,
+        starts: true,
+        administrator: Vec::new(),
     }
 }
 

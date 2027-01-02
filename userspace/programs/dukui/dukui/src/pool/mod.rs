@@ -21,6 +21,7 @@
 //! program started in. A raise of a job that something more urgent waits
 //! on moves it while it is queued; a job running keeps its class.
 
+pub(crate) mod ask;
 mod cpu;
 mod engine;
 mod keeper;
@@ -36,16 +37,21 @@ use std::cell::Cell;
 use std::future::Future;
 use std::sync::mpsc;
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub(crate) use cpu::{BlockingKind, BlockingRules, CpuRules};
 pub(crate) use engine::{Engine, Job, JobId};
 use keeper::Keeper;
-#[cfg(feature = "testing")]
-pub(crate) use system::thread_cpu;
 pub(crate) use work::{compute, run_loop};
 
 use crate::{Priority, log};
+
+/// How long the calling thread has worked, which other programs don't change,
+/// or the time where the system doesn't tell that.
+pub(crate) fn worked() -> Duration {
+    static START: OnceLock<Instant> = OnceLock::new();
+    system::thread_cpu().unwrap_or_else(|| START.get_or_init(Instant::now).elapsed())
+}
 
 /// A scheduling class, which a pool thread takes once and keeps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

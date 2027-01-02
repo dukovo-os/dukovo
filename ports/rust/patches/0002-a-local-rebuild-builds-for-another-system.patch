@@ -1,0 +1,46 @@
+SPDX-FileCopyrightText: The Rust Project contributors
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+A local rebuild builds for another system
+
+With build.local-rebuild, the compiler Rust's build starts with is of the
+source's own version. Everything for the build machine is then made with it
+at once, but a tool for another system waited for a compiler of stage 1,
+which is the same again, and needs LLVM for the build machine too. The
+compiler of stage 0 builds them now, with the standard library it built for
+that system, which is linked into its folder for that.
+
+diff --git a/src/bootstrap/src/core/build_steps/compile.rs b/src/bootstrap/src/core/build_steps/compile.rs
+--- a/src/bootstrap/src/core/build_steps/compile.rs
++++ b/src/bootstrap/src/core/build_steps/compile.rs
+@@ -801,6 +801,15 @@
+             if stage0_codegen_backends.exists() {
+                 builder.cp_link_r(&stage0_codegen_backends, &sysroot_codegen_backends);
+             }
++        } else if compiler.stage == 0 && builder.local_rebuild && target != compiler.host {
++            // A library for another system, which `Std` built with the stage 0
++            // compiler: nothing that came with the compiler has it.
++            add_to_sysroot(
++                builder,
++                &libdir,
++                &hostdir,
++                &build_stamp::libstd_stamp(builder, compiler, target),
++            );
+         } else if compiler.stage == 0 {
+             let sysroot = builder.out.join(compiler.host.triple).join("stage0-sysroot");
+ 
+diff --git a/src/bootstrap/src/core/build_steps/tool.rs b/src/bootstrap/src/core/build_steps/tool.rs
+--- a/src/bootstrap/src/core/build_steps/tool.rs
++++ b/src/bootstrap/src/core/build_steps/tool.rs
+@@ -372,6 +372,10 @@
+     };
+ 
+     let compiler = if builder.host_target == target {
++        builder.compiler(build_compiler_stage, builder.host_target)
++    } else if builder.local_rebuild {
++        // The stage 0 compiler is of this source: it builds the standard library
++        // for the target, as `Std` does, and so the tools.
+         builder.compiler(build_compiler_stage, builder.host_target)
+     } else {
+         // If we are cross-compiling a stage 1 tool, we cannot do that with a stage 0 compiler,

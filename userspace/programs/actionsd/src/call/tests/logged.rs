@@ -158,7 +158,34 @@ fn a_chain_is_logged_as_the_client_s_only_if_the_app_ran_its_command() {
 }
 
 #[test]
-fn an_app_has_so_many_notes_a_minute_and_one_that_says_there_were_more() {
+fn a_chain_that_two_clients_of_one_name_may_have_begun_is_logged_as_neither_s() {
+    let mut world = World::new("chain-two");
+    let clients = [5, 6].map(|process| {
+        // An hour has the first cards of one of them alone.
+        world.wait(Duration::from_hours(1));
+        world.client_with(program(process), &[&notes()])
+    });
+    let mut link = None;
+    for client in clients {
+        world.call(client, &notes(), "note.show", &note("7"));
+        let link = *link.get_or_insert_with(|| world.app_runs(&notes()));
+        let call = world.app_runs_call(link);
+        world.app_ends(link, call, done());
+    }
+    let noted = Noted {
+        by: NotedBy::Client { name: program(5).name },
+        first: "note.show".into(),
+        action: Some("note.erase".into()),
+        what: Chain::NotScriptable,
+    };
+    world.app_says(link.unwrap(), FromApp::Noted(noted));
+    let log = world.log();
+    let chain = log.iter().find(|record| matches!(record.what, What::Chain { .. })).unwrap();
+    assert_eq!(chain.by, By::App);
+}
+
+#[test]
+fn an_app_has_so_many_notes_a_minute_a_count_of_the_rest_and_one_that_says_there_were_more() {
     let mut world = World::new("noted-most");
     let client = world.person_with(5, &[&notes()]);
     world.call(client, &notes(), "note.show", &note("7"));
@@ -176,11 +203,15 @@ fn an_app_has_so_many_notes_a_minute_and_one_that_says_there_were_more() {
         world.app_says(link, noted());
     }
     let log = world.log();
-    assert_eq!(log.len() - before, 1001);
+    // A chain that was not copied changed nothing, so a hundred are written.
+    assert_eq!(log.len() - before, 101);
     assert!(matches!(log.last().unwrap().what, What::Lost { .. }));
     world.wait(MINUTE);
     world.app_says(link, noted());
-    assert!(matches!(world.log().last().unwrap().what, What::Chain { .. }));
+    let log = world.log();
+    let counts = |record: &Record| matches!(record.what, What::More { calls: 900, ran: 0 });
+    assert_eq!(log.iter().filter(|record| counts(record)).count(), 1, "{:?}", log.last());
+    assert!(matches!(log.last().unwrap().what, What::Chain { .. }));
 }
 
 #[test]

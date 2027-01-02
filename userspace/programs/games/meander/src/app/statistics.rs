@@ -131,8 +131,10 @@ impl Statistics {
         let title = text(self.kind.label()).title();
         let muted = |words: Text| text(words).color(Token::Muted).into_element();
         let tiles = grid_auto(TILE, self.numbers().into_iter().enumerate().map(tile)).spacing(9.0);
-        let table =
-            self.table().map_or_else(|| muted(t!("no-games-yet")), IntoElement::into_element);
+        let table = self.table().map_or_else(
+            || muted(t!("no-games-yet")),
+            |table| table.into_element().accessible_name(t!("statistics-results")),
+        );
         match self.kind {
             Kind::All => {
                 let book = self.book.get();

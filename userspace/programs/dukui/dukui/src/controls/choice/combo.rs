@@ -26,7 +26,7 @@ use dukui_text::{Laid, TextStyle};
 use dukui_tokens::Token;
 
 use super::super::look::{Face, Shown, Touch, control_height, from_start, same_act, two_stops};
-use super::group::joined_face;
+use super::group::{joined_face, paint_divider};
 use super::list::{ROWS, Row, list};
 use super::{Pick, same_picks};
 use crate::access::{self, Action, Role, State};
@@ -72,6 +72,10 @@ impl ElementKind for ComboKind {
 
     fn command(&self) -> Option<&Act> {
         Some(&self.shown)
+    }
+
+    fn values(&self) -> Vec<(Act, Text)> {
+        self.picks.iter().map(|pick| (pick.act.clone(), pick.label.clone())).collect()
     }
 
     fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
@@ -336,15 +340,6 @@ impl ComboWidget {
     fn how_many(&self) -> Text {
         Text::message("dukui-choice-count").arg("count", self.words.len())
     }
-
-    /// The face of the arrow's cell, as a button of a strip beside the
-    /// field.
-    fn face(&self) -> Face {
-        match (self.open.is_some(), self.touch.face()) {
-            (true, _) => Face::Pressed,
-            (false, face) => face,
-        }
-    }
 }
 
 impl AnyWidget for ComboWidget {
@@ -390,36 +385,10 @@ impl AnyWidget for ComboWidget {
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let bounds = cx.bounds();
-        let dim = if self.shown.available { 1.0 } else { 0.6 };
-        painter.opacity(dim, |painter| {
-            let radius = cx.token_size("corner.field");
-            let outline = RoundedRect::new(bounds, radius);
-            let direction = cx.direction();
-            let (top, bottom) = (cx.color(Token::Sunken), cx.color(Token::Background));
-            painter.fill(&outline, two_stops(&bounds, top, bottom));
-            let width = ARROW.min(bounds.width());
-            let cell = Rect::new(
-                Point::new(
-                    from_start(bounds, direction, bounds.width() - width, width),
-                    bounds.top(),
-                ),
-                Size::new(width, bounds.height()),
-            );
-            let at_end = direction == Direction::LeftToRight;
-            painter.clip(&outline, |painter| {
-                joined_face(cx, painter, cell, self.face(), at_end, !at_end);
-            });
-            paint_arrow(cx, painter, cell, self.shown.available && self.touch.hovered);
-            let held = self.open.is_some() || (self.touch.pressed && self.touch.hovered);
-            let border = match (held, self.touch.hovered && self.shown.available) {
-                (true, _) => "button.pressed.border",
-                (false, true) => "button.hover.border",
-                (false, false) => "field.border",
-            };
-            let edge = RoundedRect::new(bounds.inset(0.5), radius);
-            painter.stroke(&edge, cx.color_named(border), &StrokeStyle::new(1.0));
+        let is_open = self.open.is_some();
+        paint_drop_box(cx, painter, is_open, self.touch, self.shown.available, |painter| {
             let Some(laid) = &self.text else { return };
-            let x = from_start(bounds, direction, ACROSS, laid.size().width);
+            let x = from_start(bounds, cx.direction(), ACROSS, laid.size().width);
             let y = bounds.top() + ((bounds.height() - laid.size().height) / 2.0).round();
             let ink = if self.shown.available { Token::Text } else { Token::Muted };
             laid.paint(painter, Point::new(x, y), cx.color(ink), Antialias::Gray);
@@ -527,6 +496,49 @@ impl AnyWidget for ComboWidget {
             _ => node.add_action(Action::Default),
         }
     }
+}
+
+/// Draws the box of a control that opens a list over the window: its ground,
+/// the arrow in a cell at its end, what `words` draws, and its edge. The
+/// box looks pressed while its list is open.
+pub(crate) fn paint_drop_box(
+    cx: &PaintCx<'_>,
+    painter: &mut Painter<'_>,
+    is_open: bool,
+    touch: Touch,
+    is_available: bool,
+    words: impl FnOnce(&mut Painter<'_>),
+) {
+    let bounds = cx.bounds();
+    let dim = if is_available { 1.0 } else { 0.6 };
+    painter.opacity(dim, |painter| {
+        let radius = cx.token_size("corner.field");
+        let outline = RoundedRect::new(bounds, radius);
+        let direction = cx.direction();
+        let (top, bottom) = (cx.color(Token::Sunken), cx.color(Token::Background));
+        painter.fill(&outline, two_stops(&bounds, top, bottom));
+        let width = ARROW.min(bounds.width());
+        let start = from_start(bounds, direction, bounds.width() - width, width);
+        let cell = Rect::new(Point::new(start, bounds.top()), Size::new(width, bounds.height()));
+        let at_end = direction == Direction::LeftToRight;
+        let face = if is_open { Face::Pressed } else { touch.face() };
+        painter.clip(&outline, |painter| {
+            joined_face(cx, painter, cell, face, at_end, !at_end);
+            if !at_end {
+                paint_divider(cx, painter, cell, face, true);
+            }
+        });
+        paint_arrow(cx, painter, cell, is_available && touch.hovered);
+        let held = is_open || (touch.pressed && touch.hovered);
+        let border = match (held, touch.hovered && is_available) {
+            (true, _) => "button.pressed.border",
+            (false, true) => "button.hover.border",
+            (false, false) => "field.border",
+        };
+        let edge = RoundedRect::new(bounds.inset(0.5), radius);
+        painter.stroke(&edge, cx.color_named(border), &StrokeStyle::new(1.0));
+        words(painter);
+    });
 }
 
 /// The arrow that says the box opens: a small triangle in the middle of

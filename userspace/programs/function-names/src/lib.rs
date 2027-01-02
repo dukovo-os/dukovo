@@ -18,6 +18,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod lines;
+
 /// The section of a program that has the names.
 pub const SECTION: &str = ".dukovo.names";
 

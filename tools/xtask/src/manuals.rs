@@ -88,8 +88,9 @@ const OPERANDS: &[(&str, usize, &str)] = &[
 
 /// Adds Dukovo's own manual pages, the index of every page and each
 /// program's completion file to `files`, the boot archive's paths and
-/// files, which hold the ports' pages and every program by now.
-pub fn install(ctx: &Ctx, files: &mut Vec<(String, PathBuf)>) -> Result<()> {
+/// files, which hold the ports' pages and every program by now. Gives the
+/// folder with the ports' pages as HTML, for Help ([`pages_for_help`]).
+pub fn install(ctx: &Ctx, files: &mut Vec<(String, PathBuf)>) -> Result<PathBuf> {
     let own = docs::image_pages(ctx)?;
     let ours: BTreeSet<String> = own.iter().map(|(path, _)| path.clone()).collect();
     if let Some((path, _)) = files.iter().find(|(path, _)| ours.contains(path)) {
@@ -194,7 +195,35 @@ pub fn install(ctx: &Ctx, files: &mut Vec<(String, PathBuf)>) -> Result<()> {
         "Every one of the {} programs has its manual page, and its completion file, with {subcommands} for git's commands ({options} options)",
         programs.len()
     ));
-    Ok(())
+    pages_for_help(
+        ctx,
+        &stage,
+        pages.iter().filter(|page| !ours.contains(&format!("{prefix}{page}"))),
+    )
+}
+
+/// Writes the pages `pages` of `stage`, which are not Dukovo's own, as the
+/// HTML that `help-pack` reads, and gives their folder. Theirs are written in
+/// man(7) or mdoc(7), and mandoc(1) reads both.
+fn pages_for_help<'a>(
+    ctx: &Ctx,
+    stage: &Path,
+    pages: impl Iterator<Item = &'a String>,
+) -> Result<PathBuf> {
+    let folder = ctx.out.join("manuals-html");
+    if folder.exists() {
+        std::fs::remove_dir_all(&folder).context(|| format!("removing {}", folder.display()))?;
+    }
+    process::create_dir(&folder)?;
+    for page in pages.filter(|page| page_section(page).is_some()) {
+        let Some(file) = page.rsplit('/').next() else { continue };
+        let mut cmd = Command::new("mandoc");
+        cmd.args(["-T", "html", "-O", "fragment,man=page:%N(%S)"]).arg(page).current_dir(stage);
+        let html = process::output(ctx, &mut cmd)?.stdout;
+        let to = folder.join(format!("{file}.html"));
+        std::fs::write(&to, html).context(|| format!("writing {}", to.display()))?;
+    }
+    Ok(folder)
 }
 
 /// Refuses `programs`, all that are in [`BIN_DIR`], unless [`COMMANDS`] has the

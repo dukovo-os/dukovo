@@ -44,7 +44,7 @@ use crate::owners;
 use crate::path::{self, Component};
 use crate::writes::Writer;
 use crate::{
-    Access, Error, FsRef, Kind, ListFn, MAX_LINKS, NodeRef, PATH_MAX, Result, Stat, TreeItem,
+    Access, Error, FsRef, Kind, ListFn, MAX_LINKS, Node, NodeRef, PATH_MAX, Result, Stat, TreeItem,
     TreeRange, Wanted, Who, address, mode, want,
 };
 
@@ -251,6 +251,41 @@ impl Mount {
     }
 }
 
+/// What may not be done at a place, and at every place beneath it, for the
+/// way it was reached: through a view's entry, or a capability made so.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Bars(u8);
+
+impl Bars {
+    /// Nothing is written (ADR 0215).
+    pub(crate) const WRITES: Bars = Bars(1);
+    /// No socket is reached by its name (ADR 1482).
+    pub(crate) const SOCKETS: Bars = Bars(2);
+
+    /// [`Bars::WRITES`] if `read_only`.
+    pub(crate) fn read_only(read_only: bool) -> Bars {
+        if read_only { Bars::WRITES } else { Bars::default() }
+    }
+
+    pub(crate) fn has(self, one: Bars) -> bool {
+        self.0 & one.0 != 0
+    }
+}
+
+impl core::ops::BitOr for Bars {
+    type Output = Bars;
+
+    fn bitor(self, other: Bars) -> Bars {
+        Bars(self.0 | other.0)
+    }
+}
+
+impl core::ops::BitOrAssign for Bars {
+    fn bitor_assign(&mut self, other: Bars) {
+        *self = *self | other;
+    }
+}
+
 /// A place in the tree.
 #[derive(Clone)]
 pub struct Location {
@@ -258,9 +293,8 @@ pub struct Location {
     pub mount: MountRef,
     /// The node.
     pub node: NodeRef,
-    /// Whether it was reached through a view's read-only entry, which
-    /// makes it, and every place beneath it, read-only too (ADR 0215).
-    pub(crate) read_only: bool,
+    /// What the way here bars, at every place beneath it too.
+    pub(crate) bars: Bars,
 }
 
 /// Where a walk from a base ended ([`Vfs::reach`]), but for what it
@@ -270,30 +304,51 @@ struct Reached {
     mount: Option<MountRef>,
     node: Option<NodeRef>,
     kind: Option<Kind>,
-    read_only: bool,
+    bars: Bars,
 }
 
 impl From<Location> for Reached {
     fn from(at: Location) -> Reached {
-        Reached { mount: Some(at.mount), node: Some(at.node), kind: None, read_only: at.read_only }
+        Reached { mount: Some(at.mount), node: Some(at.node), kind: None, bars: at.bars }
     }
 }
 
 impl Location {
     /// `node` of `mount`.
     pub fn new(mount: MountRef, node: NodeRef) -> Location {
-        Location { mount, node, read_only: false }
+        Location { mount, node, bars: Bars::default() }
     }
 
-    /// The node `node` beneath it, on its mount: read-only if it is.
+    /// The node `node` beneath it, on its mount, with what it bars.
     pub(crate) fn beneath(&self, node: NodeRef) -> Location {
-        Location { mount: self.mount.clone(), node, read_only: self.read_only }
+        Location { mount: self.mount.clone(), node, bars: self.bars }
+    }
+
+    /// The same place, where no socket is reached by its name, nor at any
+    /// place reached through it (ADR 1482).
+    pub fn without_sockets(&self) -> Location {
+        Location { bars: self.bars | Bars::SOCKETS, ..self.clone() }
+    }
+
+    /// Fails with [`Error::Denied`] if the way here reaches no socket by its
+    /// name.
+    pub fn reaches_sockets(&self) -> Result<()> {
+        if self.bars.has(Bars::SOCKETS) { Err(Error::Denied) } else { Ok(()) }
+    }
+
+    /// Whether `node`, here, would be a way to a socket in `target` that it is
+    /// not here: one, or a directory that may hold some. Neither gets a name
+    /// there.
+    fn keeps_from(&self, target: &Location, node: &dyn Node) -> bool {
+        self.bars.has(Bars::SOCKETS)
+            && !target.bars.has(Bars::SOCKETS)
+            && matches!(node.kind(), Kind::Socket | Kind::Directory)
     }
 
     /// Whether nothing may be written here: its mount is read-only, or it
     /// was reached through a view's read-only entry.
     pub fn read_only(&self) -> bool {
-        self.read_only || self.mount.read_only()
+        self.bars.has(Bars::WRITES) || self.mount.read_only()
     }
 
     /// Whether it is a view's own directory or file, not a place one
@@ -309,11 +364,11 @@ impl Location {
 
     /// The directory under it when it is a view's folder with one (ADR
     /// 0640): the folder shows its status, owner and times, and a change
-    /// of them is the directory's. Read-only if this is.
+    /// of them is the directory's. It bars what this does.
     #[inline]
     pub fn under(&self) -> Option<Location> {
         let below = crate::view::under(&self.mount, &self.node)?;
-        Some(Location { read_only: below.read_only || self.read_only, ..below })
+        Some(Location { bars: below.bars | self.bars, ..below })
     }
 
     /// Whether it is the same place as `other`.
@@ -495,13 +550,13 @@ fn lookup_under(
     base: &Mount,
     here: &NodeRef,
     name: &str,
-    read_only: &mut bool,
+    bars: &mut Bars,
 ) -> Result<NodeRef> {
     let below =
         crate::view::under(mount.as_deref().unwrap_or(base), here).ok_or(Error::NotFound)?;
     may_search(who, &*below.node, None)?;
     let found = below.node.lookup(name)?;
-    *read_only |= below.read_only;
+    *bars |= below.bars;
     *mount = Some(below.mount);
     Ok(found)
 }
@@ -663,8 +718,8 @@ impl Vfs {
 
     /// What is on `node` of `mount`: the root of what is mounted there,
     /// and so on up a stack of mounts; or, on a view's, the place it
-    /// attached there, read-only if attached so, or what is mounted on
-    /// that place since. None if nothing is.
+    /// attached there, with what it was attached to bar, or what is mounted
+    /// on that place since. None if nothing is.
     fn over(&self, mount: &Mount, node: &NodeRef) -> Option<Location> {
         let Some(view) = &mount.view else {
             return self.mounted_root(mount, node);
@@ -674,15 +729,15 @@ impl Vfs {
         }
         let attached = view.attached(address(node))?;
         Some(match self.mounted_root(&attached.mount, &attached.node) {
-            Some(top) => Location { read_only: attached.read_only, ..top },
+            Some(top) => Location { bars: attached.bars, ..top },
             None => attached,
         })
     }
 
-    /// `at`, or what is on it ([`Vfs::over`]), read-only if `at` is.
+    /// `at`, or what is on it ([`Vfs::over`]), with what `at` bars.
     pub(crate) fn cross(&self, at: Location) -> Location {
         match self.over(&at.mount, &at.node) {
-            Some(top) => Location { read_only: top.read_only || at.read_only, ..top },
+            Some(top) => Location { bars: top.bars | at.bars, ..top },
             None => at,
         }
     }
@@ -820,7 +875,7 @@ impl Vfs {
             let at = Location {
                 mount: reached.mount.unwrap_or_else(|| base.mount.clone()),
                 node: reached.node.unwrap_or_else(|| base.node.clone()),
-                read_only: reached.read_only,
+                bars: reached.bars,
             };
             (at, reached.kind)
         })
@@ -871,19 +926,18 @@ impl Vfs {
         // `.` alone is `base` itself, as a descriptor's own directory is
         // to fstat(2): it needs no search of it.
         if path == "." {
-            let reached =
-                Reached { mount: None, node: None, kind: None, read_only: base.read_only };
+            let reached = Reached { mount: None, node: None, kind: None, bars: base.bars };
             return Ok(end(reached));
         }
         // Where the walk is, when it has left `base`: a name moves the
-        // node on, and a mount there the mount too; a view's read-only
-        // entry makes the rest read-only. The node's kind, once a name has
+        // node on, and a mount there the mount too; what a view's entry
+        // bars, it bars for the rest. The node's kind, once a name has
         // moved it, is what the look for a link found, which each step
         // after uses rather than ask the node again.
         let mut mount: Option<MountRef> = None;
         let mut node: Option<NodeRef> = None;
         let mut kind: Option<Kind> = None;
-        let mut read_only = base.read_only;
+        let mut bars = base.bars;
         let mut components = path::components(path);
         while let Some(component) = components.next() {
             let component = component?;
@@ -905,14 +959,8 @@ impl Vfs {
                         // whose names it does not have (ADR 0640): off
                         // the hot path, as only a view's mount has one.
                         Err(Error::NotFound) => {
-                            let found = lookup_under(
-                                who,
-                                &mut mount,
-                                &base.mount,
-                                here,
-                                name,
-                                &mut read_only,
-                            )?;
+                            let found =
+                                lookup_under(who, &mut mount, &base.mount, here, name, &mut bars)?;
                             let kind = found.kind();
                             (found, kind)
                         }
@@ -925,7 +973,7 @@ impl Vfs {
                     }
                     match self.over(mount.as_ref().unwrap_or(&base.mount), &found) {
                         Some(top) => {
-                            read_only |= top.read_only;
+                            bars |= top.bars;
                             mount = Some(top.mount);
                             node = Some(top.node);
                             kind = None;
@@ -946,7 +994,7 @@ impl Vfs {
         {
             return Err(Error::NotDirectory);
         }
-        Ok(end(Reached { mount, node, kind, read_only }))
+        Ok(end(Reached { mount, node, kind, bars }))
     }
 
     /// Where the walk of `path` from `base` ends.
@@ -1165,7 +1213,7 @@ impl Vfs {
             at.node.set_size(0)?;
         }
         let node = opened.unwrap_or(at.node);
-        Ok((Location { mount: at.mount, node, read_only: at.read_only }, kind, writer))
+        Ok((Location { mount: at.mount, node, bars: at.bars }, kind, writer))
     }
 
     /// Makes a symbolic link `path` beneath `base` that points to
@@ -1206,7 +1254,8 @@ impl Vfs {
     /// capability acts for its own; `who` must own the file or may read
     /// and write it, as Linux's `fs.protected_hardlinks` has it, and
     /// `to_who` change the directory the new name goes in. A file reached
-    /// through a place that is read-only gets no other name.
+    /// through a place that is read-only gets no other name, and a socket's
+    /// name none that reaches it where it did not.
     #[allow(clippy::too_many_arguments)]
     pub fn link(
         &self,
@@ -1230,6 +1279,9 @@ impl Vfs {
         // Here it may be of the new name's mount, and a second name would
         // then write what this one only reads (ADR 1214).
         if !MountRef::ptr_eq(&from.mount, &dir.mount) || from.read_only() {
+            return Err(Error::CrossMount);
+        }
+        if from.keeps_from(&dir, &*from.node) {
             return Err(Error::CrossMount);
         }
         may_change(to_who, &dir)?;
@@ -1595,6 +1647,11 @@ impl Vfs {
         // moves with one, as on Linux.
         slash_is_a_directory(from, &*moving)?;
         slash_is_a_directory(to, &*moving)?;
+        // As if the places were mounts of their own, which programs know
+        // from Linux: they copy then (ADR 1482).
+        if source.keeps_from(&target, &*moving) {
+            return Err(Error::CrossMount);
+        }
         if self.mounted_on(&source.mount, &moving).is_some() {
             return Err(Error::InUse);
         }
@@ -1669,7 +1726,9 @@ impl Vfs {
         if from.node.kind() != Kind::Directory {
             return Err(Error::NotDirectory);
         }
-        if from.in_view() {
+        // A mount bars no sockets, which one of a place that does would
+        // reach.
+        if from.in_view() || from.bars.has(Bars::SOCKETS) {
             return Err(Error::NotSupported);
         }
         let read_only = read_only || from.read_only();

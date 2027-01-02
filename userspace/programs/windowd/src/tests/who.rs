@@ -115,12 +115,13 @@ fn an_elevated_program_is_never_given_a_part_of_its_title_bar() {
     let (layout, corner) = framed(SIZE);
     world.shows_frame(&layout, corner, &elevated(true));
     world.shows_own(&layout, corner, 7);
-    // Its menu has no line to let it, nor one to take its picture: the
-    // other lines of a window that never asked.
+    // Its menu has no line to let it, nor any on pictures: the other lines
+    // of a window that never asked.
     world.chord(KEY_LEFTALT, KEY_SPACE);
     world.settle();
     let mut menu = menu_of(&["Restore"], &[], false);
-    menu.retain(|entry| !matches!(entry, Entry::Choice(line) if line.words.contains("picture")));
+    let on_pictures = |words: &str| words.contains("picture") || words.starts_with("Keep out");
+    menu.retain(|entry| !matches!(entry, Entry::Choice(line) if on_pictures(line.words)));
     world.shows_menu(&menu, None, (corner.0, corner.1 + 36));
 }
 
@@ -208,12 +209,14 @@ fn every_program_is_offered_the_same_interfaces_but_for_the_clipboard_s_watch_an
     // Whatever is added here acts on a program's own windows alone, or
     // is listed with who may have it (ADR 0843): nothing a program is
     // offered shows it another program's windows or sends them input.
-    const EVERY: [&str; 35] = [
+    const EVERY: [&str; 37] = [
         "dukovo_accessibility_manager_v1",
         "dukovo_app_actions_v1",
+        "dukovo_capture_v1",
         "dukovo_frame_clock_manager_v1",
         "dukovo_global_shortcuts_v1",
         "dukovo_look_v1",
+        "dukovo_permissions_v1",
         "dukovo_power_v1",
         SCREENS,
         "dukovo_session_manager_v1",

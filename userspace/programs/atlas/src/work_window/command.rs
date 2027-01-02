@@ -21,13 +21,10 @@ pub enum WorkCommand {
     /// The list of jobs changed.
     Jobs,
     /// A second went by while a job ran.
-    Tick(DateTime),
-    /// The keyboard is on the row of this job.
-    Choose(u64),
-    /// An arrow on a row: to the next one, or to the one before.
-    Walk(u64, bool),
-    /// Space on a row.
-    PauseOrGo(u64),
+    Tick,
+    /// An arrow took the keyboard from one row to another: the person reads
+    /// here.
+    Read,
     /// Delete on a row.
     Delete(u64),
     /// The answer to the question before a stop: whether to stop.
@@ -58,12 +55,10 @@ impl WorkCommand {
         !matches!(
             self,
             WorkCommand::Jobs
-                | WorkCommand::Tick(_)
+                | WorkCommand::Tick
                 | WorkCommand::Again(..)
                 | WorkCommand::Left(..)
                 | WorkCommand::Told(_)
-                // The first row gets the keyboard by itself.
-                | WorkCommand::Choose(_)
         )
     }
 }
@@ -73,10 +68,8 @@ impl Commands for WorkCommand {
         match self {
             WorkCommand::Close => "atlas-work.close",
             WorkCommand::Jobs => "atlas-work.jobs",
-            WorkCommand::Tick(_) => "atlas-work.tick",
-            WorkCommand::Choose(_) => "atlas-work.choose",
-            WorkCommand::Walk(..) => "atlas-work.walk",
-            WorkCommand::PauseOrGo(_) => "atlas-work.pause-or-go",
+            WorkCommand::Tick => "atlas-work.tick",
+            WorkCommand::Read => "atlas-work.read",
             WorkCommand::Delete(_) => "atlas-work.delete",
             WorkCommand::Confirm(_) => "atlas-work.confirm",
             WorkCommand::Say(..) => "atlas-work.say",

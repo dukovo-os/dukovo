@@ -24,6 +24,12 @@ desktop at the screen. A program that signed in from outside, over SSH for
 example, is refused until you run `actions remote on` at your desk and say
 yes on the card.
 
+## Stop everything
+
+`actions stop` ends every call of every client at once and closes the cards
+that wait. Copies and moves that a client started pause, and nothing is
+taken of any client, also after a restart, until you type `actions stop off`.
+
 ## What you are asked
 
 Nothing is on until you turn it on. The first time a client asks for
@@ -45,6 +51,42 @@ The card shows who asks. A program you run in a terminal is shown as that
 terminal's, and you are asked again for the next one. An app that is a
 client itself keeps what you allowed until you take it back or it goes 90
 days without using it.
+
+## A box for a client in a terminal
+
+An app runs in a sandbox. A client that you start in a terminal does not: it
+has all of your files and every command. A box gives it the folders you pick
+and nothing else of yours:
+
+```
+actions box --folder ~/Code agent
+```
+
+With no program you get a shell in the box, and `Code:` before each line says
+that you are in it. git, Python, node and the other programs of your bundles
+work there. Your keys, your other files, your desktop and `elevate` do not,
+and there is no internet unless you say `--internet`. The box is called after
+its folder. `actions box Code` starts it again, and `actions box list` and
+`actions box remove Code` do what they say.
+
+What you allow the client is kept for the box, so it does not ask the same
+each day. If you change the box's folders, its program or its internet, it
+asks again.
+
+Two things to know:
+
+- What a program writes in your folders is run by you, if you build or start
+  it later. Look at the changes before you do, and before you use git there,
+  as a repository can name programs that git runs.
+- A question in the box's terminal is the box's, also when it looks like one of
+  the system's. Do not type your password there.
+
+With the internet, a box reaches neither your computer's own services nor
+your home network. Start a server that the client is to use in the box. The
+terminal is one of its own too: Ctrl+C, Ctrl+Z and `fg` work as you know them,
+and a program in the box cannot read or change your clipboard through it.
+
+ADR 1311 says how it is made.
 
 ## Your files
 
@@ -74,11 +116,71 @@ No file is replaced: where a name is taken, the new one gets a number behind it.
 What a client did can be undone in Atlas with Ctrl+Z, as your own work can. The
 line in the menu says whose work it was.
 
+## Your desktop
+
+A client that you let use _The desktop_ can see which windows and apps there
+are, open apps, move and arrange windows, go to another desktop, lock the
+screen, change the volume, brightness, power mode, dark theme and do not
+disturb, and tell you what notifications came. Window titles, desktop names
+and notifications are read only after you say yes, each on a card of its own
+kind. Closing a window, signing out, restarting and shutting down are asked
+about every time, and you still see what is not saved.
+
+**Changed lately** on Home in Settings says which client turned do not disturb,
+the dark theme or the power mode last, and puts it back. The volume and the
+brightness you change back yourself.
+
+A client cannot see your screen. It can ask you for a picture, and says why.
+Choose *Choose what to show…*, and mark a part, a window or a screen as with
+[Print](desktop.md#pictures-of-the-screen). A card then shows you the picture
+as the client would get it: *Send* it, *Choose again…*, or *Don't send*. Nothing
+goes to the client before you press *Send*, and Esc while you mark gives it
+none. A private window, one of the administrator, one in which you are typing a
+password, your notifications and the system's own questions are a plain plate in
+the picture.
+
+No client is shown a private window's title, or a notification with a code to
+sign in or pay with, or one about passwords, permissions or your managers. The
+card says how many notifications were left out.
+
+## Your settings
+
+A client that you let use Settings can find a setting, change it, and show it to
+you on its page. Ask it for "bigger text and a light theme", and one card lists
+both, each with what it is and what it becomes. If you choose *Don't ask again*,
+later changes of how things look come without a card. After 30 changes in a
+minute a card asks all the same, and says that this is why.
+
+You are asked each time, whatever you chose, before a client:
+
+- turns off or weakens an aid that you use, such as larger text, high contrast
+  or the magnifier. You may need it to read the next question
+- changes what the keys of your keyboard do, or turns the touchpad off
+- has files or earlier versions kept for a shorter time
+- has more kept of what you copy and search for
+
+A client asks before it reads which aids you use. It cannot find or change
+which apps start when you sign in, the programs you added, when your screen
+locks, or what the page For developers has. For those it hears that there is no
+such setting.
+
+A client can take back what it changed itself, unless you or somebody else
+changed the setting since.
+
 ## Seeing and taking back
 
 While a client acts, its name shows on the window it acts in and in a
-corner of the screen ([The desktop](desktop.md)). At the prompt of a
-terminal:
+corner of the screen ([The desktop](desktop.md)).
+
+**Settings**, **AI assistants** lists the clients, with what each may do in
+each app, since when and until when, and what it did last. You stop one or all
+there, take an app back or everything, and choose for each app what need not be
+asked again. **Ask about every change, also those I loosened** has every client
+ask each time for as long as it is on. No client can press there: what lets one
+do more counts only when you press it yourself, with a mouse, a touchpad or a
+keyboard of yours.
+
+At the prompt of a terminal:
 
 ```
 $ actions                      what each client may do, and what you refused

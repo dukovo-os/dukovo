@@ -597,6 +597,7 @@ version = "1.0.0-alpha.2"
 dependencies = [
  "blake2",
  "ed25519-compact",
+ "font-index",
  "libc",
  "manifest",
  "miniz_oxide 0.9.1",
@@ -650,6 +651,7 @@ dependencies = [
  "dukui-text",
  "dukui-tokens",
  "encoding_rs",
+ "file-inside",
  "file-work",
  "fixed_decimal",
  "fluent-bundle",
@@ -671,6 +673,7 @@ dependencies = [
  "libc",
  "manifest",
  "notifications",
+ "pulldown-cmark",
  "reading",
  "regex-automata",
  "regex-syntax",
@@ -1837,6 +1840,7 @@ dependencies = [
 name = "launchers"
 version = "1.0.0-alpha.2"
 dependencies = [
+ "libc",
  "manifest",
  "serde_json",
  "settings-file",
@@ -2061,6 +2065,7 @@ dependencies = [
 name = "notifications"
 version = "1.0.0-alpha.2"
 dependencies = [
+ "consent",
  "libc",
  "manifest",
  "serde",
@@ -2942,6 +2947,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 name = "supplies"
 version = "1.0.0-alpha.2"
 dependencies = [
+ "consent",
  "serde",
  "serde_json",
 ]

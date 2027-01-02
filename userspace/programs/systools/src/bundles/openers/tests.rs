@@ -215,6 +215,37 @@ fn links_go_by_their_scheme() {
 }
 
 #[test]
+fn an_app_that_is_installed_takes_no_links_from_another() {
+    let web = |id: &str, n| {
+        let entries = r#"{"launchers": [{"id": "main", "program": "app"}],
+            "opens": [{"schemes": ["https"]}, {"types": ["image/png"], "role": "view"}]}"#;
+        bundle_of(id, key(n), entries)
+    };
+    let (one, two) = (web("org.example.one", 1), web("org.example.two", 2));
+    let none = Choices::default();
+    let https = |bundles: &[Arc<Declared>], mine: &Choices, everyones: &Choices| {
+        opened(bundles, ("https", "a"), At::Desktop, mine, everyones)
+    };
+    let both = [one.clone(), two.clone()];
+    // Neither of two has the links by itself, though one was there first,
+    // which is enough for a kind of files.
+    assert_eq!(https(&both, &none, &none), ["org.example.one/main", "org.example.two/main"]);
+    assert_eq!(on_desktop(&both, "image/png")[0], "org.example.one/main First");
+    // What was chosen has them, by whomever.
+    let choices = chosen(&both, "org.example.two/main", &["https"]);
+    let of_two = ["org.example.two/main Person", "org.example.one/main"];
+    assert_eq!(https(&both, &choices, &none), of_two);
+    assert_eq!(https(&both, &none, &choices)[0], "org.example.two/main Everyone");
+    // Once it is gone, the one that is left does not have them for that.
+    let left = [one];
+    assert_eq!(https(&left, &choices, &none), ["org.example.one/main"]);
+    assert_eq!(https(&left, &none, &choices), ["org.example.one/main"]);
+    assert_eq!(https(&left, &none, &none), ["org.example.one/main First"]);
+    // One with the same ID and another key is not the one that was chosen.
+    assert_eq!(https(&[web("org.example.two", 3)], &choices, &none), ["org.example.two/main"]);
+}
+
+#[test]
 fn nothing_opens_what_acts_though_an_app_declares_it() {
     let bundles = [bundle(
         "org.example.a",
@@ -564,4 +595,91 @@ fn a_bundle_is_told_what_the_list_has_against_it() {
     assert!(has(&wrong, "cannot have the ending .pdf, which the system has"), "{wrong:?}");
     assert!(has(&wrong, "no app opens application/vnd.dukovo.bundle ("), "{wrong:?}");
     assert!(has(&odd, "image/pgn is no type the system knows"), "{odd:?}");
+}
+
+#[test]
+fn a_file_has_the_lines_of_its_kind_and_two_that_are_alike_have_their_apps_names() {
+    let app = |id: &str, name: &str, actions: &str| {
+        bundle_of(
+            id,
+            key(1),
+            &format!(
+                r#"{{"launchers": [{{"id": "main", "program": "app", "name": "{name}"}},
+                    {{"id": "list", "program": "app", "name": "{name} list"}}],
+                    "opens": [{{"types": ["text/markdown"], "role": "edit", "launcher": "main"}}],
+                    "file_actions": [{actions}]}}"#
+            ),
+        )
+    };
+    let count = r#"{"id": "count", "name": "Count words", "types": ["text/*"]}"#;
+    let bundles = [
+        app("org.example.write", "Write", count),
+        app(
+            "org.example.pages",
+            "Pages",
+            r#"{"id": "count", "name": "Count Words", "types": ["text/plain"]},
+               {"id": "print", "name": "Print", "types": ["text/plain", "image/png"],
+                "launcher": "list"}"#,
+        ),
+    ];
+    let all = Apps::new(file_types::system(), &[], &bundles).file_lines(&[]);
+    let of = |kind: &str| {
+        let its = all.iter().find(|of| of.kind == kind).map_or_default(|of| &*of.apps);
+        its.iter().map(|line| (&*line.launcher, &*line.name, line.change)).collect::<Vec<_>>()
+    };
+    let write = "org.example.write/main@file-count";
+    let print = ("org.example.pages/list@file-print", "Print", false);
+    let pages = "org.example.pages/main@file-count";
+    assert_eq!(
+        of("text/plain"),
+        [(pages, "Count Words (Pages)", false), print, (write, "Count words (Write)", false),]
+    );
+    assert_eq!(of("image/png"), [print]);
+    // It is text too, and one that Write opens to change it.
+    assert!(of("text/markdown").contains(&(write, "Count words (Write)", true)));
+    assert_eq!(of("application/zip"), []);
+    assert!(all.iter().all(|of| of.apps.iter().all(|line| line.key.is_some())));
+}
+
+#[test]
+fn a_line_is_called_as_the_person_s_language_has_it() {
+    let app = |id: &str, name: &str, line: &str, words: &str| {
+        let entries = format!(
+            r#"{{"launchers": [{{"id": "main", "program": "app", "name": "{name}"}}],
+                "file_actions": [{{"id": "count", "name": "{line}", "types": ["text/*"]}},
+                    {{"id": "print", "name": "Print", "types": ["text/*"]}}]}},
+                "translations": {{{words}}}"#
+        );
+        bundle_of(id, key(1), &entries)
+    };
+    let write = app(
+        "org.example.write",
+        "Write",
+        "Count words",
+        r#""de": {"name": "Schreiber", "entries": {"file_actions.count": "Zählen"}},
+           "pt": {"entries": {"file_actions.count": "Contar palavras",
+                "file_actions.print": "Imprimir"}},
+           "pt-BR": {"entries": {"file_actions.count": "Contar"}}"#,
+    );
+    let tally = app(
+        "org.example.tally",
+        "Tally",
+        "Tally up",
+        r#""de": {"entries": {"file_actions.count": "zählen", "file_actions.print": "Drucken"}}"#,
+    );
+    let said = |bundles: &[Arc<Declared>], languages: &[&str]| -> Vec<String> {
+        let all = Apps::new(file_types::system(), &[], bundles).file_lines(languages);
+        let plain = all.iter().find(|of| of.kind == "text/plain").unwrap();
+        plain.apps.iter().map(|line| line.name.clone()).collect()
+    };
+    let one = [write.clone()];
+    assert_eq!(said(&one, &["de-AT"]), ["Zählen", "Print"], "the app has the other in English");
+    assert_eq!(said(&one, &["pt-BR"]), ["Contar", "Imprimir"], "the first that has each");
+    for english in [&[][..], &["en-US", "de"], &["fr"]] {
+        assert_eq!(said(&one, english), ["Count words", "Print"], "{english:?}");
+    }
+    // Two are alike by what the person reads.
+    let both = [write, tally];
+    assert_eq!(said(&both, &["de"]), ["zählen (Tally)", "Drucken", "Zählen (Write)", "Print"]);
+    assert_eq!(said(&both, &[]), ["Tally up", "Print (Tally)", "Count words", "Print (Write)"]);
 }

@@ -31,9 +31,14 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     Version 2 adds the subpixel order of each output, for a program
     that draws text for the panel's stripes. A program that binds
     version 1 is sent every event of version 1 and no more.
+    Version 3 adds how long the person wants what goes away by itself
+    to stay, and how the cursor moves through text that reads in both
+    directions.
+    Version 4 adds the keys the person gave to the commands of the
+    app that binds it.
   </description>
 
-  <interface name="dukovo_look_v1" version="2">
+  <interface name="dukovo_look_v1" version="4">
     <description summary="the person's look">
       The global every program of the desktop may bind.
     </description>
@@ -198,7 +203,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
         extensions say the hours of the clock and the first day of the
         week, as in en-US-u-hc-h12-fw-sun, and for private use an order
         of dates in digits that is not the locale's own: x-mdy, x-dmy
-        or x-ymd.
+        or x-ymd, and kib after it, or x-kib alone, where sizes count in
+        steps of 1,024.
       </description>
       <arg name="locale" type="string"/>
     </event>
@@ -235,6 +241,33 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       </description>
       <arg name="output" type="object" interface="wl_output"/>
       <arg name="order" type="uint" enum="subpixel"/>
+    </event>
+    <event name="reading_time" since="3">
+      <description summary="how long the person wants things to stay">
+        The percent of its usual time that what goes away by itself is
+        to stay: 100, or more where the person asked for more time.
+      </description>
+      <arg name="percent" type="uint"/>
+    </event>
+    <event name="cursor_movement" since="3">
+      <description summary="how Left and Right move the text cursor">
+        In text that reads in both directions: 0 the way the arrow
+        points, 1 through the text's order.
+      </description>
+      <arg name="logical" type="uint"/>
+    </event>
+    <event name="app_keys" since="4">
+      <description summary="the person's keys for this app's commands">
+        Sent only to the programs of an app, with the keys of that app's
+        commands and no other's. The file is a memory file as that of the
+        tokens, at most 65536 bytes of UTF-8: a line for each command,
+        its ID and then each of its keys, with a tab before each. A
+        command with no key after it has none. A command that is not
+        listed has the keys it is built with. Each event replaces what
+        was told before.
+      </description>
+      <arg name="file" type="fd"/>
+      <arg name="size" type="uint"/>
     </event>
   </interface>
 </protocol>

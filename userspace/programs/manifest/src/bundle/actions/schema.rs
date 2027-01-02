@@ -219,7 +219,8 @@ impl ValueSchema {
 
     /// Whether an argument of this schema is what only the person can give,
     /// or holds it: nothing a client writes fits `{"not": {}}`.
-    pub(super) fn takes_the_persons(&self) -> bool {
+    #[must_use]
+    pub fn takes_the_persons(&self) -> bool {
         self.holds(|schema| schema.get("not").is_some())
     }
 

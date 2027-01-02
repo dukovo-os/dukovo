@@ -201,6 +201,37 @@ fn what_the_settings_say_of_style_languages_and_units_is_told_and_an_apps_langua
     }
 }
 
+/// The file of its app's keys that `program` was sent, as text.
+fn keys_of(world: &mut World, program: &Program) -> Option<String> {
+    let bytes = world.ask(program, |client| client.look_app_keys().unwrap());
+    bytes.map(|bytes| String::from_utf8(bytes).unwrap())
+}
+
+#[test]
+fn an_app_is_told_the_keys_of_its_own_commands_alone_and_never_the_desktops() {
+    let mut world = World::one_screen();
+    let notes = world.program_as(app("org.example.notes"));
+    let other = world.program_as(app("org.example.other"));
+    let own = world.program();
+    for program in [&notes, &other, &own] {
+        hears(&mut world, program);
+    }
+    let mut settings = Settings::default();
+    let written = serde_json::json!({
+        "org.example.notes": {"notes.new": ["Super+L", "Ctrl+J"], "notes.find": []},
+    });
+    let mut reading = settings_file::Reading::new("test");
+    settings.desktop_keys.lay_apps(&mut reading, "keys.apps", &written);
+    set(&mut world, settings);
+    let told = "notes.find\nnotes.new\tCtrl+J\n";
+    assert_eq!(keys_of(&mut world, &notes).as_deref(), Some(told));
+    assert_eq!(keys_of(&mut world, &other), None);
+    assert_eq!(keys_of(&mut world, &own), None);
+    // What is taken back is told too.
+    set(&mut world, Settings::default());
+    assert_eq!(keys_of(&mut world, &notes).as_deref(), Some(""));
+}
+
 #[test]
 fn a_program_that_lets_go_hears_nothing_more_and_the_others_still_do() {
     let mut world = World::one_screen();

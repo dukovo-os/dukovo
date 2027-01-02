@@ -52,6 +52,15 @@
   "uses": [
     {"interface": null, "socket": "org.example.mail/smtp"}
   ],
+  "adds": {
+    "settings": [],
+    "file_actions": [],
+    "links": [],
+    "start": false,
+    "search": null,
+    "notices": [],
+    "shortcuts": []
+  },
   "catalog": "dukovo",
   "sha256": "abababababababababababababababababababababababababababababababab",
   "download_bytes": 4567,

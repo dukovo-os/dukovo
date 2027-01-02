@@ -18,12 +18,13 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use launchers::{Developed, Launcher, Task};
 use manifest::bundle::Manifest;
 use sysapi::deadline::Deadline;
 use sysapi::poll::{self, PollFd};
+use sysapi::watch::{Changed, Watch};
 
 use super::{
     REQUEST_TIME, Shared, bundle_folder, develop, installed_for, installed_manifest, newer_listed,
@@ -34,21 +35,59 @@ use crate::bundles::protocol::Answer;
 use crate::bundles::registry::{Installed, Place};
 use crate::bundles::{developed, names};
 
-/// The most connections that follow one account's launchers: its window
-/// server and desktop for each of a few sessions.
+/// The most connections that follow one thing for one account: its launchers
+/// for the window server and the desktop of each of a few sessions, and the
+/// apps' pages for a few windows of Settings.
 const FOLLOWERS_OF_ONE_MAX: usize = 8;
 
-/// The most that follow at all, each with a thread of its own: eight
-/// people at the most each may have.
+/// The most that follow one thing at all, each with a thread of its own:
+/// eight people at the most each may have.
 const FOLLOWERS_MAX: usize = 64;
 
 /// How long the first list waits for the folders of the apps in the making,
 /// which a computer elsewhere may hold that does not answer.
 const FOLDERS_WITHIN: Duration = Duration::from_secs(3);
 
-/// A connection that follows the launchers of an account.
+/// What a connection follows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Follows {
+    /// The launchers of the account.
+    Launchers,
+    /// An app's page in Settings.
+    Page,
+    /// What the apps may do, for the page of the permissions.
+    Permissions,
+}
+
+/// How long after what a [`Stirs`] told of the next look at it is, for one
+/// that a program stirs all the time, and how long a look is good for where
+/// nothing can be watched.
+const LOOKS_AGAIN: Duration = Duration::from_secs(1);
+const LOOKS_BLINDLY: Duration = Duration::from_secs(3);
+
+/// The files that a list is made of beside what bundled itself changes: a
+/// watch on their folder, and what they are called in it.
+pub(super) struct Stirs {
+    pub(super) watch: Watch,
+    pub(super) names: Vec<String>,
+}
+
+impl Stirs {
+    /// Whether one of the files is another. What else the folder holds may
+    /// change as it likes.
+    fn stirred(&self) -> bool {
+        let is_its = |changed: &Changed| match changed {
+            Changed::Of(_, Some(name)) => self.names.iter().any(|its| **its == **name),
+            Changed::Of(_, None) | Changed::Written(_) | Changed::Ended(_) | Changed::Any => true,
+        };
+        self.watch.changes().map_or(true, |changes| changes.iter().any(is_its))
+    }
+}
+
+/// A connection that follows something of an account.
 pub(super) struct Follower {
     uid: u32,
+    what: Follows,
     /// Written to have its thread look again.
     wake: UnixStream,
 }
@@ -70,20 +109,22 @@ fn may_ask(asker: u32, uid: u32) -> Result<(), String> {
     }
 }
 
-/// Adds a follower of the launchers of `uid`, within the bounds, and gives
-/// what wakes it.
+/// Adds a follower of `what` of `uid`, within the bounds, and gives what wakes
+/// it.
 fn keep(
     followers: &mut Vec<Arc<Follower>>,
     uid: u32,
+    what: Follows,
 ) -> Result<(Arc<Follower>, UnixStream), String> {
-    let theirs = followers.iter().filter(|f| f.uid == uid).count();
-    if theirs >= FOLLOWERS_OF_ONE_MAX || followers.len() >= FOLLOWERS_MAX {
-        return Err("too many connections follow the launchers: close one first".into());
+    let alike = || followers.iter().filter(|f| f.what == what);
+    let theirs = alike().filter(|f| f.uid == uid).count();
+    if theirs >= FOLLOWERS_OF_ONE_MAX || alike().count() >= FOLLOWERS_MAX {
+        return Err("too many connections follow the same: close one first".into());
     }
     let (wake, woken) = UnixStream::pair().map_err(|e| format!("{e}"))?;
     wake.set_nonblocking(true).map_err(|e| format!("{e}"))?;
     woken.set_nonblocking(true).map_err(|e| format!("{e}"))?;
-    let follower = Arc::new(Follower { uid, wake });
+    let follower = Arc::new(Follower { uid, what, wake });
     followers.push(Arc::clone(&follower));
     Ok((follower, woken))
 }
@@ -101,8 +142,22 @@ pub(super) fn follow(
     stream: &UnixStream,
 ) -> Result<Following, String> {
     may_ask(asker, uid)?;
+    follows(shared, uid, Follows::Launchers, stream)
+}
+
+/// Keeps the connection `stream`, which may follow `what` of `uid`.
+///
+/// # Errors
+///
+/// When too many follow already.
+pub(super) fn follows(
+    shared: &Shared,
+    uid: u32,
+    what: Follows,
+    stream: &UnixStream,
+) -> Result<Following, String> {
     let stream = stream.try_clone().map_err(|e| format!("{e}"))?;
-    let (follower, woken) = keep(&mut followers(shared), uid)?;
+    let (follower, woken) = keep(&mut followers(shared), uid, what)?;
     Ok(Following { follower, woken, stream })
 }
 
@@ -125,6 +180,17 @@ impl Following {
             let _ = send(&self.stream, &list, &[]);
         }
         send_changes(&self.stream, &self.woken, || launchers::write(&collect(shared, uid)));
+        self.ends(shared);
+    }
+
+    /// As [`Following::run`], for what `now` gives, with the files that it is
+    /// made of, or none where these cannot be watched.
+    pub(super) fn run_with(self, shared: &Shared, now: impl FnMut() -> (Vec<u8>, Option<Stirs>)) {
+        send_as_stirred(&self.stream, &self.woken, now);
+        self.ends(shared);
+    }
+
+    fn ends(self, shared: &Shared) {
         followers(shared).retain(|other| !Arc::ptr_eq(other, &self.follower));
     }
 }
@@ -178,6 +244,54 @@ fn send_changes(stream: &UnixStream, woken: &UnixStream, mut list: impl FnMut() 
     }
 }
 
+/// Writes what `now` gives on `stream`, and again after each wake and each
+/// change of its files that finds it different, until the connection is done
+/// with. A program that writes its files all the time has them looked at once
+/// a second.
+fn send_as_stirred(
+    stream: &UnixStream,
+    woken: &UnixStream,
+    mut now: impl FnMut() -> (Vec<u8>, Option<Stirs>),
+) {
+    let mut sent = Vec::new();
+    loop {
+        let looked = Instant::now();
+        let (is, stirs) = now();
+        if is != sent {
+            if send(stream, &is, &[]).is_err() {
+                return;
+            }
+            sent = is;
+        }
+        let within = stirs.is_none().then_some(LOOKS_BLINDLY);
+        loop {
+            // Where nothing is watched, what is waited on twice does no harm.
+            let watched = stirs.as_ref().map_or(woken.as_fd(), |stirs| stirs.watch.as_fd());
+            let mut fds =
+                [stream.as_fd(), woken.as_fd(), watched].map(|fd| PollFd::new(fd, libc::POLLIN));
+            match poll::poll(&mut fds, within) {
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => return,
+            }
+            // A follower has nothing more to say.
+            if fds[0].revents() != 0 {
+                return;
+            }
+            let was_woken = fds[1].revents() != 0;
+            let mut taken = [0u8; 64];
+            while matches!((&*woken).read(&mut taken), Ok(read) if read > 0) {}
+            if was_woken || stirs.is_none() {
+                break;
+            }
+            if stirs.as_ref().is_some_and(Stirs::stirred) {
+                std::thread::sleep(LOOKS_AGAIN.saturating_sub(looked.elapsed()));
+                break;
+            }
+        }
+    }
+}
+
 fn send(stream: &UnixStream, bytes: &[u8], fds: &[BorrowedFd<'_>]) -> io::Result<()> {
     Deadline::new(stream, REQUEST_TIME)?.send_with_fds(bytes, fds)
 }
@@ -188,6 +302,16 @@ pub(super) fn changed(shared: &Shared, place: Place) {
     for follower in followers(shared).iter() {
         if place == Place::Everyone || place == Place::User(follower.uid) {
             // A full pipe holds a wake that is not yet taken, which does.
+            let _ = (&follower.wake).write(&[0]);
+        }
+    }
+}
+
+/// Has each page of the permissions of `uid`'s look again.
+pub(super) fn permissions_changed(shared: &Shared, uid: u32) {
+    for follower in followers(shared).iter() {
+        if follower.uid == uid && follower.what == Follows::Permissions {
+            // As in `changed`.
             let _ = (&follower.wake).write(&[0]);
         }
     }
@@ -250,6 +374,12 @@ fn with_developed(
         let theirs = declared(&one.app, manifest, false);
         all.extend(theirs.map(|l| Launcher { developed: Some(from.clone()), ..l }));
     }
+    let registry = shared.lock();
+    for launcher in &mut all {
+        let bundle = launcher.id.split_once('/').map_or(&*launcher.id, |(bundle, _)| bundle);
+        launcher.maker = registry.maker_for(uid, bundle);
+    }
+    drop(registry);
     all.sort_by(|a, b| a.id.cmp(&b.id));
     all
 }
@@ -295,6 +425,7 @@ fn declared(
         update_waits,
         everyones: app.place == Place::Everyone,
         publisher: publisher.clone(),
+        maker: 0,
         version: app.version.clone(),
         developed: None,
     })
@@ -471,13 +602,60 @@ mod tests {
     fn followers_are_bounded_for_each_account_and_in_all() {
         let mut followers = Vec::new();
         for _ in 0..FOLLOWERS_OF_ONE_MAX {
-            keep(&mut followers, 1000).unwrap();
+            keep(&mut followers, 1000, Follows::Launchers).unwrap();
         }
-        assert!(keep(&mut followers, 1000).is_err());
+        assert!(keep(&mut followers, 1000, Follows::Launchers).is_err());
         for uid in (1001..).take(FOLLOWERS_MAX - FOLLOWERS_OF_ONE_MAX) {
-            keep(&mut followers, uid).unwrap();
+            keep(&mut followers, uid, Follows::Launchers).unwrap();
         }
-        assert!(keep(&mut followers, 5000).is_err());
+        assert!(keep(&mut followers, 5000, Follows::Launchers).is_err());
+        // Who fills the one takes no place of the other.
+        assert!(keep(&mut followers, 1000, Follows::Page).is_ok());
+    }
+
+    #[test]
+    fn a_page_hears_of_its_files_alone_and_of_one_that_changes_all_the_time_once_a_second() {
+        let folder = std::env::temp_dir().join(format!("bundled-stirs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let (stream, reader) = UnixStream::pair().unwrap();
+        let (_wake, woken) = UnixStream::pair().unwrap();
+        woken.set_nonblocking(true).unwrap();
+        let looks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (its, counts) = (folder.clone(), Arc::clone(&looks));
+        let sending = std::thread::spawn(move || {
+            send_as_stirred(&stream, &woken, || {
+                counts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let watch = Watch::new().unwrap();
+                watch.folder_and_written_files(&its).unwrap();
+                let is = std::fs::read(its.join("prefs.toml")).unwrap_or_else(|_| b"none\n".into());
+                (is, Some(Stirs { watch, names: vec!["prefs.toml".into()] }))
+            });
+        });
+        let reader = Quiet::new(reader, Duration::from_secs(30)).unwrap();
+        let mut input = BufReader::new(reader);
+        let mut next = || {
+            let mut line = String::new();
+            io::BufRead::read_line(&mut input, &mut line).unwrap();
+            line
+        };
+        assert_eq!(next(), "none\n");
+        for of_no_page in 0..100 {
+            std::fs::write(folder.join("cache"), format!("{of_no_page}")).unwrap();
+        }
+        let began = Instant::now();
+        for count in 0..100 {
+            std::fs::write(folder.join(".coming"), format!("{count}\n")).unwrap();
+            std::fs::rename(folder.join(".coming"), folder.join("prefs.toml")).unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        while next() != "99\n" {}
+        let most = 3 + usize::try_from(began.elapsed().as_secs()).unwrap();
+        let looks = looks.load(std::sync::atomic::Ordering::SeqCst);
+        assert!((2..=most).contains(&looks), "{looks} looks");
+        drop(input);
+        sending.join().unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

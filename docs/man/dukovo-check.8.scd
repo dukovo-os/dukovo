@@ -305,7 +305,9 @@ when none is.
 # FILES
 
 _/system/state/dukovo-check/last.json_
-	The result of the last run, as described under *RESULT*.
+	The result of the last run, as described under *RESULT*, which
+	Settings shows on its pages Overview and Security check
+	(*settings*(1)).
 
 _/system/settings/spark/services/dukovo-check.toml_
 	The service that runs it each morning, with its *[timer]*
@@ -363,4 +365,5 @@ elevate dukovo-check
 
 *hardware*(8), *firewall*(8), *sshd*(8), *sshd_config*(5), *blocking.toml*(5), *authd*(8),
 *update*(8), *updated*(8), *timed*(8), *service*(8), *snap*(1),
-*metricsd*(8), *alertd*(8), *elevate*(8), *log*(1), *systools*(1)
+*metricsd*(8), *alertd*(8), *elevate*(8), *log*(1), *settings*(1),
+*systools*(1)

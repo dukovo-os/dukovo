@@ -43,7 +43,7 @@
 //! If an answer looks wrong, start with [`Way::can`] for accounts and
 //! [`app_reach`] for apps.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -60,6 +60,7 @@ use crate::bundles::protocol::{Answer, Find, Found, Request};
 use crate::bundles::registry::Place;
 use crate::bundles::run::{self, Given};
 use crate::bundles::{self, names, sheet};
+use crate::proc::PROC;
 use crate::signin;
 use crate::trash::service::Service;
 use crate::util::{self, Fail};
@@ -574,9 +575,17 @@ fn app_reach(
 }
 
 /// What every app of the person's reaches of the file, from what each
-/// one's sandbox has whatever it is given ([`run::ALWAYS`]).
+/// one's sandbox has whatever it is given ([`run::ALWAYS`] and
+/// [`run::fonts`]): nothing in a process's folder, as an app has those of
+/// its own alone (ADR 1481).
 fn every_app_reach(way: &Way, who: &Who) -> Option<(Can, String)> {
-    run::ALWAYS.iter().find_map(|&(folder, write)| {
+    let first = way.path.strip_prefix(PROC).ok().and_then(|below| below.iter().next());
+    if first.and_then(OsStr::to_str).is_some_and(|name| name.parse::<u64>().is_ok()) {
+        return None;
+    }
+    let fonts = run::fonts();
+    let fonts = fonts.iter().map(|folder| (folder.as_str(), false));
+    run::ALWAYS.iter().copied().chain(fonts).find_map(|(folder, write)| {
         let depth = way.depth_of(Path::new(folder))?;
         let can = Can { read: true, write }.and(way.can(who, depth));
         can.any().then(|| (can, format!("{folder}, which every app sees")))

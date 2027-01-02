@@ -56,7 +56,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use radix_sync::{Mutex, MutexGuard};
 
 use crate::mem::{self, KVec};
-use crate::mount::{Location, Mount, MountRef, Vfs, has_changes, is_same};
+use crate::mount::{Bars, Location, Mount, MountRef, Vfs, has_changes, is_same};
 use crate::named::Named;
 use crate::path::{self, Component};
 use crate::tmpfs::Tmpfs;
@@ -114,9 +114,10 @@ impl Attached {
         Attached { at, locked: false, read_only: self.read_only, seq: 0, of: self.of }
     }
 
-    /// The place, read-only if it was attached so.
+    /// The place, read-only if it was attached so, with what the capability
+    /// it was attached by bars.
     fn place(&self) -> Location {
-        Location { read_only: self.read_only || self.at.read_only, ..self.at.clone() }
+        Location { bars: self.at.bars | Bars::read_only(self.read_only), ..self.at.clone() }
     }
 
     fn flags(&self) -> AttachFlags {
@@ -729,7 +730,7 @@ impl<'a> Lists<'a> {
         }
         // Nor does its own flag make a place writable that was read-only
         // where it was attached from: to say it did would be untrue.
-        if newest.at.read_only && !read_only {
+        if newest.at.bars.has(Bars::WRITES) && !read_only {
             return Err(Error::NotPermitted);
         }
         let of = newest.seq;
@@ -775,7 +776,7 @@ impl<'a> Lists<'a> {
     /// with it. A plain bind (not `recursive`) of a view folder is
     /// refused with [`Error::InvalidArgument`] when an attachment beneath
     /// it is locked, as it would show at once what that one hides. All of
-    /// it is read only if `from` was reached so.
+    /// it bars what the way to `from` does.
     fn plan(&self, from: &Location, recursive: bool) -> Result<Plan> {
         if !from.in_view() {
             return Ok(Plan { place: from.clone(), locked: false, below: mem::vec() });
@@ -784,9 +785,9 @@ impl<'a> Lists<'a> {
         let (mut place, locked) = (under.place(), under.locked);
         let owner = self.owner_seq(&from.node)?;
         let mut below = self.newer_than(&from.node, owner)?;
-        place.read_only |= from.read_only;
+        place.bars |= from.bars;
         for replay in &mut below {
-            replay.entry.at.read_only |= from.read_only;
+            replay.entry.at.bars |= from.bars;
         }
         if !recursive && below.iter().any(|replay| replay.entry.locked) {
             return Err(Error::InvalidArgument);
@@ -1378,7 +1379,7 @@ fn copy_once(
     made.attachments.store(attachments, Ordering::Relaxed);
     *made.attached.lock() = attached;
     *made.unders.lock() = unders;
-    Ok(Some(Location { mount, node: copy_root, read_only: root.read_only }))
+    Ok(Some(Location { mount, node: copy_root, bars: root.bars }))
 }
 
 /// A copy of the entries of one of a view's lists.

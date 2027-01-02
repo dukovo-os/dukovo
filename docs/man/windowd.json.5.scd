@@ -83,6 +83,9 @@ SYSTEM FIXES*). It is JSON alone, which has no comments:
   "previews": {
     "hidden": {"org.example.bank": true}
   },
+  "capture": {
+    "kept_out": {"org.example.mail": true}
+  },
   "keyboard": {
     "repeat_delay_ms": 250,
     "repeat_rate": 30,
@@ -167,10 +170,11 @@ by key (ADR 0725).
 
 A change of a screen's *mode*, *use* or *turn* that a file comes to hold
 while the desktop runs is tried: a card on every screen asks whether to
-keep it, and after 15 seconds without *Keep them* the screens go back.
+keep it, and after 15 seconds without *Keep them*, or 45 with *look.time* at
+*longer*, the screens go back.
 *Put them back* and *Esc* do that at once. What goes back is *screens* and
 *layouts*, on the screens and in the person's file, and no other key. A
-further change while the card shows starts the 15 seconds again, and what
+further change while the card shows starts that time again, and what
 goes back is what was before the first. A change of a *scale*, of
 *layouts* or of the main screen is not tried, nor is what the files hold
 when the desktop starts. *Ctrl+Alt+Shift+R* puts the screens back as they
@@ -304,6 +308,18 @@ The desktop writes the person's entries itself, when *Hide contents in
 previews* is chosen in the window's menu (*windowd*(1), *THE WINDOW'S
 MENU*).
 
+# CAPTURE
+
+*capture.kept_out*
+	The applications whose windows are in nothing that an app records or
+	shares (*windowd*(1), *PICTURES OF THE SCREEN*): an object as
+	*previews.hidden* is, with *true* to keep an application's windows out
+	and *false* to show them. As built there is none. A window that hides
+	its contents in previews is kept out whatever is said here.
+
+The desktop writes the person's entries itself, when *Keep out of
+recordings and sharing* is chosen in the window's menu.
+
 # LOOK
 
 How the desktop draws what is its own: the frames of the windows, the
@@ -373,6 +389,18 @@ menus and lists, the notifications and the tips (*windowd*(1),
 	*"reduced"*, every window is in its place at once, how the screen was
 	fades out over that within 100 milliseconds, and the fill changes at
 	once. *"full"* as built.
+
+*look.time*
+	How long what goes away by itself stays, such as a message that
+	closes itself: *usual*, the default, or *longer*, three times as
+	long. Notifications, cards that ask, the levels of the volume and
+	the screen, the numbers of the windows, the small picture of the
+	screen, the trial of a screen's change and apps of *dukui*(7) follow it.
+
+*look.cursor*
+	How Left and Right move the text cursor where text reads in both
+	directions: *visual*, the default, the way the arrow points, or
+	*logical*, through the text's order.
 
 *look.transparency*
 	*"full"*, or *"reduced"*, which has the desktop draw its frames
@@ -804,12 +832,16 @@ it was before it.
 
 # PICTURES OF THE SCREEN
 
-Two keys of the object itself, in no group, say how a picture of the
-screen is saved (*windowd*(1), *PICTURES OF THE SCREEN*):
+Five keys of the object itself, in no group, say how a picture of the
+screen is taken and saved (*windowd*(1), *PICTURES OF THE SCREEN*). The page
+*Screen capture* of Settings has them:
 
 ```
 "picture_folder": "~/pictures/screenshots",
-"picture_pointer": false
+"picture_pointer": false,
+"picture_shadow": false,
+"picture_stays": false,
+"picture_as_last": false
 ```
 
 *picture_folder*
@@ -821,6 +853,21 @@ screen is saved (*windowd*(1), *PICTURES OF THE SCREEN*):
 *picture_pointer*
 	*true* has the pointer in a picture of a screen or a part, as it was
 	when the picture was asked for. As built it is *false*.
+
+*picture_shadow*
+	*true* has a window's shadow in the picture of that window, on a clear
+	ground. As built it is *false*. The bar has both of these too, for one
+	picture and those after it.
+
+*picture_stays*
+	*true* has the frame around a part stay once it is drawn, with its
+	handles, until *Enter* takes it. As built it is *false*: letting go
+	takes the part, and *Alt* held then has the frame stay.
+
+*picture_as_last*
+	*true* has the bar open with what the last picture that was taken from it
+	was of: an area, a window or a screen. As built it is *false*: it opens
+	with an area.
 
 # GLOBAL SHORTCUTS
 
@@ -844,7 +891,13 @@ writes it:
 	proposes it. The key the person chose in place of the proposed one
 	is written the same way, and the app is told of it as the answer.
 	The page *Shortcuts* of *settings*(1) changes a key here or leaves
-	none, and an app that runs is told of that at once.
+	none, and an app that runs is told of that at once. That page and the
+	app's own also allow a key that the app's manifest asks for before the
+	app ever ran (*manifest.json*(5), *shortcuts*). The key stays here when
+	the app is removed, for when it is installed again. An app of another
+	maker that has the ID then, signed with another key, does not get it:
+	what you say of that one stands under the ID with the number of the
+	maker behind it, as _org.example.chat~2_ (*bundled*(8), *FILES*).
 
 A value that is not a string, or that is not a key a shortcut can be
 (one chord with Ctrl, Alt or Super), is said as a mistake (*MISTAKES*)
@@ -884,8 +937,8 @@ settings below.
 	The keys it had before are then a program's. A row of nine keys, as
 	*app* has, is changed by its first, that of the digit 1. *super_menu*
 	can only be turned off. The keys that a person gets out of trouble
-	with cannot be changed: *secure*, *console*, *magnify_off* and
-	*screens_back*.
+	with cannot be changed: *secure*, *console*, *stop_clients*,
+	*magnify_off* and *screens_back*.
 
 *keys.own*
 	A list of at most 64 keys that open an app: *keys*, which is *""* for
@@ -893,6 +946,18 @@ settings below.
 	*launcher* (*launchers*(5)), and the ID of one of its tasks, *task*,
 	if it is to start that. *desktopd*(8) starts it, as a button of the
 	taskbar does. While that does not run the keys do nothing.
+
+*keys.apps*
+	Other keys for what an app can do: an object from the app's bundle
+	ID to an object from a command's ID to the list of at most four keys
+	that reach it, in place of those the app has, or an empty list for
+	none. A key is written as *Ctrl+Shift+K*, or as two chords with a
+	space between them. The window server passes over, and says in its
+	log, a key that the desktop has (the table below with _keys.changed_
+	and _keys.own_ laid over it), one with Super alone among Ctrl, Alt
+	and Super, and one that types. A command none of whose keys can be
+	had keeps the app's. An app is told of its own commands alone
+	(*dukovo-look*(7)).
 
 The IDs, with the keys as built; *desktop*(1) says what each does:
 
@@ -935,13 +1000,14 @@ area              Super+B
 center            Super+N
 notices_close     Super+Shift+N
 card              Super+A
+stop_clients      Super+Shift+Escape
 terminal          Ctrl+Alt+T
 lock              Super+L
 sleep             Sleep
 end               Ctrl+Alt+Backspace
 secure            Ctrl+Alt+Delete
 console           Ctrl+Alt+F1 to Ctrl+Alt+F12
-picture_part      Print
+picture_part      Print or Super+Shift+S
 picture_window    Alt+Print
 picture_screen    Super+Print
 magnify           Super++

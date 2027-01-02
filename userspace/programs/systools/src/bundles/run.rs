@@ -61,6 +61,8 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub(super) use file_work::links::ACTIVATION_TOKEN;
+use file_work::links::{SENT_BY, is_sent};
 use manifest::bundle::permissions::{self, Tier};
 use manifest::bundle::{
     AddOns, Arch, BUNDLE_LINES, Manifest, Need, Request as Asked, RunsWith, Runtime, Wish,
@@ -69,6 +71,7 @@ use manifest::service::Ports;
 
 use super::advice::Developed;
 use super::app_data::{self, Folders, Wanted};
+use super::boxed;
 use super::data_ask::{self, DataAsk, Reach};
 use super::desktop;
 use super::developed::{asks, opened};
@@ -109,7 +112,8 @@ pub const ARCH: Arch = Arch::X86_64;
 /// which a window's pixels are shared in. It has no `/devices/shm`,
 /// where it would find other programs' files by their names. Whether the
 /// machine has a network every app may know, and netd's file of it says no
-/// more (ADR 1174). A place this system lacks is left out.
+/// more (ADR 1174). Of `/processes` it has the folders of its own processes
+/// alone (ADR 1481). A place this system lacks is left out.
 #[cfg_attr(not(target_os = "radix"), allow(dead_code))]
 pub const ALWAYS: &[(&str, bool)] = &[
     ("/system/commands", false),
@@ -128,6 +132,24 @@ pub const ALWAYS: &[(&str, bool)] = &[
     ("/devices/urandom", false),
     ("/devices/memory", true),
 ];
+
+/// The folders that a sandboxed program's view holds for the fonts of other
+/// bundles (ADR 1313), read-only and besides [`ALWAYS`]: bundled's links, and
+/// the folder of fonts that each leads to, with nothing else of its bundle.
+/// None on a computer that has no such bundle.
+#[must_use]
+pub fn fonts() -> Vec<String> {
+    let folders = font_index::folders::of_bundles(Path::new(font_index::folders::BUNDLES));
+    fonts_in(&folders)
+}
+
+fn fonts_in(folders: &[PathBuf]) -> Vec<String> {
+    if folders.is_empty() {
+        return Vec::new();
+    }
+    let folders = folders.iter().filter_map(|folder| folder.to_str());
+    std::iter::once(font_index::folders::BUNDLES).chain(folders).map(String::from).collect()
+}
 
 /// What a bundle that connects out also gets: resolved's folder, which
 /// holds the resolver's settings that `/system/settings/resolv.conf`
@@ -160,17 +182,10 @@ const RUNNER_TMPS: &str = "/app-tmp";
 /// XDG_RUNTIME_DIR.
 const RUNTIME: &str = "runtime";
 
-/// The variable in which a program that starts another gives it the token
-/// its window comes forward by (`xdg-activation-v1`, ADR 1040).
-pub(super) const ACTIVATION_TOKEN: &str = "XDG_ACTIVATION_TOKEN";
-
 /// What the environment of an app says that was started for a call of an AI
 /// client's which takes no window: DukUI opens none until the person asks
 /// for one.
 pub(crate) const STARTED_FOR_CLIENT: &str = "DUKUI_STARTED_FOR=client";
-
-/// The most characters of an activation token that is passed on.
-const TOKEN_MOST: usize = 256;
 
 /// What of a bundle a run starts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -184,8 +199,9 @@ pub enum Choice {
     Launcher {
         /// The launcher's ID.
         id: String,
-        /// The ID of the launcher's task, whose arguments the program gets
-        /// in place of the launcher's.
+        /// The ID of the launcher's task, or another way to start it that the
+        /// manifest adds ([`ways`](manifest::bundle::ways)), whose arguments
+        /// the program gets in place of the launcher's.
         task: Option<String>,
     },
 }
@@ -561,7 +577,11 @@ fn add_ons_folder(found: &Found, uid: u32) -> Result<String, String> {
         bundled::EVERYONE.to_string()
     } else {
         let user = bundled::account(uid)?;
-        format!("{}/{}", user.home.trim_end_matches('/'), bundled::APPLICATIONS)
+        let home = user.home.trim_end_matches('/');
+        // A box reads the person's applications, and keeps its add-ons in
+        // its own home.
+        let within = if boxed::inside().is_some() { ".add-ons" } else { bundled::APPLICATIONS };
+        format!("{home}/{within}")
     };
     let add_ons = format!("{applications}/{}", bundled::ADD_ONS);
     for path in [&applications, &add_ons] {
@@ -604,6 +624,10 @@ fn stamp(path: &str) -> Option<(i64, i64, u64)> {
 
 /// Has bundled link the commands of the person's add-ons anew.
 fn link_add_ons() -> Result<(), String> {
+    // A box has its own, which no session of the person's finds.
+    if boxed::inside().is_some() {
+        return Ok(());
+    }
     let (_stream, mut input) = ask(&Request::AddOns, None)?;
     match answer(&mut input).map_err(|f| f.message)? {
         Answer::Ok(_) => Ok(()),
@@ -779,9 +803,8 @@ pub fn choose(manifest: &Manifest, choice: &Choice) -> Result<Chosen, String> {
             let mut found = found.ok_or_else(|| format!("{id} has no launcher {launcher}"))?;
             let its = match task {
                 Some(task) => {
-                    let of_task = found.tasks.into_iter().find(|t| t.id.0 == *task);
                     let none = || format!("the launcher {launcher} of {id} has no task {task}");
-                    of_task.ok_or_else(none)?.arguments
+                    manifest.arguments_of(&found, task).ok_or_else(none)?
                 }
                 None => std::mem::take(&mut found.arguments),
             };
@@ -949,6 +972,7 @@ pub fn given(
         match step {
             Step::Give(words) => give(&mut given, name, request, &words),
             Step::Without | Step::Ask => given.without.push(name.into()),
+            Step::AtUse => {}
         }
     }
     Ok(given)
@@ -979,6 +1003,10 @@ pub(crate) fn allowed_your_access(found: &Found, said: &[Grant]) -> bool {
 /// Whether a command of `found`'s bundle that runs with your access may:
 /// once the person allowed runs-with-your-access, asked with a warning.
 fn your_access(found: &Found, said: &[Grant]) -> Result<(), String> {
+    // In a box it has what the box has, which the person chose.
+    if boxed::inside().is_some() {
+        return Ok(());
+    }
     let request = your_access_request();
     let grant = said.iter().find(|g| g.permission == YOUR_ACCESS);
     let step = match grants::step(&found.id, YOUR_ACCESS, &request, grant)? {
@@ -1042,9 +1070,15 @@ pub(super) fn passes_on((name, value): &(String, String)) -> bool {
 /// looks like one: the window server alone judges what it is worth.
 pub(super) fn activation_token(caller: &[(String, String)]) -> Option<&str> {
     let (_, token) = caller.iter().find(|(name, _)| name == ACTIVATION_TOKEN)?;
-    let sound = (1..=TOKEN_MOST).contains(&token.len())
-        && token.bytes().all(|byte| byte.is_ascii_graphic());
-    sound.then_some(token)
+    file_work::links::is_token(token).then_some(token)
+}
+
+/// What tells an app by whom its link was sent: the number in `caller` that
+/// docd(8) gave the desktop for it, if it looks like one. docd alone says what
+/// it stands for, and only to the app that the link went to.
+fn sent_by(caller: &[(String, String)]) -> Option<String> {
+    let (_, sent) = caller.iter().find(|(name, _)| name == SENT_BY)?;
+    is_sent(sent).then(|| format!("{SENT_BY}={sent}"))
 }
 
 /// What an app's environment says of its first window: the token in `caller`
@@ -1388,7 +1422,8 @@ fn start(
     let mut caller = caller_environment();
     let mut ended = start_once(found, said, &choice, args, (&caller, hearing))?;
     let again = choice.again();
-    caller.retain(|(name, _)| name != ACTIVATION_TOKEN);
+    // Neither of the two is for more than the first run.
+    caller.retain(|(name, _)| name != ACTIVATION_TOKEN && name != SENT_BY);
     loop {
         match ended {
             Ended::With(code) => return Ok(code),
@@ -1421,8 +1456,10 @@ fn start_once(
 ) -> Result<Ended, Fail> {
     let sealed = open_sealed(found).map_err(fail)?;
     let chosen = chosen(&sealed, choice).map_err(fail)?;
-    let by_authd =
-        chosen.runs_with != RunsWith::YourAccess && started_by_authd(sysapi::process::uid());
+    let in_box = boxed::inside().is_some();
+    let by_authd = !in_box
+        && chosen.runs_with != RunsWith::YourAccess
+        && started_by_authd(sysapi::process::uid());
     if hearing.is_some_and(|hearing| hearing.trace.is_some()) {
         let boxed = by_authd && sealed.manifest.runtime != Runtime::Linux;
         tracing::may(true, boxed).map_err(|why| fail(format!("{}: {why}", found.id)))?;
@@ -1470,17 +1507,16 @@ fn start_chosen(
     let program = open_program(sealed, &chosen.path).map_err(fail)?;
     let path = format!("{}/{}", sealed.path, chosen.path);
     let args = [&chosen.arguments[..], args].concat();
+    // In a box each program is one of the box, which has nothing that the
+    // box does not have.
+    let in_box = boxed::inside().is_some();
+    let your_access_too = in_box || chosen.runs_with == RunsWith::YourAccess;
     if sealed.manifest.runtime == Runtime::Linux {
-        let linux = Linux {
-            found,
-            said,
-            sealed,
-            your_access: chosen.runs_with == RunsWith::YourAccess,
-            program: &chosen.program,
-        };
+        let linux =
+            Linux { found, said, sealed, your_access: your_access_too, program: &chosen.program };
         return linux.run(program, path, chosen.arg0.clone(), args, by).map(Ended::With);
     }
-    if chosen.runs_with == RunsWith::YourAccess {
+    if your_access_too {
         your_access(found, said).map_err(fail)?;
         by.runs(&sealed.manifest);
         // As a program of the system's: with all the caller holds, and so
@@ -1542,6 +1578,7 @@ fn start_chosen(
             env.push(format!("XDG_RUNTIME_DIR=/tmp/{RUNTIME}"));
         }
         env.extend(first_window(&by.caller, by.windowless));
+        env.extend(sent_by(&by.caller));
     }
     env.extend(
         by.developed.filter(|developed| developed.trace.is_next()).map(|_| tracing::setting()),
@@ -1680,6 +1717,9 @@ impl Linux<'_> {
 fn your_jit(found: &Found, manifest: &Manifest, said: &[Grant]) -> Result<Option<bool>, String> {
     const JIT: &str = "memory.jit";
     let Some(request) = manifest.permissions.get(JIT) else { return Ok(None) };
+    if boxed::inside().is_some() {
+        return Ok(Some(request.need == Need::Required));
+    }
     let grant = said.iter().find(|g| g.permission == JIT);
     let step = match grants::step(&found.id, JIT, request, grant)? {
         Step::Ask => grants::answered(&found.id, JIT, request, &ask_person(found, JIT)?)?,
@@ -1744,6 +1784,7 @@ pub(crate) mod sandbox {
     use std::os::fd::{AsRawFd, OwnedFd};
     use std::os::unix::net::UnixStream;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::{self, Receiver, Sender};
     use std::sync::{Arc, Mutex};
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
@@ -1756,10 +1797,12 @@ pub(crate) mod sandbox {
     use super::{ALWAYS, DISCOVERY, Given, NETWORK, Plan, left_of, say_within, stopped_line, tree};
     use crate::bundles::advice::{self, Following, Listening};
     use crate::bundles::handed::{self, Handed};
+    use crate::bundles::own_domain::{self, OwnDomain};
     use crate::bundles::protocol::Answer;
     use crate::bundles::tracing::{self, Tracing};
     use crate::bundles::{desktop, keyring, started};
     use crate::notifyd;
+    use crate::proc::PROC;
     use crate::signin::{self, Spares};
     use crate::sys::{self, SYS};
     use crate::util;
@@ -1807,15 +1850,21 @@ pub(crate) mod sandbox {
         // Read before the spare slots are taken: an empty spare is a free
         // descriptor to the C library, which reading a folder would take.
         let links = links();
+        let fonts = super::fonts();
         let mut documents = files(plan);
         let tracing = Tracing::of(plan)?;
         // A process has one trace.
         let following = if tracing.is_none() { Following::of(plan) } else { None };
+        // A person's app runs in a domain of its own or not at all. It is
+        // kept until all that runs in it has ended.
+        let domain = OwnDomain::make_enclosed("app", plan.run.is_some())?.map(Arc::new);
+        let own = domain.as_deref().map(OwnDomain::slot);
         let spares = Spares::new(7).map_err(|e| format!("no slots: {e}"))?;
         let [base, view, given, scratch, child, network, trace] =
             [0, 1, 2, 3, 4, 5, 6].map(|i| spares.slot(i));
         let slots = Slots { base, view, given, scratch, child, network, trace };
-        let number = build_and_start(plan, &slots, &links, &mut documents, tracing.as_ref())?;
+        let (traced, lists) = (tracing.as_ref(), (&links[..], &fonts[..]));
+        let number = build_and_start(plan, &slots, own, lists, &mut documents, traced)?;
         let trace = spares.into_last();
         // Before the app is followed: what it was refused is said after it.
         if let Some(run) = plan.run {
@@ -1843,7 +1892,7 @@ pub(crate) mod sandbox {
             files.follow(number)
         });
         let id = plan.sealed.manifest.full_id();
-        let followed = Followed::start(watching, number, plan.given.names.clone(), id);
+        let followed = Followed::start(watching, number, plan.given.names.clone(), id, domain);
         let code = wait(number, plan.run.is_some());
         if let Some(run) = plan.run {
             run.ended();
@@ -1891,67 +1940,71 @@ pub(crate) mod sandbox {
     pub(crate) struct Followed {
         ended: Arc<Mutex<bool>>,
         stopping: Arc<AtomicBool>,
-        thread: Option<JoinHandle<()>>,
+        /// The thread that follows bundled, and what hangs up once it ends.
+        thread: Option<(JoinHandle<()>, Receiver<()>)>,
+        domain: Option<Arc<OwnDomain>>,
     }
 
     impl Followed {
         /// Follows `watching`, bundled's connection, for program `number`,
-        /// which was given the permissions `names` of bundle `id`.
+        /// which was given the permissions `names` of bundle `id` and runs in
+        /// the run's own `domain`, if it has one.
         pub(crate) fn start(
             watching: Option<BufReader<UnixStream>>,
             number: u64,
             names: Vec<String>,
             id: String,
+            domain: Option<Arc<OwnDomain>>,
         ) -> Followed {
             let ended = Arc::new(Mutex::new(false));
             let stopping = Arc::new(AtomicBool::new(false));
             let thread = watching.and_then(|input| {
-                let flags = (Arc::clone(&ended), Arc::clone(&stopping));
-                follow(input, number, names, id, flags)
+                let of_run = (Arc::clone(&ended), Arc::clone(&stopping), domain.clone());
+                follow(input, number, names, id, of_run)
             });
-            Followed { ended, stopping, thread }
+            Followed { ended, stopping, thread, domain }
+        }
+
+        /// Whether bundled has the run end.
+        pub(crate) fn stopping(&self) -> bool {
+            self.stopping.load(Ordering::SeqCst)
         }
 
         /// The program was waited for: its number is no longer its. If it
         /// was being stopped, waits until what it started is too, which
         /// may take the rest of `STOP_TIME`, and tells `run` that bundled
-        /// had it end.
+        /// had it end. Else `run` has what the program left running, which
+        /// is followed on.
         pub(crate) fn ended(self, run: Option<&started::Run>) {
             *self.ended.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = true;
-            if self.stopping.load(Ordering::SeqCst)
-                && let Some(thread) = self.thread
-            {
+            let stopping = self.stopping();
+            let Some((thread, followed)) = self.thread else { return };
+            if stopping {
                 let _ = thread.join();
                 if let Some(run) = run {
                     run.ended_by_bundled();
                 }
+            } else if let (Some(run), Some(domain)) = (run, self.domain) {
+                run.leaves(started::Left { followed, goes_on: Box::new(move || domain.is_used()) });
             }
         }
     }
 
     /// Stops program `number` and what it started when bundled says that
     /// a permission it was given (`names`) was taken away, or that its
-    /// version was withdrawn (ADR 0593): SIGTERM, then
-    /// SIGKILL to each that has not ended `STOP_TIME` later. `ended` says
-    /// the program was waited for, after which its number is no longer
-    /// its.
+    /// version was withdrawn (ADR 0593): all that runs in the run's `domain`,
+    /// and without one the program and its descendants. `ended` says the
+    /// program was waited for, after which its number is no longer its.
     fn follow(
         mut input: BufReader<UnixStream>,
         number: u64,
         names: Vec<String>,
         id: String,
-        (ended, stopping): (Arc<Mutex<bool>>, Arc<AtomicBool>),
-    ) -> Option<JoinHandle<()>> {
-        let signal = move |processes: &[u64], signal: i32| {
-            let ended = ended.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            for &process in processes {
-                let Ok(pid) = i32::try_from(process) else { continue };
-                if process != number || !*ended {
-                    let _ = sysapi::process::kill(pid, signal);
-                }
-            }
-        };
+        (ended, stopping, domain): (Arc<Mutex<bool>>, Arc<AtomicBool>, Option<Arc<OwnDomain>>),
+    ) -> Option<(JoinHandle<()>, Receiver<()>)> {
+        let (follows, followed) = mpsc::channel();
         let started = std::thread::Builder::new().name("watch".into()).spawn(move || {
+            let _follows: Sender<()> = follows;
             loop {
                 let line = match Answer::read(&mut input) {
                     Ok(Some(answer)) => match stopped_line(&id, &names, &answer) {
@@ -1967,27 +2020,77 @@ pub(crate) mod sandbox {
                 say_within(SAYS_WITHIN, move || {
                     let _ = std::io::stderr().write_all(line.as_bytes());
                 });
-                // Each one found before any is signalled: one whose parent
-                // ends is no longer found as its child.
-                let mut left = tree(number);
-                signal(&left, libc::SIGTERM);
-                let until = Instant::now() + STOP_TIME;
-                while !left.is_empty() && Instant::now() < until {
-                    std::thread::sleep(LOOK);
-                    // While nobody says which processes there are, they
-                    // are taken to run.
-                    if let Ok(all) = crate::proc::processes() {
-                        left = left_of(&left, &all);
-                    }
+                match domain {
+                    Some(domain) => stop_domain(&domain, number),
+                    None => stop_tree(number, &ended),
                 }
-                signal(&left, libc::SIGKILL);
                 return;
             }
         });
         if started.is_err() {
             eprintln!("bundle: cannot follow what stops the program");
         }
-        started.ok()
+        Some((started.ok()?, followed))
+    }
+
+    /// Stops all that runs in `domain`, program `number` and whatever came
+    /// of it, also what is no longer found as its child: SIGTERM, and what
+    /// has not ended `STOP_TIME` later is killed. So is, at the end, the
+    /// linuxd that serves a Linux program, which is this process's child as
+    /// the program is.
+    fn stop_domain(domain: &OwnDomain, number: u64) {
+        let this = u64::from(std::process::id());
+        let left = || {
+            let all = domain.processes().into_iter().filter_map(|n| crate::proc::process(n).ok());
+            let run = all.filter(|p| p.state != "exited");
+            run.filter(|p| p.number == number || p.parent != this).map(|p| p.number)
+        };
+        for process in left() {
+            if let Ok(pid) = i32::try_from(process) {
+                let _ = sysapi::process::kill(pid, libc::SIGTERM);
+            }
+        }
+        let until = Instant::now() + STOP_TIME;
+        while left().next().is_some() && Instant::now() < until {
+            std::thread::sleep(LOOK);
+        }
+        // Also if none was left: one that started others as they were
+        // looked at may have been missed.
+        domain.stop();
+        // Who waits for this runner to end then finds the app gone.
+        let until = Instant::now() + STOP_TIME;
+        while domain.is_used() && Instant::now() < until {
+            std::thread::sleep(LOOK);
+        }
+    }
+
+    /// Stops program `number` and its descendants: SIGTERM, then SIGKILL to
+    /// each that has not ended `STOP_TIME` later. `ended` is as in
+    /// [`follow`].
+    fn stop_tree(number: u64, ended: &Mutex<bool>) {
+        let signal = |processes: &[u64], signal: i32| {
+            let ended = ended.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            for &process in processes {
+                let Ok(pid) = i32::try_from(process) else { continue };
+                if process != number || !*ended {
+                    let _ = sysapi::process::kill(pid, signal);
+                }
+            }
+        };
+        // Each one found before any is signalled: one whose parent ends is
+        // no longer found as its child.
+        let mut left = tree(number);
+        signal(&left, libc::SIGTERM);
+        let until = Instant::now() + STOP_TIME;
+        while !left.is_empty() && Instant::now() < until {
+            std::thread::sleep(LOOK);
+            // While nobody says which processes there are, they are taken
+            // to run.
+            if let Ok(all) = crate::proc::processes() {
+                left = left_of(&left, &all);
+            }
+        }
+        signal(&left, libc::SIGKILL);
     }
 
     /// The links of the root and of `/system`, by their paths without the
@@ -2013,6 +2116,7 @@ pub(crate) mod sandbox {
     /// the view's own there, so that what is attached in it after shows on
     /// top. It is locked, so that no copy of the view that the program makes
     /// lets go of it and shows what lies beneath (ADR 0639).
+    /// The program reaches no socket in it.
     fn lay(s: &Slots, at: &str, from: &str, under: bool, write: bool) -> Result<(), String> {
         let folder = std::fs::symlink_metadata(from).is_ok_and(|found| found.is_dir());
         let kind = if folder { OpenFlags::DIRECTORY } else { OpenFlags::NONE };
@@ -2022,23 +2126,27 @@ pub(crate) mod sandbox {
         directory::open(&SYS, s.base, opened, flags, rights, s.scratch, 0)
             .map_err(failed(format!("opening {from}")))?;
         let name = at.trim_start_matches('/').as_bytes();
-        let attached = if under {
-            directory::attach_under(&SYS, s.view, name, s.scratch, true)
-        } else {
-            directory::attach(&SYS, s.view, name, s.scratch, true)
-        };
+        let attached = sys::bar_sockets(s.scratch, s.given).and_then(|()| {
+            if under {
+                directory::attach_under(&SYS, s.view, name, s.scratch, true)
+            } else {
+                directory::attach(&SYS, s.view, name, s.scratch, true)
+            }
+        });
         let _ = capability::delete(&SYS, s.scratch);
         attached.map_err(failed(format!("attaching {at}")))
     }
 
-    /// Attaches `folder`, which bundled gave, at `path`, to change with
-    /// `write` and else to read.
+    /// Attaches `folder`, which bundled gave, at `path`: the app's own to
+    /// change, with `write`, and another's to read, whose sockets it does not
+    /// reach.
     fn attach_handed(s: &Slots, path: &str, folder: &OwnedFd, write: bool) -> Result<(), String> {
         let rights = if write { GIVEN } else { READ_ONLY };
         capability::derive(&SYS, sysapi::kernel::slot_of(folder), s.scratch, rights, 0)
             .map_err(failed(path.into()))?;
         let at = path.trim_start_matches('/').as_bytes();
-        let attached = directory::attach(&SYS, s.view, at, s.scratch, false);
+        let barred = if write { Ok(()) } else { sys::bar_sockets(s.scratch, s.given) };
+        let attached = barred.and_then(|()| directory::attach(&SYS, s.view, at, s.scratch, false));
         let _ = capability::delete(&SYS, s.scratch);
         attached.map_err(failed(format!("attaching {path}")))
     }
@@ -2046,7 +2154,8 @@ pub(crate) mod sandbox {
     fn build_and_start(
         plan: &Plan<'_>,
         s: &Slots,
-        links: &[(String, Vec<u8>)],
+        domain: Option<u32>,
+        (links, fonts): (&[(String, Vec<u8>)], &[String]),
         documents: &mut Option<(Handed, OwnedFd)>,
         tracing: Option<&Tracing>,
     ) -> Result<u64, String> {
@@ -2076,8 +2185,17 @@ pub(crate) mod sandbox {
             attached.map_err(failed(format!("attaching {path}")))
         };
         for &(path, write) in ALWAYS {
-            if std::fs::symlink_metadata(path).is_ok() {
-                attach(path, write)?;
+            match domain.filter(|_| path == PROC) {
+                Some(domain) => own_domain::attach_processes(domain, s.view, s.scratch)?,
+                None if std::fs::symlink_metadata(path).is_ok() => attach(path, write)?,
+                None => {}
+            }
+        }
+        // A bundle of fonts may go or change just now, and an app starts
+        // without its fonts as well.
+        for path in fonts {
+            if let Err(why) = attach(path, false) {
+                eprintln!("bundle: starting without some fonts: {why}");
             }
         }
         for path in NETWORK.iter().filter(|_| plan.given.outbound || plan.given.local) {
@@ -2098,7 +2216,7 @@ pub(crate) mod sandbox {
             let under = folder.path == plan.home || !folder.shown.is_empty();
             lay(s, &folder.path, &folder.path, under, folder.write)?;
             for shown in &folder.shown {
-                lay(s, &shown.at, &shown.from, shown.way, shown.way)?;
+                lay(s, &shown.at, &shown.from, shown.how.is_under(), shown.how.is_way())?;
             }
         }
         // A port the person cannot open is not theirs to give.
@@ -2125,9 +2243,10 @@ pub(crate) mod sandbox {
         for (folder, write) in std::iter::once((&plan.data.own, true)).chain(others) {
             match &folder.handed {
                 Some(fd) => attach_handed(s, &folder.path, fd, write)?,
-                // In the home, if that is attached.
-                None if plan.given.home => {}
-                None => attach(&folder.path, write)?,
+                // On top of the home too, whose `app-data` is read alone: its
+                // own with the sockets its programs reach each other by.
+                None if write => attach(&folder.path, write)?,
+                None => lay(s, &folder.path, &folder.path, false, write)?,
             }
         }
         // Its own /tmp, at /tmp.
@@ -2162,8 +2281,7 @@ pub(crate) mod sandbox {
         }
         // The app's first process, by whose number bundled knows it from here
         // on, and docd what files it has.
-        process::create(&SYS, startup::SLOT_PROCESS, ObjectKind::Process, signin::SLOTS, s.child)
-            .map_err(failed("making its process".into()))?;
+        own_domain::make_process(domain, s.child).map_err(failed("making its process".into()))?;
         let number = process::info(&SYS, s.child).map_err(failed("its number".into()))?.number;
         let starting = plan.run.map(|run| run.starting(number)).transpose()?;
         if let Some((files, root)) = documents {
@@ -2280,6 +2398,19 @@ pub(crate) mod sandbox {
         let held = held();
         let end = startup::SLOT_NETWORK + startup::NETWORK_SLOTS;
         let mut to = startup::SLOT_NETWORK;
+        // In a box: the network space it is in.
+        let space = capability::info(&SYS, startup::SLOT_NETWORK);
+        if space.is_ok_and(|info| info.kind == ObjectKind::NetworkSpace) {
+            return process::share(
+                &SYS,
+                child,
+                startup::SLOT_NETWORK,
+                startup::SLOT_NETWORK,
+                Rights::ALL,
+                0,
+            )
+            .map_err(failed("giving it its network".into()));
+        }
         let mut give = |from: u32, first: u32, count: u32, right: Rights| -> Result<(), String> {
             if to >= end {
                 return Err("it asks for more ranges of ports than a program holds".into());
@@ -2338,8 +2469,25 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Instant;
 
+    use file_work::links::TOKEN_MAX;
+
     use super::*;
     use crate::bundles::grants::Said;
+
+    #[test]
+    fn every_apps_view_holds_where_its_heat_and_memory_are_read_and_no_app_may_change_them() {
+        for path in ["/kernel", "/processes"] {
+            assert!(ALWAYS.contains(&(path, false)), "{path}");
+        }
+    }
+
+    #[test]
+    fn an_apps_view_holds_the_folders_of_fonts_and_nothing_else_of_their_bundles() {
+        assert_eq!(fonts_in(&[]), Vec::<String>::new());
+        let folders = ["/applications/fonts/fonts", "/applications/more/share/fonts"];
+        let held = fonts_in(&folders.map(PathBuf::from));
+        assert_eq!(held, ["/applications/.fonts", folders[0], folders[1]]);
+    }
 
     #[test]
     fn a_word_that_is_no_id_is_left_to_bundled_to_turn_into_one() {
@@ -2366,10 +2514,21 @@ mod tests {
             activation_token(&caller).map(String::from)
         };
         assert_eq!(token("a1_B2-c3"), Some("a1_B2-c3".into()));
-        for wrong in ["", "two words", "a\nLD_PRELOAD=x", &"a".repeat(TOKEN_MOST + 1)] {
+        for wrong in ["", "two words", "a\nLD_PRELOAD=x", &"a".repeat(TOKEN_MAX + 1)] {
             assert_eq!(token(wrong), None, "{wrong:?}");
         }
         assert_eq!(activation_token(&[]), None);
+    }
+
+    #[test]
+    fn the_number_of_who_sent_a_link_is_passed_on_and_anything_else_is_not() {
+        let sent = |value: &str| sent_by(&[(SENT_BY.into(), value.into())]);
+        let number = "0123456789abcdef0123456789abcdef";
+        assert_eq!(sent(number), Some(format!("DUKUI_SENT_BY={number}")));
+        for wrong in ["", "person", "0123456789abcdef0123456789abcde\n", &number.repeat(2)] {
+            assert_eq!(sent(wrong), None, "{wrong:?}");
+        }
+        assert_eq!(sent_by(&[]), None);
     }
 
     #[test]

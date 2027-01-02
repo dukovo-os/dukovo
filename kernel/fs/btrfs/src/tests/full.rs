@@ -21,7 +21,7 @@ use super::write::{mkfs_empty, mkfs_sized, writable};
 use super::{FILE, XorShift, scratch};
 use crate::chunk::kind;
 use crate::cow::Writer;
-use crate::fs::BtrfsFs;
+use crate::fs::{BtrfsFs, default_subvolume};
 use crate::make::{self, Options};
 use crate::volume::Volume;
 
@@ -467,4 +467,26 @@ fn a_disk_all_given_to_metadata_takes_data_after_a_balance() {
     fs.balance(&Balance { metadata, data: rest, system: rest }).unwrap();
     put(&file, 0, &noise(1, 16 << 20));
     fs.sync().unwrap();
+}
+
+/// A write asks for room behind data that is written back before its turn
+/// comes: what it then needs is its own room alone, and the disk has it.
+#[test]
+fn a_write_behind_data_just_written_back_finds_its_room() {
+    let disk = &made(&[128 << 20], BALANCE_SINGLE)[0];
+    let fs = mount_rw(disk);
+    let inner = fs.inner();
+    let subvol = default_subvolume(fs.volume()).unwrap();
+    let room = fs.hold_transaction().unwrap().writer.data_room(fs.volume());
+    inner.reserve_data(subvol, room).unwrap();
+    std::thread::scope(|scope| {
+        let held = fs.hold_transaction();
+        let write = scope.spawn(|| inner.reserve_data(subvol, 1 << 20));
+        while inner.reserved() == room {
+            std::thread::yield_now();
+        }
+        inner.release_data(subvol, room);
+        drop(held);
+        assert_eq!(write.join().unwrap(), Ok(()));
+    });
 }

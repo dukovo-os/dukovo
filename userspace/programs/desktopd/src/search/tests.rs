@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use launchers::{Launcher, Task};
 
 use super::*;
-use crate::settings_pages::Page;
+use crate::settings_pages::{Page, Row};
 
 const NOW: u64 = 1_800_000_000;
 
@@ -108,6 +108,8 @@ fn index(apps: &[Launcher]) -> Index {
             pages: Vec::new(),
             links: None,
             app: None,
+            starts: true,
+            administrator: Vec::new(),
         })
         .collect();
     Index::new(&Apps::join(apps, &system, &[], &language), &language)
@@ -311,10 +313,12 @@ fn the_letters_that_matched_are_marked_in_the_name() {
 }
 
 #[test]
-fn one_letter_wrong_missing_or_swapped_counts_from_four_letters_on() {
+fn a_short_word_may_miss_or_swap_a_letter_and_a_longer_one_have_one_wrong() {
     let typed =
         |t: &str, w: &str| near(&t.chars().collect::<Vec<_>>(), &w.chars().collect::<Vec<_>>());
-    assert_eq!(typed("tarm", "terminal"), Some(4));
+    assert_eq!(typed("tarm", "terminal"), None);
+    assert_eq!(typed("lake", "lately"), None);
+    assert_eq!(typed("tarmi", "terminal"), Some(5));
     assert_eq!(typed("trem", "terminal"), Some(4));
     assert_eq!(typed("trmi", "terminal"), Some(5));
     assert_eq!(typed("term", "ter"), None);
@@ -347,6 +351,18 @@ fn what_atlas_does_with_a_folder_is_not_found_without_one() {
     assert_eq!(found("folder"), [""; 0]);
 }
 
+/// How long the slowest of `queries` takes `index`: each the best of several
+/// rounds, so that a busy host does not fail a test.
+fn slowest_of(index: &Index, usage: &Usage, queries: &[&str]) -> Duration {
+    let once = |query: &str| {
+        let start = Instant::now();
+        std::hint::black_box(index.search(query, &[], usage, NOW, '.'));
+        start.elapsed()
+    };
+    let of = |query: &&str| (0..5).map(|_| once(query)).min().unwrap_or_default();
+    queries.iter().map(of).max().unwrap_or_default()
+}
+
 #[test]
 fn a_letter_over_500_launchers_costs_little() {
     let apps: Vec<Launcher> = (0..500)
@@ -360,21 +376,7 @@ fn a_letter_over_500_launchers_costs_little() {
     let index = index(&apps);
     let usage = usage("speed");
     let queries = ["s", "sy", "sys", "syst", "systm", "system mon", "zzzzzz"];
-    // The best of several rounds, so that a busy host does not fail it.
-    let slowest = queries
-        .iter()
-        .map(|query| {
-            (0..5)
-                .map(|_| {
-                    let start = Instant::now();
-                    std::hint::black_box(index.search(query, &[], &usage, NOW, '.'));
-                    start.elapsed()
-                })
-                .min()
-                .unwrap_or_default()
-        })
-        .max()
-        .unwrap_or_default();
+    let slowest = slowest_of(&index, &usage, &queries);
     println!("the slowest letter over 500 launchers: {slowest:?}");
     let most = if cfg!(debug_assertions) { 10 } else { 1 };
     assert!(slowest < Duration::from_millis(most), "{slowest:?}");
@@ -385,9 +387,33 @@ fn pages(of: &[(&str, &str, &str)]) -> Vec<Page> {
         id: id.into(),
         title: title.into(),
         group: "Personalize".into(),
-        words: words.split_whitespace().map(str::to_owned).collect(),
+        words: vec![words.to_owned()],
+        rows: Vec::new(),
     };
     of.iter().map(page).collect()
+}
+
+/// The page `id` with this title, these words, and rows of these titles, each
+/// with its sentences and a number for its ID.
+fn page_with(id: &str, title: &str, words: &str, rows: &[(&str, &[&str])]) -> Page {
+    let row = |(at, (title, words)): (usize, &(&str, &[&str]))| Row {
+        id: format!("{at}"),
+        title: (*title).into(),
+        words: words.iter().map(|&words| words.into()).collect(),
+    };
+    let page = pages(&[(id, title, words)]).remove(0);
+    Page { rows: rows.iter().enumerate().map(row).collect(), ..page }
+}
+
+/// What `index` finds of Settings by `query`, each by its ID, in order.
+fn of_settings(index: &Index, query: &str) -> Vec<String> {
+    let results = index.search(query, &[], &usage("rows"), NOW, '.');
+    let hits = results.best.iter().chain(&results.settings);
+    let ids = hits.filter_map(|hit| match &hit.target {
+        Target::Setting(id) => Some(id.clone()),
+        _ => None,
+    });
+    ids.collect()
 }
 
 /// The index of `apps` and `pages`.
@@ -407,6 +433,103 @@ fn a_page_of_settings_is_found_by_its_title_and_its_words_in_its_own_group() {
     assert_eq!(target(search("edge")), Some(Target::Setting("taskbar".into())));
     // Words that happen to stand in a row are no initials.
     assert_eq!(search("se").best.filter(|hit| matches!(hit.target, Target::Setting(_))), None);
+}
+
+#[test]
+fn what_is_of_settings_comes_by_where_its_words_are_the_pages_first_and_then_from_the_top() {
+    let listed = [
+        page_with("sound", "Loudness", "volume", &[("Every app", &["battery and screen edge"])]),
+        page_with(
+            "taskbar",
+            "Edge of the screen",
+            "",
+            &[
+                ("Zoom", &["the edge of", "a screen"]),
+                ("Screen edge", &["bottom"]),
+                ("Beside", &["screen edge"]),
+                ("Along an edge of a screen", &[]),
+            ],
+        ),
+        page_with("words", "Desk", "edge screen", &[]),
+    ];
+    let index = paged(&[], &listed);
+    let by_name = ["taskbar", "taskbar/1", "taskbar/3"];
+    let in_a_sentence = ["words", "sound/0", "taskbar/2"];
+    // The page Loudness has them on a row, and the first row has them apart.
+    let apart = ["sound", "taskbar/0"];
+    let all = [&by_name[..], &in_a_sentence, &apart].concat();
+    assert_eq!(of_settings(&index, "edge screen"), all);
+    // What is called just that is before what is called that and more.
+    let first = of_settings(&index, "screen edge").swap_remove(0);
+    assert_eq!(first, "taskbar/1");
+    // Words that are on two rows of a page find the page.
+    assert_eq!(of_settings(&index, "zoom bottom"), ["taskbar"]);
+}
+
+#[test]
+fn a_row_needs_a_word_of_three_letters_that_does_not_ask_for_the_app() {
+    let row = ("Settle windows", &["set the quick settings of it"][..]);
+    let index = paged(&[], &[page_with("windows", "Windows", "", &[row])]);
+    let has_row = |query: &str| of_settings(&index, query).contains(&"windows/0".to_owned());
+    for query in ["s", "se", "set", "sett", "setti", "settings", "SETTINGS", "it", "se it of"] {
+        assert!(!has_row(query), "{query}");
+    }
+    for query in ["qui", "sit", "settl", "the settings", "settings quick", "set the"] {
+        assert_eq!(has_row(query), query != "sit", "{query}");
+    }
+    // The page is found by a letter, as it was.
+    assert_eq!(of_settings(&index, "w"), ["windows"]);
+}
+
+#[test]
+fn a_row_ranks_below_an_app_that_matches_as_well_and_is_the_best_where_none_does() {
+    let apps = [launcher(("a/x", "Clock", ""))];
+    let row = |title| page_with("taskbar", "Taskbar", "", &[(title, &[])]);
+    let index = paged(&apps, &[row("Clock")]);
+    let best = |index: &Index, query| {
+        let results = index.search(query, &[], &usage("rows-best"), NOW, '.');
+        key(&results.best.unwrap().target)
+    };
+    assert_eq!(best(&index, "clock"), "a/x");
+    assert_eq!(of_settings(&index, "clock"), ["taskbar/0", "taskbar"]);
+    let index = paged(&apps, &[row("Show seconds")]);
+    assert_eq!(best(&index, "seconds"), "setting:taskbar/0");
+}
+
+/// The list of the system's own Settings.
+fn all_of_settings() -> Vec<Page> {
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../settings/search.json");
+    crate::settings_pages::read(std::path::Path::new(file)).unwrap()
+}
+
+#[test]
+fn a_setting_is_found_by_its_name_in_the_system_s_own_list() {
+    let index = paged(&[], &all_of_settings());
+    for (query, first) in [
+        ("show seconds", "taskbar/taskbar-seconds"),
+        ("battery full", "taskbar/taskbar-battery-percent"),
+        ("night light", "display/night-light"),
+        ("lid", "power/power-lid-close"),
+        ("double click speed", "mouse/pointer-double-click-ms"),
+        ("hidden files", "atlas/hidden"),
+        ("taskbar", "taskbar"),
+        ("wallpaper", "wallpaper"),
+    ] {
+        assert_eq!(of_settings(&index, query).first().map(String::as_str), Some(first), "{query}");
+    }
+    for query in ["s", "se", "settings"] {
+        assert!(of_settings(&index, query).iter().all(|id| !id.contains('/')), "{query}");
+    }
+}
+
+#[test]
+fn a_letter_over_all_of_settings_costs_little() {
+    let index = paged(&[], &all_of_settings());
+    let usage = usage("speed-settings");
+    let slowest = slowest_of(&index, &usage, &["s", "sho", "show", "scren", "show wind", "zzzzzz"]);
+    println!("the slowest letter over Settings: {slowest:?}");
+    let most = if cfg!(debug_assertions) { 10 } else { 1 };
+    assert!(slowest < Duration::from_millis(most), "{slowest:?}");
 }
 
 #[test]

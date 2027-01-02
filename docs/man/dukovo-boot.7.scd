@@ -779,7 +779,8 @@ them to *init*, and the kernel does not read them.
 *--* _arguments_...
 	Pass _arguments_ to the first program, after its path; at most 32
 	are passed. For example *-- /system/tests/hello one two* has Spark
-	start _/system/tests/hello_ with the arguments *one* and *two*.
+	start _/system/tests/hello_ with the arguments *one* and *two*, where
+	the system has the test programs, as under *ob run* (*ob*(1)).
 
 *loglevel*=_level_
 	The lowest level of message shown on the serial port and the screen:

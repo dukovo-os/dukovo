@@ -82,7 +82,10 @@ fn carry(stream: &UnixStream, events: &mut EventLoop, mail: &Mail) -> Result<(),
             let mut from = stream;
             match from.read(&mut bytes) {
                 Ok(0) => return Ok(()),
-                Ok(came) => mail.put(ear.hear(&bytes[..came])?, came),
+                Ok(came) => {
+                    let heard = ear.hear(&bytes[..came])?;
+                    mail.put(&ear, heard, came);
+                }
                 Err(error) => passes(&error)?,
             }
         }

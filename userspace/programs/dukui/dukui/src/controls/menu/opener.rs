@@ -36,11 +36,12 @@ use crate::command::{AnyCommand, Commands, Uses, label_message};
 use crate::controls::form::label_of;
 use crate::controls::look::{
     Emphasis, Face, LookState, Shown, Touch, at_start, button_face, control_height, face_ink,
-    from_start, paint_icon, paint_triangle, same_act, underline,
+    from_start, option_face, option_height, paint_icon, paint_triangle, same_act, underline,
 };
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt};
 use crate::i18n::Translations;
 use crate::render::Painter;
+use crate::style::Outline;
 use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Edge, Event, EventCx, Focus, Handled, KeyPhase,
     LayoutCx, PaintCx, PointerButton, PointerPhase, PopupEvent, Surface, SurfaceKind, UpdateCx,
@@ -687,6 +688,8 @@ impl Clone for MenuArg {
 enum Shape {
     /// Its label and an arrow on a button's face.
     Button,
+    /// Its label and a triangle on an option's face.
+    Option,
     /// The same in a command bar, no wider than it has to be, with this icon
     /// before the label or, when `bare`, in its place, and a face only under
     /// the pointer and while its menu is open.
@@ -704,6 +707,20 @@ pub struct PopupButton<C> {
     /// Where the app's code made it.
     made: MadeAt,
     _commands: PhantomData<fn() -> C>,
+}
+
+impl<C> PopupButton<C> {
+    /// Shows the button as an option of what a button beside it does, round at
+    /// its ends like `toggle(..).as_option()`: one that has more than two
+    /// values, which its menu offers. A split button acts itself and stays
+    /// square.
+    #[must_use]
+    pub fn as_option(mut self) -> PopupButton<C> {
+        if self.split.is_none() {
+            self.shape = Shape::Option;
+        }
+        self
+    }
 }
 
 /// A button of `shape` labeled `label` that opens `menu`.
@@ -781,7 +798,9 @@ impl<C> IntoElement<C> for PopupButton<C> {
         acts.extend(self.split.clone());
         let kind =
             ButtonKind { label: self.label, menu: self.menu, split: self.split, shape: self.shape };
-        with_offers(kind, acts).made(self.made)
+        let is_option = kind.shape == Shape::Option;
+        let element = with_offers(kind, acts).made(self.made);
+        if is_option { element.modified(|m| m.ring = Some(Outline::Capsule)) } else { element }
     }
 }
 
@@ -895,7 +914,12 @@ impl AnyWidget for ButtonWidget {
     }
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
-        let height = control_height(cx.inherited.tokens, cx.control_size());
+        let (tokens, size) = (cx.inherited.tokens, cx.control_size());
+        let (height, style) = if self.kind.shape == Shape::Option {
+            (option_height(tokens, size), TextStyle::caption())
+        } else {
+            (control_height(tokens, size), TextStyle::body())
+        };
         if self.label.is_empty() {
             self.label = cx.env().text(&self.kind.label);
         }
@@ -904,7 +928,7 @@ impl AnyWidget for ButtonWidget {
             self.size = room.fit(Size::new(width, height));
             return self.size;
         }
-        let laid = cx.line(&self.label, &TextStyle::body(), None);
+        let laid = cx.line(&self.label, &style, None);
         let words = laid.size().width;
         let width = match self.kind.shape {
             Shape::InBar { icon, bare } => {
@@ -916,7 +940,10 @@ impl AnyWidget for ButtonWidget {
                     None => 2.0 * BAR_PADDING + words + BAR_ARROW,
                 }
             }
-            _ => (words + 2.0 * PADDING + ARROW).max(cx.token_size("control-size.button-width")),
+            Shape::Option => words + 2.0 * PADDING + BAR_ARROW,
+            Shape::Button | Shape::Dots => {
+                (words + 2.0 * PADDING + ARROW).max(cx.token_size("control-size.button-width"))
+            }
         };
         self.text = Some(laid);
         self.size = room.fit(Size::new(width, height));
@@ -947,7 +974,11 @@ impl AnyWidget for ButtonWidget {
         } else if self.kind.shape != Shape::Button {
             let state =
                 LookState { hovered: self.touch.hovered, selected: open, ..LookState::default() };
-            cx.item(painter, state, bounds);
+            if self.kind.shape == Shape::Option {
+                option_face(cx, painter, bounds, state);
+            } else {
+                cx.item(painter, state, bounds);
+            }
             if available {
                 inks = [cx.item_ink(state); 2];
             }
@@ -963,11 +994,13 @@ impl AnyWidget for ButtonWidget {
             }
             return;
         }
-        let in_bar = matches!(self.kind.shape, Shape::InBar { .. });
         // Where the label starts, and how far the arrow's middle is from the
         // end.
-        let (mut start, arrow_from_end) =
-            if in_bar { (BAR_PADDING, BAR_PADDING + 3.5) } else { (PADDING, edge / 2.0) };
+        let (mut start, arrow_from_end) = match self.kind.shape {
+            Shape::InBar { .. } => (BAR_PADDING, BAR_PADDING + 3.5),
+            Shape::Option => (PADDING, PADDING + 3.5),
+            Shape::Button | Shape::Dots => (PADDING, edge / 2.0),
+        };
         if let Some(icon) = self.icon {
             paint_icon(cx, painter, icon, at_start(bounds, direction, start, self.icon_side));
             start += self.icon_side + ICON_GAP;
@@ -981,7 +1014,7 @@ impl AnyWidget for ButtonWidget {
         }
         let middle = from_start(bounds, direction, bounds.width() - arrow_from_end, 0.0);
         let middle = Point::new(middle, bounds.center().y);
-        if in_bar {
+        if self.kind.shape != Shape::Button {
             return paint_triangle(painter, middle, false, inks[1]);
         }
         let mut chevron = Path::new();

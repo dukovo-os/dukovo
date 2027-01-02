@@ -116,6 +116,32 @@ impl Edge {
     }
 }
 
+/// How far a popup's pixels reach past its size on each side, in points:
+/// the room its shadow falls in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Around {
+    /// Past its left edge.
+    pub left: u32,
+    /// Past its top edge.
+    pub top: u32,
+    /// Past its right edge.
+    pub right: u32,
+    /// Past its bottom edge.
+    pub bottom: u32,
+}
+
+impl Around {
+    /// `size` with this room around it: the size of the popup's frames, in
+    /// points.
+    #[must_use]
+    pub fn of(self, size: Size) -> Size {
+        Size {
+            width: size.width.saturating_add(self.left).saturating_add(self.right),
+            height: size.height.saturating_add(self.top).saturating_add(self.bottom),
+        }
+    }
+}
+
 /// Where a popup is to go against its parent, as `xdg_positioner` says
 /// it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -140,6 +166,11 @@ pub struct Placement {
     pub flip: bool,
     /// Whether it may slide along the screen's edge to stay on it.
     pub slide: bool,
+    /// How far its frames are larger than `size`. The window server places
+    /// the popup by `size` alone, so what is around it may leave the screen,
+    /// and gives the pointer there to what is behind. Every point of the
+    /// popup's, such as the pointer's, is told from the corner of `size`.
+    pub around: Around,
 }
 
 impl Placement {
@@ -252,6 +283,7 @@ mod tests {
             offset: (0, 0),
             flip: true,
             slide: true,
+            around: Around::default(),
         }
     }
 

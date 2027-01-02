@@ -88,6 +88,7 @@ mod secure_boot;
 mod secure_boot_cloud;
 mod secure_boot_objects;
 mod security;
+mod shared_dukui;
 mod shellbench;
 mod signoff;
 mod site;
@@ -319,10 +320,10 @@ newer than the build, so that Cargo builds again just what the change
 reaches. If `adopt` fails, the restored build must not be used."
         }
         "ports" => {
-            "Usage: ./ob ports [--rebuild <name>]... [--no-python-apps]
+            "Usage: ./ob ports [--rebuild <name>]... [--no-python-apps] [--compilers]
        ./ob ports outdated [--tsv]
        ./ob ports audit
-       ./ob ports stamps [--no-python-apps]
+       ./ob ports stamps [--no-python-apps] [--compilers]
 
 Builds the ports in ports/, each after those it needs: the C library
 (mlibc), the C++ headers it is built with, and programs from elsewhere.
@@ -346,6 +347,10 @@ other ports (ADRs 0934, 0936 and 1141): `./ob ports` builds the other
 ports, then the wheels, each only when what it is built from changed, then
 these. No other command that builds the ports builds these.
 
+A port whose recipe says `compiler = true` is one of the compilers that run
+on Dukovo, which take hours to build: only `./ob ports --compilers` builds
+them, with the other ports (ADR 1442).
+
 `outdated` lists the ports whose upstream has released a newer version than
 the tag the recipe pins: a port pinned to a git tag is asked in its own
 repository, and a port pinned by a release archive in the repository its
@@ -360,7 +365,8 @@ cache of the built ports by them.
   --rebuild <name>   Build this port even if nothing changed; repeat for more
   --no-python-apps   Leave out the ports of Python applications and the ports
                      that need one: build, fetch and print the stamps of
-                     the others only"
+                     the others only
+  --compilers        Take the compilers that run on Dukovo too"
         }
         "image" => {
             "Usage: ./ob image [--iso | --installed | --cloud | --lab [--lab-key <file>] [--lab-password <file>]]
@@ -1136,6 +1142,7 @@ resolve)."
                          [--preview | --expect <digest>]
        ./ob release record <version>
        ./ob release images <version> [--serial <number>] [--expect <list SHA-256>]
+                           [--unsigned]
        ./ob release publish <version> [--notes-from main]
        ./ob release notes <version>
        ./ob release key yubikey [--serial <number>]
@@ -1156,13 +1163,14 @@ resolve)."
 
 A release is made in Dukovo Ops' release card, which runs these commands in
 order (ADR 0783), or by hand with them. `status` says where the release of the
-version main builds is: the checkout, the three gates on its commit read with
+version main builds is, or the release branch that the checkout is on (ADR
+1484): the checkout, the three gates on its commit read with
 gh, this PC's build beside CI's, what is signed and made in out/, the version
 updates.dukovo.org serves on beta, and the release's tag and GitHub page. Its
 last line is what moves the release on, and the command that does; with
 --json it prints all of it as one line of JSON, the format Ops reads. It
 writes nothing but CI's lists of the commit, which it downloads once the
-reproducible run passed. `start` pulls main, refuses unless it builds
+reproducible run passed. `start` pulls that branch, refuses unless it builds
 <version>, has its notes in releases/notes/<version>.md and this PC can build
 it, starts each gate that has not run on the commit, and waits until GitHub
 shows a run of each. `rerun` runs the failed jobs of each gate that failed
@@ -1180,7 +1188,10 @@ fixed root, releases/metadata/1.root.json once the key ceremony has signed it
 and releases/stand-in-root.json until then, and not this machine's, which
 would make the tree differ from every other machine's. The tree stays in
 out/release-build-tree. SOURCE_DATE_EPOCH is the commit's time unless it is
-set, and the build takes as long as `./ob build`.
+set, and the build takes as long as `./ob build`. On a system that is not
+Ubuntu 24.04 or made from it, as CI's are, it runs in the pinned container, as
+the builds of `sign`, `images` and `verify-build` do (ADR 1484), and <dir> is
+in the checkout.
 
 `sign` signs this commit's release on a YubiKey (ADRs 0457 and 0778), as
 releases/README.md walks through. It refuses unless the checkout has nothing
@@ -1214,7 +1225,8 @@ signs it on a YubiKey (SHA256SUMS.yubikey-SERIAL.sig, which `openssl dgst
 signature to the Rekor log, as `sign` does; `record` sends both. All of it is
 left in out/release-images/<version>. With --expect, the release built must
 be the one whose list has that SHA-256, the one reviewed and signed, and the
-checksums are signed without the version typed.
+checksums are signed without the version typed. With --unsigned, it makes the
+images and stops before the checksums.
 
 `publish` puts the release on GitHub: it checks the images as a tester does,
 with openssl and sha256sum, sends a signature the Rekor log has not answered
@@ -1521,14 +1533,14 @@ impl Args {
     }
 }
 
-/// `./ob ports` and `./ob ports stamps`: whether `--no-python-apps` leaves
-/// out the ports of Python applications, whose wheels `./ob wheels` builds
-/// after the other ports (ADR 0936).
-fn python_apps(args: &mut Args) -> ports::PythonApps {
-    if args.flag("--no-python-apps") {
-        ports::PythonApps::LeftOut
-    } else {
-        ports::PythonApps::Built
+/// `./ob ports` and `./ob ports stamps`: the ports they take. The Python
+/// applications', whose wheels `./ob wheels` builds after the other ports
+/// (ADR 0936), are taken without `--no-python-apps`, and the compilers that
+/// run on Dukovo, which take hours to build (ADR 1442), with `--compilers`.
+fn port_set(args: &mut Args) -> ports::PortSet {
+    ports::PortSet {
+        python_apps: !args.flag("--no-python-apps"),
+        compilers: args.flag("--compilers"),
     }
 }
 
@@ -1610,10 +1622,10 @@ fn dispatch(argv: Vec<String>) -> Result<()> {
                     return upstream::audit(&ctx);
                 }
                 Some("stamps") => {
-                    let apps = python_apps(&mut args);
+                    let set = port_set(&mut args);
                     args.finish()?;
                     userspace::install_headers(&ctx)?;
-                    return ports::print_stamps(&ctx, apps);
+                    return ports::print_stamps(&ctx, set);
                 }
                 Some(other) => bail!("`./ob ports` has no `{other}`; see `./ob help ports`"),
                 None => {}
@@ -1622,12 +1634,13 @@ fn dispatch(argv: Vec<String>) -> Result<()> {
             while let Some(name) = args.value("--rebuild")? {
                 rebuild.push(name);
             }
-            let apps = python_apps(&mut args);
+            let set = port_set(&mut args);
             args.finish()?;
             userspace::install_headers(&ctx)?;
-            match apps {
-                ports::PythonApps::Built => ports::build_and_pack_with_wheels(&ctx, &rebuild),
-                ports::PythonApps::LeftOut => ports::build_and_pack(&ctx, &rebuild, apps),
+            if set.python_apps {
+                ports::build_and_pack_with_wheels(&ctx, &rebuild, set.compilers)
+            } else {
+                ports::build_and_pack(&ctx, &rebuild, set)
             }
             .map(|_| ())
         }
@@ -1666,6 +1679,7 @@ fn dispatch(argv: Vec<String>) -> Result<()> {
                 cmdline: args.value("--cmdline")?,
                 microcode: args.value("--microcode")?,
                 disk_check: args.value("--disk-check")?,
+                tests: false,
                 account: None,
                 lab: None,
                 release: None,

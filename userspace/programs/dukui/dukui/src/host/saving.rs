@@ -256,6 +256,7 @@ impl<P: Platform> AppHost<P> {
         let now = self.app.runtime.now();
         self.app.runtime.load_emoji();
         let store = self.app.runtime.store();
+        self.app.shared.used_colors.load(store);
         let data = store.folder().to_path_buf();
         let places = store.disk(&format!("{OWN}/{PLACES}"));
         self.saving.places = load(&places);
@@ -293,6 +294,7 @@ impl<P: Platform> AppHost<P> {
     pub(super) fn keep_files(&mut self) {
         self.app.runtime.load_emoji();
         let store = self.app.runtime.store();
+        self.app.shared.used_colors.load(store);
         let places = store.disk(&format!("{OWN}/{PLACES}"));
         let windows = store.disk(&format!("{OWN}/{WINDOWS}"));
         self.saving.places = load(&places);

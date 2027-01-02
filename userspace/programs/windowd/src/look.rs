@@ -26,9 +26,6 @@ use window_frame::theme::{self, Chosen, Scheme, Size, Source};
 
 use crate::settings::{BUILT_IN, Looks};
 
-/// Where the desktop's fonts are.
-const FONTS: &str = "/system/resources/fonts";
-
 /// Where the system's themes are.
 const SYSTEM_THEMES: &str = "/system/resources/themes";
 
@@ -41,16 +38,25 @@ const SYSTEM_POINTERS: &str = "/system/resources/pointers";
 /// Where a person's own sets of pointers are, below their home folder.
 const PERSONAL_POINTERS: &str = ".config/windowd/pointers";
 
+/// The file [`Places::fonts_tried`] names, below the person's home folder.
+/// It is in the folder of windowd's that an app with all of the person's files
+/// only reads, so no app takes the letters of a script away.
+const FONTS_TRIED: &str = ".local/state/windowd/fonts-tried";
+
 /// Where themes, pointers and fonts are read from.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Places {
     /// The folders a theme's file is looked for in, in their order.
     pub themes: Vec<PathBuf>,
     /// The folders a set of pointers' folder is looked for in, in
     /// their order.
     pub pointers: Vec<PathBuf>,
-    /// The folder of the fonts.
-    pub fonts: PathBuf,
+    /// The folders of the fonts, in the order they are taken: the
+    /// image's, then those of bundles.
+    pub fonts: Vec<PathBuf>,
+    /// The file that says whether windowd lived through drawing with those of
+    /// bundles ([`window_frame::letters::tried`]), if one is kept.
+    pub fonts_tried: Option<PathBuf>,
 }
 
 impl Places {
@@ -65,7 +71,8 @@ impl Places {
         Places {
             themes: within(PERSONAL_THEMES, SYSTEM_THEMES),
             pointers: within(PERSONAL_POINTERS, SYSTEM_POINTERS),
-            fonts: FONTS.into(),
+            fonts: font_index::folders::folders(),
+            fonts_tried: home.as_ref().map(|home| Path::new(home).join(FONTS_TRIED)),
         }
     }
 }
@@ -192,7 +199,10 @@ impl Dress {
             Rc::clone(&self.letters)
         } else {
             match Fonts::load(&places.fonts, &named) {
-                Ok(fonts) => Rc::new(fonts) as Rc<dyn Letters>,
+                Ok(fonts) => match &places.fonts_tried {
+                    Some(file) => Rc::new(fonts.minding(file, &places.fonts)) as Rc<dyn Letters>,
+                    None => Rc::new(fonts),
+                },
                 Err(why) => {
                     wrong.push(format!("{why}; words are written in the consoles' letters"));
                     Rc::new(Fixed::new())
@@ -224,7 +234,8 @@ mod tests {
         let places = Places {
             themes: vec![dir.join("mine"), dir.join("system")],
             pointers: Vec::new(),
-            fonts: dir.join("fonts"),
+            fonts: vec![dir.join("fonts")],
+            fonts_tried: None,
         };
         (dir, places)
     }

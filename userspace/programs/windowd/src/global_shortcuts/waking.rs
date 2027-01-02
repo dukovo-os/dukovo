@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The apps that are being started for a shortcut whose key the person
-//! pressed while they did not run (ADR 1087): each is sent the press once
-//! it has proposed the command again.
+//! pressed while they did not run (ADR 1087), or for a button of theirs in
+//! Settings (ADR 1273). Each is sent the press of a key once it has proposed
+//! the command again, and a button's command as soon as it hears.
 
 /// How long after the press an app may still be sent it, in nanoseconds.
 /// One that takes longer would act on a press the person has forgotten.
@@ -15,6 +16,8 @@ struct Woken {
     bundle: String,
     /// The commands whose keys were pressed, in their order.
     commands: Vec<String>,
+    /// The commands of the buttons that were pressed, in their order.
+    runs: Vec<String>,
     /// The number of the request to start it, once it is made.
     serial: Option<u32>,
     /// Until when it is waited for.
@@ -29,18 +32,27 @@ impl Waking {
     /// The key of `command` of the app of `bundle`, which does not run, was
     /// pressed at `now_ns`.
     pub fn wake(&mut self, bundle: &str, command: &str, now_ns: u64) {
-        let until = now_ns.saturating_add(WAKES_MOST_NS);
+        add(&mut self.woken(bundle, now_ns).commands, command);
+    }
+
+    /// The button of `command` of the app of `bundle`, which does not run,
+    /// was pressed at `now_ns`.
+    pub fn wake_to_run(&mut self, bundle: &str, command: &str, now_ns: u64) {
+        add(&mut self.woken(bundle, now_ns).runs, command);
+    }
+
+    /// The app of `bundle`, which is being started from `now_ns` on if it is
+    /// not already.
+    fn woken(&mut self, bundle: &str, now_ns: u64) -> &mut Woken {
         self.0.retain(|woken| now_ns < woken.until);
-        let command = command.to_owned();
-        match self.0.iter_mut().find(|woken| woken.bundle == bundle) {
-            // Pressed again while it starts, it is one press.
-            Some(woken) if woken.commands.contains(&command) => {}
-            Some(woken) => woken.commands.push(command),
-            None => {
-                let (bundle, commands) = (bundle.to_owned(), vec![command]);
-                self.0.push(Woken { bundle, commands, serial: None, until });
-            }
-        }
+        let at = self.0.iter().position(|woken| woken.bundle == bundle).unwrap_or_else(|| {
+            let until = now_ns.saturating_add(WAKES_MOST_NS);
+            let (commands, runs) = (Vec::new(), Vec::new());
+            let bundle = bundle.to_owned();
+            self.0.push(Woken { bundle, commands, runs, serial: None, until });
+            self.0.len() - 1
+        });
+        &mut self.0[at]
     }
 
     /// Has `start` start each app that nothing was asked for yet, which
@@ -73,8 +85,37 @@ impl Waking {
                 woken.commands.retain(|waits| waits != command);
                 waited = woken.commands.len() < before;
             }
-            !woken.commands.is_empty()
+            woken.waits()
         });
         waited
+    }
+
+    /// The commands of the buttons that the app of `bundle` was started for,
+    /// which are told of once.
+    pub fn take_runs(&mut self, bundle: &str, now_ns: u64) -> Vec<String> {
+        self.0.retain(|woken| now_ns < woken.until);
+        let mut runs = Vec::new();
+        self.0.retain_mut(|woken| {
+            if woken.bundle == bundle {
+                runs.append(&mut woken.runs);
+            }
+            woken.waits()
+        });
+        runs
+    }
+}
+
+impl Woken {
+    /// Whether the app has yet to hear of something.
+    fn waits(&self) -> bool {
+        !self.commands.is_empty() || !self.runs.is_empty()
+    }
+}
+
+/// Adds `command` to `pressed`. Pressed again while its app starts, it is one
+/// press.
+fn add(pressed: &mut Vec<String>, command: &str) {
+    if !pressed.iter().any(|had| had == command) {
+        pressed.push(command.to_owned());
     }
 }

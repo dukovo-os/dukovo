@@ -681,6 +681,7 @@ impl Thread {
         if self.mark_left() && self.domain.thread_left() {
             // Its last thread: wake whoever waits for the domain to empty.
             super::wait::wake_all(self.domain.key());
+            crate::domains::emptied(&self.domain);
         }
     }
 

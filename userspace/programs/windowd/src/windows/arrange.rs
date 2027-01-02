@@ -102,8 +102,32 @@ impl Windows {
         if self.arranged(screen) {
             self.put_back_arranged(screen);
         }
-        let mut windows = self.arrangeable(screen);
-        windows.truncate(layout.zones().len());
+        let windows = self.arrangeable(screen);
+        self.lay_in(screen, layout, &windows);
+    }
+
+    /// Has each of `windows`, wherever it is, go into its zone of `layout` on
+    /// the desktop that the screen named `screen` shows. An arrangement that
+    /// still holds is put back first, as when the person arranges them.
+    pub fn arrange_these(&mut self, screen: &str, layout: Layout, windows: &[Window]) {
+        if self.arranged(screen) {
+            self.put_back_arranged(screen);
+        }
+        let desk = self.row(screen).shown();
+        for window in windows {
+            let there = |framed: &Framed| framed.screen == screen && framed.desk == desk;
+            if !self.framed(window).is_some_and(there) {
+                self.move_to_desk(window, screen, desk);
+            }
+            self.unminimize(window);
+        }
+        self.lay_in(screen, layout, windows);
+    }
+
+    /// Puts the first of `windows`, which show on the screen named `screen`,
+    /// into the zones of `layout`.
+    fn lay_in(&mut self, screen: &str, layout: Layout, windows: &[Window]) {
+        let windows = &windows[..windows.len().min(layout.zones().len())];
         if windows.is_empty() {
             return;
         }

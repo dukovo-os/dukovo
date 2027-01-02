@@ -15,6 +15,12 @@ dukui-refused-change = This command changes the app's data, and the one that rea
 dukui-refused-marked = The person did not allow { $identifier } for this chain.
 dukui-refused-unknown = No one can say for whom { $identifier } is used here.
 dukui-refused-out-of-range = The value is outside the range this accepts.
+dukui-refused-permission = The app has no permission for this, and only the person can give it. Ask them to do this in the app themselves: the system asks them just after they press something there. If it does not, they can allow it in Settings.
+dukui-refused-open-settings = Settings opens only for what the person does in the app.
+dukui-refused-open-manual = The manual opens only for what the person does in the app.
+dukui-refused-open-tool = A tool of the system opens only for what the person does in the app.
+dukui-refused-show-in-folder = A file is shown in its folder only for what the person does in the app.
+dukui-refused-capture = Only the person can have the screen captured. Ask them to start it in the app themselves.
 
 # The standard commands' labels (section 9.6), which an app's standard command takes.
 
@@ -137,9 +143,33 @@ dukui-standard-media-choose-output = Choose Output
 dukui-palette-title = Command Palette
 dukui-palette-search = Search commands
 dukui-palette-placeholder = Type a command
+dukui-palette-results = Commands
 dukui-palette-none = No command matches.
 dukui-palette-unavailable = This command cannot run right now.
 dukui-palette-choice = { $name }: { $choice }
+
+# A pager and a shelf (section 11.6): the page shown, and the buttons that
+# turn to the one before and the next.
+
+dukui-pager-place = Page { $page } of { $count }
+dukui-turn-back = Previous
+dukui-turn-on = Next
+
+# Why Zoom In, Zoom Out and Actual Size change nothing over a picture or
+# a map that one looks at more closely.
+
+dukui-zoom-closest = It can't be shown any larger.
+dukui-zoom-farthest = It can't be shown any smaller.
+dukui-zoom-fitted = It already shows at this size.
+
+# The frame around the part of a picture to keep: its size in pixels, and its
+# four edges, which the screen reader moves.
+
+dukui-crop-size = { $width } by { $height }
+dukui-crop-left = Left edge
+dukui-crop-top = Top edge
+dukui-crop-right = Right edge
+dukui-crop-bottom = Bottom edge
 
 # The window that lists every shortcut (section 9.6).
 
@@ -188,6 +218,427 @@ dukui-format-size-megabyte = { NUMBER($value, maximumFractionDigits: 1) } MB
 dukui-format-size-gigabyte = { NUMBER($value, maximumFractionDigits: 1) } GB
 dukui-format-size-terabyte = { NUMBER($value, maximumFractionDigits: 1) } TB
 dukui-format-size-petabyte = { NUMBER($value, maximumFractionDigits: 1) } PB
+# The same in steps of 1,024, for a person who chose to count so.
+dukui-format-size-kibibyte = { NUMBER($value, maximumFractionDigits: 1) } KiB
+dukui-format-size-mebibyte = { NUMBER($value, maximumFractionDigits: 1) } MiB
+dukui-format-size-gibibyte = { NUMBER($value, maximumFractionDigits: 1) } GiB
+dukui-format-size-tebibyte = { NUMBER($value, maximumFractionDigits: 1) } TiB
+dukui-format-size-pebibyte = { NUMBER($value, maximumFractionDigits: 1) } PiB
+# An amount of money: the function puts the sign where the language has it.
+dukui-format-currency = { CURRENCY($amount) }
+# When something was, beside today.
+dukui-format-when-today = Today, { $time }
+dukui-format-when-yesterday = Yesterday, { $time }
+dukui-format-today = Today
+dukui-format-yesterday = Yesterday
+
+# Measures (format::measure): the number, then each unit, short and in words.
+dukui-measure-number = { $places ->
+    [0] { NUMBER($value, maximumFractionDigits: 0) }
+    [1] { NUMBER($value, minimumFractionDigits: 1, maximumFractionDigits: 1) }
+    [2] { NUMBER($value, minimumFractionDigits: 2, maximumFractionDigits: 2) }
+    [3] { NUMBER($value, minimumFractionDigits: 3, maximumFractionDigits: 3) }
+    [4] { NUMBER($value, minimumFractionDigits: 4, maximumFractionDigits: 4) }
+    [5] { NUMBER($value, minimumFractionDigits: 5, maximumFractionDigits: 5) }
+    [6] { NUMBER($value, minimumFractionDigits: 6, maximumFractionDigits: 6) }
+   *[meaningful] { NUMBER($value, maximumFractionDigits: 10) }
+}
+dukui-measure-millimeter = { $number } mm
+dukui-measure-millimeter-long = { $value ->
+    [one] { $number } millimeter
+   *[other] { $number } millimeters
+}
+dukui-measure-centimeter = { $number } cm
+dukui-measure-centimeter-long = { $value ->
+    [one] { $number } centimeter
+   *[other] { $number } centimeters
+}
+dukui-measure-meter = { $number } m
+dukui-measure-meter-long = { $value ->
+    [one] { $number } meter
+   *[other] { $number } meters
+}
+dukui-measure-kilometer = { $number } km
+dukui-measure-kilometer-long = { $value ->
+    [one] { $number } kilometer
+   *[other] { $number } kilometers
+}
+dukui-measure-inch = { $number } in
+dukui-measure-inch-long = { $value ->
+    [one] { $number } inch
+   *[other] { $number } inches
+}
+dukui-measure-foot = { $number } ft
+dukui-measure-foot-long = { $value ->
+    [one] { $number } foot
+   *[other] { $number } feet
+}
+dukui-measure-yard = { $number } yd
+dukui-measure-yard-long = { $value ->
+    [one] { $number } yard
+   *[other] { $number } yards
+}
+dukui-measure-mile = { $number } mi
+dukui-measure-mile-long = { $value ->
+    [one] { $number } mile
+   *[other] { $number } miles
+}
+dukui-measure-square-centimeter = { $number } cm²
+dukui-measure-square-centimeter-long = { $value ->
+    [one] { $number } square centimeter
+   *[other] { $number } square centimeters
+}
+dukui-measure-square-meter = { $number } m²
+dukui-measure-square-meter-long = { $value ->
+    [one] { $number } square meter
+   *[other] { $number } square meters
+}
+dukui-measure-hectare = { $number } ha
+dukui-measure-hectare-long = { $value ->
+    [one] { $number } hectare
+   *[other] { $number } hectares
+}
+dukui-measure-square-kilometer = { $number } km²
+dukui-measure-square-kilometer-long = { $value ->
+    [one] { $number } square kilometer
+   *[other] { $number } square kilometers
+}
+dukui-measure-square-inch = { $number } sq in
+dukui-measure-square-inch-long = { $value ->
+    [one] { $number } square inch
+   *[other] { $number } square inches
+}
+dukui-measure-square-foot = { $number } sq ft
+dukui-measure-square-foot-long = { $value ->
+    [one] { $number } square foot
+   *[other] { $number } square feet
+}
+dukui-measure-acre = { $number } ac
+dukui-measure-acre-long = { $value ->
+    [one] { $number } acre
+   *[other] { $number } acres
+}
+dukui-measure-square-mile = { $number } sq mi
+dukui-measure-square-mile-long = { $value ->
+    [one] { $number } square mile
+   *[other] { $number } square miles
+}
+dukui-measure-milliliter = { $number } mL
+dukui-measure-milliliter-long = { $value ->
+    [one] { $number } milliliter
+   *[other] { $number } milliliters
+}
+dukui-measure-liter = { $number } L
+dukui-measure-liter-long = { $value ->
+    [one] { $number } liter
+   *[other] { $number } liters
+}
+dukui-measure-cubic-meter = { $number } m³
+dukui-measure-cubic-meter-long = { $value ->
+    [one] { $number } cubic meter
+   *[other] { $number } cubic meters
+}
+dukui-measure-cubic-foot = { $number } cu ft
+dukui-measure-cubic-foot-long = { $value ->
+    [one] { $number } cubic foot
+   *[other] { $number } cubic feet
+}
+dukui-measure-fluid-ounce = { $number } fl oz
+dukui-measure-fluid-ounce-long = { $value ->
+    [one] { $number } fluid ounce
+   *[other] { $number } fluid ounces
+}
+dukui-measure-cup = { $value ->
+    [one] { $number } cup
+   *[other] { $number } cups
+}
+dukui-measure-cup-long = { $value ->
+    [one] { $number } cup
+   *[other] { $number } cups
+}
+dukui-measure-pint = { $number } pt
+dukui-measure-pint-long = { $value ->
+    [one] { $number } pint
+   *[other] { $number } pints
+}
+dukui-measure-gallon = { $number } gal
+dukui-measure-gallon-long = { $value ->
+    [one] { $number } gallon
+   *[other] { $number } gallons
+}
+dukui-measure-imperial-fluid-ounce = { $number } fl oz
+dukui-measure-imperial-fluid-ounce-long = { $value ->
+    [one] { $number } imperial fluid ounce
+   *[other] { $number } imperial fluid ounces
+}
+dukui-measure-imperial-pint = { $number } pt
+dukui-measure-imperial-pint-long = { $value ->
+    [one] { $number } imperial pint
+   *[other] { $number } imperial pints
+}
+dukui-measure-imperial-gallon = { $number } gal
+dukui-measure-imperial-gallon-long = { $value ->
+    [one] { $number } imperial gallon
+   *[other] { $number } imperial gallons
+}
+dukui-measure-milligram = { $number } mg
+dukui-measure-milligram-long = { $value ->
+    [one] { $number } milligram
+   *[other] { $number } milligrams
+}
+dukui-measure-gram = { $number } g
+dukui-measure-gram-long = { $value ->
+    [one] { $number } gram
+   *[other] { $number } grams
+}
+dukui-measure-kilogram = { $number } kg
+dukui-measure-kilogram-long = { $value ->
+    [one] { $number } kilogram
+   *[other] { $number } kilograms
+}
+dukui-measure-tonne = { $number } t
+dukui-measure-tonne-long = { $value ->
+    [one] { $number } tonne
+   *[other] { $number } tonnes
+}
+dukui-measure-ounce = { $number } oz
+dukui-measure-ounce-long = { $value ->
+    [one] { $number } ounce
+   *[other] { $number } ounces
+}
+dukui-measure-pound = { $number } lb
+dukui-measure-pound-long = { $value ->
+    [one] { $number } pound
+   *[other] { $number } pounds
+}
+dukui-measure-stone = { $number } st
+dukui-measure-stone-long = { $number } stone
+dukui-measure-celsius = { $number } °C
+dukui-measure-celsius-long = { $value ->
+    [one] { $number } degree Celsius
+   *[other] { $number } degrees Celsius
+}
+dukui-measure-fahrenheit = { $number } °F
+dukui-measure-fahrenheit-long = { $value ->
+    [one] { $number } degree Fahrenheit
+   *[other] { $number } degrees Fahrenheit
+}
+dukui-measure-kelvin = { $number } K
+dukui-measure-kelvin-long = { $value ->
+    [one] { $number } kelvin
+   *[other] { $number } kelvins
+}
+dukui-measure-meter-per-second = { $number } m/s
+dukui-measure-meter-per-second-long = { $value ->
+    [one] { $number } meter per second
+   *[other] { $number } meters per second
+}
+dukui-measure-kilometer-per-hour = { $number } km/h
+dukui-measure-kilometer-per-hour-long = { $value ->
+    [one] { $number } kilometer per hour
+   *[other] { $number } kilometers per hour
+}
+dukui-measure-mile-per-hour = { $number } mph
+dukui-measure-mile-per-hour-long = { $value ->
+    [one] { $number } mile per hour
+   *[other] { $number } miles per hour
+}
+dukui-measure-knot = { $number } kn
+dukui-measure-knot-long = { $value ->
+    [one] { $number } knot
+   *[other] { $number } knots
+}
+dukui-measure-joule = { $number } J
+dukui-measure-joule-long = { $value ->
+    [one] { $number } joule
+   *[other] { $number } joules
+}
+dukui-measure-kilojoule = { $number } kJ
+dukui-measure-kilojoule-long = { $value ->
+    [one] { $number } kilojoule
+   *[other] { $number } kilojoules
+}
+dukui-measure-kilocalorie = { $number } kcal
+dukui-measure-kilocalorie-long = { $value ->
+    [one] { $number } kilocalorie
+   *[other] { $number } kilocalories
+}
+dukui-measure-watt-hour = { $number } Wh
+dukui-measure-watt-hour-long = { $value ->
+    [one] { $number } watt-hour
+   *[other] { $number } watt-hours
+}
+dukui-measure-kilowatt-hour = { $number } kWh
+dukui-measure-kilowatt-hour-long = { $value ->
+    [one] { $number } kilowatt-hour
+   *[other] { $number } kilowatt-hours
+}
+dukui-measure-watt = { $number } W
+dukui-measure-watt-long = { $value ->
+    [one] { $number } watt
+   *[other] { $number } watts
+}
+dukui-measure-kilowatt = { $number } kW
+dukui-measure-kilowatt-long = { $value ->
+    [one] { $number } kilowatt
+   *[other] { $number } kilowatts
+}
+dukui-measure-megawatt = { $number } MW
+dukui-measure-megawatt-long = { $value ->
+    [one] { $number } megawatt
+   *[other] { $number } megawatts
+}
+dukui-measure-hectopascal = { $number } hPa
+dukui-measure-hectopascal-long = { $value ->
+    [one] { $number } hectopascal
+   *[other] { $number } hectopascals
+}
+dukui-measure-kilopascal = { $number } kPa
+dukui-measure-kilopascal-long = { $value ->
+    [one] { $number } kilopascal
+   *[other] { $number } kilopascals
+}
+dukui-measure-bar = { $number } bar
+dukui-measure-bar-long = { $value ->
+    [one] { $number } bar
+   *[other] { $number } bars
+}
+dukui-measure-pound-per-square-inch = { $number } psi
+dukui-measure-pound-per-square-inch-long = { $value ->
+    [one] { $number } pound per square inch
+   *[other] { $number } pounds per square inch
+}
+dukui-measure-inch-of-mercury = { $number } inHg
+dukui-measure-inch-of-mercury-long = { $value ->
+    [one] { $number } inch of mercury
+   *[other] { $number } inches of mercury
+}
+dukui-measure-hertz = { $number } Hz
+dukui-measure-hertz-long = { $number } hertz
+dukui-measure-kilohertz = { $number } kHz
+dukui-measure-kilohertz-long = { $number } kilohertz
+dukui-measure-megahertz = { $number } MHz
+dukui-measure-megahertz-long = { $number } megahertz
+dukui-measure-gigahertz = { $number } GHz
+dukui-measure-gigahertz-long = { $number } gigahertz
+dukui-measure-byte = { $value ->
+    [one] { $number } byte
+   *[other] { $number } bytes
+}
+dukui-measure-byte-long = { $value ->
+    [one] { $number } byte
+   *[other] { $number } bytes
+}
+dukui-measure-kilobyte = { $number } KB
+dukui-measure-kilobyte-long = { $value ->
+    [one] { $number } kilobyte
+   *[other] { $number } kilobytes
+}
+dukui-measure-megabyte = { $number } MB
+dukui-measure-megabyte-long = { $value ->
+    [one] { $number } megabyte
+   *[other] { $number } megabytes
+}
+dukui-measure-gigabyte = { $number } GB
+dukui-measure-gigabyte-long = { $value ->
+    [one] { $number } gigabyte
+   *[other] { $number } gigabytes
+}
+dukui-measure-terabyte = { $number } TB
+dukui-measure-terabyte-long = { $value ->
+    [one] { $number } terabyte
+   *[other] { $number } terabytes
+}
+dukui-measure-petabyte = { $number } PB
+dukui-measure-petabyte-long = { $value ->
+    [one] { $number } petabyte
+   *[other] { $number } petabytes
+}
+dukui-measure-byte-per-second = { $number } B/s
+dukui-measure-byte-per-second-long = { $value ->
+    [one] { $number } byte per second
+   *[other] { $number } bytes per second
+}
+dukui-measure-kilobyte-per-second = { $number } KB/s
+dukui-measure-kilobyte-per-second-long = { $value ->
+    [one] { $number } kilobyte per second
+   *[other] { $number } kilobytes per second
+}
+dukui-measure-megabyte-per-second = { $number } MB/s
+dukui-measure-megabyte-per-second-long = { $value ->
+    [one] { $number } megabyte per second
+   *[other] { $number } megabytes per second
+}
+dukui-measure-gigabyte-per-second = { $number } GB/s
+dukui-measure-gigabyte-per-second-long = { $value ->
+    [one] { $number } gigabyte per second
+   *[other] { $number } gigabytes per second
+}
+dukui-measure-bit-per-second = { $number } bit/s
+dukui-measure-bit-per-second-long = { $value ->
+    [one] { $number } bit per second
+   *[other] { $number } bits per second
+}
+dukui-measure-kilobit-per-second = { $number } kbit/s
+dukui-measure-kilobit-per-second-long = { $value ->
+    [one] { $number } kilobit per second
+   *[other] { $number } kilobits per second
+}
+dukui-measure-megabit-per-second = { $number } Mbit/s
+dukui-measure-megabit-per-second-long = { $value ->
+    [one] { $number } megabit per second
+   *[other] { $number } megabits per second
+}
+dukui-measure-gigabit-per-second = { $number } Gbit/s
+dukui-measure-gigabit-per-second-long = { $value ->
+    [one] { $number } gigabit per second
+   *[other] { $number } gigabits per second
+}
+dukui-measure-millisecond = { $number } ms
+dukui-measure-millisecond-long = { $value ->
+    [one] { $number } millisecond
+   *[other] { $number } milliseconds
+}
+dukui-measure-second = { $number } s
+dukui-measure-second-long = { $value ->
+    [one] { $number } second
+   *[other] { $number } seconds
+}
+dukui-measure-minute = { $number } min
+dukui-measure-minute-long = { $value ->
+    [one] { $number } minute
+   *[other] { $number } minutes
+}
+dukui-measure-hour = { $number } h
+dukui-measure-hour-long = { $value ->
+    [one] { $number } hour
+   *[other] { $number } hours
+}
+dukui-measure-day = { $number } d
+dukui-measure-day-long = { $value ->
+    [one] { $number } day
+   *[other] { $number } days
+}
+dukui-measure-week = { $number } wk
+dukui-measure-week-long = { $value ->
+    [one] { $number } week
+   *[other] { $number } weeks
+}
+dukui-measure-degree = { $number }°
+dukui-measure-degree-long = { $value ->
+    [one] { $number } degree
+   *[other] { $number } degrees
+}
+dukui-measure-radian = { $number } rad
+dukui-measure-radian-long = { $value ->
+    [one] { $number } radian
+   *[other] { $number } radians
+}
+dukui-measure-revolution-per-minute = { $number } rpm
+dukui-measure-revolution-per-minute-long = { $value ->
+    [one] { $number } revolution per minute
+   *[other] { $number } revolutions per minute
+}
 dukui-format-date-short = { DATETIME($when, dateStyle: "short", timeZone: "UTC") }
 dukui-format-date-digits = { DATETIME($when, year: "numeric", month: "numeric", day: "numeric", timeZone: "UTC") }
 dukui-format-date-medium = { DATETIME($when, dateStyle: "medium", timeZone: "UTC") }
@@ -300,6 +751,7 @@ dukui-token-most = This field holds at most { $count } items.
 dukui-emoji-title = Emoji & Symbols
 dukui-emoji-search = Search emoji and symbols
 dukui-emoji-placeholder = Search by name
+dukui-emoji-results = Emoji and symbols
 dukui-emoji-none = No emoji or symbol matches.
 dukui-emoji-recent = Recent
 dukui-emoji-tones = Skin tone
@@ -506,6 +958,16 @@ dukui-list-section-items =
        *[other] { $count } items
     }
 
+# A row whose item is gone while the rows hold still (section 13.1): the row
+# stays, faint, and the screen reader says this after its name.
+
+dukui-list-row-ended = No longer there
+
+# In the row of a list that is read a part at a time, where the part could
+# not be read, before a button that tries it again.
+dukui-list-row-unread = Could not be read
+dukui-list-row-try-again = Try Again
+
 # Tables (section 13.2): a column's header tells the screen reader how the
 # table is sorted by it, and its place when it is sorted by several keys.
 
@@ -569,6 +1031,9 @@ dukui-list-index = Sections
 # the task dialog's details, and the bar at a window's foot.
 
 dukui-dialog-cancel = Cancel
+# The question a press asks that stands for holding a button down: "Erase
+# everything?".
+dukui-confirm-question = { $label }?
 dukui-dialog-show-details = Show details
 dukui-dialog-hide-details = Hide details
 dukui-bar-undo = Undo
@@ -591,6 +1056,15 @@ dukui-notice-restore = Restore Windows
 
 # { $site } is the host of a web address, such as "example.org".
 dukui-link-no-app = No app on this computer opens links to { $site }.
+dukui-link-no-settings = Settings cannot be opened from an app yet.
+dukui-help-none = There is no help page for this window yet.
+dukui-link-no-manual = The manual cannot be opened from an app yet.
+dukui-link-no-tool = The system’s tools cannot be opened from an app yet.
+# { $page } is what was asked for, such as "useradd" where "useradd(8)" is one.
+dukui-link-no-page = The manual has no page “{ $page }”.
+
+# { $name } is the name of a file or a folder, and { $reason } a sentence.
+dukui-show-in-folder-failed = “{ $name }” cannot be shown in its folder. { $reason }
 dukui-notice-not-now = Not Now
 dukui-notice-updated = { $app } was updated. Restart to use the new version.
 dukui-notice-restart = Restart
@@ -672,6 +1146,10 @@ dukui-breadcrumb-folded = Earlier places
 dukui-pages-back-to = Back to { $page }
 dukui-pages-first = This is the first page.
 dukui-pages-last = There is no page to go forward to.
+
+# The steps of a flow.
+dukui-steps-place = Step { $step } of { $count }: { $title }
+dukui-steps-number = { $step }
 dukui-split-resize = Resize panes
 dukui-split-pane = Pane { $number }
 dukui-column-resize = Resize the { $column } column
@@ -713,6 +1191,10 @@ dukui-image-unknown = The file is not a picture in a format this system reads.
 dukui-image-extra-codecs = The picture's format needs the extra codecs, which are not installed.
 dukui-image-damaged = The picture's file is damaged.
 dukui-image-too-large = The picture is larger than pictures may be.
+dukui-image-address = The picture's address is not one that is fetched.
+dukui-image-local = The picture's address leads to this computer or the network around it.
+dukui-image-permission = This app may not use the network.
+dukui-image-unreachable = The picture could not be fetched from the web.
 dukui-image-retry = Try Again
 dukui-image-play = Play
 dukui-image-pause = Pause
@@ -729,6 +1211,7 @@ dukui-file-too-large = The file is too large.
 dukui-file-damaged = The disk could not read the file.
 dukui-file-newer = A newer version of the app wrote the file, so this one leaves it as it is.
 dukui-file-failed = The file could not be used.
+dukui-file-busy = Another one was asked for just before. Wait a moment, and try again.
 
 # Files that an administrator saves (section 20.6): why one was not, and why
 # the program that reads a file did not check a text.
@@ -747,6 +1230,17 @@ dukui-save-never-special = This is not a file with text.
 dukui-save-never-too-large = The file is too large to be saved as an administrator.
 dukui-check-busy = The system is checking another file. Try again in a moment.
 dukui-check-failed = The text could not be checked.
+
+# An administrator's work (section 4.3 of the design of the tools): why it was
+# not done.
+dukui-administrator-canceled = Nothing was changed.
+dukui-administrator-not-now = The system could not ask you just now. Try again.
+dukui-administrator-person-only = An AI client cannot change this. Change it here yourself.
+dukui-administrator-none = Only an administrator can change this.
+dukui-administrator-not-allowed = This app cannot change this.
+dukui-administrator-gone = The system did not answer, so this may not have changed.
+dukui-administrator-failed = This was not changed: { $why }
+dukui-administrator-partly = Only a part of this was changed: { $why }
 
 # What the reader says of a drag (section 16.4).
 dukui-drag-started = { $count ->
@@ -1356,7 +1850,7 @@ dukui-document-keep-both = Keep both
 dukui-document-use-theirs = Use the other
 dukui-document-keep-mine = Keep mine
 dukui-document-in-trash = This file is in the Trash.
-dukui-document-gone = This file is not there any more.
+dukui-document-gone = This file is not there anymore.
 dukui-document-last-copy = You have the last copy open.
 dukui-document-put-back = Put it back
 dukui-document-not-put-back = It was not put back.
@@ -1532,3 +2026,296 @@ dukui-key-field-first = First key back
 dukui-key-field-none = No key
 dukui-key-field-is-first = This is the first key.
 dukui-key-field-is-empty = There is no key to take away.
+
+# The date and time fields: the names of their parts, what the screen reader
+# hears as the current part changes, the ends of a range and its calendar.
+dukui-date-month = Month
+dukui-date-day = Day
+dukui-date-year = Year
+dukui-date-hour = Hour
+dukui-date-minute = Minute
+dukui-date-second = Second
+dukui-date-period = AM or PM
+dukui-date-part-value = { $part }, { $value }
+# The same as the keys come to the other end of a range: "To, Month, December".
+dukui-date-end-part-value = { $end }, { $part }, { $value }
+dukui-date-range = { $from } to { $to }
+dukui-date-from = From
+dukui-date-to = To
+dukui-date-first-end = { $day } chosen. Choose the other end.
+dukui-date-earlier = Earlier month
+dukui-date-later = Later month
+dukui-date-out-of-reach = This day cannot be chosen.
+dukui-date-last-days =
+    { $count ->
+        [one] Last { NUMBER($count) } day
+       *[other] Last { NUMBER($count) } days
+    }
+dukui-date-this-month = This month
+dukui-date-not-a-date = This is not a date that can be chosen here.
+dukui-date-not-a-time = This is not a time.
+
+# A field of a shortcut: the keys something is to have.
+dukui-shortcut-none = None
+dukui-shortcut-press = Press the keys...
+dukui-shortcut-listening = Listening for the keys. Escape keeps the old ones, Backspace removes them.
+dukui-shortcut-taken = { $keys } is taken by “{ $name }”.
+dukui-shortcut-take = Take it from there
+dukui-shortcut-types = A key that types needs Ctrl, Alt or Super with it.
+dukui-shortcut-no-key = This key cannot be part of a shortcut.
+
+# Why a value typed in a field of a known form is not a whole one.
+dukui-pattern-phone = This is not a whole phone number.
+dukui-pattern-card = This is not a card number. Check the digits.
+dukui-pattern-iban = This is not an account number. Check the characters.
+dukui-pattern-postal = This is not a whole postal code.
+dukui-pattern-address = This is not an IP address.
+dukui-pattern-prefix = This is not an address with a prefix length, such as 192.168.1.0 / 24.
+dukui-pattern-port = Ports go up to 65535
+dukui-pattern-hardware = A hardware address has six pairs, such as aa:bb:cc:01:02:03.
+dukui-pattern-code = The code is not complete.
+dukui-pattern-custom = This is not complete.
+
+# The range slider's two thumbs, named after the slider, and the field beside a
+# slider.
+dukui-range-low = { $name }, lowest
+dukui-range-high = { $name }, highest
+dukui-slider-type-number = Type a number
+
+# The tooltip of a button that has to be held.
+dukui-button-hold = Hold to { $label }
+dukui-tip-said = Hint for { $name }: { $title }. { $words }
+dukui-tip-said-unnamed = Hint: { $title }. { $words }
+dukui-button-progress = { $label }, { $percent }
+dukui-button-progress-stop = { $label }, { $percent }. Press to stop
+dukui-button-working = { $label }, working
+dukui-button-working-stop = { $label }, working. Press to stop
+dukui-button-done = { $label } finished
+
+# A rating, as the screen reader says it. $half is "yes" for a half star more
+# than $whole.
+dukui-rating-value =
+    { $half ->
+        [yes]
+            { $whole ->
+                [0] Half a star of 5
+               *[other] { $whole } and a half stars of 5
+            }
+       *[no]
+            { $whole ->
+                [0] No stars of 5
+                [one] 1 star of 5
+               *[other] { $whole } stars of 5
+            }
+    }
+
+# The link of a long text that is cut.
+dukui-text-more = Show more
+dukui-text-less = Show less
+
+# Charts. A number and a year on an axis.
+dukui-chart-number = { NUMBER($value, maximumFractionDigits: 12) }
+dukui-chart-year = { NUMBER($year, useGrouping: "false") }
+# Lengths of time on an axis: in seconds with their parts, and in thousandths
+# of a second.
+dukui-chart-seconds = { NUMBER($value, maximumFractionDigits: 12) } s
+dukui-chart-milliseconds = { NUMBER($value, maximumFractionDigits: 12) } ms
+# A moment on a chart that runs over more than a day.
+dukui-chart-moment = { $date }, { $time }
+# The series that stands for all after the eighth.
+dukui-chart-other = Other
+dukui-chart-no-reading = no reading
+# The end of a legend that has no room for more series.
+dukui-chart-more = and { NUMBER($count) } more
+dukui-chart-span = { $from } to { $to }
+# A slice of a pie in its readout: its value, and its share of the whole.
+dukui-chart-part = { $value }, { $share }
+# What the screen reader says of the item the person is on.
+dukui-chart-item = { $place }, { $value }
+dukui-chart-item-of = { $place }, { $series }, { $value }
+dukui-chart-slice = { $name }, { $value }, { $share }.
+# What a chart is called that its app does not describe: its kind, what it
+# runs over, and each series, one sentence after another.
+dukui-chart-kind =
+    { $kind ->
+        [area] Area chart.
+        [bar] Bar chart.
+        [point] Point chart.
+        [square] Chart of squares.
+        [ring] Ring chart.
+        [pie] Pie chart.
+       *[line] Line chart.
+    }
+dukui-chart-join = { $before } { $next }
+dukui-chart-empty = Nothing to show yet.
+dukui-chart-reach = { $from } to { $to }.
+dukui-chart-series = { $series }: { $low } to { $high }, highest at { $where }.
+dukui-chart-values = { $low } to { $high }, highest at { $where }.
+# A line at a value, such as a goal, and a shaded span, such as a night.
+dukui-chart-line = { $words }: { $at }.
+dukui-chart-shaded = { $words }: { $from } to { $to }.
+
+# A chart as a table, which Ctrl+T and the screen reader's action show: the
+# titles of the columns that have no name of their own.
+dukui-chart-show-table = Show as table
+dukui-chart-place = Where
+dukui-chart-value = Value
+dukui-chart-share = Share
+
+# Work that goes on: the figures under a job's bar, its states, and what the
+# screen reader hears of its end.
+dukui-job-waiting = Waiting
+dukui-job-paused = Paused
+dukui-job-asking = Needs an answer
+dukui-job-failed = Failed
+dukui-job-stopped = Stopped
+dukui-job-of = { $done } of { $all }
+dukui-job-speed = { $size } a second
+dukui-job-left = about { $time } left
+dukui-job-join = { $first }, { $rest }
+dukui-job-told-done = Done: { $job }
+dukui-job-told-partly = Not all done: { $job }
+dukui-job-told-failed = Failed: { $job }
+
+# A ruler of time.
+dukui-ruler = Time
+dukui-ruler-at = Chosen time
+dukui-ruler-start = Start of the part kept
+dukui-ruler-end = End of the part kept
+dukui-ruler-moment = { $name }, { $time }
+
+# A text to read: what its kinds of notes are called, which stands above
+# the words of each.
+dukui-rich-note = Note
+dukui-rich-tip = Tip
+dukui-rich-important = Important
+dukui-rich-warning = Warning
+dukui-rich-caution = Caution
+# And what the screen reader says a quote, code and a table are.
+dukui-rich-quote = Quote
+dukui-rich-code = Code
+dukui-rich-copy-code = Copy the code
+dukui-rich-code-in = Code, { $language }
+dukui-rich-table = { $rows } rows, { $columns } columns
+# The button under the description of a picture that is on the web, and what
+# stands in its place when it was pressed.
+dukui-rich-load-pictures = Load Pictures from the Web
+dukui-rich-pictures-loading = Loading pictures
+dukui-rich-picture-again = It didn't load. Try Again
+dukui-rich-picture-never = This picture isn't loaded: a text gets only its first 100 pictures, and only from secure (https) addresses.
+
+# A field that holds a file or a folder. "Choose…" opens the system's
+# chooser. What is missing is a file that a document or a setting names.
+dukui-file-field-choose = Choose…
+dukui-file-field-clear = Clear
+dukui-file-field-none = No file chosen
+dukui-file-field-no-folder = No folder chosen
+dukui-file-field-gone = { $name } (missing)
+dukui-file-field-gone-why = There is nothing by this name there anymore.
+# Why what the person dropped on the field does not go in it.
+dukui-file-field-only-one = Only one can go here.
+dukui-file-field-only-file = Only a file can go here, not a folder.
+dukui-file-field-only-folder = Only a folder can go here.
+dukui-file-field-other-kind = { $name } is of a kind that does not go here.
+
+# The chooser of a color: its field and its bars, the box with the code and
+# the swatches.
+dukui-color-field = Saturation and brightness
+dukui-color-saturation = Saturation
+dukui-color-brightness = Brightness
+dukui-color-hue = Hue
+dukui-color-alpha = Opacity
+dukui-color-code = Code
+dukui-color-swatches = Swatches
+dukui-color-used = Used last
+dukui-color-from-screen = Pick from Screen
+dukui-color-nearest = Use Nearest Readable
+dukui-color-not-a-color = This is not a color.
+# Whether words in the color can be read on the window's ground, with how far
+# apart the two are in lightness: "yes, 5.1 to 1".
+dukui-color-readable = Readable on this window: yes, { $ratio } to 1
+dukui-color-unreadable = Readable on this window: no, { $ratio } to 1
+# What the screen reader calls a color: its nearest name, with a word for a
+# light or a dark one, and then its code: "Blue, light, #A9C8EE".
+dukui-color-said = { $color }, { $code }
+dukui-color-light = { $color }, light
+dukui-color-dark = { $color }, dark
+# The same as the ring moves in the field, and as the bar of hues moves,
+# with the hue in degrees of the color wheel.
+dukui-color-field-said = { $color }, saturation { $saturation }, brightness { $brightness }
+dukui-color-hue-said = { $color }, { NUMBER($degrees) }
+dukui-color-white = White
+dukui-color-black = Black
+dukui-color-gray = Gray
+dukui-color-red = Red
+dukui-color-orange = Orange
+dukui-color-yellow = Yellow
+dukui-color-green = Green
+dukui-color-mint = Mint
+dukui-color-teal = Teal
+dukui-color-blue = Blue
+dukui-color-indigo = Indigo
+dukui-color-purple = Purple
+dukui-color-pink = Pink
+dukui-color-brown = Brown
+
+# The field with a font, and the list it opens. The sample is a short text in
+# the language of this file, with letters that show a font's shapes; the
+# families that have all of its letters come first in the list. A family that
+# is gone is one that a document or a setting names.
+dukui-font-find = Find a font
+dukui-font-sample = The quick brown fox
+dukui-font-none = No font has this name.
+dukui-font-gone = { $family } (missing)
+dukui-font-gone-why = This font is not on this computer. The text shows in another.
+dukui-font-count = { $count ->
+    [0] No fonts
+    [one] { $count } font
+   *[other] { $count } fonts
+}
+
+# The scripts that the fonts in the list are grouped by.
+dukui-script-latin = Latin
+dukui-script-greek = Greek
+dukui-script-cyrillic = Cyrillic
+dukui-script-armenian = Armenian
+dukui-script-hebrew = Hebrew
+dukui-script-arabic = Arabic
+dukui-script-syriac = Syriac
+dukui-script-thaana = Thaana
+dukui-script-devanagari = Devanagari
+dukui-script-bengali = Bengali
+dukui-script-gurmukhi = Gurmukhi
+dukui-script-gujarati = Gujarati
+dukui-script-odia = Odia
+dukui-script-tamil = Tamil
+dukui-script-telugu = Telugu
+dukui-script-kannada = Kannada
+dukui-script-malayalam = Malayalam
+dukui-script-sinhala = Sinhala
+dukui-script-thai = Thai
+dukui-script-lao = Lao
+dukui-script-tibetan = Tibetan
+dukui-script-burmese = Burmese
+dukui-script-georgian = Georgian
+dukui-script-korean = Korean
+dukui-script-ethiopic = Ethiopic
+dukui-script-cherokee = Cherokee
+dukui-script-khmer = Khmer
+dukui-script-mongolian = Mongolian
+dukui-script-japanese = Japanese
+dukui-script-chinese = Chinese
+
+# What the screen reader calls the list of a sidebar's pages.
+dukui-nav-pages = Pages
+
+dukui-verify-unavailable = This system cannot confirm who you are here.
+
+# Screen capture (section 22.12): what a picture of a shared screen says of itself, and why nothing is captured.
+
+dukui-capture-shared = Shared now
+dukui-capture-canceled = Nothing was picked to capture.
+dukui-capture-not-now = The system did not ask what to capture. Press the button again.
+dukui-capture-not-allowed = The app may not capture the screen. You can allow it in Settings.
+dukui-capture-gone = What was captured before is no longer there. Pick again.
+dukui-capture-failed = The system could not make a picture of it.

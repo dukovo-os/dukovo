@@ -28,7 +28,7 @@ const ALLOWED: &[(&str, &str)] = &[];
 
 /// The most bytes all pictures have together. Raise it with the pull request
 /// that needs it, once what it adds cannot be cut or kept as checksums.
-const BUDGET: u64 = 60_000_000;
+const BUDGET: u64 = 72_000_000;
 
 /// Every picture in a folder `golden` or `pictures` of tests below `folder`,
 /// by its path below `root`, with its size.

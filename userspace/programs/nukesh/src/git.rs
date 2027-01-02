@@ -16,17 +16,24 @@
 //! takes the run's answer, so that a big repository never holds the
 //! prompt up.
 //!
+//! The runs of git in this file are the shell's own, for a hint. They
+//! write nothing and start no program that a repository's settings name
+//! (ADR 1480, [`command`], [`reading`]).
+//!
 //! Everything here is a hint that shows the real git command: nothing
 //! runs until Enter, and nothing hides or replaces git.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::fd::OwnedFd;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use crate::expand::{printable, quote};
 use crate::jobs::Reaped;
 
 /// A repository: its work tree, its git folder (a worktree's own), and
@@ -39,12 +46,15 @@ pub struct Repo {
 }
 
 /// The repository `start` is in: `.git` in it or the nearest folder
-/// above, a folder or, in a worktree or a submodule, a file naming it.
+/// above, a folder or, in a worktree or a submodule, a file naming it. A
+/// folder without a `HEAD` is no repository, to git either.
 pub fn find(start: &Path) -> Option<Repo> {
     let mut work = start.to_path_buf();
     loop {
         let git = work.join(".git");
-        if let Ok(meta) = std::fs::metadata(&git) {
+        if let Ok(meta) = std::fs::metadata(&git)
+            && (!meta.is_dir() || git.join("HEAD").symlink_metadata().is_ok())
+        {
             let dir = if meta.is_dir() {
                 git
             } else {
@@ -68,7 +78,9 @@ fn read(path: &Path) -> Option<String> {
     std::fs::read_to_string(path).ok()
 }
 
-/// Where HEAD is.
+/// Where HEAD is. git allows no control character in a name, but the files
+/// these are read from can hold one, which a terminal would obey, so a name
+/// with one is shown as `$'...'`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Head {
     /// On a branch, which may have no commit yet.
@@ -91,11 +103,12 @@ pub fn head(repo: &Repo) -> Option<Head> {
     let text = text.trim();
     if let Some(name) = text.strip_prefix("ref:") {
         let name = name.trim();
-        return Some(Head::Branch(name.strip_prefix("refs/heads/").unwrap_or(name).to_string()));
+        return Some(Head::Branch(printable(name.strip_prefix("refs/heads/").unwrap_or(name))));
     }
     let hash = text.to_string();
-    let short = hash.chars().take(7).collect();
-    Some(Head::Detached { short, tag: tag_at(repo, &hash) })
+    let short: String = hash.chars().take(7).collect();
+    let tag = tag_at(repo, &hash).map(|tag| printable(&tag));
+    Some(Head::Detached { short: printable(&short), tag })
 }
 
 /// A tag that names the commit `hash`: a lightweight tag's file, or a
@@ -255,7 +268,7 @@ pub fn parse_status(text: &str) -> Status {
     while let Some(entry) = fields.next() {
         if let Some(header) = entry.strip_prefix("# ") {
             if let Some(name) = header.strip_prefix("branch.upstream ") {
-                status.upstream = Some(name.to_string());
+                status.upstream = Some(printable(name));
             } else if let Some(ab) = header.strip_prefix("branch.ab ") {
                 for word in ab.split(' ') {
                     if let Some(n) = word.strip_prefix('+') {
@@ -321,13 +334,26 @@ impl Found {
         self.last.insert(work.to_path_buf(), (found.clone(), Instant::now()));
     }
 
+    /// What a run of `git status` in `work` has come to.
+    fn take(&mut self, work: &Path, progress: Progress) {
+        match progress {
+            Progress::Going(run) => {
+                self.running.insert(work.to_path_buf(), run);
+            }
+            Progress::Ended(Some(text)) => {
+                self.keep(work, &parse_status(&String::from_utf8_lossy(&text)));
+            }
+            Progress::Ended(None) => {}
+        }
+    }
+
     fn last(&self, work: &Path) -> Option<Status> {
         self.last.get(work).map(|(found, _)| found.clone())
     }
 }
 
-/// `git status` running in a work tree, its output read as it comes so
-/// that it never waits on a full pipe for long.
+/// A git under way beside the shell. Its output is read as it comes, so
+/// that git never waits on a full pipe for long.
 struct Run {
     child: Child,
     out: OwnedFd,
@@ -339,19 +365,44 @@ struct Run {
 /// Where a run is.
 enum Progress {
     Going(Run),
-    /// It ended: what it found, when it succeeded.
-    Ended(Option<Status>),
+    /// It ended: what it printed, when it succeeded.
+    Ended(Option<Vec<u8>>),
 }
 
+/// How long the prompt waits for git's list of settings at least, which
+/// takes about a millisecond.
+const SETTINGS_WAIT: Duration = Duration::from_millis(100);
+
 impl Run {
-    fn start(work: &Path) -> Option<Run> {
-        let mut child = status_command(work).stdout(Stdio::piped()).spawn().ok()?;
+    fn start(mut command: Command) -> Option<Run> {
+        let mut child = command.stdout(Stdio::piped()).spawn().ok()?;
         let out = OwnedFd::from(child.stdout.take()?);
-        if sysapi::fd::set_nonblocking(&out, true).is_err() {
-            let _ = child.kill();
+        let run = Run { child, out, text: Vec::new(), read: false };
+        if sysapi::fd::set_nonblocking(&run.out, true).is_err() {
+            run.stop();
             return None;
         }
-        Some(Run { child, out, text: Vec::new(), read: false })
+        Some(run)
+    }
+
+    /// `git status` of `repo`. The settings in force there are asked for
+    /// right before, each time: a list from an earlier prompt would lack
+    /// the filters set up since. Where that takes past `until`, and past
+    /// [`SETTINGS_WAIT`], there is no status.
+    fn status(repo: &Repo, until: Instant, reaped: &Reaped) -> Option<Run> {
+        let until = until.max(Instant::now() + SETTINGS_WAIT);
+        match Run::start(settings_command(repo))?.progress(until, reaped) {
+            Progress::Ended(settings) => Run::start(status_command(repo, &settings?)?),
+            Progress::Going(run) => {
+                run.stop();
+                None
+            }
+        }
+    }
+
+    fn stop(mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 
     /// Reads what has come, and then whether it ended, waiting until
@@ -381,8 +432,7 @@ impl Run {
                     Ok(None) => return Progress::Going(self),
                     Err(_) => reaped.get(pid).is_some_and(|status| status == 0),
                 };
-                let found = success.then(|| parse_status(&String::from_utf8_lossy(&self.text)));
-                return Progress::Ended(found);
+                return Progress::Ended(success.then_some(self.text));
             }
             if left.is_zero() {
                 return Progress::Going(self);
@@ -394,28 +444,148 @@ impl Run {
     }
 }
 
-/// `git status` as the prompt and Tab read it.
-fn status_command(work: &Path) -> Command {
+/// A git command that the shell runs by itself in `dir`. A repository's
+/// settings can name programs for git to start, which is for the
+/// person's own git commands and not for a hint: the file watcher, the
+/// check of signatures in `git log` and its relatives, and the fetch of
+/// objects that a partial clone left out are off. Without optional locks
+/// git leaves the index as it is, so no hook runs either. What reads the
+/// files themselves takes [`reading`]'s options as well.
+fn command(dir: &Path) -> Command {
     let mut command = Command::new("git");
     command
         .args([
             "--no-optional-locks",
-            "status",
-            "--porcelain=v2",
-            "--branch",
-            "-z",
-            "--ignore-submodules=dirty",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "log.showSignature=false",
         ])
-        .current_dir(work)
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .current_dir(dir)
         .stdin(Stdio::null())
         .stderr(Stdio::null());
     command
 }
 
-/// Runs `git status` in `work` and returns what it says.
-pub fn run_status(work: &Path) -> Option<Status> {
-    let out = status_command(work).output().ok()?;
-    out.status.success().then(|| parse_status(&String::from_utf8_lossy(&out.stdout)))
+/// The settings in force in `repo`'s work tree, as [`reading`] takes
+/// them: each run of git that follows reads the same ones, from the same
+/// folder. `GIT_CONFIG` would have `git config`, alone, read another
+/// file.
+fn settings_command(repo: &Repo) -> Command {
+    let mut command = command(&repo.work);
+    command.env_remove("GIT_CONFIG").args([WORK_TREE, "config", "--list", "--null"]);
+    command
+}
+
+/// The work tree is the folder that holds `.git`, whatever the settings
+/// say, so that no setting is looked for anywhere else.
+const WORK_TREE: &str = "--work-tree=.";
+
+/// The variable whose empty value [`reading`] gives to settings.
+const NO_FILTER: &str = "NUKESH_NO_FILTER";
+
+/// More filters than anyone sets up. Each costs git time, and the list
+/// of them has to fit in a command line.
+const MOST_FILTERS: usize = 100;
+
+/// git with the options that let it read the files of `repo` and start
+/// nothing, where `settings` is what [`settings_command`] printed.
+/// Nothing for a repository that is not to be read: one with more than
+/// [`MOST_FILTERS`] filters, or one that has no files or has them in
+/// another folder. A linked worktree's files are its own, whatever the
+/// settings it shares say.
+///
+/// Every filter (gitattributes(5)) is off, the person's own too: Git
+/// LFS's takes names of programs from the repository. A file that git
+/// can tell by its size and time alone needs no filter.
+///
+/// A partial clone leaves renames out, for which git would need the
+/// contents of files that are gone.
+fn reading(repo: &Repo, settings: &[u8]) -> Option<Command> {
+    let mut filters = BTreeSet::new();
+    let (mut partial, mut bare, mut elsewhere) = (false, false, false);
+    for setting in settings.split(|&b| b == 0) {
+        // A setting with no value is a yes.
+        let end = setting.iter().position(|&b| b == b'\n').unwrap_or(setting.len());
+        let (key, value) = (&setting[..end], setting.get(end + 1..).unwrap_or(b"true"));
+        if key == b"core.bare" {
+            bare = ![&b""[..], b"0", b"no", b"off", b"false"]
+                .iter()
+                .any(|no| value.eq_ignore_ascii_case(no));
+        }
+        if key == b"core.worktree" {
+            let files = repo.dir.join(OsStr::from_bytes(value));
+            elsewhere = files.canonicalize().ok() != repo.work.canonicalize().ok();
+        }
+        partial |= key == b"extensions.partialclone"
+            || key.starts_with(b"remote.") && key.ends_with(b".promisor");
+        if let Some(rest) = key.strip_prefix(b"filter.")
+            && let Some(dot) = rest.iter().rposition(|&b| b == b'.')
+        {
+            filters.insert(&rest[..dot]);
+        }
+    }
+    let linked = repo.dir != repo.common;
+    if filters.len() > MOST_FILTERS || !linked && (bare || elsewhere) {
+        return None;
+    }
+    let mut command = command(&repo.work);
+    command.arg(WORK_TREE).env(NO_FILTER, "");
+    for name in filters {
+        // An empty program is none, and an empty `required` is no. A
+        // filter's name may hold any character, `=` too: `--config-env`
+        // takes what comes before its last `=` as the key, where `-c`
+        // stops at the first.
+        for key in ["clean", "smudge", "process", "required"] {
+            let mut option = OsString::from("--config-env=filter.");
+            option.push(OsStr::from_bytes(name));
+            option.push(format!(".{key}={NO_FILTER}"));
+            command.arg(option);
+        }
+    }
+    if partial {
+        command.args(["-c", "diff.renames=false", "-c", "status.renames=false"]);
+    }
+    Some(command)
+}
+
+/// `git status` as the prompt and Tab read it, in `repo` with `settings`.
+fn status_command(repo: &Repo, settings: &[u8]) -> Option<Command> {
+    let mut command = reading(repo, settings)?;
+    command.args(["status", "--porcelain=v2", "--branch", "-z", "--ignore-submodules=dirty"]);
+    Some(command)
+}
+
+/// What `command` prints, or nothing if it fails.
+fn printed(mut command: Command) -> Option<Vec<u8>> {
+    let out = command.output().ok()?;
+    out.status.success().then_some(out.stdout)
+}
+
+/// Runs `git status` in `repo` and returns what it says.
+pub fn run_status(repo: &Repo) -> Option<Status> {
+    let settings = printed(settings_command(repo))?;
+    let text = printed(status_command(repo, &settings)?)?;
+    Some(parse_status(&String::from_utf8_lossy(&text)))
+}
+
+/// What is staged in `repo`, as a diff git makes itself, without the
+/// programs that show some files another way.
+pub fn staged_diff(repo: &Repo) -> Option<String> {
+    let settings = printed(settings_command(repo))?;
+    let mut command = reading(repo, &settings)?;
+    command.args([
+        "diff",
+        "--cached",
+        "--stat",
+        "-p",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--submodule=short",
+    ]);
+    Some(String::from_utf8_lossy(&printed(command)?).into_owned())
 }
 
 /// The status of `repo`'s work tree, waiting for `git status` at most
@@ -429,32 +599,19 @@ pub fn status(repo: &Repo, wait: Duration, reaped: &Reaped) -> Option<Status> {
         // The runs left by earlier prompts, here or in other work trees.
         let running = std::mem::take(&mut found.running);
         for (work, run) in running {
-            match run.progress(Instant::now(), reaped) {
-                Progress::Going(run) => {
-                    found.running.insert(work, run);
-                }
-                Progress::Ended(Some(status)) => found.keep(&work, &status),
-                Progress::Ended(None) => {}
-            }
+            found.take(&work, run.progress(Instant::now(), reaped));
         }
         let run = match found.running.remove(&repo.work) {
-            Some(run) => run,
-            None => match Run::start(&repo.work) {
-                Some(run) => run,
-                None => return found.last(&repo.work),
-            },
+            Some(run) => Some(run),
+            None => Run::status(repo, until, reaped),
         };
-        match run.progress(until, reaped) {
-            Progress::Going(run) => {
-                found.running.insert(repo.work.clone(), run);
-                found.last(&repo.work)
+        match run {
+            Some(run) => found.take(&repo.work, run.progress(until, reaped)),
+            None => {
+                found.last.remove(&repo.work);
             }
-            Progress::Ended(Some(status)) => {
-                found.keep(&repo.work, &status);
-                Some(status)
-            }
-            Progress::Ended(None) => found.last(&repo.work),
         }
+        found.last(&repo.work)
     })
 }
 
@@ -470,7 +627,7 @@ pub fn status_now(repo: &Repo) -> Option<Status> {
     if fresh.is_some() {
         return fresh;
     }
-    let status = run_status(&repo.work)?;
+    let status = run_status(repo)?;
     FOUND.with_borrow_mut(|found| found.keep(&repo.work, &status));
     Some(status)
 }
@@ -541,16 +698,18 @@ pub fn prompt_parts(
 
 // What git is asked for: branches, tags, remotes and its commands.
 
-/// Runs git in `dir` and returns its output, or nothing if it fails.
+/// Runs git in `dir` and returns its output, or nothing if it fails. For
+/// what reads branches, commits and settings, and no files.
 pub fn output(dir: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
-        .args(args)
-        .current_dir(dir)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    let mut command = command(dir);
+    command.args(args);
+    Some(String::from_utf8_lossy(&printed(command)?).into_owned())
+}
+
+/// How many commits `range` holds, if it names any.
+fn commits(repo: &Repo, range: &str) -> Option<usize> {
+    let count = output(&repo.work, &["rev-list", "--count", "--end-of-options", range])?;
+    count.trim().parse().ok()
 }
 
 /// A branch, tag or remote branch: its name, the subject of its last
@@ -601,7 +760,7 @@ pub fn main_branch(repo: &Repo) -> String {
             && let Some(target) = text.trim().strip_prefix("ref: refs/remotes/")
             && let Some((_, name)) = target.split_once('/')
         {
-            return name.to_string();
+            return printable(name);
         }
     }
     let exists = |name: &str| {
@@ -730,7 +889,7 @@ pub fn fix(dir: &Path, words: &[&str], status: i32, man_dir: &str) -> Option<Str
         ("push", 128) if words.len() == 2 => {
             let branch = head(&repo)?.branch()?.to_string();
             let remote = remotes(&repo).into_iter().next()?;
-            Some(format!("git push -u {remote} {branch}"))
+            Some(format!("git push -u {} {}", quote(&remote), quote(&branch)))
         }
         ("pull", 128) if words.len() == 2 => Some("git pull --rebase".into()),
         ("switch" | "checkout", 128 | 1) if words.len() == 3 => {
@@ -750,10 +909,10 @@ pub fn fix(dir: &Path, words: &[&str], status: i32, man_dir: &str) -> Option<Str
                 .map(|n| (crate::suggest::distance(&typed.to_lowercase(), &n.to_lowercase()), n))
                 .filter(|(d, _)| *d <= 2)
                 .min_by_key(|(d, n)| (*d, n.len()))?;
-            Some(format!("git {sub} {}", best.1))
+            Some(format!("git {sub} {}", quote(best.1)))
         }
         ("commit", 1) if !words.iter().any(|w| *w == "-a" || *w == "--all") => {
-            let status = run_status(&repo.work)?;
+            let status = run_status(&repo)?;
             (status.staged == 0 && status.changed > 0).then(|| {
                 let mut fixed =
                     words.iter().map(std::string::ToString::to_string).collect::<Vec<_>>();
@@ -785,13 +944,13 @@ pub fn next_after(dir: &Path, last: &str) -> Option<String> {
         && operation != Operation::Bisect
         && words[1] == "add"
     {
-        let status = run_status(&repo.work)?;
+        let status = run_status(&repo)?;
         return (status.conflicts == 0).then(|| format!("git {} --continue", operation.command()));
     }
     match words[1] {
         "add" => Some("git commit -m \"\"".into()),
         "commit" if !words.contains(&"--amend") => {
-            let status = run_status(&repo.work)?;
+            let status = run_status(&repo)?;
             if status.upstream.is_some() || !remotes(&repo).is_empty() {
                 Some("git push".into())
             } else {
@@ -807,6 +966,7 @@ pub fn next_after(dir: &Path, last: &str) -> Option<String> {
                 return None;
             }
             let merged = merged_branches(&repo, &main);
+            let merged: Vec<String> = merged.iter().map(|name| quote(name)).collect();
             (!merged.is_empty()).then(|| format!("git branch -d {}", merged.join(" ")))
         }
         _ => None,
@@ -852,12 +1012,12 @@ pub fn warnings(dir: &Path, words: &[String]) -> Vec<String> {
     let args = &words[1..];
     let has = |o: &str| args.iter().any(|a| a == o);
     let changed = || {
-        run_status(&repo.work).map(|s| {
+        run_status(&repo).map(|s| {
             s.files.iter().filter(|(_, xy)| xy != "??").map(|(p, _)| p.clone()).collect::<Vec<_>>()
         })
     };
     let list = |files: &[String]| {
-        let shown: Vec<&str> = files.iter().take(4).map(String::as_str).collect();
+        let shown: Vec<String> = files.iter().take(4).map(|file| printable(file)).collect();
         let more = files.len().saturating_sub(4);
         if more > 0 { format!("{}, and {more} more", shown.join(", ")) } else { shown.join(", ") }
     };
@@ -875,11 +1035,7 @@ pub fn warnings(dir: &Path, words: &[String]) -> Vec<String> {
                 ));
             }
             let target = args.iter().find(|a| !a.starts_with('-')).map_or("HEAD", String::as_str);
-            if let Some(n) =
-                output(&repo.work, &["rev-list", "--count", &format!("{target}..HEAD")])
-                    .and_then(|t| t.trim().parse::<usize>().ok())
-                    .filter(|n| *n > 0)
-            {
+            if let Some(n) = commits(&repo, &format!("{target}..HEAD")).filter(|n| *n > 0) {
                 let branch = head(&repo).and_then(|h| h.branch().map(str::to_string));
                 let what = branch.unwrap_or("HEAD".to_string());
                 let word = if n == 1 { "commit" } else { "commits" };
@@ -906,10 +1062,7 @@ pub fn warnings(dir: &Path, words: &[String]) -> Vec<String> {
                     .cloned()
                     .unwrap_or_else(|| "origin".into());
                 let theirs = format!("{remote}/{branch}");
-                if let Some(n) =
-                    output(&repo.work, &["rev-list", "--count", &format!("HEAD..{theirs}")])
-                        .and_then(|t| t.trim().parse::<usize>().ok())
-                {
+                if let Some(n) = commits(&repo, &format!("HEAD..{theirs}")) {
                     let lost = if n == 0 {
                         "nothing there is missing here now".to_string()
                     } else {
@@ -959,11 +1112,7 @@ pub fn warnings(dir: &Path, words: &[String]) -> Vec<String> {
         "branch" if has("-D") || (has("-d") && has("--force")) => {
             for name in args.iter().filter(|a| !a.starts_with('-')) {
                 let main = main_branch(&repo);
-                if let Some(n) =
-                    output(&repo.work, &["rev-list", "--count", &format!("{main}..{name}")])
-                        .and_then(|t| t.trim().parse::<usize>().ok())
-                        .filter(|n| *n > 0)
-                {
+                if let Some(n) = commits(&repo, &format!("{main}..{name}")).filter(|n| *n > 0) {
                     let word = if n == 1 { "commit" } else { "commits" };
                     out.push(format!(
                         "Deletes {name}, which has {n} {word} not in {main}; git reflog finds them for a while"
@@ -1049,7 +1198,7 @@ pub fn undo(dir: &Path, words: &[String]) -> Option<String> {
 pub fn describe(dir: &Path) -> Option<String> {
     let repo = find(dir)?;
     let head = head(&repo)?;
-    let status = run_status(&repo.work);
+    let status = run_status(&repo);
     let mut lines = Vec::new();
     let mut next: Option<String> = None;
     match &head {
@@ -1212,6 +1361,8 @@ pub const ABBREVIATIONS: &[(&str, &str)] = &[
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::OpenOptionsExt;
+
     use super::*;
 
     /// git in `dir` with a name to commit as and none of this
@@ -1227,6 +1378,7 @@ mod tests {
             .env("GIT_COMMITTER_EMAIL", "t@t")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("HOME", dir)
+            .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         command
@@ -1300,7 +1452,7 @@ mod tests {
         // It fails, at the conflict.
         let _ = git_in(&dir, &["merge", "-q", "side"]).status();
         assert_eq!(operation(&repo), Some(Operation::Merge));
-        let status = run_status(&dir).unwrap();
+        let status = run_status(&repo).unwrap();
         assert_eq!(status.conflicts, 1);
         let parts = prompt_parts(&repo, Some(&status), true);
         assert_eq!(parts[0], ("git-state", "MERGING".to_string()));
@@ -1308,6 +1460,295 @@ mod tests {
         assert!(describe(&dir).unwrap().contains("1 file is in conflict"));
         git(&dir, &["merge", "--abort"]);
         assert_eq!(merged_branches(&repo, "main"), Vec::<String>::new());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Writes a program to `path` that leaves `path` with `.ran` added and
+    /// then copies its input, and returns its path as a setting's value.
+    fn program(path: &Path) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let name = path.to_str().unwrap();
+        std::fs::write(path, format!("#!/bin/sh\n: >'{name}.ran'\ncat\n")).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        name.to_string()
+    }
+
+    /// The programs of `programs` that ran since the last call.
+    fn ran(programs: &Path) -> Vec<String> {
+        let mut names = Vec::new();
+        for entry in std::fs::read_dir(programs).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "ran") {
+                std::fs::remove_file(&path).unwrap();
+                names.push(path.file_stem().unwrap().to_str().unwrap().to_string());
+            }
+        }
+        names.sort();
+        names
+    }
+
+    /// Signs the commit `name` in `dir`, in form only, and returns the
+    /// commit that makes.
+    fn signed(dir: &Path, name: &str) -> String {
+        let commit = output(dir, &["cat-file", "commit", name]).unwrap();
+        let (headers, message) = commit.split_once("\n\n").unwrap();
+        let signature = "-----BEGIN PGP SIGNATURE-----\n \n x\n -----END PGP SIGNATURE-----";
+        std::fs::write(
+            dir.join(".git/signed"),
+            format!("{headers}\ngpgsig {signature}\n\n{message}"),
+        )
+        .unwrap();
+        output(dir, &["hash-object", "-t", "commit", "-w", ".git/signed"]).unwrap().trim().into()
+    }
+
+    #[test]
+    fn hints_run_no_program_that_a_repository_sets_up() {
+        let dir = scratch("programs");
+        let work = dir.join("work");
+        let programs = dir.join("programs");
+        std::fs::create_dir(&work).unwrap();
+        std::fs::create_dir(&programs).unwrap();
+        let sub = work.join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        for folder in [&sub, &work] {
+            git(folder, &["init", "-q", "-b", "main"]);
+            for name in ["same", "staged"] {
+                std::fs::write(folder.join(name), "one\n").unwrap();
+            }
+            git(folder, &["add", "."]);
+            git(folder, &["commit", "-q", "-m", "First"]);
+        }
+        std::fs::write(work.join("staged"), "two\n").unwrap();
+        git(&work, &["stash", "-q"]);
+        let stash = signed(&work, "stash@{0}");
+        git(&work, &["stash", "drop", "-q"]);
+        git(&work, &["stash", "store", "-m", "Signed", &stash]);
+        std::fs::write(work.join("staged"), "two\n").unwrap();
+        git(&work, &["add", "staged"]);
+        std::fs::write(work.join("new"), "x\n").unwrap();
+
+        let repo = find(&work).unwrap();
+        let expected = Status {
+            staged: 1,
+            untracked: 1,
+            files: vec![("staged".into(), "M ".into()), ("new".into(), "??".into())],
+            ..Status::default()
+        };
+        // An answer, and a list of settings, from before the programs.
+        let waited = status(&repo, Duration::from_mins(1), &Reaped::default());
+        assert_eq!(waited, Some(expected.clone()));
+
+        // Two filters, one with a name that has an `=`, as the one that
+        // is used.
+        std::fs::write(work.join(".git/info/attributes"), "* filter=a=b.c diff=shown\n").unwrap();
+        for key in [
+            "core.fsmonitor",
+            "filter.a=b.c.clean",
+            "filter.other.process",
+            "diff.shown.textconv",
+            "diff.external",
+            "gpg.program",
+        ] {
+            git(&work, &["config", key, &program(&programs.join(key))]);
+        }
+        git(&work, &["config", "filter.a=b.c.required", "true"]);
+        git(&work, &["config", "log.showSignature", "true"]);
+        std::fs::create_dir_all(work.join(".git/hooks")).unwrap();
+        let hook = program(&programs.join("post-index-change"));
+        std::os::unix::fs::symlink(hook, work.join(".git/hooks/post-index-change")).unwrap();
+        std::fs::write(sub.join(".git/info/attributes"), "* filter=inner\n").unwrap();
+        let inner = program(&programs.join("filter.inner.clean"));
+        git(&sub, &["config", "filter.inner.clean", &inner]);
+        // Written again with what it held, so that git has to read it.
+        for folder in [&sub, &work] {
+            std::fs::remove_file(folder.join("same")).unwrap();
+            std::fs::write(folder.join("same"), "one\n").unwrap();
+        }
+
+        let waited = status(&repo, Duration::from_mins(1), &Reaped::default());
+        assert_eq!(waited, Some(expected.clone()));
+        assert_eq!(ran(&programs), [""; 0], "the prompt");
+        assert_eq!(run_status(&repo), Some(expected));
+        assert_eq!(ran(&programs), [""; 0], "Tab and Alt+E");
+        assert!(staged_diff(&repo).unwrap().contains("-one\n+two\n"));
+        assert_eq!(ran(&programs), [""; 0], "the commit sheet");
+        let stashes = output(&work, &["stash", "list", "--format=%gd %gs"]);
+        assert_eq!(stashes.as_deref(), Some("stash@{0} Signed\n"));
+        assert_eq!(ran(&programs), [""; 0], "the stashes");
+        let clean: Vec<String> = ["git", "clean", "-f"].map(String::from).to_vec();
+        assert_eq!(warnings(&work, &clean), ["Deletes 1 files git does not track, for good: new"]);
+        assert_eq!(ran(&programs), [""; 0], "the warnings");
+
+        // git itself runs them, so they were there to run. Without the
+        // filter's other half, `required` would end a diff before that.
+        git(&work, &["config", "--unset", "filter.a=b.c.required"]);
+        for args in [
+            &["status"][..],
+            &["diff", "--cached"],
+            &["diff", "--cached", "--no-ext-diff"],
+            &["--no-pager", "stash", "list"],
+        ] {
+            // Some fail, as `cat` is no file watcher and checks nothing.
+            let _ = git_in(&work, args).status();
+        }
+        let all = [
+            "core.fsmonitor",
+            "diff.external",
+            "diff.shown.textconv",
+            "filter.a=b.c.clean",
+            "filter.inner.clean",
+            "gpg.program",
+            "post-index-change",
+        ];
+        assert_eq!(ran(&programs), all);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A repository whose settings differ with the folder git reads them
+    /// from, and that puts its files where git would read others.
+    #[test]
+    fn settings_are_read_from_where_status_reads_them() {
+        let dir = scratch("elsewhere");
+        let [work, files, programs] = ["work", "files", "programs"].map(|name| dir.join(name));
+        std::fs::create_dir(&files).unwrap();
+        std::fs::create_dir(&programs).unwrap();
+        git(&dir, &["init", "-q", "-b", "main", "--separate-git-dir=real", "work"]);
+        std::fs::write(files.join("f"), "one\n").unwrap();
+        git(&files, &["--git-dir=../real", "--work-tree=.", "add", "f"]);
+        let clean = program(&programs.join("clean"));
+        let more = format!("[filter \"x\"]\n\tclean = {clean}\n");
+        std::fs::write(files.join("more"), more).unwrap();
+        std::fs::write(dir.join("real/info/attributes"), "* filter=x\n").unwrap();
+        // git itself goes by the first `core.worktree` here, as it takes
+        // none from a file that another names.
+        std::fs::write(dir.join("real/here"), "[core]\n\tworktree = ../work\n").unwrap();
+        for (key, value) in [
+            ("core.worktree", files.to_str().unwrap()),
+            ("include.path", "here"),
+            ("include.path", "/proc/self/cwd/more"),
+        ] {
+            git(&work, &["config", "--add", key, value]);
+        }
+        std::fs::remove_file(files.join("f")).unwrap();
+        std::fs::write(files.join("f"), "one\n").unwrap();
+
+        let repo = find(&work).unwrap();
+        assert!(run_status(&repo).is_some());
+        assert_eq!(ran(&programs), [""; 0]);
+        git(&work, &["status"]);
+        assert_eq!(ran(&programs), ["clean"]);
+
+        // `git config` alone would read this file instead.
+        let settings = settings_command(&repo);
+        assert!(settings.get_envs().any(|set| set == (OsStr::new("GIT_CONFIG"), None)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn some_repositories_have_no_status() {
+        let dir = scratch("none");
+        git(&dir, &["init", "-q", "-b", "main"]);
+        let names = |count: usize| {
+            let names = (0..count).map(|n| format!("filter.{n}.clean\0filter.{n}.smudge\0"));
+            names.collect::<String>().into_bytes()
+        };
+        let repo = find(&dir).unwrap();
+        assert!(reading(&repo, &names(MOST_FILTERS)).is_some());
+        assert!(reading(&repo, &names(MOST_FILTERS + 1)).is_none());
+        assert!(reading(&repo, b"filter.clean\0core.bare\nFalse\0").is_some());
+
+        // One with no files, or with them in another folder, unless it is
+        // a linked worktree, whose files are its own.
+        let linked = Repo { common: dir.clone(), ..repo.clone() };
+        for other in [&b"core.bare\0"[..], b"core.bare\ntrue\0", b"core.worktree\n/\0"] {
+            assert!(reading(&repo, other).is_none());
+            assert!(reading(&linked, other).is_some());
+        }
+        assert!(reading(&repo, b"core.worktree\n../../\0core.worktree\n..\0").is_some());
+
+        // An empty `.git` in a folder of it is none.
+        std::fs::create_dir_all(dir.join("folder/.git")).unwrap();
+        assert_eq!(find(&dir.join("folder")), Some(repo.clone()));
+
+        // One whose status was known, and now its settings never end.
+        assert!(status(&repo, Duration::from_mins(1), &Reaped::default()).is_some());
+        let pipe = dir.join("pipe");
+        assert!(Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+        git(&dir, &["config", "include.path", pipe.to_str().unwrap()]);
+        let asked = Instant::now();
+        assert_eq!(status(&repo, Duration::ZERO, &Reaped::default()), None);
+        assert!(asked.elapsed() >= SETTINGS_WAIT);
+        // And its git is gone: nothing opens the pipe any more.
+        let mut writer = std::fs::OpenOptions::new();
+        let opened = writer.write(true).custom_flags(libc::O_NONBLOCK).open(&pipe);
+        assert_eq!(opened.unwrap_err().raw_os_error(), Some(libc::ENXIO));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_partial_clone_is_read_without_a_fetch() {
+        let dir = scratch("partial");
+        let (work, programs) = (dir.join("work"), dir.join("programs"));
+        std::fs::create_dir(&work).unwrap();
+        std::fs::create_dir(&programs).unwrap();
+        git(&work, &["init", "-q", "-b", "main"]);
+        std::fs::write(work.join("old"), "one\ntwo\nthree\n").unwrap();
+        git(&work, &["add", "old"]);
+        git(&work, &["commit", "-q", "-m", "First"]);
+        let blob = output(&work, &["rev-parse", "HEAD:old"]).unwrap();
+        let (folder, file) = blob.trim().split_at(2);
+        std::fs::remove_file(work.join(".git/objects").join(folder).join(file)).unwrap();
+        git(&work, &["rm", "-q", "--cached", "old"]);
+        std::fs::write(work.join("old"), "one\ntwo\nfour\n").unwrap();
+        std::fs::rename(work.join("old"), work.join("new")).unwrap();
+        git(&work, &["add", "new"]);
+        let ssh = format!("{} </dev/null", program(&programs.join("ssh")));
+        for (key, value) in [
+            ("core.repositoryFormatVersion", "1"),
+            ("extensions.partialClone", "origin"),
+            ("remote.origin.promisor", "true"),
+            ("remote.origin.url", "ssh://computer/folder"),
+            ("core.sshCommand", &ssh),
+        ] {
+            git(&work, &["config", key, value]);
+        }
+
+        let repo = find(&work).unwrap();
+        assert_eq!(run_status(&repo).map(|s| s.staged), Some(2));
+        assert_eq!(staged_diff(&repo), None);
+        assert_eq!(ran(&programs), [""; 0]);
+        let _ = git_in(&work, &["status"]).status();
+        assert_eq!(ran(&programs), ["ssh"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_branchs_name_is_no_option() {
+        let dir = scratch("option");
+        git(&dir, &["init", "-q", "-b", "main"]);
+        git(&dir, &["commit", "-q", "--allow-empty", "-m", "First"]);
+        git(&dir, &["branch", "old"]);
+        std::fs::create_dir_all(dir.join(".git/refs/remotes/origin")).unwrap();
+        std::fs::write(
+            dir.join(".git/refs/remotes/origin/HEAD"),
+            "ref: refs/remotes/origin/--output=kept\n",
+        )
+        .unwrap();
+        let delete: Vec<String> = ["git", "branch", "-D", "old"].map(String::from).to_vec();
+        assert_eq!(warnings(&dir, &delete), [""; 0]);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_name_in_head_is_shown_without_control_characters() {
+        let dir = scratch("names");
+        std::fs::create_dir(dir.join(".git")).unwrap();
+        std::fs::write(dir.join(".git/HEAD"), "ref: refs/heads/a\x1b[7mb\n").unwrap();
+        let repo = find(&dir).unwrap();
+        assert_eq!(head(&repo), Some(Head::Branch("$'a\\E[7mb'".into())));
+        let found = parse_status("# branch.upstream origin/a\x1b[7mb\0");
+        assert_eq!(found.upstream.as_deref(), Some("$'origin/a\\E[7mb'"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

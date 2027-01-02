@@ -13,7 +13,6 @@
 mod said;
 
 use std::path::PathBuf;
-use std::process::Child;
 use std::sync::Arc;
 
 use dukui::Attributes;
@@ -26,10 +25,11 @@ use launchers::mark_of;
 
 use super::power::{heading, labeled};
 use super::{Group, Page};
+use crate::ai::Ai;
 use crate::computer::{self, Outcome};
 use crate::look::Ground;
 use crate::rows::{Row, own};
-use crate::start::{self, Shows};
+use crate::start::{Shows, Starter};
 use crate::store::Store;
 use said::{Developed, Key, Machine, Machines, SDK, Said, Sources, hear, short};
 
@@ -71,7 +71,8 @@ fn rows() -> Vec<Row> {
     vec![
         own("developers", [], |store| Developers::of(&store.get()))
             .words(t!("dev-allowed-here"))
-            .words(t!("dev-key")),
+            .words(t!("dev-key"))
+            .ai(Ai::Never),
     ]
 }
 
@@ -115,7 +116,7 @@ enum DevelopersCommand {
     /// Opens the folder of the app of this ID in Atlas.
     ShowFolder(String),
     /// Atlas started, or why it did not.
-    Shown(Result<Carried<Child>, String>),
+    Shown(Result<(), String>),
     /// Asks whether the app of this ID is removed.
     RemoveApp(String),
     /// Whether apps run from folders on this computer.
@@ -224,8 +225,9 @@ struct Developers {
     sources: Sources,
     /// elevate(8).
     elevate: PathBuf,
-    /// The folder of the system's launchers.
+    /// The folder of the system's launchers, and who starts one of them.
     launchers: PathBuf,
+    starter: Starter,
     /// What the computer said last.
     heard: Option<Arc<Said>>,
     /// How many changes were asked for, of which an answer from before the
@@ -372,6 +374,7 @@ impl Developers {
             sources: Sources::of(store.computer(), store.bundled(), store.home()),
             elevate: store.computer().elevate.clone(),
             launchers: store.launchers().to_owned(),
+            starter: store.computer().starter.clone(),
             heard: None,
             changes: 0,
             asks: None,
@@ -699,10 +702,11 @@ impl Component for Developers {
             DevelopersCommand::ShowFolder(id) => {
                 let Some(folder) = self.app(&id).map(|app| app.path.clone()) else { return };
                 let launchers = self.launchers.clone();
-                let show = move || start::atlas(&launchers, Shows::Files, &folder);
+                let starter = self.starter.clone();
+                let show = move || starter.atlas(&launchers, Shows::Files, &folder);
                 cx.spawn_blocking(show, DevelopersCommand::Shown);
             }
-            DevelopersCommand::Shown(Ok(atlas)) => start::follow(atlas, cx),
+            DevelopersCommand::Shown(Ok(())) => {}
             DevelopersCommand::Shown(Err(why)) => {
                 cx.show_note(t!("atlas-not-opened", why = why));
             }

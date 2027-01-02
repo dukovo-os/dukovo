@@ -8,6 +8,10 @@
 //! through the copies under it all the same. Ctrl+P pins the chosen copy;
 //! so does P once an arrow chose it, and Delete is for it then and while
 //! nothing is typed. A letter that begins a search is the field's.
+//!
+//! No app that captures the screen is given it: what was copied before is of
+//! any app, a message or an address, and the person who pastes in a call
+//! shows all of it for a moment (ADR 1274).
 
 use dukui::menu::Menu;
 use dukui::prelude::*;
@@ -195,7 +199,7 @@ pub(super) fn open<T: Component>(screen: ScreenId, desk: &Shared<Desk>, cx: &mut
         now: cx.now(),
     };
     show.refresh();
-    let panel = Panel { dismiss: true, ..over(screen, "copies", show.place().0) };
+    let panel = Panel { dismiss: true, unshared: true, ..over(screen, "copies", show.place().0) };
     cx.open_window(Window::new(show).panel(panel).unique(()));
 }
 
@@ -641,7 +645,11 @@ impl Component for Show {
         });
         let inside = col![sheet, keys].spacing(6.0).padding(EDGE).width(Length::Fill);
         let frame = ground(Ground::Frame, inside).width(Length::Fill).height(Length::Fill);
-        strokes(self.keys(), frame).width(Length::Fill).height(Length::Fill).panel_place(place)
+        strokes(self.keys(), frame)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .panel_place(place)
+            .window_title(t!("copies-list"))
     }
 
     fn run(&mut self, command: ShowCommand, cx: &mut Cx<Show>) {

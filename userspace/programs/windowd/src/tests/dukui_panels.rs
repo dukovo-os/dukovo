@@ -62,6 +62,7 @@ fn panel(screen: ScreenId, name: &'static str, place: PanelPlace) -> Panel {
         backdrop: Backdrop::None,
         dismiss: true,
         lent: false,
+        unshared: false,
     }
 }
 
@@ -167,6 +168,36 @@ fn a_panel_shows_where_it_lies_and_is_drawn_anew_when_its_screen_is_zoomed() {
         sized(pump, window).0
     });
     assert_eq!(size, Size { width: 512, height: 24 });
+}
+
+#[test]
+fn a_panel_that_is_not_shared_is_a_plate_for_apps_from_its_first_frame_on_and_at_any_size() {
+    let mut world = World::one_screen();
+    let app = desktop(&mut world);
+    let id = screens(&mut world, &app)[0].id;
+    let tells = |world: &mut World, seed, y: u32| {
+        world.settle();
+        let told = pattern::colour(seed, 500, 9);
+        assert_eq!(world.colour(500, y + 9), told, "the person sees it");
+        let given = world.desktop.as_shared().unwrap().remove(0);
+        super::screen_pictures::at(&given, (500, y + 9)).0 == told
+    };
+    let bar = Panel { unshared: true, ..panel(id, "banners", TASKBAR) };
+    let (window, ..) = ask(&mut world, &app, move |pump| show(pump, bar, None, 5));
+    assert!(!tells(&mut world, 5, 720));
+    // It grows, as with one more notification.
+    ask(&mut world, &app, move |pump| {
+        let higher = PanelPlace { size: (0, 96), ..TASKBAR };
+        pump.platform.place_panel(window, higher).unwrap();
+        let size = sized(pump, window).0;
+        pump.show(window, size, 6, 2);
+    });
+    assert!(!tells(&mut world, 6, 672));
+    // Another panel is shown to everybody.
+    let bar =
+        panel(id, "taskbar", PanelPlace { edges: edge::TOP | edge::LEFT | edge::RIGHT, ..TASKBAR });
+    ask(&mut world, &app, move |pump| show(pump, bar, None, 7));
+    assert!(tells(&mut world, 7, 0));
 }
 
 #[test]

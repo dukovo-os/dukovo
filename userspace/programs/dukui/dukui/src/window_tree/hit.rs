@@ -4,7 +4,8 @@
 //! Finding what is under a point, through every transform, quarter turn
 //! and clip, as section 11.5 asks: hit-testing follows an element to where
 //! it is drawn. A point outside a clip's outline reaches nothing inside it,
-//! and later children, drawn over earlier ones, are asked first.
+//! later children, drawn over earlier ones, are asked first, and a widget
+//! that draws them otherwise says which shows where.
 
 use dukui_render::geometry::Point;
 
@@ -28,8 +29,11 @@ pub(crate) fn hit(
         return false;
     }
     let inner = unturned(node, point);
+    let from_corner = inner - node.content.origin;
+    let at = Point::new(from_corner.x, from_corner.y);
+    let shows = |child| node.state.as_ref().is_none_or(|widget| widget.shows_at(child, at));
     for (index, child) in node.children.iter().enumerate().rev() {
-        if !child.laid.placed {
+        if !child.laid.placed || !shows(index) {
             continue;
         }
         path.push(index);

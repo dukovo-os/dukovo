@@ -21,18 +21,19 @@ mod shown;
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
-use std::process::Child;
 use std::sync::Arc;
 
+use dukui::command::uses;
+use dukui::format;
 use dukui::prelude::*;
 use dukui::{Attributes, SetsValue};
+use file_kit::asked;
 use file_kit::household::{self, Household};
 use file_kit::menus::Does;
 use file_kit::network::{self, Network};
 use file_kit::places::Places;
 use file_kit::sharing::{self, Found, FromHere};
 use file_kit::work::{Docd, Step, UNDO_FOR, words};
-use file_kit::{asked, names};
 use file_work::ask::Doing;
 use file_work::network::{Ask, KeptList, Say};
 use file_work::plan::{Act, Item};
@@ -40,9 +41,9 @@ use file_work::shared::Off;
 
 use super::wallpaper::path_of;
 use super::{Group, Page};
+use crate::ai::Ai;
 use crate::computer::{self, Outcome};
 use crate::rows::own;
-use crate::start;
 use crate::store::Store;
 use password::{Asking, Field};
 
@@ -52,7 +53,7 @@ pub(super) const PAGE: Page = Page {
     title: || t!("shared"),
     words: || t!("shared-words"),
     rows: || {
-        let page = own("shared", [], Shares::new);
+        let page = own("shared", [], Shares::new).ai(Ai::Read);
         vec![page.words(t!("shared-here")).words(t!("shared-places")).words(t!("shared-password"))]
     },
     ..Page::PLAIN
@@ -87,7 +88,7 @@ enum SharedCommand {
     /// Atlas asks for another computer.
     Connect,
     /// Atlas started, or why not.
-    Opened(Result<Carried<Child>, String>),
+    Opened(Result<(), String>),
     /// The folder at this path is no longer to be shared.
     End(String),
     /// It is off the network, or was not on it, and this is left to do; or
@@ -158,6 +159,8 @@ impl Commands for SharedCommand {
             | SharedCommand::Forgot(..)
             | SharedCommand::Typed(..)
             | SharedCommand::WasSet(_) => Attributes::new().internal(),
+            // Taking a folder off the network asks an administrator.
+            SharedCommand::End(_) => Attributes::new().uses(&[uses::SYSTEM_ELEVATE]),
             _ => Attributes::new(),
         }
     }
@@ -271,7 +274,8 @@ impl Shares {
     /// Has Atlas do what `link` says.
     fn atlas(&self, link: String, cx: &mut Cx<Shares>) {
         let launchers = self.store.get().launchers().to_owned();
-        cx.spawn_blocking(move || start::atlas_at(&launchers, &link), SharedCommand::Opened);
+        let starter = self.store.get().computer().starter.clone();
+        cx.spawn_blocking(move || starter.atlas_at(&launchers, &link), SharedCommand::Opened);
     }
 
     /// Has Atlas show how the folder at `path` is shared.
@@ -365,7 +369,7 @@ impl Shares {
             // `/network/nas/media` is on nas, and `/network/nas:` too.
             let computer = path.split('/').nth(2).unwrap_or(path).trim_end_matches(':');
             let (why, _) = network::words::why(why, computer);
-            let place = names::shown(computer).into_owned();
+            let place = format::file_name(computer).into_owned();
             self.trouble = Some(t!("shared-not-forgotten", computer = place, why = why));
         }
     }
@@ -416,7 +420,7 @@ impl Component for Shares {
             // A drive with a shared folder may have come or gone.
             SharedCommand::System(SystemEvent::Returned | SystemEvent::Wake) => self.look(cx),
             SharedCommand::System(_) => {}
-            SharedCommand::Opened(Ok(atlas)) => start::follow(atlas, cx),
+            SharedCommand::Opened(Ok(())) => {}
             SharedCommand::Here(here) => self.here = Some(here),
             SharedCommand::Places(places) => self.places = Some(places),
             SharedCommand::Share => {

@@ -87,10 +87,11 @@ const OUTLIVES: &[&str] = &[
     // (ADR 0383), so that a later bundle of the ID from another key is
     // refused; the versions catalogs and feeds withdrew are kept for good
     // (ADR 0593); the names of the apps' folders are kept for good, so that
-    // an ID gets the same folder again (ADR 0930); the history says what
-    // bundled did. The rest are empty once nothing is installed, which
-    // `bundle list` shows.
-    "/system/state/bundled/(installed|first|bound|names|developer-keys|developed|develop-keys|catalog-bound|previous|held|automatic|defaults|withdrawn|history)",
+    // an ID gets the same folder again (ADR 0930), and so are the makers
+    // that each ID had, so that one's settings are never another's (ADR
+    // 1291); the history says what bundled did. The rest are empty once
+    // nothing is installed, which `bundle list` shows.
+    "/system/state/bundled/(installed|first|bound|names|makers|developer-keys|developed|develop-keys|catalog-bound|previous|held|automatic|defaults|withdrawn|history)",
     // One file for each service's file bundled wrote, in a folder that
     // stays.
     "/system/state/bundled/services",

@@ -20,9 +20,16 @@ pub const DESKTOP_STATE: &str = ".local/state/desktopd";
 /// the place and not the file.
 pub const WINDOWS_STATE: &str = ".local/state/windowd";
 
+/// The folder below a home that people's apps' data was in once (ADR 1099).
+/// bundled(8) takes a folder there for the data of the app of its name as that
+/// app first runs, so an app that made one would choose what the other starts
+/// with.
+pub const APP_DATA: &str = "app-data";
+
 /// The settings files, below a home. A new version of one is written beside
 /// it.
 pub const SETTINGS: [&str; 2] = [desktop::PERSONAL, windows::PERSONAL];
 
-/// The folders of files, below a home. A file in one may be a link.
+/// The folders of files, below a home. A file in one may be a link. Beside
+/// them nothing puts anything into [`APP_DATA`].
 pub const FOLDERS: [&str; 3] = [own::PERSONAL, DESKTOP_STATE, WINDOWS_STATE];

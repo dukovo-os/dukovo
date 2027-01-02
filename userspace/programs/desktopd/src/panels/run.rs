@@ -549,6 +549,7 @@ impl Component for Run {
             .width(Length::Fill)
             .height(Length::Fill)
             .panel_place(place(&self.desk.get(), self.screen))
+            .window_title(t!("run"))
     }
 
     fn run(&mut self, command: RunCommand, cx: &mut Cx<Run>) {

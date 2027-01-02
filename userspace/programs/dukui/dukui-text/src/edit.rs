@@ -574,6 +574,11 @@ impl Editing {
         }
     }
 
+    /// Has Left and Right move as `movement` says from the next intent on.
+    pub fn set_movement(&mut self, movement: Movement) {
+        self.movement = movement;
+    }
+
     /// Does what the person did, and gives the changes it makes to the
     /// source, if any, for the control to send. The selections are already
     /// where they will be once the changes are made, so the control does

@@ -4,6 +4,10 @@
 //! The center, in the corner by the notification area and as high as the
 //! screen: the quick settings, the notifications by app and the month. The rows far
 //! below what is in sight are built as the person scrolls to them.
+//!
+//! Neither it nor the banners are in what an app captures: a list that
+//! scrolls is ahead of any boxes around what its notifications say, and who
+//! records a screen has each frame of it.
 
 mod month;
 pub(super) use month::week;
@@ -120,7 +124,7 @@ fn open_on<T: Component>(
     };
     center.settle();
     let place = center.place();
-    let panel = Panel { dismiss: true, ..over(screen, "center", place) };
+    let panel = Panel { dismiss: true, unshared: true, ..over(screen, "center", place) };
     let window = cx.open_window(Window::new(center).panel(panel).unique(()));
     cx.send(notes, NotesCommand::CenterOpened(window));
     cx.send(quick, QuickCommand::Opened);
@@ -252,6 +256,7 @@ impl Component for Center {
             .width(Length::Fill)
             .height(Length::Fill)
             .panel_place(self.place())
+            .window_title(t!("notifications"))
     }
 
     fn run(&mut self, command: NoteCommand, cx: &mut Cx<Center>) {

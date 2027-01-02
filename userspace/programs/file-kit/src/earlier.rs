@@ -88,7 +88,7 @@ impl Was {
     pub fn words(&self, now: DateTime) -> Text {
         let at = self.at();
         match at.date().days_until(now.date()) {
-            0 | 1 => names::when(at, now),
+            0 | 1 => format::when(at, now),
             _ => {
                 let date = names::day_alone(at.date(), now.date());
                 t!("file-kit-when-in-full", date = date, time = format::time(at.time()))

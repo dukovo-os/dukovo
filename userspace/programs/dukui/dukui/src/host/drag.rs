@@ -857,7 +857,7 @@ impl WindowHost {
             return;
         };
         let held = Held { to, command: act.command.clone_command(), drop: Some(drop) };
-        self.ask_confirm(app, held, &*act.command);
+        self.ask_confirm(app, held, act.emphasis());
     }
 
     /// The person answered the question a drop's `command` asked: yes

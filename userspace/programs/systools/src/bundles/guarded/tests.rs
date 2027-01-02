@@ -57,7 +57,11 @@ impl Users {
         let shown = Guarded::of(&self.home()).within(root, given);
         let line = |shown: &Shown| {
             let at = shown.at.strip_prefix(&format!("{root}/")).unwrap_or(&shown.at);
-            let way = if shown.way { "way " } else { "" };
+            let way = match shown.how {
+                How::Way => "way ",
+                How::Under => "under ",
+                How::Alone => "",
+            };
             format!("{at} = {way}{}", short(&shown.from))
         };
         shown.iter().map(line).collect()
@@ -71,7 +75,7 @@ impl Drop for Users {
 }
 
 /// What a home has on top that has each place, and no links.
-const PLAIN: [&str; 13] = [
+const PLAIN: [&str; 14] = [
     ".config = way .config",
     ".local = way .local",
     ".config/.desktop.json.lock = /devices/null",
@@ -84,6 +88,7 @@ const PLAIN: [&str; 13] = [
     ".local/state = way .local/state",
     ".local/share/launchers = .local/share/launchers",
     ".local/state/desktopd = .local/state/desktopd",
+    ".local/state/settings-file = .local/state/settings-file",
     ".local/state/windowd = .local/state/windowd",
 ];
 
@@ -103,7 +108,49 @@ fn every_place_that_docd_keeps_as_it_is_is_kept_here_too() {
         places.map(|(place, _)| *place).collect::<Vec<_>>()
     };
     assert_eq!(of(true), launchers::trusted::SETTINGS);
-    assert_eq!(of(false), launchers::trusted::FOLDERS);
+    let folders: Vec<_> = launchers::trusted::FOLDERS.into_iter().chain([NOTES]).collect();
+    assert_eq!(of(false), folders);
+}
+
+#[test]
+fn the_folder_that_apps_data_comes_from_is_read_alone_under_the_apps_own() {
+    let users = plain("app-data");
+    let home = users.home();
+    // Where there is none the name is the view's own, as the app's own data is
+    // attached in it.
+    assert_eq!(users.within(&home), PLAIN);
+    users.folder("app-data/linux");
+    let shown = users.within(&home);
+    assert_eq!(shown.len(), PLAIN.len() + 1);
+    assert!(shown.contains(&"app-data = under app-data".into()), "{shown:#?}");
+    assert!(Guarded::of(&home).reads_alone(&home, &users.path("ana/app-data/notes")));
+    // The folder given by itself, and one in it.
+    for name in ["app-data", "app-data/linux"] {
+        let root = users.path(&format!("ana/{name}"));
+        assert_eq!(users.within(&root), [format!("{root} = {name}")]);
+    }
+}
+
+#[test]
+fn a_box_with_the_home_puts_nothing_where_apps_data_comes_from() {
+    let users = plain("app-data-box");
+    let home = users.home();
+    let data = |users: &Users| {
+        let shown = Guarded::of_box(&home).within(&home, &[(home.clone(), true)]);
+        let found = shown.into_iter().filter(|shown| shown.at == users.path("ana/app-data"));
+        found.map(|shown| (shown.from, shown.how)).collect::<Vec<_>>()
+    };
+    assert_eq!(data(&users), [(NOTHING.into(), How::Alone)]);
+    users.folder("app-data");
+    assert_eq!(data(&users), [(users.path("ana/app-data"), How::Alone)]);
+}
+
+#[test]
+fn what_put_back_goes_by_is_in_a_place_that_no_app_writes() {
+    let users = plain("notes");
+    let notes = settings_file::lately::Lately::file(Path::new(&users.home()));
+    let guarded = Guarded::of(&users.home());
+    assert!(guarded.reads_alone(&users.home(), notes.to_str().unwrap()));
 }
 
 #[test]
@@ -122,9 +169,13 @@ fn a_file_that_is_not_there_yet_cannot_be_made_and_its_folder_is_the_persons_alo
     shown[6] = ".config/desktop.json = /devices/null".into();
     shown[7] = ".config/windowd.json = /devices/null".into();
     assert_eq!(users.within(&users.home()), shown);
-    for folder in
-        [".config", ".local/share/launchers", ".local/state/desktopd", ".local/state/windowd"]
-    {
+    for folder in [
+        ".config",
+        ".local/share/launchers",
+        ".local/state/desktopd",
+        ".local/state/settings-file",
+        ".local/state/windowd",
+    ] {
         let found = fs::metadata(users.path(&format!("ana/{folder}"))).unwrap();
         assert_eq!(found.permissions().mode() & 0o777, 0o700, "{folder}");
     }
@@ -404,4 +455,21 @@ fn what_an_app_reads_alone_is_the_places_and_what_is_in_them() {
     assert!(alone(".local/share/launchers") && alone(".local/share/launchers/backup.json"));
     assert!(!alone(".config") && !alone(".config/notes.toml") && !alone(".local/share/other"));
     assert!(!Guarded::NONE.reads_alone(&home, &format!("{home}/.config/windowd.json")));
+}
+
+#[test]
+fn a_box_reads_what_the_shell_goes_by_and_finds_no_key_of_the_developers() {
+    let users = plain("box");
+    users.file(".local/state/nukesh/trusted");
+    users.file(".config/dukovo/developer.key");
+    let home = users.home();
+    let guarded = Guarded::of_box(&home);
+    let shown = guarded.within(&home, &[(home.clone(), true)]);
+    let from = |name: &str| {
+        let at = format!("{home}/{name}");
+        shown.iter().find(|shown| shown.at == at).map(|shown| shown.from.clone())
+    };
+    let shell = ".local/state/nukesh";
+    assert_eq!(from(shell), Some(format!("{home}/{shell}")));
+    assert_eq!(from(".config/dukovo").as_deref(), Some(NOTHING));
 }

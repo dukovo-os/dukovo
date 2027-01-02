@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Tabs, a navigation pane, a stack of pages, a breadcrumb and a
-//! disclosure, by a mail program and a file list.
+//! Tabs, a navigation pane, a stack of pages, a breadcrumb, an address bar
+//! and a disclosure, by a mail program and a file list.
 
 use dukui::access::Role;
 use dukui::prelude::*;
@@ -334,6 +334,48 @@ fn crumb_picture() -> App {
     breadcrumb_picture()
 }
 
+#[derive(Default)]
+struct Aisle {
+    shelf: Shelf,
+}
+
+#[derive(Commands)]
+enum AisleCommand {
+    /// Goes to the folder before.
+    #[command(standard = Back)]
+    Back,
+    /// Opens a folder of the path.
+    Address(Vec<Folder>),
+}
+
+impl Component for Aisle {
+    type Command = AisleCommand;
+
+    fn view(&self) -> Element<AisleCommand> {
+        // ANCHOR: address_bar
+        row![
+            button(AisleCommand::Back).ball(),
+            address_bar("folder", &self.shelf.path, AisleCommand::Address).width(Length::Fill),
+        ]
+        .extend_glass()
+        // ANCHOR_END: address_bar
+    }
+
+    fn run(&mut self, command: AisleCommand, _cx: &mut Cx<Self>) {
+        match command {
+            AisleCommand::Back => {
+                self.shelf.path.pop();
+            }
+            AisleCommand::Address(path) => self.shelf.path = path,
+        }
+    }
+}
+
+#[dukui::preview]
+fn address_bar_picture() -> App {
+    shown(Aisle::default, 320.0, 80.0)
+}
+
 struct Message {
     details: bool,
 }
@@ -403,13 +445,24 @@ fn a_recipe_of_a_chapter_can_be_opened() {
 #[test]
 fn the_ways_through_the_mail_are_read_as_lists_of_places() {
     let mut app = TestApp::new(nav_pane_picture());
-    roles::hold(&mut app, &[("nav_pane", Role::List, ""), ("tabs", Role::TabList, "Settings")]);
+    roles::hold(
+        &mut app,
+        &[("nav_pane", Role::List, "Pages"), ("tabs", Role::TabList, "Settings")],
+    );
 }
 
 #[test]
 fn a_path_is_read_as_a_way_through() {
     let mut app = TestApp::new(breadcrumb_picture());
     roles::hold(&mut app, &[("breadcrumb", Role::Navigation, "Path")]);
+}
+
+#[test]
+fn an_address_bar_goes_to_the_place_that_is_pressed() {
+    let mut app = TestApp::new(address_bar_picture());
+    roles::hold(&mut app, &[("address_bar", Role::Navigation, "Path")]);
+    app.click(Role::Link, "2026");
+    app.expect_none(Role::Link, "Porto");
 }
 
 #[test]

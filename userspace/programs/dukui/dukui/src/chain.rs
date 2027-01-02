@@ -38,15 +38,16 @@ mod saved;
 mod terms;
 
 use std::borrow::Cow;
+use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use dukui_actions_protocol::{By, CallNumber, Client};
+use dukui_actions_protocol::{By, CallNumber, Client, Stricter as Strictness};
 
 use crate::command::{AnyCommand, Returns};
 use crate::context::{self, Reads};
 use crate::ids::{Address, InstanceId, ModelId};
 use crate::key::ModelKey;
-use crate::{Attributes, DateTime, Origin};
+use crate::{AdministratorPlan, Attributes, DateTime, Origin};
 
 use ages::Life;
 pub(crate) use ages::{ChainAge, age_now, oldest_living};
@@ -92,6 +93,11 @@ pub(crate) struct ClientCall {
     /// (`Runtime::client_call`): on each the service gives the numbers of
     /// calls anew, and once it started again those of clients too.
     pub(crate) connection: u64,
+    /// The serial for the acts that the desktop's own app said the call is.
+    pub(crate) may_act: Option<NonZeroU32>,
+    /// The plan that the trusted prompt asked about in the card's place. It is
+    /// done: the chain's first command runs only then.
+    pub(crate) administered: Option<AdministratorPlan>,
 }
 
 /// One chain: the commands that one command set going, all the way down.
@@ -190,6 +196,12 @@ impl Chain {
         Chain { call: Some(call), ..Chain::begun(origin, command) }
     }
 
+    /// The chain with its first command as strict as its values make it, so
+    /// that the answer it was given covers another as strict.
+    pub(crate) fn raised(self, stricter: Option<Strictness>) -> Chain {
+        Chain { terms: self.terms.raised(stricter), ..self }
+    }
+
     /// The chain of the client's call `call` of a query, which no command
     /// begins: what answers it may use nothing that sends.
     pub(crate) fn asked(call: ClientCall) -> Chain {
@@ -278,6 +290,11 @@ impl Chain {
     /// The ID of the chain's first command.
     pub(crate) fn first(&self) -> &'static str {
         self.first
+    }
+
+    /// The terms that the person was asked about its first command on.
+    pub(crate) fn terms(&self) -> &Terms {
+        &self.terms
     }
 
     /// What the chain's first command answers with.

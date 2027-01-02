@@ -30,6 +30,7 @@ pub mod recent;
 pub mod records;
 pub mod report;
 pub mod saving;
+pub mod sent;
 pub mod service;
 pub mod sharing;
 pub mod tasks;

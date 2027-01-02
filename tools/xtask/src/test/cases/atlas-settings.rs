@@ -20,7 +20,7 @@
 //!   whose folder had large icons, its first view back. "Show hidden files"
 //!   has the same window show one.
 //! - Each place of the Super menu opens: Atlas at the folders and at Computer,
-//!   Settings, and the manual in a terminal.
+//!   Settings, and Help.
 
 use super::super::*;
 use super::atlas_files::{
@@ -43,7 +43,9 @@ pub const CASE: Case = Case {
     media: Media::Usb,
     cmdline: "lockdep",
     cpus: 2,
-    memory: "1G",
+    // The system's image takes 700 MiB of it, as it starts from a stick, and
+    // Atlas, Settings and the screen reader run beside each other.
+    memory: "2G",
     reboot: false,
     image: TestImage::Plain,
     cpu_model: None,
@@ -87,7 +89,7 @@ const PLACES: [(&str, &str); 8] = [
     ("Downloads", "Downloads, atlas, window"),
     ("Computer", "Computer, atlas, window"),
     ("Settings", "Settings, window"),
-    ("Help", " - Terminal, window"),
+    ("Help", "Help, window"),
 ];
 
 fn set_up(vm: &mut Vm, case: &Case) -> Result<(), String> {
@@ -106,8 +108,7 @@ fn settings(vm: &mut Vm, case: &Case) -> Result<(), String> {
     stays_during_a_copy(vm, alice)?;
     stops_in_the_middle(vm)?;
     shows_in_atlas(vm, alice)?;
-    // Settings is in front, and only the terminal is left behind it. The
-    // window that Help opens is to be the only terminal.
+    // Settings is in front, and only the terminal is left behind it.
     keys(vm, &["alt-f4"])?;
     vm.type_text("exit\n")?;
     std::thread::sleep(SHOWS);
@@ -126,7 +127,7 @@ fn step(vm: &mut Vm, key: &str) -> Result<String, String> {
 
 /// Presses `key` until it comes to what the screen reader calls `words`, and
 /// gives all that is said of it.
-fn comes_to(vm: &mut Vm, key: &str, words: &str) -> Result<String, String> {
+pub(super) fn comes_to(vm: &mut Vm, key: &str, words: &str) -> Result<String, String> {
     for _ in 0..STEPS_MOST {
         let line = step(vm, key)?;
         if line.contains(words) {
@@ -137,7 +138,7 @@ fn comes_to(vm: &mut Vm, key: &str, words: &str) -> Result<String, String> {
 }
 
 /// Goes to the button `words` with Tab and presses it.
-fn presses(vm: &mut Vm, words: &str) -> Result<(), String> {
+pub(super) fn presses(vm: &mut Vm, words: &str) -> Result<(), String> {
     comes_to(vm, "tab", &format!("{words}, button"))?;
     vm.press(&["spc"])
 }
@@ -150,7 +151,7 @@ fn count(vm: &mut Vm) -> Result<usize, String> {
 
 /// Has Settings, which is in front, find `words`, and waits until the
 /// keyboard is on what the page has there.
-fn finds(vm: &mut Vm, words: &str) -> Result<(), String> {
+pub(super) fn finds(vm: &mut Vm, words: &str) -> Result<(), String> {
     keys(vm, &["ctrl-f"])?;
     vm.type_text(words)?;
     std::thread::sleep(SHOWS);

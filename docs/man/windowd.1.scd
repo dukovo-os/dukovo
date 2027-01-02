@@ -133,6 +133,9 @@ windowd offers these Wayland globals:
 :  Keys that run an app's command while another program is in front,
    which the person allowed (*GLOBAL SHORTCUTS*,
    *dukovo-global-shortcuts*(7)).
+|  *dukovo_permissions_v1*
+:  What an app asks the person for while it runs, such as their screen
+   (*PERMISSIONS*, *dukovo-permissions*(7)).
 |  *zwp_keyboard_shortcuts_inhibit_manager_v1*
 :  Every key pressed at the program's own window, the desktop's with
    them, offered to programs outside a sandbox alone (*A PROGRAM THAT
@@ -524,6 +527,20 @@ content begins below them. A header drawn see-through there is one piece with
 the bar and the sides, whether the bar is shared or not. A window that fills
 its screen has no frame, and nothing lies under it.
 
+# WHAT THE KEYBOARD ON THE SCREEN COVERS
+
+While a keyboard on the screen shows, windowd tells the window that the
+person works in which part of it the keyboard lies over (the _covered_ event
+of _dukovo_title_bar_v1_ version 6), in the window's own coordinates, and that
+nothing covers it once the keyboard leaves or another window is worked in. No
+other window is told of anything: what it covered would tell a program where
+its window is. No program can say what is covered. DukUI lays its window out
+in the room that is left and scrolls what the person types into above the
+keyboard. A popup that the window opens meanwhile lies clear of the keyboard,
+as its program lets it be moved, and a dialog that is fastened to a window
+goes above it and comes back. Both stay where they are when the keyboard leaves
+fewer than 96 rows. No program of the system draws a keyboard yet.
+
 # TABS
 
 Several windows of a program can share a frame (*dukovo_tabs_v1*, ADR
@@ -606,8 +623,10 @@ scheme has no glass.
 
 The words are set in the theme's fonts, the files under
 _/system/resources/fonts_: Noto Sans for the built-in theme, with any
-other installed font for a letter it lacks (ADR 0873). A title too
-wide for its bar ends in an ellipsis. Without the theme's family
+other font there for a letter it lacks (ADR 0873). For a script that none
+of them writes, windowd reads the font of an installed bundle that brings
+one, when a title first needs it (*dukovo-font-index*(5), FOLDERS). A
+title too wide for its bar ends in an ellipsis. Without the theme's family
 windowd writes in the consoles' letters and says so once.
 
 A button of a frame under the pointer changes its fill over 96
@@ -713,6 +732,9 @@ its lines do. A line that cannot be done now is dimmed:
   of the desktop it is on, which has a dot.
 - *Hide contents in previews* for one whose program hides it itself, where
   it is also checked, and for one with no application ID.
+- *Keep out of recordings and sharing* for one that hides its contents, where
+  it is also checked, and for one with no application ID. An elevated window
+  has no such line: it is always kept out.
 
 *Put it in a layout*, *Move to desktop* and *Move to screen*, which only
 shows with two screens or more, open a menu of their own beside the line,
@@ -728,8 +750,9 @@ that name if it does not say them.
 # A WINDOW THAT DOES NOT ANSWER
 
 windowd asks a program whether it is there (*xdg_wm_base.ping*) when the
-person turns to a window of its: gives it the keyboard, presses it or
-closes it. It asks nobody else, and a program one question at a time.
+person turns to a window of its: gives it the keyboard, presses it, closes
+it, or moves the pointer over it for a while. It asks nobody else, and a
+program one question at a time.
 
 A program that has not answered within 5 seconds is stuck. The title of
 each of its windows is followed by *(not answering)*, in the list of
@@ -737,6 +760,13 @@ windows and to the screen reader too, their contents are darker by a
 quarter, and *desktopd*(8) is told so with the state *stuck*. All of it
 ends with the answer. A window whose program draws a part of the title bar
 itself has no title there, and so shows it by its darker contents alone.
+A program that was paused, as *monitor*(1) pauses one, has *(paused)* there,
+and the box below says so and where it goes on.
+
+A program that stands still reads nothing of what is sent to it, and one with
+too much unread is cut off from the screen and ends. So the moves of the
+pointer and the turns of the wheel over a window are held back once 320 moves
+wait for an answer. With the answer the program is told where the pointer is.
 
 When the person closes a window of a stuck program, windowd shows a box
 over it that says for how long the program has not answered. *Wait*, which
@@ -876,6 +906,7 @@ and the apps' (*GLOBAL SHORTCUTS*) too. Not among them are:
 - the secure key, Ctrl+Alt+Delete;
 - Ctrl+Alt+F1 to Ctrl+Alt+F12, which switch the console;
 - Super+Esc, which gives the desktop its keys back;
+- Super+Shift+Esc, which stops all AI clients (*AI CLIENTS*);
 - Ctrl+Alt+Shift+R, which puts the screens back (*windowd.json*(5));
 - the screen reader's keys, while it is on (*reader*(1));
 - any key while the session is locked, or while a card or something else
@@ -892,6 +923,19 @@ person comes to the program again: from another window, or by a press of the
 pointer in one of the program's own. What it asks for before that is granted
 then, so asking again at once keeps nobody in its window. Super+Esc turns the magnifier off as well, as it
 does in any window. A program in a sandbox is not offered the protocol.
+
+# PERMISSIONS
+
+An app asks for the screen and for the mouse and keys while it runs
+(*dukovo-permissions*(7), ADR 1270). windowd
+asks the person on a card: only after a press or an act of theirs in one of
+the app's windows, one question for each, and never twice for what they
+answered. It says what is asked for in its own words and quotes the app's
+under them. *bundled*(8) keeps the answers and says which app a program is,
+over a link that only the window server of a screen session has; while there
+is none, no app is asked for or given anything. "Only this time" ends as the
+app closes and as the session locks. When nobody was asked, the log has a
+line that begins with *permissions:* and says why.
 
 # GLOBAL SHORTCUTS
 
@@ -928,6 +972,11 @@ In a screen session the key of an app that does not run starts the app
 (*A SCREEN SESSION*). The press waits for the app to propose the command
 again, for 30 seconds at the most, and is told to it then.
 
+A button on an app's page in *settings*(1) has the app run a command in the
+same way (*dukovo-global-shortcuts*(7), *A BUTTON IN SETTINGS*). *bundled*(8)
+asks windowd on the connection it has for permissions, and windowd says whether
+the person pressed it in that window of Settings just then.
+
 # PICTURES OF THE SCREEN
 
 windowd takes the pictures of the screen itself (ADR 1211). The person
@@ -935,42 +984,117 @@ asks for one with a key (*desktop*(1), *KEYS*), in the desktop's shell or
 in a window's menu. No program can ask for one, and none is told of one.
 The keys of the test input (*TEST INPUT*) take none.
 
-*Print* has every screen stand still and dimmed, with a bar on top of the
-one the pointer is on, until the person has marked what they want:
+*Print*, or *Super+Shift+S*, has every screen stand still and dimmed until the
+person has marked what they want. desktopd draws the bar for it at the bottom of the screen that
+the pointer is on (ADR 1317), with an area chosen each time unless
+*picture_as_last* is set (*windowd.json*(5)):
 
-*A part*
-	A drag marks it, with its size in pixels at its corner, and letting
-	go takes it. The arrow keys move a part by 16 pixels, with Ctrl by
-	one, and with Shift they change its size. *Enter* takes it, or the
-	whole screen where none is marked.
+*Area*
+	A drag marks a part, with its size in pixels at its corner, and letting
+	go takes it. With *Alt* held then, the part stays, with eight handles to
+	pull it by, and a drag in it moves it. The arrow keys move it by one
+	pixel, and with *Ctrl* by 16; with *Shift* they change its size, and
+	one that is held goes on. A drag with *Shift* keeps the shape the part
+	has. *Enter* takes the part, or the whole screen where none is marked.
+	The part that was taken last is there the next time. With
+	*picture_stays* each part stays, as with *Alt*.
 
-*A window*
+	The pixels around the pointer show large beside it, with the place and
+	the color. *C* copies the color's code.
+
+*Window*
 	The window under the pointer is lit, or the one the arrow keys are
-	at. A click or *Enter* takes it.
+	at. A click or *Enter* takes it, with its shadow if the bar says so.
 
-*The whole screen*
+*Screen*
 	The screen the pointer is on.
 
-*In 5 seconds*
-	The desktop goes on, with the seconds that are left in a corner, and
-	then stands still again: for a menu that a key would close.
+The bar says besides whether the pointer is in the picture, and whether it is
+taken at once or after 3 or 10 seconds. The desktop goes on meanwhile, with the
+seconds that are left in a corner, and what was marked is taken as it is then:
+for a menu that a key would close. *Esc* ends the count.
 
-*Tab* goes through these and *Esc* leaves. The programs hear no key and no
-motion of the pointer meanwhile. Locking the session, another console and
+The gear leaves the marking and opens the page of Settings for all this.
+What is chosen on the bar holds until the session ends or that setting
+is changed. Where desktopd does not run or does not answer for a second, windowd draws a bar of its own on top of
+the screen, with *A part*, *A window*, *The whole screen* and *In 5 seconds*,
+after which the desktop stands still again. So it does while the person marks
+what an app gets.
+
+*Tab* goes through what the bar has and *Esc* leaves. No program but desktopd
+hears a key or a motion of the pointer meanwhile. Locking the session, another console and
 a screen that comes or goes end the marking without a picture.
+
+A picture is on the clipboard at once, and desktopd shows it small at a corner of
+the screen the pointer is on, for five seconds or for as long as the person uses
+it. It stands for twenty while the screen reader is on, and longer where
+*look.time* is *longer* (*windowd.json*(5)). Its file is written as it goes from
+there, and sooner when it is dragged or opened, when the next picture is taken,
+when the session locks and when it ends. Where desktopd does not run and while
+the session is locked, it is written at once.
+
+A window that something covers a part of stands whole while it is lit, in front
+of what covers it, and its picture is what the person saw then. One that no
+picture has stays where it is, with the line around it alone.
+
+The keys reach all of this. *Tab* goes through the bar and *Space* presses what
+it is at. The screen reader says what each choice has the arrows do, each window
+and screen they come to, the seconds of a count, and what was taken with its
+width and height. *Super+A* sends the keyboard to the small picture, which stays
+while it has it, and back.
 
 A picture has the screen's own pixels, without what lies over them for
 the person's eyes alone: the color filter, the tint, the magnifier, the
 box around what the screen reader reads, and the pointer unless
 *picture_pointer* is set (*windowd.json*(5)). A window whose program says
 that its contents are private (*KEPT ABOVE, SHAPE AND HINTS*) and an
-elevated one are a plain plate with an icon in it, wherever a view of the
-desktop's has them. The small picture of an elevated window, as in its
+elevated one are a plain plate with an icon and the words *Not shown* in
+it, wherever a view of the desktop's has them. The small picture of an elevated window, as in its
 preview, is left empty, and so is that of a desktop it is on. A private
 window's own menu takes it with its contents; an elevated window has no
 such line. No
 picture is taken while the session is locked, at the sign-in screen or
 while a card shows (*CARDS*).
+
+One function says for every picture that leaves windowd what is not in it
+(ADR 1274). What an app has of the screen, which it may show to others, has
+less than what the person keeps for themselves:
+
+[[ *What*
+:- *The person's own*
+:- *What an app shows to others*
+|  An elevated window, one that hides its contents
+:  a plate
+:  a plate
+|  A window that the person keeps out of recordings and sharing
+:  as it is
+:  a plate
+|  A card that asks the person
+:  a plate
+:  a plate
+|  A notification, the center of them, the list of what was copied before, the
+   list of which app sees what
+:  as it is
+:  a plate
+|  What else *desktopd*(8) leaves out of a panel
+:  a plate
+:  a plate
+|  The keys of a keyboard on the screen, while a password or another secret
+   is typed or windowd cannot tell
+:  a plate
+:  a plate
+|  What the person drags, the pointer's rings, the bar of a picture and the small
+   one of the last
+:  nothing
+:  nothing
+
+An app may have the person point at one color of the screen
+(*dukovo-capture*(7), *A COLOR*). The screens stand still for it as others may
+have them, and a plate has no color.
+
+The trusted prompt, the lock screen and the shield over a paused session are
+not windowd's to draw. While one of them is in front there is no picture at
+all.
 
 The picture is on the clipboard as *image/png* and in the folder
 *picture_folder* as _2026-12-23 14.05.09.png_, by the time of its taking;
@@ -994,9 +1118,10 @@ text around it, is written as its number, as *\\u{202e}*.
 
 One card shows at a time. Those that wait show in turns, one of each app
 or client, and one that has waited five minutes goes unanswered. A card
-shows for a minute at the most, and no answer is a no. None shows while
-the session is locked or this desktop is not in front: one that showed
-shows again later, with its whole minute.
+shows for a minute at the most, or for three with *look.time* at *longer*
+(*windowd.json*(5)), and no answer is a no. None shows while the session is
+locked or this desktop is not in front: one that showed shows again later,
+with its whole time.
 
 A press on a button answers when all of this holds; any other press on a
 card does nothing, and no window hears of it:
@@ -1062,7 +1187,10 @@ Through that protocol actionsd has windowd ask the person (*CARDS*), start
 an app of the person's, whose windows open behind the one in front, or that
 opens none until the person opens it or a client calls for what one shows,
 and say whether the person pressed Enter in a terminal (*THE PERSON'S
-TYPING*). It also says what the person's
+TYPING*). It also has windowd say whether a press in a window of Settings was
+the person's own, for what lets a client do more there (*actionsd*(8)): one
+made with a device within the last second, on no locked screen, by no program
+that drives the desktop, and counted once. It asks as well what the person's
 managers allow a client, which windowd asks *sessiond*(8).
 
 When an app asks for an administrator's rights in a screen session,
@@ -1090,13 +1218,102 @@ its window has no bar, and a client that acts in it is named on the bar of
 that window.
 
 A press on any of these marks, or Super+A while no card shows, opens the
-list of the clients and what each does now, and puts it away again. A press
+list of the clients and what each does now, which can stop them all, and puts
+it away again. A press
 on a title bar's mark reaches no program. The list opens at its first row,
 and the arrow keys, Page Up, Page Down, Home, End, the wheel and a drag
 scroll it. *Open the actions log* shows what clients did: windowd asks
 *sessiond*(8), which has *authd*(8) start *terminal*(1) as the person,
 as for Ctrl+Alt+T, with *actions log --wait* in the shell's place
-(*actions*(1)). The row is there while actionsd runs.
+(*actions*(1)). The row is there while actionsd runs. *What it did*, below a
+client, shows the settings that it changed in its last go: all with no pause of
+more than ten minutes between two. Its *Open the actions log* shows what the
+clients of that name did, in apps and files too. *Put back its last changes*
+gives each the value it had, unless somebody changed it since, and says what
+became of it. A setting of the whole computer stays, since an administrator
+changes it back in Settings. A program that drives the desktop cannot choose
+that.
+
+*What the desktop does for a client* (ADR 1271) is on the card in windowd's
+words: which windows, by their title and their app, which desktops, and for
+windows that are arranged a small picture. What it says stays as it is while
+the card shows, though a program gives its window another title. The acts are to
+show, minimize, move, arrange or close windows, to make, name or go to a
+desktop, to open an app, to put a text on the clipboard, to have the person
+choose a picture, to lock the screen, to sign out, to restart and to shut down,
+at most 20 on one card; the last five, and no other, stand alone on theirs. A yes gives actionsd a serial of windowd's own, which it hands to
+desktopd with the call and with which desktopd has windowd do just that: once,
+within 10 seconds, and not after the screen was locked, the client ended or the
+person stopped the clients. At most 32 of them stand at once. An act that need
+not be asked about gets such a serial too; to close a window, to choose a
+picture, to sign out, to restart and to shut down are always asked about.
+
+No client has anything done with a window that is private or an
+administrator's, with a dialog, such as a chooser of files, or with a window
+that has a private one. windowd looks before the card shows, while it shows,
+as it is answered and right before the act. A card for a window that closes
+goes, and the client is told that the system does not allow it. The log says
+*an AI client's act was not done*, and why, once a minute at the most. An act
+that was not asked about just now leaves the keyboard where the person pressed
+something within the last 2 seconds, and opens an app behind the others. While
+a button of the mouse is held it does nothing to windows, and until the pointer
+has rested for 2 seconds nothing that has another window lie under it: the
+client is told that the person is busy.
+
+The title of a window and the name of a desktop on a card are those of now, also
+when they change while the card waits; one that shows takes up to 3 changes. A
+window that the person keeps out of recordings and sharing has no title for a
+client, and one on the card. While a card has the keyboard (Super+A) no window
+that comes up takes it. Where the window behind it closed, or the card went
+without the person's answer, as one that its client takes back, no key reaches a
+window for half a second: the Enter meant for the card would go there.
+
+*A picture for a client.* A client can ask the person for one. After the yes the
+screens stand still, and the person marks a part, a window or a screen, within a
+minute. A second card shows the picture as it would go, at most 2,000 pixels wide
+or high, with *Send*, *Choose again...* and *Don't send*. windowd gives it to
+actionsd after the press on *Send*, for that call, and to no program before; no
+file of it is written. A window that is private, an administrator's or kept out
+of recordings, one in which the person is typing a password, a card, a
+notification and what *desktopd*(8) marks are a plate in it. Where the screen
+locks, the client goes or the person stops the clients, no picture goes. At most
+4 calls wait for one, and those after the first ask once it is over. A program
+that drives the desktop can neither mark for a client nor send.
+
+A text that a client puts on the clipboard is offered as text and as
+_application/x-dukovo-ai-client_, which holds the client's name, so that a
+program can say whose it is before it pastes it. No program can offer that kind
+itself: windowd leaves it out of what it tells the others. The history of copies
+does not have such a text. The card shows a line break as a space and says how
+many there are: in a terminal each may run what stands before it.
+
+*Stop.* Super+Shift+Esc, and *Stop all AI clients* in the list, end what
+windowd does for clients: each card is answered with a no, what was said yes to
+is not done any more, and actionsd is told, which ends the calls. The key is
+taken before any program has it, on a locked screen too, and cannot be changed.
+Until the person chooses *Let AI clients go on* in the list, no card shows for a
+client, and a mark on the first screen says *AI clients are stopped*. actionsd
+keeps that on the disk; windowd starts one to write it down if none runs. A
+program that drives the desktop cannot choose that row.
+
+*What becomes of their work* a card asks right after a Stop, if there is
+anything to ask: a setting that a client changed since its work began, or a job
+with an administrator's rights that waits (*authd*(8), *clients-work*). A
+client's work goes on over a pause of up to ten minutes. *Go on* lets the
+clients go on; *Stop and put back* gives each of those settings the value it
+had, unless somebody changed it since, ends the jobs, and says what went back
+and what stayed, and why; *Stay stopped*, or no answer, leaves everything as it
+is. What the clients did in apps and files is not put back. The question comes
+again by Stop, and by a row of the list. On a locked screen it does not show,
+and what is pressed there is no answer. The changes are those that Settings and
+the desktop noted in _~/.local/state/settings-file/changed.json_, by the key that
+actionsd gives with each client. Those notes also say what clients changed in the
+last ten minutes that worked before windowd was started again. A program that
+drives the desktop can press none of the buttons.
+
+windowd gives actionsd and desktopd an end each of a connection between them,
+over which a client's calls reach the desktop, and another whenever either is
+started again.
 
 # THE DESKTOP'S SHELL
 
@@ -1263,9 +1480,19 @@ once. Going to another desktop needs one as well, or a step of the wheel
 over a panel of desktopd's within the last second, which lets that once and
 nothing else. A start of an app without one is done, and the app's first window
 opens behind the others; with one it opens in front, unless the person
-pressed something in another program since. The list of what AI clients do
-now opens, as with Super+A, for such an event alone. No app is started while the
-session is locked or not in front.
+pressed something in another program since. The program of such a start is
+given an activation token (*xdg-activation-v1*) in _XDG_ACTIVATION_TOKEN_,
+by which the window comes in front whichever program shows it: an app that
+runs already takes over what the new process was started with, and that ends.
+Its window comes back out of the minimized ones, and one on another desktop
+takes the person there. One start brings one window in front, by the token or
+as the first of its process. A terminal gets no token, nor does what runs in
+one or as the administrator, and neither does a start that no press led to or
+that is for an AI client: a window that came up behind so is not one that the
+person used. What desktopd starts itself, as a file that the person opened in
+the Super menu, has a token for the press as well. The list of what AI clients
+do now opens, as with Super+A, for such an event alone. No app is started
+while the session is locked or not in front.
 
 # THE PERSON'S TYPING
 
@@ -1917,6 +2144,28 @@ that the sign-in's picture stays until there is a desktop to show. It speaks to
 unlocked (*LOCKED*), that the session is to sign out, and what was on in
 the accessibility menu of the sign-in.
 
+# WHAT THE PERSON DID, FOR AUTHD
+
+A program of the system that asks *authd*(8) for an administrator's work names
+the press that led to it, by the serial of its event. authd asks windowd whether
+that is so, over a connection of their own (*authd*(8), *presses*). windowd says
+yes for a key or button event that it sent that program in the last second, and
+for what the person did there with the screen reader, once for each act. A program
+cannot say it for itself, and no protocol offers it.
+
+With the yes goes a number for the window that the act was in. An administrator can
+unlock a page of Settings for that window alone, and windowd tells authd as it closes
+and as the session locks, which lock the page. The number is 0, which unlocks nothing
+and is good for no change of a page, where the window did not lie open to the person:
+for a click where another window lay over the pointer, for a key where a window of
+another program lay over any part of it, and for what was done before the session
+locked. It is 0 also for a press that comes as soon after one on another program's
+window as the second of a double click does (_double_click_ms_), and for one where
+another program's window lay that short a time before: it may have gone away under
+the pointer, and the person meant the press for it.
+When windowd cannot tell authd so, it ends the connection, and authd locks every
+page of the session.
+
 # LOCKED
 
 While *sessiond* says that the session is locked, every window is told
@@ -2141,6 +2390,10 @@ _~/.config/windowd/pointers/_, _/system/resources/pointers/_
 _/system/resources/fonts/_
 	The fonts of the desktop's words.
 
+_/applications/.fonts/_
+	Links to the fonts that bundles bring, for the scripts that the
+	fonts above do not write.
+
 _~/.config/windowd-session.json_
 	Where the named windows were, and what a window server that is
 	started again puts back (*WINDOWS' PLACES*). The file is windowd's
@@ -2155,6 +2408,12 @@ _~/.local/state/windowd/screens.json_
 	person's alone to read, and an app in a sandbox does not change it
 	(*bundle*(1), *files.home*).
 
+_~/.local/state/windowd/fonts-tried_
+	There while windowd draws words with the fonts of installed bundles.
+	When it was not removed twice in a row, windowd draws with the
+	image's fonts alone and says so in the log, until bundles of fonts are
+	installed or removed, or the file is.
+
 _/system/resources/xkb_
 	The XKB layouts, of xkeyboard-config.
 
@@ -2168,6 +2427,7 @@ _~/pictures/screenshots/_
 *bundle*(1), *elevate*(8), *desktopd*(8), *desktop.json*(5),
 *launchers*(5), *desktop-reader*(8), *dukovo-accessibility*(7),
 *dukovo-look*(7), *dukovo-frame-clock*(7), *dukovo-global-shortcuts*(7),
+*dukovo-permissions*(7), *bundled*(8),
 *consoled*(8), *authd*(8), *inputd*(8),
 *notifyd*(8), *keymap*(1), *reader*(1),
 *radix-display*(2), *radix-input*(2)

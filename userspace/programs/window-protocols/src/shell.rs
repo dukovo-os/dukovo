@@ -3,9 +3,10 @@
 
 //! `dukovo_shell_v1`: the desktop, desktopd(8), and the window server
 //! (ADR 1202, `protocols/dukovo-shell-v1.xml`): the desktop's panels, the
-//! windows, the keys that are the desktop's, the notification area, the
-//! pictures behind the windows, and starting programs. The window server offers the global
-//! on the desktop's own connection alone.
+//! windows, the keys that are the desktop's, the notification area, the bar of
+//! the pictures of the screen, the pictures behind the windows, and starting
+//! programs. The window server offers the global on the desktop's own
+//! connection alone.
 
 use wayland_backend::protocol::ArgumentType::{Array, Fd, Int, NewId, Object, Str, Uint};
 use wayland_backend::protocol::{AllowNull, ArgumentType, Interface, MessageDesc};
@@ -17,6 +18,9 @@ pub mod held;
 /// How many bytes the ID of a launcher or of a task, and what a window's
 /// `identity` names, have at the most.
 pub const ID_MOST: usize = 256;
+
+/// The most bytes of an activation token that a program gave the desktop.
+pub const PRESS_MOST: usize = 256;
 
 /// How many bytes the folder a program starts in has at the most.
 pub const FOLDER_MOST: usize = 1024;
@@ -33,6 +37,10 @@ pub const TITLE_MOST: usize = 1024;
 
 /// How many bytes `acting` names the AI clients in at the most.
 pub const ACTING_MOST: usize = 1024;
+
+/// How many apps are told of as capturing at the most: as many captures as
+/// there may be in all.
+pub const CAPTURING_MOST: usize = 16;
 
 /// How many windows desktopd keeps in its list at the most: more than
 /// anyone finds one in, so that a program that opens them without end
@@ -52,6 +60,10 @@ pub const FADE_MOST_MS: u32 = 1000;
 /// How many pictures of windows and desktops a surface has at the most:
 /// more than anyone tells apart at once.
 pub const PICTURES_MOST: usize = 64;
+
+/// How many boxes of a surface are left out of pictures at the most: a few
+/// for each notification of a full list. One with more is left out whole.
+pub const LEFT_OUT_MOST: usize = 64;
 
 /// How long a scene moves the windows at the most, in milliseconds.
 pub const MOVE_MOST_MS: u32 = 1000;
@@ -131,6 +143,10 @@ pub static MANAGER: Interface = Interface {
         message("read_copy", &[Uint, Uint, Fd]),
         about("offer_copy", &[Object(AllowNull::No), Uint, Uint], None, &[&WL_DATA_SOURCE]),
         about("paste", &[Object(AllowNull::No), Uint], None, &[&WL_DATA_SOURCE]),
+        message("open_for", &[Uint, Str(AllowNull::No), Str(AllowNull::No), Str(AllowNull::No)]),
+        about("get_shots", &[NewId], Some(&SHOTS), &[]),
+        message("act", &[Uint]),
+        message("open_here", &[Uint, Str(AllowNull::No), Uint]),
     ],
     events: &[
         message("ping", &[Uint]),
@@ -140,6 +156,9 @@ pub static MANAGER: Interface = Interface {
         message("copy", &[Uint, Uint, Str(AllowNull::No), Uint]),
         message("pasted", &[Uint]),
         message("caret", &[Int, Int, Uint, Uint]),
+        message("opens_for", &[Uint, Uint, Str(AllowNull::No)]),
+        message("acted", &[Uint, Uint]),
+        message("calls", &[Fd]),
     ],
     c_ptr: None,
 };
@@ -171,6 +190,8 @@ pub static SURFACE: Interface = Interface {
         message("add_desktop_picture", &[Uint, Int, Int, Uint, Uint, Uint]),
         message("set_blur", &[Uint]),
         message("set_auto_hide", &[Uint]),
+        message("clear_left_out", &[]),
+        message("leave_out", &[Int, Int, Uint, Uint, Uint]),
     ],
     events: &[
         message("configure", &[Uint, Uint, Uint]),
@@ -239,6 +260,7 @@ pub static WINDOW: Interface = Interface {
         message("progress", &[Uint, Uint]),
         message("badge", &[Uint]),
         message("closed", &[]),
+        message("number", &[Uint, Uint]),
     ],
     c_ptr: None,
 };
@@ -252,11 +274,43 @@ pub static AREA: Interface = Interface {
         message("get_notifications", &[]),
         message("set_mark", &[Str(AllowNull::No)]),
         message("show_clients", &[Uint]),
+        message("stop_capture", &[Str(AllowNull::No), Uint]),
     ],
     events: &[
         message("notifications", &[Fd]),
         message("no_notifications", &[]),
         message("acting", &[Str(AllowNull::No), Uint]),
+        message(
+            "capture",
+            &[Str(AllowNull::No), Str(AllowNull::No), Uint, Uint, Str(AllowNull::No)],
+        ),
+        message("captures", &[]),
+    ],
+    c_ptr: None,
+};
+
+/// `dukovo_shell_shots_v1`: the person's pictures of the screen.
+pub static SHOTS: Interface = Interface {
+    name: "dukovo_shell_shots_v1",
+    version: 1,
+    requests: &[
+        DESTROY_MESSAGE,
+        message("choose", &[Uint, Uint, Uint]),
+        message("take", &[Uint]),
+        message("leave", &[Uint]),
+        message("save", &[Uint, Uint]),
+    ],
+    events: &[
+        about("bar", &[Object(AllowNull::No), Uint, Uint, Uint, Uint, Uint], None, &[&WL_OUTPUT]),
+        message("no_bar", &[]),
+        about(
+            "taken",
+            &[Uint, Object(AllowNull::No), Uint, Uint, Fd, Fd, Str(AllowNull::No)],
+            None,
+            &[&WL_OUTPUT],
+        ),
+        message("saved", &[Uint, Str(AllowNull::No)]),
+        message("put_away", &[Uint]),
     ],
     c_ptr: None,
 };
@@ -317,6 +371,14 @@ pub mod manager {
     pub const OFFER_COPY: u16 = 13;
     /// The request `paste`: source, serial.
     pub const PASTE: u16 = 14;
+    /// The request `open_for`: token, launcher, app, press.
+    pub const OPEN_FOR: u16 = 15;
+    /// The request `get_shots`: id.
+    pub const GET_SHOTS: u16 = 16;
+    /// The request `act`: the serial.
+    pub const ACT: u16 = 17;
+    /// The request `open_here`: token, launcher, serial.
+    pub const OPEN_HERE: u16 = 18;
     /// The event `ping`: serial.
     pub const PING: u16 = 0;
     /// The event `session`: state.
@@ -331,6 +393,12 @@ pub mod manager {
     pub const PASTED: u16 = 5;
     /// The event `caret`: x, y, width, height.
     pub const CARET: u16 = 6;
+    /// The event `opens_for`: token, pressed, activation.
+    pub const OPENS_FOR: u16 = 7;
+    /// The event `acted`: the serial, the outcome.
+    pub const ACTED: u16 = 8;
+    /// The event `calls`: the connection.
+    pub const CALLS: u16 = 9;
     /// The error `role`.
     pub const ROLE: u32 = 0;
     /// The error `already`.
@@ -379,6 +447,10 @@ pub mod surface {
     pub const SET_BLUR: u16 = 15;
     /// The request `set_auto_hide`: hide.
     pub const SET_AUTO_HIDE: u16 = 16;
+    /// The request `clear_left_out`.
+    pub const CLEAR_LEFT_OUT: u16 = 17;
+    /// The request `leave_out`: x, y, width, height, when.
+    pub const LEAVE_OUT: u16 = 18;
     /// The event `configure`: serial, width, height.
     pub const CONFIGURE: u16 = 0;
     /// The event `suspended`: suspended.
@@ -471,6 +543,39 @@ pub mod window {
     pub const BADGE: u16 = 7;
     /// The event `closed`.
     pub const CLOSED: u16 = 8;
+    /// The event `number`: the window's number (high, low).
+    pub const NUMBER: u16 = 9;
+}
+
+/// The numbers of the requests, the events and the choices of the pictures of the screen.
+pub mod shots {
+    /// The request `choose`: choice, value, serial.
+    pub const CHOOSE: u16 = 1;
+    /// The request `take`: serial.
+    pub const TAKE: u16 = 2;
+    /// The request `leave`: serial.
+    pub const LEAVE: u16 = 3;
+    /// The request `save`: number, serial.
+    pub const SAVE: u16 = 4;
+    /// The event `bar`: output, of, delay, pointer, shadow, stays.
+    pub const BAR: u16 = 0;
+    /// The event `no_bar`.
+    pub const NO_BAR: u16 = 1;
+    /// The event `taken`: number, output, width, height, small, picture, path.
+    pub const TAKEN: u16 = 2;
+    /// The event `saved`: number, path.
+    pub const SAVED: u16 = 3;
+    /// The event `put_away`: number.
+    pub const PUT_AWAY: u16 = 4;
+
+    /// What the picture is of.
+    pub const CHOICE_OF: u32 = 0;
+    /// The seconds until it is taken.
+    pub const CHOICE_DELAY: u32 = 1;
+    /// Whether the pointer is in it.
+    pub const CHOICE_POINTER: u32 = 2;
+    /// Whether a window has its shadow in it.
+    pub const CHOICE_SHADOW: u32 = 3;
 }
 
 /// The numbers of the requests, the events and the errors of a scene.
@@ -503,12 +608,25 @@ pub mod area {
     pub const SET_MARK: u16 = 2;
     /// The request `show_clients`: serial.
     pub const SHOW_CLIENTS: u16 = 3;
+    /// The request `stop_capture`: app, serial.
+    pub const STOP_CAPTURE: u16 = 4;
     /// The event `notifications`: connection.
     pub const NOTIFICATIONS: u16 = 0;
     /// The event `no_notifications`.
     pub const NO_NOTIFICATIONS: u16 = 1;
     /// The event `acting`: names, more.
     pub const ACTING: u16 = 2;
+    /// The event `capture`: app, name, sees, number, title.
+    pub const CAPTURE: u16 = 3;
+    /// The event `captures`.
+    pub const CAPTURES: u16 = 4;
+
+    /// The app sees a window.
+    pub const SEES_WINDOW: u32 = 1;
+    /// The app sees a screen.
+    pub const SEES_SCREEN: u32 = 2;
+    /// The app sees more than one of them.
+    pub const SEES_THINGS: u32 = 3;
 }
 
 /// The numbers of the requests, the events and the errors of the keys.
@@ -581,6 +699,12 @@ pub mod state {
     pub const FIXED: u32 = 1024;
     /// Another tab of its frame shows in its place.
     pub const BEHIND: u32 = 2048;
+    /// It does not answer because the person paused its program: `STUCK` is
+    /// set too.
+    pub const PAUSED: u32 = 4096;
+    /// The person keeps it out of recordings and of what is shared: it may
+    /// show to them, and to nobody else.
+    pub const KEPT_OUT: u32 = 8192;
 }
 
 /// What a surface lies over.
@@ -677,6 +801,16 @@ impl Shot {
     }
 }
 
+/// The name of the desktop's surface that is the bar of a picture of the screen.
+pub const SHOT_BAR: &str = "shot-bar";
+
+/// The name of the desktop's surface that shows small the picture of the
+/// screen that was taken last.
+pub const SHOT_TAKEN: &str = "shot-taken";
+
+/// The seconds that a person may have pass before a picture is taken.
+pub const SHOT_DELAYS: [u32; 3] = [0, 3, 10];
+
 /// Whether a surface can have the keyboard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -714,6 +848,30 @@ impl Backdrop {
         match number {
             0 => Some(Backdrop::None),
             1 => Some(Backdrop::Glass),
+            _ => None,
+        }
+    }
+}
+
+/// When a box of a surface is left out of pictures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum When {
+    /// In every picture.
+    Always = 0,
+    /// While what is typed is secret, or may be.
+    Secret = 1,
+    /// In what a program captures, and not in the person's own pictures.
+    Shared = 2,
+}
+
+impl When {
+    /// What `number` stands for, if anything.
+    pub const fn of(number: u32) -> Option<When> {
+        match number {
+            0 => Some(When::Always),
+            1 => Some(When::Secret),
+            2 => Some(When::Shared),
             _ => None,
         }
     }
@@ -792,6 +950,42 @@ impl Pasted {
             2 => Some(Pasted::NoWindow),
             3 => Some(Pasted::Refused),
             _ => None,
+        }
+    }
+}
+
+/// What came of the acts that the desktop named by their serial.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Acted {
+    /// All of them were done.
+    Done = 0,
+    /// The system does not allow them, or no longer: none was done.
+    Refused = 1,
+    /// The window server did its part, and the rest is the desktop's own: it
+    /// keeps the name of a desktop, and asks sessiond(8), as its power menu
+    /// does, to lock the screen, sign the person out or turn the machine off.
+    Yours = 2,
+    /// An app did not open. What came before it was done.
+    NotOpened = 3,
+    /// The person said yes to the card, and gave no picture after all.
+    Declined = 4,
+    /// The person has a hand on the pointer, and nobody asked them: none was
+    /// done, and in a moment they may be.
+    Busy = 5,
+}
+
+impl Acted {
+    /// What `number` stands for. A number of a later version is a refusal.
+    #[must_use]
+    pub const fn of(number: u32) -> Acted {
+        match number {
+            0 => Acted::Done,
+            2 => Acted::Yours,
+            3 => Acted::NotOpened,
+            4 => Acted::Declined,
+            5 => Acted::Busy,
+            _ => Acted::Refused,
         }
     }
 }
@@ -1017,6 +1211,12 @@ mod tests {
             ("shot.part", Shot::Part as u32),
             ("shot.window", Shot::Window as u32),
             ("shot.screen", Shot::Screen as u32),
+            ("outcome.done", Acted::Done as u32),
+            ("outcome.refused", Acted::Refused as u32),
+            ("outcome.yours", Acted::Yours as u32),
+            ("outcome.not_opened", Acted::NotOpened as u32),
+            ("outcome.declined", Acted::Declined as u32),
+            ("outcome.busy", Acted::Busy as u32),
         ];
         let surface_entries = [
             ("error.bad_size", surface::BAD_SIZE),
@@ -1032,6 +1232,9 @@ mod tests {
             ("keyboard.on_demand", Keyboard::OnDemand as u32),
             ("backdrop.none", Backdrop::None as u32),
             ("backdrop.glass", Backdrop::Glass as u32),
+            ("when.always", When::Always as u32),
+            ("when.secret", When::Secret as u32),
+            ("when.shared", When::Shared as u32),
         ];
         let layouts = ["halves", "two_thirds", "columns", "quarters", "stacked", "middle"];
         let layouts = layouts.map(|name| format!("layout.{name}"));
@@ -1058,8 +1261,20 @@ mod tests {
             ("state.everywhere", state::EVERYWHERE),
             ("state.fixed", state::FIXED),
             ("state.behind", state::BEHIND),
+            ("state.paused", state::PAUSED),
+            ("state.kept_out", state::KEPT_OUT),
         ];
-        let area_entries = [];
+        let area_entries = [
+            ("sees.window", area::SEES_WINDOW),
+            ("sees.screen", area::SEES_SCREEN),
+            ("sees.things", area::SEES_THINGS),
+        ];
+        let shots_entries = [
+            ("choice.of", shots::CHOICE_OF),
+            ("choice.delay", shots::CHOICE_DELAY),
+            ("choice.pointer", shots::CHOICE_POINTER),
+            ("choice.shadow", shots::CHOICE_SHADOW),
+        ];
         let keys_entries = [
             ("kind.menu", Key::Menu as u32),
             ("kind.orb_menu", Key::OrbMenu as u32),
@@ -1091,6 +1306,7 @@ mod tests {
             xml::written(&WINDOWS, &windows_entries),
             xml::written(&WINDOW, &window_entries),
             xml::written(&AREA, &area_entries),
+            xml::written(&SHOTS, &shots_entries),
             xml::written(&SCENE, &[]),
             xml::written(&KEYS, &keys_entries),
         ];
@@ -1117,6 +1333,9 @@ mod tests {
         assert_eq!(MANAGER.requests[usize::from(manager::READ_COPY)].name, "read_copy");
         assert_eq!(MANAGER.requests[usize::from(manager::OFFER_COPY)].name, "offer_copy");
         assert_eq!(MANAGER.requests[usize::from(manager::PASTE)].name, "paste");
+        assert_eq!(MANAGER.requests[usize::from(manager::OPEN_FOR)].name, "open_for");
+        assert_eq!(MANAGER.requests[usize::from(manager::OPEN_HERE)].name, "open_here");
+        assert_eq!(MANAGER.requests[usize::from(manager::GET_SHOTS)].name, "get_shots");
         assert_eq!(MANAGER.events[usize::from(manager::PING)].name, "ping");
         assert_eq!(MANAGER.events[usize::from(manager::SESSION)].name, "session");
         assert_eq!(MANAGER.events[usize::from(manager::LAUNCHED)].name, "launched");
@@ -1124,6 +1343,10 @@ mod tests {
         assert_eq!(MANAGER.events[usize::from(manager::COPY)].name, "copy");
         assert_eq!(MANAGER.events[usize::from(manager::PASTED)].name, "pasted");
         assert_eq!(MANAGER.events[usize::from(manager::CARET)].name, "caret");
+        assert_eq!(MANAGER.events[usize::from(manager::OPENS_FOR)].name, "opens_for");
+        assert_eq!(MANAGER.requests[usize::from(manager::ACT)].name, "act");
+        assert_eq!(MANAGER.events[usize::from(manager::ACTED)].name, "acted");
+        assert_eq!(MANAGER.events[usize::from(manager::CALLS)].name, "calls");
         assert_eq!(SURFACE.requests[usize::from(DESTROY)].name, "destroy");
         assert_eq!(SURFACE.requests[usize::from(surface::SET_SIZE)].name, "set_size");
         assert_eq!(SURFACE.requests[usize::from(surface::SET_ANCHOR)].name, "set_anchor");
@@ -1144,6 +1367,8 @@ mod tests {
         );
         assert_eq!(SURFACE.requests[usize::from(surface::SET_BLUR)].name, "set_blur");
         assert_eq!(SURFACE.requests[usize::from(surface::SET_AUTO_HIDE)].name, "set_auto_hide");
+        assert_eq!(SURFACE.requests[usize::from(surface::CLEAR_LEFT_OUT)].name, "clear_left_out");
+        assert_eq!(SURFACE.requests[usize::from(surface::LEAVE_OUT)].name, "leave_out");
         assert_eq!(SURFACE.events[usize::from(surface::CONFIGURE)].name, "configure");
         assert_eq!(SURFACE.events[usize::from(surface::SUSPENDED)].name, "suspended");
         assert_eq!(SURFACE.events[usize::from(surface::DISMISSED)].name, "dismissed");
@@ -1182,6 +1407,7 @@ mod tests {
         assert_eq!(WINDOW.events[usize::from(window::PROGRESS)].name, "progress");
         assert_eq!(WINDOW.events[usize::from(window::BADGE)].name, "badge");
         assert_eq!(WINDOW.events[usize::from(window::CLOSED)].name, "closed");
+        assert_eq!(WINDOW.events[usize::from(window::NUMBER)].name, "number");
         assert_eq!(AREA.requests[usize::from(DESTROY)].name, "destroy");
         assert_eq!(AREA.requests[usize::from(area::GET_NOTIFICATIONS)].name, "get_notifications");
         assert_eq!(AREA.requests[usize::from(area::SET_MARK)].name, "set_mark");
@@ -1189,6 +1415,15 @@ mod tests {
         assert_eq!(AREA.events[usize::from(area::NOTIFICATIONS)].name, "notifications");
         assert_eq!(AREA.events[usize::from(area::NO_NOTIFICATIONS)].name, "no_notifications");
         assert_eq!(AREA.events[usize::from(area::ACTING)].name, "acting");
+        assert_eq!(AREA.requests[usize::from(area::STOP_CAPTURE)].name, "stop_capture");
+        assert_eq!(AREA.events[usize::from(area::CAPTURE)].name, "capture");
+        assert_eq!(AREA.events[usize::from(area::CAPTURES)].name, "captures");
+        assert_eq!(SHOTS.requests[usize::from(DESTROY)].name, "destroy");
+        assert_eq!(SHOTS.requests[usize::from(shots::CHOOSE)].name, "choose");
+        assert_eq!(SHOTS.requests[usize::from(shots::TAKE)].name, "take");
+        assert_eq!(SHOTS.requests[usize::from(shots::LEAVE)].name, "leave");
+        assert_eq!(SHOTS.events[usize::from(shots::BAR)].name, "bar");
+        assert_eq!(SHOTS.events[usize::from(shots::NO_BAR)].name, "no_bar");
         assert_eq!(SCENE.requests[usize::from(DESTROY)].name, "destroy");
         assert_eq!(SCENE.requests[usize::from(scene::SET_TARGET)].name, "set_target");
         assert_eq!(SCENE.requests[usize::from(scene::UNSET_TARGET)].name, "unset_target");
@@ -1235,6 +1470,14 @@ mod tests {
             assert_eq!(Pasted::of(number).map(|pasted| pasted as u32), Some(number));
         }
         assert_eq!((CopyState::of(4), Pasted::of(4)), (None, None));
+        for number in 0..6 {
+            assert_eq!(Acted::of(number) as u32, number);
+        }
+        assert_eq!(Acted::of(6), Acted::Refused);
+        for number in 0..3 {
+            assert_eq!(When::of(number).map(|when| when as u32), Some(number));
+        }
+        assert_eq!(When::of(3), None);
     }
 
     #[test]
@@ -1246,10 +1489,12 @@ mod tests {
             format!("They have at most {SAID_MOST} bytes"),
             format!("the window's title, of at most {TITLE_MOST} bytes"),
             format!("It has at most {ACTING_MOST} bytes"),
+            format!("There are at most {CAPTURING_MOST}."),
             format!("one longer than {LENGTH_MOST}"),
             format!("milliseconds, at most {FADE_MOST_MS}"),
             format!("all of them for {EVERY_DESKTOP:#x}"),
             format!("A surface has at most {PICTURES_MOST} pictures"),
+            format!("A surface has at most {LEFT_OUT_MOST} boxes"),
             format!("Over so many milliseconds, at most {MOVE_MOST_MS}"),
             format!("covers what is under it,\n        of {WHOLE}"),
         ] {

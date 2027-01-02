@@ -1,0 +1,9 @@
+# What Dukovo shows and asks about the app (bundle.toml(5)).
+id = "org.example.greenhouse"
+name = "Greenhouse"
+icon = "utilities-system-monitor"
+sdk = "1.0"
+
+# What the tool asks of the person, each with the reason they read.
+[permissions]
+# "network.outbound" = "Asks your own sensors how warm it is."

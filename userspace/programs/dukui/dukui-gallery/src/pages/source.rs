@@ -7,6 +7,8 @@
 use dukui::prelude::*;
 use dukui::{Edit, TextDocument};
 
+use crate::code::LookCommand;
+
 use super::shown;
 
 /// What the editor shows at first: a word the program does not know, a space
@@ -44,6 +46,7 @@ struct Looks {
 }
 
 #[derive(Commands)]
+#[commands(uses(LookCommand))]
 pub enum SourceCommand {
     /// Changes the text.
     #[command(internal)]
@@ -132,15 +135,13 @@ impl Component for Source {
             .comments(Some("//"), Some(("/*", "*/")))
             .height(Length::Fixed(320.0));
         // ANCHOR_END: editor
-        col![
-            wrap![
-                toggle(self.numbers, SourceCommand::Numbers),
-                toggle(self.wrap, SourceCommand::Wrap),
-                toggle(self.spaces, SourceCommand::Spaces),
-                button(SourceCommand::Stop),
-            ],
-            shown(t!("caption-source"), editor),
-        ]
+        let switches = wrap![
+            toggle(self.numbers, SourceCommand::Numbers),
+            toggle(self.wrap, SourceCommand::Wrap),
+            toggle(self.spaces, SourceCommand::Spaces),
+            button(SourceCommand::Stop),
+        ];
+        shown(t!("caption-source"), col![switches, editor])
     }
 
     fn run(&mut self, command: SourceCommand, cx: &mut Cx<Source>) {

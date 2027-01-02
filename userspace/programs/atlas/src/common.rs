@@ -26,7 +26,6 @@ use file_kit::lately::{self, Lately};
 use file_kit::list::{Only, Setup};
 use file_kit::menus::Menu;
 use file_kit::menus::{Template, own_templates};
-use file_kit::names::Units;
 use file_kit::naming;
 use file_kit::network::Network;
 use file_kit::opening::Table;
@@ -359,7 +358,7 @@ impl Common {
     /// The icon of the app `app`, if it has one.
     #[must_use]
     pub fn icon_of(&self, app: &Opener) -> Option<FileRef> {
-        let With { app: id, launcher } = With::of(&app.launcher);
+        let With { app: id, launcher, .. } = With::of(&app.launcher);
         if launcher.is_some() {
             return self.apps.by_id(&id)?.icon.clone();
         }
@@ -568,12 +567,6 @@ impl Common {
     #[must_use]
     pub fn templates(&self) -> &[Template] {
         &self.templates
-    }
-
-    /// How the person reads sizes.
-    #[must_use]
-    pub fn units(&self) -> Units {
-        if self.files().in_1024s { Units::Binary } else { Units::Thousand }
     }
 
     /// `menu` without the lines that the person took out of it.
@@ -955,6 +948,8 @@ impl Common {
 
     /// Reads again what opens files.
     fn read_openers(cx: &mut ModelCx<Common>) {
-        cx.spawn_blocking(|| Table::read().ok(), CommonCommand::Openers).replacing("openers");
+        let language = dukui::system::locale().to_string();
+        cx.spawn_blocking(move || Table::read(&language).ok(), CommonCommand::Openers)
+            .replacing("openers");
     }
 }

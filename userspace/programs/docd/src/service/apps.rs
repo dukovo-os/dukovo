@@ -21,10 +21,11 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use file_work::apps::{
-    self, Ask, Choose, Choosing, FILES_MAX, How, KINDS_MAX, Kind, Manage, NotOpenedWhy,
-    OPEN_AT_ONCE, Offer, Offered, Opens, Refused,
+    self, Ask, Asker as By, Choose, Choosing, FILES_MAX, How, KINDS_MAX, Kind, Manage,
+    NotOpenedWhy, OPEN_AT_ONCE, Offer, Offered, Opens, Refused, Sender,
 };
 use file_work::ask::{Answer, End, Refusal};
+use file_work::links;
 use file_work::plan::{Act, Item, Seen};
 use file_work::said::{Group, Why};
 use file_work::versions::{Draft, Drafted};
@@ -38,13 +39,22 @@ use crate::documents::Common;
 use crate::handing::Given;
 use crate::hands::{Entry, Found};
 use crate::jobs::For;
-use crate::opening::Named;
+use crate::opening::{LinkGoes, Named};
+use crate::sent::Links;
 use crate::tasks::{Came, Source, Task};
 use crate::tickets::{File, Tickets};
 use crate::who::{AppKey, Who};
 
 /// How long the desktop has to show a chooser that it was told to start.
 const STARTS_WITHIN: Duration = Duration::from_secs(10);
+
+/// How long after a file was shown in its folder an app has no other shown:
+/// each opens a window over the person's work.
+pub(super) const SHOWS_EVERY: Duration = Duration::from_secs(2);
+
+/// How long after an app sent a link or had files opened it does neither
+/// again: each starts an app.
+pub(super) const LINKS_EVERY: Duration = Duration::from_secs(1);
 
 /// How many choosers one app has at the most, or one program outside a
 /// sandbox.
@@ -55,6 +65,9 @@ const WORDS_MAX: usize = 200;
 
 /// The longest name of a file, an ending or an app, in bytes.
 const NAME_MAX: usize = 255;
+
+/// The most characters of the name of a client that an app sends a link for.
+const CLIENT_MAX: usize = 100;
 
 /// The longest name the window server gives a window.
 const WINDOW_MAX: usize = 128;
@@ -93,6 +106,13 @@ pub(super) struct Apps {
     pub(super) choosers: BTreeMap<u64, Chooser>,
     /// The number of the last one.
     last: u64,
+    /// What each app had shown in its folder within [`SHOWS_EVERY`], and
+    /// when.
+    shown: BTreeMap<AppKey, (String, Duration)>,
+    /// When each app last sent a link or had files opened.
+    linked: BTreeMap<AppKey, Duration>,
+    /// Who sent the links that are on their way.
+    sent: Links,
     /// The programs that said they are the desktop. The last of them is.
     desktops: Vec<Asker>,
     /// The other windows that show the files used lately.
@@ -131,6 +151,9 @@ impl Apps {
             tickets: Tickets::default(),
             choosers: BTreeMap::new(),
             last: 0,
+            shown: BTreeMap::new(),
+            linked: BTreeMap::new(),
+            sent: Links::default(),
             desktops: Vec::new(),
             followers: Vec::new(),
             trashes: BTreeMap::new(),
@@ -209,6 +232,37 @@ impl Apps {
         }
     }
 
+    /// Whether `app`, if it is one, has the file at `place` shown in its
+    /// folder at `tick`, or that was just done.
+    fn may_show(
+        &mut self,
+        app: Option<&AppKey>,
+        place: &str,
+        tick: Duration,
+    ) -> Result<bool, Refused> {
+        let Some(app) = app else { return Ok(true) };
+        self.shown.retain(|_, (_, at)| tick.saturating_sub(*at) < SHOWS_EVERY);
+        match self.shown.get(app) {
+            Some((last, _)) if last == place => Ok(false),
+            Some(_) => Err(Refused::Busy),
+            None => {
+                self.shown.insert(app.clone(), (place.to_owned(), tick));
+                Ok(true)
+            }
+        }
+    }
+
+    /// Notes that `app`, if it is one, has another app started at `tick`.
+    fn starts_another(&mut self, app: Option<&AppKey>, tick: Duration) -> Result<(), Refused> {
+        let Some(app) = app else { return Ok(()) };
+        self.linked.retain(|_, at| tick.saturating_sub(*at) < LINKS_EVERY);
+        if self.linked.contains_key(app) {
+            return Err(Refused::Busy);
+        }
+        self.linked.insert(app.clone(), tick);
+        Ok(())
+    }
+
     fn named(&self, who: &Who, files: Vec<String>) -> Result<Vec<Named>, Not> {
         let named = |named: String| Ok(Named { file: self.file(who, &named)?, named });
         files.into_iter().map(named).collect()
@@ -256,12 +310,16 @@ impl Service {
         let count = match &ask {
             Ask::Offer(offer) => offer.files.len(),
             Ask::Again { files } | Ask::Trash { files } | Ask::LetGo { files } => files.len(),
-            Ask::Open { files } if who.app().is_some() && files.len() > OPEN_AT_ONCE => {
+            Ask::Open { files, .. } if who.app().is_some() && files.len() > OPEN_AT_ONCE => {
                 return Err(Refused::TooMany.into());
             }
-            Ask::Open { files } => files.len(),
+            Ask::Open { files, .. } => files.len(),
             Ask::Choose(_)
             | Ask::Take { .. }
+            | Ask::Link { .. }
+            | Ask::SentBy { .. }
+            | Ask::Page { .. }
+            | Ask::Show { .. }
             | Ask::Held
             | Ask::Wish
             | Ask::Keep { .. }
@@ -296,16 +354,27 @@ impl Service {
                 self.task(asker, Task::Give(files.collect()))
             }
             Ask::Again { files } => self.hand_again(asker, who, &files),
-            Ask::Open { files } => {
+            Ask::Open { files, press } => {
                 if self.apps.desktops.is_empty() {
                     return Err(Refused::NoDesktop.into());
                 }
                 let files = self.apps.named(who, files)?;
+                self.apps.starts_another(who.app().map(|app| &app.key), self.now.tick)?;
+                let desktop = Some(by(who, press));
                 self.task(
                     asker,
-                    Task::Open { files, with: None, read_only: false, desktop: true, by: None },
+                    Task::Open { files, with: None, read_only: false, desktop, by: None },
                 )
             }
+            Ask::Link { link, press, client } => self.link(asker, who, link, press, client),
+            Ask::Page { page, press } => self.page(asker, who, &page, press),
+            Ask::SentBy { sent } => {
+                let app = who.app().map(|app| app.key.id.as_str());
+                let sender = self.apps.sent.sender(&sent, app, self.now.tick);
+                self.tell_app(asker, apps::Answer::SentBy(sender.ok_or(Refused::NoTicket)?));
+                Ok(())
+            }
+            Ask::Show { file, press } => self.shows(asker, who, &file, press),
             Ask::Trash { files } => self.trash(asker, who, files),
             Ask::Held => {
                 // A program outside a sandbox has nothing in its hands: it
@@ -393,7 +462,7 @@ impl Service {
             Manage::Open(apps::Open { files, with, read_only, by }) => {
                 are_plain(&files)?;
                 let files = self.apps.named(&Who::Person(0), files)?;
-                self.task(asker, Task::Open { files, with, read_only, desktop: false, by })
+                self.task(asker, Task::Open { files, with, read_only, desktop: None, by })
             }
             Manage::Openers { file } => {
                 are_plain(std::slice::from_ref(&file))?;
@@ -429,6 +498,14 @@ impl Service {
                 self.open(asker.0, asker.1, Open::Desktop)?;
                 self.apps.desktops.push(asker);
                 self.tell_app(asker, apps::Answer::Recents);
+                Ok(())
+            }
+            Manage::Pressed { sent, to } => {
+                if let Some(to) = to {
+                    self.apps.sent.goes_to(&sent, &to);
+                }
+                self.apps.sent.pressed(&sent);
+                self.tell_app(asker, apps::Answer::Ok);
                 Ok(())
             }
             Manage::Choosing { chooser } => self.choosing(asker, chooser),
@@ -488,11 +565,24 @@ impl Service {
         let asker = (conn, id);
         let answer = match came {
             Came::Made(Ok(files)) => self.give_ticket(asker, files),
-            Came::Opens(Ok(opens)) => {
-                let by = self.desks.get(&conn).and_then(|desk| desk.who.app());
-                let by = by.map(|app| app.key.id.clone());
-                self.start_apps(opens, by.as_ref())
-            }
+            Came::Opens(Ok(opens)) => self.start_apps(opens),
+            Came::Link(Ok(goes)) => match self.apps.desktops.last() {
+                Some(&desktop) => {
+                    let goes = match goes {
+                        LinkGoes::To(start) => {
+                            let sent = start.asked.as_ref().and_then(|by| by.sent.as_deref());
+                            if let Some(sent) = sent {
+                                self.apps.sent.goes_to(sent, &start.with);
+                            }
+                            apps::Answer::Start(start)
+                        }
+                        LinkGoes::ToOneOf(which) => apps::Answer::Which(which),
+                    };
+                    self.tell_app(desktop, goes);
+                    apps::Answer::Ok
+                }
+                None => apps::Answer::Refused(Refused::NoDesktop),
+            },
             Came::Moves(moves) => return self.may_move(asker, moves),
             Came::TakenBack(Ok(())) => apps::Answer::Ok,
             Came::Checked { chooser, files: Ok(files) } => self.hand_chosen(asker, chooser, files),
@@ -509,6 +599,7 @@ impl Service {
             Came::Made(Err(why))
             | Came::Opens(Err(why))
             | Came::TakenBack(Err(why))
+            | Came::Link(Err(why))
             | Came::Checked { files: Err(why), .. } => apps::Answer::Refused(why),
         };
         self.tell_app(asker, answer);
@@ -584,14 +675,13 @@ impl Service {
         }
     }
 
-    /// Has the desktop start the apps for the app `by`, if it is one that
-    /// asks, and says what was not opened.
-    fn start_apps(&mut self, opens: Opens, by: Option<&String>) -> apps::Answer {
+    /// Has the desktop start the apps, and says what was not opened.
+    fn start_apps(&mut self, opens: Opens) -> apps::Answer {
         let Some(&desktop) = self.apps.desktops.last() else {
             return apps::Answer::Refused(Refused::NoDesktop);
         };
         for start in opens.starts {
-            self.tell_app(desktop, apps::Answer::Start { start, by: by.cloned() });
+            self.tell_app(desktop, apps::Answer::Start(start));
         }
         let left = opens.left.into_iter().map(|left| {
             let why = match left.why {
@@ -603,6 +693,81 @@ impl Service {
             (left.file, why)
         });
         apps::Answer::Left(left.collect())
+    }
+
+    /// Has the app that opens its scheme started with `link`, which goes by
+    /// the token `press` or for `client`.
+    fn link(
+        &mut self,
+        asker: Asker,
+        who: &Who,
+        link: String,
+        press: Option<String>,
+        client: Option<String>,
+    ) -> Result<(), Not> {
+        let scheme = links::sendable(&link).ok_or(Refused::NotAllowed)?;
+        if self.apps.desktops.is_empty() {
+            return Err(Refused::NoDesktop.into());
+        }
+        self.apps.starts_another(who.app().map(|app| &app.key), self.now.tick)?;
+        // What is left of the name when nothing of it shows is no name, and
+        // the link is a client's all the same.
+        let client = client.map(|name| seen(&name).chars().take(CLIENT_MAX).collect::<String>());
+        let press = press.filter(|_| client.is_none());
+        let by = by(who, press);
+        let sender = Sender { app: by.app.clone(), client, pressed: false };
+        let sent = self.apps.sent.sends(sender, self.now.tick);
+        let sent = sent.map_err(|why| Refused::Failed(Why::Other(why.to_string())))?;
+        self.task(asker, Task::Link { link, scheme, asked: By { sent: Some(sent), ..by } })
+    }
+
+    /// Has the desktop start what shows `page`. What a confined app may
+    /// send is what links may: one a second, and only from in front.
+    fn page(
+        &mut self,
+        asker: Asker,
+        who: &Who,
+        page: &apps::Page,
+        press: Option<String>,
+    ) -> Result<(), Not> {
+        let (app, words) = page.shown_by().ok_or(Refused::NotAllowed)?;
+        let &desktop = self.apps.desktops.last().ok_or(Refused::NoDesktop)?;
+        self.apps.starts_another(who.app().map(|app| &app.key), self.now.tick)?;
+        let start = apps::Start {
+            with: apps::With { app: app.to_owned(), launcher: None, way: None },
+            name: app.to_owned(),
+            terminal: false,
+            files: words,
+            asked: Some(by(who, press)),
+        };
+        self.tell_app(desktop, apps::Answer::Start(start));
+        self.tell_app(asker, apps::Answer::Ok);
+        Ok(())
+    }
+
+    /// Has the desktop show what the program names as `file` in its folder.
+    /// The app learns nothing by it: not where the file is, nor what is
+    /// around it.
+    fn shows(
+        &mut self,
+        asker: Asker,
+        who: &Who,
+        file: &str,
+        press: Option<String>,
+    ) -> Result<(), Not> {
+        let &desktop = self.apps.desktops.last().ok_or(Refused::NoDesktop)?;
+        let File { place, copy, .. } = self.apps.file(who, file)?;
+        if copy {
+            return Err(Refused::NotAllowed.into());
+        }
+        let app = who.app().map(|app| app.key.clone());
+        // A second press while the window is on its way asks for nothing
+        // more.
+        if self.apps.may_show(app.as_ref(), &place, self.now.tick)? {
+            self.tell_app(desktop, apps::Answer::Show { path: place, by: by(who, press) });
+        }
+        self.tell_app(asker, apps::Answer::Ok);
+        Ok(())
     }
 
     // The Trash.
@@ -870,6 +1035,13 @@ impl Trashing {
         }
         left
     }
+}
+
+/// Who has the desktop start something, by the activation token `press` if it
+/// may be one.
+fn by(who: &Who, press: Option<String>) -> By {
+    let app = who.app().map(|app| app.key.id.clone());
+    By { app, press: press.filter(|press| links::is_token(press)), sent: None }
 }
 
 /// Which app asks: a program outside a sandbox says it itself.

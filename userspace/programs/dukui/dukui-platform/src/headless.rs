@@ -44,6 +44,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 use std::mem;
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -51,6 +52,7 @@ use reading::tree::{Say, Tree, Update};
 use window_protocols::accessibility::Action;
 
 use crate::access::{Listener, WHOLE_MOST};
+use crate::capture::pretend::Asked;
 use crate::clipboard::Memory;
 use crate::ledger::{Choice, Ledger, MOST, Shape};
 use crate::present::{Canvas, Commit, Held, LARGEST, PIXEL, Presenter};
@@ -62,12 +64,14 @@ use crate::{
     Why, WindowAnswer, WindowId, WindowOptions, WindowState, look_among,
 };
 
+mod capture;
 mod drag;
 mod panels;
 mod pointer_lock;
 mod popups;
 mod tabs;
 
+pub use capture::ColorAsked;
 pub use drag::Brought;
 
 /// A frame the platform was handed, as the screen would have it.
@@ -283,6 +287,9 @@ pub struct Headless {
     spots: BTreeMap<WindowId, Spots>,
     /// How many times an app told where its spots are, in any window.
     spots_told: usize,
+    /// What the person was asked for, each by its name in the manifest with
+    /// the app's reason, in order.
+    permissions_asked: Vec<(String, String)>,
     /// The keys the commands were given, by command ID.
     shortcuts: BTreeMap<String, String>,
     /// The proposals not yet answered: a window server answers when the
@@ -317,12 +324,21 @@ pub struct Headless {
     /// The app's `unsaved`, in order: each sign-out's serial and the
     /// window it named.
     unsaved: Vec<(u32, WindowId)>,
+    verifications: Vec<(u32, WindowId, String, u32)>,
+    /// The captures of the screen the app asked for.
+    captures: Vec<Asked>,
+    /// The colors that the person was asked to point at.
+    colors: Vec<ColorAsked>,
     /// The serials of the sign-outs the app said it was done with.
     signed_out: Vec<u32>,
     /// How often the app asked for the service that answers AI clients.
     services_wanted: usize,
     /// The addresses the app handed to the system to open.
     links_opened: Vec<String>,
+    /// How many tokens of a press the app asked for.
+    press_tokens: u32,
+    /// Whether it opens no link, as a window server that knows no browser.
+    opens_no_links: bool,
     /// The other programs' processes that have a window, and those whose
     /// window the app showed the person.
     windowed: BTreeSet<u64>,
@@ -371,6 +387,7 @@ impl Headless {
             pointer_lock: pointer_lock::PointerLock::default(),
             spots: BTreeMap::new(),
             spots_told: 0,
+            permissions_asked: Vec::new(),
             shortcuts: BTreeMap::new(),
             proposed: Vec::new(),
             labels: BTreeMap::new(),
@@ -384,9 +401,14 @@ impl Headless {
             active: None,
             claims: BTreeMap::new(),
             unsaved: Vec::new(),
+            verifications: Vec::new(),
+            captures: Vec::new(),
+            colors: Vec::new(),
             signed_out: Vec::new(),
             services_wanted: 0,
             links_opened: Vec::new(),
+            press_tokens: 0,
+            opens_no_links: false,
             windowed: BTreeSet::new(),
             windows_shown: Vec::new(),
             server: Server::Up,
@@ -402,10 +424,12 @@ impl Headless {
     }
 
     /// The window server is there again: the app's next
-    /// [`Platform::reconnect`] succeeds. It knows no windows, and its
-    /// clipboard is empty.
+    /// [`Platform::reconnect`] succeeds. It knows no windows and no
+    /// captures, and its clipboard is empty.
     pub fn start_server(&mut self) {
         self.server = Server::Back;
+        self.captures.clear();
+        self.colors.clear();
     }
 
     /// Has the app be told `event`, after what it was told already.
@@ -433,6 +457,24 @@ impl Headless {
         &self.unsaved
     }
 
+    /// The requests to confirm the person that nobody answered yet, each
+    /// with its number, window, reason and the milliseconds a yes may be
+    /// old.
+    pub fn verifications(&self) -> &[(u32, WindowId, String, u32)] {
+        &self.verifications
+    }
+
+    /// What the person was asked for, each by its name in the manifest with
+    /// the app's reason, in order.
+    pub fn permissions_asked(&self) -> &[(String, String)] {
+        &self.permissions_asked
+    }
+
+    /// The oldest request to confirm the person, taken to be answered.
+    pub fn take_verification(&mut self) -> Option<u32> {
+        (!self.verifications.is_empty()).then(|| self.verifications.remove(0).0)
+    }
+
     /// The serials of the sign-outs the app said it was done with.
     pub fn signed_out_told(&self) -> &[u32] {
         &self.signed_out
@@ -452,6 +494,12 @@ impl Headless {
     /// The processes whose window the app showed the person, in order.
     pub fn windows_shown(&self) -> &[u64] {
         &self.windows_shown
+    }
+
+    /// Has it take no link from here on, so that what asks the system
+    /// elsewhere can be tried.
+    pub fn open_no_links(&mut self) {
+        self.opens_no_links = true;
     }
 
     /// The addresses the app handed to the system to open, in order.
@@ -566,6 +614,12 @@ impl Headless {
     /// press.
     pub fn release_shortcut_key(&mut self, key: &str) -> bool {
         self.tell_key(key, Shortcut::Released)
+    }
+
+    /// The person presses the button of `command` on the app's page in
+    /// Settings, which the app is told.
+    pub fn press_in_settings(&mut self, command: &str) {
+        self.events.push_back(Event::Shortcut(Shortcut::Run(command.to_owned())));
     }
 
     /// Answers the proposals made since the app last listened: the key as
@@ -884,6 +938,44 @@ impl Platform for Headless {
         look_among(&self.events)
     }
 
+    fn verify_person(
+        &mut self,
+        window: WindowId,
+        id: u32,
+        reason: &str,
+        within_ms: u32,
+    ) -> Result<(), PlatformError> {
+        self.verifications.push((id, window, reason.to_owned(), within_ms));
+        Ok(())
+    }
+
+    fn capture(
+        &mut self,
+        id: u32,
+        wants: &crate::capture::Wants,
+    ) -> Result<Arc<dyn crate::capture::Link>, PlatformError> {
+        self.asked_capture(id, wants)
+    }
+
+    /// The screen of a test is the app's own window.
+    fn picks_colors(&self) -> bool {
+        true
+    }
+
+    fn pick_color(
+        &mut self,
+        id: u32,
+        window: WindowId,
+        reason: &str,
+    ) -> Result<Arc<dyn crate::capture::Link>, PlatformError> {
+        self.asked_color(id, window, reason)
+    }
+
+    fn ask_permission(&mut self, permission: &str, reason: &str) -> Result<(), PlatformError> {
+        self.permissions_asked.push((permission.to_owned(), reason.to_owned()));
+        Ok(())
+    }
+
     fn unsaved(&mut self, serial: u32, window: WindowId) {
         self.unsaved.push((serial, window));
     }
@@ -987,8 +1079,19 @@ impl Platform for Headless {
     }
 
     fn open_link(&mut self, url: &str) -> bool {
+        if self.opens_no_links {
+            return false;
+        }
         self.links_opened.push(url.to_owned());
         true
+    }
+
+    /// It is `press-1`, then `press-2`: a window server would judge them.
+    fn press_token(&mut self) -> Option<Receiver<String>> {
+        let (gives, given) = mpsc::channel();
+        self.press_tokens += 1;
+        let _ = gives.send(format!("press-{}", self.press_tokens));
+        Some(given)
     }
 
     fn set_name(&mut self, window: WindowId, name: &str) -> Result<(), PlatformError> {

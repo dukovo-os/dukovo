@@ -7,18 +7,22 @@
 //! The first line says what a connection is ([`Greeting`]). After `mcp`,
 //! `plugin` and `call` the connection speaks MCP; after `manage` it takes
 //! one request of the person's and gets lines of JSON back ([`manage`]);
-//! after `data` it gets the last of these lines alone, the answer.
+//! after `data` it gets the last of these lines alone, the answer; after
+//! `box` it gets one line, [`BOX_KNOWN`] or why not.
 
 #![forbid(unsafe_code)]
 
+pub mod boxes;
 pub mod manage;
+pub mod page;
+
+use boxes::{BOX_MOST, Boxed};
 
 /// The socket actionsd listens on, in the folder of the window server's.
 pub const SOCKET: &str = "actions-0";
 
-/// The longest first line, without its newline: a plug-in's name of
-/// [`PLUGIN_NAME_MOST`] bytes, each written as three.
-pub const GREETING_MAX: usize = 1024;
+/// The longest first line, without its newline: `box ` and a box.
+pub const GREETING_MAX: usize = BOX_MOST + 4;
 
 /// The longest name of a plug-in, in bytes: actionsd shows 64 characters of
 /// one, and a character of UTF-8 takes at most four bytes.
@@ -45,7 +49,14 @@ pub enum Greeting {
     /// `actions data NUMBER`: bundle(1) asks for a run that waits under
     /// this number at bundled(8), as it reaches an app's data.
     Data(u64),
+    /// `actions box`: the process that connects becomes the runner of this
+    /// box, and what it starts is in it. Answered with one line,
+    /// [`BOX_KNOWN`] or why the box is not known.
+    Box(Box<Boxed>),
 }
+
+/// What `actions box` hears when actionsd names clients in the box by it.
+pub const BOX_KNOWN: &str = "box known";
 
 /// Whether `name` can be a plug-in's: a card shows it, so it holds no
 /// control character.
@@ -64,6 +75,9 @@ impl Greeting {
             Greeting::Typed(process) => format!("typed {process}\n"),
             Greeting::Manage => "manage\n".into(),
             Greeting::Data(run) => format!("data {run}\n"),
+            // JSON writes a newline as two other characters. A box that
+            // cannot be written is read as none.
+            Greeting::Box(boxed) => format!("box {}\n", boxed.json().unwrap_or_default()),
         }
     }
 
@@ -86,6 +100,9 @@ impl Greeting {
             }
             Some(("typed", process)) => number(process).map(Greeting::Typed),
             Some(("data", run)) => number(run).map(Greeting::Data),
+            Some(("box", json)) => {
+                Boxed::read(json.as_bytes()).ok().map(|boxed| Greeting::Box(Box::new(boxed)))
+            }
             Some(_) => None,
         }
     }
@@ -137,6 +154,16 @@ fn decoded(word: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::boxes::Folder;
+
+    fn code() -> Boxed {
+        Boxed {
+            name: "Code".into(),
+            folders: vec![Folder { path: "/users/ada/My \"Code\"".into(), write: true }],
+            program: vec!["sh".into(), "-c".into(), "echo a\nb".into()],
+            internet: true,
+        }
+    }
 
     fn read(greeting: &Greeting) -> Option<Greeting> {
         let line = greeting.line();
@@ -155,6 +182,7 @@ mod tests {
             Greeting::Typed(u64::MAX),
             Greeting::Manage,
             Greeting::Data(7),
+            Greeting::Box(Box::new(code())),
         ] {
             assert_eq!(read(&greeting), Some(greeting.clone()), "{greeting:?}");
         }
@@ -188,6 +216,9 @@ mod tests {
             "data",
             "data +7",
             "data 7 8",
+            "box",
+            "box {}",
+            "box Code",
         ] {
             assert_eq!(Greeting::read(line.as_bytes()), None, "{line:?}");
         }

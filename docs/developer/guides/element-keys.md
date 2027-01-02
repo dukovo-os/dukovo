@@ -49,12 +49,14 @@ collapsed.
 | `choice` | `RadioGroup` | Arrows pick the one beside |
 | `choices` | `Group` | Tab goes to each check box in it, Enter and Space turn one on and off |
 | `slider` | `Slider` | Arrows move by a step, Page Up and Page Down by a larger one, Home and End to the ends |
+| `range_slider` | `Slider` | Tab goes to each of the two thumbs, and the keys of a slider move it |
+| `rating` | `Slider` | Arrows move by a star, 1 to 5 set that many, Home and End go to the ends |
 | `calendar` | `Grid` | Arrows move by a day and a week, Page Up and Page Down by a month, Home and End within the week; Enter and Space pick |
 
 The look changes some of it. A toggle with `.switch()` is a `Switch`, and one with
-`.as_button()` a `ToggleButton`. In a choice with `.segmented()` the arrows only move, and
-Space picks. A choice with `.combo()` is a `ComboBox`: Up or Down opens its list, letters
-find a line, Enter picks it, and Escape leaves the choice as it was.
+`.as_button()` or `.as_option()` a `ToggleButton`. In a choice with `.segmented()` the arrows
+only move, and Space picks. A choice with `.combo()` is a `ComboBox`: Up or Down opens its
+list, letters find a line, Enter picks it, and Escape leaves the choice as it was.
 
 ## Typing
 
@@ -70,8 +72,16 @@ find a line, Enter picks it, and Escape leaves the choice as it was.
 | `stepper` | `SpinButton` | Up and Down change the number by a step |
 | `combo_field` | `ComboBox` | Alt+Down shows the suggestions, Up and Down go through them, Enter takes one, Escape closes them |
 | `token_field` | `TextField` | Enter makes a token of the text; Backspace at the start selects the last token, and again removes it |
+| `date_field` | `DateField` | Left and Right go to the day, the month or the year, Up and Down change it, digits and the first letters of a month set it; Alt+Down opens a calendar, Escape closes it |
+| `date_range_field` | `DateField` | As a date field, for each of the two days; Tab goes from one to the other |
+| `time_field` | `TimeField` | Left and Right go to the hour or the minutes, Up and Down change them, digits set them |
+| `shortcut_field` | `Button` | Enter and Space begin, and the keys pressed next are the shortcut; Backspace sets none and Escape leaves it as it was |
+| `font_field` | `ComboBox` | Enter, Space and Down open the list, with the keyboard in its search; Up and Down go through the fonts, Enter takes one, Escape closes the list |
+| `color_well` | `Button` | Enter and Space open the chooser, where the arrows move in the field and on its bars, with Shift ten times as far; Enter closes it, Escape takes back the color from before; Ctrl+C and Ctrl+V copy and paste the code |
+| `file_field` | `Button` | Enter and Space open the system's chooser; Delete and Backspace take the file away where `.clearable()` lets them |
+| `folder_field` | `Button` | As for `file_field`, with the chooser of folders |
 
-Every field has the keys of text too. Ctrl with an arrow goes by a word, Home and End to the
+Every field of text has the keys of text too. Ctrl with an arrow goes by a word, Home and End to the
 ends of the line, and Shift with any of them selects. Ctrl+Backspace deletes a word. Ctrl+A,
 Ctrl+C, Ctrl+X, Ctrl+V and Ctrl+Z do what they do everywhere.
 
@@ -96,6 +106,7 @@ them.
 | `tabs` | `TabList` | Left and Right, Home and End pick a tab; Ctrl+Tab picks the next one, from inside the page too |
 | `nav_pane` | `List` | Up and Down, Home and End go through the places, Enter and Space open one |
 | `breadcrumb` | `Navigation` | Tab goes to each link in it, Enter and Space follow one |
+| `address_bar` | `Navigation` | Tab goes to each link in it, Enter and Space follow one |
 | `command_bar!` | `Toolbar` | Left and Right, Home and End go through the buttons, Enter and Space press one |
 | `menu_bar!` | `MenuBar` | Arrows go through the menus, letters find an item, Enter picks it, Escape closes the menu |
 | `split!` | `Separator` | Left and Right move the line between two panes, Up and Down where one is below the other; Enter folds a pane that can fold |
@@ -113,6 +124,7 @@ These take no keys. A screen reader comes to them as it reads the window.
 | `swatch` | `Image` | Its description |
 | `progress` | `ProgressBar` | How far it is |
 | `meter` | `Meter` | Its value, and whether that is low or high |
+| `rating_shown` | `Meter` | How many stars of five |
 | `info_bar` | `Status` | Its message, as soon as it shows. One for an error is an `Alert`, which is read before anything else. |
 | `status_bar!` | `StatusBar` | What is in it |
 

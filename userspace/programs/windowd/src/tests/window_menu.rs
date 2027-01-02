@@ -50,6 +50,7 @@ pub(super) fn menu_of(off: &[&str], on: &[&str], bar: bool) -> Vec<Entry<'static
         plain("Keep on top"),
         plain("Show on all desktops"),
         plain("Hide contents in previews"),
+        plain("Keep out of recordings and sharing"),
     ];
     if bar {
         entries.push(plain("Full title bar for this app"));
@@ -595,6 +596,32 @@ fn the_contents_of_an_app_s_windows_are_hidden_in_previews_and_that_is_kept() {
 }
 
 #[test]
+fn an_app_s_windows_are_kept_out_of_captures_and_that_is_kept() {
+    let mut world = World::one_screen();
+    let _program = titled(&mut world, "Letter");
+    let desktopd = Desktopd::on(&mut world);
+    let line = "Keep out of recordings and sharing";
+    for on in [true, false] {
+        world.has_menu_do(line);
+        // desktopd hears it, which says no title of such a window to a client.
+        assert_eq!(desktopd.window(&mut world, 0).state & state::KEPT_OUT != 0, on);
+        let kept = world.desktop.chose();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].name(), "capture.kept_out.org.dukovo.window-test");
+        assert_eq!(kept[0].value, serde_json::Value::Bool(on));
+        world.opens_menu();
+        assert_eq!(world.menu_line(line).check, if on { Check::On } else { Check::None });
+        world.tap(KEY_ESC);
+        world.settle();
+    }
+    // One that hides its contents is in no picture whatever the line says.
+    world.has_menu_do("Hide contents in previews");
+    world.opens_menu();
+    let row = world.menu_line(line);
+    assert!(row.off && row.check == Check::On);
+}
+
+#[test]
 fn the_menu_goes_with_its_window() {
     let mut world = World::one_screen();
     let program = world.program();
@@ -674,4 +701,26 @@ fn what_is_kept_on_top_and_on_all_desktops_is_so_at_the_next_sign_in() {
     for words in ["Keep on top", "Show on all desktops"] {
         assert_eq!(world.menu_line(words).check, Check::On, "{words}");
     }
+}
+
+#[cfg(feature = "test-input")]
+#[test]
+fn a_program_that_drives_the_desktop_takes_no_picture_from_the_menu() {
+    use super::test_input::{send, with_window};
+
+    let (mut world, _program, tester) = with_window();
+    world.opens_menu();
+    let at = world.menu_line("Take a picture of it").at;
+    let (x, y) = (at.loc.x + at.size.w / 2, at.loc.y + at.size.h / 2);
+    let done = send(&mut world, &tester, move |driver| {
+        driver.input().pointer_to(x.into(), y.into()).unwrap();
+        for down in [true, false] {
+            driver.input().button(BTN_LEFT.into(), down).unwrap();
+        }
+    });
+    done.unwrap();
+    world.takes_nothing();
+    // The person takes it there.
+    world.has_menu_do("Take a picture of it");
+    world.picture();
 }

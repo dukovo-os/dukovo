@@ -170,7 +170,7 @@ impl Told {
             }
         }
         if acted {
-            self.reader_did();
+            self.person_acted();
         }
     }
 

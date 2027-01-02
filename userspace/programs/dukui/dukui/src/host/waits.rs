@@ -130,6 +130,8 @@ impl WindowHost {
         }
         self.ticked = now;
         let changed = self.tree.tick_widgets(now);
+        let fired = self.tree.take_fired();
+        self.send(app, &fired);
         if changed {
             self.lay_out(app);
         }

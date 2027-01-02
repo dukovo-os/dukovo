@@ -29,6 +29,8 @@ fn apps() -> Apps {
         pages: Vec::new(),
         links: None,
         app: None,
+        starts: true,
+        administrator: Vec::new(),
     };
     Apps::join(&[launcher("a/x", "Alpha")], &[terminal], &[], &Language::new("en"))
 }

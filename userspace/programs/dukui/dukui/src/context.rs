@@ -19,6 +19,8 @@ use std::fmt;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
+use dukui_actions_protocol::Client;
+
 use crate::FileErrorKind;
 use crate::app::Folders;
 use crate::chain::Chain;
@@ -214,6 +216,35 @@ thread_local! {
     /// Whether the parts read are noted. A view reads its parts at every
     /// turn and none of that is noted, so it finds out here at no cost.
     static PARTS_NOTED: Cell<bool> = const { Cell::new(false) };
+
+    /// Whether a command is cloned for the history to name a step by.
+    static NAMING: Cell<bool> = const { Cell::new(false) };
+
+    /// The client for whose call the app is asked something now.
+    static CALLING: RefCell<Option<Client>> = const { RefCell::new(None) };
+}
+
+/// For as long as this lives, the app is asked for the call of a client, or
+/// for nobody's: what it answers may go by who that is
+/// ([`calling_client`](crate::calling_client)).
+pub(crate) struct Calling(Option<Client>);
+
+impl Calling {
+    pub(crate) fn by(client: Option<&Client>) -> Calling {
+        Calling(CALLING.with_borrow_mut(|now| std::mem::replace(now, client.cloned())))
+    }
+}
+
+impl Drop for Calling {
+    fn drop(&mut self) {
+        let around = self.0.take();
+        CALLING.with_borrow_mut(|now| *now = around);
+    }
+}
+
+/// The client for whose call the app is asked now.
+pub(crate) fn calling() -> Option<Client> {
+    CALLING.with_borrow(Clone::clone)
 }
 
 /// Calls `f` with the context, when an app runs on this thread and the
@@ -304,6 +335,22 @@ pub(crate) fn reads_of<T>(work: impl FnOnce() -> T) -> (T, Reads) {
     PARTS_NOTED.set(parts);
     let reads = with(|context| std::mem::replace(&mut context.reads, around)).flatten();
     (made, reads.unwrap_or_default())
+}
+
+/// `command` for the history to name a step by, which keeps it for as long as
+/// a task of that step runs. What it carries that ends with its last clone,
+/// as a [`CaptureStream`](crate::CaptureStream) does, is not kept so: else a
+/// task that waits for that end would wait for itself.
+pub(crate) fn name_of(command: &dyn AnyCommand) -> Box<dyn AnyCommand> {
+    let around = NAMING.replace(true);
+    let name = command.clone_command();
+    NAMING.set(around);
+    name
+}
+
+/// Whether what is cloned now is of a [`name_of`] a command.
+pub(crate) fn is_naming() -> bool {
+    NAMING.get()
 }
 
 /// Calls `work`, the runtime's own way to a part, which reads none of the

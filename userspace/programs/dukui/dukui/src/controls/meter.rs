@@ -21,6 +21,9 @@
 //! nothing as it runs. Such a bar has no tooltip, as what its color means
 //! changes with no new view.
 //!
+//! `.slim()` leaves the frame and half the height out, for the rows of a list
+//! that each have one: frames there make a fence of what is to be compared.
+//!
 //! The color is never the only sign: the node says the region, a meter
 //! with thresholds says what its color means in its node's description and
 //! in the tooltip that shows when the pointer rests on it (`host::tips`),
@@ -55,6 +58,10 @@ use crate::window_tree::env::Direction;
 
 /// How wide a meter is when its parent does not say: the width of a bar.
 const WIDTH: f64 = 150.0;
+
+/// How high a slim meter is, and the radius of its corners.
+const SLIM: f64 = 8.0;
+const SLIM_CORNER: f64 = 2.0;
 
 /// The longest a bar runs out over, a day: what lasts longer is not watched.
 const LONGEST: Duration = Duration::from_hours(24);
@@ -93,6 +100,7 @@ pub struct Meter {
     runs_out: Option<Duration>,
     held: bool,
     color: Option<DataColor>,
+    slim: bool,
     /// Where the app's code made it.
     made: MadeAt,
 }
@@ -116,7 +124,8 @@ pub fn meter(value: f64, range: RangeInclusive<f64>) -> Meter {
     let value = if value.is_nan() { from } else { value.clamp(from, to) };
     let made = MadeAt::here();
     let (low, high, optimum, runs_out, held) = (None, None, None, None, false);
-    Meter { value, from, to, low, high, optimum, runs_out, held, color: None, made }
+    let (color, slim) = (None, false);
+    Meter { value, from, to, low, high, optimum, runs_out, held, color, slim, made }
 }
 
 impl Meter {
@@ -174,6 +183,15 @@ impl Meter {
     #[must_use]
     pub fn fill_color(mut self, color: impl Into<DataColor>) -> Meter {
         self.color = Some(color.into());
+        self
+    }
+
+    /// A low bar without a frame, for the rows of a list or a table: many
+    /// framed ones under each other are hard to compare. High contrast keeps
+    /// the frame, as the track has the color of the page there.
+    #[must_use]
+    pub fn slim(mut self) -> Meter {
+        self.slim = true;
         self
     }
 
@@ -312,7 +330,8 @@ impl AnyWidget for MeterWidget {
     }
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
-        let size = room.fit(Size::new(WIDTH, cx.token_size("control-size.progress")));
+        let height = if self.meter.slim { SLIM } else { cx.token_size("control-size.progress") };
+        let size = room.fit(Size::new(WIDTH, height));
         self.width = (size.width - 2.0).max(0.0);
         self.scale = cx.scale();
         self.stepped = cx.env().reduce_motion;
@@ -338,8 +357,15 @@ impl AnyWidget for MeterWidget {
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let meter = self.shown();
         let bounds = cx.bounds();
-        paint_track(cx, painter, bounds);
-        let inner = bounds.inset(1.0);
+        let frameless = meter.slim && !cx.high_contrast();
+        let inner = if frameless {
+            let track = RoundedRect::new(bounds, SLIM_CORNER);
+            painter.fill(&track, cx.color_named("progress.track"));
+            bounds
+        } else {
+            paint_track(cx, painter, bounds);
+            bounds.inset(1.0)
+        };
         // A running bar shortens by device pixels, not by points.
         let scale = if meter.runs_out.is_some() { self.scale } else { 1.0 };
         let width = (inner.width() * meter.fraction() * scale).round() / scale;
@@ -360,7 +386,8 @@ impl AnyWidget for MeterWidget {
                 Some(Level::Fair) => cx.color(Token::Warn),
                 Some(Level::Poor) => cx.color(Token::Bad),
             };
-            let radius = (cx.token_size("corner.field") - 1.0).max(0.0);
+            let framed = (cx.token_size("corner.field") - 1.0).max(0.0);
+            let radius = if frameless { SLIM_CORNER } else { framed };
             painter.fill(&RoundedRect::new(fill, radius), color);
         }
         let (low, high) = meter.cuts();

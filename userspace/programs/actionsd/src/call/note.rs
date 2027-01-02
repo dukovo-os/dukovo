@@ -8,6 +8,7 @@
 //! judgment of later calls go by it.
 
 use std::collections::BTreeMap;
+use std::io;
 use std::time::Duration;
 
 use consent::NAME_MOST;
@@ -44,10 +45,6 @@ pub(super) struct Untold {
     by: By,
     action: String,
     end: End,
-}
-
-fn client(who: &Named) -> By {
-    By::Client { name: who.name.clone(), owner: who.owner.clone() }
 }
 
 /// The app `key` as a record names it.
@@ -142,9 +139,33 @@ impl Open {
     }
 }
 
+/// Whether nobody was asked about `what`, which came of `open`, and it changed
+/// nothing: a client may have as many of those as it likes.
+fn is_quiet(open: &Open, catalog: &Catalog, what: &What) -> bool {
+    match what {
+        What::Read { .. } | What::Access { answer: None, .. } => true,
+        What::Call { answer: None, targets, end, said: Said::AtEnd, .. } => {
+            let ran = matches!(end, End::Done { .. });
+            !(targets.iter().any(|item| item.changed) || ran && open.may_change(catalog))
+        }
+        _ => false,
+    }
+}
+
 impl Calls {
     fn write(&mut self, state: &mut State, by: By, app: Option<InApp>, what: What, now: Now) {
-        match state.log.write(Record { at: now.wall, by, app, what }) {
+        let written = state.log.write(Record { at: now.wall, by, app, what });
+        self.wrote(state, written);
+    }
+
+    /// The same of what [`is_quiet`].
+    fn write_quiet(&mut self, state: &mut State, by: By, app: Option<InApp>, what: What, now: Now) {
+        let written = state.log.write_quiet(Record { at: now.wall, by, app, what }, now);
+        self.wrote(state, written);
+    }
+
+    fn wrote(&mut self, state: &mut State, written: io::Result<()>) {
+        match written {
             Ok(()) => self.unlogged = false,
             Err(error) => {
                 // It is written once it can be. A disk that is full stays
@@ -165,20 +186,25 @@ impl Calls {
             return;
         }
         let Some(what) = open.record(state, end, now) else { return };
-        self.keep_untold(open, &what);
+        let by = state.by(&open.who);
+        self.keep_untold(open, &by, &what);
         let app = open.chose.as_ref().or(open.app.as_ref());
         let app = app.map(|app| in_app(&state.catalog, app));
-        self.write(state, client(&open.who), app, what, now);
+        if is_quiet(open, &state.catalog, &what) {
+            return self.write_quiet(state, by, app, what, now);
+        }
+        self.write(state, by, app, what, now);
     }
 
-    /// Keeps the command `open`, of which `what` is logged, for when its app
-    /// says what it touched, if it has not and is still there.
-    fn keep_untold(&mut self, open: &Open, what: &What) {
+    /// Keeps the command `open` that was called `by` a client, of which `what`
+    /// is logged, for when its app says what it touched, if it has not and is
+    /// still there.
+    fn keep_untold(&mut self, open: &Open, by: &By, what: &What) {
         let What::Call { action, end, said: Said::Nothing, .. } = what else { return };
         let peer = open.app.as_ref().and_then(|app| self.apps.get_mut(app));
         if let (Some(call), Some(peer)) = (open.untold, peer) {
             let (action, end) = (action.clone(), end.clone());
-            peer.untold.insert(call, Untold { by: client(&open.who), action, end });
+            peer.untold.insert(call, Untold { by: by.clone(), action, end });
             if peer.untold.len() > BEGAN_MOST {
                 peer.untold.pop_first();
             }
@@ -217,13 +243,15 @@ impl Calls {
         if open.stood && open.answer.is_none() {
             return;
         }
-        let what = open.record(state, End::Gave, now);
+        let Some(what) = open.record(state, End::Gave, now) else { return };
+        let is_quiet = is_quiet(open, &state.catalog, &what);
         open.answer = None;
-        let (by, app) = (client(&open.who), open.app.as_ref());
+        let (by, app) = (state.by(&open.who), open.app.as_ref());
         let app = app.map(|app| in_app(&state.catalog, app));
-        if let Some(what) = what {
-            self.write(state, by, app, what, now);
+        if is_quiet {
+            return self.write_quiet(state, by, app, what, now);
         }
+        self.write(state, by, app, what, now);
     }
 
     /// The client of the subscription `number` hears of a change, which is a
@@ -233,8 +261,8 @@ impl Calls {
         let (Kind::Watch { address, .. }, Some(app)) = (&open.kind, &open.app) else { return };
         if open.is_personal(&state.catalog) {
             let what = What::Read { what: format!("that {address} changed") };
-            let (by, app) = (client(&open.who), in_app(&state.catalog, app));
-            self.write(state, by, Some(app), what, now);
+            let (by, app) = (state.by(&open.who), in_app(&state.catalog, app));
+            self.write_quiet(state, by, Some(app), what, now);
         }
     }
 
@@ -255,7 +283,7 @@ impl Calls {
             _ => ("to use the app".to_owned(), open.app.as_ref()),
         };
         let app = app.map(|app| in_app(&state.catalog, app));
-        let by = client(&open.who);
+        let by = state.by(&open.who);
         self.write(state, by, app, What::Card { asked, answer: answer.into() }, now);
     }
 
@@ -272,9 +300,9 @@ impl Calls {
         let (Kind::Work(work), Some(app)) = (&open.kind, &open.app) else { return };
         let (by, asked) = match &work.held {
             Held::Command { action, shown, .. } => {
-                (client(&open.who), format!("{action}: {}", sentence(&shown.says)))
+                (state.by(&open.who), format!("{action}: {}", sentence(&shown.says)))
             }
-            Held::Link { address, .. } => (client(&open.who), format!("to open {address}")),
+            Held::Link { address, .. } => (state.by(&open.who), format!("to open {address}")),
             Held::Marked { wants, address, .. } => {
                 // What the card says of the marks, which may be others since.
                 let kept = match &open.stage {
@@ -304,7 +332,8 @@ impl Calls {
         let Some(refused) = self.refused.remove(&client) else { return };
         self.due.remove(&(refused.until, Due::Refused(client)));
         let what = format!("{} calls, refused as too many came at once", refused.calls);
-        self.write(state, self::client(&refused.who), None, What::Lost { what }, now);
+        let by = state.by(&refused.who);
+        self.write(state, by, None, What::Lost { what }, now);
     }
 
     /// What `who` had relaxed in `app` ended with an administrator's
@@ -316,7 +345,8 @@ impl Calls {
     }
 
     /// `app` says what a chain of a client's or a page's did, or was
-    /// refused. It is a client's only if the app ran that client's command.
+    /// refused. It is a client's only if the app ran that client's command,
+    /// and the app's own where two clients of one name called it.
     pub(super) fn note_chain(&mut self, state: &mut State, app: &AppKey, noted: Noted, now: Now) {
         let Some(peer) = self.apps.get_mut(app) else { return };
         if peer.noted.0 + MINUTE <= now.tick {
@@ -328,12 +358,7 @@ impl Calls {
             return;
         }
         let by = match &noted.by {
-            NotedBy::Client { name } => {
-                let is = |began: &&super::app::Began| {
-                    began.who.name == *name && began.action == noted.first
-                };
-                peer.began.values().find(is).map(|began| client(&began.who))
-            }
+            NotedBy::Client { name } => peer.caller(name, &noted.first).map(|who| state.by(who)),
             NotedBy::Page { .. } | NotedBy::Program { .. } => None,
         };
         let what = if count > NOTED_MOST {
@@ -342,7 +367,12 @@ impl Calls {
             What::Chain { first: noted.first, action: noted.action, what: noted.what }
         };
         let app = in_app(&state.catalog, app);
-        self.write(state, by.unwrap_or(By::App), Some(app), what, now);
+        let by = by.unwrap_or(By::App);
+        // That there were more is said once in a minute, whatever was counted.
+        if let What::Lost { .. } = what {
+            return self.write(state, by, Some(app), what, now);
+        }
+        self.write_quiet(state, by, Some(app), what, now);
     }
 }
 

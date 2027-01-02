@@ -12,6 +12,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
+use dukui::format;
 use dukui::{Text, t};
 use file_kit::Language;
 use file_kit::places::{self, Places, Where};
@@ -271,7 +272,7 @@ fn missing(path: &str, ground: &Ground) -> Astray {
     let Some(near) = near(name, folders(above), ground) else {
         return t!("atlas-address-missing", name = name, folder = folder).into();
     };
-    let called = Text::data(&file_kit::names::shown(&near));
+    let called = Text::data(&format::file_name(&near));
     let why = t!("atlas-address-missing-near", name = name, folder = folder.clone());
     let question = t!("atlas-address-near", near = called.clone());
     let said = t!("atlas-address-near-said", name = name, folder = folder, near = called);

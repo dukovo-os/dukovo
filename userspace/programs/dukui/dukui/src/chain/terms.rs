@@ -5,6 +5,8 @@
 //! client's or a page's chain may reach on the answer that command was
 //! given (sections 8.4, 9.1 and 43.2 of the design).
 
+use dukui_actions_protocol::Stricter as Strictness;
+
 use crate::command::{AnyCommand, label_message, uses};
 use crate::{Attributes, Text};
 
@@ -24,6 +26,16 @@ impl Terms {
         let attributes = command.attributes();
         let asks = attributes.confirm.then(|| label_message(command));
         Terms { attributes, asks }
+    }
+
+    /// These terms, as strict as the command's values make it.
+    pub(crate) fn raised(mut self, stricter: Option<Strictness>) -> Terms {
+        match stricter {
+            Some(Strictness::AlwaysAsked) => self.attributes.always_ask = true,
+            Some(Strictness::Changes) => self.attributes.view = false,
+            Some(Strictness::Reads) | None => {}
+        }
+        self
     }
 
     /// The terms of a command of `attributes`, whose question, if it asks

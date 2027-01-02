@@ -16,7 +16,9 @@ like, and DukUI calls them only for the rows that show.
 ## The parts of a list
 
 `list(items, row)` takes the keys and the row of one key. `.row_name(..)` names a row for
-typing to find it and for a screen reader. `.letters_act()` leaves letters to the window's
+typing to find it and for a screen reader, which then reads that name and nothing else of the
+row: a button or a link in it is for the pointer, so give the row's menu the same command.
+`.letters_act()` leaves letters to the window's
 shortcuts instead, such as A to archive the chosen mail. `.selection(..)` shows the selection and sends a
 `SelectionChange`, which `self.selection.apply(change)` applies. `.on_activate(..)` is Enter or
 a double click. `.empty(..)` shows with no rows. `.id(..)` names the list, so that its scroll
@@ -59,6 +61,107 @@ A model says which keys a command changed with `cx.touched(key)`, after it decla
 `reports_touched`, and the window follows. `cx.removed(key)` says that an item is gone for
 good.
 
+## An order that holds still
+
+Where the app changes the order by itself, such as programs by their load, a row can move away
+as the person goes to press it. `.steady()` on a list, a table or a tree holds the rows in
+their places while the person is at them: the pointer is over the rows, an arrow key moved the
+selection, the menu of a row is open, or a row is dragged. What the rows show goes on changing.
+
+The rows move to their new places when the pointer leaves, when another window has the keyboard
+and the pointer lay still for five seconds, or five seconds after the key or a tap. Until then a new item waits, and the row of an item that is gone stays, dim, and takes no
+press. Your `items` method gives the new order at once and does nothing for this. A press, a
+key or a menu always acts on the row that is shown there.
+
+A sort by a click on a column's title shows at once.
+
+## A list that grows at its end
+
+`.anchor(Edge::Bottom)` keeps a chat or a log at its last row while the person is there. Once
+the person scrolls away the rows stay where they are. `.tells_new(words)` then shows a button
+with your words of how many rows came, and a press on it or the End key goes to them:
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/guides/lists.rs:log}}
+```
+
+At the end, a screen reader says the same words, at most every ten seconds.
+
+For a list with the newest row first, add `.anchor(Edge::Top)`.
+
+## Rows that are not in memory
+
+A log of ten million lines, or a table in a database, is too large for a list of keys.
+`paged_list` and `paged_table` show the rows of a `Paged`, which knows the rows by their
+positions and keeps only those near the view.
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/reference/lists/paged.rs:paged_list}}
+```
+
+Say how many rows there are with `set_positions`, or with `set_positions_so_far` while the end
+is not known. The list then sends a `Need` for the rows in view, and next for a screen on each
+side. Read them in a task and give them to `take`:
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/reference/lists/paged.rs:Need}}
+```
+
+- Answers may come late and in any order. An answer that never comes is asked for again after
+  ten seconds.
+- A row that is not here yet shows a placeholder. After `fail`, the list asks once more, and
+  then shows a button to try again.
+- `ask_anew` forgets the rows for another question, such as a search. Answers to the needs of
+  before are then dropped.
+- When old rows fall away at the front, give the positions that are left. Each row keeps its
+  position, so the selection and the scroll stay with it.
+
+The selection is a `Ranges`: all of ten million rows are one range. `.last_first()` shows the
+last position on top. To go to a time, ask where the rows come from for the position of the
+nearest row and call `cx.reveal(name, position)` with it, as a `u64`.
+
+## Rows wider than the view
+
+A long line of a log, or a table of many columns, has no room in a small window. `.wide()` on a
+`list`, a `table`, a `paged_list` or a `paged_table` gives each row the width it needs, and the
+rows scroll sideways as one:
+
+```rust
+{{#include ../../../userspace/programs/dukui/dukui-gallery/src/pages/lists.rs:wide}}
+```
+
+- The wheel with Shift, a touchpad, the bar below and the Left and Right keys scroll the rows
+  sideways. Left and Right with Ctrl go to their start and their end.
+- The first column of a table stays in view, so each row keeps its name.
+- `cx.reveal(name, key)` and the focus bring a cell into view in both directions.
+- Of a log, give each line as `text(line).mono().single_line()`. Only the letters in view are
+  drawn, so a line may be long. `.keep_direction()` on the list has the lines start at the left
+  in every language.
+- The rows are as wide as the widest that was in view so far, as a list measures no row that
+  nobody saw.
+- In a tree Left and Right close and open an item, so there the other ways scroll.
+
+## Rows from a thread
+
+A folder of a hundred thousand files, or the programs that run, come from a thread that keeps
+finding more. A `Feed` holds such rows by their keys and keeps the keys in order:
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/reference/lists/feed.rs:Feed}}
+```
+
+The thread puts what it finds into a `Changes` and sends it in a command. `take` costs what
+changed, and not what is there:
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/reference/lists/feed.rs:Changes}}
+```
+
+- Send when you have a few hundred changes or a tenth of a second went by, and not one by one.
+- More than a thousand changes are sorted on the CPU pool. Until that is done, the rows that
+  were there keep their places.
+- An order that gives `None` hides a row, so `sort_by` is also how a filter is set.
+
 ## Tables
 
 `table(items, columns)` takes the items and one `table_column(title, cell)` for each column,
@@ -82,6 +185,15 @@ The tree draws the arrows and the indent. Which items are open is your state.
 
 Children that are still loading are `TreeChildren::Loading`, and `.on_expand(..)` tells you
 which item to load.
+
+A table whose items have items under them is a table of a tree: give it `.children(..)`, after
+its other options, then `.expanded(..)` and `.on_expand(..)` as a tree takes them. The column
+declared first has the arrows, and Left and Right work as in a tree. Sort the items under each
+item in `children`, in the order of the table's `.sort`.
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/guides/lists.rs:tree_table}}
+```
 
 A table holds its columns as the person left them once the app keeps a
 `ColumnLayout` and gives it to `.columns(&self.columns, make)`: their
@@ -142,6 +254,8 @@ that a person works with files in:
   selecting an item goes somewhere.
 - `.on_zoom(make)` gets the wheel's steps while Ctrl is held.
 - `.inset(room)` leaves room around the items, where a frame can begin.
+- `.ruled()` draws a line under each row. In `card(list).flush()` the lines
+  go from edge to edge of the card.
 
 After a paste or an undo, select what arrived and call
 `cx.reveal(name, key)` with the first of it, so that the person sees it.

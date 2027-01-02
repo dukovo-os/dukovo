@@ -10,5 +10,15 @@ value = "value"
 [commands.copy-as-text]
 description = "Copies the walks to the clipboard."
 
+[commands.turn]
+flags = ["view"]
+description = "Shows one walk of those there are."
+args = [{ name = "value", type = "u32" }]
+value = "value"
+
+[commands.see-all]
+flags = ["view"]
+description = "Shows every walk."
+
 [types.show]
 variants = ["week", "walks"]

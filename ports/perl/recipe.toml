@@ -1,0 +1,57 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# Perl (ADR 1441), the programming language, which Autoconf, Automake and
+# the builds of OpenSSL and PostgreSQL are written in: a bundle of the
+# Dukovo catalog, not of the image (ADR 0370). Perl's own Configure runs
+# programs on the system it builds for, so it is built with perl-cross,
+# which does not; the library then is Perl's whole one.
+# Perl finds its library from where its program is, so a copy in a
+# person's own applications folder finds its own: patch 0001 has it take
+# its program's path from the auxiliary vector, as it does on Linux from
+# /proc. Its program is dynamic and loads its compiled modules from
+# files, as Python's port does (ports/python), so that modules built for
+# it can be loaded too. Patch 0002 tells perl-cross what Radix has.
+# Its commands run with the access of whoever runs them, as command-line
+# tools do.
+name = "perl"
+version = "5.44.0"
+summary = "the Perl programming language"
+license = "Artistic-1.0-Perl OR GPL-1.0-or-later"
+homepage = "https://www.perl.org/"
+depends = ["mlibc", "zlib", "bzip2"]
+notices = ["Copying", "Artistic"]
+
+[source]
+url = "https://www.cpan.org/src/5.0/perl-5.44.0.tar.xz"
+sha256 = "505cf43912e9480495c344c70260452e32aa2a73c546a026b3f100053b23ce91"
+
+[upstream]
+git = "https://github.com/Perl/perl5.git"
+tag = "v5.44.0"
+
+[[extra]]
+path = "perl-cross"
+git = "https://github.com/arsv/perl-cross.git"
+commit = "ea2dbb7bd873c98fe4acd894d94f950eea56f513"
+license = "Artistic-1.0-Perl OR GPL-1.0-or-later"
+
+[bundle]
+id = "org.perl.perl"
+name = "Perl"
+commands = [
+	"perl",
+	"corelist",
+	"cpan",
+	"json_pp",
+	"perldoc",
+	"pod2html",
+	"pod2man",
+	"pod2text",
+	"pod2usage",
+	"podchecker",
+	"prove",
+	"shasum",
+	"xsubpp",
+]
+links = ["mlibc", "zlib", "bzip2"]

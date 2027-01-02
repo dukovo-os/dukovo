@@ -13,12 +13,12 @@ use dukui_render::color::Color;
 use dukui_render::geometry::{Point, Rect, Size};
 use dukui_render::glyph::Antialias;
 use dukui_text::edit::{Block, Source, word_starts};
-use dukui_tokens::Token;
 
 use super::super::super::look::underline;
-use super::{CARET, Input, with_part};
+use super::{CARET, Input};
 use crate::access::{self, TextRun};
 use crate::render::Painter;
+use crate::style::Token;
 use crate::widget::{AccessCx, PaintCx};
 
 /// What a control draws on its text besides the text itself, asked for each
@@ -47,6 +47,32 @@ pub(in super::super) struct Plain;
 
 impl Dress for Plain {}
 
+/// Gives `range` the color `color` in `colors`, ranges in order and apart.
+pub(in super::super) fn cover(
+    colors: &mut Vec<(Range<usize>, Color)>,
+    range: Range<usize>,
+    color: Color,
+) {
+    if range.is_empty() {
+        return;
+    }
+    let first = colors.partition_point(|(one, _)| one.end <= range.start);
+    let after = colors.partition_point(|(one, _)| one.start < range.end);
+    let mut parts = Vec::with_capacity(3);
+    if let Some((one, own)) = colors[first..after].first()
+        && one.start < range.start
+    {
+        parts.push((one.start..range.start, *own));
+    }
+    parts.push((range.clone(), color));
+    if let Some((one, own)) = colors[first..after].last()
+        && one.end > range.end
+    {
+        parts.push((range.end..one.end, *own));
+    }
+    colors.splice(first..after, parts);
+}
+
 impl Input {
     /// Draws the highlights, the text and its composition, and the caret
     /// when `focused`, clipped to the text's box, with what `dress` draws on
@@ -69,11 +95,11 @@ impl Input {
                 dress.behind(painter, block, corner(block.at));
             }
             let selection = dress.selection().unwrap_or_else(|| cx.color_named("selection"));
-            let on_accent = cx.high_contrast() && dress.selection().is_none();
-            let selected = on_accent.then(|| cx.color(Token::OnAccent));
             for rect in &self.highlights {
                 painter.fill(&Rect::new(corner(rect.origin), rect.size), selection);
             }
+            // The selection's own color in high contrast is as light as the ink.
+            let inverts = cx.high_contrast() && dress.selection().is_none();
             for block in self.seen() {
                 let corner = corner(block.at);
                 let local = |range: Range<usize>| block.local(range.start)..block.local(range.end);
@@ -82,11 +108,8 @@ impl Input {
                     .into_iter()
                     .map(|(range, color)| (local(range), color))
                     .collect();
-                // No other color reads on the selection's in high contrast.
-                if let Some(color) = selected {
-                    for selection in self.editing.selections() {
-                        colors = with_part(colors, local(selection.range()), color);
-                    }
+                if inverts {
+                    self.cover_selected(&mut colors, block, cx.color(Token::OnAccent));
                 }
                 if colors.is_empty() {
                     block.laid.paint(painter, corner, ink, Antialias::Gray);
@@ -100,10 +123,39 @@ impl Input {
             }
             if focused {
                 let caret = self.caret_in_control();
-                let line = Rect::new(at(caret.origin), Size::new(CARET, caret.size.height));
-                painter.fill(&line, ink);
+                let mut line = Rect::new(caret.origin, Size::new(CARET, caret.size.height));
+                let mut ink = ink;
+                if inverts && self.is_highlighted(line.center()) {
+                    // As the letters there, and a little in, so that the
+                    // selection shows at both its sides.
+                    ink = cx.color(Token::OnAccent);
+                    line.origin.x += CARET;
+                }
+                painter.fill(&Rect::new(at(line.origin), line.size), ink);
             }
         });
+    }
+
+    /// Whether the selection shows at `point` of the control.
+    fn is_highlighted(&self, point: Point) -> bool {
+        let origin = self.text_origin();
+        let point = Point::new(point.x - origin.x, point.y - origin.y);
+        self.highlights.iter().any(|rect| rect.contains(point))
+    }
+
+    /// Gives the selected letters of `block` in `colors` the color `ink`, but
+    /// for those that a dress hides.
+    fn cover_selected(&self, colors: &mut Vec<(Range<usize>, Color)>, block: &Block, ink: Color) {
+        let hidden: Vec<_> =
+            colors.iter().filter(|(_, color)| color.alpha() <= 0.0).cloned().collect();
+        for selection in self.editing.selections() {
+            let selected = selection.range();
+            let range = block.local(selected.start)..block.local(selected.end);
+            cover(colors, range, ink);
+        }
+        for (range, color) in hidden {
+            cover(colors, range, color);
+        }
     }
 
     /// The blocks in view, of those laid out for the reader a screen past

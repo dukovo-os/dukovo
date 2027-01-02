@@ -6,6 +6,6 @@ baking-loaves = Loaves at once
 
 loaf-keep = Keep
 loaf-set-note = Note
-loaf-code = Code
+loaf-set-code = Code
 loaf-join = Join
 loaf-member = You are a member of the club.

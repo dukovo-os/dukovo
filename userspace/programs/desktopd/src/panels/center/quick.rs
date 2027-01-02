@@ -548,7 +548,12 @@ fn power(quick: &Quick) -> Vec<Element<NoteCommand>> {
     }
     rows.extend(quick.uses().iter().map(|(program, share)| {
         let share = format::percent(f64::from(*share) / 100.0);
-        told(Text::data(program), share).key(program.clone())
+        let name = Text::data(&program.name);
+        let shown = match &program.folder {
+            Some(folder) => t!("using-power-in", name = name, folder = Text::data(folder)),
+            None => name,
+        };
+        told(shown, share).key(format!("{} {:?}", program.name, program.folder))
     }));
     rows
 }

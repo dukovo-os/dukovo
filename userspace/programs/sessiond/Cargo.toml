@@ -16,6 +16,7 @@ accounts = { path = "../accounts" }
 aids = { path = "../aids" }
 display = { path = "../display" }
 file-work = { path = "../file-work" }
+font-index = { path = "../font-index" }
 input = { path = "../input" }
 keymap = { path = "../keymap" }
 # The person's own command as the window server gives it, in a sealed memory

@@ -121,7 +121,7 @@ pub fn timezone() -> String {
 }
 
 /// Whether timed runs: its process number names a process.
-fn timed_runs() -> bool {
+pub(crate) fn timed_runs() -> bool {
     fs::read_to_string(timed::PID)
         .ok()
         .and_then(|text| text.trim().parse::<i32>().ok())
@@ -139,8 +139,7 @@ fn status() {
     let now = util::now_ns() / 1_000_000_000;
     let now = i64::try_from(now).unwrap_or(0);
     let rtc = clock::state(&SYS, SLOT_CLOCK).ok().map(|state| state.rtc_seconds).filter(|&s| s > 0);
-    let synced =
-        fs::read_to_string(timed::STATUS).is_ok_and(|text| text.starts_with("Synchronized: yes"));
+    let synced = fs::read_to_string(timed::STATUS).is_ok_and(|text| timed::is_synchronized(&text));
     let zone = timezone();
     let rows = [
         ("Local time", util::time_text(now, "%a %F %T %Z", false)),

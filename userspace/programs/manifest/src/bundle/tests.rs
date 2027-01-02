@@ -82,7 +82,7 @@ fn the_worked_examples_read() {
     let shared = nginx.permissions.get("files.shared").unwrap();
     assert_eq!(shared.folders, [("www".to_string(), Access::Read)]);
     assert_eq!(nginx.uses[0].interface.as_ref().unwrap().0, "dukovo.certificates/1");
-    assert_eq!(nginx.data, Data { settings: true, data: false, cache: true });
+    assert_eq!(nginx.data, Data { settings: true, cache: true, ..Data::default() });
 
     let postgres = from_json(EXAMPLES[1].1).unwrap();
     assert_eq!(postgres.programs.len(), 4);
@@ -1361,6 +1361,8 @@ fn every_rule_of_what_an_app_opens_has_its_own_message() {
         (r#""opens": [{ "schemes": ["mailto:"] }]"#, "without the colon"),
         (r#""opens": [{ "schemes": ["javascript"] }]"#, "no app opens javascript: links"),
         (r#""opens": [{ "schemes": ["atlas"] }]"#, "no app opens atlas: links"),
+        (r#""opens": [{ "schemes": ["settings"] }]"#, "no app opens settings: links"),
+        (r#""opens": [{ "schemes": ["manual"] }]"#, "no app opens manual: links"),
         (
             r#""opens": [{ "types": ["image/png"], "role": "edit", "related": ["../a"] }]"#,
             "is neither NAME.srt",
@@ -1465,4 +1467,75 @@ fn a_launchers_counts_are_bounded() {
         assert!(from_json(&with_launcher(&fields(16))).is_ok(), "{key}");
         assert!(launcher_error(&fields(17)).contains(why), "{key}");
     }
+}
+
+/// What `entries`, `data` and a translation hold in manifest version 2, one
+/// field a line, without the words that describe them.
+#[cfg(feature = "schema")]
+fn frozen_fields() -> String {
+    use serde_json::Value;
+
+    fn shape(value: &Value) -> Value {
+        match value {
+            Value::Object(object) => object
+                .iter()
+                .filter(|(key, _)| *key != "description")
+                .map(|(key, value)| (key.clone(), shape(value)))
+                .collect(),
+            Value::Array(items) => items.iter().map(shape).collect(),
+            other => other.clone(),
+        }
+    }
+    fn references(value: &Value, found: &mut Vec<String>) {
+        match value {
+            Value::Object(object) => {
+                for (key, value) in object {
+                    match value.as_str() {
+                        Some(name) if key == "$ref" => {
+                            found.push(name.rsplit('/').next().unwrap_or(name).into());
+                        }
+                        _ => references(value, found),
+                    }
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|item| references(item, found)),
+            _ => {}
+        }
+    }
+
+    let schema: Value = serde_json::from_str(&schema()).expect("the schema is JSON");
+    let mut next: Vec<String> = ["Entries", "Data", "Translation"].map(String::from).into();
+    let mut lines = alloc::collections::BTreeMap::new();
+    while let Some(name) = next.pop() {
+        if lines.contains_key(&name) {
+            continue;
+        }
+        let definition = &schema["$defs"][&name];
+        assert!(!definition.is_null(), "the schema defines no {name}");
+        references(definition, &mut next);
+        lines.insert(name, shape(definition).to_string());
+    }
+    lines
+        .into_iter()
+        .map(|(name, fields)| format!("{name} {fields}\n"))
+        .collect::<Vec<_>>()
+        .concat()
+}
+
+#[cfg(feature = "schema")]
+#[test]
+fn what_version_2_holds_changes_only_with_the_version() {
+    assert_eq!(VERSION, 2, "a new version has a file of its own beside frozen/version-2.txt");
+    let now = frozen_fields();
+    let kept: String = include_str!("frozen/version-2.txt")
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .flat_map(|line| [line, "\n"])
+        .collect();
+    assert!(
+        now == kept,
+        "a field of manifest version 2 changed. What a released version means stays: give the \
+         manifest a new version. Before Dukovo 1.0.0, a change that only adds may be put into \
+         frozen/version-2.txt, which would then read:\n{now}"
+    );
 }

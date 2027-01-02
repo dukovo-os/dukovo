@@ -83,6 +83,8 @@ pub(super) enum Kind {
     Drawn,
     /// The groups in a scroll that is this high.
     Scrolled(f64),
+    /// The groups, one open at a time.
+    OneGroup,
 }
 
 /// The groups of pages of `Kind::Groups`.
@@ -127,7 +129,8 @@ impl Component for Window {
                         Text::verbatim("Devices"),
                         [
                             nav_item("go-home", Text::verbatim("Display"), Spot::Display),
-                            nav_item("go-home", Text::verbatim("Sound"), Spot::Sound),
+                            // One of its devices is shown.
+                            nav_item("go-home", Text::verbatim("Sound"), Spot::Sound).deeper(true),
                         ],
                     ),
                 ],
@@ -146,6 +149,9 @@ impl Component for Window {
             )
             .into_element(),
             Kind::Groups => nav_pane(&self.place, Cmd::Go, groups()).into_element(),
+            Kind::OneGroup => {
+                nav_pane(&self.place, Cmd::Go, groups()).one_group_at_a_time().into_element()
+            }
             Kind::Large => {
                 let page = |name, spot| nav_item("go-home", Text::verbatim(name), spot);
                 let pages = [
@@ -207,10 +213,33 @@ fn focused(app: &mut TestApp) -> Option<String> {
 }
 
 #[test]
+fn a_middle_press_on_a_row_sends_its_command_and_chooses_nothing() {
+    struct Aside;
+    impl Component for Aside {
+        type Command = Cmd;
+
+        fn view(&self) -> Element<Cmd> {
+            let row = |name: &'static str, spot| nav_item("go-home", Text::verbatim(name), spot);
+            let rows = [row("Network", Spot::Network), row("Display", Spot::Display)];
+            nav_pane(&Spot::Network, Cmd::Go, rows).on_middle_press(Cmd::Go).into_element()
+        }
+
+        fn run(&mut self, command: Cmd, _cx: &mut Cx<Aside>) {
+            RAN.with_borrow_mut(|ran| ran.push(command));
+        }
+    }
+    RAN.with_borrow_mut(Vec::clear);
+    let mut app = TestApp::showing(Aside);
+    app.middle_click(Role::ListItem, "Display");
+    app.settle();
+    assert_eq!(ran(), [Cmd::Go(Spot::Display)]);
+}
+
+#[test]
 fn a_pane_of_pages_is_a_pane_holding_a_list() {
     let mut app = app_of(Kind::Pages, Spot::Network);
     app.expect(Role::Pane, "");
-    app.expect(Role::List, "");
+    app.expect(Role::List, "Pages");
     for name in ["Network", "Display", "Sound"] {
         app.expect(Role::ListItem, name);
     }
@@ -271,6 +300,14 @@ fn a_press_on_the_marked_row_sends_nothing() {
     let mut app = app_of(Kind::Pages, Spot::Network);
     app.click(Role::ListItem, "Network");
     assert!(ran().is_empty());
+}
+
+#[test]
+fn a_press_on_the_marked_row_goes_back_to_its_page_from_a_deeper_one() {
+    let mut app = app_of(Kind::Pages, Spot::Sound);
+    assert!(app.find(Role::ListItem, "Sound").is_selected());
+    app.click(Role::ListItem, "Sound");
+    assert_eq!(ran(), vec![Cmd::Go(Spot::Sound)]);
 }
 
 #[test]
@@ -604,4 +641,54 @@ fn the_page_that_is_gone_to_looks_as_if_the_pane_had_opened_on_it() {
     let after = pixels(&mut moved, 320, 260);
     assert_ne!(after, before);
     assert!(after == pixels(&mut fresh, 320, 260), "the names have the weights of the new place");
+}
+
+#[test]
+fn a_press_on_a_group_closes_the_one_that_was_opened_before_it() {
+    let mut app = app_of(Kind::OneGroup, Spot::Music);
+    app.resize(320, 260);
+    app.expect_none(Role::TreeItem, "Network");
+    app.click(Role::TreeItem, "System");
+    app.expect(Role::TreeItem, "Network");
+    app.click(Role::TreeItem, "Library");
+    app.expect(Role::TreeItem, "Reports");
+    app.expect_none(Role::TreeItem, "Network");
+    app.click(Role::TreeItem, "Library");
+    app.expect_none(Role::TreeItem, "Reports");
+    assert!(ran().is_empty(), "a group shows no page");
+}
+
+#[test]
+fn a_group_opened_with_its_arrow_stays_open_when_another_is_pressed() {
+    let mut app = app_of(Kind::OneGroup, Spot::Music);
+    app.resize(320, 260);
+    app.press("Tab");
+    app.press("Home");
+    app.press("Right");
+    app.click(Role::TreeItem, "Library");
+    app.expect(Role::TreeItem, "Network");
+    app.expect(Role::TreeItem, "Reports");
+}
+
+#[test]
+fn the_group_of_the_page_gone_to_opens_and_may_be_closed() {
+    let mut app = app_of(Kind::OneGroup, Spot::Projects);
+    app.resize(320, 260);
+    app.expect(Role::TreeItem, "Projects");
+    app.click(Role::TreeItem, "Library");
+    app.expect_none(Role::TreeItem, "Projects");
+}
+
+#[test]
+fn a_letter_goes_on_to_the_next_row_that_begins_with_it() {
+    let mut app = app_of(Kind::OneGroup, Spot::Music);
+    app.resize(320, 260);
+    app.press("Tab");
+    app.press("Home");
+    app.press("l");
+    assert_eq!(focused(&mut app).as_deref(), Some("Library"));
+    app.press("m");
+    assert_eq!(focused(&mut app).as_deref(), Some("Music"));
+    app.press("s");
+    assert_eq!(focused(&mut app).as_deref(), Some("System"));
 }

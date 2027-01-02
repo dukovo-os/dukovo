@@ -608,8 +608,9 @@ fn pin_line(id: &str, pins: Pins, desktop: &Desktop) -> Option<Line> {
     (!desktop.is_fixed(key)).then_some(made)
 }
 
-/// "Start it when I sign in", ticked when it is so; none where the key is
-/// fixed, or where as many start as are started.
+/// "Start it when I sign in" for the app that the settings call `id`, ticked
+/// when it is so; none where the key is fixed, or where as many start as are
+/// started.
 fn startup_line(id: &str, desktop: &Desktop) -> Option<Line> {
     let session = &desktop.session;
     let on = session.starts().any(|app| app == id);
@@ -703,7 +704,7 @@ fn app_groups(id: &str, apps: &Apps, desktop: &Desktop, rules: Rules) -> Vec<Vec
         pins.into_iter()
             .flatten()
             .chain(on_desktop)
-            .chain(startup_line(id, desktop).filter(|_| !app.is_developed()))
+            .chain(startup_line(&app.launcher.said_id(), desktop).filter(|_| !app.is_developed()))
             .collect(),
         about(app, rules),
     ]

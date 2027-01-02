@@ -44,6 +44,33 @@ fn a_menu_with_a_row_of_icons_and_a_submenus_icon_in_its_variants() {
     sheets("menu-icon-row", Size::new(200.0, 150.0), &E::from_rc(node));
 }
 
+#[derive(Clone, Debug, PartialEq)]
+struct Volume(u8);
+
+impl crate::Commands for Volume {
+    fn attributes(&self) -> crate::Attributes {
+        crate::Attributes::new()
+    }
+
+    fn id(&self) -> &'static str {
+        "test.volume"
+    }
+
+    fn message(&self) -> Option<Text> {
+        Some(Text::verbatim("Volume"))
+    }
+}
+
+#[test]
+fn a_menu_with_a_slider_in_its_variants() {
+    let menu = menu::Menu::<Volume>::untitled(|entries| {
+        entries.push(menu::item(Volume(0)));
+        entries.push(menu::slider_item(70_u8, 0..=100, Volume));
+    });
+    let node = content(&menu.specs, &Link::new(), &Translations::english(), true);
+    sheets("menu-slider", Size::new(320.0, 70.0), &E::from_rc(node));
+}
+
 #[test]
 fn a_picture_stands_where_the_icon_would_and_a_check_mark_stays() {
     let red = picture(4, 4);

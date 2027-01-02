@@ -8,8 +8,7 @@
 //! people signed in, how an administrator shuts down all the same. `service
 //! status sessiond` says whether it runs and what its log says.
 
-use std::fs::File;
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read as _, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -206,28 +205,6 @@ pub fn start(
 ) -> io::Result<()> {
     thread::Builder::new().name("session".into()).spawn(move || heard(ask(&socket, request)))?;
     Ok(())
-}
-
-/// The most of updated's list that is read: far more than the apps of a
-/// machine fill.
-const UPDATES_MOST: u64 = 64 * 1024;
-
-/// Whether the list `told` of updated(8), one item a line, has a system
-/// update that waits for the person. An app's item begins with an ID, which
-/// has a dot, and a system's with a name, which has none. A line that begins
-/// with "tonight " means that the computer restarts for it by itself. A list
-/// that cannot be read has none.
-#[must_use]
-pub fn update_waits(told: &Path) -> bool {
-    let mut text = String::new();
-    let read = File::open(told).and_then(|file| file.take(UPDATES_MOST).read_to_string(&mut text));
-    let system = |line: &str| {
-        let first = line.split(' ').next();
-        first.is_some_and(|first| !first.is_empty() && !first.contains('.'))
-    };
-    read.is_ok()
-        && !text.lines().any(|line| line.starts_with("tonight "))
-        && text.lines().any(system)
 }
 
 #[cfg(test)]

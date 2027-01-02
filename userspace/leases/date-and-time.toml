@@ -1,0 +1,7 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# What Settings may change of the whole computer on its page Date and time
+# while an administrator has unlocked it (authd(8)).
+name = "Date and time"
+settings = ["time.automatic", "time.zone"]

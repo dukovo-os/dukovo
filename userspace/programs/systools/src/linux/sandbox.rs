@@ -22,6 +22,10 @@
 //! uses is counted and limited apart from the person's other programs,
 //! and `ps -o domain` shows `people/NAME/linux-N`. Without a domain to
 //! divide, as for a service's program, both run in this process's own.
+//! A bundle's program, unless it runs with the person's access, signals
+//! nothing outside that domain and finds no other processes in its `/proc`
+//! (ADR 1481): its linuxd has a root with little but the `/processes` of
+//! the domain.
 //!
 //! The program waits for nothing of linuxd's before it starts, but the
 //! view is built from linuxd's `proc` and `sys`, which linuxd answers, so
@@ -53,10 +57,15 @@ pub struct Plan<'a> {
     pub env: &'a [String],
     /// What linuxd's environment holds.
     pub daemon_env: &'a [String],
+    /// The file it names there, with what the program's `/proc/mounts` says.
+    pub mounts: &'a str,
     /// The network it is given, and memory.jit.
     pub given: &'a Given,
     /// The bundle it is of, whose folder the view's attach of it is.
     pub bundle: Option<&'a Sealed>,
+    /// Whether it is kept from the person's other programs (ADR 1481), as a
+    /// bundle's is that does not run with their access.
+    pub apart: bool,
     /// The folders of apps' data that bundled gave, each attached at its
     /// path.
     pub handed: &'a [Folder],
@@ -90,25 +99,27 @@ mod radix {
     use std::fs::{self, File, OpenOptions};
     use std::os::fd::{AsRawFd, OwnedFd};
     use std::os::unix::process::ExitStatusExt;
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     use radix_abi::capability::{self, ObjectKind, Rights};
     use radix_abi::directory::{self, OpenFlags};
-    use radix_abi::resource_domain::{self, NO_LIMIT, OomClass, WEIGHT_DEFAULT};
-    use radix_abi::{Status, jit, process, startup};
+    use radix_abi::{jit, process, startup};
     use sysapi::process as process_calls;
     use sysapi::signal;
 
     use super::{Follow, Plan};
     use crate::bundles::folder::Dir;
-    use crate::bundles::run::Sealed;
+    use crate::bundles::own_domain::{self, OwnDomain};
     use crate::bundles::run::sandbox::{
         Followed, GIVEN, READ_ONLY, failed, give_jit, give_network,
     };
+    use crate::bundles::run::{ALWAYS, Sealed};
     use crate::bundles::started;
     use crate::linux::fallback::Fallback;
     use crate::linux::supervise::{self, Restarts};
     use crate::linux::view::{Attach, Source};
+    use crate::proc::PROC;
     use crate::signin::{self, Spares};
     use crate::sys::{self, SYS};
     use crate::util::strip_os_error;
@@ -146,6 +157,8 @@ mod radix {
         root: u32,
         /// linuxd's process.
         daemon: u32,
+        /// linuxd's root, for a program that is kept apart.
+        sees: u32,
     }
 
     /// What starting a process needs, held for the whole run.
@@ -158,7 +171,20 @@ mod radix {
         server: u32,
         /// The run's domain, which linuxd and the program run in: `None`
         /// where the session holds no domain to divide.
-        domain: Option<u32>,
+        domain: Option<&'a OwnDomain>,
+    }
+
+    impl Ctx<'_> {
+        /// The run's domain if the program is kept apart in it, and linuxd
+        /// has a root made for it.
+        fn apart_in(&self) -> Option<u32> {
+            self.domain_slot().filter(|_| self.plan.apart)
+        }
+
+        /// The slot of the run's domain.
+        fn domain_slot(&self) -> Option<u32> {
+            self.domain.map(OwnDomain::slot)
+        }
     }
 
     /// The linuxd that runs now, ended with the run.
@@ -214,23 +240,31 @@ mod radix {
         let parts = base_parts(plan)?;
         let slot = sys::slot_of(connection.as_raw_fd());
         let mut fallback = Fallback::new(connection.into());
+        let domain = if plan.apart {
+            OwnDomain::make_enclosed("linux", plan.run.is_some())?
+        } else {
+            OwnDomain::make("linux")?
+        };
+        let domain = domain.map(Arc::new);
         let spares = Spares::new(10).map_err(|e| format!("no slots: {e}"))?;
-        let [base, view, given, scratch, child, network, endpoint, root, daemon, domain] =
+        let [base, view, given, scratch, child, network, endpoint, root, daemon, sees] =
             [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(|i| spares.slot(i));
         let ctx = Ctx {
             plan,
-            s: Slots { base, view, given, scratch, child, network, endpoint, root, daemon },
+            s: Slots { base, view, given, scratch, child, network, endpoint, root, daemon, sees },
             connection: slot,
             server: sys::slot_of(server.as_raw_fd()),
-            domain: run_domain(domain)?,
+            domain: domain.as_deref(),
         };
         let mut linuxd = Daemon::default();
         let program = start(&ctx, &parts, &mut linuxd)?;
         if let (Some(run), Some(sealed)) = (plan.run, plan.bundle) {
             run.runs(&sealed.manifest);
         }
-        let followed = follow.map(|f| Followed::start(Some(f.input), program, f.names, f.id));
-        let code = wait_for(&ctx, &mut linuxd, &mut fallback, program);
+        let followed =
+            follow.map(|f| Followed::start(Some(f.input), program, f.names, f.id, domain.clone()));
+        let stopping = || followed.as_ref().is_some_and(Followed::stopping);
+        let code = wait_for(&ctx, &mut linuxd, &mut fallback, program, stopping);
         if let Some(run) = plan.run {
             run.ended();
         }
@@ -249,38 +283,6 @@ mod radix {
             );
         }
         code
-    }
-
-    /// Makes the run's domain in `slot`, `linux-N` below the session's in
-    /// SLOT_DOMAIN, N this process's number (ADR 0630). `None` where the
-    /// session holds no domain, as a service's program does not.
-    fn run_domain(slot: u32) -> Result<Option<u32>, String> {
-        let held = capability::info(&SYS, startup::SLOT_DOMAIN);
-        if !held.is_ok_and(|info| info.kind == ObjectKind::ResourceDomain) {
-            return Ok(None);
-        }
-        let name = format!("linux-{}", std::process::id());
-        resource_domain::create(
-            &SYS,
-            startup::SLOT_DOMAIN,
-            name.as_bytes(),
-            WEIGHT_DEFAULT,
-            NO_LIMIT,
-            OomClass::App,
-            slot,
-        )
-        .map_err(failed(format!("making its domain {name}")))?;
-        Ok(Some(slot))
-    }
-
-    /// Makes a process in `to`, in the run's domain if it has one.
-    fn make_process(ctx: &Ctx<'_>, to: u32) -> Result<(), Status> {
-        match ctx.domain {
-            Some(domain) => resource_domain::create_process(&SYS, domain, signin::SLOTS, to),
-            None => {
-                process::create(&SYS, startup::SLOT_PROCESS, ObjectKind::Process, signin::SLOTS, to)
-            }
-        }
     }
 
     /// Whether the program, its process in `child`, was refused memory
@@ -340,8 +342,38 @@ mod radix {
             .map_err(failed("making the endpoint".into()))?;
         directory::serve_fuse(&SYS, startup::SLOT_ROOT, ctx.connection, s.root, 0)
             .map_err(failed("serving the filesystem".into()))?;
+        if let Some(domain) = ctx.apart_in() {
+            make_linuxds_root(ctx, domain)?;
+        }
         linuxd.pid = Some(start_linuxd(ctx, false)?);
         build_and_start(ctx, parts)
+    }
+
+    /// Makes the root linuxd has for a program that is kept apart: what every
+    /// app's view holds ([`ALWAYS`]), with the processes of `domain` alone
+    /// as its `/processes`, which its `/proc` lists, and the file of the
+    /// program's mounts.
+    fn make_linuxds_root(ctx: &Ctx<'_>, domain: u32) -> Result<(), String> {
+        let s = &ctx.s;
+        directory::make_view(&SYS, s.base, s.view)
+            .map_err(failed("making linuxd's view".into()))?;
+        let places = ALWAYS.iter().map(|&(path, _)| path).filter(|&path| path != PROC);
+        for path in places.chain([ctx.plan.mounts]) {
+            let Ok(found) = fs::symlink_metadata(path) else { continue };
+            let kind = if found.is_dir() { OpenFlags::DIRECTORY } else { OpenFlags::NONE };
+            let flags = OpenFlags(kind.bits() | OpenFlags::NO_FOLLOW.bits());
+            let at = path.trim_start_matches('/').as_bytes();
+            directory::open(&SYS, s.base, at, flags, READ_ONLY, s.scratch, 0)
+                .map_err(failed(format!("opening {path} for linuxd")))?;
+            let attached = directory::attach(&SYS, s.view, at, s.scratch, false);
+            let _ = capability::delete(&SYS, s.scratch);
+            attached.map_err(failed(format!("attaching {path} for linuxd")))?;
+        }
+        own_domain::attach_processes(domain, s.view, s.scratch)?;
+        let made = capability::derive(&SYS, s.view, s.sees, GIVEN, 0);
+        // The program's own view is made in the same slot next.
+        let _ = capability::delete(&SYS, s.view);
+        made.map_err(failed("narrowing linuxd's view".into()))
     }
 
     /// Starts linuxd, as `serve --again` if it is a restart: its process
@@ -350,12 +382,14 @@ mod radix {
         let s = &ctx.s;
         // The last one's process, ended and waited for, makes room.
         let _ = capability::delete(&SYS, s.daemon);
-        make_process(ctx, s.daemon).map_err(failed("making linuxd's process".into()))?;
-        // As the person, in their own root, with the connection and the
-        // filesystem's root where linuxd looks for them (descriptors 3 and
-        // 4), and the endpoint to receive on.
+        own_domain::make_process(ctx.domain_slot(), s.daemon)
+            .map_err(failed("making linuxd's process".into()))?;
+        // As the person, in their own root or the one made for it, with the
+        // connection and the filesystem's root where linuxd looks for them
+        // (descriptors 3 and 4), and the endpoint to receive on.
+        let root = if ctx.apart_in().is_some() { s.sees } else { s.base };
         let mut shares = vec![
-            (s.base, startup::SLOT_ROOT, Rights::ALL),
+            (root, startup::SLOT_ROOT, Rights::ALL),
             (startup::SLOT_RANDOM, startup::SLOT_RANDOM, Rights::ALL),
             (startup::SLOT_LOG, startup::SLOT_LOG, Rights::ALL),
             (ctx.connection, startup::SLOT_FD_BASE + 3, Rights::ALL),
@@ -408,7 +442,8 @@ mod radix {
         capability::derive(&SYS, s.view, s.given, GIVEN, 0)
             .map_err(failed("narrowing its view".into()))?;
 
-        make_process(ctx, s.child).map_err(failed("making its process".into()))?;
+        own_domain::make_process(ctx.domain_slot(), s.child)
+            .map_err(failed("making its process".into()))?;
         let mut shares = vec![
             (s.given, startup::SLOT_ROOT, Rights::ALL),
             (startup::SLOT_RANDOM, startup::SLOT_RANDOM, Rights::ALL),
@@ -488,7 +523,11 @@ mod radix {
                     .map(drop)
             }
         };
-        opened.map_err(failed(format!("opening what {} leads to", attach.at)))?;
+        let barred = |()| {
+            let bars = ctx.plan.apart && attach.given;
+            if bars { sys::bar_sockets(s.scratch, s.given) } else { Ok(()) }
+        };
+        opened.and_then(barred).map_err(failed(format!("opening what {} leads to", attach.at)))?;
         let attached = match &attach.source {
             Source::Names { names, .. } => {
                 let mut list = Vec::new();
@@ -515,6 +554,7 @@ mod radix {
         linuxd: &mut Daemon,
         fallback: &mut Fallback,
         number: u64,
+        stopping: impl Fn() -> bool,
     ) -> Result<i32, String> {
         let program = libc::pid_t::try_from(number).map_err(|_| "its number".to_string())?;
         // As system(3): the terminal's Ctrl+C is the program's to take. A
@@ -549,6 +589,11 @@ mod radix {
                     let _ = process_calls::kill(pid, libc::SIGCONT);
                 } else if supervise::exit_status(status).is_some() {
                     linuxd.pid = None;
+                    // It is killed with the program when bundled has the
+                    // run end, and may be seen first.
+                    if stopping() {
+                        continue;
+                    }
                     restart(ctx, linuxd, fallback, &mut restarts, begun.elapsed());
                 }
             }

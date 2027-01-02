@@ -5,7 +5,7 @@
 //! `dev`, in the terminal or in the browser. Nothing here asks a network.
 
 mod markdown;
-mod open;
+pub(crate) mod open;
 pub mod pages;
 mod terminal;
 

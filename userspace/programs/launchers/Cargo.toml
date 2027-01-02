@@ -11,6 +11,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+# A manifest is opened without waiting for a pipe in its place.
+libc = "0.2.191"
 # A launcher's keys and bounds, which the system's files share with
 # manifests (ADR 1203).
 manifest = { path = "../manifest", features = ["bundle"] }

@@ -15,24 +15,26 @@
 
 use dukui_render::color::Color;
 use dukui_render::geometry::{Circle, Point, Rect, Size};
+use dukui_render::golden::{Picture, Threads};
 use dukui_render::stroke::StrokeStyle;
 use dukui_text::TextStyle;
 use dukui_tokens::Token;
 
 use super::display_tests::*;
-use super::golden::sheets;
+use super::golden::{panel, sheets};
 use super::tests::{Cmd, E};
 use super::{
-    CanvasCx, avatar, avatar_stack, calendar, canvas, card, image, keys_label, meter, status_page,
-    swatch, text,
+    CanvasCx, avatar, avatar_stack, calendar, canvas, card, image, keys_label, meter, shelf,
+    status_page, swatch, text,
 };
 use crate::format::PersonName;
 use crate::image::{Alpha, Image, ImageSource};
-use crate::layout::Length;
+use crate::layout::{Align, Length};
 use crate::render::Painter;
-use crate::style::Border;
+use crate::style::{Border, Scheme};
 use crate::time::settings::{begin_batch, forget_batches, set_zone_for_test};
 use crate::time::{Date, TimeZone};
+use crate::window_tree::env::Direction;
 use crate::{IntoElement, Presence, Text, col, row};
 
 fn people() -> Vec<PersonName> {
@@ -72,6 +74,23 @@ fn meters_in_their_variants() {
     .padding(8.0)
     .spacing(9.0);
     sheets("meter", Size::new(190.0, 190.0), &view);
+}
+
+#[test]
+fn slim_meters_in_their_variants() {
+    use crate::style::NamedColor;
+    let wide = |bar: crate::Meter| bar.slim().width(Length::Fixed(170.0));
+    let view: E = col![
+        wide(meter(94.0, 0.0..=100.0).fill_color(NamedColor::Orange)),
+        wide(meter(38.0, 0.0..=100.0).fill_color(NamedColor::Blue)),
+        wide(meter(2.0, 0.0..=100.0)),
+        wide(meter(0.0, 0.0..=100.0)),
+        wide(meter(100.0, 0.0..=100.0)),
+        wide(meter(50.0, 0.0..=100.0).low(20.0).high(80.0).optimum(0.0)),
+    ]
+    .padding(8.0)
+    .spacing(9.0);
+    sheets("meter-slim", Size::new(190.0, 116.0), &view);
 }
 
 #[test]
@@ -126,6 +145,45 @@ fn cards_in_their_variants() {
     .padding(10.0)
     .spacing(12.0);
     sheets("card", Size::new(200.0, 268.0), &view);
+}
+
+#[test]
+fn a_card_that_warns_has_a_line_and_a_ground_in_that_color() {
+    let words = |words: &'static str| text(Text::verbatim(words));
+    let view: E = row![
+        card(col![words("Disk"), words("98%")].spacing(4.0)).warns(),
+        card(col![words("Network"), words("1.2 MB/s")].spacing(4.0)),
+    ]
+    .padding(10.0)
+    .spacing(12.0);
+    sheets("card-warns", Size::new(220.0, 80.0), &view);
+}
+
+#[test]
+fn what_lies_flush_in_a_card_reaches_its_line() {
+    let words = |words: &'static str| text(Text::verbatim(words)).padding(8.0);
+    let rule = || {
+        let draw = |painter: &mut Painter<'_>, view: &CanvasCx<'_, '_>| {
+            let all = Rect::new(Point::new(0.0, 0.0), view.size());
+            painter.fill(&all, view.color(Token::Border));
+        };
+        canvas::<Cmd>(draw).height(Length::Fixed(1.0))
+    };
+    let rows = col![words("Photo import"), rule(), words("Browser"), rule()];
+    let view: E = col![card(rows).flush().width(Length::Fill)].padding(10.0);
+    sheets("card-flush", Size::new(200.0, 90.0), &view);
+}
+
+#[test]
+fn a_framed_card_lies_flat_with_a_line_in_the_accent_color() {
+    let view: E = col![
+        text(Text::verbatim("It is in the Trash.")),
+        card(row![text(Text::verbatim("See the Trash.")), super::button(Cmd::Save)].spacing(8.0))
+            .framed(),
+    ]
+    .padding(10.0)
+    .spacing(12.0);
+    sheets("card-framed", Size::new(260.0, 100.0), &view);
 }
 
 #[test]
@@ -283,4 +341,47 @@ fn badges_of_words_in_their_variants() {
     .padding(8.0)
     .spacing(8.0);
     sheets("badge_words", Size::new(130.0, 160.0), &view);
+}
+
+#[test]
+fn a_shelf_in_its_variants() {
+    let app = |name: &str, about: &str| {
+        card(col![text(Text::data(name)).heading(), text(Text::data(about))].spacing(4.0))
+            .width(Length::Fixed(150.0))
+    };
+    let cards = [
+        app("Paint", "Draw and touch up"),
+        app("Spreadsheet", "Numbers and charts"),
+        app("Pigment", "A sketchbook"),
+        app("Code editor", "For code"),
+    ];
+    let view: E =
+        col![shelf(Text::data("Popular this week"), cards).see_all(Cmd::Save)].padding(10.0);
+    sheets("shelf", Size::new(420.0, 160.0), &view);
+}
+
+/// The shadow of a card falls on the ground alone, whatever comes after it.
+#[test]
+fn a_card_casts_no_shadow_on_the_one_beside_it() {
+    let one = |words: &'static str| -> E {
+        card(text(Text::verbatim(words))).into_element().width(Length::Fixed(80.0))
+    };
+    let blank = || -> E { text(Text::verbatim("")).into_element().width(Length::Fixed(80.0)) };
+    let drawn = |view: E| {
+        let variant = (Scheme::Light, 1.0, Direction::LeftToRight);
+        panel(&view, Size::new(200.0, 120.0), variant, 1.0, &Threads(1))
+    };
+    let face = |picture: &Picture| -> Vec<u8> {
+        let line = |y: usize| (y * usize::from(picture.width) + 12) * 4;
+        (12..30).flat_map(|y| picture.data[line(y)..line(y) + 70 * 4].to_vec()).collect()
+    };
+    for (pair, alone) in [
+        (row![one("One"), one("Two")], row![one("One"), blank()]),
+        (col![one("One"), one("Two")], col![one("One"), blank()]),
+    ] {
+        let pair = drawn(pair.align(Align::Start).padding(8.0));
+        let alone = drawn(alone.align(Align::Start).padding(8.0));
+        assert_ne!(face(&alone)[..4], [255; 4], "a card has a color of its own");
+        assert_eq!(face(&pair), face(&alone));
+    }
 }

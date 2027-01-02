@@ -50,6 +50,7 @@ impl Commands for Tape {
     fn attributes(&self) -> Attributes {
         match self {
             Tape::Comment => Attributes::new().shortcuts(&["Ctrl+K Ctrl+C"]),
+            Tape::Cut => Attributes::new().shortcuts(&["Ctrl+J"]),
             _ => Attributes::new(),
         }
     }
@@ -486,4 +487,23 @@ fn a_field_with_the_keyboard_has_the_letter_that_a_person_chose_for_a_game() {
     app.type_text("k");
     assert_eq!(app.find(Role::TextField, "paused.type").value(), "k");
     app.expect(Role::Label, "Came:");
+}
+
+#[test]
+fn a_person_s_keys_reach_the_command_and_the_app_s_own_no_longer_do() {
+    let mut app = TestApp::showing(Reel);
+    ran();
+    app.press("Ctrl+J");
+    assert_eq!(ran(), [Tape::Cut]);
+    // The person's choice goes before the app's own, which has the key too.
+    app.set_command_keys("tape.comment", &["Ctrl+J"]);
+    app.press("Ctrl+K Ctrl+C");
+    assert_eq!(ran(), []);
+    app.press("Ctrl+J");
+    assert_eq!(ran(), [Tape::Comment]);
+    app.set_command_keys("tape.comment", &[]);
+    app.press("Ctrl+K Ctrl+C");
+    assert_eq!(ran(), []);
+    app.press("Ctrl+J");
+    assert_eq!(ran(), [Tape::Cut]);
 }

@@ -24,7 +24,7 @@ use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
-use accounts::request::FileWork;
+use accounts::request::PlanWords;
 use file_job::system::System;
 use file_job::write::{Old, hash, read, write};
 use file_work::allow::{PLAN_SECONDS, Refused};
@@ -34,6 +34,7 @@ use serde::{Deserialize, Serialize};
 use sysapi::fd::{self, Standard};
 use sysapi::memory::is_sealed;
 
+use super::super::plans::ask;
 use super::check::{self, Opened, Person};
 use super::lines::changes;
 use super::words::{self, NAME_MAX, Names};
@@ -80,7 +81,7 @@ pub(in super::super) fn check_and_write(args: &mut Args) -> Result<i32, Fail> {
         let words = question(&told, &looked, &names);
         Ok((looked, words))
     });
-    let Some(looked) = work::ask(&mut link, looked)? else { return Ok(1) };
+    let Some(looked) = ask(&mut link, looked)? else { return Ok(1) };
     let wrote = looked.write();
     // docd may be gone: the file is written or not all the same.
     let _ = lines::write(&mut std::io::stdout(), &wrote);
@@ -146,7 +147,7 @@ impl Looked {
 
 /// The words to ask with. What the app sent has a part in none of them but
 /// the numbers of lines.
-pub(super) fn question(told: &Told, looked: &Looked, names: &Names) -> FileWork {
+pub(super) fn question(told: &Told, looked: &Looked, names: &Names) -> PlanWords {
     let Told { write, app } = told;
     let folder = split(&write.path).map_or("/", |(folder, _)| folder);
     let of = words::folder_words(folder, names);
@@ -159,9 +160,9 @@ pub(super) fn question(told: &Told, looked: &Looked, names: &Names) -> FileWork 
     };
     let back = write.back.then(|| "to undo what was done before".to_owned());
     let system = is_in(&write.path, "/system");
-    FileWork {
+    PlanWords {
         heading: format!("Change a file {of}?"),
-        files: vec![format!("{}, {changes}", named(&looked.name))],
+        what: vec![format!("{}, {changes}", named(&looked.name))],
         places: [format!("in {}", words::path_words(folder, names)), asks]
             .into_iter()
             .chain(back)

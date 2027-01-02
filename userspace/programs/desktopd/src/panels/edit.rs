@@ -171,6 +171,7 @@ impl Component for Edit {
             .width(Length::Fill)
             .height(Length::Fill)
             .panel_place(place)
+            .window_title(t!("edit-menu"))
     }
 
     fn run(&mut self, command: EditCommand, cx: &mut Cx<Edit>) {

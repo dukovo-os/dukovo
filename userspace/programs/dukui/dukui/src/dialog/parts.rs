@@ -23,8 +23,8 @@ use crate::Text;
 use crate::access::{self, Action, Role, State};
 use crate::command::{AnyCommand, label_message};
 use crate::controls::look::{
-    Emphasis, Face, Shown, Touch, button_face, control_height, face_ink, from_start, same_act,
-    text_options,
+    Emphasis, Face, Shown, Touch, button_face, control_height, emphasis_ink, face_ink, from_start,
+    same_act, text_options,
 };
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind};
 use crate::host::NoticeAnswer;
@@ -68,18 +68,18 @@ impl Press {
     }
 }
 
-/// A button of a dialog's own: its label, what it does, and whether it is
-/// the default button.
+/// A button of a dialog's own: its label, what it does, and how it stands
+/// out: the default button, or one that destroys something.
 #[derive(Clone)]
 pub(crate) struct OwnButtonKind {
     pub(crate) label: Text,
     pub(crate) press: Press,
-    pub(crate) primary: bool,
+    pub(crate) emphasis: Emphasis,
 }
 
 /// The element of one of a dialog's own buttons.
-pub(crate) fn own_button<C>(label: Text, press: Press, primary: bool) -> Element<C> {
-    Element::new(Kind::Widget(Rc::new(OwnButtonKind { label, press, primary })), Vec::new(), false)
+pub(crate) fn own_button<C>(label: Text, press: Press, emphasis: Emphasis) -> Element<C> {
+    Element::new(Kind::Widget(Rc::new(OwnButtonKind { label, press, emphasis })), Vec::new(), false)
 }
 
 impl ElementKind for OwnButtonKind {
@@ -109,7 +109,7 @@ impl AnyWidget for OwnButton {
         let element: &dyn Any = element;
         let Some(kind) = element.downcast_ref::<OwnButtonKind>() else { return };
         let label = cx.env.text(&kind.label);
-        let changed = label != self.label || kind.primary != self.kind.primary;
+        let changed = label != self.label || kind.emphasis != self.kind.emphasis;
         self.kind = kind.clone();
         self.label = label;
         if changed {
@@ -131,14 +131,15 @@ impl AnyWidget for OwnButton {
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let bounds = cx.bounds();
         let face = self.touch.face();
-        let emphasis = if self.kind.primary { Emphasis::Primary } else { Emphasis::Plain };
+        let emphasis = self.kind.emphasis;
         button_face(cx, painter, bounds, face, emphasis);
         let Some(laid) = &self.laid else { return };
         let width = laid.size().width;
         let x =
             from_start(bounds, cx.direction(), ((bounds.width() - width) / 2.0).max(0.0), width);
         let top = bounds.top() + ((bounds.height() - laid.size().height) / 2.0).round();
-        laid.paint(painter, Point::new(x, top), face_ink(cx, face, true), Antialias::Gray);
+        let ink = emphasis_ink(cx, face, emphasis, true);
+        laid.paint(painter, Point::new(x, top), ink, Antialias::Gray);
     }
 
     fn focus(&self) -> Focus {
@@ -422,9 +423,8 @@ impl Details {
 const ICON: f64 = 32.0;
 const BESIDE_ICON: f64 = 14.0;
 
-/// What a dialog `shown`s, beside the picture `icon`.
-pub(super) fn beside_icon<C>(icon: &'static str, shown: Vec<Element<C>>) -> Element<C> {
-    let picture = crate::icon::decorative(icon);
+/// What a dialog `shown`s, beside its `picture`.
+pub(super) fn beside_picture<C>(picture: Element<C>, shown: Vec<Element<C>>) -> Element<C> {
     let picture = picture.width(Length::Fixed(ICON)).height(Length::Fixed(ICON));
     let words = arrange(Arrangement::Col, shown).spacing(Space::Unrelated).width(Length::Fill);
     arrange(Arrangement::Row, vec![picture, words]).spacing(BESIDE_ICON).align(Align::Start)

@@ -31,6 +31,7 @@ use crate::Text;
 pub(crate) use bar::Marks;
 pub(crate) use mark::Mark;
 pub use mark::{MarkKind, ScrollMark};
+pub(super) use parts::{Jump, Jumps, Part, part_node};
 pub(crate) use scenes::{Look, Scenes};
 
 /// The method that reads a component's marks.

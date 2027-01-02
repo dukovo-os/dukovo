@@ -254,7 +254,9 @@ impl WindowHost {
         let class = class.unwrap_or_else(|| SizeClass::of(self.logical_size().width));
         let idiom = switched.and_then(Switches::idiom);
         let idiom = idiom.unwrap_or_else(crate::system::chosen_idiom);
-        self.traits = WindowTraits { class, idiom, full_screen: self.full_screen };
+        let points = super::windows::covered_at_foot(self.covered, self.size.height);
+        let covered = (f64::from(points) / self.tree.env().text_size).round() as u32;
+        self.traits = WindowTraits { class, idiom, full_screen: self.full_screen, covered };
         self.enter();
         app.runtime.set_window_traits(self.root, self.traits);
     }

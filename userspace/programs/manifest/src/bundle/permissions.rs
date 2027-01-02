@@ -9,6 +9,9 @@
 //! defines it here, in the manifest version there is then: a permission
 //! is a name, which a system that lacks it refuses by that name, and no
 //! change to the manifest's shape (ADR 0842).
+//!
+//! Those that a person is asked for while the app runs are [`at_use`]'s
+//! (ADR 1270).
 
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -16,16 +19,22 @@ use alloc::vec::Vec;
 
 use super::Request;
 
+pub mod at_use;
+
 /// The permission to run with everything a person can reach.
 pub const YOUR_ACCESS: &str = "runs-with-your-access";
 
-/// How a permission is given (the security design's five tiers).
+/// How a permission is given.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tier {
     /// Shown when the bundle is installed, and given with it.
     AtInstall,
-    /// Asked the first time the app uses it.
+    /// Asked the first time the app runs, as the sandbox gives it or not
+    /// from the start.
     FirstUse,
+    /// Asked while the app runs, once the person does what needs it: one
+    /// of [`at_use::Kind`].
+    AtUse,
     /// Asked with a warning, as it reaches much of what a person has: all
     /// of their files, or what other apps keep.
     Warning,
@@ -41,6 +50,7 @@ impl Tier {
         match self {
             Tier::AtInstall => "at install",
             Tier::FirstUse => "on first use",
+            Tier::AtUse => "when you use what needs it",
             Tier::Warning => "with a warning",
             Tier::Admin => "by an administrator",
             Tier::Always => "always, unless turned off",
@@ -95,7 +105,7 @@ const fn reserved(
 }
 
 use Takes::{Apps, Nothing, PersonalFolders, Ports, SharedFolders};
-use Tier::{Admin, Always, AtInstall, FirstUse, Warning};
+use Tier::{Admin, Always, AtInstall, AtUse, FirstUse, Warning};
 
 /// Every permission, in the order manifest.json(5) lists them.
 pub const LIST: &[Permission] = &[
@@ -150,6 +160,13 @@ pub const LIST: &[Permission] = &[
     ),
     defined("display", "Show windows", AtInstall, Nothing),
     defined("clipboard.read", "Read the clipboard while not in front", FirstUse, Nothing),
+    defined(
+        "screen.capture",
+        "Ask you to share a window or the screen, which you pick each time",
+        AtUse,
+        Nothing,
+    ),
+    defined("input.control", "Ask to use your mouse and keys, each time anew", AtUse, Nothing),
     defined("processes.debug", "Trace or debug your other programs", Warning, Nothing),
     defined(YOUR_ACCESS, "Run with everything you can reach, without a sandbox", Warning, Nothing),
     defined("admin.users", "Administer accounts", Admin, Nothing),
@@ -173,8 +190,8 @@ pub const LIST: &[Permission] = &[
     reserved("devices.scanner", "Use a scanner directly", FirstUse, "1.7.1"),
     reserved("devices.gpu-compute", "Compute on the GPU or NPU without a window", AtInstall, "1.6"),
     reserved("devices.hardware", "Drive hardware directly, as a driver", Admin, "1.8"),
-    reserved("screen.capture", "Record or share the screen", FirstUse, "1.5.2"),
-    reserved("input.control", "Control other apps' input", Warning, "1.5"),
+    // Until bundled lists what a person installed: a yes would give nothing.
+    reserved("fonts", "List the fonts you installed", AtUse, "1.5.2"),
     reserved(
         "shortcuts.global",
         "Use its own keyboard shortcuts while another app is in front",

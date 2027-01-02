@@ -491,7 +491,7 @@ impl Command {
         if shape == Shape::Tuple && members.len() == 1 {
             value = Some(0);
         }
-        Ok(Command {
+        let mut command = Command {
             variant: variant.ident.clone(),
             shape,
             fields,
@@ -499,7 +499,74 @@ impl Command {
             doc: doc_text(&variant.attrs),
             attrs,
             name,
-        })
+        };
+        command.check_secret(group)?;
+        // Only the person gives a secret, so nothing else is offered the
+        // command, whether or not it says so itself.
+        if !internal && command.has_secret() {
+            command.attrs.flags.entry("not_scriptable").or_insert(variant.ident.span());
+        }
+        Ok(command)
+    }
+
+    /// Whether it carries a `Secret`, by itself or inside another type.
+    fn has_secret(&self) -> bool {
+        self.fields.iter().any(|field| holds_secret(&field.ty))
+    }
+
+    /// Whether it has no form outside the app: an internal command, and one
+    /// that carries a `Secret`.
+    fn stays_inside(&self) -> bool {
+        self.attrs.has("internal") || self.has_secret()
+    }
+
+    /// The rules for a command that a person reaches and that carries a
+    /// `Secret`: the field holds it alone, so that a password field can fill
+    /// it, and nothing sends the command but what the person does in the
+    /// window.
+    fn check_secret(&self, group: &Ident) -> syn::Result<()> {
+        if self.attrs.has("internal") || !self.has_secret() {
+            return Ok(());
+        }
+        let label = self.label(group);
+        let nested = |field: &&Field| holds_secret(&field.ty) && !is_secret(&field.ty);
+        if let Some(field) = self.fields.iter().find(nested) {
+            return Err(error(
+                field.ty.span(),
+                format!(
+                    "`{label}` holds a `Secret` inside another type. Give the secret a field of \
+                     its own, whose empty `Secret` says that nothing was typed."
+                ),
+            ));
+        }
+        for (name, why) in [
+            ("always_ask", "no script or client can call it, so there is no call to ask about"),
+            ("bridge", "a page may ask only for what a client could"),
+            ("while_locked", "what is typed at a locked machine goes to the lock screen alone"),
+            ("bind", "a key would send a secret that is written in the program"),
+        ] {
+            if let Some(span) = self.attrs.span_of(name) {
+                return Err(error(
+                    span,
+                    format!(
+                        "`{label}` carries a `Secret`, which only the person gives, by typing it. \
+                         Remove `{name}`: {why}."
+                    ),
+                ));
+            }
+        }
+        if let Some(query) = self
+            .fields
+            .iter()
+            .filter(|field| holds_secret(&field.ty))
+            .find_map(|field| field.choices.as_ref())
+        {
+            return Err(error(
+                query.span(),
+                format!("`choices = {query}` would list the secrets that `{label}` can carry"),
+            ));
+        }
+        Ok(())
     }
 
     fn label(&self, group: &Ident) -> String {
@@ -786,6 +853,25 @@ fn person_only(ty: &Type) -> Option<(&Type, &'static str)> {
     })
 }
 
+/// Whether a type is spelled `Secret`. An app that spells it otherwise is
+/// refused all the same: a command that a person reaches carries only
+/// `CommandArg`s, and a `Secret` is none.
+fn is_secret(ty: &Type) -> bool {
+    match ty {
+        Type::Path(path) => path.path.segments.last().is_some_and(|last| last.ident == "Secret"),
+        Type::Paren(paren) => is_secret(&paren.elem),
+        Type::Group(group) => is_secret(&group.elem),
+        _ => false,
+    }
+}
+
+/// Whether a type is a `Secret` or holds one (`Option<Secret>`).
+fn holds_secret(ty: &Type) -> bool {
+    let mut inside = Vec::new();
+    collect_types(ty, &mut inside);
+    inside.into_iter().any(is_secret)
+}
+
 impl Field {
     fn read(
         field: &syn::Field,
@@ -918,6 +1004,20 @@ impl Group {
             return Err(error(
                 span,
                 format!("`{id}` uses `${unknown}`, which `{label}` does not have. {has}"),
+            ));
+        }
+        if let Some(secret) = command
+            .fields
+            .iter()
+            .filter(|field| holds_secret(&field.ty))
+            .find(|field| message.variables().into_iter().any(|name| *name == field.arg))
+        {
+            return Err(error(
+                span,
+                format!(
+                    "`{id}` uses `${}`, which is a `Secret` of `{label}`: no text shows one",
+                    secret.arg
+                ),
             ));
         }
         let label_uses_arguments = message.value.as_ref().is_some_and(|names| !names.is_empty());
@@ -1228,6 +1328,7 @@ impl Group {
         let has_args = self.write_has_args();
         let kept = self.write_kept();
         let keyed = self.write_keyed();
+        let asked = self.write_asked();
         let same_but_value = self.write_same_but_value();
         quote! {
             impl ::dukui::Commands for #name {
@@ -1247,6 +1348,8 @@ impl Group {
                 #has_args
                 #kept
                 #keyed
+
+                #asked
                 #same_but_value
             }
         }
@@ -1310,6 +1413,39 @@ impl Group {
         }
     }
 
+    /// The commands whose one field a query lists, which the command palette offers with each value.
+    fn write_asked(&self) -> TokenStream {
+        let Some((_, owner)) = &self.owner else { return TokenStream::new() };
+        let folder = quote!(::dukui::__private::folder);
+        let entries: Vec<TokenStream> = self
+            .commands
+            .iter()
+            .filter(|command| !command.attrs.has("internal"))
+            .filter_map(|command| {
+                let [field] = command.fields.as_slice() else { return None };
+                let query = choices_name(owner, field.choices.as_ref()?);
+                let id = format!("{}.{}", self.prefix, command.name);
+                let (arg, ty) = (&field.arg, &field.ty);
+                Some(quote! {
+                    ::dukui::__private::Asked {
+                        id: #id,
+                        arg: #arg,
+                        query: #query,
+                        kind: <#ty as #folder::FolderType>::folder_type,
+                    }
+                })
+            })
+            .collect();
+        if entries.is_empty() {
+            return TokenStream::new();
+        }
+        quote! {
+            fn asked() -> ::std::vec::Vec<::dukui::__private::Asked> {
+                ::std::vec![#(#entries),*]
+            }
+        }
+    }
+
     /// The expression that makes `command` with `given` fields, by their
     /// index; the command has no others.
     fn construct(&self, command: &Command, given: &[(usize, &Expr)]) -> TokenStream {
@@ -1359,6 +1495,19 @@ impl Group {
                 if command.fields.is_empty() {
                     return None;
                 }
+                if command.has_secret() {
+                    // A text holds no NaN, so its other fields alone may.
+                    let fields: Vec<value::Field<'_>> = Group::values(command)
+                        .into_iter()
+                        .filter(|field| !holds_secret(field.ty))
+                        .collect();
+                    let nan = value::holds_nan(&fields);
+                    let bound = fields.iter().enumerate().map(|(index, field)| {
+                        let (member, binding) = (&field.member, value::binding(index));
+                        quote!(#member: #binding,)
+                    });
+                    return Some(quote!(#name::#variant { #(#bound)* .. } => !(#nan)));
+                }
                 let fields = Group::values(command);
                 let pattern = value::pattern(&quote!(#name::#variant), &fields);
                 let nan = value::holds_nan(&fields);
@@ -1381,11 +1530,13 @@ impl Group {
     }
 
     /// `Commands::write_args` and `Commands::read_args`: the arguments of
-    /// each command that is not internal, as a record (section 27.5).
+    /// each command that is not internal, as a record (section 27.5). One
+    /// that carries a `Secret` has none to give, and whoever hands it some is
+    /// told that the person types it.
     fn write_args(&self) -> TokenStream {
         let name = &self.name;
-        let public = || self.commands.iter().filter(|command| !command.attrs.has("internal"));
-        if public().next().is_none() {
+        let public = || self.commands.iter().filter(|command| !command.stays_inside());
+        if self.commands.iter().all(|command| command.attrs.has("internal")) {
             return TokenStream::new();
         }
         let writes = public().map(|command| {
@@ -1401,6 +1552,14 @@ impl Group {
             let path = quote!(#name::#variant);
             let read = value::read_record(&command.name, &path, &Group::values(command));
             quote!(#id => { #read })
+        });
+        let typed = self
+            .commands
+            .iter()
+            .filter(|command| command.has_secret() && !command.attrs.has("internal"));
+        let typed = typed.map(|command| {
+            let id = format!("{}.{}", self.prefix, command.name);
+            quote!(#id => ::dukui::__private::typed_by_the_person(),)
         });
         let rest = (public().count() < self.commands.len()).then(|| {
             quote! {
@@ -1421,6 +1580,7 @@ impl Group {
             ) -> ::core::option::Option<::core::result::Result<Self, D::Error>> {
                 ::core::option::Option::Some(match id {
                     #(#reads)*
+                    #(#typed)*
                     _ => return ::core::option::Option::None,
                 })
             }
@@ -1447,12 +1607,13 @@ impl Group {
     }
 
     /// `Commands::write_down` and `Commands::read_down`: how a recording
-    /// keeps what the internal commands carry (section 24.4).
+    /// keeps what the commands carry that have no form outside the app
+    /// (section 24.4), a `Secret` as an empty one.
     fn write_kept(&self) -> TokenStream {
         let internal: Vec<kept::Internal<'_>> = self
             .commands
             .iter()
-            .filter(|command| command.attrs.has("internal"))
+            .filter(|command| command.stays_inside())
             .map(|command| kept::Internal {
                 id: format!("{}.{}", self.prefix, command.name),
                 pattern: self.pattern(command, Field::binding),
@@ -1613,6 +1774,13 @@ impl Group {
             if !command.attrs.has("internal") {
                 for field in &command.fields {
                     let ty = &field.ty;
+                    if is_secret(ty) {
+                        // An app's own type of that name would go unsaid.
+                        checks.push(quote_spanned!(site(&ty)=>
+                            let _: fn(#ty) -> ::dukui::Secret = |secret| secret;
+                        ));
+                        continue;
+                    }
                     checks.push(quote_spanned!(site(&ty)=> command_arg::<#ty>();));
                     if command.attrs.has("bridge") {
                         checks.push(quote_spanned!(site(&ty)=> bridge_arg::<#ty>();));
@@ -1673,6 +1841,12 @@ impl Group {
                 quote!(::core::option::Option::Some(::dukui::__private::component_declared::<#owner>(&mut types))),
             ),
         };
+        let stored = match &self.owner {
+            Some((OwnerKind::Model, owner)) => {
+                quote_spanned!(site(&owner)=> (&#folder::Probe::<#owner>::new()).stored())
+            }
+            _ => quote!(::core::option::Option::None),
+        };
         let probes = match &self.owner {
             Some((_, owner)) => self.write_probes(owner),
             None => {
@@ -1684,7 +1858,7 @@ impl Group {
             #[test]
             fn #test() {
                 #[allow(unused_imports)]
-                use #folder::{Typed as _, Untyped as _};
+                use #folder::{KeepsNoSettings as _, KeptSettings as _, Typed as _, Untyped as _};
                 #[allow(unused_mut)]
                 let mut types = #folder::Types::default();
                 let commands = ::std::vec![#(#commands),*];
@@ -1706,6 +1880,7 @@ impl Group {
                         commands,
                         queries,
                         prompts,
+                        stored: #stored,
                         types,
                         undeclared,
                     },
@@ -1804,6 +1979,9 @@ fn command_attribute_calls(command: &Command) -> Vec<TokenStream> {
             quote!(.#method())
         })
         .collect();
+    if command.has_secret() {
+        calls.push(quote!(.secret()));
+    }
     let uses = command.uses();
     if !uses.is_empty() {
         calls.push(quote!(.uses(&[#(#uses),*])));

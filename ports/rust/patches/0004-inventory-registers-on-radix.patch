@@ -1,0 +1,21 @@
+SPDX-FileCopyrightText: David Tolnay
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+inventory registers on Radix
+
+Radix runs a program's .init_array, as Linux does. Without the system's
+name here the crate registered nothing, silently, and rust-analyzer
+stopped at its first question of its database.
+
+diff --git a/vendor/inventory-0.3.24/src/lib.rs b/vendor/inventory-0.3.24/src/lib.rs
+--- a/vendor/inventory-0.3.24/src/lib.rs
++++ b/vendor/inventory-0.3.24/src/lib.rs
+@@ -544,6 +544,7 @@
+                         target_os = "netbsd",
+                         target_os = "nto",
+                         target_os = "openbsd",
++                        target_os = "radix",
+                         target_os = "vxworks",
+                         target_os = "none",
+                     )

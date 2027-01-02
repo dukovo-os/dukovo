@@ -17,7 +17,7 @@
 //! whether it was used ([`counted`]), which then counts as used. A test
 //! holds that every permission has a row or such a reason.
 
-use manifest::bundle::permissions::{LIST, PERSONAL_FOLDERS, Permission, Takes};
+use manifest::bundle::permissions::{LIST, PERSONAL_FOLDERS, Permission, Takes, Tier};
 use manifest::bundle::{Need, Request};
 use manifest::service::Ports;
 use radix_abi::capability::Rights;
@@ -166,6 +166,9 @@ pub(super) fn unseen(permission: &Permission) -> Option<&'static str> {
         "runs-with-your-access" => "a command has it instead of a sandbox",
         "processes.debug" => "a sandbox gives it to no program",
         name if name.starts_with("admin.") => "a sandbox gives it to no program",
+        _ if permission.tier == Tier::AtUse => {
+            "it is asked for while the app runs, and the sandbox has no part in it"
+        }
         _ => return None,
     })
 }

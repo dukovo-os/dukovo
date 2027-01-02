@@ -19,7 +19,7 @@ use std::mem::discriminant;
 use std::rc::Rc;
 
 use accounts::EVERYONE_GROUP;
-use accounts::request::{FILE_WORK_FILES, FileWork};
+use accounts::request::{PLAN_WHAT_MOST, PlanWords};
 use file_job::files::Kind;
 use file_work::allow::Refused;
 use file_work::places::{self, HOME_FOLDERS};
@@ -31,7 +31,7 @@ use manifest::unseen::shown_as_is;
 const SETTINGS: &str = "/system/settings";
 
 /// The warning about a change to the system.
-pub(super) const FOR_EVERYONE: &str = "This changes how Dukovo works for everyone here.";
+pub(in super::super) const FOR_EVERYONE: &str = "This changes how Dukovo works for everyone here.";
 
 /// The most characters of a name, and of a path, in the words.
 pub(in super::super) const NAME_MAX: usize = 40;
@@ -165,7 +165,7 @@ pub(super) struct Names {
 ///
 /// [`Refused::Unclear`] for one that gives more kinds of rights than the
 /// prompt has room for. That goes by the plan alone, whatever is on the disk.
-pub(super) fn words(things: &[Thing], plan: &Plan, names: &Names) -> Result<FileWork, Refused> {
+pub(super) fn words(things: &[Thing], plan: &Plan, names: &Names) -> Result<PlanWords, Refused> {
     let undo = plan.act == Act::Undo;
     let first = things.first().and_then(Thing::rights);
     let alike = things.iter().all(|thing| thing.rights() == first);
@@ -205,12 +205,12 @@ pub(super) fn words(things: &[Thing], plan: &Plan, names: &Names) -> Result<File
     };
     let mut places = places(act, &things, plan, names);
     places.extend(rights);
-    Ok(FileWork {
+    Ok(PlanWords {
         heading: match act {
             Some(act) => heading(act, &things, names),
             None => format!("Undo what was done with {}?", counted(&things)),
         },
-        files: files(&things, act.is_none()),
+        what: files(&things, act.is_none()),
         places,
         warnings: warnings(&things, plan),
     })
@@ -260,7 +260,7 @@ fn heading(act: &Act, things: &[&Thing], names: &Names) -> String {
 /// The lines that name the things, or the first of them; with what is done
 /// with each when that is `mixed`.
 fn files(things: &[&Thing], mixed: bool) -> Vec<String> {
-    let listed = if things.len() > FILE_WORK_FILES { FILE_WORK_FILES - 1 } else { things.len() };
+    let listed = if things.len() > PLAN_WHAT_MOST { PLAN_WHAT_MOST - 1 } else { things.len() };
     let line = |thing: &&Thing| {
         let mut line = listed_name(thing.name());
         if let Some(new) = thing.new_name() {

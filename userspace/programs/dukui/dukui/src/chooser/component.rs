@@ -14,11 +14,12 @@ use std::sync::Arc;
 use super::listing::{self, Entry, MOST_ENTRIES, Target};
 use crate::collate::SortKey;
 use crate::command::{Attributes, Commands, Keyed, KeyedMake, SetsValue};
+use crate::controls::look::Emphasis;
 use crate::dialog::{FrameKind, Press, framed, own_button};
 use crate::element::{Act, Element, IntoElement};
 use crate::file::service::Service;
 use crate::file::{FileKind, FileRef, is_name};
-use crate::format::{DateStyle, bytes, date};
+use crate::format::{DateStyle, bytes, date, file_name, sort_key};
 use crate::layout::{Arrangement, Length, Space, arrange};
 use crate::{
     Component, Cx, Selection, SelectionChange, Sorts, Text, TreeChildren, button, choice, table,
@@ -398,7 +399,7 @@ impl Chooser {
     fn add(&mut self, batch: Vec<Entry>) {
         let from = self.entries.len();
         for entry in batch.into_iter().take(MOST_ENTRIES.saturating_sub(from)) {
-            let key = SortKey::of(&entry.name);
+            let key = sort_key(&entry.name);
             self.entries.push((entry, key));
         }
         let mut new: Vec<u32> = (from..self.entries.len())
@@ -588,7 +589,7 @@ impl Chooser {
 
     #[expect(clippy::trivially_copy_pass_by_ref, reason = "a table calls it by reference")]
     fn row_name(&self, row: &u32) -> Text {
-        Text::data(self.entry(*row).map_or("", |entry| &entry.name))
+        Text::data(&file_name(self.entry(*row).map_or("", |entry| &entry.name)))
     }
 
     #[expect(clippy::trivially_copy_pass_by_ref, reason = "a table calls it by reference")]
@@ -638,7 +639,7 @@ impl Chooser {
             message("home")
         } else {
             let name = path.file_name().unwrap_or(path.as_os_str());
-            Text::data(&name.to_string_lossy())
+            Text::data(&file_name(&name.to_string_lossy()))
         };
         text(words).into_element()
     }
@@ -720,7 +721,8 @@ impl Chooser {
             Ok(below) => format!("~/{}", below.to_string_lossy()),
             Err(_) => self.folder.to_string_lossy().into_owned(),
         };
-        let path = text(Text::data(&written)).into_element().width(Length::Fill).key("path");
+        let path =
+            text(Text::data(&file_name(&written))).into_element().width(Length::Fill).key("path");
         let mut row = vec![button(Cmd::Up).into_element().key("up"), path];
         if !self.setup.kinds.is_empty() && self.setup.mode != Mode::Folder {
             let count = u32::try_from(self.setup.kinds.len()).unwrap_or(0);
@@ -774,14 +776,14 @@ impl Chooser {
 
     /// The buttons, the default one first, and what Enter does.
     fn buttons(&self) -> (Vec<Element<Cmd>>, Cmd) {
-        let cancel = |primary| {
+        let cancel = |emphasis| {
             let press = Press::Act(own(Cmd::Cancel));
-            own_button(Text::message("dukui-dialog-cancel"), press, primary).key("cancel")
+            own_button(Text::message("dukui-dialog-cancel"), press, emphasis).key("cancel")
         };
         if self.replacing.is_some() {
             // Replacing loses a file, so Enter never does it.
             let replace = button(Cmd::Replace).into_element().key("replace");
-            return (vec![cancel(true), replace], Cmd::Cancel);
+            return (vec![cancel(Emphasis::Primary), replace], Cmd::Cancel);
         }
         let name = match (self.asking, self.setup.mode) {
             (Asking::FolderName, _) => "create",
@@ -790,8 +792,9 @@ impl Chooser {
             (Asking::Nothing, Mode::Save) => "save",
             (Asking::Nothing, Mode::Folder) => "choose",
         };
-        let accept = own_button(message(name), Press::Act(own(Cmd::Accept)), true).key(name);
-        (vec![accept, cancel(false)], Cmd::Accept)
+        let press = Press::Act(own(Cmd::Accept));
+        let accept = own_button(message(name), press, Emphasis::Primary).key(name);
+        (vec![accept, cancel(Emphasis::Plain)], Cmd::Accept)
     }
 }
 
@@ -811,8 +814,8 @@ impl Component for Chooser {
             arrange(Arrangement::Row, folders).width(Length::Fill).key("folders"),
         ];
         if let Some(path) = &self.replacing {
-            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            let question = message("exists").arg("name", name);
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let question = message("exists").arg("name", Text::data(&file_name(&name)));
             shown.push(text(question).into_element().key("exists"));
         } else {
             shown.extend(self.fields());

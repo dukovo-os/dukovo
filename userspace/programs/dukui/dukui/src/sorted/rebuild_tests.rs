@@ -49,6 +49,8 @@ enum FinderCommand {
     Below(u32),
     /// Rebuilds, and asks for only the newest of such rebuilds.
     LatestBelow(u32),
+    /// Rebuilds in the order asked for already, after one that runs.
+    AgainBelow(u32),
     /// Rebuilds with no command to send when the order lands.
     Silently(u32),
     /// Turns the order, with the lowest number below the limit first.
@@ -114,6 +116,15 @@ impl Component for Finder {
             }
             FinderCommand::AskTurned(key) => {
                 self.visible.update([key], |key| Some(i64::from(*key)));
+            }
+            FinderCommand::AgainBelow(limit) => {
+                let gate = self.gate.clone();
+                let key_of = move |key: &u32| {
+                    gate.wait();
+                    Some(-i64::from(*key))
+                };
+                let again = self.visible.rebuild_again(cx, 0..limit, key_of);
+                again.latest("rebuild").then(FinderCommand::Landed);
             }
             FinderCommand::Below(limit) | FinderCommand::LatestBelow(limit) => {
                 let gate = self.gate.clone();
@@ -258,6 +269,38 @@ fn latest_runs_only_the_newest_of_the_rebuilds_asked_for_while_one_runs() {
     // never runs, and only the newest one's order lands and sends its
     // command.
     assert_eq!(take_trace(), ["30 now, the command's keys are the list's: true"]);
+}
+
+#[test]
+fn rows_that_come_faster_than_they_are_sorted_show_with_each_order_that_lands() {
+    let gate = Gate::default();
+    let (mut runtime, window) = open(&gate);
+    for limit in [10, 20, 30] {
+        send(&mut runtime, window, FinderCommand::AgainBelow(limit));
+        runtime.run_until_idle();
+    }
+    // What is told meanwhile is true of each of them.
+    send(&mut runtime, window, FinderCommand::Drop(5));
+    runtime.run_until_idle();
+    gate.open();
+    runtime.settle();
+    let landed = |keys| format!("{keys} now, the command's keys are the list's: true");
+    assert_eq!(take_trace(), [landed(9), landed(29)]);
+    drop(runtime);
+    // Another order that is asked for takes the place of both.
+    let gate = Gate::default();
+    let (mut runtime, window) = open(&gate);
+    for command in [
+        FinderCommand::AgainBelow(10),
+        FinderCommand::AgainBelow(20),
+        FinderCommand::LatestBelow(30),
+    ] {
+        send(&mut runtime, window, command);
+        runtime.run_until_idle();
+    }
+    gate.open();
+    runtime.settle();
+    assert_eq!(take_trace(), [landed(30)]);
 }
 
 /// A list that is turned while its items change, as a folder is that the

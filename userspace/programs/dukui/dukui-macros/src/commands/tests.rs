@@ -36,6 +36,10 @@ note-uncomment = Uncomment
 note-record = Record
 note-sort = Sort
 note-open = Open
+note-lock = Passphrase for { $note }
+    .title = Passphrase
+note-tell = Tell { $value }
+    .title = Tell
 ";
 
 fn expand(input: &syn::DeriveInput, context: &Context) -> syn::Result<TokenStream> {
@@ -1162,4 +1166,84 @@ fn a_value_says_its_choice_unless_the_label_already_does() {
     .replace(' ', "");
     assert!(tokens.contains("fnchoice(&self)"), "{tokens}");
     assert_eq!(tokens.matches("{Chosenas_,Unchosenas_}").count(), 1, "{tokens}");
+}
+
+#[test]
+fn a_command_that_carries_a_secret_has_a_label_and_no_form_outside_the_app() {
+    let tokens = derive(&parse_quote! {
+        enum NoteCommand {
+            /// Locks the note with what is typed.
+            Lock { note: String, #[value] passphrase: Secret },
+            /// Opens a note.
+            Open(String),
+        }
+    })
+    .unwrap()
+    .to_string();
+    assert!(tokens.contains("Attributes :: new () . not_scriptable () . secret ()"), "{tokens}");
+    assert!(
+        tokens.contains("\"note.lock\" => :: dukui :: __private :: typed_by_the_person ()"),
+        "{tokens}"
+    );
+    // Neither written as an argument nor read as one.
+    assert!(!tokens.contains("In < Secret >"), "{tokens}");
+    assert!(!tokens.contains("command_arg :: < Secret >"), "{tokens}");
+}
+
+#[test]
+fn a_secret_is_a_field_of_its_own() {
+    for ty in ["Option<Secret>", "Vec<dukui::Secret>", "(Secret, u8)"] {
+        let ty: syn::Type = syn::parse_str(ty).unwrap();
+        let error = refusal(&parse_quote! {
+            enum NoteCommand {
+                /// Locks the note with what is typed.
+                Lock { note: String, passphrase: #ty },
+            }
+        });
+        assert!(error.starts_with("`NoteCommand::Lock` holds a `Secret` inside"), "{error}");
+    }
+}
+
+#[test]
+fn nothing_but_the_person_sends_a_secret() {
+    let attributes: [syn::Attribute; 4] = [
+        parse_quote!(#[command(always_ask)]),
+        parse_quote!(#[command(bridge)]),
+        parse_quote!(#[command(while_locked)]),
+        parse_quote!(#[command(bind("Ctrl+1", Secret::new("hunter2")))]),
+    ];
+    for (name, attribute) in ["always_ask", "bridge", "while_locked", "bind"].iter().zip(attributes)
+    {
+        let error = refusal(&parse_quote! {
+            enum NoteCommand {
+                /// Opens with what is typed.
+                #attribute
+                Open(Secret),
+            }
+        });
+        assert!(error.starts_with("`NoteCommand::Open` carries a `Secret`"), "{error}");
+        assert!(error.contains(&format!("Remove `{name}`")), "{error}");
+    }
+    let error = refusal(&parse_quote! {
+        #[commands(component = Notes)]
+        enum NoteCommand {
+            /// Opens with what is typed.
+            Open(#[arg(choices = passwords)] Secret),
+        }
+    });
+    assert!(error.contains("would list the secrets"), "{error}");
+}
+
+#[test]
+fn no_text_shows_a_secret() {
+    let error = refusal(&parse_quote! {
+        enum NoteCommand {
+            /// Tells what is typed.
+            Tell(Secret),
+        }
+    });
+    assert_eq!(
+        error,
+        "`note-tell` uses `$value`, which is a `Secret` of `NoteCommand::Tell`: no text shows one"
+    );
 }

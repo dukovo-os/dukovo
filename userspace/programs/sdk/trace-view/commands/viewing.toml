@@ -16,5 +16,9 @@ value = "value"
 args = [{ name = "value", type = "list", of = "string" }]
 value = "value"
 
+[stored.viewing]
+version = 1
+defaults = { hidden = [], order = [], view = "flame" }
+
 [types.view]
 variants = ["flame", "table", "details"]

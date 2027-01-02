@@ -7,6 +7,10 @@
 use dukui::prelude::*;
 use dukui::{ColumnLayout, RowState, Selecting, Sorts, TextAlign, icon};
 
+use crate::code::LookCommand;
+
+use super::shown;
+
 /// How large an icon can be, in points.
 const SMALLEST: u16 = 16;
 const LARGEST: u16 = 256;
@@ -68,6 +72,7 @@ impl Default for Files {
 }
 
 #[derive(Commands)]
+#[commands(uses(LookCommand))]
 pub enum FilesCommand {
     /// Shows the files another way.
     #[command(view)]
@@ -321,16 +326,18 @@ impl Component for Files {
             Shape::Tiles => self.tiles(),
             Shape::Content => self.content(),
         };
-        col![
-            wrap![
-                choice(self.shape, FilesCommand::Show).segmented(),
-                (self.shape == Shape::Icons).then_some(sizes),
-            ]
-            .align(Align::Center),
-            // Each view has a scroll place of its own.
-            files.id(self.shape),
-            text(t!("files-about")).caption(),
-        ]
+        shown(
+            t!("files-about"),
+            col![
+                wrap![
+                    choice(self.shape, FilesCommand::Show).segmented(),
+                    (self.shape == Shape::Icons).then_some(sizes),
+                ]
+                .align(Align::Center),
+                // Each view has a scroll place of its own.
+                files.id(self.shape),
+            ],
+        )
     }
 
     fn run(&mut self, command: FilesCommand, _cx: &mut Cx<Files>) {

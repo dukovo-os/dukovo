@@ -13,3 +13,7 @@ parcel-items = { $count ->
 }
 parcel-due = It arrives on { $day }.
 # ANCHOR_END: words
+
+# ANCHOR: marks
+erase = This erases <b>all</b> of { $disk }.
+# ANCHOR_END: marks

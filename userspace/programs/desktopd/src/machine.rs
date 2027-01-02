@@ -17,10 +17,13 @@
 //! date.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+use launchers::which::{Apps, Facts};
 
 use audio::settings::Settings;
 use dukui::{Text, t};
@@ -171,58 +174,91 @@ pub fn cards(folder: &Path) -> Vec<Card> {
 /// The most processes counted, more than a desktop runs.
 const PROCESSES_MOST: usize = 4096;
 
+/// The most characters of a program's name.
+const NAME_MOST: usize = 60;
+
 /// What each process, by its number, has cost so far, with its name.
-pub type Costs = BTreeMap<u64, (String, u64)>;
+pub type Costs = BTreeMap<u64, (Named, u64)>;
 
 /// The processor time a wake-up counts as, in nanoseconds, as `power usage`
 /// counts it (power(8), ADR 1186).
 const WAKE_NS: u64 = 100_000;
 
+/// What a program that uses power is called.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Named {
+    /// The app's name, or the file name of the program.
+    pub name: String,
+    /// The folder of its program, where its name alone would not tell it from
+    /// another.
+    pub folder: Option<String>,
+}
+
+/// What the process `process` of `folder` is called: by its app
+/// ([`launchers::which`]), and else by the file name of its program.
+fn named(apps: &Apps, folder: &Path, process: &processes::Process) -> Named {
+    let program = process.program.as_deref().and_then(OsStr::to_str);
+    let files = processes::program_files_in(folder, process.number);
+    let facts = Facts { name: &process.name, program, files: &files };
+    let app = apps.app(&apps.origin(&facts).0);
+    let (name, place) = match app {
+        Some(app) => (app.name, Some(app.folder)),
+        None => {
+            // A program that has no launcher and the name of one that has is
+            // told from it by where it is.
+            let systems = apps.is_systems_name(&process.name);
+            let place = program.filter(|_| systems).and_then(|path| Path::new(path).parent());
+            (process.name.clone(), place.map(Path::to_path_buf))
+        }
+    };
+    let name = name.chars().filter(|c| !c.is_control()).take(NAME_MOST).collect();
+    Named { name, folder: place.map(|place| place.display().to_string()) }
+}
+
 /// What the processes in `folder`, the kernel's `/processes`, have cost so
-/// far, but for this one.
+/// far, but for this one, each by the name that `apps` has for it.
 #[must_use]
-pub fn costs(folder: &Path) -> Costs {
-    let Ok(entries) = fs::read_dir(folder) else { return Costs::new() };
-    let numbers = entries
-        .flatten()
-        .filter_map(|entry| entry.file_name().to_str()?.parse::<u64>().ok())
-        .filter(|&number| number != u64::from(std::process::id()));
+pub fn costs(folder: &Path, apps: &Apps) -> Costs {
+    let own = u64::from(std::process::id());
+    let numbers = processes::numbers_in(folder).unwrap_or_default();
     numbers
+        .into_iter()
+        .filter(|&number| number != own)
         .take(PROCESSES_MOST)
         .filter_map(|number| {
-            let status = text(&folder.join(number.to_string()), "status");
-            let value = |key: &str| {
-                status.lines().find_map(|line| line.strip_prefix(key)?.strip_prefix(": "))
-            };
-            let number_of = |key: &str| value(key).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
-            let name = value("name")?.replace("\\040", " ");
-            let name = name.chars().filter(|c| !c.is_control()).take(32).collect();
-            let cost = number_of("user_ns")
-                .saturating_add(number_of("system_ns"))
-                .saturating_add(number_of("voluntary_switches").saturating_mul(WAKE_NS));
-            Some((number, (name, cost)))
+            let process = processes::process_in(folder, number).ok()?;
+            let wakes = process.voluntary_switches.saturating_mul(WAKE_NS);
+            let cost = process.cpu_ns().saturating_add(wakes);
+            Some((number, (named(apps, folder, &process), cost)))
         })
         .collect()
 }
 
 /// The three programs that cost the most from `before` to `after`, each with
-/// its share of what all cost, in percent.
+/// its share of what all cost, in percent. A folder is kept where two of one
+/// name run.
 #[must_use]
-pub fn uses(before: &Costs, after: &Costs) -> Vec<(String, u8)> {
-    let mut programs: BTreeMap<&str, u64> = BTreeMap::new();
-    for (number, (name, cost)) in after {
+pub fn uses(before: &Costs, after: &Costs) -> Vec<(Named, u8)> {
+    let mut programs: BTreeMap<&Named, u64> = BTreeMap::new();
+    for (number, (named, cost)) in after {
         let was = before.get(number).map_or(0, |(_, cost)| *cost);
-        *programs.entry(name).or_default() += cost.saturating_sub(was);
+        *programs.entry(named).or_default() += cost.saturating_sub(was);
     }
     let all: u64 = programs.values().sum();
+    let mut alike: BTreeMap<&str, usize> = BTreeMap::new();
+    for named in programs.keys() {
+        *alike.entry(&named.name).or_default() += 1;
+    }
     let mut programs: Vec<_> = programs.into_iter().collect();
     programs.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
     programs
         .into_iter()
         .take(3)
-        .map(|(name, cost)| {
+        .map(|(named, cost)| {
             let share = (cost.saturating_mul(100) + all / 2).checked_div(all).unwrap_or(0);
-            (name.to_owned(), u8::try_from(share).unwrap_or(100))
+            let folder = named.folder.clone().filter(|_| alike[named.name.as_str()] > 1);
+            let named = Named { name: named.name.clone(), folder };
+            (named, u8::try_from(share).unwrap_or(100))
         })
         .filter(|(_, share)| *share > 0)
         .collect()
@@ -395,14 +431,25 @@ mod tests {
         };
         status(1, "a", 10);
         status(2, "My\\040App", 0);
-        let before = costs(&folder);
+        let apps = Apps::default();
+        let before = costs(&folder, &apps);
         status(1, "a", 20);
         status(2, "My\\040App", 70);
         status(3, "c", 20);
         status(4, "d", 1);
-        let used = uses(&before, &costs(&folder));
-        let names: Vec<&str> = used.iter().map(|(name, _)| name.as_str()).collect();
+        let used = uses(&before, &costs(&folder, &apps));
+        let names: Vec<&str> = used.iter().map(|(named, _)| named.name.as_str()).collect();
         assert_eq!(names, ["My App", "c", "a"]);
+    }
+
+    #[test]
+    fn two_programs_of_one_name_are_told_apart_by_their_folders() {
+        let named = |folder: &str| Named { name: "Notes".into(), folder: Some(folder.into()) };
+        let cost = |ns: u64| Costs::from([(1, (named("/a"), ns)), (2, (named("/b"), ns / 2))]);
+        let used = uses(&cost(0), &cost(100));
+        assert_eq!(used, [(named("/a"), 67), (named("/b"), 33)]);
+        let one = Costs::from([(1, (named("/a"), 5))]);
+        assert_eq!(uses(&Costs::new(), &one)[0].0.folder, None);
     }
 
     #[test]

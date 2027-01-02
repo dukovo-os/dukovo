@@ -32,7 +32,7 @@ pub(super) fn note(id: u64, name: &str, title: &str, body: &str) -> Notification
 
 /// Has the model hear `told` on the connection `number`, 0 for the one it
 /// has not yet.
-fn tell_on(stage: &mut Stage, number: u64, told: Told) {
+pub(super) fn tell_on(stage: &mut Stage, number: u64, told: Told) {
     stage.app.run_unasked(NotesCommand::Heard(number, Heard { told, picture: Vec::new() }));
 }
 
@@ -92,7 +92,7 @@ fn ana(id: u64) -> Notification {
 
 /// notifyd's side of the connection that the desktop has from here on, on
 /// which it was told all that is kept: none.
-fn linked(stage: &mut Stage) -> UnixStream {
+pub(super) fn linked(stage: &mut Stage) -> UnixStream {
     let (ours, theirs) = UnixStream::pair().unwrap();
     stage.app.tell_shell(ShellEvent::Notifications(Some(Handed::new(ours.into()))));
     tell_on(stage, 1, Told::Ready);
@@ -101,7 +101,7 @@ fn linked(stage: &mut Stage) -> UnixStream {
 
 /// What the desktop asks on the connection up to that all are gone, which
 /// this has it ask as the last.
-fn asked(stage: &mut Stage, notifyd: &UnixStream) -> Vec<Request> {
+pub(super) fn asked(stage: &mut Stage, notifyd: &UnixStream) -> Vec<Request> {
     stage.app.run(NotesCommand::Ask(Request::ClearAll));
     // Nothing comes after that, so what it reads ahead is nothing.
     let within = Deadline::new(notifyd, Duration::from_secs(10)).unwrap();

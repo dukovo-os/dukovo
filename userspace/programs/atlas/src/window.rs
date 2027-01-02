@@ -45,7 +45,6 @@ use crate::pane::{Front, Left, Pane, PaneId, With};
 use crate::parts;
 use crate::pictured::Pictured;
 use crate::preview::{self, Peek};
-use crate::programs;
 use crate::questions::Question;
 use crate::recent_row::OnLately;
 use crate::rename_many::{OnNames, RenameMany};
@@ -530,7 +529,7 @@ impl Atlas {
                 let common = self.common.get();
                 self.trouble = done.err().map(|why| words::refused(&why, common.places()));
             }
-            AtlasCommand::OpenSettings(page) => self.open_settings_at(page),
+            AtlasCommand::OpenSettings(page) => cx.open_settings(page),
             AtlasCommand::Choosing(said) => self.chooses(said, cx),
             AtlasCommand::Shared => self.follow(cx),
             AtlasCommand::Disconnected(phone, done) => self.disconnected(phone, done, cx),
@@ -654,11 +653,6 @@ impl Component for Atlas {
 }
 
 impl Atlas {
-    /// Opens the page `page` of the settings.
-    pub(crate) fn open_settings_at(&mut self, page: &str) {
-        self.trouble = programs::settings(page).err();
-    }
-
     /// What stands in front of the window: a question, or a sheet.
     pub(crate) fn dialog(&self) -> Option<Dialog<AtlasCommand>> {
         let common = self.common.get();
@@ -671,7 +665,7 @@ impl Atlas {
                 Sheet::Pack(sheet) => Some(sheet.dialog()),
                 Sheet::Uninstall(sheet) => Some(sheet.dialog()),
                 Sheet::With(sheet) => Some(sheet.dialog()),
-                Sheet::Install(sheet) => sheet.dialog(&common),
+                Sheet::Install(sheet) => sheet.dialog(),
                 Sheet::Connect(sheet) => sheet.dialog(),
                 Sheet::Share(sheet) => Some(sheet.dialog()),
             })

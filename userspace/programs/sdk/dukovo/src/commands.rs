@@ -12,8 +12,8 @@ use crate::cli::{Command, EVERYWHERE, Flag, Group, any_number, typed};
 use crate::project::{init, new};
 use crate::say::{Say, Tone, printable, shown_path};
 use crate::{
-    check, completions, docs, doctor, key, machine, mcp, outside, pack, packages, permissions,
-    preview, publish, replay, report, run, test, trace, words, work,
+    check, completions, docs, doctor, gallery, key, machine, mcp, outside, pack, packages,
+    permissions, preview, publish, replay, report, run, test, trace, words, work,
 };
 
 /// The first line of the list.
@@ -55,6 +55,7 @@ pub const COMMANDS: &[Command] = &[
     machine::commands::MACHINE,
     packages::SDK,
     report::REPORT,
+    gallery::GALLERY,
     docs::DOCS,
     mcp::MCP,
     completions::COMPLETIONS,
@@ -243,6 +244,7 @@ Hand it out
 The kit
   machine          test machines and Dukovo computers
   sdk              versions of the SDK
+  gallery          every control, with its code
   docs WORDS       the developer pages, also without a network
 
 Each has --help and --json. In ~/notes: Notes 0.1.0, SDK 1.1."

@@ -77,7 +77,7 @@ enum NotebookCommand {
     Keep,
     #[command(internal)]
     Kept(Result<(), FileError>),
-    #[command(internal)]
+    /// Takes the code of the club as it is typed.
     SetCode(Secret),
     /// Stays a member of the bakers' club on this computer.
     Join,
@@ -99,8 +99,7 @@ impl Component for Notebook {
                 stepper(baking.oven, BakingCommand::Oven),
                 stepper(baking.loaves, BakingCommand::Loaves),
                 text_field(&self.typed, NotebookCommand::SetNote),
-                password_field(&self.code, NotebookCommand::SetCode)
-                    .accessible_name(t!("loaf-code")),
+                password_field(&self.code, NotebookCommand::SetCode),
             ],
             self.problem.as_ref().map(|problem| text(problem.reason())),
             self.is_member.then(|| text(t!("loaf-member"))),

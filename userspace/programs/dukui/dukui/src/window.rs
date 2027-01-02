@@ -203,6 +203,8 @@ pub(crate) struct WindowSpec {
     pub(crate) unique: Option<UniqueKey>,
     /// Whether it belongs to the window that opens it.
     pub(crate) owned: bool,
+    /// The page of Help that says what the window does.
+    pub(crate) help: Option<String>,
     /// Where it is on a screen, for a panel of the desktop's, which is
     /// never saved.
     #[serde(skip)]
@@ -256,6 +258,7 @@ impl Default for WindowSpec {
             tab_bar: false,
             unique: None,
             owned: false,
+            help: None,
             panel: None,
             over: None,
         }
@@ -287,6 +290,16 @@ impl<C: Component> Window<C> {
     #[must_use]
     pub fn size(mut self, width: f64, height: f64) -> Window<C> {
         self.options.size = Some(size_of("size", width, height));
+        self
+    }
+
+    /// The page that says what the window does, as the manual names it:
+    /// `"backup(8)"`. F1 and Help in the menus open it, where the component
+    /// does not answer [`Standard::Help`](crate::Standard::Help) itself. A
+    /// name without a section, as `"backups"`, is a topic of Help.
+    #[must_use]
+    pub fn help(mut self, page: impl Into<String>) -> Window<C> {
+        self.options.help = Some(page.into());
         self
     }
 

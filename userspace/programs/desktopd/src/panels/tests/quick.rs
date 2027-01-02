@@ -109,7 +109,7 @@ pub(super) fn stage() -> Stage {
 }
 
 /// Opens the center with the key that does, for the test to go on in it.
-fn center(stage: &mut Stage) {
+pub(super) fn center(stage: &mut Stage) {
     stage.key(ShellKeyKind::Center, 0);
     stage.app.settle();
     stage.app.window(2);
@@ -267,7 +267,9 @@ fn each_list_unfolds_in_place_of_the_tiles() {
             stage.app.settle();
             if list == List::Power {
                 let used = [("terminal", 41), ("windowd", 22), ("netd", 9)];
-                let used = used.map(|(name, share)| (name.to_owned(), share));
+                let used = used.map(|(name, share)| {
+                    (crate::machine::Named { name: name.to_owned(), folder: None }, share)
+                });
                 stage.app.run(QuickCommand::Uses(used.into()));
             }
             stage.app.window(2);

@@ -143,6 +143,14 @@ pub(crate) fn measure(
     measure
 }
 
+/// Has `node` lay itself out again also for the room it was asked for before
+/// in this pass, as what it places its children by changed in between.
+pub(crate) fn lay_out_anew(node: &mut Retained) {
+    node.laid.measured.clear();
+    node.dirty.layout = true;
+    node.dirty.paint = true;
+}
+
 /// The size the last measure of `node` in `pass` gave it, if it was
 /// measured in that pass.
 #[cfg_attr(
@@ -174,11 +182,18 @@ pub(crate) fn place(
     };
     if !node.laid.arranged.is_some_and(|(_, measure)| is_as_measured(&measure)) {
         let measured = &node.laid.measured;
-        let asked = measured.iter().find(|(_, measure)| is_as_measured(measure)).or_else(|| {
-            measured.iter().rev().find(|(_, measure)| {
-                measure.size.width >= size.width && measure.size.height >= size.height
-            })
-        });
+        // What the child chose in an earlier layout of its parent is no
+        // answer to this one's room: a scroll lays its content out again in
+        // less of it once its bar shows.
+        let is_chosen_now = |(room, measure): &&(Constraints, Measure)| {
+            node.laid.asked.contains(room)
+                && measure.size.width >= size.width
+                && measure.size.height >= size.height
+        };
+        let asked = measured
+            .iter()
+            .find(|(_, measure)| is_as_measured(measure))
+            .or_else(|| measured.iter().rev().find(is_chosen_now));
         let room = match asked {
             Some((room, _)) => *room,
             None => {
@@ -353,7 +368,6 @@ pub(crate) fn settle(
     scale: f64,
     around: Direction,
 ) {
-    note_overflow(node);
     let modifiers = Rc::clone(&node.modifiers);
     node.place = outer.snapped(scale);
     node.content = content_place(node, outer, around);
@@ -458,11 +472,22 @@ pub(crate) fn overflow(node: &Retained) -> Option<Size> {
     (wanted.width > has.width + SLACK || wanted.height > has.height + SLACK).then_some(wanted)
 }
 
-/// Logs, once in a debug build, that `node` does not fit its place, so an
-/// overflow found at 200 percent text is found in development.
+/// Logs, once in a debug build, each of `node` and the nodes below it that
+/// does not fit its place, so an overflow found at 200 percent text is found
+/// in development.
+pub(crate) fn note_overflows(node: &mut Retained) {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    note_overflow(node);
+    for child in node.children.iter_mut().filter(|child| child.laid.placed) {
+        note_overflows(child);
+    }
+}
+
 fn note_overflow(node: &mut Retained) {
     let Some(wanted) = overflow(node) else { return };
-    if node.laid.overflow_logged || !cfg!(debug_assertions) {
+    if node.laid.overflow_logged {
         return;
     }
     node.laid.overflow_logged = true;

@@ -28,6 +28,7 @@ use window_protocols::accessibility::Action as Asked;
 use super::TestApp;
 use crate::access::{Action, Role};
 use crate::element::Node as ViewNode;
+use crate::host::WindowHost;
 pub(super) use crate::inspector::read::{ROLES, as_read, described, reader_role};
 use crate::key::ElementKey;
 use crate::reconcile::Retained;
@@ -81,6 +82,10 @@ struct Scope<'n> {
     /// How a failure names the scope.
     named: &'n str,
 }
+
+/// The most places of one list a search scrolls to, so that a name no row
+/// has ends in a failure and not in a walk of millions of rows.
+const SEEK_STEPS_MOST: usize = 300;
 
 /// The nodes under `scope` that `search` finds, in the reader's order.
 fn search_in(tree: &Tree, scope: Scope<'_>, search: Search<'_>) -> Vec<u32> {
@@ -174,6 +179,9 @@ impl TestApp {
     /// The one element `search` finds in `scope`.
     fn one(&mut self, scope: Scope<'_>, search: Search<'_>) -> Found<'_> {
         self.show();
+        if search_in(self.tree(), scope, search).is_empty() {
+            self.seek(scope, search);
+        }
         let tree = self.tree();
         match search_in(tree, scope, search).as_slice() {
             [id] => {
@@ -187,6 +195,49 @@ impl TestApp {
                 scope.named,
                 outline(tree, scope.node)
             ),
+        }
+    }
+
+    /// Scrolls the window's lists until `search`, for a part of a row,
+    /// finds something in `scope`: to the item of that `.row_name`, and
+    /// else through each list from its start.
+    fn seek(&mut self, scope: Scope<'_>, search: Search<'_>) {
+        if !matches!(
+            search.role,
+            Role::ListItem
+                | Role::Row
+                | Role::RowHeader
+                | Role::Cell
+                | Role::TreeItem
+                | Role::GridCell
+        ) || self.reader_window() != self.engine().window()
+        {
+            return;
+        }
+        if matches!(search.name, Match::Whole(_)) {
+            let named = |words: &str| search.name.takes(words);
+            let host = &mut self.engine_mut().host;
+            if host.seeking(|window, app| window.seek_named_row(app, named)) == Some(true) {
+                self.show();
+                if !search_in(self.tree(), scope, search).is_empty() {
+                    return;
+                }
+            }
+        }
+        let host = &mut self.engine_mut().host;
+        let lists = host.seeking(WindowHost::list_count).unwrap_or_default();
+        for list in 0..lists {
+            let mut from = 0;
+            for _ in 0..SEEK_STEPS_MOST {
+                let host = &mut self.engine_mut().host;
+                let next = host.seeking(|window, app| window.seek_item(app, list, from)).flatten();
+                let Some(next) = next else { break };
+                from = next;
+                self.show();
+                if !search_in(self.tree(), scope, search).is_empty() {
+                    return;
+                }
+            }
         }
     }
 
@@ -208,11 +259,12 @@ impl TestApp {
     ///
     /// It searches the screen reader's tree, which holds the rows a list
     /// described: those in view and a screen above and below it, and the
-    /// keyboard's. A row of a long list outside them is not found, though
-    /// the list holds it; bring it near first, by scrolling, by a key or
-    /// by a command that calls `cx.reveal`. The search does not read the
-    /// lists' `.row_name` to find an item that was not described, or
-    /// scroll to it.
+    /// keyboard's. A search for a row or a cell that finds none there
+    /// scrolls to it: to the item whose `.row_name` is `name`, and else
+    /// through each list from its start, for as far as a few thousand
+    /// rows, which is how a row of a list read by position is found. The
+    /// lists stay where the search left them. [`TestApp::expect_none`] does
+    /// not scroll: it says what the window has.
     ///
     /// # Panics
     ///
@@ -290,6 +342,18 @@ impl TestApp {
         !search_in(self.tree(), scope, Search { role, name: Match::Whole(name) }).is_empty()
     }
 
+    /// The names of every element of `role` in the window, in the reading
+    /// order, as a person reads them: for a test that holds all of them to a
+    /// rule, such as that a search finds each. An element with no name gives
+    /// an empty one.
+    pub fn names(&mut self, role: Role) -> Vec<String> {
+        self.show();
+        let scope = Scope { node: self.window_node(), itself: true, named: "in the window" };
+        let tree = self.tree();
+        let found = search_in(tree, scope, Search { role, name: Match::Containing("") });
+        found.iter().filter_map(|id| Some(as_read(&tree.node(*id)?.name))).collect()
+    }
+
     /// The one element of `role` named `name`, whose `find`, `expect` and
     /// the rest search only inside it.
     ///
@@ -345,6 +409,14 @@ impl TestApp {
     /// `what`, and runs what follows.
     pub(super) fn ask(&mut self, id: u32, what: &str, action: Action) {
         let node = self.tree().node(id).unwrap_or_else(|| panic!("{what} is gone from the window"));
+        // The number that the node has a named action of DukUI's own by.
+        let named = |label: &'static str| {
+            let env = self.engine().host.shown().tree().env();
+            let label = as_read(&env.text(&crate::Text::message(label)));
+            let offered = node.commands.iter().find(|command| as_read(&command.name) == label);
+            let Some(command) = offered else { panic!("{what} does not offer {label}") };
+            command.id.clone()
+        };
         let (asked, offered, argument) = match action {
             Action::Default => (Asked::Press, Some(Offered::Press), String::new()),
             Action::Increment => (Asked::Increment, Some(Offered::Increment), String::new()),
@@ -364,8 +436,9 @@ impl TestApp {
             Action::Expand => (Asked::Expand, Some(Offered::Expand), String::new()),
             Action::Collapse => (Asked::Collapse, Some(Offered::Collapse), String::new()),
             // Named actions, as a command is: the node's own name for them.
-            Action::Play => (Asked::Run, None, crate::access::PLAY_ID.to_owned()),
-            Action::Pause => (Asked::Run, None, crate::access::PAUSE_ID.to_owned()),
+            Action::Play => (Asked::Run, None, named("dukui-image-play")),
+            Action::Pause => (Asked::Run, None, named("dukui-image-pause")),
+            Action::ShowTable => (Asked::Run, None, named("dukui-chart-show-table")),
         };
         // The screen reader offers the focus and showing for every node,
         // and the rest only where the node says it takes them.

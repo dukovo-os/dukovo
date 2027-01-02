@@ -22,6 +22,12 @@
 //! reaches an app's data: `bundle` asks for it through `actions`, and is
 //! the program the report is read from.
 //!
+//! A program in a box (ADR 1311) is known by the box: the person typed the
+//! line `actions box`, whose process became the box's runner, and every
+//! process that comes from it is in the box. That process is named here as
+//! any other when it tells of the box, and only a line the person typed
+//! makes one ([`Facts::boxes`]).
+//!
 //! [`name`] is a function of what it is given and nothing else, so each
 //! way to be taken for someone else is a report in its tests. What it does
 //! not know yet of a process it says ([`Unnamed::Ask`]), and is called
@@ -30,6 +36,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use actions::boxes::Boxed;
 use consent::{App, Client, Over};
 use sysapi::lineage::{FileId, Lineage, LoginKind, Process};
 
@@ -69,9 +76,15 @@ pub struct Facts<'a> {
     /// line whose process is the first of the report
     /// ([`crate::typed`]).
     pub typed: bool,
-    /// Whether the connection is for the person's own requests
-    /// (`manage`).
+    /// Whether the connection is for the person's own requests (`manage`).
     pub manage: bool,
+    /// The file of Settings in the sealed image, and that of authd(8), where
+    /// the image has them.
+    pub settings: Option<FileId>,
+    /// See [`Facts::settings`].
+    pub authd: Option<FileId>,
+    /// The boxes the person started, each by the process that runs it.
+    pub boxes: &'a BTreeMap<u64, Boxed>,
 }
 
 /// What bundled said of a process.
@@ -162,21 +175,50 @@ pub fn name(lineage: &Lineage, facts: &Facts<'_>) -> Result<Named, Unnamed> {
         None if ends_in_a_runner(above, facts.account) => refused(Refused::AppUnknown),
         _ if is_remote => Ok(remote(client, facts)),
         Some(Above::App { run, first }) => Ok(in_app(command, client, run, first, facts)),
+        Some(Above::Box { boxed }) => Ok(in_box(client, boxed)),
         Some(Above::Terminal { window }) => Ok(in_terminal(command, client, above, window, facts)),
         None => refused(Refused::NoOwner),
     }
+}
+
+/// Whether the connection that the kernel reported as `lineage` is of the
+/// command `actions`, run by the Settings that `facts` name, in the session.
+///
+/// authd started that Settings itself, and it runs one program since: nothing
+/// of the person's chose its arguments, its environment or its files, or can
+/// write to its memory. So what it asks for its page is the person's to read.
+pub fn is_settings(lineage: &Lineage, facts: &Facts<'_>) -> bool {
+    let [command, settings, starter, ..] = &lineage.processes[..] else { return false };
+    let theirs = |process: &Process| {
+        process.user == facts.account
+            && process.programs == 1
+            && facts.session != 0
+            && process.login == facts.session
+    };
+    let runs = |process: &Process, file: Option<FileId>| file.is_some() && file == process.file;
+    theirs(command)
+        && runs(command, Some(facts.command))
+        && theirs(settings)
+        && runs(settings, facts.settings)
+        && starter.user == 0
+        && runs(starter, facts.authd)
 }
 
 /// The nearest of a client and what is above it that the system started.
 enum Above<'a> {
     /// An app, whose first process may be the client.
     App { run: &'a Run, first: bool },
+    /// A box, whose runner the person started in a terminal.
+    Box { boxed: &'a Boxed },
     /// A terminal, the one of this number in the session, from 1.
     Terminal { window: u32 },
 }
 
 fn owner<'a>(above: &[Process], facts: &Facts<'a>) -> Result<Option<Above<'a>>, Unnamed> {
     for (at, process) in above.iter().enumerate() {
+        if let Some(boxed) = facts.boxes.get(&process.number) {
+            return Ok(Some(Above::Box { boxed }));
+        }
         if let Some(place) = facts.terminals.iter().position(|one| *one == process.number) {
             let window = u32::try_from(place + 1).unwrap_or(u32::MAX);
             return Ok(Some(Above::Terminal { window }));
@@ -247,8 +289,9 @@ fn in_terminal(
         && client.programs == 1
         && above.get(1).is_some_and(|parent| facts.terminals.contains(&parent.number));
     // The window that shows the actions log runs `actions` itself, with no
-    // shell and no line to vouch for. Only for the person's own requests:
-    // a connection that speaks MCP from there is no line of theirs.
+    // shell and no line to vouch for, and so does a launcher that says so.
+    // `person` lets it read the log alone, and a connection that speaks MCP
+    // from there is no line of the person's.
     let own_command =
         facts.manage && facts.terminals.contains(&client.number) && command.programs == 1;
     if own_shell && facts.typed || own_command {
@@ -268,6 +311,26 @@ fn in_terminal(
         local: true,
         name: clients_of(&terminal.name),
         shown: program(client, terminal, true),
+    }
+}
+
+/// A client in the box `boxed`. What it is called begins with the program
+/// the box was made for, or in a box with a shell with the file it runs,
+/// and always says the box.
+fn in_box(client: &Process, boxed: &Boxed) -> Named {
+    let path = path_of(client);
+    let program = if boxed.program.is_empty() {
+        path.rsplit('/').next().unwrap_or_default().to_owned()
+    } else {
+        boxed.program_name().to_owned()
+    };
+    Named {
+        identity: Identity::Boxed(boxed.clone()),
+        owner: Owner::Terminal,
+        inside: None,
+        local: true,
+        name: format!("{program} in the box {}", boxed.name),
+        shown: Client::Boxed { program, name: boxed.name.clone(), path },
     }
 }
 

@@ -1,0 +1,14 @@
+format = 1
+prefix = "aisle"
+
+[commands.back]
+standard = "Back"
+description = "Goes to the folder before."
+
+[commands.address]
+description = "Opens a folder of the path."
+args = [{ name = "value", type = "list", of = "folder" }]
+value = "value"
+
+[types.folder]
+type = "string"

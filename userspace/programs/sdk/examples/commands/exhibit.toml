@@ -1,0 +1,22 @@
+format = 1
+prefix = "exhibit"
+
+[commands.show]
+flags = ["view"]
+description = "Shows a poster."
+args = [{ name = "value", type = "u32" }]
+value = "value"
+
+[commands.open]
+flags = ["view"]
+description = "Shows the poster large."
+
+[commands.close]
+flags = ["view"]
+description = "Goes back to the page."
+
+[commands.zoom]
+flags = ["view"]
+description = "Zooms the poster."
+args = [{ name = "value", type = "transform" }]
+value = "value"

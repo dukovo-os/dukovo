@@ -361,6 +361,15 @@ fn a_window_that_the_person_used_stays_until_they_close_it() {
 }
 
 #[test]
+fn a_window_that_the_person_reads_in_with_the_arrows_stays() {
+    let mut stage = Stage::new(vec![row(1, State::Running), row(2, State::Waiting)]);
+    stage.press("Down");
+    assert!(stage.played.said().is_empty());
+    stage.jobs(Vec::new());
+    assert_eq!(stage.app.windows(), 1);
+}
+
+#[test]
 fn a_window_that_the_person_asked_for_while_it_was_open_stays() {
     let mut stage = Stage::new(vec![row(1, State::Running)]);
     let _ = WorkWindow::by_hand(Shared::of_app());

@@ -10,3 +10,4 @@ housework-save = Save
 chores-added = Chore added
 chores-cleared = The list is empty
 chores-reminder = Chores are waiting
+rain-week = Rain in a week

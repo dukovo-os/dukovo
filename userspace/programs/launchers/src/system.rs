@@ -4,8 +4,10 @@
 //! The system's own launchers, a file `NAME.toml` each in [`DIR`]
 //! (launchers(5)): the keys of a launcher in a manifest, with `program` a
 //! command of the system's, `listed`, `opens`, whose items are those of a
-//! manifest's `entries.opens`, and `app`, the ID of a program that AI
-//! clients use.
+//! manifest's `entries.opens`, `app`, the ID of a program that AI clients
+//! use, `starts`, false for one that runs with the session by itself, and
+//! `administrator`, the work of an administrator that a program may
+//! ask for.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -33,6 +35,9 @@ pub const FILE_MAX: u64 = 32 * 1024;
 /// The most pages of a launcher.
 const PAGES_MAX: usize = 64;
 
+/// The most kinds of an administrator's work that one program asks for.
+const KINDS_MAX: usize = 8;
+
 /// A launcher of the system's and what it starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct System {
@@ -53,6 +58,13 @@ pub struct System {
     /// The ID that its program gives itself as an app, for one that AI
     /// clients may use (ADR 1266).
     pub app: Option<String>,
+    /// Whether it is started by its name. The desktop is not: the window
+    /// server starts it with the session, and hands AI clients' calls to it.
+    pub starts: bool,
+    /// The kinds of an administrator's work that its program may ask authd(8)
+    /// for, by their words (ADR 1272). No program that a person or an app
+    /// adds has any: only this file, in the sealed image, says it.
+    pub administrator: Vec<String>,
 }
 
 impl System {
@@ -60,9 +72,12 @@ impl System {
     /// its task `task`, or at the page of that name, if one is named. A page
     /// may be followed by a slash and one word for the page itself, named as
     /// a launcher is, which the program gets as a second argument, or in the
-    /// same link. Nothing when it has neither.
+    /// same link. Nothing when it has neither, or when nobody starts it.
     #[must_use]
     pub fn command(&self, task: Option<&str>) -> Option<Vec<String>> {
+        if !self.starts {
+            return None;
+        }
         let page = |name: &str| -> Option<Vec<String>> {
             let (page, its) = name.split_once('/').map_or((name, None), |(p, w)| (p, Some(w)));
             let known = self.pages.iter().any(|known| known == page);
@@ -155,11 +170,15 @@ fn read_text(path: &Path) -> Result<String, String> {
 /// what it opens.
 fn parse(name: &str, text: &str, folder: &Path) -> Result<(System, Vec<Opens>), String> {
     let mut table: toml::Table = text.parse().map_err(|e| format!("{e}"))?;
-    let listed = match table.remove("listed") {
-        None => true,
-        Some(toml::Value::Boolean(listed)) => listed,
-        Some(_) => return Err("listed is true or false".into()),
+    let mut flag = |key: &str| match table.remove(key) {
+        None => Ok(true),
+        Some(toml::Value::Boolean(flag)) => Ok(flag),
+        Some(_) => Err(format!("{key} is true or false")),
     };
+    let (listed, starts) = (flag("listed")?, flag("starts")?);
+    if listed && !starts {
+        return Err("a launcher that starts nothing is not listed: starts needs listed".into());
+    }
     let pages = match table.remove("pages") {
         None => Vec::new(),
         Some(pages) => pages_of(pages).ok_or("pages is a list of at most 64 names")?,
@@ -173,6 +192,10 @@ fn parse(name: &str, text: &str, folder: &Path) -> Result<(System, Vec<Opens>), 
         None => None,
         Some(toml::Value::String(id)) if check_id(&id).is_ok() => Some(id),
         Some(_) => return Err("app is the ID of its program, such as org.dukovo.atlas".into()),
+    };
+    let administrator = match table.remove("administrator") {
+        None => Vec::new(),
+        Some(kinds) => kinds_of(kinds).ok_or("administrator is a list of at most 8 words")?,
     };
     let opens = table.remove("opens").map(toml::Value::try_into::<Vec<Opens>>).transpose();
     let opens = opens.map_err(|e| format!("opens: {e}"))?.unwrap_or_default();
@@ -217,6 +240,7 @@ fn parse(name: &str, text: &str, folder: &Path) -> Result<(System, Vec<Opens>), 
             update_waits: false,
             everyones: true,
             publisher: String::new(),
+            maker: 0,
             version: String::new(),
             developed: None,
         },
@@ -226,8 +250,20 @@ fn parse(name: &str, text: &str, folder: &Path) -> Result<(System, Vec<Opens>), 
         pages,
         links,
         app,
+        starts,
+        administrator,
     };
     Ok((system, opens))
+}
+
+/// The kinds of work that the key `administrator` lists, each once and named
+/// as a launcher is.
+fn kinds_of(listed: toml::Value) -> Option<Vec<String>> {
+    let kinds: Vec<String> = listed.try_into().ok()?;
+    let sound = |(at, kind): (usize, &String)| {
+        check_launcher_id(kind).is_ok() && !kinds[..at].contains(kind)
+    };
+    (kinds.len() <= KINDS_MAX && kinds.iter().enumerate().all(sound)).then_some(kinds)
 }
 
 /// The pages that the key of that name lists, each named as a launcher is.
@@ -255,7 +291,7 @@ tasks = [{ id = "boot", name = "This start", arguments = ["-b"] }]
 "#;
 
     #[test]
-    fn the_image_s_own_files_read_with_their_icons_and_six_are_unlisted() {
+    fn the_image_s_own_files_read_with_their_icons_and_seven_are_unlisted() {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../launchers");
         let (read, passed) = system(&folder);
         assert!(passed.is_empty(), "{passed:?}");
@@ -265,9 +301,11 @@ tasks = [{ id = "boot", name = "This start", arguments = ["-b"] }]
             shown,
             [
                 ("atlas", true),
+                ("desktop", false),
                 ("disks", false),
                 ("help", true),
                 ("logs", false),
+                ("monitor", true),
                 ("nano", false),
                 ("network", false),
                 ("preview", false),
@@ -334,6 +372,20 @@ tasks = [{ id = "boot", name = "This start", arguments = ["-b"] }]
         assert_eq!(logs.command(None).unwrap(), ["/system/commands/log", "-f"]);
         assert_eq!(logs.command(Some("boot")).unwrap(), ["/system/commands/log", "-b"]);
         assert_eq!(logs.command(Some("week")), None);
+    }
+
+    #[test]
+    fn what_nobody_starts_has_no_command_and_is_in_no_menu() {
+        let read = |keys: &str| parse("logs", &format!("{LOGS}{keys}"), Path::new(DIR));
+        let (desktop, _) = read("starts = false\npages = [\"week\"]\n").unwrap();
+        assert!(!desktop.starts && !desktop.launcher.listed);
+        for task in [None, Some("boot"), Some("week")] {
+            assert_eq!(desktop.command(task), None, "{task:?}");
+        }
+        assert!(read("").unwrap().0.starts);
+        let shown = LOGS.replace("listed = false", "listed = true");
+        assert!(parse("logs", &format!("{shown}starts = false\n"), Path::new(DIR)).is_err());
+        assert!(read("starts = 0\n").is_err());
     }
 
     #[test]
@@ -415,6 +467,21 @@ tasks = [{ id = "boot", name = "This start", arguments = ["-b"] }]
             let text = format!("{LOGS}links = {wrong}\n");
             assert!(parse("logs", &text, Path::new(DIR)).is_err(), "{wrong}");
         }
+    }
+
+    #[test]
+    fn a_program_asks_for_an_administrators_work_only_as_its_launcher_lists_it() {
+        let of = |key: &str| {
+            let read = parse("logs", &format!("{LOGS}{key}\n"), Path::new(DIR));
+            read.map(|(logs, _)| logs.administrator)
+        };
+        assert_eq!(of(""), Ok(Vec::new()));
+        assert_eq!(of("administrator = [\"services\"]"), Ok(vec!["services".into()]));
+        let many: Vec<String> = (0..=KINDS_MAX).map(|n| format!("k{n}")).collect();
+        for wrong in ["true", "\"services\"", "[1]", "[\"a b\"]", "[\"a\", \"a\"]"] {
+            assert!(of(&format!("administrator = {wrong}")).is_err(), "{wrong}");
+        }
+        assert!(of(&format!("administrator = {many:?}")).is_err());
     }
 
     #[test]

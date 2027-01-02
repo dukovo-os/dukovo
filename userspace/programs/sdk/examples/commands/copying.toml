@@ -1,0 +1,13 @@
+format = 1
+prefix = "copying"
+
+[commands.pause]
+description = "Pauses the copy."
+
+[commands.go-on]
+description = "Has the copy go on."
+
+[commands.done]
+description = "Takes what the copy has done by now."
+args = [{ name = "value", type = "u64" }]
+value = "value"

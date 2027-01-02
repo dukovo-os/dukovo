@@ -54,6 +54,7 @@ impl ListWidget {
         if let Some(bar) = self.bar() {
             paint_bar(cx, painter, cx.bounds(), &bar, true);
         }
+        self.paint_across_bar(cx, painter);
         self.paint_ticks(cx, painter);
         self.paint_highlight(cx, painter);
         self.paint_parts(cx, painter);
@@ -84,10 +85,11 @@ impl ListWidget {
             thumb_layer(cx, &bar)
         });
         self.paint_parts(cx, painter);
+        let height = bounds.height() - self.wide.track;
         layers.push(ScrollLayer {
             serial: cx.serial(),
             at: (bounds.left() * scale, bounds.top() * scale),
-            size: (pixels(bounds.width() * scale), pixels(bounds.height() * scale)),
+            size: (pixels(bounds.width() * scale), pixels(height * scale)),
             content: Arc::new(content),
             length: rows(self.entries.total() * scale),
             recorded: rows(top * scale)..rows(bottom * scale),
@@ -99,6 +101,7 @@ impl ListWidget {
             marks: self.tick_layers(cx),
             index: self.index_layer(cx),
         });
+        self.paint_across_bar(cx, painter);
         self.paint_own_ring(cx, painter);
         self.paint_frame(cx, painter);
     }
@@ -116,7 +119,7 @@ impl ListWidget {
             _ => false,
         };
         for child in 0..self.shown.len().min(cx.len()) {
-            let Some(place) = cx.child_place(child) else { continue };
+            let Some(place) = self.ground_of(cx, child) else { continue };
             let hovered = self.hovered.filter(|(entry, _)| self.shown.get(child) == Some(entry));
             let state = LookState {
                 selected: selected(child),
@@ -137,19 +140,33 @@ impl ListWidget {
         // scene those in view.
         let view = cx.bounds().outset(REACH);
         let cells = self.source.grid().is_some();
-        for child in (0..self.row_children(cx)).filter(|child| !apart(*child)) {
-            let Some(place) = cx.child_place(child) else { continue };
-            if !layered && place.intersect(&view).is_none() {
-                continue;
-            }
-            // Each cell of a grid's row repeats what it holds by itself.
-            if cells {
-                cx.paint_child_of_item(child, selected(child), painter);
-            } else {
-                cx.repeat_child_of_item(child, selected(child), painter);
-            }
-            self.paint_checks(cx, painter, child, place);
+        let rows: Vec<(usize, Rect)> = (0..self.row_children(cx))
+            .filter(|child| !apart(*child))
+            .filter_map(|child| Some((child, cx.child_place(child)?)))
+            .filter(|(_, place)| layered || place.intersect(&view).is_some())
+            .collect();
+        if cells {
+            rows.iter().for_each(|(child, _)| cx.cast_shadows_in(*child, painter));
         }
+        let across = self.rows_across(cx);
+        self.in_rows(cx, painter, |painter| {
+            for (child, place) in rows {
+                if cells {
+                    // Each cell of a grid's row repeats what it holds by itself.
+                    cx.paint_child_of_item(child, selected(child), painter);
+                } else if self.look.wide {
+                    // Of a row wider than the view only what shows is drawn.
+                    let seen = Rect::new(
+                        Point::new(across.left(), place.top()),
+                        Size::new(across.width(), place.height()),
+                    );
+                    cx.repeat_part_of_item(child, selected(child), seen, painter);
+                } else {
+                    cx.repeat_child_of_item(child, selected(child), painter);
+                }
+                self.paint_checks(cx, painter, child, place);
+            }
+        });
         if let Some(entry) = self.keyboard_entry()
             && let Some(child) = self.child_of(entry)
             && !apart(child)
@@ -167,7 +184,7 @@ impl ListWidget {
         let color = cx.color(Token::Border);
         let rows = self.shown.iter().take(cx.len()).enumerate();
         for (child, _) in rows.filter(|(_, entry)| matches!(entry, Entry::Item(_))) {
-            let Some(place) = cx.child_place(child) else { continue };
+            let Some(place) = self.ground_of(cx, child) else { continue };
             let bottom = place.bottom() - self.whole.gap;
             let line =
                 Rect::new(Point::new(place.left(), bottom - RULE), Size::new(place.width(), RULE));
@@ -195,7 +212,7 @@ impl ListWidget {
     fn paint_ring(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>, child: usize) {
         if cx.ringed()
             && self.keyboard_entry().is_some_and(|entry| self.child_of(entry) == Some(child))
-            && let Some(place) = cx.child_place(child)
+            && let Some(place) = self.ground_of(cx, child)
         {
             let ring = match (self.keyboard_entry(), self.focused_cell()) {
                 (Some(Entry::Item(row)), Some(cell)) => self.cell_place(place, row, cell),

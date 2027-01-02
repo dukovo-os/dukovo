@@ -4,8 +4,8 @@
 //! windowd's own things, as the screen reader is told of them: the
 //! window menu, the list of windows, the layouts to pick from, the
 //! windows offered for a zone, the sign-out sheet, the notices (ADR 0883),
-//! the card that asks the person (ADR 1048) and the mark of the AI clients
-//! that act (ADR 1049).
+//! the card that asks the person (ADR 1048), the mark of the AI clients
+//! that act (ADR 1049) and the sign of who sees the screen (ADR 1274).
 //!
 //! They are a tree of nodes as a program's window is
 //! (dukovo-accessibility(7)), which the reader hears as the tree of
@@ -23,8 +23,9 @@ use window_frame::menu::Check;
 use window_frame::panel::Mark;
 
 use crate::banners::Banners;
+use crate::capture::sign::{Sign, stops_what};
 use crate::cards::{Id, Reads, Sheet, What};
-use crate::consent::{Consents, HEADING, Status};
+use crate::consent::{Consents, HEADING, STOPPED, Status};
 use crate::manager::{Showing, window_of};
 use crate::offers::Offers;
 use crate::panel::Row;
@@ -56,6 +57,10 @@ const STATUS: u32 = 5;
 const CARD: u32 = 6;
 const PICK: u32 = 7;
 const PIECES: u32 = 10_000;
+
+/// The sign of the apps that see the screen: for each what it sees, and
+/// after that its button.
+const SIGN: u32 = 9_000;
 
 /// The bars of tabs that show, each with its tabs after it: so many numbers
 /// are for each.
@@ -196,7 +201,11 @@ impl Own {
         self.acting = clients.map(|client| (client.number, client.name.to_owned())).collect();
         let Some(status) = status else { return self };
         let names: Vec<&str> = self.acting.iter().map(|(_, name)| name.as_str()).collect();
-        let name = format!("{HEADING}: {}", names.join(", "));
+        let name = if consents.is_stopped() {
+            STOPPED.to_owned()
+        } else {
+            format!("{HEADING}: {}", names.join(", "))
+        };
         self.on_desktop(Node {
             at: at(status.area()),
             hint: keys.unwrap_or_default().to_owned(),
@@ -205,11 +214,30 @@ impl Own {
         self
     }
 
+    /// And what each app sees that the `sign` on the first screen is of, with
+    /// its button: a press there stops it, and so does the list that `keys`
+    /// open. The sign has no keys itself.
+    pub fn with_sign(mut self, sign: Option<&Sign>, keys: Option<&str>) -> Own {
+        let Some(sign) = sign else { return self };
+        for (says, (shares, stop)) in (SIGN..).step_by(2).zip(sign.reads()) {
+            self.nodes.push(Node {
+                at: at(stop),
+                hint: keys.unwrap_or_default().to_owned(),
+                ..node(says + 1, Role::Button, &stops_what(&shares.name), Vec::new())
+            });
+            let status = node(says, Role::Status, &shares.says, vec![says + 1]);
+            self.on_desktop(Node { at: at(sign.area()), ..status });
+        }
+        self
+    }
+
     /// And the card `reads`, if one shows, with the keys where they are on
     /// it. `keys` take the keyboard there, if there are any.
     pub fn with_card(mut self, reads: Option<Reads>, keys: Option<&str>) -> Own {
         let Some(reads) = reads else { return self };
         let said = reads.said(keys);
+        let tiles = reads.sheet.as_ref().is_some_and(|sheet| sheet.tiles().is_some());
+        let picks = if tiles { "Windows and screens" } else { "Apps" };
         self.card = Some(Asking { id: reads.id, sheet: reads.sheet, said });
         let (mut children, mut apps) = (Vec::new(), Vec::new());
         for (id, piece) in (PIECES..).zip(reads.pieces) {
@@ -242,7 +270,7 @@ impl Own {
             });
         }
         if !apps.is_empty() {
-            self.nodes.push(node(PICK, Role::RadioGroup, "Apps", apps));
+            self.nodes.push(node(PICK, Role::RadioGroup, picks, apps));
         }
         let card = node(CARD, Role::AlertDialog, reads.about, children);
         self.on_desktop(Node { at: at(reads.area), ..card });

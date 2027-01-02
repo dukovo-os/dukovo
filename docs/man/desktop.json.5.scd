@@ -455,7 +455,10 @@ its program ends, whatever is here.
 
 *session.startup*
 	The launchers that start at a sign-in, by their IDs, in order. The
-	desktop starts at most 32. *[]* as built.
+	desktop starts at most 32. *[]* as built. That of an app whose ID another
+	maker's app had before on this computer has the number of its maker in it,
+	as _org.example.chat~2/main_ (*bundled*(8), *FILES*): what you said of the
+	one app does not start the other.
 
 *session.startup_off*
 	Those of *session.startup* that are turned off, and wait to be turned
@@ -500,17 +503,20 @@ its program ends, whatever is here.
 	*"open-with"* and *"install"* (of a file), *"open-in-tab"*,
 	*"open-in-window"*,
 	*"open-beside"*, *"open-in-terminal"*, *"preview"*, *"wallpaper"*
-	(*Set as wallpaper*, of a picture), *"show-target"* and
+	(*Set as wallpaper*, of a picture), *"from-apps"* (the lines that apps
+	add for a file), *"show-target"* and
 	*"point-elsewhere"* (of a link), *"paste-into"*, *"copy-path"*,
 	*"compress"*, *"add-favorite"*, *"remove-favorite"*,
 	*"previous-versions"* and *"more"*.
 
 	*"program"*: those four, *"run"*, *"open-with"*, *"open-in-terminal"*,
-	*"preview"*, *"copy-path"*, *"compress"*, *"add-favorite"*,
-	*"remove-favorite"*, *"previous-versions"* and *"more"*.
+	*"preview"*, *"from-apps"*, *"copy-path"*, *"compress"*,
+	*"add-favorite"*, *"remove-favorite"*, *"previous-versions"* and
+	*"more"*.
 
 	*"several-files"*: those four, *"open"*, *"open-with"*,
-	*"preview"*, *"extract-here"*, *"extract-to"*, *"compress"*,
+	*"preview"*, *"from-apps"*, *"extract-here"*, *"extract-to"*,
+	*"compress"*,
 	*"new-folder-with-these"*, *"copy-path"* and *"more"*.
 
 	*"drive"*: *"open"*, *"open-in-tab"*, *"open-in-window"*, *"eject"*,

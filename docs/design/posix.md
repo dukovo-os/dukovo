@@ -868,6 +868,11 @@ and a plugin opened with `dlopen` whose thread-local storage each thread
 gets when it first asks. Bundles' own layout and search path come with
 Phase 13.
 
+The system's programs that show windows load one library of Rust code,
+`libdukui_shared.so`: DukUI, the crates it is made of and the standard
+library (ADR 1360). Its names carry the hash of the build they are from, so
+a program finds the library it was built with or does not start.
+
 ## The locale
 
 The `locales` port compiles C.UTF-8 from glibc 2.42's locale sources

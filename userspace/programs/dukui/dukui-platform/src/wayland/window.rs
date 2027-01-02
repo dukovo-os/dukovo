@@ -41,9 +41,9 @@ use super::present::{Acks, Configures, Surfaces, Turn, WaylandPresenter};
 use crate::ledger::damaged_rows;
 use crate::present::{Commit, PIXEL, Presenter};
 use crate::{
-    Area, BarRoom, CursorShape, Event, Frame, FrameAct, FrameState, HintKind, Hints, Limits,
-    NAME_MOST, OverFrame, PlatformError, Role, Size, TabAct, TabGroup, TabPlace, Tabbing, WindowId,
-    WindowOptions, WindowState,
+    Area, Around, BarRoom, CursorShape, Event, Frame, FrameAct, FrameState, HintKind, Hints,
+    Limits, NAME_MOST, OverFrame, PlatformError, Role, Size, TabAct, TabGroup, TabPlace, Tabbing,
+    WindowId, WindowOptions, WindowState,
 };
 
 /// The scale of a window that was told none, as a number of 120ths:
@@ -68,6 +68,8 @@ pub(super) enum Shell {
         parent: WindowId,
         /// Whether it grabs.
         grab: bool,
+        /// Whether it takes the pointer.
+        takes: bool,
     },
     /// A panel of the desktop's, whose object the window has beside this.
     Panel,
@@ -98,6 +100,8 @@ pub(super) struct Window {
     /// Whether windowd last said it keeps the window above, and what was
     /// last taken of that.
     pub(super) above_said: Option<bool>,
+    /// What windowd last said covers the window.
+    covered: (i32, i32, i32, i32),
     above: bool,
     /// Its accessible object, where windowd asks what windows hold.
     pub(super) access: Option<Access>,
@@ -109,7 +113,7 @@ pub(super) struct Window {
     acks: Arc<Mutex<Acks>>,
     /// Whose turn it is to commit the surface, the presenter's or this
     /// thread's.
-    turn: Turn,
+    pub(super) turn: Turn,
     /// What the toplevel or the popup said since the surface last
     /// configured.
     pub(super) wish: Wish,
@@ -122,6 +126,8 @@ pub(super) struct Window {
     /// Where a popup is against its parent, in points, as its last
     /// configure said.
     pub(super) place: Option<Area>,
+    /// The room around a popup in its surface, which its shadow falls in.
+    pub(super) around: Around,
 }
 
 impl Window {
@@ -332,12 +338,17 @@ impl Told {
             title_bar,
             tabs,
             above_said: None,
+            covered: (0, 0, 0, 0),
             above: false,
             access,
             exported: None,
             over,
             acks,
             turn,
+            around: match options.role {
+                Role::Popup { placement, .. } => placement.around,
+                _ => Around::default(),
+            },
             wish: (None, WindowState::default()),
             configured: None,
             scale_120: UNSCALED,
@@ -405,7 +416,7 @@ impl Told {
             Role::Popup { parent, placement, grab, pointer } => {
                 let inputs = (grab, pointer);
                 let popup = self.popup_of(id, surface, role, parent, &placement, inputs, handle)?;
-                Ok(Shell::Popup { popup, parent, grab })
+                Ok(Shell::Popup { popup, parent, grab, takes: grab || pointer })
             }
             Role::Panel(_) => Err(refused("a panel is no window of xdg-shell's")),
         }
@@ -750,6 +761,20 @@ impl Told {
             .collect();
         for (id, _) in heard {
             self.configured(id, None, None);
+        }
+    }
+
+    /// Takes what windowd said covers each window, and tells of a window
+    /// whose cover that changes.
+    pub(super) fn hear_covered(&mut self) {
+        for (id, window) in &mut self.windows {
+            let said = window.title_bar.as_ref().and_then(TitleBar::covered);
+            let Some(said) = said.filter(|said| *said != window.covered) else { continue };
+            window.covered = said;
+            let (x, y, width, height) = said;
+            let side = |length: i32| u32::try_from(length).unwrap_or_default();
+            let area = Area { x, y, width: side(width), height: side(height) };
+            self.events.push_back(Event::Covered { window: *id, area });
         }
     }
 

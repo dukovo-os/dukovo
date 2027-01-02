@@ -112,6 +112,15 @@ static void selects(void) {
 	CHECK(select(fds[0] + 1, &read_set, NULL, NULL, &timeout) == 0);
 	CHECK(check_now_ns() - start >= 25000000);
 	CHECK(!FD_ISSET(fds[0], &read_set));
+	// Sets may end with the word that holds the last descriptor asked
+	// for, so what is after it is not written.
+	FD_SET(fds[0], &read_set);
+	FD_SET((fds[0] / 64 + 1) * 64, &read_set);
+	timeout.tv_usec = 0;
+	CHECK(select(fds[0] + 1, &read_set, NULL, NULL, &timeout) == 0);
+	CHECK(!FD_ISSET(fds[0], &read_set));
+	CHECK(FD_ISSET((fds[0] / 64 + 1) * 64, &read_set));
+	FD_ZERO(&read_set);
 	// The end of the pipe is something to read.
 	close(fds[1]);
 	FD_SET(fds[0], &read_set);

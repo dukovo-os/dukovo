@@ -4,7 +4,9 @@
 //! The tests play everything around the service: the kernel that says who
 //! connects, bundled, the desktop, the apps and the clients.
 
-use dukui_actions_protocol::{Ask, By as MarkBy, Call, End, FromApp, Go, Held, Mark, ToApp};
+use dukui_actions_protocol::{
+    Ask, By as MarkBy, Call, End, FromApp, Go, Held, Mark, ToApp, VERSION,
+};
 use serde_json::{Value, json};
 use sysapi::lineage::{LoginKind, Process};
 
@@ -14,7 +16,10 @@ use crate::samples::{NOW, Scratch, assistant, mail, notes};
 use crate::state::WhoLeft;
 use crate::told::Told;
 
+mod boxes;
 mod data;
+mod page;
+mod stopped;
 
 const ME: u32 = 1000;
 const SCREEN: u64 = 40;
@@ -25,6 +30,8 @@ const PTS: u64 = 7;
 const ACTIONS: FileId = FileId { mount: 1, file: 10 };
 const NUKESH: FileId = FileId { mount: 1, file: 11 };
 const BUNDLE: FileId = FileId { mount: 1, file: 13 };
+const SETTINGS: FileId = FileId { mount: 1, file: 14 };
+const AUTHD: FileId = FileId { mount: 1, file: 15 };
 const OTHER: FileId = FileId { mount: 9, file: 12 };
 
 fn process(number: u64, path: &str, file: FileId) -> Process {
@@ -101,7 +108,10 @@ impl World {
     /// The service of a desktop with one terminal, just started.
     fn starting(name: &str) -> World {
         let folder = Scratch::new(&format!("broker-{name}"));
-        World::on(folder)
+        let mut world = World::on(folder);
+        let told = [Does::Stopped { heard: 0, stopped: false }];
+        assert_eq!(world.broker.does(), told, "the window server hears first how it is");
+        world
     }
 
     fn on(folder: Scratch) -> World {
@@ -111,8 +121,12 @@ impl World {
             actions: ACTIONS,
             bundle: BUNDLE,
             shell: NUKESH,
+            settings: Some(SETTINGS),
+            authd: Some(AUTHD),
             terminal: Shown { id: "org.dukovo.terminal".into(), name: "Terminal".into() },
             managed: Vec::new(),
+            in_conversation: Vec::new(),
+            run: [7; 16],
         };
         let store = Store::new(folder.dir());
         let open = Box::new(crate::catalog::read_file);
@@ -276,8 +290,9 @@ impl World {
         let link = Link(self.conns);
         let app = app.key.clone();
         self.hears(Heard::Reached { app, link: Ok(link), process: Some(900) });
-        let message = FromApp::Hello { version: 1, windows: vec![], documents: vec![], marks };
-        self.hears(Heard::App { link, message });
+        let message =
+            FromApp::Hello { version: VERSION, windows: vec![], documents: vec![], marks };
+        self.hears(Heard::App { link, message: Box::new(message) });
         link
     }
 
@@ -324,6 +339,24 @@ impl World {
     /// What the person's own request `ask` is answered.
     fn managed(&mut self, ask: &Value) -> Vec<Value> {
         let conn = self.typed(Greeting::Manage);
+        self.answers(conn, ask)
+    }
+
+    /// What the request `ask` is answered that Settings makes.
+    fn shown(&mut self, ask: &Value) -> Vec<Value> {
+        let conn = self.settings();
+        self.answers(conn, ask)
+    }
+
+    /// A connection of Settings', which runs as the process 210.
+    fn settings(&mut self) -> Conn {
+        let settings = process(210, "/system/commands/settings", SETTINGS);
+        let authd = Process { user: 0, login: 0, ..process(5, "/system/commands/authd", AUTHD) };
+        self.greets(actions(211, vec![settings, authd]), Greeting::Manage)
+    }
+
+    /// All that `ask` on the connection `conn` is answered.
+    fn answers(&mut self, conn: Conn, ask: &Value) -> Vec<Value> {
         self.says(conn, ask);
         let mut lines = self.lines(conn);
         while !self.is_closed(conn) {
@@ -376,7 +409,7 @@ fn a_call_goes_through_the_person_and_the_app_and_back() {
     assert_eq!((call.action.as_str(), call.go), ("note.list", Go::Run));
     let end = End::Value { value: json!({"names": ["Milk"]}) };
     let message = FromApp::Ended { call: call.call, end, touched: Vec::new() };
-    world.hears(Heard::App { link, message });
+    world.hears(Heard::App { link, message: Box::new(message) });
     let text = world.text(conn, id);
     assert!(text.contains("Milk"), "{text}");
 
@@ -386,6 +419,17 @@ fn a_call_goes_through_the_person_and_the_app_and_back() {
     assert_eq!(log.last(), Some(&json!({"say": "end"})));
     let listed = world.managed(&json!({"ask": "list"}));
     assert_eq!(listed[0]["app"], "org.example.notes");
+    // Settings shows them both to the person, and changes nothing.
+    assert_eq!(world.shown(&json!({"ask": "log"})), log);
+    assert_eq!(world.shown(&json!({"ask": "list"})), listed);
+    let other = world.shown(&json!({"ask": "log", "client": "somebody else"}));
+    assert_eq!(other, [json!({"say": "end"})]);
+    for ask in [json!({"ask": "remote", "on": true}), json!({"ask": "stop", "on": true})] {
+        assert_eq!(world.shown(&ask)[0]["why"], actions::manage::TYPE_IT, "{ask}");
+    }
+    let taken = world.shown(&json!({"ask": "remove", "client": "Terminal's client"}));
+    assert_eq!(taken[0]["why"], actions::manage::TYPE_IT);
+    assert_eq!(world.managed(&json!({"ask": "list"})), listed);
 }
 
 #[test]
@@ -524,7 +568,7 @@ fn a_no_for_good_to_what_a_mark_is_on_is_kept_at_once() {
     let link = world.app_runs(&notes(), vec![mark]);
     let held = Held::Marked { wants: consent::Wants::Send, address: None, marks: vec![1] };
     let message = FromApp::Ask(Ask { ask: 1, follows: None, held });
-    world.hears(Heard::App { link, message });
+    world.hears(Heard::App { link, message: Box::new(message) });
     let kept = world.folder.path.join("marks.json");
     assert!(!kept.exists());
     world.person_answers(Answer::Never);
@@ -581,7 +625,7 @@ fn only_the_person_ends_the_marks_of_a_client_by_taking_an_app_back() {
         };
         world.hears(Heard::App {
             link,
-            message: FromApp::Marks { left: vec![mark], ended: Vec::new() },
+            message: Box::new(FromApp::Marks { left: vec![mark], ended: Vec::new() }),
         });
         let ask = json!({"ask": "remove", "client": client, "app": "notes"});
         if types {
@@ -755,6 +799,30 @@ fn taking_an_app_back_ends_what_the_client_does_there() {
     // The client is still there, with nothing.
     let tools = world.asks(conn, "tools/list", &json!({}));
     assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn an_app_taken_back_on_a_full_disk_says_that_it_holds_until_a_restart_and_the_list_does_too() {
+    let mut world = World::new("back-full");
+    let conn = world.client(agent(310));
+    world.is_granted(conn, "notes");
+    let in_the_way = world.folder.path.join("grants.json");
+    let _ = std::fs::remove_file(&in_the_way);
+    std::fs::create_dir_all(&in_the_way).unwrap();
+    let client = world.managed(&json!({"ask": "list"}))[0]["client"].clone();
+    let done = world.managed(&json!({"ask": "remove", "client": client}));
+    let said = Value::from(done).to_string();
+    assert!(said.contains("only until the desktop starts again"), "{said}");
+    let tools = world.asks(conn, "tools/list", &json!({}));
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 3, "it holds all the same");
+    let not_kept = |world: &mut World| {
+        let list = world.managed(&json!({"ask": "list"}));
+        list.iter().any(|line| line["say"] == "not-kept")
+    };
+    assert!(not_kept(&mut world));
+    std::fs::remove_dir(&in_the_way).unwrap();
+    world.passes(Duration::from_secs(120));
+    assert!(!not_kept(&mut world), "it is written once the disk has room");
 }
 
 #[test]

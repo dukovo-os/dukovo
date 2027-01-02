@@ -9,6 +9,7 @@
 
 use std::io;
 
+use dukui::format;
 use dukui::{Text, t};
 use file_work::allow::Refused;
 use file_work::apps as hands;
@@ -20,7 +21,6 @@ use file_work::said::{Checked, How, Limits, NotKept, Why};
 use file_work::split;
 
 use super::Failure;
-use crate::names::{self, Units};
 use crate::places::Places;
 
 /// Time left is said in these steps at the least: a guess to the second
@@ -30,7 +30,7 @@ const LEAST_LEFT: u64 = 5;
 /// The name of the first item, as it may be shown.
 fn first(doing: &Doing) -> String {
     let name = file_work::split(&doing.first).map_or(&*doing.first, |(_, name)| name);
-    names::shown(name).into_owned()
+    format::file_name(name).into_owned()
 }
 
 /// The words of the folder `path`; those of the main disk for none.
@@ -50,7 +50,7 @@ pub fn doing(row: &Row, places: &Places) -> Text {
 fn for_client(doing: &Doing, what: Text) -> Text {
     match &doing.client {
         Some(client) => {
-            t!("file-kit-for-client", what = what, client = names::shown(client).into_owned())
+            t!("file-kit-for-client", what = what, client = format::file_name(client).into_owned())
         }
         None => what,
     }
@@ -431,7 +431,9 @@ fn not_allowed(refused: &Refused) -> Text {
         Refused::Kept { keeper, .. } => kept(*keeper),
         Refused::Changed => why(&Why::Changed),
         Refused::TooLong => t!("file-kit-refused-too-much"),
-        Refused::Unclear(_) => t!("file-kit-refused-unclear"),
+        Refused::Unclear(_) | Refused::NotAllowed | Refused::NoPress | Refused::PersonOnly => {
+            t!("file-kit-refused-unclear")
+        }
         Refused::Failed(words) => t!("file-kit-why-other", words = words.clone()),
     }
 }
@@ -450,21 +452,21 @@ pub fn kept(keeper: Keeper) -> Text {
 
 /// What a job cannot do, a line for each thing, before it starts.
 #[must_use]
-pub fn limits(limits: &Limits, to: &str, places: &Places, units: Units) -> Vec<Text> {
+pub fn limits(limits: &Limits, to: &str, places: &Places) -> Vec<Text> {
     let drive = || places.drive_words(to);
     let mut lines = Vec::new();
     if let Some((needs, has)) = limits.room {
-        let (needs, has) = (names::size(needs, units), names::size(has, units));
+        let (needs, has) = (format::file_size(needs), format::file_size(has));
         lines.push(t!("file-kit-limit-room", needs = needs, drive = drive(), has = has));
     }
     if let Some((path, size)) = limits.too_large.first() {
-        let name = names::shown(file_work::split(path).map_or(path, |(_, name)| name));
+        let name = format::file_name(file_work::split(path).map_or(path, |(_, name)| name));
         lines.push(t!(
             "file-kit-limit-too-large",
             count = limits.too_large_of,
             drive = drive(),
             name = name.into_owned(),
-            size = names::size(*size, units)
+            size = format::file_size(*size)
         ));
     }
     if let Some((name, instead)) = limits.renamed.first() {
@@ -472,8 +474,8 @@ pub fn limits(limits: &Limits, to: &str, places: &Places, units: Units) -> Vec<T
             "file-kit-limit-renamed",
             count = limits.renamed_of,
             drive = drive(),
-            name = names::shown(name).into_owned(),
-            instead = names::shown(instead).into_owned()
+            name = format::file_name(name).into_owned(),
+            instead = format::file_name(instead).into_owned()
         ));
     }
     lines
@@ -483,14 +485,14 @@ pub fn limits(limits: &Limits, to: &str, places: &Places, units: Units) -> Vec<T
 /// good?".
 #[must_use]
 pub fn delete_question(count: u64, first: &str) -> Text {
-    t!("file-kit-delete-question", count = count, name = names::shown(first).into_owned())
+    t!("file-kit-delete-question", count = count, name = format::file_name(first).into_owned())
 }
 
 /// What stands below [`delete_question`]: "budget.ods and 2 more. This cannot
 /// be undone.", or the end of it alone where the question has the name.
 #[must_use]
 pub fn delete_question_more(count: u64, first: &str) -> Text {
-    let (more, name) = (count.saturating_sub(1), names::shown(first).into_owned());
+    let (more, name) = (count.saturating_sub(1), format::file_name(first).into_owned());
     t!("file-kit-delete-question-more", more = more, name = name)
 }
 

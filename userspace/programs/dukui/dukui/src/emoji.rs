@@ -21,6 +21,8 @@
 //! `WindowTree::focused_caret`.
 
 mod data;
+#[cfg(test)]
+mod golden;
 mod layer;
 mod picker;
 mod stored;

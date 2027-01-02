@@ -87,7 +87,9 @@ impl StartPage {
         };
         let says = text(says).caption().truncate(Truncate::End);
         let words = vec![
-            text(Text::data(&file.name())).truncate(Truncate::Middle).into_element(),
+            text(Text::data(&format::file_name(&file.name())))
+                .truncate(Truncate::Middle)
+                .into_element(),
             says.into_element(),
         ];
         let row = vec![
@@ -156,7 +158,7 @@ impl Component for StartPage {
         let files = list(StartPage::files, StartPage::row)
             .key_by(RecentDocument::file)
             .single()
-            .row_name(|_, file| Text::data(&file.name()))
+            .row_name(|_, file| Text::data(&format::file_name(&file.name())))
             .on_activate(StartCommand::Again)
             .empty(text(message("no-recent")).muted());
         let used = vec![

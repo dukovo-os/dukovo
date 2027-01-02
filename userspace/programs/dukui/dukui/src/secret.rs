@@ -10,16 +10,53 @@
 //! it is dropped. The only way to read it is
 //! [`expose_secret`](Secret::expose_secret), a name that stands out in
 //! review.
+//!
+//! A command that people see may carry one, as its value or beside others:
+//! `#[derive(Commands)]` finds the field by its type's name and keeps the
+//! command from scripts, clients and pages. A client that calls it by its ID
+//! is told to have the person type it. A recording keeps an empty secret in
+//! its place, and so does an undo step in the command it is named by;
+//! `cx.undo` takes no command that carries one.
 
 use std::fmt;
 use std::hint::black_box;
+
+use crate::context;
+use crate::folder::{FolderType, TypeRef, Types};
 
 /// A secret text, such as the value of a [`password_field`](crate::password_field).
 ///
 /// `Clone` and `PartialEq` are there for commands, which hold a secret
 /// beside their other fields; `Debug` shows that there is one, never what
 /// it says.
-#[derive(Clone, Default)]
+///
+/// A command with a label carries one in a field of its own:
+///
+/// ```
+/// use dukui::prelude::*;
+///
+/// #[derive(Commands)]
+/// enum DiskCommand {
+///     /// Sets the passphrase that the disk is to be opened with.
+///     Passphrase(Secret),
+/// }
+///
+/// let typed = DiskCommand::Passphrase(Secret::new("correct horse"));
+/// assert_eq!(format!("{typed:?}"), "Passphrase(Secret(..))");
+/// assert!(typed.attributes().not_scriptable);
+/// ```
+///
+/// It is no `CommandArg`, so no other type that a script or a client can
+/// give holds one, and no answer to them does:
+///
+/// ```compile_fail,E0277
+/// #[derive(Clone, Debug, PartialEq, dukui::CommandArg)]
+/// struct Account {
+///     name: String,
+///     password: dukui::Secret,
+/// }
+/// ```
+#[derive(Default)]
 pub struct Secret {
     text: String,
 }
@@ -43,6 +80,22 @@ impl Secret {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.text.is_empty()
+    }
+}
+
+impl Clone for Secret {
+    /// A copy with a text of its own; but an empty one in a command that an
+    /// undo step is named by, which the window keeps after the command ran.
+    fn clone(&self) -> Secret {
+        if context::is_naming() { Secret::default() } else { Secret::new(self.text.clone()) }
+    }
+}
+
+/// The name of its type in the commands folder, by which a build tells the
+/// commands that only the person can give their arguments.
+impl FolderType for Secret {
+    fn folder_type(_types: &mut Types) -> TypeRef {
+        TypeRef::Builtin("secret")
     }
 }
 

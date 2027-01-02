@@ -32,6 +32,10 @@ buttons are commands. `task_dialog` asks a question, and `dialog(content)` holds
 DukUI orders the buttons by the desktop style. `.on_cancel(..)` names what Cancel and Escape
 send. A `destructive` command is never the default button.
 
+`.icon(..)` puts an icon of the system's set at the start of the dialog, and `.picture(..)` one
+that you draw or read, such as that of the app the question is about. `.filled_in_strong()` has
+what the content is filled in with in bold: the name that the person checks before they answer.
+
 For a plain "are you sure", mark the command `confirm`: DukUI asks before it runs, and you
 write no dialog. Where the change can be undone, offer
 [undo](dukui-commands.md#undo) in place of a question.
@@ -100,6 +104,25 @@ In a test, `app.window(n).tabs()` gives the windows that share a frame, and
 ```rust
 {{#include ../../../userspace/programs/dukui/dukui-gallery/src/tests.rs:tabs}}
 ```
+
+## Help
+
+Name the page that says what a window does, and F1 and Help in the menus open
+it:
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/guides/windows.rs:help}}
+```
+
+A part of a window has a page of its own with the same call, as each page
+beside a navigation pane does: `printers_page().help("lp(1)")`. The part with
+the keyboard's focus counts first, then the first part that shows, then the
+window.
+
+The page is one of the manual, named with its section, or a topic of Help without
+one, such as `"backups"`. Help opens at it, and searches for a name that it has no
+page of. A component that handles `Standard::Help` itself
+keeps F1.
 
 ## What is kept and comes back
 

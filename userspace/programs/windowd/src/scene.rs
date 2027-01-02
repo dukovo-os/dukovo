@@ -29,6 +29,7 @@
 //! parts alone.
 
 pub mod desk;
+pub mod leave_out;
 
 use smithay::backend::renderer::Color32F;
 use smithay::backend::renderer::element::solid::SolidColorRenderElement;
@@ -44,20 +45,21 @@ use smithay::backend::renderer::utils::{CommitCounter, DamageSet, OpaqueRegions}
 use smithay::desktop::{PopupManager, Window};
 use smithay::output::Output;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Transform};
+use smithay::utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform};
 use smithay::wayland::seat::WaylandFocus;
 
-use window_frame::{Colour, Shape, Theme, veil};
+use window_frame::{Colour, Rect, Shape, Theme, veil};
 use window_protocols::shell::Layer;
 
 use crate::banners::Banners;
+use crate::capture::sign::Sign;
+use crate::cards::Pictures;
 use crate::consent::Status;
-use crate::copies::{self, Asked, Of};
+use crate::copies::{self, Asked, Copies, Of};
 use crate::near;
 use crate::numbers::Numbers;
 use crate::picture::{Fit, Laid, Picture};
 use crate::screen_picture::Stage;
-use crate::screen_picture::taking::Plate;
 use crate::shell_protocol::surfaces::Surfaces;
 use crate::shell_protocol::wallpaper::{self, Wallpapers};
 use crate::windows::zones::Fills;
@@ -65,6 +67,7 @@ use crate::windows::{Framed, Windows};
 
 pub use desk::Desk;
 use desk::filled;
+use leave_out::{For, LeaveOut, Thing};
 
 render_elements! {
     /// One thing a screen's frame is drawn from.
@@ -369,6 +372,10 @@ impl Preview<'_> {
 const MARK_LINE: i32 = 2;
 const MARK_EDGE: i32 = 1;
 
+/// The room between what is read and the line, so that it lies against no
+/// letter: what a program marks may begin with the first one.
+const MARK_ROOM: i32 = 2;
+
 /// What the renderer knows the parts of the reading mark by: the four
 /// sides of its line, and the four of the dark line outside it.
 #[derive(Debug)]
@@ -382,13 +389,33 @@ impl Default for MarkParts {
     }
 }
 
-/// The box around what the screen reader reads (ADR 0883).
+/// What the thing is in that the screen reader reads.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ReadIn<'a> {
+    /// What the desktop draws itself, such as a card.
+    Own,
+    /// A window.
+    Window(&'a Window),
+    /// A panel of the desktop's.
+    Panel,
+}
+
+/// The box around what the screen reader reads (ADR 0883). It lies right over
+/// what that is in, so what covers a window covers the box in it.
 #[derive(Debug, Clone, Copy)]
 pub struct Mark<'a> {
     /// What it is around, on the desktop.
     pub area: Rectangle<i32, Logical>,
+    /// What that is in.
+    pub of: ReadIn<'a>,
     /// What the renderer knows the mark by.
     pub parts: &'a MarkParts,
+}
+
+/// `area`, larger by `room` on each side.
+fn around(area: Rectangle<i32, Logical>, room: i32) -> Rectangle<i32, Logical> {
+    let size = (area.size.w + 2 * room, area.size.h + 2 * room);
+    Rectangle::new(area.loc - Point::from((room, room)), size.into())
 }
 
 /// The four sides of a line `width` wide just outside `area`.
@@ -405,14 +432,12 @@ fn sides(area: Rectangle<i32, Logical>, width: i32) -> [Rectangle<i32, Logical>;
 
 impl Mark<'_> {
     /// Adds the mark's parts to `pieces`, for the screen `onto`: a line
-    /// of the theme's color just outside the area, and a dark line
-    /// outside that.
+    /// of the theme's color outside the area, with [`MARK_ROOM`] between, and
+    /// a dark line outside that.
     pub fn pieces(&self, theme: &Theme, onto: Onto, pieces: &mut Vec<Piece>) {
-        let outer = Rectangle::new(
-            self.area.loc - Point::from((MARK_LINE, MARK_LINE)),
-            (self.area.size.w + 2 * MARK_LINE, self.area.size.h + 2 * MARK_LINE).into(),
-        );
-        let line = sides(self.area, MARK_LINE).map(|side| (side, theme.reading_mark_color));
+        let inner = around(self.area, MARK_ROOM);
+        let outer = around(inner, MARK_LINE);
+        let line = sides(inner, MARK_LINE).map(|side| (side, theme.reading_mark_color));
         let edge = sides(outer, MARK_EDGE).map(|side| (side, Colour::BLACK));
         for (id, (rect, color)) in self.parts.parts.iter().zip(line.into_iter().chain(edge)) {
             pieces.push(Piece::Solid(SolidColorRenderElement::new(
@@ -454,6 +479,44 @@ pub struct Dragged<'a> {
     pub at: Point<i32, Logical>,
 }
 
+/// The live pictures on a card that the person picks a window or a screen
+/// with ([`crate::capture::picker`]).
+#[derive(Debug, Clone)]
+pub struct Live {
+    /// Where they lie.
+    pub on: Pictures,
+    /// What each is of, if there is one.
+    pub of: Vec<Option<Of>>,
+}
+
+impl Live {
+    /// Each picture that shows any of itself, as it is asked for on
+    /// `screen`, with its place and what of it shows, in the card's pixels.
+    pub fn asked(&self, screen: &Output) -> impl Iterator<Item = (Asked, Rect, Rect)> {
+        let points = |pixels: i32| f64::from(pixels) / self.on.zoom.number();
+        self.of.iter().zip(&self.on.places).filter_map(move |(of, &(place, shows))| {
+            let of = of.clone().filter(|_| !shows.is_empty())?;
+            let size = Size::from((points(place.w), points(place.h)));
+            Some((Asked::fitting(screen, of, size), place, shows))
+        })
+    }
+
+    /// The pictures on the screen `output`, where `onto` has the card.
+    fn pieces(&self, output: &Output, copies: &Copies, onto: Onto) -> Vec<Piece> {
+        let (corner, times) = (onto.place(self.on.at), onto.zoom / self.on.zoom.number());
+        let pixel = |at: i32| (f64::from(at) * times).round() as i32;
+        let lies = |rect: Rect| {
+            let (from, to) = ((rect.x, rect.y), (rect.right(), rect.bottom()));
+            let at = |(x, y)| corner + Point::from((pixel(x), pixel(y)));
+            Rectangle::from_extremities(at(from), at(to))
+        };
+        let piece = |(asked, place, shows): (Asked, Rect, Rect)| {
+            copies.piece(&asked, lies(place), lies(shows), (1.0, onto.pictured))
+        };
+        self.asked(output).filter_map(piece).collect()
+    }
+}
+
 /// What the screens show beside the windows.
 #[derive(Debug, Clone, Copy)]
 pub struct Scene<'a> {
@@ -465,12 +528,16 @@ pub struct Scene<'a> {
     pub wallpapers: &'a Wallpapers,
     /// The boxes over them, from the front to the back.
     pub over: &'a [Over<'a>],
+    /// What those are to a picture.
+    pub over_is: Thing,
     /// The name of the screen those boxes are cut to, if they reach past it
     /// and are not to show on the next.
     pub over_on: Option<&'a str>,
     /// The windows the boxes offer, and where each one's small picture lies
     /// over them on the desktop.
     pub offered: &'a [(Window, Rectangle<i32, Logical>)],
+    /// The live pictures on the card, if it has any.
+    pub live: Option<&'a Live>,
     /// The help line of a desktop with no window.
     pub help: Option<Over<'a>>,
     /// The preview under one of them.
@@ -481,7 +548,7 @@ pub struct Scene<'a> {
     /// What the person drags, under the pointer and over every window.
     pub dragged: Option<Dragged<'a>>,
     /// The card that asks the person ([`crate::cards`]), over everything
-    /// but the reading mark.
+    /// but the reading mark in it.
     pub card: Option<Over<'a>>,
     /// The same card on the other screens, for one that shows on every
     /// screen.
@@ -489,23 +556,25 @@ pub struct Scene<'a> {
     /// The marks of the AI clients that act ([`crate::consent`]), over
     /// everything but the card.
     pub acting: &'a [Status],
+    /// What says on each screen which app captures what.
+    pub signs: &'a [Sign],
     /// The on-screen level ([`crate::osd`]), over everything but the card
     /// and those marks.
     pub level: Option<Over<'a>>,
     /// The screens' numbers ([`crate::numbers`]), under what is over the
     /// level.
     pub numbers: &'a Numbers,
-    /// The box around what the screen reader reads, in front of all
-    /// but the pointer locator's rings.
+    /// The box around what the screen reader reads, in front of what that is
+    /// in.
     pub mark: Option<Mark<'a>>,
     /// The pointer locator's rings, while they show, in front of all.
     pub locator: Option<Over<'a>>,
     /// The ring of a drag held at a screen's edge ([`crate::drag_edge`]),
     /// over what is dragged.
     pub drag_edge: Option<Over<'a>>,
-    /// In a picture of the screen, what stands in the place of the windows
-    /// that it leaves out. `None` for a frame, which shows them.
-    pub plates: Option<&'a [Plate]>,
+    /// In a picture, what stands for what it leaves out
+    /// ([`Scene::pictured`]). `None` for a frame, which shows it all.
+    pub leaves: Option<&'a LeaveOut>,
     /// What the person marks for a picture, which is all a screen shows
     /// while they do.
     pub picturing: Option<&'a Stage>,
@@ -528,8 +597,8 @@ pub struct Onto {
     strength: f32,
     /// Whether that is a window at another size than its own.
     scaled: bool,
-    /// Whether it is for a picture of the screen, which leaves windows out.
-    pictured: bool,
+    /// Whom it is for, if it is for a picture and not for a frame.
+    pictured: Option<For>,
 }
 
 impl Onto {
@@ -538,8 +607,8 @@ impl Onto {
         self.zoom
     }
 
-    /// Whether it is for a picture of the screen, not for a frame.
-    pub fn pictured(self) -> bool {
+    /// Whom it is for, if it is for a picture and not for a frame.
+    pub fn pictured(self) -> Option<For> {
         self.pictured
     }
 
@@ -552,7 +621,7 @@ impl Onto {
     /// lie at the pixel `shift` in its frame's corner.
     pub fn seen_from(screen: Rectangle<i32, Logical>, zoom: f64, shift: (i32, i32)) -> Onto {
         let shift = shift.into();
-        Onto { corner: screen.loc, zoom, shift, strength: 1.0, scaled: false, pictured: false }
+        Onto { corner: screen.loc, zoom, shift, strength: 1.0, scaled: false, pictured: None }
     }
 
     /// The place of the desktop `at` as a place of the frame, to the
@@ -580,7 +649,7 @@ impl Scene<'_> {
     /// The screen whose area of the desktop is `screen` as the scene is
     /// drawn on it at `zoom`.
     pub fn onto(&self, screen: Rectangle<i32, Logical>, zoom: f64) -> Onto {
-        Onto { pictured: self.plates.is_some(), ..Onto::new(screen, zoom) }
+        Onto { pictured: self.leaves.map(LeaveOut::whom), ..Onto::new(screen, zoom) }
     }
 
     /// What the frame of the screen whose area of the desktop is
@@ -600,7 +669,21 @@ impl Scene<'_> {
         let theme = self.windows.theme();
         match self.picturing {
             Some(Stage::Marking(shown)) => {
+                for sign in self.signs {
+                    pieces.push(onto.own(renderer, sign.over())?);
+                }
+                if let Some(output) = self.windows.output_of(screen) {
+                    let on = (theme, output);
+                    self.panels.shot_bar_pieces(renderer, on, onto, &mut pieces)?;
+                }
                 shown.pieces(renderer, screen, (theme, onto), &mut pieces)?;
+                return Ok(pieces);
+            }
+            Some(Stage::Pointing(dropper)) => {
+                for sign in self.signs {
+                    pieces.push(onto.own(renderer, sign.over())?);
+                }
+                dropper.pieces(renderer, screen, onto, &mut pieces)?;
                 return Ok(pieces);
             }
             Some(Stage::Counting(counting)) => pieces.push(onto.own(renderer, counting.over())?),
@@ -609,13 +692,21 @@ impl Scene<'_> {
         if let Some(locator) = self.locator {
             pieces.push(onto.own(renderer, locator)?);
         }
-        if let Some(mark) = self.mark {
+        let mark_of = |of| self.mark.filter(|mark| mark.of == of);
+        if let Some(mark) = mark_of(ReadIn::Own) {
             mark.pieces(theme, onto, &mut pieces);
         }
-        let own = self.card.into_iter().chain(self.card_elsewhere.iter().copied());
-        let own = own.chain(self.acting.iter().map(Status::over)).chain(self.level);
-        for over in own.chain(self.numbers.overs()).chain(self.banners.overs()) {
-            pieces.push(onto.own(renderer, over)?);
+        let output = self.windows.output_of(screen);
+        if let (Some(live), Some(output)) = (self.live, output) {
+            pieces.extend(live.pieces(output, &self.panels.copies, onto));
+        }
+        let cards = self.card.into_iter().chain(self.card_elsewhere.iter().copied());
+        let boxes = self.acting.iter().map(Status::over).chain(self.level);
+        let own = cards.map(|card| (Thing::Card, card));
+        let own = own.chain(self.signs.iter().map(|sign| (Thing::Sign, sign.over())));
+        let own = own.chain(boxes.chain(self.numbers.overs()).map(|over| (Thing::Box, over)));
+        for own in own.chain(self.banners.overs().map(|banner| (Thing::Banner, banner))) {
+            self.own(renderer, own, onto, &mut pieces)?;
         }
         if let Some(ring) = self.drag_edge {
             pieces.push(onto.own(renderer, ring)?);
@@ -626,18 +717,28 @@ impl Scene<'_> {
                 render_elements_from_surface_tree(renderer, surface, at, onto.zoom, 1.0, kind);
             pieces.extend(drawn.into_iter().map(Piece::Popup));
         }
-        let output = self.windows.output_of(screen);
         pieces.extend(output.into_iter().flat_map(|output| self.offered_on(output, onto)));
         // A frame ends where its screen does: what is cut to one screen is
         // left out of the others' frames.
         let here = self.over_on.is_none_or(|on| output.is_some_and(|output| output.name() == on));
         for over in self.over.iter().filter(|_| here) {
-            pieces.push(onto.own(renderer, *over)?);
+            self.own(renderer, (self.over_is, *over), onto, &mut pieces)?;
         }
         if let Some(output) = output {
+            if let Some(mark) = mark_of(ReadIn::Panel) {
+                mark.pieces(theme, onto, &mut pieces);
+            }
             let covers = self.windows.over_panels(&output.name()) > 0;
-            self.panels.popup_pieces(renderer, (output, onto), covers, &mut pieces);
-            self.panels.pieces(renderer, Layer::Top, (output, onto), &mut pieces)?;
+            let looks = (theme, self.leaves);
+            self.panels.popup_pieces(renderer, looks, (output, onto), covers, &mut pieces)?;
+            let leaves = self.leaves;
+            self.panels.pieces(
+                renderer,
+                Layer::Top,
+                (theme, output),
+                (onto, leaves),
+                &mut pieces,
+            )?;
             self.pieces_under(renderer, Layer::Top, (output, screen), onto, &mut pieces)?;
         }
         Ok(pieces)
@@ -663,6 +764,8 @@ pub struct Behind<'a> {
     pub panels: &'a Surfaces,
     /// The pictures.
     pub wallpapers: &'a Wallpapers,
+    /// In a picture, what stands for what it leaves out.
+    pub leaves: Option<&'a LeaveOut>,
 }
 
 impl Behind<'_> {
@@ -681,7 +784,8 @@ impl Behind<'_> {
         pieces: &mut Vec<Piece>,
     ) -> Result<(), PixmanError> {
         let Some(output) = windows.output_of(screen) else { return Ok(()) };
-        self.panels.pieces(renderer, Layer::Background, (output, onto), pieces)?;
+        let on = (windows.theme(), output);
+        self.panels.pieces(renderer, Layer::Background, on, (onto, self.leaves), pieces)?;
         self.paper(renderer, windows, (output, screen), onto, pieces)
     }
 
@@ -732,6 +836,7 @@ impl Scene<'_> {
         if !self.over.is_empty()
             || self.card.is_some()
             || !self.acting.is_empty()
+            || !self.signs.is_empty()
             || self.level.is_some()
             || !self.numbers.is_empty()
             || self.mark.is_some()

@@ -17,7 +17,7 @@ use std::thread;
 
 use file_work::apps::{self, Choose, How, Refused};
 
-use super::{Ask, Asking, By, Choosers, Mode, Runtime};
+use super::{Ask, By, Choosers, Mode, Runtime};
 use crate::chooser::kind_name;
 use crate::file::FileRef;
 use crate::file::service::{NotDone, Open, OpenLink, Service};
@@ -193,9 +193,7 @@ impl Runtime {
     /// Ends the desktop's chooser over `window` and sends its asker the
     /// answer, `files`.
     pub(super) fn answer_away(&mut self, window: InstanceId, files: Vec<FileRef>) {
-        let Some(By { asker, chain, reply }) = self.choosers.end_away(window) else { return };
-        let command = chain.making(|| reply(files));
-        self.note_answer(Asking::Files { window, folder: None }, asker, &*command);
-        self.send_answer(asker, command, chain);
+        let Some(by) = self.choosers.end_away(window) else { return };
+        self.answer_with(window, by, files, None);
     }
 }

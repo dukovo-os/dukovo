@@ -323,6 +323,8 @@ fn named(acting: Option<&(String, usize)>) -> Option<Who<'_>> {
 pub struct Framed {
     /// The program's window.
     pub window: Window,
+    /// Its number, by which an AI client names it ([`Windows::for_client`]).
+    number: u64,
     /// Where the corner of the frame's box is on the desktop.
     at: Point<i32, Logical>,
     /// Where the parts of the frame are.
@@ -403,14 +405,18 @@ pub struct Framed {
     /// How far each button is lit, and the fade that changes it.
     lit: Lit,
     fade: Option<Fade>,
-    /// Counts the times a window was given the keyboard: the larger,
-    /// the later.
+    /// Counts the times a window was given the keyboard or came up behind
+    /// the one that has it: the larger, the later.
     used: u64,
+    /// Whether it was given the keyboard.
+    had_keys: bool,
     /// The window this one is a dialog of ([`dialogs`]).
     parent: Option<Window>,
     /// Whether its program does not answer ([`crate::answers`]): its title
     /// says so, and its content is dimmed.
     stuck: bool,
+    /// Whether that is because the person paused it.
+    paused: bool,
     /// What the renderer knows the veil over the window's content by,
     /// which veil shows, and its picture if it has one: the hatch of high
     /// contrast, or the dimming of a window whose program does not answer.
@@ -428,6 +434,16 @@ pub struct Framed {
 }
 
 impl Framed {
+    /// Its number, which no other window of the session has.
+    pub fn number(&self) -> u64 {
+        self.number
+    }
+
+    /// Whether its program was asked to draw it over the whole screen.
+    pub fn is_full(&self) -> bool {
+        self.full
+    }
+
     /// Where the corner of the frame's box is on the desktop.
     pub fn at(&self) -> Point<i32, Logical> {
         self.at
@@ -1002,6 +1018,8 @@ fn inside(theme: &Theme, shape: Shape, bar: Bar, frame: Size<i32, Logical>) -> S
 /// The windows.
 #[derive(Debug, Default)]
 pub struct Windows {
+    /// What says in a test whether a process is paused, in the kernel's place.
+    pub stands_still: Option<fn(u64) -> bool>,
     /// What the frames are drawn with, which every turn borrows.
     dress: Rc<Dress>,
     /// Whether what changes on the desktop changes at once, with
@@ -1012,8 +1030,12 @@ pub struct Windows {
     pub space: Space<Window>,
     /// Every window a program has drawn, minimized ones too.
     framed: Vec<Framed>,
+    /// Where on the desktop the keyboard on the screen is, while it shows.
+    keyboard: Option<Rectangle<i32, Logical>>,
     /// How many windows have shown, for the step of the next.
     shown: i32,
+    /// The number of the last one, or 0 for none ([`Windows::next_number`]).
+    numbered: u64,
     /// Counts the times a window was given the keyboard.
     uses: u64,
     /// Each screen's desktops, and where the zones of each meet.
@@ -1030,6 +1052,15 @@ pub struct Windows {
     /// The applications whose windows' contents the person hides in
     /// previews.
     pub hidden: BTreeSet<String>,
+    /// The applications whose windows they keep out of what apps record and
+    /// share.
+    pub kept_out: BTreeSet<String>,
+    /// The window in which the person was typing a password as they were to
+    /// mark a picture for an AI client: none, if they were not.
+    pub with_secret: Option<Window>,
+    /// The windows that an app captures, each with what the renderer knows
+    /// the four sides of the line around it by.
+    pub shared: Vec<(Window, [Id; 4])>,
     /// Which windows share a frame, what the person does with the bar of
     /// tabs of one, and whether such a bar goes from right to left.
     tabs: tabs::sets::Sets<Window>,
@@ -1269,7 +1300,7 @@ impl Windows {
         let client = |window: &Window| Resource::client(&*window.wl_surface()?);
         let Some(its) = client(window) else { return false };
         let used =
-            |framed: &Framed| framed.used > 0 && client(&framed.window).as_ref() == Some(&its);
+            |framed: &Framed| framed.had_keys && client(&framed.window).as_ref() == Some(&its);
         self.framed.iter().any(used)
     }
 
@@ -1288,6 +1319,15 @@ impl Windows {
         };
         self.with_parents(window)
             .any(|window| TitleBar::of(window).hints().private || hidden(window))
+    }
+
+    /// Whether the person keeps `window` out of what apps record and share:
+    /// the windows of its application, or of one that it is a dialog of.
+    pub fn kept_out(&self, window: &Window) -> bool {
+        let its = |window: &Window| {
+            window.toplevel().is_some_and(|toplevel| self.kept_out.contains(&app_of(toplevel)))
+        };
+        !self.kept_out.is_empty() && self.with_parents(window).any(its)
     }
 
     /// Whether `window`, which shows for the first time, takes the
@@ -1372,6 +1412,14 @@ impl Windows {
         }
     }
 
+    /// The zoom of the screen that `framed` is on, whatever the magnifier
+    /// makes of it.
+    pub fn zoom_under(&self, framed: &Framed) -> Zoom {
+        let on = most_of(&self.screens(), Windows::on(framed)).map(|(_, area)| *area);
+        let screen = on.and_then(|area| self.output_of(area));
+        screen.map_or(framed.zoom(), zoom_of)
+    }
+
     /// The zoom each screen's frames are drawn for, and its area of the
     /// desktop. This is asked for with every turn: it copies no name.
     fn zoomed(&self) -> Vec<(Zoom, Rectangle<i32, Logical>)> {
@@ -1380,7 +1428,7 @@ impl Windows {
     }
 
     /// Each screen's name and the zoom its frames are drawn for.
-    fn zooms(&self) -> Vec<(String, Zoom)> {
+    pub fn zooms(&self) -> Vec<(String, Zoom)> {
         self.space.outputs().map(|screen| (screen.name(), self.drawn_for(screen))).collect()
     }
 
@@ -1975,8 +2023,10 @@ impl Windows {
             Some((name, desk)) if name == screen.0 => desk,
             _ => self.desk_for(known, &screen.0),
         };
+        let number = self.next_number();
         self.framed.push(Framed {
             window: window.clone(),
+            number,
             at,
             layout,
             minimized: known
@@ -2012,9 +2062,11 @@ impl Windows {
             lit: Lit::NONE,
             fade: None,
             used: 0,
+            had_keys: false,
             parent,
             veil: Id::new(),
             stuck: false,
+            paused: false,
             veiled: Veil::None,
             veil_picture: None,
             plate: Plate::default(),
@@ -2057,6 +2109,11 @@ impl Windows {
         for orphan in self.orphaned(window, parent.as_ref()) {
             self.committed(&orphan);
         }
+    }
+
+    /// Every window there is, shown or not.
+    pub fn all(&self) -> impl Iterator<Item = &Window> {
+        self.framed.iter().map(|framed| &framed.window)
     }
 
     /// Lets go of the windows whose programs are gone, and has their
@@ -2209,13 +2266,22 @@ impl Windows {
     /// `window` was given the keyboard: it is in front, and the first
     /// of the list.
     pub fn used(&mut self, window: &Window) {
+        if let Some(framed) = self.framed_mut(window) {
+            framed.had_keys = true;
+        }
+        if let Some(program) = window.wl_surface().and_then(|surface| surface.client()) {
+            Peer::of(&program).note_use();
+        }
+        self.comes_up(window);
+    }
+
+    /// `window` is the first of the list, with no use of it by the person:
+    /// the one that they work in is `used` after it.
+    pub fn comes_up(&mut self, window: &Window) {
         self.uses += 1;
         let uses = self.uses;
         if let Some(framed) = self.framed_mut(window) {
             framed.used = uses;
-        }
-        if let Some(program) = window.wl_surface().and_then(|surface| surface.client()) {
-            Peer::of(&program).note_use();
         }
         // A dialog stays in front of its window, which comes forward
         // with a dialog fastened to it.

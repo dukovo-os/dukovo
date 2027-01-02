@@ -76,6 +76,7 @@ pub(crate) use stamp::{KeptStamp, NotReplaced, STAGED, Stamp};
 pub(crate) use system::read_at;
 pub use token::FileToken;
 pub use watch::FileChange;
+pub(crate) use watch::each_notice;
 
 /// Limits how much `read` takes into memory. A larger file is read in parts,
 /// through [`FileRef::open`].
@@ -514,7 +515,17 @@ impl FileRef {
         self.state().seen.map(|seen| seen.identity)
     }
 
-    /// The name to show: the file's own, with no folder before it.
+    /// The name to show, in a title, a tab, a row or a question: the file's
+    /// own, with a small box for each character that turns text around or
+    /// cannot be seen, as [`format::file_name`](crate::format::file_name)
+    /// has it.
+    #[must_use]
+    pub fn shown_name(&self) -> crate::Text {
+        crate::Text::from(crate::format::file_name(&self.name()).into_owned())
+    }
+
+    /// The file's own name as it is, with no folder before it: to work
+    /// with. [`shown_name`](Self::shown_name) is the one to show.
     #[must_use]
     pub fn name(&self) -> String {
         let path = self.path();

@@ -11,3 +11,10 @@ pantry-packets = { $count ->
 }
 stock-food = Food
 stock-packets = Packets
+
+log-title = What was cooked
+log-line = Line { $number }
+log-new-lines = { $count ->
+    [one] 1 new line
+   *[other] { $count } new lines
+}

@@ -21,6 +21,7 @@
 //! When an entry is missing, compare the query with the entry's words and
 //! keywords in the person's language and in English (`Entry::haystack`).
 
+mod asked;
 pub(in crate::host) mod layer;
 
 use std::rc::Rc;
@@ -28,11 +29,11 @@ use std::rc::Rc;
 use dukui_platform::{Key, KeyEvent as PlatformKey, Named, Platform, PointerEvent, PointerKind};
 
 use self::layer::Piece;
-use super::keys::{Own, Reachable, Reached};
+use super::keys::{Own, Reachable, Reached, node_at};
 use super::surfaces::Overlay;
 use super::{Common, WindowHost};
 use crate::command::{AnyCommand, label_message};
-use crate::element::Node;
+use crate::element::{Act, Kind, Node};
 use crate::i18n::Translations;
 use crate::inspector::record::Via;
 use crate::keymap;
@@ -104,9 +105,16 @@ struct Entry {
     /// The controller buttons that reach it.
     gamepad: Vec<&'static str>,
     available: bool,
+    /// Whether it is one of the values that a control offers.
+    is_value: bool,
+    /// Whether it shows only once the person searches: one of so many
+    /// values that they would hide the commands.
+    waits: bool,
     /// Why it cannot run.
     reason: Option<String>,
     group: Group,
+    /// Whether a query of its owner listed it, and no control holds it.
+    asked: bool,
     /// What `reach()` runs; none once it was taken.
     reached: Option<Reached>,
 }
@@ -135,6 +143,8 @@ struct Open {
     visible: Vec<Line>,
     /// The widget that had the focus.
     restore: Option<NodeRef>,
+    /// The queries of choices that have not answered.
+    waiting: Vec<asked::Waiting>,
 }
 
 /// What a window keeps of its palette.
@@ -147,24 +157,28 @@ pub(super) struct Palette {
 }
 
 impl Open {
-    /// Keeps the entries the query matches, the most recently run first in
-    /// the palette, and puts the choice on the first.
+    /// Keeps the entries the query matches and puts the choice on the
+    /// first. In the palette the most recently run come first; of the others
+    /// those whose label begins with the query, then those that have a word
+    /// that does, and of these the commands before the values of controls.
     fn filter(&mut self, recent: &[(&'static str, String)]) {
         let query = self.query.to_lowercase();
         let words: Vec<&str> = query.split_whitespace().collect();
         let entries = &self.entries;
         self.shown = (0..entries.len())
             .filter(|&index| words.iter().all(|word| entries[index].haystack.contains(word)))
+            .filter(|&index| !words.is_empty() || !entries[index].waits)
             .collect();
         if self.mode == Mode::Commands {
             let rank = |index: &usize| {
                 let entry = &entries[*index];
-                recent
+                let ran = recent
                     .iter()
                     .position(|(id, label)| *id == entry.id && *label == entry.label)
-                    .unwrap_or(usize::MAX)
+                    .unwrap_or(usize::MAX);
+                (ran, how_far(&entry.haystack, &query), entry.is_value && !words.is_empty())
             };
-            self.shown.sort_by_key(rank);
+            self.shown.sort_by_cached_key(rank);
         }
         self.chosen = 0;
         self.top = 0;
@@ -209,6 +223,43 @@ impl Open {
     }
 }
 
+/// Where the menus put the command `id`.
+fn group_of(id: &str) -> Group {
+    match Standard::from_id(id) {
+        Some(standard) => Group::Standard(standard.group()),
+        None => Group::App(id.split('.').next().unwrap_or_default().to_owned()),
+    }
+}
+
+/// How far `haystack`, which begins with the label, is from what the person
+/// typed: 0 where it begins with that, 1 where a word in it does, else 2.
+fn how_far(haystack: &str, query: &str) -> u8 {
+    let query = query.trim();
+    let begins = |(at, _): (usize, &str)| {
+        haystack[..at].chars().next_back().is_none_or(|before| !before.is_alphanumeric())
+    };
+    if haystack.starts_with(query) {
+        0
+    } else if haystack.match_indices(query).any(begins) {
+        1
+    } else {
+        2
+    }
+}
+
+/// The most values of one control that the palette lists before the person
+/// searches, and the most it lists at all: a list of thousands is searched
+/// in the control itself, which has a search made for it.
+const FEW_VALUES: usize = 8;
+const MOST_VALUES: usize = 1_000;
+
+/// One of the values that a control offers, as the palette lists it.
+struct Offered {
+    words: Text,
+    /// Whether it shows only once the person searches.
+    waits: bool,
+}
+
 impl WindowHost {
     /// Opens the command palette over the window.
     pub(super) fn open_palette<P: Platform>(&mut self, app: &mut Common<P>) {
@@ -248,7 +299,8 @@ impl WindowHost {
         }
         let Some(view) = self.view.clone() else { return };
         let restore = self.tree.focused_ref();
-        let entries = self.overlay_entries(app, &view, mode);
+        let mut entries = self.overlay_entries(app, &view, mode);
+        let waiting = self.ask_choices(app, &view, mode, &mut entries);
         let mut open = Open {
             mode,
             query: String::new(),
@@ -258,6 +310,7 @@ impl WindowHost {
             top: 0,
             visible: Vec::new(),
             restore,
+            waiting,
         };
         open.filter(&self.palette.recent);
         self.palette.open = Some(open);
@@ -330,6 +383,10 @@ impl WindowHost {
     /// Closes the overlay and gives the focus back to where it was.
     fn close_overlay<P: Platform>(&mut self, app: &mut Common<P>) {
         let Some(open) = self.palette.open.take() else { return };
+        // Nobody would read what their queries answer.
+        for waiting in &open.waiting {
+            app.runtime.give_up_call(&waiting.chain);
+        }
         self.overlay_closed(app, open.restore.as_ref());
     }
 
@@ -457,6 +514,7 @@ impl WindowHost {
         let Some(&index) = open.shown.get(open.chosen) else { return };
         let entry = &mut open.entries[index];
         let (id, label) = (entry.id, entry.label.clone());
+        let asked = entry.asked;
         let reached = entry.reached.take();
         self.palette.recent.retain(|(kept, words)| !(*kept == id && *words == label));
         self.palette.recent.insert(0, (id, label));
@@ -464,7 +522,12 @@ impl WindowHost {
         let (Some(reached), Some(view)) = (reached, self.view.clone()) else { return };
         // The view may have changed while the palette was open: the entry
         // runs as the view offers its command now, or not at all.
-        match self.reached_again(app, &view, &reached) {
+        let now = if asked {
+            self.asked_again(app, &view, reached)
+        } else {
+            self.reached_again(app, &view, &reached)
+        };
+        match now {
             Some(now) => {
                 app.runtime.arrives_by(Via::Palette);
                 self.reach(app, &view, now);
@@ -492,9 +555,9 @@ impl WindowHost {
             _ => false,
         };
         let offered: Vec<Reached> = self
-            .reachable(app, view)
+            .listed_reachable(app, view, Mode::Commands)
             .into_iter()
-            .map(|reachable| reachable.reached)
+            .map(|(reachable, _)| reachable.reached)
             .filter(|now| same(now))
             .collect();
         let here = |now: &&Reached| matches!((was, now), (Reached::Act(then, _), Reached::Act(path, _)) if then == path);
@@ -571,6 +634,80 @@ impl WindowHost {
         }
     }
 
+    /// What a key reaches, and where `mode` is the palette, a command that
+    /// a control holds with a value once for each value the control offers.
+    fn listed_reachable<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        view: &Node,
+        mode: Mode,
+    ) -> Vec<(Reachable, Option<Offered>)> {
+        let mut reachable: Vec<(Reachable, Option<Offered>)> = Vec::new();
+        for entry in self.reachable(app, view) {
+            let values = match (&entry.reached, mode) {
+                (Reached::Act(path, act), Mode::Commands) => node_at(view, path)
+                    .map_or_else(Vec::new, |node| values_of(node, act.command.id())),
+                _ => Vec::new(),
+            };
+            let Reached::Act(path, held) = &entry.reached else {
+                reachable.push((entry, None));
+                continue;
+            };
+            if values.is_empty() || values.len() > MOST_VALUES {
+                reachable.push((entry, None));
+                continue;
+            }
+            let are_many = values.len() > FEW_VALUES;
+            for (act, words) in values {
+                let same = held.command.same(&*act.command);
+                let keys = if same { entry.keys.clone() } else { Vec::new() };
+                let reached = Reached::Act(path.clone(), act);
+                let offered = Offered { words, waits: are_many && !same };
+                reachable.push((Reachable { keys, given: false, reached }, Some(offered)));
+            }
+        }
+        reachable
+    }
+
+    /// What the query is looked for in, lowercase: the label and the
+    /// keywords in the person's language and in English.
+    fn haystack(
+        &self,
+        english: &Translations,
+        command: &dyn AnyCommand,
+        label: &str,
+        english_choice: Option<String>,
+    ) -> String {
+        let env = self.tree.env();
+        let message = label_message(command);
+        let keywords = |translations: &Translations| {
+            command.message().and_then(|text| translations.attribute(&text, "keywords"))
+        };
+        [
+            Some(label.to_owned()),
+            keywords(&env.translations),
+            Some(english.format(&message)),
+            keywords(english),
+            english_choice,
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+        // The marks that keep a value's direction apart are not typed.
+        .replace(['\u{2068}', '\u{2069}'], "")
+    }
+
+    /// Why a command in `state` cannot run, in the person's words.
+    fn reason_of(&self, state: &CommandState) -> Option<String> {
+        (!state.is_available()).then(|| {
+            let why = state.reason().cloned();
+            let why = why.unwrap_or_else(|| Text::message("dukui-palette-unavailable"));
+            self.tree.env().text(&why)
+        })
+    }
+
     /// The commands the overlay lists, from what a key may reach now.
     fn overlay_entries<P: Platform>(
         &mut self,
@@ -581,7 +718,7 @@ impl WindowHost {
         let english = Translations::new(&["en-US"], &app.shared.catalog);
         let mut seen: Vec<Box<dyn AnyCommand>> = Vec::new();
         let mut entries = Vec::new();
-        for Reachable { keys, reached } in self.reachable(app, view) {
+        for (Reachable { keys, reached, .. }, value) in self.listed_reachable(app, view, mode) {
             let own = match &reached {
                 Reached::Own(own) => Some(*own),
                 Reached::Standard(..) | Reached::Act(..) | Reached::Keyed(..) => None,
@@ -595,6 +732,10 @@ impl WindowHost {
                 (Reached::Own(_), None) => continue,
             };
             if command.attributes().internal || command.message().is_none() {
+                continue;
+            }
+            // What is typed in its field is sent from there alone.
+            if mode == Mode::Commands && command.attributes().secret {
                 continue;
             }
             if seen.iter().any(|kept| kept.same(command)) {
@@ -626,7 +767,8 @@ impl WindowHost {
             let env = self.tree.env();
             // One choice of a command reads with that choice, or the
             // entries for its other choices would read the same.
-            let choice = command.choice();
+            let (is_value, waits) = (value.is_some(), value.as_ref().is_some_and(|v| v.waits));
+            let choice = value.map(|value| value.words).or_else(|| command.choice());
             let label = step.unwrap_or_else(|| match &choice {
                 Some(choice) => {
                     let name = env
@@ -639,32 +781,10 @@ impl WindowHost {
                 }
                 None => env.label(command),
             });
-            let message = label_message(command);
-            let keywords = |translations: &Translations| {
-                command.message().and_then(|text| translations.attribute(&text, "keywords"))
-            };
-            let haystack = [
-                Some(label.clone()),
-                keywords(&env.translations),
-                Some(english.format(&message)),
-                keywords(&english),
-                choice.as_ref().map(|choice| english.format(choice)),
-            ]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_lowercase();
-            let reason = if state.is_available() {
-                None
-            } else {
-                let why = state.reason().cloned();
-                Some(env.text(&why.unwrap_or_else(|| Text::message("dukui-palette-unavailable"))))
-            };
-            let group = match Standard::from_id(command.id()) {
-                Some(standard) => Group::Standard(standard.group()),
-                None => Group::App(command.id().split('.').next().unwrap_or_default().to_owned()),
-            };
+            let english_choice = choice.as_ref().map(|choice| english.format(choice));
+            let haystack = self.haystack(&english, command, &label, english_choice);
+            let reason = self.reason_of(&state);
+            let group = group_of(command.id());
             entries.push(Entry {
                 id: command.id(),
                 label,
@@ -672,8 +792,11 @@ impl WindowHost {
                 keys,
                 gamepad,
                 available: state.is_available(),
+                is_value,
+                waits,
                 reason,
                 group,
+                asked: false,
                 reached: Some(reached),
             });
         }
@@ -699,4 +822,23 @@ impl WindowHost {
 }
 
 #[cfg(all(test, feature = "testing"))]
+mod asked_tests;
+#[cfg(all(test, feature = "testing"))]
 mod tests;
+/// The values the element `node` offers for the command `id`: its own, or
+/// else those of the controls it is made of, as a row of radio buttons is.
+fn values_of(node: &Node, id: &str) -> Vec<(Act, Text)> {
+    let kind = match &node.kind {
+        Kind::Widget(kind) => kind,
+        Kind::Empty | Kind::Part(_) => return Vec::new(),
+    };
+    if kind.command().is_some_and(|act| act.command.id() != id) {
+        return Vec::new();
+    }
+    let mut values = kind.values();
+    if values.is_empty() && kind.command().is_some() {
+        values = node.children.iter().flat_map(|child| values_of(child, id)).collect();
+    }
+    values.retain(|(act, _)| act.command.id() == id);
+    values
+}

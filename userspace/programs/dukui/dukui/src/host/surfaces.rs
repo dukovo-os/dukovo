@@ -55,8 +55,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dukui_platform::{
-    Area, Claim, Edge, Event as PlatformEvent, FrameTiming, Placement, Platform, PointerEvent,
-    PointerKind, Role, Size as Points, WindowId, WindowOptions, WindowState,
+    Area, Around, Claim, Edge, Event as PlatformEvent, FrameTiming, Placement, Platform,
+    PointerEvent, PointerKind, Role, Size as Points, WindowId, WindowOptions, WindowState,
 };
 
 use super::palette::layer;
@@ -64,10 +64,12 @@ use super::title_bar::TITLE;
 use super::windows::nanos;
 use super::{Common, Drawn, WindowHost};
 use crate::access;
+use crate::access::Politeness;
 use crate::context;
 use crate::controls::menu;
+use crate::controls::own::OwnCommand;
 use crate::dialog::{open_of, shows_dialog};
-use crate::element::{Element, ElementKind, IntoElement, Kind, Node};
+use crate::element::{Act, Element, ElementKind, IntoElement, Kind, Node};
 use crate::holders::Holders;
 use crate::ids::InstanceId;
 #[cfg(feature = "testing")]
@@ -82,6 +84,7 @@ use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx,
     PopupEvent, Surface, SurfaceKind, UpdateCx,
 };
+use crate::window_tree::floating::shadow_room;
 use crate::window_tree::{Damaged, Declared, NodeRef, WindowTree, popover_surface};
 
 /// The index of the first surface layer among the root stack's children:
@@ -389,7 +392,7 @@ impl Surfaces {
     }
 
     /// The path of the widget whose menu is open: a submenu is its menu's.
-    fn menu_owner(&self) -> Option<&[usize]> {
+    pub(super) fn menu_owner(&self) -> Option<&[usize]> {
         let (_, menu) = self.open().find(|(_, layer)| layer.is_menu())?;
         Some(&menu.owner)
     }
@@ -692,6 +695,12 @@ impl WindowHost {
                 self.close_layer(app, index, layer);
             }
         }
+        for layer in &opening {
+            if let Some(said) = self.tree.hint_announcement(&layer.owner) {
+                let words = self.tree.env().text(&said);
+                self.tree.say(words, Politeness::Polite);
+            }
+        }
         // New ones open after every open one, in the order they opened.
         self.trim_layers();
         self.surfaces.layers.extend(opening.into_iter().map(Some));
@@ -747,6 +756,7 @@ impl WindowHost {
                         offset: (rounded(offset.0 * text_size), rounded(offset.1 * text_size)),
                         flip: true,
                         slide: true,
+                        around: shadow_room(self.tree.env().tokens_in(layer.scheme), text_size),
                     };
                     let opener = self.panel.filter(|_| parent_window == self.id).and_then(|bar| {
                         Some((bar, area_of(self.tree.place_of(&layer.owner)?, text_size)))
@@ -1428,6 +1438,41 @@ impl WindowHost {
         self.lay_out(app);
     }
 
+    /// Hands `act`, which the element at `path` on a control's own popup
+    /// sent, to that control (`controls::own`), and sends what the control
+    /// has for the app. The popup shows what the control holds after it from
+    /// here on: a field on it that was shown its old text for one frame
+    /// would move its caret back. What is sent from the window itself, as by
+    /// a drop on a control, is for the widget at `path`.
+    pub(super) fn tell_shower<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        path: &[usize],
+        act: &Act,
+    ) {
+        let event = Event::Own(OwnCommand::new(Rc::clone(&act.command)));
+        let index = path.first().and_then(|root| root.checked_sub(FIRST));
+        let Some(index) = index else {
+            let dispatched = self.tree.deliver(&[path.to_vec()], &event);
+            self.send(app, &dispatched.sent);
+            self.carry_out_effects(app);
+            return;
+        };
+        let Some(layer) = self.surfaces.get(index) else { return };
+        let (owner, id) = (layer.owner.clone(), layer.id);
+        let dispatched = self.tree.deliver(std::slice::from_ref(&owner), &event);
+        let shown = self.tree.node(&owner).and_then(|node| node.state.as_ref()?.surface());
+        if let Some(Surface { content, version, kind }) = shown
+            && let Some(layer) = self.surfaces.get_mut(index).filter(|layer| layer.id == id)
+            && layer.version != version
+        {
+            (layer.content, layer.version, layer.kind) = (content, version, kind);
+            self.restack(app);
+        }
+        self.send(app, &dispatched.sent);
+        self.carry_out_effects(app);
+    }
+
     /// The surfaces the host shows itself: the palette's or the emoji
     /// picker's, then the tip or the details of an element.
     fn host_declared(&mut self) -> Vec<Declared> {
@@ -1800,13 +1845,14 @@ impl WindowHost {
         if self.layer_place(index).is_none() {
             return false;
         }
-        let pixels = size.pixels(self.scale);
+        let content = [FIRST + index, 0];
+        let Some((place, around)) = self.with_room(index) else { return false };
+        let pixels = around.of(size).pixels(self.scale);
         let side = |pixels: u32| u16::try_from(pixels).ok().filter(|side| *side > 0);
         let (Some(width), Some(height)) = (side(pixels.width), side(pixels.height)) else {
             return false;
         };
-        let content = [FIRST + index, 0];
-        let Some(scene) = self.tree.paint_surface(&content) else { return false };
+        let Some(scene) = self.tree.paint_surface(&content, place) else { return false };
         let Some(layer) = self.surfaces.get_mut(index) else { return false };
         let scene = Arc::new(scene);
         let drawn = Drawn { size: (width, height), scene: Arc::clone(&scene) };
@@ -1825,16 +1871,33 @@ impl WindowHost {
         true
     }
 
+    /// Where the content of layer `index` is in the window, in logical
+    /// pixels, with the room its shadow falls in, and that room in points: as
+    /// its popup was last placed, or none for a dialog, whose frame the window
+    /// server draws.
+    fn with_room(&self, index: usize) -> Option<(Rect, Around)> {
+        let place = self.tree.place_of(&[FIRST + index, 0])?;
+        let asked = self.surfaces.get(index)?.asked;
+        let around = asked.map_or_default(|asked| asked.around);
+        let logical = |points: u32| f64::from(points) / self.tree.env().text_size;
+        let (left, top) = (logical(around.left), logical(around.top));
+        let corner = Point::new(place.left() - left, place.top() - top);
+        let width = left + place.width() + logical(around.right);
+        let height = top + place.height() + logical(around.bottom);
+        Some((Rect::new(corner, Size::new(width, height)), around))
+    }
+
     /// The scenes of the open surfaces, each with where it is in the
-    /// window in logical pixels, a dialog at the window's own corner.
+    /// window in logical pixels, the room for its shadow included, a dialog
+    /// at the window's own corner.
     #[cfg(feature = "testing")]
     pub(crate) fn surface_scenes(&self) -> Vec<(dukui_render::scene::Scene, Rect)> {
         self.surfaces
             .open()
             .filter_map(|(index, layer)| {
-                let place = self.tree.place_of(&[FIRST + index, 0])?;
+                let (place, _) = self.with_room(index)?;
                 layer.window?;
-                Some((self.tree.paint_surface(&[FIRST + index, 0])?, place))
+                Some((self.tree.paint_surface(&[FIRST + index, 0], place)?, place))
             })
             .collect()
     }
@@ -1847,10 +1910,10 @@ impl WindowHost {
         let open = self.surfaces.open().map(|(index, _)| index);
         open.filter_map(|index| {
             let root = [FIRST + index, 0];
-            let place = self.tree.place_of(&root)?;
+            let (place, _) = self.with_room(index)?;
             self.surfaces.get(index)?.window?;
-            let place = Rect::new(place.origin + self.hangs(&root), place.size);
-            Some((self.tree.paint_surface(&root)?, place))
+            let hung = Rect::new(place.origin + self.hangs(&root), place.size);
+            Some((self.tree.paint_surface(&root, place)?, hung))
         })
         .collect()
     }
@@ -2115,6 +2178,7 @@ mod aim_tests {
             offset: (0, 0),
             flip: true,
             slide: true,
+            around: Around::default(),
         }
     }
 

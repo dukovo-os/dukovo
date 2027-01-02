@@ -35,10 +35,11 @@ restart = "always"
 # Twice the default CPU weight, as consoled's, keeps typing in the
 # password field quick while services are busy.
 cpu_weight = 200
-# Its own frames, a 4K screen's 32 MiB and the magnifier's, and one
-# decoding child of 192 MiB at most (ADR 1127), which its domain is
-# charged for.
-memory = "256M"
+# Its own frames, a 4K screen's 32 MiB and the magnifier's, one decoding
+# child of 192 MiB at most (ADR 1127), which its domain is charged for,
+# and the fonts of bundles that names and prompts need, 96 MiB at most
+# (ADR 1313).
+memory = "352M"
 
 # What it holds beyond what every service reads (service.toml(5)).
 [permissions]
@@ -60,8 +61,14 @@ files.read-write = [
 # whose a session is; the sockets of inputd, consoled and authd, and
 # Spark's for the machine's sleep, which it only connects to; what tune(8)
 # says of the profile in use (ADR 1185); and the accounts' pictures
-# (ADR 1127). The resources hold the fonts and themes it draws with.
+# (ADR 1127). The resources hold the fonts and themes it draws with, and
+# /applications the fonts of installed bundles: a person's name may be in
+# a script that the image has no letters of (ADR 1313). The links in
+# /applications/.fonts lead into the bundles' own folders, so it is the
+# whole, which everyone on the computer can read. Spark makes the folder,
+# so it is there before any bundle is.
 files.read = [
+    "/applications",
     "/devices/input/control",
     "/processes",
     "/system/live/inputd",

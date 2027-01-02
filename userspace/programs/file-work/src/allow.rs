@@ -234,6 +234,16 @@ pub enum Refused {
     Canceled,
     /// The person is no administrator.
     NotAdministrator,
+    /// The program is none that may ask for such a plan
+    /// ([`administrator`](crate::administrator)). docd never hears it.
+    NotAllowed,
+    /// The person did nothing in the program's window a moment ago that the
+    /// question could come of, or nothing since the last. docd never hears it.
+    NoPress,
+    /// An AI client called for it, and no yes of the person's would stand for
+    /// that: nobody shows them the trusted prompt, or the program that says so
+    /// was started by another. docd never hears it.
+    PersonOnly,
     /// The program that asked was started from no screen of the person's, as
     /// over SSH, or has ended: there is nowhere to ask.
     NoScreen,

@@ -52,6 +52,8 @@ struct Diary {
     files: Vec<FileRef>,
     links: Vec<Url>,
     photo: Option<FileRef>,
+    /// The `https` address of the writer's face, where the diary has one.
+    face: Option<String>,
     problem: Option<FileError>,
 }
 
@@ -69,6 +71,8 @@ enum DiaryCommand {
     Note,
     #[command(internal)]
     Noted(Result<(), FileError>),
+    /// Shows the first page in the folder it is in.
+    Show,
 }
 
 impl Component for Diary {
@@ -81,11 +85,20 @@ impl Component for Diary {
         let photo =
             self.photo.as_ref().map(|file| image(ImageSource::file(file), t!("diary-photo")));
         // ANCHOR_END: image
+        // ANCHOR: web
+        let face =
+            self.face.as_deref().map(|address| image(ImageSource::url(address), Text::data("Ada")));
+        // ANCHOR_END: web
         col![
-            row![button(DiaryCommand::Open), button(DiaryCommand::Note)],
+            row![
+                button(DiaryCommand::Open),
+                button(DiaryCommand::Note),
+                button(DiaryCommand::Show),
+            ],
             col(pages),
             col(links),
             photo,
+            face,
             self.problem_bar(),
         ]
         .padding(Space::Margin)
@@ -102,6 +115,13 @@ impl Component for Diary {
                     cx.spawn(add_line(page, "Arrived.".into()), DiaryCommand::Noted);
                 }
             }
+            // ANCHOR: show
+            DiaryCommand::Show => {
+                if let Some(page) = self.files.first() {
+                    cx.show_in_folder(page);
+                }
+            }
+            // ANCHOR_END: show
             DiaryCommand::Noted(result) => self.problem = result.err(),
         }
     }
@@ -142,7 +162,7 @@ fn two_pages() -> Diary {
 
 #[dukui::preview]
 fn chooser_picture() -> App {
-    crate::shown(two_pages, 300.0, 140.0)
+    crate::shown(two_pages, 360.0, 140.0)
 }
 
 // ANCHOR: test
@@ -158,6 +178,13 @@ fn a_chosen_page_gets_a_line() {
     assert_eq!(std::fs::read_to_string(page.path()).unwrap(), "Day one.\nArrived.\n");
 }
 // ANCHOR_END: test
+
+#[test]
+fn a_page_is_shown_in_its_folder() {
+    let mut app = TestApp::showing(two_pages());
+    app.click(Role::Button, "Show in folder");
+    assert_eq!(app.shown_in_folders(), [FileRef::at("/trips/oslo.md")]);
+}
 
 #[test]
 fn a_folder_s_pictures_and_a_kept_file_are_found() {

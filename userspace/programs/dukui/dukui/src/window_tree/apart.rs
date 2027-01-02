@@ -142,12 +142,38 @@ fn gather(env: &Env, node: &Retained, height: f64, whole: &mut Vec<Range<f64>>) 
         return;
     }
     let placed: Vec<&Retained> = node.children.iter().filter(|child| child.laid.placed).collect();
-    if fits && (placed.is_empty() || side_by_side(&placed)) {
+    // A text to read is blocks one under the other, and a chart, whose parts
+    // are its values, stays whole where it can.
+    let is_text = written.role() == Some(Role::Document);
+    if is_text || (!fits && placed.is_empty()) {
+        gather_parts(written.part_nodes(), height, whole);
+    } else if fits && (placed.is_empty() || side_by_side(&placed)) {
         whole.push(place);
         return;
     }
     for child in placed {
         gather(env, child, height, whole);
+    }
+}
+
+/// Adds the stretches of what a widget draws itself that stay whole on pages
+/// of `height`, by the parts that it tells a screen reader of.
+fn gather_parts(parts: &[access::PartNode], height: f64, whole: &mut Vec<Range<f64>>) {
+    for part in parts {
+        let place = part.rect.top()..part.rect.bottom();
+        let (lines, inner) = (part.node.text_runs(), part.node.part_nodes());
+        if part.node.heading_level().is_some() {
+            whole.push(place.start..(place.end + AFTER_HEADING).min(place.start + height));
+        } else if part.node.role() == Some(Role::Row) || (lines.is_empty() && inner.is_empty()) {
+            whole.push(place);
+        } else {
+            gather_lines(lines, whole);
+            gather_parts(inner, height, whole);
+            // The name or the edge above its first line stays with that.
+            let first = lines.first().map(|line| line.rect.bottom());
+            let first = first.or_else(|| Some(inner.first()?.rect.bottom()));
+            whole.extend(first.map(|bottom| place.start..bottom));
+        }
     }
 }
 
@@ -224,6 +250,10 @@ fn tag(env: &Env, node: &Retained) -> Option<Tag> {
     let mut written = written(env, node);
     if let Some(level) = written.heading_level() {
         return Some(Tag::Heading(level));
+    }
+    // A text to read says of each of its blocks what it is.
+    if written.role() == Some(Role::Document) {
+        return None;
     }
     let parts = written.take_part_nodes();
     if !parts.is_empty() {

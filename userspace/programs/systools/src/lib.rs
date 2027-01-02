@@ -244,7 +244,6 @@ mod power_usage;
 mod priority;
 mod private_access;
 mod probe;
-mod proc;
 mod prompt;
 mod ps;
 mod quota;
@@ -330,6 +329,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use args::Args;
+use processes as proc;
 use util::Fail;
 
 /// A tool: it takes its arguments and returns its exit status.

@@ -389,6 +389,7 @@ version = "1.0.0-alpha.2"
 dependencies = [
  "blake2",
  "ed25519-compact",
+ "font-index",
  "libc",
  "manifest",
  "miniz_oxide 0.9.1",
@@ -747,6 +748,7 @@ dependencies = [
 name = "launchers"
 version = "1.0.0-alpha.2"
 dependencies = [
+ "libc",
  "manifest",
  "serde_json",
  "settings-file",
@@ -1901,6 +1903,7 @@ version = "1.0.0-alpha.2"
 dependencies = [
  "cosmic-text",
  "dukui-tokens",
+ "font-index",
  "radix-fbcon",
  "serde",
  "toml",

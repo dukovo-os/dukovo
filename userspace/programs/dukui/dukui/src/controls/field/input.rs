@@ -30,7 +30,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use dukui_render::color::Color;
 use dukui_render::geometry::{Point, Rect, Size, Vector};
 use dukui_text::edit::{
     Block, Changes, Editing, Intent, Layouts, Selection, ShownAs, Source, Splice, Stacked, Unit,
@@ -43,7 +42,7 @@ use super::frame::free_before;
 use crate::keep::{ScrollPlace, TextPlace};
 use crate::widget::{Content, LayoutCx, TextInputState};
 
-pub(super) use draw::{Dress, Plain};
+pub(super) use draw::{Dress, Plain, cover};
 
 /// How long after a press a second one on the same place is a double
 /// click, in the microseconds of a pointer event's time.
@@ -114,7 +113,7 @@ thread_local! {
 
 /// A run of presses on one place: a click, a double click, a triple click.
 #[derive(Clone, Copy, Debug, Default)]
-struct Clicks {
+pub(crate) struct Clicks {
     at: Point,
     time: u64,
     count: u8,
@@ -122,7 +121,7 @@ struct Clicks {
 
 impl Clicks {
     /// Counts the press at `at` at `time`: 1, 2 or 3, and then 1 again.
-    fn press(&mut self, at: Point, time: u64) -> u8 {
+    pub(crate) fn press(&mut self, at: Point, time: u64) -> u8 {
         let near = (at.x - self.at.x).abs() <= MULTI_CLICK_REACH
             && (at.y - self.at.y).abs() <= MULTI_CLICK_REACH;
         let soon = time.saturating_sub(self.time) <= MULTI_CLICK;
@@ -154,6 +153,9 @@ type Words = Vec<(Arc<Laid>, Rc<[usize]>)>;
 
 /// The editing core and the layouts of one text control.
 pub(super) struct Input {
+    /// Whether its text reads from the left in every region, as a card's
+    /// number or an address does.
+    pub(super) left_to_right: bool,
     pub(super) editing: Editing,
     layouts: Stacked,
     /// How many columns there are from one tab stop to the next, for code,
@@ -211,6 +213,7 @@ impl Input {
     /// An input for text in `style`, laid out once `lay_out` is called.
     pub(super) fn new(shaper: dukui_text::Shaper, style: TextStyle, scale: f64) -> Input {
         Input {
+            left_to_right: false,
             editing: Editing::default(),
             layouts: Stacked::new(shaper, style, Options::default(), None, scale),
             code: None,
@@ -250,8 +253,8 @@ impl Input {
 
     /// The options the text is laid out in.
     fn options(&self, cx: &LayoutCx<'_>) -> Options {
-        let direction =
-            if self.code.is_some() { Direction::LeftToRight } else { cx.inherited.direction };
+        let from_left = self.code.is_some() || self.left_to_right;
+        let direction = if from_left { Direction::LeftToRight } else { cx.inherited.direction };
         Options { tab_stops: self.code, ..text_options(cx.env(), direction, &Options::default()) }
     }
 
@@ -304,7 +307,10 @@ impl Input {
         align: TextAlign,
     ) {
         let options = self.options(cx);
-        let free_before = if wrap { 0.0 } else { free_before(align, options.direction) };
+        // A line lies where the window's language starts, also one that is
+        // itself read from the left. Code starts at the left everywhere.
+        let from = if self.code.is_some() { options.direction } else { cx.inherited.direction };
+        let free_before = if wrap { 0.0 } else { free_before(align, from) };
         let reformatted =
             self.layouts.set_format(options, wrap.then_some(view.width()), cx.scale());
         let moved = reformatted || view != self.view || free_before != self.free_before;
@@ -701,20 +707,4 @@ pub(super) fn on_one_line(text: &str) -> Cow<'_, str> {
         one.push(if is_break(character) { ' ' } else { character });
     }
     Cow::Owned(one)
-}
-
-/// `parts`, which are in order, with the part `range` of the text in `color`
-/// whatever they have there.
-pub(super) fn with_part(
-    parts: Vec<(Range<usize>, Color)>,
-    range: Range<usize>,
-    color: Color,
-) -> Vec<(Range<usize>, Color)> {
-    if range.is_empty() {
-        return parts;
-    }
-    let before = parts.iter().map(|(part, color)| (part.start..part.end.min(range.start), *color));
-    let after = parts.iter().map(|(part, color)| (part.start.max(range.end)..part.end, *color));
-    let all = before.chain([(range.clone(), color)]).chain(after);
-    all.filter(|(part, _)| !part.is_empty()).collect()
 }

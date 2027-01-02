@@ -34,6 +34,10 @@ pub const SYSTEM: &str = "/system/settings/windowd.json";
 /// The person's own, below their home folder.
 pub const PERSONAL: &str = ".config/windowd.json";
 
+/// The folder that pictures of the screen are saved in unless the person sets
+/// another (`picture_folder`).
+pub const PICTURE_FOLDER: &str = "~/pictures/screenshots";
+
 /// The color filter that Settings lists first, which the switch of the color
 /// filters turns on where none was chosen.
 pub const FIRST_FILTER: &str = "red-green";
@@ -66,6 +70,9 @@ pub enum Takes {
     /// A time of the day, "HH:MM" on the 24-hour clock, with this one as
     /// built.
     Time(&'static str),
+    /// The full path of a folder, as [`names_a_folder`] has it, with this one
+    /// as built.
+    Folder(&'static str),
     /// Something else, which the window server alone checks. As built the
     /// key is not in the file.
     Else,
@@ -80,7 +87,7 @@ impl Takes {
             Takes::Whole { built, .. } => json!(built),
             Takes::Number { built, .. } => json!(built),
             Takes::Word(words) => json!(words.first()),
-            Takes::Time(built) => json!(built),
+            Takes::Time(built) | Takes::Folder(built) => json!(built),
             Takes::Else => Value::Null,
         }
     }
@@ -98,9 +105,19 @@ impl Takes {
             }
             Takes::Word(words) => value.as_str().is_some_and(|it| words.contains(&it)),
             Takes::Time(_) => value.as_str().and_then(minute_of_day).is_some(),
+            Takes::Folder(_) => value.as_str().is_some_and(names_a_folder),
             Takes::Else => true,
         }
     }
+}
+
+/// Whether `folder` names a folder in full: from the top, or from the
+/// person's home folder with `~/`. It is no longer than a path may be, and
+/// what is said of it holds no control character.
+#[must_use]
+pub fn names_a_folder(folder: &str) -> bool {
+    let whole = folder.starts_with('/') || folder.starts_with("~/");
+    whole && folder.len() < libc::PATH_MAX as usize && !folder.contains(char::is_control)
 }
 
 const fn whole(built: u32, range: (u32, u32), step: u32) -> Takes {
@@ -129,6 +146,7 @@ pub const KEYS: &[(&str, Takes)] = &[
     ("windows.desktops_together", Takes::Flag(false)),
     ("windows.keep_desktops", Takes::Flag(true)),
     ("previews.hidden", Takes::Else),
+    ("capture.kept_out", Takes::Else),
     ("look.name", Takes::Else),
     ("look.theme", Takes::Word(&["dark", "light", "high-contrast", BY_TIME])),
     ("look.light_from", Takes::Time("07:00")),
@@ -139,6 +157,8 @@ pub const KEYS: &[(&str, Takes)] = &[
     ("look.size", Takes::Word(&["normal", "larger", "largest"])),
     ("look.motion", Takes::Word(&["full", "reduced"])),
     ("look.transparency", Takes::Word(&["full", "reduced"])),
+    ("look.time", Takes::Word(&["usual", "longer"])),
+    ("look.cursor", Takes::Word(&["visual", "logical"])),
     ("look.style", Takes::Word(&["horizon", "zenith", "quadrant", "meridian"])),
     ("locale.languages", Takes::Else),
     ("locale.formats", Takes::Else),
@@ -179,6 +199,7 @@ pub const KEYS: &[(&str, Takes)] = &[
     ("keyboard.mouse_keys_ramp_ms", whole(1500, (0, 5000), 100)),
     ("keys.changed", Takes::Else),
     ("keys.own", Takes::Else),
+    ("keys.apps", Takes::Else),
     (
         "notifications.position",
         Takes::Word(&["top-right", "top-left", "bottom-right", "bottom-left"]),
@@ -214,8 +235,11 @@ pub const KEYS: &[(&str, Takes)] = &[
     ("session.lock_after", whole(300, (0, 86400), 60)),
     ("session.lock_on_lid", Takes::Flag(true)),
     ("session.shell", Takes::Flag(true)),
-    ("picture_folder", Takes::Else),
+    ("picture_folder", Takes::Folder(PICTURE_FOLDER)),
     ("picture_pointer", Takes::Flag(false)),
+    ("picture_shadow", Takes::Flag(false)),
+    ("picture_stays", Takes::Flag(false)),
+    ("picture_as_last", Takes::Flag(false)),
     ("global_shortcuts", Takes::Else),
     (AT_SIGN_IN, Takes::Else),
 ];
@@ -343,6 +367,7 @@ impl Windows {
                 let is_laid = match *name {
                     "keys.changed" => self.keys.lay_changed(reading, name, value),
                     "keys.own" => self.keys.lay_own(reading, name, value),
+                    "keys.apps" => self.keys.lay_apps(reading, name, value),
                     _ => true,
                 };
                 if !is_laid {

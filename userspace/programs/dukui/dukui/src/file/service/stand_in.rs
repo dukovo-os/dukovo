@@ -54,6 +54,8 @@ struct Known {
     asked: Vec<apps::Ask>,
     /// The files of each ticket, and whether they may be changed.
     tickets: HashMap<String, (Vec<PathBuf>, bool)>,
+    /// Who sent each link, by its number.
+    senders: HashMap<String, apps::Sender>,
     /// How many tickets and files it gave.
     given: usize,
     /// Where apps find the person's files, and where those are.
@@ -358,6 +360,18 @@ impl Shared {
                 let none = Answer::Refused(Refused::Failed(Why::Missing));
                 (if is_there { Answer::Ok } else { none }, vec![])
             }
+            // docd knows an app's files by what is in its hands.
+            apps::Ask::Show { file, .. } if Path::new(&file).starts_with(&self.documents) => {
+                (Answer::Ok, vec![])
+            }
+            apps::Ask::Show { .. } => (Answer::Refused(Refused::NotYours), vec![]),
+            apps::Ask::Link { link, .. } if link.starts_with("mailto:") => (Answer::Ok, vec![]),
+            apps::Ask::Link { .. } => (Answer::Refused(Refused::NoApp), vec![]),
+            apps::Ask::SentBy { sent } => match self.known().senders.remove(&sent) {
+                Some(sender) => (Answer::SentBy(sender), vec![]),
+                None => (Answer::Refused(Refused::NoTicket), vec![]),
+            },
+            apps::Ask::Page { .. } => (Answer::Ok, vec![]),
             apps::Ask::Write { file, .. } => (self.written(beside, Some(&file))?, vec![]),
             apps::Ask::Unwrite { .. } => (self.written(beside, None)?, vec![]),
             apps::Ask::Check(_) => {

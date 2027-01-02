@@ -661,7 +661,7 @@ mod tests {
         fake.put("status", "io-error");
         let error = machine.send(&here, "to").unwrap_err();
         assert!(error.message.contains("this computer's disk is full"), "{error}");
-        assert!(error.hint.unwrap().contains("gives back 7 kB"));
+        assert!(error.hint.unwrap().contains("gives back 7 KB"));
         drop(machine);
         snapshot::stop(&files).unwrap();
     }

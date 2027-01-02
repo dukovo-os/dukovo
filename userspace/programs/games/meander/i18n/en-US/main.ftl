@@ -411,6 +411,7 @@ days-choose = Day
 days-play = Play
 
 settings-show = Page
+statistics-results = Results
 statistics-show = Page
 statistics-speed = Speed
 statistics-edges = Edges

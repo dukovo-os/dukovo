@@ -371,7 +371,10 @@ fn an_app_that_is_not_recorded_has_no_line_of_time() {
     assert_eq!(app.find(Role::Table, "Commands").items()[1..], ["Buy", "Add"]);
     app.click(Role::Button, "Clear");
     look(&mut app);
-    let _ = app.find_containing(Role::Label, "No command has run");
+    // Not only by its words: the tip of "Clear", on which the pointer rests,
+    // says the same.
+    let mut table = app.within(Role::Table, "Commands");
+    let _ = table.find_containing(Role::Label, "No command has run");
 }
 
 #[test]

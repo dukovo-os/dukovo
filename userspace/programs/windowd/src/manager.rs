@@ -50,6 +50,8 @@ use smithay::utils::Rectangle;
 
 use tabs::TabHold;
 
+use crate::capture::sign::stops_what;
+use crate::consent::ForAll;
 use crate::drives::HeldBy;
 use crate::hints::Hints;
 use crate::keys::Ask;
@@ -57,6 +59,7 @@ use crate::offers::Offers;
 use crate::panel::{Panel, Row};
 use crate::picker::{Picker, Pressed, arrow_of};
 use crate::pointer::{self, Shape};
+use crate::scene::leave_out::Thing;
 use crate::scene::{Over, Preview, Shade};
 use crate::session_protocol::Listed;
 use crate::settings::Settings;
@@ -178,12 +181,15 @@ enum Hold {
     /// The sign-out sheet shows: `choices` is what each row does
     /// ([`crate::sign_out`]).
     SignOut { panel: Panel, choices: Vec<Option<Choice>> },
-    /// The list of what AI clients do now shows ([`crate::consent`]), over
-    /// the mark at `mark` if that shows: the row `log` opens the log, and
-    /// `drag` scrolls it while the button is down on it.
+    /// The list of what AI clients do now and what apps capture shows
+    /// ([`crate::consent`]), over the mark at `mark` if that shows: each of
+    /// `does` does that for all clients, each of `stops` stops what the app
+    /// of that ID captures, and `drag` scrolls it while the button is down on
+    /// it.
     Clients {
         panel: Panel,
-        log: Option<usize>,
+        does: Vec<(usize, ForAll)>,
+        stops: Vec<(usize, String)>,
         mark: Option<Rectangle<i32, Logical>>,
         drag: Option<Drag>,
     },
@@ -463,6 +469,14 @@ impl Manager {
             _ => None,
         };
         over.into_iter().collect()
+    }
+
+    /// What those are to a picture.
+    pub fn overs_are(&self) -> Thing {
+        match &self.hold {
+            Hold::Clients { .. } => Thing::Sign,
+            _ => Thing::Box,
+        }
     }
 
     /// The name of the screen that those are cut to, if they are to one.
@@ -783,11 +797,11 @@ impl Manager {
         self.stuck_answered(shell);
         // The list of AI clients follows what they do.
         if let Hold::Clients { panel, mark, drag, .. } = &self.hold {
-            let (rows, log) = shell.consents.listed();
+            let (rows, does, stops) = goes_on(shell);
             if !panel.is_of(&rows) {
                 let (mark, at, drag) = (*mark, panel.area().loc.to_f64(), *drag);
                 let (first, chosen) = (panel.first(), panel.chosen().is_some());
-                self.show_clients(shell, (rows, log), mark, at);
+                self.show_clients(shell, (rows, does, stops), mark, at);
                 self.put_back(shell, first, chosen, drag);
             }
         }
@@ -808,7 +822,7 @@ impl Manager {
         match self.hold {
             Hold::Clients { .. } => self.let_go(shell),
             Hold::None => {
-                let listed = shell.consents.listed();
+                let listed = goes_on(shell);
                 self.show_clients(shell, listed, mark, at);
             }
             _ => {}
@@ -818,7 +832,7 @@ impl Manager {
     fn show_clients(
         &mut self,
         shell: &mut Shell,
-        (rows, log): (Vec<Row>, Option<usize>),
+        (rows, does, stops): GoesOn,
         mark: Option<Rectangle<i32, Logical>>,
         at: Point<f64, Logical>,
     ) {
@@ -834,10 +848,10 @@ impl Manager {
         // It opens at its first row, with the log's row chosen if that
         // shows.
         let mut panel = panel;
-        if let Some(log) = log {
+        if let Some(log) = log_of(&does) {
             panel.choose_shown(dress, log);
         }
-        self.hold = Hold::Clients { panel, log, mark, drag: None };
+        self.hold = Hold::Clients { panel, does, stops, mark, drag: None };
         shell.changed.windows = true;
     }
 
@@ -846,11 +860,11 @@ impl Manager {
     /// and `drag` going on.
     fn put_back(&mut self, shell: &Shell, first: usize, chosen: bool, held: Option<Drag>) {
         let dress = shell.windows.dress();
-        let Hold::Clients { panel, log, drag, .. } = &mut self.hold else { return };
+        let Hold::Clients { panel, does, drag, .. } = &mut self.hold else { return };
         *drag = held;
         let by = isize::try_from(first).unwrap_or(isize::MAX);
         panel.scroll_rows(dress, by - isize::try_from(panel.first()).unwrap_or(0));
-        match log.filter(|_| chosen) {
+        match log_of(does).filter(|_| chosen) {
             Some(log) => panel.choose_shown(dress, log),
             None => {
                 panel.choose(dress, None);
@@ -1535,7 +1549,8 @@ impl Manager {
         let (frame, title) = (framed.frame(), framed.title().to_owned());
         let middle = frame.loc + frame.size.downscale(2).to_point();
         let screen = shell.windows.on_at(middle.to_f64());
-        let of = (window.clone(), title.as_str(), elevated(window));
+        let kind = (elevated(window), framed.paused());
+        let of = (window.clone(), title.as_str(), kind);
         let sheet = stuck::Sheet::over_window(shell.windows.dress(), of, frame, screen, passed);
         self.hold = Hold::Stuck(Box::new(sheet));
         shell.changed.windows = true;
@@ -1583,8 +1598,10 @@ impl Manager {
     /// not answer.
     fn choose_stuck(&mut self, shell: &mut Shell, choice: stuck::Choice) {
         let Hold::Stuck(sheet) = &self.hold else { return };
-        if choice == stuck::Choice::End {
-            shell.ends.extend(Stuck::of(sheet.window()));
+        match choice {
+            stuck::Choice::End => shell.ends.extend(Stuck::of(sheet.window())),
+            stuck::Choice::GoOn => shell.go_ons.extend(Stuck::of(sheet.window())),
+            stuck::Choice::Wait => {}
         }
         self.let_go(shell);
     }
@@ -1726,15 +1743,57 @@ impl Manager {
                     self.cancel_sheet(shell, Some(choice));
                 }
             }
-            Hold::Clients { log, .. } => {
-                if log == Some(row) {
-                    shell.sessions.open_log();
+            Hold::Clients { does, stops, .. } => {
+                if let Some((_, does)) = does.iter().find(|(at, _)| *at == row) {
+                    match does {
+                        ForAll::Log => shell.sessions.open_log(None),
+                        ForAll::Stop => shell.stop_clients(),
+                        // A program that drives the desktop may be the one
+                        // that was stopped.
+                        ForAll::GoOn | ForAll::PutBack(_) if shell.clipboard.inputs.driven => {}
+                        ForAll::GoOn => shell.let_clients_go_on(),
+                        ForAll::Ask => shell.consents.after.ask_again(),
+                        ForAll::Did(client) => shell.show_last_of(*client),
+                        ForAll::PutBack(client) => shell.put_last_back(*client),
+                    }
+                } else if let Some((_, app)) = stops.iter().find(|(at, _)| *at == row) {
+                    shell.captures.stop(app);
                 }
             }
             other => self.hold = other,
         }
         shell.changed.windows = true;
     }
+}
+
+/// The rows of the list of what goes on, what some of them do for all AI
+/// clients, and which stop what the app of that ID captures.
+type GoesOn = (Vec<Row>, Vec<(usize, ForAll)>, Vec<(usize, String)>);
+
+/// The row of `does` that opens the log.
+fn log_of(does: &[(usize, ForAll)]) -> Option<usize> {
+    does.iter().find(|(_, does)| *does == ForAll::Log).map(|(row, _)| *row)
+}
+
+/// What AI clients do now, and below that a row for each app that captures,
+/// which stops it: so a person without a mouse reaches what the button on the
+/// sign does ([`crate::capture::sign`]).
+fn goes_on(shell: &Shell) -> GoesOn {
+    let (mut rows, does) = shell.consents.listed();
+    let mut stops: Vec<(usize, String)> = Vec::new();
+    for (process, bundle, _) in shell.captures.streams() {
+        if stops.iter().any(|(_, app)| app == bundle) {
+            continue;
+        }
+        if stops.is_empty() {
+            rows.push(Row::Gap);
+        }
+        let name = shell.permissions.name_of(process).unwrap_or(bundle);
+        let words = stops_what(name);
+        stops.push((rows.len(), bundle.to_owned()));
+        rows.push(Row::Line { words, key: "", mark: Mark::None, off: false });
+    }
+    (rows, does, stops)
 }
 
 /// The hold of `window` by its title bar, with the button `code` held

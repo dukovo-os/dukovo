@@ -1,0 +1,11 @@
+{"say":"hello","version":1}
+{"say":"call","call":1,"client":{"number":3,"name":"Terminal's client"},"action":"note.set-pinned","arguments":{"note":"7","pinned":true},"go":"run"}
+{"say":"call","call":2,"client":{"number":3,"name":"Terminal's client"},"action":"note.set-pinned","arguments":{"note":"7","pinned":true},"window":1,"target":9,"go":"ask"}
+{"say":"run","call":2,"said_yes_to":"4ec3b553d27c64f6034a4cd84ad2eaac70d13e41a34242c7ebefc75744dd11ff"}
+{"say":"cancel","call":2}
+{"say":"answered","ask":1,"answer":{"answer":"yes","to":"185dca9c48e93098a728977ae383cb58e6b93c331d41cf3b32c5385a6d743560"}}
+{"say":"answered","ask":2,"answer":{"answer":"no","why":"The person declined."}}
+{"say":"end-marks","marks":[3,7]}
+{"say":"watch","queries":[{"number":1,"query":"note.list","arguments":{}}]}
+{"say":"complete","ask":4,"action":"note.text","argument":"note","typed":"sho"}
+{"say":"prompt","ask":5,"prompt":"summary","arguments":{"note":"7","pinned":true}}

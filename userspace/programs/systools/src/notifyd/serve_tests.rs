@@ -139,6 +139,7 @@ fn an_app_in_a_sandbox_sends_and_neither_reads_nor_changes_anything() {
         r#"{"ask":"list"}"#,
         r#"{"ask":"list","count":0,"follow":true}"#,
         r#"{"ask":"settings"}"#,
+        r#"{"ask":"follow-settings"}"#,
         r#"{"ask":"set","change":{"full-screen":false}}"#,
         r#"{"ask":"desktop","account":1000,"session":3}"#,
         r#"{"ask":"forget","account":1001}"#,
@@ -372,6 +373,31 @@ fn the_settings_are_an_account_s_own() {
         told.contains("\"history\":\"session\"")
     };
     assert!(history(ANN) && !history(BOB));
+}
+
+#[test]
+fn who_follows_the_settings_hears_of_its_own_account_s_and_of_nothing_else() {
+    let mut bench = Bench::new("follows-settings");
+    let follow = b"{\"ask\":\"follow-settings\"}\n";
+    let [anns, bobs] = [ANN, BOB].map(|user| bench.connect(program(7, "settings", user)));
+    for stream in [&anns, &bobs] {
+        assert!(bench.say(stream, follow).starts_with("{\"settings\":"));
+    }
+    let set = bench.connect(program(8, "notifications", ANN));
+    let change = b"{\"ask\":\"set\",\"change\":{\"history\":\"session\"}}\n";
+    assert_eq!(bench.say(&set, change), "\"done\"\n");
+    let told = bench.hear(&anns);
+    assert!(told.contains("\"history\":\"session\"") && told.lines().count() == 1, "{told}");
+    assert_eq!(bench.hear(&bobs), "");
+    // A notification is not for it.
+    let sender = bench.connect(program(7, "x", ANN));
+    bench.say(&sender, HELLO);
+    let told = bench.hear(&anns);
+    assert!(told.lines().all(|line| line.starts_with("{\"settings\":")), "{told}");
+    // It asks for no more, and one that asked for something else cannot.
+    assert_eq!(bench.say(&bobs, change), "");
+    let desktop = bench.desktop(ANN, 3);
+    assert!(bench.say(&desktop, follow).starts_with("{\"error\":"));
 }
 
 #[test]
@@ -617,6 +643,9 @@ fn an_app_goes_by_the_name_that_bundled_gives_it_and_waits_for_it_unread() {
     assert_eq!(sent(&run), (Some("org.example.clock".into()), Urgency::Critical));
     let run = format!("run\torg.example.clock\t{key}\tlaunched\t2.0\n");
     assert_eq!(sent(&run), (Some("org.example.clock".into()), Urgency::Normal));
+    // The app of another maker that has the ID of a removed one is its own.
+    let run = format!("run\torg.example.clock@2\t{key}\tlaunched\t2.0\tmaker-1\n");
+    assert_eq!(sent(&run), (Some("org.example.clock~2".into()), Urgency::Normal));
     // The first process of the lineage is no app, nor is the one that
     // started it.
     assert_eq!(sent(&no.repeat(2)), (None, Urgency::Normal));

@@ -2740,7 +2740,7 @@ mod tests {
     fn render_letters(source: &Source) -> Box<dyn window_frame::letters::Letters> {
         let folder =
             std::env::var("SCREENS_FONTS").unwrap_or_else(|_| "/system/resources/fonts".to_owned());
-        match window_frame::letters::Fonts::load(std::path::Path::new(&folder), &source.fonts()) {
+        match window_frame::letters::Fonts::load(&[folder.into()], &source.fonts()) {
             Ok(fonts) => Box::new(fonts),
             Err(error) => {
                 eprintln!("no desktop fonts ({error}): drawing with the consoles' letters");

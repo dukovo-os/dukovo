@@ -116,11 +116,13 @@ fn minimized_private_and_stuck_windows_say_so() {
     let mut windows = seven();
     windows[1].state = state::PRIVATE;
     windows[2].state = state::STUCK;
+    windows[4].state |= state::STUCK | state::PAUSED;
     let mut stage = with_windows(windows);
     alt_tab(&mut stage, 1);
     stage.app.window(2);
     stage.app.expect(Role::ListItem, "Mosaic: medium, Paint, contents hidden");
     stage.app.expect(Role::ListItem, "Suit Yourself, Notes, not answering");
+    stage.app.expect(Role::ListItem, "Meander, Web, paused");
     stage.app.expect(Role::ListItem, "Rubble Rebound, Photos, minimized");
     let pictured: Vec<_> = stage.app.window_pictures().iter().map(|p| p.of).collect();
     let window = PictureOf::Window;

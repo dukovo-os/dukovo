@@ -1,0 +1,6 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# What AI clients hear of Settings beside its actions, which are in commands/
+# (actionsd(8), settings(1)).
+description = "The settings of this computer: how the desktop looks and works, the mouse and the keyboard, the taskbar, the aids for seeing and reading, and how files are shown. Finds a setting by words, changes up to 20 in one call, shows one to the person, and takes back what you changed."

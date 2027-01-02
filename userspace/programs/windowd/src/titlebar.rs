@@ -138,6 +138,10 @@ pub struct TitleBar {
     toned: bool,
     /// Whether the object is of a version that hears `above`.
     hinted: bool,
+    /// Whether the object hears what covers the window, and what it was
+    /// last told: nothing is all zeros.
+    hears_cover: bool,
+    covered: [i32; 4],
     /// Whether the object draws no part of the bar.
     keeps_full: bool,
     /// What the program said, and what of it is the window's now.
@@ -186,6 +190,8 @@ impl TitleBar {
             object: None,
             toned: false,
             hinted: false,
+            hears_cover: false,
+            covered: [0; 4],
             keeps_full: false,
             named_hints: Hints::default(),
             hints: Hints::default(),
@@ -248,6 +254,17 @@ impl TitleBar {
         let place = [at.x, at.y, at.w, at.h].map(Argument::Int);
         let args = std::iter::once(serial).chain(place).collect();
         say(display, Message { sender_id: object.clone(), opcode: bar::TITLE_PRESSED, args });
+    }
+
+    /// Tells a program that hears it what of its window is covered, from
+    /// the corner of the window's geometry, if that changed: all zeros is
+    /// nothing.
+    pub fn say_covered(&mut self, display: &DisplayHandle, covered: [i32; 4]) {
+        let Some(object) = self.object.as_ref().filter(|_| self.hears_cover) else { return };
+        if std::mem::replace(&mut self.covered, covered) != covered {
+            let args = covered.map(Argument::Int).into_iter().collect();
+            say(display, Message { sender_id: object.clone(), opcode: bar::COVERED, args });
+        }
     }
 
     /// Whether the window's program asks to share the bar.
@@ -421,6 +438,8 @@ impl ObjectData<Shell> for Manager {
             bar.object = Some(object.clone());
             bar.toned = version >= bar::TONE_SINCE;
             bar.hinted = version >= bar::HINTS_SINCE;
+            bar.hears_cover = version >= bar::COVERED_SINCE;
+            bar.covered = [0; 4];
             bar.keeps_full = false;
             bar.sizes = None;
             bar.tone = None;

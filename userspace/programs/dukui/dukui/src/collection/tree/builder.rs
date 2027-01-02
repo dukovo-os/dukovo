@@ -18,7 +18,7 @@ use crate::{Commands, Component, Keys, Text, Uses};
 
 use super::super::arranging::Look;
 use super::super::drag::Dragger;
-use super::super::list::Parts;
+use super::super::list::{List, Parts};
 use super::super::marks::{AidsSource, ScrollMark};
 use super::super::moves::Move;
 use super::super::selecting::Selecting;
@@ -28,7 +28,9 @@ use super::super::visible::Visible;
 use super::children::{ChildrenMethod, IntoTreeChildren, TreeAnswer};
 use super::flatten::{Node, Shape};
 use super::row::tree_row;
-use super::source::{ChildrenFn, Describing, EmptyWords, Handoff, Kept, TreeSource, asked_branch};
+use super::source::{
+    ChildrenFn, Describing, EmptyWords, Handoff, Kept, RootsFn, TreeSource, asked_branch,
+};
 
 /// A tree being described: `T` is the component whose methods it calls and
 /// `K` its items' keys.
@@ -60,6 +62,28 @@ where
     E: IntoElement<T::Command>,
 {
     let roots = rooted(move |component: &T| roots.call(component).into_items());
+    let row = move |component: &T, key: &K, around: Around<'_, T::Command>| {
+        around(row(component, key).into_element())
+    };
+    Tree { made: MadeAt::here(), ..tree_of(Rc::new(roots), children, row) }
+}
+
+/// Puts around what the app shows of an item what a tree does: the item's
+/// arrow, and the room of its level.
+pub(in crate::collection) type Around<'a, C> = &'a dyn Fn(Element<C>) -> Element<C>;
+
+/// A tree without options, whose `row` describes the row of an item and puts
+/// what a tree has around the part of it that names the item.
+pub(in crate::collection) fn tree_of<T, K, N>(
+    roots: RootsFn<T, K>,
+    children: N,
+    row: impl Fn(&T, &K, Around<'_, T::Command>) -> Element<T::Command> + 'static,
+) -> Tree<T, K>
+where
+    T: Component,
+    K: Hash + Eq + Clone + Debug + Send + Sync + 'static,
+    N: for<'a> ChildrenMethod<'a, T, K> + 'static,
+{
     let children: ChildrenFn<T, K> = Rc::new(answering(move |component: &T, key: &K| {
         children.call(component, key).into_answer()
     }));
@@ -79,7 +103,7 @@ where
             let ask = || Shape::of(&children(component, &node.key));
             let branch = asked_branch(node, &describing, ask);
             let empty = || empty_words.borrow().as_ref()?(component, &node.key);
-            tree_row(node, branch, row(component, &node.key).into_element(), empty)
+            row(component, &node.key, &|content| tree_row(node, branch, content, empty))
         }
     };
     let inner = Source {
@@ -108,10 +132,12 @@ where
         spring_back: None,
         on_zoom: None,
         drag: Dragger::default(),
+        steady: false,
+        order: Rc::default(),
     };
     let source = TreeSource {
         inner,
-        roots: Rc::new(roots),
+        roots,
         children,
         handoff,
         describing,
@@ -352,6 +378,14 @@ where
         self
     }
 
+    /// Keeps the rows in their places while the person is busy with them, as
+    /// a list's `.steady` does. What the person expands shows at once.
+    #[must_use]
+    pub fn steady(mut self) -> Self {
+        self.source.inner.steady = true;
+        self
+    }
+
     /// Brings a coasting tree to rest with a row's start at its top, or a
     /// page at a time.
     #[must_use]
@@ -367,8 +401,59 @@ where
     K: Hash + Eq + Clone + Debug + Send + Sync + 'static,
 {
     fn into_element(self) -> Element<T::Command> {
+        self.into_parts().element()
+    }
+}
+
+impl<T, K> Tree<T, K>
+where
+    T: Component,
+    K: Hash + Eq + Clone + Debug + Send + Sync + 'static,
+{
+    /// The tree with the options that a list of its top items was given.
+    pub(in crate::collection) fn with_options_of(mut self, list: List<T, K>) -> Tree<T, K> {
+        let List { source: given, scrolling, look, made } = list;
+        if given.reorder.is_some() {
+            crate::log::bug(format_args!(
+                "a table of a tree in the view of {} has `.reorder`, which only a tree has",
+                std::any::type_name::<T>()
+            ));
+        }
+        self.source.version = given.version;
+        let inner = &mut self.source.inner;
+        inner.row_name = given.row_name.map(|name| {
+            let named = move |component: &T, node: &Node<K>| name(component, &node.key);
+            Rc::new(named) as _
+        });
+        inner.row_state = given.row_state.map(|state| {
+            let stated = move |component: &T, node: &Node<K>| state(component, &node.key);
+            Rc::new(stated) as _
+        });
+        inner.selection = given.selection;
+        inner.selecting = given.selecting;
+        inner.single = given.single;
+        inner.letters_act = given.letters_act;
+        inner.on_activate = given.on_activate;
+        inner.on_middle = given.on_middle;
+        inner.on_visible = given.on_visible;
+        inner.on_near_end = given.on_near_end;
+        inner.empty = given.empty;
+        inner.empty_menu = given.empty_menu;
+        inner.aids = given.aids;
+        inner.edit_row = given.edit_row;
+        inner.springs = given.springs;
+        inner.spring_back = given.spring_back;
+        inner.on_zoom = given.on_zoom;
+        inner.drag = given.drag;
+        inner.steady = given.steady;
+        inner.order = given.order;
+        Tree { scrolling, look, made, ..self }
+    }
+
+    /// The tree's source and how it scrolls, for a table that wraps them.
+    pub(in crate::collection) fn into_parts(self) -> Parts {
         let Tree { source, scrolling, look, made } = self;
         let drag = source.inner.drag.clone();
-        Parts { source: Rc::new(source), scrolling, look, drag, made }.element()
+        Parts { source: Rc::new(source), scrolling, look, drag, made }
     }
 }

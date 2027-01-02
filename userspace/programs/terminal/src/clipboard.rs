@@ -16,6 +16,7 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::rc::Rc;
 
 use sysapi::{Pid, fd};
+use wayland_client::backend::ObjectId;
 
 use crate::desktop::{Desktop, Dropped, Number};
 use crate::paste;
@@ -50,6 +51,17 @@ struct Pasting {
     text: Vec<u8>,
     /// What it was dropped from, if it was not pasted.
     dropped: Option<Dropped>,
+    /// The clipboard's text whose client's name this is, if it is that.
+    names: Option<ObjectId>,
+}
+
+/// What came.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Came {
+    /// The text to paste.
+    Text(String),
+    /// The name of the AI client that put the text `of` on the clipboard.
+    Client { name: String, of: ObjectId },
 }
 
 /// A paste that came whole.
@@ -59,8 +71,7 @@ pub struct Pasted {
     pub window: Number,
     /// The tab it is for, by its program's process.
     pub tab: Pid,
-    /// The text.
-    pub text: String,
+    pub came: Came,
 }
 
 /// What the terminal copied, and the texts on their way.
@@ -110,8 +121,29 @@ impl Clipboard {
     pub fn paste(&mut self, desktop: &Desktop, window: Number, tab: Pid) -> io::Result<()> {
         let (from, to) = pipe()?;
         if desktop.paste(to) {
-            self.comes(Pasting { from, window, tab, text: Vec::new(), dropped: None });
+            let text = Vec::new();
+            self.comes(Pasting { from, window, tab, text, dropped: None, names: None });
         }
+        Ok(())
+    }
+
+    /// Asks which AI client put the clipboard's text `of` there, for a paste
+    /// in the tab of the process `tab` in the window `window`. It comes as a
+    /// paste does.
+    ///
+    /// # Errors
+    ///
+    /// When no pipe can be made.
+    pub fn ask_whose(
+        &mut self,
+        desktop: &Desktop,
+        (window, tab): (Number, Pid),
+        of: ObjectId,
+    ) -> io::Result<()> {
+        let (from, to) = pipe()?;
+        desktop.whose(to);
+        let (text, names) = (Vec::new(), Some(of));
+        self.comes(Pasting { from, window, tab, text, dropped: None, names });
         Ok(())
     }
 
@@ -126,7 +158,7 @@ impl Clipboard {
         let (from, to) = pipe()?;
         if let Some(dropped) = desktop.take_drop(to) {
             let dropped = Some(dropped);
-            self.comes(Pasting { from, window, tab, text: Vec::new(), dropped });
+            self.comes(Pasting { from, window, tab, text: Vec::new(), dropped, names: None });
         }
         Ok(())
     }
@@ -164,7 +196,11 @@ impl Clipboard {
                     if pasting.dropped.as_ref().is_some_and(|dropped| dropped.paths) {
                         text = paste::quoted(&text);
                     }
-                    pasted.push(Pasted { window: pasting.window, tab: pasting.tab, text });
+                    let came = match pasting.names.take() {
+                        Some(of) => Came::Client { name: text, of },
+                        None => Came::Text(text),
+                    };
+                    pasted.push(Pasted { window: pasting.window, tab: pasting.tab, came });
                     false
                 }
             },
@@ -234,8 +270,9 @@ mod tests {
     fn pasting() -> (Clipboard, OwnedFd) {
         let (from, to) = fd::pipe().unwrap();
         fd::set_nonblocking(&from, true).unwrap();
-        let pastes = vec![Pasting { from, window: 2, tab: 77, text: Vec::new(), dropped: None }];
-        (Clipboard { pastes, ..Clipboard::default() }, to)
+        let text = Vec::new();
+        let pasting = Pasting { from, window: 2, tab: 77, text, dropped: None, names: None };
+        (Clipboard { pastes: vec![pasting], ..Clipboard::default() }, to)
     }
 
     #[test]
@@ -248,9 +285,21 @@ mod tests {
         // Not ready: not read.
         assert_eq!(clipboard.ready(&[0]), []);
         drop(to);
-        let whole = Pasted { window: 2, tab: 77, text: "one tw\u{f6}".to_owned() };
+        let came = Came::Text("one tw\u{f6}".to_owned());
+        let whole = Pasted { window: 2, tab: 77, came };
         assert_eq!(clipboard.ready(&[libc::POLLIN | libc::POLLHUP]), [whole]);
         assert_eq!(clipboard.waited().count(), 0);
+    }
+
+    #[test]
+    fn the_name_of_a_client_is_not_taken_for_a_text_to_paste() {
+        let (mut clipboard, to) = pasting();
+        clipboard.pastes[0].names = Some(ObjectId::null());
+        fd::write(&to, b"Assistant").unwrap();
+        drop(to);
+        let came = Came::Client { name: "Assistant".to_owned(), of: ObjectId::null() };
+        let whole = Pasted { window: 2, tab: 77, came };
+        assert_eq!(clipboard.ready(&[libc::POLLIN | libc::POLLHUP]), [whole]);
     }
 
     #[test]

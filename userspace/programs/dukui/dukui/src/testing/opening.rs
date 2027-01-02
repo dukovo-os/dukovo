@@ -31,16 +31,32 @@ impl TestApp {
     }
 
     /// Opens the link `address` with the app, as one that was followed in
-    /// another program by `by`: [`Origin::Person`], or a client or a page,
-    /// whose mark what the app then changes carries. An app the test has
-    /// not started starts with it.
+    /// another program by `by`: [`Origin::Person`]; a client, whose mark what
+    /// the app then changes carries; or [`Origin::App`], for an app that
+    /// opened it with no press of the person's. An app the test has not
+    /// started starts with it.
     ///
     /// # Panics
     ///
     /// When `address` is no address.
     pub fn open_link(&mut self, address: &str, by: Origin) {
+        self.follow(address, None, by);
+    }
+
+    /// As [`TestApp::open_link`], in the app with the ID `app`, which
+    /// [`Opened::sender`] names.
+    ///
+    /// # Panics
+    ///
+    /// When `address` is no address.
+    pub fn open_link_from(&mut self, app: &str, address: &str, by: Origin) {
+        self.follow(address, Some(app.to_owned()), by);
+    }
+
+    fn follow(&mut self, address: &str, sender: Option<String>, by: Origin) {
         let link: Url = address.parse().unwrap_or_else(|why| panic!("{address:?} is {why}"));
-        self.open(Opened { links: vec![link], ..Opened::default() }, by);
+        let links = if launch::is_refused_link(address) { Vec::new() } else { vec![link] };
+        self.open(Opened { links, sender, ..Opened::default() }, by);
     }
 
     /// Starts the app as a command line with `arguments` does, its first

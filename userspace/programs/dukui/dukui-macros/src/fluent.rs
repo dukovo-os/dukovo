@@ -89,6 +89,12 @@ impl Messages {
         self.messages.get(id)
     }
 
+    /// Each message whose ID ends in `ending`, by its ID.
+    pub fn ending(&self, ending: &str) -> impl Iterator<Item = (&str, &Message)> {
+        let all = self.messages.iter();
+        all.filter(move |(id, _)| id.ends_with(ending)).map(|(id, message)| (&**id, message))
+    }
+
     /// The message `id`, or the error that says to add it, with a line
     /// such as `id = <example>`.
     pub fn require(&self, id: &str, example: &str, span: Span) -> syn::Result<&Message> {

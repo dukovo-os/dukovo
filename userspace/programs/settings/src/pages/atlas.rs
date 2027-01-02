@@ -22,6 +22,7 @@ use serde_json::Value;
 use settings_file::files::Look;
 
 use super::{Group, Page};
+use crate::ai::Ai;
 use crate::key::Key::{self, Desktop, Files};
 use crate::rows::{Row, choice, heading, own, ticks};
 
@@ -41,33 +42,40 @@ fn rows() -> Vec<Row> {
         heading(t!("atlas-opening")),
         own("open-at", [opens::KEY], opens::Opens::new)
             .label(t!("open-at"))
-            .words(t!("open-at-words")),
+            .words(t!("open-at-words"))
+            .ai(Ai::Read),
         choice(
             Files("new_in"),
             t!("new-in"),
             [("tab", t!("new-in-tab")), ("window", t!("new-in-window"))],
         )
-        .words(t!("new-in-words")),
+        .words(t!("new-in-words"))
+        .ai(Ai::Change),
         choice(
             Desktop("icons.one_press"),
             t!("press"),
             [("false", t!("press-two")), ("true", t!("press-one"))],
         )
         .across()
-        .words(t!("press-words")),
+        .words(t!("press-words"))
+        .ai(Ai::Change),
         ticks([(Files("tab_row"), t!("tab-row")), (Files("ask_trash"), t!("ask-trash"))])
-            .words(t!("ask-trash-words")),
+            .words(t!("ask-trash-words"))
+            .ai(Ai::Change),
     ];
     rows.extend([
         heading(t!("atlas-folders")),
-        choice(Files("view.default"), t!("view-default"), looks).words(t!("view-words")),
+        choice(Files("view.default"), t!("view-default"), looks)
+            .words(t!("view-words"))
+            .ai(Ai::Change),
         ticks([
             (Files("view.same"), t!("view-same")),
             (Files("folders_first"), t!("folders-first")),
             (Files("endings"), t!("endings")),
             (Files("hidden"), t!("hidden-files")),
         ])
-        .words(t!("shown-words")),
+        .words(t!("shown-words"))
+        .ai(Ai::Change),
         choice(
             Files("folder_sizes"),
             t!("folder-sizes"),
@@ -76,7 +84,8 @@ fn rows() -> Vec<Row> {
                 ("always", t!("folder-sizes-always")),
                 ("never", t!("folder-sizes-never")),
             ],
-        ),
+        )
+        .ai(Ai::Change),
         choice(
             Files("pictures"),
             t!("small-pictures"),
@@ -86,7 +95,8 @@ fn rows() -> Vec<Row> {
                 ("never", t!("folder-sizes-never")),
             ],
         )
-        .words(t!("small-pictures-words")),
+        .words(t!("small-pictures-words"))
+        .ai(Ai::Change),
         choice(
             Files("check_boxes"),
             t!("check-boxes"),
@@ -96,19 +106,27 @@ fn rows() -> Vec<Row> {
                 ("never", t!("check-boxes-never")),
             ],
         )
-        .words(t!("check-boxes-words")),
+        .words(t!("check-boxes-words"))
+        .ai(Ai::Change),
         choice(
             Files("units"),
             t!("units"),
             [("1000", t!("units-1000")), ("1024", t!("units-1024"))],
         )
         .across()
-        .words(t!("units-words")),
-        own("views", [], views::Forgets::new).words(t!("views-forget")).words(t!("views-words")),
+        .words(t!("units-words"))
+        .ai(Ai::Change),
+        own("views", [], views::Forgets::new)
+            .words(t!("views-forget"))
+            .words(t!("views-words"))
+            .ai(Ai::Read),
         heading(t!("atlas-lists")),
         own("lists", lists::KEYS, lists::Lists::new)
             .words(t!("atlas-lists"))
-            .words(t!("lists-words")),
+            .words(t!("lists-words"))
+            .words(t!("sidebar-join"))
+            .words(t!("menu-of"))
+            .ai(Ai::Read),
     ]);
     rows
 }

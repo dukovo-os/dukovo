@@ -14,6 +14,10 @@
 //! later version that asks for more is asked again, and one that asks for
 //! the same or less is not.
 //!
+//! One that is asked while the app runs, such as its screen (ADR 1270), is
+//! kept here as the others are, and is nothing to the runner:
+//! `bundled::at_use` holds the app to it.
+//!
 //! bundled(8) keeps the grants in [`FOLDER`], a file for each person by
 //! user number, with the publisher's key of the app each was said of: a
 //! bundle signed by another key gets none of them. Only bundled writes
@@ -158,17 +162,55 @@ pub enum Step {
     Ask,
     /// Runs without it, as it is optional.
     Without,
+    /// Nothing as the program starts, whether it requires it or not: the
+    /// person is asked while it runs, and what holds it to the answer is
+    /// not its sandbox (ADR 1270).
+    AtUse,
+}
+
+/// Why this Dukovo gives a permission to no app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fixed {
+    /// What would give it is not made yet.
+    NotYet,
+    /// It is an administrator's to give, for which there is no way yet.
+    Administrators,
+}
+
+impl Fixed {
+    /// Why, for the error of a program, which names the permission before it.
+    fn after_the_name(self) -> &'static str {
+        match self {
+            Fixed::NotYet => "which this version of Dukovo cannot give yet",
+            Fixed::Administrators => "which only an administrator gives, and not yet to apps",
+        }
+    }
+
+    /// Why, as a sentence for the person. It stands under what the permission
+    /// lets an app do, so it has no name of a permission.
+    #[must_use]
+    pub fn said(self) -> &'static str {
+        match self {
+            Fixed::NotYet => "This version of Dukovo cannot allow this yet.",
+            Fixed::Administrators => {
+                "Only an administrator can allow this, and there is no way to do it for an app yet."
+            }
+        }
+    }
+}
+
+/// Why this Dukovo gives `permission` to no app, where that is so.
+#[must_use]
+pub fn fixed(permission: &Permission) -> Option<Fixed> {
+    if permission.reserved_until.is_some() || NOT_YET.contains(&permission.name) {
+        return Some(Fixed::NotYet);
+    }
+    (permission.tier == Tier::Admin).then_some(Fixed::Administrators)
 }
 
 /// Whether a permission can be given by this Dukovo at all, and why not.
 pub fn givable(permission: &Permission) -> Result<(), String> {
-    if permission.reserved_until.is_some() || NOT_YET.contains(&permission.name) {
-        return Err("which this version of Dukovo cannot give yet".into());
-    }
-    if permission.tier == Tier::Admin {
-        return Err("which only an administrator gives, and not yet to apps".into());
-    }
-    Ok(())
+    fixed(permission).map_or(Ok(()), |why| Err(why.after_the_name().into()))
 }
 
 /// How a person allows app `id`, shown as `app`, `permission` after it was
@@ -202,6 +244,9 @@ pub fn step(id: &str, name: &str, request: &Asked, grant: Option<&Grant>) -> Res
     };
     if let Err(why) = givable(permission) {
         return stop(why);
+    }
+    if permission.tier == Tier::AtUse {
+        return Ok(Step::AtUse);
     }
     let asked = words(request);
     let said = grant.filter(|g| covers(&g.asked, &asked));
@@ -506,6 +551,19 @@ mod tests {
     }
 
     #[test]
+    fn why_nobody_can_give_a_permission_is_a_sentence_without_its_name() {
+        let kept: Vec<_> =
+            permissions::LIST.iter().filter_map(|its| Some((its, fixed(its)?))).collect();
+        assert!(kept.iter().any(|(_, why)| *why == Fixed::NotYet));
+        assert!(kept.iter().any(|(_, why)| *why == Fixed::Administrators));
+        for (permission, why) in kept {
+            let said = why.said();
+            assert!(!said.contains(permission.name) && said.ends_with('.'), "{said}");
+            assert!(givable(permission).is_err(), "{}", permission.name);
+        }
+    }
+
+    #[test]
     fn the_steps_follow_what_was_said() {
         let docs = asked(Need::Required, &[("documents", Access::ReadWrite)]);
         let id = "org.example.notes";
@@ -547,6 +605,17 @@ mod tests {
         assert!(step(id, "admin.logs", &net, None).unwrap_err().contains("administrator"));
         let optional = asked(Need::Optional, &[]);
         assert_eq!(step(id, "admin.logs", &optional, None).unwrap(), Step::Without);
+    }
+
+    #[test]
+    fn what_is_asked_at_use_neither_asks_nor_stops_a_program_as_it_starts() {
+        let never = grant("screen.capture", Said::Never, &[], &[]);
+        for need in [Need::Required, Need::Optional] {
+            for said in [None, Some(&never)] {
+                let step = step("org.lantern.meeting", "screen.capture", &asked(need, &[]), said);
+                assert_eq!(step, Ok(Step::AtUse), "{need:?} {said:?}");
+            }
+        }
     }
 
     #[test]

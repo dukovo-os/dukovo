@@ -86,12 +86,12 @@ impl Runtime {
     }
 
     /// The stored model `id` holds what `table` says, since another program
-    /// wrote its file.
-    pub(super) fn note_stored_elsewhere(&mut self, id: ModelId, table: &Table) {
+    /// wrote its file: Settings for the person if it is `by_person`.
+    pub(super) fn note_stored_elsewhere(&mut self, id: ModelId, table: &Table, by_person: bool) {
         if let Some(past) = self.written()
             && let Some(model) = past.names.name(Address::Model(id))
         {
-            past.note(Input::Stored { model, holds: table.to_string() });
+            past.note(Input::Stored { model, holds: table.to_string(), by_person });
         }
     }
 
@@ -244,8 +244,14 @@ impl Runtime {
     }
 
     pub(super) fn note_traits(&mut self, root: InstanceId, traits: WindowTraits) {
-        let WindowTraits { class: size, idiom, full_screen } = traits;
-        self.note_of_window(root, |window| Input::Class { window, size, idiom, full_screen });
+        let WindowTraits { class: size, idiom, full_screen, covered } = traits;
+        self.note_of_window(root, |window| Input::Class {
+            window,
+            size,
+            idiom,
+            full_screen,
+            covered,
+        });
     }
 
     pub(super) fn note_used(&mut self, root: InstanceId) {

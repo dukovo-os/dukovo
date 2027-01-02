@@ -23,20 +23,20 @@ use std::path::Path;
 use crate::bundles::protocol::Started;
 
 /// The folder of the notes.
-pub(super) const FOLDER: &str = "/system/live/authd/runs";
+pub(crate) const FOLDER: &str = "/system/live/authd/runs";
 
 /// What authd knows of a runner.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Note {
+pub(crate) struct Note {
     /// The account it runs an app for.
-    pub(super) uid: u32,
+    pub(crate) uid: u32,
     /// The screen session on whose desktop the app shows its windows; none
     /// for the desktop its person started at a console.
-    pub(super) screen: Option<u64>,
+    pub(crate) screen: Option<u64>,
     /// How the app came to be started.
-    pub(super) how: Started,
+    pub(crate) how: Started,
     /// The app's full ID.
-    pub(super) id: String,
+    pub(crate) id: String,
 }
 
 impl Note {
@@ -67,7 +67,7 @@ impl Note {
 /// # Errors
 ///
 /// When it cannot be written, or there is a note of that process.
-pub(super) fn write(folder: &Path, process: u64, note: &Note) -> io::Result<()> {
+pub(crate) fn write(folder: &Path, process: u64, note: &Note) -> io::Result<()> {
     let path = folder.join(process.to_string());
     let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
     file.write_all(note.text().as_bytes())
@@ -78,6 +78,14 @@ pub(super) fn write(folder: &Path, process: u64, note: &Note) -> io::Result<()> 
 pub(super) fn read(folder: &Path, process: u64, uid: u32) -> Option<Note> {
     let text = fs::read_to_string(folder.join(process.to_string())).ok()?;
     Note::read(&text).filter(|note| note.uid == uid)
+}
+
+/// The processes noted in `folder` as runners of the app `id` of the account
+/// `uid`. One that ended a moment ago may be among them.
+pub(crate) fn of_app(folder: &Path, uid: u32, id: &str) -> Vec<u64> {
+    let Ok(entries) = fs::read_dir(folder) else { return Vec::new() };
+    let numbers = entries.flatten().filter_map(|entry| entry.file_name().to_str()?.parse().ok());
+    numbers.filter(|process| read(folder, *process, uid).is_some_and(|n| n.id == id)).collect()
 }
 
 /// Takes the note of `process`, which ended, away from `folder`, if there
@@ -133,6 +141,9 @@ mod tests {
         assert_eq!(read(&folder, 640, 1000), Some(mail()));
         assert_eq!(read(&folder, 641, 1000), None);
         assert_eq!(read(&folder, 640, 1001), None, "a program of another account");
+        assert_eq!(of_app(&folder, 1000, "org.example.mail"), [640]);
+        assert_eq!(of_app(&folder, 1000, "org.example.notes"), [0; 0]);
+        assert_eq!(of_app(&folder, 1001, "org.example.mail"), [0; 0]);
         let mode = fs::metadata(folder.join("640")).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
         // A process is noted once.

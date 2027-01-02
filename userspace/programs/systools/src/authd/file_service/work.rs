@@ -26,10 +26,11 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant, SystemTime};
 
-use accounts::request::{Answer, FileWork};
-use accounts::{User, shown};
+use accounts::User;
+use accounts::request::{Answer, PlanWords};
 use file_job::start::Asked;
 use file_job::system::System;
+use file_work::administrator::Kind;
 use file_work::allow::{PLAN_SECONDS, Refused};
 use file_work::plan::{Item, Moment, Step, Word};
 use file_work::write::Write;
@@ -38,8 +39,8 @@ use sysapi::fd::{self, Standard};
 use sysapi::memory::MemoryFile;
 
 use super::super::helper::Helper;
-use super::super::yes::NotYet;
-use super::super::{Authd, Files, Peer, Prompting, Session, administrator, desktop, run_notes};
+use super::super::plans::{Waiting, ask, no};
+use super::super::{Authd, Files, Peer, Session, administrator, desktop, run_notes};
 use super::check::{self, Person};
 use super::words::{Names, words};
 use super::write::{Told, WRITE_OPTION, called};
@@ -67,53 +68,6 @@ const LOOK_FOR: Duration = Duration::from_secs(20);
 /// The most jobs as root that one person's file service has at once.
 const JOBS_MAX: usize = 4;
 
-/// The child's yes to the plan, before the prompt's words, and its no,
-/// before the refusal.
-const ASK: &str = "ask ";
-const NO: &str = "no ";
-
-/// authd's word that the job is allowed.
-const YES: &[u8] = b"yes\n";
-
-/// A job that waits for the administrator's yes, on the connection that
-/// asks for it.
-pub(in super::super) struct Work {
-    /// The child, until it is the job.
-    child: Helper,
-    /// docd's question, to take up again.
-    asked: String,
-    /// The screen session it is asked in.
-    screen: Option<u64>,
-    /// The prompt's words, once the child said them.
-    words: Option<FileWork>,
-    /// Until when the child has to have said them.
-    until: Instant,
-}
-
-impl Work {
-    /// The connection to the child, while it has yet to say something, and
-    /// until when it has to.
-    pub(in super::super) fn listens(&self) -> Option<(BorrowedFd<'_>, Instant)> {
-        self.words.is_none().then(|| (self.child.link(), self.until))
-    }
-}
-
-/// `refused` as authd answers it.
-fn no(refused: &Refused) -> Answer {
-    Answer::Refused(refused.write())
-}
-
-/// The answer to a file service whose prompt was closed, or whose session
-/// ended while it was open.
-pub(in super::super) fn canceled() -> Answer {
-    no(&Refused::Canceled)
-}
-
-/// The answer when the child takes too long.
-pub(in super::super) fn too_late() -> Answer {
-    no(&Refused::Failed("it took too long to look at the files".into()))
-}
-
 impl Authd {
     /// docd's question, `asked`, to have a plan done as root, or one file
     /// written, for the person's program `program`. The first time, it has the plan looked
@@ -135,7 +89,7 @@ impl Authd {
                 return Some((no(&Refused::NotAdministrator), now));
             }
         };
-        if self.clients[i].file_work.is_some() {
+        if self.clients[i].plan.is_some() {
             return self.decide(i, files, &person, password, peer, now);
         }
         match self.look_at_plan(i, files, (asked, program, write), &person, now) {
@@ -155,16 +109,16 @@ impl Authd {
         now: Instant,
     ) -> Result<(), Refused> {
         let descriptors = std::mem::take(&mut self.clients[i].descriptors);
-        let (option, count) = if write.is_some() { (WRITE_OPTION, 2) } else { (CHECK_OPTION, 3) };
+        let (option, count, kind) = match write {
+            Some(_) => (WRITE_OPTION, 2, Kind::Text),
+            None => (CHECK_OPTION, 3, Kind::Files),
+        };
         if descriptors.len() != count {
             return Err(Refused::Unclear(format!("it comes with {count} descriptors")));
         }
-        let theirs = |client: &&super::super::Client| {
-            client.peer.user == person.uid && client.file_work.is_some() && !client.done
-        };
         let jobs = self.sessions.values();
         let jobs = jobs.filter(|job| job.number == person.uid && job.terminal == TERMINAL).count();
-        if self.clients.iter().any(|client| theirs(&client)) || jobs >= JOBS_MAX {
+        if self.is_asked(person.uid) || jobs >= JOBS_MAX {
             return Err(Refused::Busy);
         }
         // On the screen the person started that program from, and on no one
@@ -195,94 +149,13 @@ impl Authd {
         let until = now + Duration::from_secs(PLAN_SECONDS) + LOOK_FOR;
         let client = &mut self.clients[i];
         client.deadline = until + super::super::REQUEST_TIME;
-        client.file_work =
-            Some(Work { child, asked: asked.to_owned(), screen, words: None, until });
+        client.plan = Some(Waiting::looks(child, kind, (asked, screen), until));
         Ok(())
     }
 
-    /// Reads what the child of client `i`'s question said: the words to ask
-    /// with, or a refusal.
-    pub(in super::super) fn file_work_said(&mut self, i: usize, now: Instant) {
-        let client = &mut self.clients[i];
-        let Some(work) = &mut client.file_work else { return };
-        let answer = match work.child.hear() {
-            Ok(None) => return,
-            Ok(Some(said)) => match said.strip_prefix(ASK).map(FileWork::decode) {
-                Some(Some(words)) => {
-                    work.words = Some(words);
-                    let asked = work.asked.clone();
-                    self.run(i, accounts::request::Request::Files { asked, password: None }, now);
-                    return;
-                }
-                _ => match said.strip_prefix(NO).map(Refused::read) {
-                    Some(refused) => no(&refused),
-                    None => no(&Refused::Failed("the check of the plan said nothing".into())),
-                },
-            },
-            Err(why) => no(&Refused::Failed(why)),
-        };
-        client.answer(&answer, now, now);
-    }
-
-    /// Asks `person` for the yes to client `i`'s job, or, with their
-    /// `password`, has it done.
-    fn decide(
-        &mut self,
-        i: usize,
-        files: &Files,
-        person: &User,
-        password: Option<&[u8]>,
-        peer: Peer,
-        now: Instant,
-    ) -> Option<(Answer, Instant)> {
-        let work = self.clients[i].file_work.as_ref()?;
-        let (words, screen) = (work.words.clone()?, work.screen);
-        match self.yes_of(i, files, person, password, now) {
-            Ok(how) => Some((self.allowed(i, person, &words, how, peer), now)),
-            Err(NotYet::Ask { again }) => self.ask_for_files(person, screen, again, words),
-            Err(NotYet::Canceled(at)) => Some((canceled(), at)),
-            Err(NotYet::Failed(why, at)) => Some((no(&Refused::Failed(why)), at)),
-        }
-    }
-
-    /// Has the trusted prompt ask `person` in screen session `screen`. The
-    /// answer that is returned is not given: the request waits.
-    fn ask_for_files(
-        &mut self,
-        person: &User,
-        screen: Option<u64>,
-        again: bool,
-        work: FileWork,
-    ) -> Option<(Answer, Instant)> {
-        if let Some(session) = screen {
-            let name = person.name.clone();
-            self.prompting = Some(Prompting::Files { session, name, again, work });
-        }
-        Some((no(&Refused::NoScreen), Instant::now()))
-    }
-
-    /// Lets client `i`'s child become the job.
-    fn allowed(
-        &mut self,
-        i: usize,
-        person: &User,
-        words: &FileWork,
-        how: &str,
-        peer: Peer,
-    ) -> Answer {
-        let Some(mut work) = self.clients[i].file_work.take() else { return canceled() };
-        if let Err(why) = work.child.tell(YES) {
-            return no(&Refused::Failed(why));
-        }
-        let Some(process) = work.child.let_go() else { return canceled() };
-        let said = [&words.files[..], &words.places, &words.warnings].concat().join("; ");
-        audit!(
-            "{} allowed a job with files ({how}): process {process} does \"{}\" ({said}), for \
-             process {}",
-            shown(&person.name),
-            words.heading,
-            peer.process
-        );
+    /// Notes the job with files that a child became, the process `process`, so
+    /// that the log says when it ends.
+    pub(in super::super) fn file_job_began(&mut self, process: i32, person: &User) {
         let session = Session {
             name: person.name.clone(),
             terminal: TERMINAL.into(),
@@ -295,7 +168,6 @@ impl Authd {
             job: None,
         };
         self.sessions.insert(process, session);
-        Answer::Done(String::new())
     }
 }
 
@@ -321,26 +193,6 @@ pub(super) fn person_of(args: &mut Args, option: &str) -> Result<u32, Fail> {
     uid.ok_or_else(|| util::fail(format!("--{option} is for authd alone")))
 }
 
-/// Says on `link` the words to ask with that the child `looked` up, and waits
-/// for the yes: what is to be done then, or none when it is not allowed.
-pub(super) fn ask<T>(
-    link: &mut UnixStream,
-    looked: Result<(T, FileWork), Refused>,
-) -> Result<Option<T>, Fail> {
-    let failed = |err| util::failed(&"the connection", err);
-    let (what, words) = match looked {
-        Ok(looked) => looked,
-        Err(refused) => {
-            link.write_all(format!("{NO}{}\n", refused.write()).as_bytes()).map_err(failed)?;
-            return Ok(None);
-        }
-    };
-    link.write_all(format!("{ASK}{}\n", words.encode()).as_bytes()).map_err(failed)?;
-    let mut yes = Vec::new();
-    link.take(YES.len() as u64).read_to_end(&mut yes).map_err(failed)?;
-    Ok((yes == YES).then_some(what))
-}
-
 /// What the child is told of the file that is to be written for `program`, a
 /// program of the account `uid`.
 fn told_of(write: Write, program: u32, uid: u32) -> Result<Vec<u8>, String> {
@@ -359,7 +211,7 @@ pub(super) fn failed(err: &io::Error) -> Refused {
 
 /// The plan on the standard input with what authd fills in, for the person
 /// `uid`, and the words to ask with.
-fn looked_at(uid: u32) -> Result<(Asked, FileWork), Refused> {
+fn looked_at(uid: u32) -> Result<(Asked, PlanWords), Refused> {
     let from = File::from(fd::take_standard(Standard::Input).map_err(|err| failed(&err))?);
     let until = Instant::now() + Duration::from_secs(PLAN_SECONDS);
     let mut asked = check::read(BufReader::new(Timely { from, until }))?;

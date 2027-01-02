@@ -1,0 +1,121 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+<protocol name="dukovo_permissions_v1">
+  <copyright>
+    Copyright 2026 The Dukovo contributors.
+
+    Licensed under the Apache License, Version 2.0, or the MIT license,
+    at your option.
+  </copyright>
+
+  <description summary="permissions that an app asks for while it runs">
+    An app asks for the person's screen, for their mouse and keys or for
+    the list of their fonts at the moment the person does what needs it.
+    The window server asks the person, on a card of its own: it says what
+    is asked for in the system's words, and quotes the app's reason under
+    them. What the person answers is kept for the app's bundle ID, by a
+    service that no app reaches.
+
+    Only what the person did brings a card up: an app names the serial
+    of the key or button event that led it to ask, and the window server
+    looks at which program it sent that to, and when.
+
+    Only a bundle's program, which the window server knows by the socket
+    it came through, may ask, and only for what its manifest names. A
+    program hears where its own app stands, and nothing of another's.
+  </description>
+
+  <interface name="dukovo_permissions_v1" version="1">
+    <description summary="an app's permissions that are given at use">
+      The global a program binds to ask for permissions and to hear where
+      they stand. The names of the permissions are the manifest's:
+      screen.capture, input.control and fonts, the last of which no
+      manifest names yet.
+    </description>
+
+    <enum name="error">
+      <entry name="bad_text" value="0"
+             summary="a permission or a reason is empty, too long or not UTF-8"/>
+      <entry name="too_many" value="1"
+             summary="the program has more than 16 of these objects"/>
+    </enum>
+
+    <enum name="state">
+      <description summary="where a permission stands">
+        A program reads a number it does not know as denied.
+      </description>
+      <entry name="undeclared" value="0"
+             summary="the app's manifest does not name it"/>
+      <entry name="not_asked" value="1"
+             summary="the person was not asked"/>
+      <entry name="granted" value="2"
+             summary="the app may"/>
+      <entry name="granted_once" value="3"
+             summary="this run of the app may, until the session locks"/>
+      <entry name="denied" value="4"
+             summary="the person did not allow it"/>
+    </enum>
+
+    <enum name="outcome">
+      <description summary="what became of a request to ask">
+        A program reads a number it does not know as not_now.
+      </description>
+      <entry name="decided" value="0"
+             summary="the last state event says what the person decided"/>
+      <entry name="not_now" value="1"
+             summary="the person was not asked, or did not answer"/>
+      <entry name="undeclared" value="2"
+             summary="the app's manifest does not name the permission"/>
+      <entry name="no_app" value="3"
+             summary="the program is not a bundle's, or not its first process"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the object">
+        A card that the object brought up goes away. What the person
+        answered stays kept.
+      </description>
+    </request>
+
+    <request name="ask">
+      <description summary="ask the person for a permission">
+        Asks for the permission permission, for reason, which is shown in
+        quotation marks under the system's own words. serial is that of the
+        key or button event that the person made in a window of the program
+        and that led to this. permission has at most 64 bytes and
+        reason at most 400 bytes. An empty text, one that shows as nothing,
+        one over its limit or one that is not UTF-8 is the bad_text error.
+
+        The window server answers each request with answered, once. If
+        the person decided before, it answers at once and shows no card.
+      </description>
+      <arg name="permission" type="string"/>
+      <arg name="reason" type="string"/>
+      <arg name="serial" type="uint"/>
+    </request>
+
+    <event name="state">
+      <description summary="where a permission stands">
+        Sent for each permission after the object is made, and again each
+        time one changes, as when the person takes it back in Settings.
+        What is taken back ends at once. Until the first event a permission
+        stands at not_asked.
+      </description>
+      <arg name="permission" type="string"/>
+      <arg name="state" type="uint" enum="state"/>
+    </event>
+
+    <event name="answered">
+      <description summary="what became of a request to ask">
+        The oldest request for permission that was not answered yet is
+        done with. not_now does not say why: the program may ask again when
+        the person next does what needs the permission.
+      </description>
+      <arg name="permission" type="string"/>
+      <arg name="outcome" type="uint" enum="outcome"/>
+    </event>
+  </interface>
+</protocol>

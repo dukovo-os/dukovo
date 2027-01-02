@@ -19,6 +19,7 @@ shelf-set-mood = Set the mood
             [busy] Be busy
            *[calm] Be calm
         }
+shelf-cheer = Cheer up
 shelf-due = Set the day
     .card =
         { $day ->
@@ -62,10 +63,14 @@ shelf-record = Record
 shelf-described = Forget { $book }
 
 mood-calm = Calm
-mood-busy = Busy
+mood-busy = Very busy
 
 shelf-query-title =
     .card = Read the title of { $book }
+
+shelf-query-tagged =
+    .card = Count the books of a tag
+    .arg-tag = Written on them
 
 shelf-query-address =
     .card = Read where the books are
@@ -139,3 +144,35 @@ outbox-query-all = Read the drafts
     .card = what every draft says
 outbox-help = Help
 guest-ask = Ask who calls
+
+# The stage of src/testing/client_told_tests.rs, whose client is told why
+# nothing opens.
+
+taken-board-take-back = Take back
+own-counter-clear = Clear
+stage-show = Show the screen
+stage-insist = Show the screen in any case
+stage-try = Try the screen
+stage-settings = Open settings
+stage-manual = Open the manual
+stage-recording = Show the recording
+stage-settings-and-count = Open settings and count
+
+# The vault of src/testing/secret_tests.rs, whose passphrase no client gives.
+
+vault-type = Passphrase for { $disk }
+    .title = Passphrase
+vault-unlock = Unlock { $disk }
+    .title = Unlock
+    .undo = Unlock { $disk }
+vault-lock = Lock
+vault-close = Close the disk
+
+# The samples of the documentation of Secret, as_administrator, unlock_page,
+# last_press and ActsOn::administrator.
+disk-passphrase = Passphrase
+clock-berlin = Use the time of Berlin
+clock-use = Use the time of a place
+clock-unlock = Change these settings…
+clock-lock = Lock
+page-do = Have the service do it

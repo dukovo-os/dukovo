@@ -283,9 +283,10 @@ impl App {
     ///
     /// Another program of the app may write the file meanwhile, such as a
     /// command in a terminal with [`stored::write`](crate::stored::write).
-    /// The model takes what is new in it before its next write and when the
-    /// person comes back to the app; a field that both changed stays as it
-    /// is here.
+    /// The model takes what is new in it as soon as the system says that the
+    /// file changed; a field that both changed stays as it is here. What the
+    /// person changed on the app's page in Settings comes this way too, in a
+    /// chain of the person's.
     ///
     /// # Panics
     ///
@@ -723,11 +724,14 @@ pub(crate) fn opening_title(id: &str, catalog: &Catalog) -> String {
     name_in(&Translations::new(&["en-US"], catalog)).unwrap_or_else(|| id.to_owned())
 }
 
-/// `fonts`, with a line in the app's log when their index went unused: an
-/// app with no text otherwise says nothing of why.
+/// `fonts`, with a line in the app's log for each index that went unused:
+/// an app with no text otherwise says nothing of why.
 fn logged(fonts: dukui_text::Fonts) -> dukui_text::Fonts {
     if let Some(problem) = fonts.index_problem() {
         log::info(format_args!("{problem}"));
+    }
+    for left_out in fonts.left_out() {
+        log::info(format_args!("{left_out}"));
     }
     fonts
 }

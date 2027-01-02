@@ -10,7 +10,6 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Child;
 
 use dukui::Attributes;
 use dukui::prelude::*;
@@ -20,7 +19,7 @@ use file_kit::views::Views;
 
 use crate::look::{Face, press};
 use crate::rows::labeled;
-use crate::start::{self, Shows};
+use crate::start::{Shows, Starter};
 use crate::store::Store;
 
 /// What is done here.
@@ -33,7 +32,7 @@ pub(super) enum ViewsCommand {
     /// The folder with the templates opens.
     Templates,
     /// It did, or why not.
-    Opened(Result<Carried<Child>, String>),
+    Opened(Result<(), String>),
     /// The person read what went wrong.
     Dismiss,
 }
@@ -85,9 +84,9 @@ impl Forgets {
 
 /// Opens `folder` in Atlas, and makes it first if the person has no templates
 /// yet.
-fn open(launchers: &Path, folder: &Path) -> Result<Carried<Child>, String> {
+fn open(starter: &Starter, launchers: &Path, folder: &Path) -> Result<(), String> {
     fs::create_dir_all(folder).map_err(|why| why.to_string())?;
-    start::atlas(launchers, Shows::Files, folder)
+    starter.atlas(launchers, Shows::Files, folder)
 }
 
 impl Component for Forgets {
@@ -121,9 +120,11 @@ impl Component for Forgets {
                 let folder = PathBuf::from(templates::folder(&self.places()));
                 let launchers = self.store.get().launchers().to_owned();
                 self.trouble = None;
-                cx.spawn_blocking(move || open(&launchers, &folder), ViewsCommand::Opened);
+                let starter = self.store.get().computer().starter.clone();
+                let open = move || open(&starter, &launchers, &folder);
+                cx.spawn_blocking(open, ViewsCommand::Opened);
             }
-            ViewsCommand::Opened(Ok(atlas)) => start::follow(atlas, cx),
+            ViewsCommand::Opened(Ok(())) => {}
             ViewsCommand::Opened(Err(why)) => {
                 self.trouble = Some(t!("atlas-not-opened", why = why));
             }

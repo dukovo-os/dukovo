@@ -30,7 +30,7 @@ use crate::widget::{
 use crate::window_tree::env::Direction;
 
 use super::fit::landing;
-use super::shared::{Dragged, Shared};
+use super::shared::{Dragged, Shared, Still};
 
 /// How wide the line is that shows where a dragged header lands.
 const LANDING: f64 = 2.0;
@@ -56,12 +56,14 @@ impl ElementKind for HeadKind {
     }
 
     fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
-        Box::new(HeadWidget { shared: Rc::clone(&self.shared) })
+        Box::new(HeadWidget { shared: Rc::clone(&self.shared), still: Still::default() })
     }
 }
 
 struct HeadWidget {
     shared: Rc<Shared>,
+    /// The header that stays in view as the rows move sideways.
+    still: Still,
 }
 
 impl HeadWidget {
@@ -108,10 +110,18 @@ impl AnyWidget for HeadWidget {
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
         let widths = self.shared.measured().widths;
         let (mut left, mut height) = (0.0, 0.0_f64);
+        let naming = Shared::naming(&self.shared.arrange());
+        let row = widths.iter().flatten().sum();
+        self.still = Still::default();
         for (cell, width) in widths.into_iter().enumerate().take(cx.len()) {
             let Some(width) = width else { continue };
             let size = cx.measure(cell, Constraints::width(width));
-            cx.place(cell, Point::new(left, 0.0), size);
+            let mut at = left;
+            if Some(cell) == naming {
+                at = self.shared.stays_at(left, width);
+                self.still = Still::new(cell, row, (left, at, width), cx.mirrors);
+            }
+            cx.place(cell, Point::new(at, 0.0), size);
             left += width;
             height = height.max(size.height);
         }
@@ -119,10 +129,14 @@ impl AnyWidget for HeadWidget {
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
-        cx.paint_children(painter);
+        self.still.paint_cells(cx, painter);
         if let Some(dragged) = self.shared.dragged() {
             self.paint_dragged(cx, painter, dragged);
         }
+    }
+
+    fn shows_at(&self, child: usize, at: Point) -> bool {
+        self.still.shows_at(child, at)
     }
 
     fn event(&mut self, _cx: &mut EventCx<'_>, _event: &Event) -> Handled {

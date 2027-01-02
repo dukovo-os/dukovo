@@ -9,6 +9,7 @@
 //! one.
 
 use std::fmt;
+use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use dukui_render::color::Color;
@@ -16,7 +17,7 @@ use dukui_render::geometry::{Point, Vector};
 
 use crate::encoding::Value;
 use crate::folder::{FolderType, TypeRef, Types};
-use crate::layout::Transform;
+use crate::layout::{Rect, Size, Transform};
 use crate::task::{Report, TaskEnd};
 use crate::time::{Date, HourCycle, Time, TimeZone, Weekday};
 use crate::widget::KeyCode;
@@ -112,6 +113,8 @@ builtin! {
     Color => "color",
     Point => "point",
     Vector => "vector",
+    Size => "size",
+    Rect => "rect",
     Transform => "transform",
 }
 
@@ -138,6 +141,18 @@ impl<T: FolderType> FolderType for Vec<T> {
 }
 
 impl<T: CommandArg> CommandArg for Vec<T> {}
+
+/// A range is what a control with two ends sends: the days of a date range
+/// field, the low and the high of a range slider, a part of a chart. A
+/// script gives its two ends, the first no later than the last.
+impl<T: FolderType> FolderType for RangeInclusive<T> {
+    fn folder_type(types: &mut Types) -> TypeRef {
+        let end = T::folder_type(types);
+        TypeRef::Tuple(vec![end.clone(), end])
+    }
+}
+
+impl<T: CommandArg + PartialOrd> CommandArg for RangeInclusive<T> {}
 
 macro_rules! tuple {
     ($($part:ident),+) => {
@@ -193,7 +208,11 @@ impl FolderType for TaskEnd {
 
 #[cfg(test)]
 mod tests {
+    use std::ops::RangeInclusive;
+
+    use crate::encoding::{In, Out, Value};
     use crate::folder::{FolderType, Probe, TypeRef, Typed as _, Types, Untyped as _};
+    use crate::time::Date;
     use crate::{Changed, Keys, Text};
 
     #[test]
@@ -216,6 +235,22 @@ mod tests {
             TypeRef::of("changed", TypeRef::Builtin("u64"))
         );
         assert_eq!(types, Types::default(), "built-in types declare nothing");
+    }
+
+    #[test]
+    fn a_range_is_its_two_ends_and_none_that_ends_before_it_starts() {
+        let type_of_days = <RangeInclusive<Date>>::folder_type(&mut Types::default());
+        let day = TypeRef::Builtin("date");
+        assert_eq!(type_of_days, TypeRef::Tuple(vec![day.clone(), day]));
+
+        let text = serde_json::to_string(&Out(&(3_u32..=9))).unwrap();
+        assert_eq!(text, "[3,9]");
+        let read =
+            |text| serde_json::from_str::<In<RangeInclusive<u32>>>(text).map(|In(range)| range);
+        assert_eq!(read("[3,9]").unwrap(), 3..=9);
+        assert_eq!(read("[4,4]").unwrap(), 4..=4);
+        assert!(read("[9,3]").is_err());
+        assert!((0.0..=f64::NAN).holds_nan());
     }
 
     #[test]
@@ -242,7 +277,7 @@ mod tests {
 
 #[cfg(test)]
 mod derive_tests {
-    use crate::folder::{Field, FolderType, Shape, TypeRef, Types, Variant};
+    use crate::folder::{Entry, Field, FolderType, Shape, TypeRef, Types, Variant};
     use crate::{Choices, CommandArg, DocumentId, Keys, NewId, QueryValue, Reason, Text, Url};
     use std::error::Error as _;
 
@@ -284,10 +319,18 @@ mod derive_tests {
         let mut types = Types::default();
         assert_eq!(ArgOrder::folder_type(&mut types), TypeRef::Declared("arg-order".into()));
         let declared: Vec<_> = types.iter().collect();
-        let plain = |name: &str| Variant { name: name.into(), fields: Vec::new() };
+        const TITLE: &str = "arg-order-title = Title\n";
+        const CHANGED: &str = "arg-order-date-changed = Date changed\n";
+        let plain = |name: &str, english: &'static str| {
+            let label = Entry { id: format!("arg-order-{name}"), english: Some(english) };
+            Variant { name: name.into(), fields: Vec::new(), label: Some(label) }
+        };
         assert_eq!(
             declared,
-            [("arg-order", &Shape::Variants(vec![plain("title"), plain("date-changed")]))]
+            [(
+                "arg-order",
+                &Shape::Variants(vec![plain("title", TITLE), plain("date-changed", CHANGED)])
+            )]
         );
     }
 
@@ -379,13 +422,14 @@ mod derive_tests {
         assert_eq!(
             found,
             &Shape::Variants(vec![
-                Variant { name: "nothing".into(), fields: Vec::new() },
+                Variant { name: "nothing".into(), fields: Vec::new(), label: None },
                 Variant {
                     name: "note".into(),
                     fields: vec![Field {
                         name: "id".into(),
                         ty: TypeRef::Declared("arg-id".into()),
                     }],
+                    label: None,
                 },
             ])
         );

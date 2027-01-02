@@ -287,7 +287,7 @@ impl AnyWidget for RowWidget {
 }
 
 /// The mark of the row the box holds, in the room before its words.
-fn paint_tick(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect, ink: Token) {
+pub(crate) fn paint_tick(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect, ink: Token) {
     let start = from_start(bounds, cx.direction(), 6.0, 9.0);
     let top = bounds.top() + (bounds.height() - 7.0) / 2.0;
     let mut tick = Path::new();

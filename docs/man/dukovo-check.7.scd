@@ -71,9 +71,10 @@ with a title that never ends, and with what went wrong.
 # RULES OF A PREVIEW
 
 *nameless*
-	A control has no name, or a picture or an icon that the screen reader
-	reads has no description. Who cannot see it hears "button" and has to
-	guess, and a voice cannot press it.
+	A control, a list, a grid or a table has no name, or a picture or an
+	icon that the screen reader reads has no description. Who cannot see it
+	hears "button" or "list, 12 items" and has to guess, and a voice cannot
+	press it.
 
 	Give the control its label, with *.icon_only()* where only its icon is
 	to show, or a name with *.accessible_name(t!("*_id_*"))*. A picture or an
@@ -212,6 +213,12 @@ the function calls.
 	line. *--fix* corrects a key that is one letter off, and takes away a
 	*version* that _Cargo.toml_ has already. *bundle.toml*(5) has every key.
 
+*fonts*
+	A font that the bundle brings for every program is damaged, too big or
+	of a kind that Dukovo does not read, or there is something in the bundle
+	that is no font: an install would refuse it. The finding names the file
+	and says what to do. *bundle.toml*(5) has the bounds under FONTS.
+
 *permissions*
 	The code uses what _bundle.toml_ does not ask for, so the app would be
 	refused it. *dukovo permissions add* writes it with the reason people
@@ -255,6 +262,16 @@ the function calls.
 	Where the answer changes nothing in the app, as in a line of its log,
 	allow it on the function.
 
+*chart-words*
+	A chart is made with no *.describe(*_words_*)*. A screen reader reads its
+	numbers, and nothing says what they are of. Advice.
+
+*destructive*
+	A command of the commands folder is marked *destructive*, it neither asks
+	first nor names an undo step, and no code of the app records one with
+	*cx.undo*. Give it *confirm* and a *.confirm* question, or record how to
+	take it back. Advice.
+
 *words*
 	The app shows words that are in no Fluent file, a message is
 	translated to no language, or a translation asks for something that the
@@ -294,6 +311,12 @@ if std::env::args().any(|word| word == "--help") {
 	  their own version of the crate.
 	- A crate came without the text that its license wants carried along.
 	- *dukovo* does not know the license: somebody has to read it.
+
+*page*
+	The folder _page/_, from which the Store shows the app (*dukovo*(1),
+	*preview --page*): what is missing, too large or not shown there. Pictures
+	in a text, HTML and links that are not _https_ are errors; a page without
+	pictures, words to find it by or notes on what is new is advice.
 
 *own-settings*
 	The _config.toml_ in Cargo's home, _~/.cargo_, changes the release

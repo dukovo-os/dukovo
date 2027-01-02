@@ -5,6 +5,7 @@
 
 mod canvas;
 mod gpu;
+mod markup;
 mod painting;
 mod pictures;
 mod pixels;

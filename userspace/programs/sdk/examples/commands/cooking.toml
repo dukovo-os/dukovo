@@ -11,3 +11,7 @@ value = "value"
 description = "Keeps the screen on while a recipe is open."
 args = [{ name = "value", type = "bool" }]
 value = "value"
+
+[stored.cooking]
+version = 1
+defaults = { awake = false, metric = false }

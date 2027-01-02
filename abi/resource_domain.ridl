@@ -45,6 +45,10 @@
 //! quota and a frozen one hold their threads the same way: each waits on
 //! its way back to user mode, holding nothing in the kernel.
 //!
+//! And since version 9 it may be enclosed (`enclose`, ADR 1481), so that
+//! its processes signal and limit none outside it, as an app's that a
+//! person runs may not reach the person's other programs.
+//!
 //! Spark gets a capability with every right to `services`, a domain below
 //! the root, and makes a domain below it for each service it starts
 //! (spark(8)). It gets one to `people` too, another domain below the
@@ -68,7 +72,7 @@ const NO_LIMIT: u64 = 0xffffffffffffffff;
 /// The longest name a domain may have, in bytes.
 const NAME_MAX: u64 = 23;
 /// The most domains below one person's own, `people/NAME`, at once.
-const PERSON_MAX: u32 = 64;
+const PERSON_MAX: u32 = 1024;
 /// The most domains below the root, counted down from it.
 const DEPTH_MAX: u32 = 4;
 /// The heaviest disk I/O weight.
@@ -105,7 +109,7 @@ enum OomClass: u32 {
 /// and `freezing` need the read right; `create` and `create_process` the
 /// write right or control (since ADR 0630); the other methods need the
 /// control right.
-interface resource_domain = 0x000d version 8 {
+interface resource_domain = 0x000d version 9 {
     kind = resource_domain;
     /// Makes a domain named `name` below this one, with CPU weight
     /// `weight`, memory limit `limit_pages` (NO_LIMIT for none beyond this
@@ -328,4 +332,17 @@ interface resource_domain = 0x000d version 8 {
     method process_of = 22 (machine: u64, to: slot) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, no_such_process,
                 occupied, no_memory];
+    /// Encloses this domain for good: what radix-process(2)'s `kill` lets
+    /// a process do, and with it `limit`, `priority` and the scheduling
+    /// methods, a process in this domain or a domain below it does to those
+    /// in this domain or below it alone, whatever session, user and place
+    /// in the process tree it shares with others; nor does it join a
+    /// process group with none of them in it. The methods that name another
+    /// process by number to look at it or to take a space it is in, such as
+    /// `ids` and `namespace_of`, find none outside. The other way stays open:
+    /// for a process in the domain this one was made in, those in this one
+    /// count as in its own domain. Needs the control right. (Since version
+    /// 9, ADR 1481.)
+    method enclose = 23 () -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights];
 }

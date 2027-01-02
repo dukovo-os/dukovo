@@ -76,7 +76,7 @@ fn a_panel_s_frame_clock_follows_its_screen() {
     // A panel is on its screen from the first.
     let timing = desk.does(&mut world, move |client| client.panel_clock_said(panel));
     let timing = timing.expect("the clock was told nothing");
-    assert!(timing.refresh_ns > 0 && timing.lead_ns < timing.refresh_ns, "{timing:?}");
+    assert!(timing.refresh_ns > 0 && timing.lead_ns > 0, "{timing:?}");
 }
 
 #[test]

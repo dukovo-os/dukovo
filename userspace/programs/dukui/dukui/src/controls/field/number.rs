@@ -366,7 +366,7 @@ fn shift_point(plain: &str, by: i32) -> String {
 /// How a language writes a number: the characters its formatter gives to
 /// the digits, the decimal point and the minus sign, and those it
 /// separates thousands with.
-struct Glyphs {
+pub(crate) struct Glyphs {
     digits: [char; 10],
     point: char,
     minus: char,
@@ -375,7 +375,7 @@ struct Glyphs {
 
 impl Glyphs {
     /// What the formatter of the person's language writes for a few numbers.
-    fn of(words: &Translations) -> Glyphs {
+    pub(crate) fn of(words: &Translations) -> Glyphs {
         let write = |value: f64| words.format(&format::number(value));
         let mut digits = ['0'; 10];
         for (digit, written) in digits.iter_mut().zip(0..10) {
@@ -390,8 +390,14 @@ impl Glyphs {
         Glyphs { digits, point, minus, groups }
     }
 
+    /// The value of `character` as a digit of the person's, or an ASCII one.
+    pub(crate) fn digit(&self, character: char) -> Option<u32> {
+        let theirs = self.digits.iter().position(|digit| *digit == character);
+        theirs.map(|digit| digit as u32).or_else(|| character.to_digit(10))
+    }
+
     /// `plain`'s character as the person writes it.
-    fn written(&self, character: char) -> char {
+    pub(crate) fn written(&self, character: char) -> char {
         match character {
             '0'..='9' => self.digits[character as usize - '0' as usize],
             '.' => self.point,
@@ -466,6 +472,8 @@ impl LineKind<String> {
             unit: None,
             suggestions: None,
             tab_completes: false,
+            lens_at_end: false,
+            pattern: None,
         }
     }
 }

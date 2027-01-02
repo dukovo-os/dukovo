@@ -13,7 +13,7 @@
 
 use std::collections::BTreeMap;
 
-use desktop_keys::{Table, Why};
+use desktop_keys::{For, Keys, Table, Why};
 use serde_json::Value;
 
 use crate::Reading;
@@ -27,6 +27,51 @@ pub struct DesktopKeys {
     /// The person's own, each at its place in their list, and none at that
     /// of an entry that is wrong.
     own: Vec<Option<OwnKey>>,
+    /// The keys for apps' commands, by the bundle's ID and then the
+    /// command's: every key the command is reached by, or none.
+    apps: BTreeMap<String, BTreeMap<String, Vec<String>>>,
+}
+
+/// The most apps and, for each, commands whose keys `keys.apps` changes.
+const APPS_MOST: usize = 256;
+
+/// The most keys of one command.
+const KEYS_OF_ONE: usize = 4;
+
+/// The most bytes of the ID of a bundle or a command, and of a key as
+/// written.
+const ID_MOST: usize = 128;
+const WRITTEN_MOST: usize = 64;
+
+/// Whether `text` can be the ID of a bundle or of a command: what the look
+/// tells an app of it is a line of tabs, so nothing else is let through.
+fn is_id(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= ID_MOST
+        && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+}
+
+/// Why `written`, one key or a sequence of two chords, cannot be a key of an
+/// app's command where the desktop's keys are those of `table`.
+fn refused_for_an_app(table: &Table, written: &str) -> Option<String> {
+    if written.len() > WRITTEN_MOST || desktop_keys::shortcut::parse_sequence(written).is_err() {
+        return Some("which is no key".to_owned());
+    }
+    for (at, chord) in written.split_whitespace().enumerate() {
+        // The first chord is taken wherever the app is, so it must be one
+        // that nobody types; the one after it is read only after it.
+        if at == 0
+            && let Err(why) = For::App.keys(Some(chord))
+        {
+            return Some(why.to_string());
+        }
+        let Some(keys) = Keys::read(chord) else { return Some("which is no key".to_owned()) };
+        if let Some(held) = table.holder(keys) {
+            let by = held.row.map_or("one of the person's own", |row| row.id);
+            return Some(format!("which `{by}` has"));
+        }
+    }
+    None
 }
 
 impl DesktopKeys {
@@ -52,6 +97,76 @@ impl DesktopKeys {
             }
         }
         true
+    }
+
+    /// Lays `value`, an object of bundles' IDs and, for each, of commands'
+    /// IDs and the list of their keys, over these. What cannot be is said
+    /// in `reading` of the setting `key`. Returns whether it is an object.
+    pub fn lay_apps(&mut self, reading: &mut Reading<'_>, key: &str, value: &Value) -> bool {
+        let Some(bundles) = reading.object(key, value) else { return false };
+        for (bundle, value) in bundles {
+            let key = format!("{key}.{}", bundle.escape_debug());
+            if !is_id(bundle) || (self.apps.len() >= APPS_MOST && !self.apps.contains_key(bundle)) {
+                reading.complain(&key, "is no app's ID, or one app too many");
+                continue;
+            }
+            let Some(commands) = reading.object(&key, value) else { continue };
+            for (command, value) in commands {
+                let key = format!("{key}.{}", command.escape_debug());
+                let listed = value.as_array().filter(|list| list.len() <= KEYS_OF_ONE);
+                let written: Option<Vec<String>> = listed.and_then(|list| {
+                    let text = |key: &Value| key.as_str().map(str::to_owned);
+                    list.iter().map(text).collect()
+                });
+                let of = self.apps.entry(bundle.clone()).or_default();
+                match written {
+                    Some(written)
+                        if is_id(command) && (of.len() < APPS_MOST || of.contains_key(command)) =>
+                    {
+                        of.insert(command.clone(), written);
+                    }
+                    _ => reading.complain(
+                        &key,
+                        format_args!(
+                            "is not a command with a list of at most {KEYS_OF_ONE} keys \
+                             such as [\"Ctrl+Alt+K\"]"
+                        ),
+                    ),
+                }
+            }
+        }
+        true
+    }
+
+    /// The keys of the commands of the app `bundle`, each with what of its
+    /// keys can be had where the desktop's are those of `table`, and a line
+    /// for each key that cannot. A command none of whose keys can be had
+    /// keeps the keys it is built with; one with an empty list has none.
+    #[must_use]
+    pub fn app(&self, table: &Table, bundle: &str) -> (Vec<(&str, Vec<&str>)>, Vec<String>) {
+        let mut wrong = Vec::new();
+        let mut commands = Vec::new();
+        for (command, written) in self.apps.get(bundle).into_iter().flatten() {
+            let mut keys = Vec::new();
+            for one in written {
+                match refused_for_an_app(table, one) {
+                    Some(why) => wrong.push(format!(
+                        "`keys.apps.{bundle}.{command}` has \"{}\", {why}",
+                        one.escape_debug()
+                    )),
+                    None => keys.push(one.as_str()),
+                }
+            }
+            if written.is_empty() || !keys.is_empty() {
+                commands.push((command.as_str(), keys));
+            }
+        }
+        (commands, wrong)
+    }
+
+    /// The bundles' IDs whose commands have keys of the person's.
+    pub fn apps(&self) -> impl Iterator<Item = &str> {
+        self.apps.keys().map(String::as_str)
     }
 
     /// Has the person's own keys be those of the list `value`. What is no
@@ -101,6 +216,65 @@ impl DesktopKeys {
 
 #[cfg(test)]
 mod tests {
+    /// What `value` lays of `keys.apps` for the app `org.example.a`, and
+    /// what was said.
+    fn apps_of(value: &Value) -> (Vec<(String, Vec<String>)>, Vec<String>) {
+        let mut keys = DesktopKeys::default();
+        let mut reading = Reading::new("personal");
+        keys.lay_apps(&mut reading, "keys.apps", value);
+        let mut said = reading.into_wrong();
+        let (table, _) = keys.table();
+        let (commands, wrong) = keys.app(&table, "org.example.a");
+        said.extend(wrong);
+        let owned = |(id, keys): (&str, Vec<&str>)| {
+            (id.to_owned(), keys.into_iter().map(str::to_owned).collect())
+        };
+        (commands.into_iter().map(owned).collect(), said)
+    }
+
+    #[test]
+    fn a_key_of_the_system_s_or_one_that_types_is_never_an_apps() {
+        for key in ["Super+L", "Ctrl+Alt+Delete", "Alt+Tab", "a", "Shift+A", "Ctrl+K Super+L"] {
+            let (commands, said) = apps_of(&json!({"org.example.a": {"do.it": [key]}}));
+            assert_eq!(commands, [], "{key}");
+            assert_eq!(said.len(), 1, "{key}: {said:?}");
+        }
+    }
+
+    #[test]
+    fn nonsense_in_the_keys_of_apps_is_said_and_passed_over() {
+        let long = "x".repeat(4000);
+        for value in [
+            json!(3),
+            json!({"org.example.a": 3}),
+            json!({"org.example.a": {"do.it": "Ctrl+J"}}),
+            json!({"org.example.a": {"do.it": [3]}}),
+            json!({"org.example.a": {"do\tit": ["Ctrl+J"]}}),
+            json!({"org\nexample": {"do.it": ["Ctrl+J"]}}),
+            json!({"org.example.a": {"do.it": [long]}}),
+            json!({"org.example.a": {"do.it": ["Ctrl+J", "Ctrl+J", "F2", "F3", "F4"]}}),
+        ] {
+            let (commands, said) = apps_of(&value);
+            assert_eq!(commands, [], "{value}");
+            assert!(!said.is_empty(), "{value}");
+        }
+    }
+
+    #[test]
+    fn a_command_keeps_the_keys_that_can_be_had_and_an_empty_list_is_none() {
+        let value = json!({
+            "org.example.a": {"do.it": ["Super+L", "Ctrl+J", "Ctrl+K Ctrl+C"], "no.keys": []},
+            "org.example.b": {"other": ["Ctrl+O"]},
+        });
+        let (commands, said) = apps_of(&value);
+        let want = [
+            ("do.it".to_owned(), vec!["Ctrl+J".to_owned(), "Ctrl+K Ctrl+C".to_owned()]),
+            ("no.keys".to_owned(), Vec::new()),
+        ];
+        assert_eq!(commands, want);
+        assert_eq!(said.len(), 1, "{said:?}");
+    }
+
     use desktop_keys::Keys;
     use serde_json::json;
 

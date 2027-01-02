@@ -32,6 +32,7 @@
 #![forbid(unsafe_code)]
 
 mod moves;
+mod reading;
 #[cfg_attr(
     not(any(target_os = "linux", target_os = "radix")),
     expect(dead_code, reason = "no parser says anything there")
@@ -53,6 +54,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use dukui::TextDocument;
 pub use dukui_code_protocol::{Around, Language, Span, Token};
+pub use reading::CodeColors;
 
 use crate::link::Link;
 use crate::text::Text;

@@ -1,0 +1,29 @@
+format = 1
+prefix = "reading"
+uses = ["look"]
+
+[commands.pick]
+flags = ["view"]
+description = "Goes to a heading."
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[commands.look-for]
+flags = ["view"]
+description = "Looks for words in the guide."
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[commands.next]
+flags = ["view"]
+description = "Goes to the next place that has the words."
+
+[commands.open]
+flags = ["view"]
+description = "Opens another page of the guide."
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[internal.read]
+args = [{ name = "value", type = "string" }]
+value = "value"

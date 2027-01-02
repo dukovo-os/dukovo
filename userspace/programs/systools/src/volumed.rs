@@ -458,7 +458,7 @@ pub(crate) fn mount_volume(name: &str, owner: impl FnOnce(Option<&str>) -> Optio
 /// `bytes` for people, in the units disks are sold by, to a tenth as the
 /// desktop's own list of the disks has it.
 fn size_words(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["bytes", "kB", "MB", "GB", "TB"];
+    const UNITS: [&str; 5] = ["bytes", "KB", "MB", "GB", "TB"];
     let tenths = |scale: u128| (u128::from(bytes) * 10 + scale / 2) / scale;
     let (mut unit, mut scale) = (0, 1);
     while unit + 1 < UNITS.len() && tenths(scale) >= 10_000 {

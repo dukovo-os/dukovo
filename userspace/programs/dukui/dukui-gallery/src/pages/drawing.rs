@@ -8,25 +8,39 @@ use dukui::layout::{Circle, Line, Point, Rect, Size};
 use dukui::prelude::*;
 use dukui::render::{Painter, StrokeStyle};
 use dukui::style::{Corner, Gradient, Outline, Scheme, Token};
+use dukui::widget::PenGesture;
+
+use crate::code::LookCommand;
 
 use crate::pages::rating::rating;
 
+use super::scenery::hills;
 use super::{beside, shown};
 
 /// How high the picture of a night is.
 const NIGHT: f64 = 210.0;
+/// How large the picture to cut is.
+const TO_CUT: Size = Size::new(288.0, 180.0);
 
 pub struct Drawing {
     stars: u8,
+    picture: Image,
+    keep: Rect,
+    /// The stops on the map.
+    stops: Vec<Point>,
 }
 
 impl Default for Drawing {
     fn default() -> Drawing {
-        Drawing { stars: 4 }
+        let keep = Rect::new(Point::new(60.0, 30.0), Size::new(160.0, 110.0));
+        let stops = [(40.0, 70.0), (130.0, 30.0), (220.0, 60.0)];
+        let stops = stops.map(|(x, y)| Point::new(x, y)).to_vec();
+        Drawing { stars: 4, picture: hills(1), keep, stops }
     }
 }
 
 #[derive(Commands)]
+#[commands(uses(LookCommand))]
 pub enum DrawingCommand {
     /// Rates with stars.
     Stars(u8),
@@ -34,6 +48,14 @@ pub enum DrawingCommand {
     Clear,
     /// Shows an unavailable rating.
     Locked(u8),
+    /// Sets the part of the picture to keep.
+    Keep(Rect),
+    /// Puts a stop on the map.
+    #[command(internal)]
+    Stop(Point),
+    /// Takes the last stop off the map.
+    #[command(internal)]
+    Back,
 }
 
 /// Notes written on each of five days, as bars, with the best day marked.
@@ -105,6 +127,36 @@ impl Drawing {
     }
 }
 
+impl Drawing {
+    /// A map on which a double tap puts a stop, and a squeeze of the pen
+    /// takes the last one away.
+    fn map(&self) -> Element<DrawingCommand> {
+        let stops = self.stops.clone();
+        canvas(move |painter, canvas| {
+            painter
+                .fill(&Rect::new(Point::new(0.0, 0.0), canvas.size()), canvas.color(Token::Sunken));
+            for stop in &stops {
+                painter.fill(&Circle::new(*stop, 6.0), canvas.color(Token::Accent));
+            }
+        })
+        .on_gesture(double_tap_at(DrawingCommand::Stop))
+        .on_gesture(pen_gesture(|gesture| {
+            (gesture == PenGesture::Squeeze).then_some(DrawingCommand::Back)
+        }))
+        .describe(t!("drawing-map", stops = self.stops.len()))
+        .redraw_when(&self.stops.len())
+        .height(Length::Fixed(100.0))
+    }
+
+    /// A picture with the frame that says which part of it to keep.
+    fn to_cut(&self) -> Element<DrawingCommand> {
+        let picture = image(ImageSource::held(self.picture.clone()), t!("containers-hills"));
+        stack![picture, crop_frame(self.keep, DrawingCommand::Keep)]
+            .width(Length::Fixed(TO_CUT.width))
+            .height(Length::Fixed(TO_CUT.height))
+    }
+}
+
 impl Component for Drawing {
     type Command = DrawingCommand;
 
@@ -119,6 +171,8 @@ impl Component for Drawing {
                 rating(self.stars, DrawingCommand::Stars),
                 rating(3, DrawingCommand::Locked),
             ),
+            shown(t!("caption-map"), self.map()),
+            shown(t!("caption-crop"), self.to_cut()),
             shown(t!("caption-dark-part"), self.over_the_night()),
         ]
     }
@@ -128,6 +182,9 @@ impl Component for Drawing {
             DrawingCommand::Stars(stars) => self.stars = stars,
             DrawingCommand::Clear => self.stars = 0,
             DrawingCommand::Locked(_) => {}
+            DrawingCommand::Keep(part) => self.keep = part,
+            DrawingCommand::Stop(at) => self.stops.push(at),
+            DrawingCommand::Back => _ = self.stops.pop(),
         }
     }
 

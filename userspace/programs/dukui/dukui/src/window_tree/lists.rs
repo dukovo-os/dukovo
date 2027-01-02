@@ -8,11 +8,14 @@
 
 use std::any::Any;
 
-use dukui_render::geometry::{Point, Rect};
+use dukui_render::geometry::{Point, Rect, Vector};
 
 use crate::collection::ListWidget;
+use crate::controls::RichWidget;
+use crate::key::ElementKey;
 use crate::reconcile::Retained;
-use crate::widget::Dirty;
+use crate::rich::BlockId;
+use crate::widget::{Dirty, InSight};
 
 use super::access::bounds;
 use super::{WindowTree, mark_path, node_at_mut};
@@ -108,10 +111,41 @@ impl WindowTree {
     /// drawn, so an `.offset(..)` of it or of what is around it counts.
     /// Returns whether any moved.
     pub(crate) fn reveal(&mut self, path: &[usize]) -> bool {
+        self.reveal_part(path, None)
+    }
+
+    /// Scrolls as [`WindowTree::reveal`] does to what each widget wants to
+    /// show of itself.
+    pub(crate) fn reveal_parts(&mut self) {
+        for (path, part) in self.take_in_sight() {
+            self.reveal_part(&path, Some(part));
+        }
+    }
+
+    /// Has the text to read at `path` bring the block that `key` names to
+    /// the top at its next layout. Returns whether there is such a text.
+    pub(crate) fn reveal_block(&mut self, path: &[usize], key: &ElementKey) -> bool {
+        let node = self.root.as_mut().and_then(|root| node_at_mut(root, path));
+        let widget = node.and_then(|node| {
+            let widget: &mut dyn Any = node.state.as_mut()?.as_mut();
+            widget.downcast_mut::<RichWidget>()
+        });
+        let block = key.downcast::<BlockId>();
+        widget.zip(block).map(|(widget, block)| widget.reveal_block(*block)).is_some()
+    }
+
+    fn reveal_part(&mut self, path: &[usize], part: Option<InSight>) -> bool {
         let drawn = |node: &Retained, area| node.transform.map_or(area, |by| bounds(by, area));
-        let Some(target) = self.node(path).map(|node| drawn(node, node.place)) else {
+        let place = |node: &Retained| {
+            let own = node.place;
+            part.map_or(own, |it| {
+                Rect::new(own.origin + Vector::new(it.area.left(), it.area.top()), it.area.size)
+            })
+        };
+        let Some(target) = self.node(path).map(|node| drawn(node, place(node))) else {
             return false;
         };
+        let to_top = part.is_some_and(|part| part.to_top);
         let mut area = target;
         let mut moved = false;
         for depth in (0..path.len()).rev() {
@@ -124,7 +158,12 @@ impl WindowTree {
             let content = node.content;
             let Some(widget) = node.state.as_mut() else { continue };
             let from = area.origin - content.origin;
-            let within = Rect::new(Point::new(from.x, from.y), area.size);
+            let mut within = Rect::new(Point::new(from.x, from.y), area.size);
+            if to_top && from.y > 0.0 {
+                // As if it went on below for as long as anything can, so that
+                // it moves up to the edge and not just into view.
+                within.size.height = f64::from(f32::MAX);
+            }
             if widget.reveal(within) {
                 moved = true;
                 mark_path(root, around, Dirty::ALL);

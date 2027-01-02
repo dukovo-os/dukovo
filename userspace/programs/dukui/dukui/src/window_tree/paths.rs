@@ -9,6 +9,8 @@
 
 use crate::element::Act;
 use crate::reconcile::Retained;
+#[cfg(test)]
+use crate::widget::AnyWidget;
 
 use super::lists::as_list;
 use super::scrolls::as_scroll;
@@ -21,7 +23,7 @@ pub(super) struct Paths {
     pub(super) scrolls: Vec<Vec<usize>>,
     /// Those that say they want the window (`AnyWidget::wants_window`),
     /// and those that open a popover.
-    wanting: Vec<Vec<usize>>,
+    pub(super) wanting: Vec<Vec<usize>>,
     /// Those that may tell the app their size (`AnyWidget::tells_size`).
     telling: Vec<Vec<usize>>,
 }
@@ -68,6 +70,19 @@ impl WindowTree {
         }
     }
 
+    /// Has `look` look at the first of those widgets, for a test of what it
+    /// holds.
+    #[cfg(test)]
+    pub(crate) fn first_wanting<T>(&self, look: impl FnOnce(&dyn AnyWidget) -> T) -> T {
+        let (mut look, mut found) = (Some(look), None);
+        self.each_wanting(&mut |node, _| {
+            if let (Some(widget), Some(look)) = (&node.state, look.take()) {
+                found = Some(look(widget.as_ref()));
+            }
+        });
+        found.expect("a widget that wants the window")
+    }
+
     /// The commands of the widgets that tell the app the size the last
     /// layout gave them, each with its widget's path, in view order, but not
     /// of one it left out.
@@ -107,6 +122,7 @@ impl WindowTree {
 /// Whether the window asks `node` after each layout.
 fn wants_window(node: &Retained) -> bool {
     node.modifiers.popover.is_some()
+        || node.live.is_some()
         || node.state.as_ref().is_some_and(|widget| widget.wants_window())
 }
 

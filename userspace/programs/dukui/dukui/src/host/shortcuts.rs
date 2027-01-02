@@ -62,6 +62,7 @@ impl<P: Platform> AppHost<P> {
             }
             Shortcut::Pressed(command) => runtime.shortcut_pressed(&command),
             Shortcut::Released(command) => runtime.shortcuts.released(&command),
+            Shortcut::Run(command) => return self.wanted_from_settings(command),
         };
         let Some(reached) = reached else { return };
         let window = runtime.window_of(reached.0);

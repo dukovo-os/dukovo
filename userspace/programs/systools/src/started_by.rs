@@ -24,6 +24,12 @@ fn file(path: &str) -> Option<FileId> {
     fs::metadata(path).ok().map(|metadata| FileId::of(&metadata))
 }
 
+/// The programs in which the person acts, and so the ones that may stand
+/// between authd and a program that speaks for them. That a program offers
+/// something to AI clients does not put it here: a terminal starts whatever
+/// is typed or piped into it.
+pub const STARTERS: [&str; 2] = ["/system/commands/atlas", "/system/commands/settings"];
+
 /// Who a process is, for the person `uid`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Is {
@@ -84,6 +90,7 @@ mod tests {
     const AUTHD: u64 = 12;
     const SHELL: u64 = 13;
     const SPARK: u64 = 14;
+    const WINDOWD: u64 = 15;
 
     fn id(file: u64) -> Option<FileId> {
         Some(FileId { mount: 1, file })
@@ -161,5 +168,25 @@ mod tests {
         let nothing = Files { starters: &[None], authd: None };
         assert_eq!(judge(&lineage, 1000, id(ATLAS), nothing), Is::Doubtful);
         assert_eq!(judge(&lineage, 1000, None, nothing), Is::Another);
+    }
+
+    #[test]
+    fn a_window_server_is_the_persons_that_the_keeper_of_the_same_program_started() {
+        let server = |processes: &[Process]| {
+            let lineage = Lineage { processes: processes.to_vec(), cut: false };
+            let files = Files { starters: &[id(WINDOWD)], authd: id(AUTHD) };
+            judge(&lineage, 1000, id(WINDOWD), files)
+        };
+        let windowd = process(1000, id(WINDOWD), 1);
+        let (authd, spark) = (process(0, id(AUTHD), 1), process(0, id(SPARK), 1));
+        // As the kernel tells it of one in a screen session: the server, its
+        // keeper, authd and Spark.
+        let theirs = [windowd.clone(), windowd.clone(), authd.clone(), spark.clone()];
+        assert_eq!(server(&theirs), Is::Theirs);
+        let shell = process(1000, id(SHELL), 1);
+        let by_a_shell = [windowd.clone(), windowd.clone(), shell, authd, spark];
+        assert_eq!(server(&by_a_shell), Is::Doubtful);
+        // One of a listener that does not keep who started its peers.
+        assert_eq!(server(&[]), Is::Another);
     }
 }

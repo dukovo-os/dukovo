@@ -30,6 +30,12 @@ description = "Shows an album, by its place in the list."
 args = [{ name = "value", type = "u32" }]
 value = "value"
 
+[commands.zoom]
+flags = ["view"]
+description = "Sets how large the photos show."
+args = [{ name = "value", type = "u32" }]
+value = "value"
+
 [commands.remove]
 description = "Removes the last photo."
 

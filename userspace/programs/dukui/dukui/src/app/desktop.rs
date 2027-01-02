@@ -179,6 +179,7 @@ impl App {
             desk.keep_with(service.as_ref());
         }
         runtime.hand_over_by(service);
+        runtime.store().listen();
         let options = WindowOptions {
             title: opening_title(&id, &catalog),
             app_id: id.clone(),
@@ -186,7 +187,7 @@ impl App {
         };
         let shaper = dukui_text::Shaper::new(logged(dukui_text::Fonts::system()));
         let mut shared = Shared::new(shaper, catalog);
-        shared.pictures = Rc::new(Pictures::new(bundle, image_cache));
+        shared.pictures = Rc::new(Pictures::new(bundle, image_cache).online());
         let mut host =
             AppHost::start(platform, runtime, shared, options, sysapi::time::monotonic_ns)
                 .map_err(|error| desktop_error(&id, &error))?;

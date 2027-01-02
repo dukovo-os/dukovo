@@ -211,7 +211,7 @@ pub fn about(sources: &Sources, live: &Live) -> About {
         clock: Clock {
             synchronized: sources
                 .read(timed::STATUS)
-                .is_some_and(|text| text.starts_with("Synchronized: yes")),
+                .is_some_and(|text| timed::is_synchronized(&text)),
         },
         ssh_host_key: host_key(sources),
         last_good_start: last_good_start(sources),

@@ -61,4 +61,26 @@ impl TestApp {
         self.engine_mut().host.network_is(network.0);
         self.settle_work();
     }
+
+    /// Gives the bytes of the picture that `ImageSource::url(address)`
+    /// shows. No test reaches a network: a picture whose address was not
+    /// given here shows that it could not be fetched, and one whose address
+    /// a running app refuses is refused here too.
+    pub fn set_web_picture(&mut self, address: &str, bytes: impl Into<Vec<u8>>) {
+        self.start();
+        // A fetch that is on its way answers first, and is then asked again.
+        self.settle_work();
+        self.engine_mut().host.pictures().give(address, bytes.into());
+        self.settle_work();
+    }
+
+    /// The addresses of the pictures from the web that the app asked for
+    /// since the last call, in their order. An app that shows what others
+    /// wrote is tested with it to ask the person first: none is asked for
+    /// until then.
+    pub fn take_asked_web_pictures(&mut self) -> Vec<String> {
+        self.start();
+        self.settle_work();
+        self.engine_mut().host.pictures().take_asked()
+    }
 }

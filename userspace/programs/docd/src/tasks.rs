@@ -17,7 +17,7 @@ use file_job::bins;
 use file_job::files::{Files, Held, Kind, NoWay, reach, way_of_app};
 use file_job::system::System;
 use file_job::why::why;
-use file_work::apps::{self, Answer, How, Opens, Refused, With};
+use file_work::apps::{self, Answer, Asker, How, Opens, Refused, With};
 use file_work::ask::{self, Answered};
 use file_work::lines::grouped;
 use file_work::plan::{Moment, Person, Seen};
@@ -32,7 +32,7 @@ use crate::documents::{RUNS, Tree, remove_copy, serve};
 use crate::guarded::Guarded;
 use crate::handing::{Given, Handing, MADE_MAX, Wants};
 use crate::hands::{Entry, Found};
-use crate::opening::Named;
+use crate::opening::{LinkGoes, Named};
 use crate::outbox::Outbox;
 use crate::outside::real;
 use crate::report::report;
@@ -70,6 +70,15 @@ pub enum Task {
     Again(Vec<Given>),
     /// Makes ready the files of a ticket ([`Came::Made`]).
     Make(Vec<Source>),
+    /// Finds the app that opens a link.
+    Link {
+        /// The link.
+        link: String,
+        /// Its scheme, in lowercase.
+        scheme: String,
+        /// Who sends it.
+        asked: Asker,
+    },
     /// Hands files to the apps that open them.
     Open {
         /// The files.
@@ -78,9 +87,9 @@ pub enum Task {
         with: Option<With>,
         /// Whether none may be changed.
         read_only: bool,
-        /// Whether the desktop starts the apps ([`Came::Opens`]), since the
-        /// program that asked cannot.
-        desktop: bool,
+        /// Who has the desktop start the apps ([`Came::Opens`]). None where
+        /// the program that asked starts them.
+        desktop: Option<Asker>,
         /// The app that a program outside a sandbox asks for.
         by: Option<AppKey>,
     },
@@ -183,6 +192,8 @@ pub enum Came {
     Made(Result<Vec<tickets::File>, Refused>),
     /// The apps to start.
     Opens(Result<Opens, Refused>),
+    /// The app to start with a link.
+    Link(Result<LinkGoes, Refused>),
     /// The file that can be moved.
     Moves(Result<Moves, Refused>),
     /// What was chosen in this chooser, or why it cannot be handed over.
@@ -243,15 +254,23 @@ impl Handing {
                 let beside = std::mem::take(&mut request.beside);
                 return Some(Came::Made(self.make(sources, beside, &request.who)));
             }
+            Task::Link { link, scheme, asked } => {
+                return Some(Came::Link(self.link(link, &scheme, asked)));
+            }
             Task::Open { files, with, read_only, desktop, by } => {
                 // An app has said where a file is by what is in its hands,
                 // and a program for an app by what it looked at: no link
                 // leads further.
                 let by = app.map(|app| &app.key).or(by.as_ref());
                 let files = if by.is_none() { really(files) } else { self.anew(files) };
-                let opens =
+                let mut opens =
                     files.and_then(|files| self.opened(files, with.as_ref(), read_only, by));
-                if desktop {
+                if let Some(asked) = desktop {
+                    if let Ok(opens) = &mut opens {
+                        for start in &mut opens.starts {
+                            start.asked = Some(asked.clone());
+                        }
+                    }
                     return Some(Came::Opens(opens));
                 }
                 request.answer(opens.map_or_else(Answer::Refused, Answer::Opens));

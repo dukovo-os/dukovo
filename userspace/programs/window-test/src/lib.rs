@@ -39,7 +39,8 @@ use std::time::{Duration, Instant};
 
 use display_pattern::pattern;
 use sysapi::memory::MemoryFile;
-use wayland_client::backend::{ObjectId, WaylandError};
+pub use wayland_client::backend::ObjectId;
+use wayland_client::backend::WaylandError;
 use wayland_client::protocol::{
     wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_region,
     wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_subcompositor, wl_surface,
@@ -351,6 +352,10 @@ struct Told {
     desk: Option<client::Global>,
     /// The global an app asks for actionsd through.
     app_actions: Option<client::Global>,
+    /// The global an app asks for permissions through.
+    permissions: Option<client::Global>,
+    /// The global an app captures through.
+    captures: Option<client::Global>,
     /// The global an app proposes shortcuts through.
     shortcuts: Option<client::Global>,
     /// The global through which a program says what its windows hold,
@@ -525,6 +530,8 @@ pub struct Client {
     told: Told,
     window: Option<Window>,
     popup: Option<Popup>,
+    /// Whether a popup lets the window server slide it up or down.
+    popup_slides: bool,
     /// The dialogs, by their numbers.
     dialogs: Vec<dialogs::Dialog>,
     /// The windows that may be tabs, by their numbers.
@@ -611,6 +618,7 @@ impl Client {
             told,
             window,
             popup,
+            popup_slides: false,
             dialogs: Vec::new(),
             tabs: Vec::new(),
             pointer_shown,
@@ -1398,6 +1406,17 @@ impl Client {
         Ok(self.window.as_ref().and_then(|window| window.bar.as_ref()?.above()))
     }
 
+    /// What the window server last said covers the window, from its
+    /// corner.
+    ///
+    /// # Errors
+    ///
+    /// When the window server is gone.
+    pub fn covered(&mut self) -> Outcome<Option<(i32, i32, i32, i32)>> {
+        self.sent()?;
+        Ok(self.window.as_ref().and_then(|window| window.bar.as_ref()?.covered()))
+    }
+
     /// Gives the window the name `name`, which the window server knows
     /// it again by: a window of that name shows where the last one was.
     ///
@@ -1644,6 +1663,9 @@ impl Client {
         places.set_anchor_rect(x, y, 1, 1);
         places.set_anchor(xdg_positioner::Anchor::TopLeft);
         places.set_gravity(xdg_positioner::Gravity::BottomRight);
+        if self.popup_slides {
+            places.set_constraint_adjustment(xdg_positioner::ConstraintAdjustment::SlideY);
+        }
         let surface = compositor.create_surface(&handle, ());
         let role = shell.get_xdg_surface(&surface, &handle, Role::Popup);
         let popup = role.get_popup(Some(&self.window()?.role), &places, &handle, ());
@@ -1673,6 +1695,12 @@ impl Client {
         self.sent()
     }
 
+    /// Lets the window server slide the popups that open from here on up or
+    /// down, to where they show whole.
+    pub fn slide_popups(&mut self) {
+        self.popup_slides = true;
+    }
+
     /// Takes the popup away, if one shows.
     fn close_popup(&mut self) {
         if let Some(Popup { surface, role, popup, shown }) = self.popup.take() {
@@ -1691,6 +1719,22 @@ impl Client {
     /// When the window server is gone.
     pub fn end_popup(&mut self) -> Outcome {
         self.close_popup();
+        self.sent()
+    }
+
+    /// Has the pointer go through the popup to what lies under it.
+    ///
+    /// # Errors
+    ///
+    /// When no popup shows, or the window server is gone.
+    pub fn popup_lets_the_pointer_through(&mut self) -> Outcome {
+        let compositor = self.told.compositor.as_ref();
+        let compositor = compositor.ok_or("the window server offers no windows")?;
+        let nothing = compositor.create_region(&self.queue.handle(), ());
+        let surface = &self.popup.as_ref().ok_or("no popup shows")?.surface;
+        surface.set_input_region(Some(&nothing));
+        surface.commit();
+        nothing.destroy();
         self.sent()
     }
 
@@ -2062,6 +2106,8 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
                 "dukovo_shell_manager_v1" => told.desk = Some((name, version)),
                 "wl_subcompositor" => told.parts = Some(registry.bind(name, 1, handle, ())),
                 "dukovo_app_actions_v1" => told.app_actions = Some((name, version)),
+                "dukovo_permissions_v1" => told.permissions = Some((name, version)),
+                "dukovo_capture_v1" => told.captures = Some((name, version)),
                 "dukovo_global_shortcuts_v1" => told.shortcuts = Some((name, version)),
                 "wl_compositor" => {
                     told.compositor = Some(registry.bind(name, version.min(6), handle, ()));

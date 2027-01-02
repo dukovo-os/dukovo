@@ -7,17 +7,16 @@
 //! button for a tab more.
 
 use dukui::access::{Action, Node, Role, State};
-use dukui::layout::{Circle, Point, Rect, RoundedRect, Size};
+use dukui::layout::{Point, Rect, RoundedRect, Size};
 use dukui::render::{Painter, StrokeStyle};
-use dukui::style::{Color, Gradient, Scheme, Token};
+use dukui::style::{Color, Scheme, Token};
 use dukui::widget::{
     AccessCx, BuildCx, Constraints, Direction, Event, EventCx, Handled, KeyCode, KeyEvent,
-    KeyPhase, LayoutCx, LookState, PaintCx, PointerButton, PointerEvent, PointerPhase, UpdateCx,
-    Widget,
+    KeyPhase, LayoutCx, PaintCx, PointerButton, PointerEvent, PointerPhase, UpdateCx, Widget,
 };
 use dukui::{Commands, Element, IntoElement, Text};
 
-use super::{black, down, white};
+use super::{down, white};
 
 /// The corners at the top of a tab.
 const TAB_CORNER: f64 = 4.0;
@@ -27,8 +26,6 @@ const STEP_CORNER: f64 = 2.0;
 /// What a press looks like.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Face {
-    /// A ball of glass: Back and Forward.
-    Ball,
     /// A tab, which stands on the edge under it.
     Tab {
         /// It is the one that shows.
@@ -57,7 +54,6 @@ pub struct Press<C> {
     beside: Option<[C; 2]>,
     opens: Option<bool>,
     at_once: bool,
-    refused: Option<Text>,
     focusable: bool,
 }
 
@@ -72,7 +68,6 @@ pub fn press<C: Commands>(face: Face, name: impl Into<Text>, command: C) -> Pres
         beside: None,
         opens: None,
         at_once: false,
-        refused: None,
         focusable: true,
     }
 }
@@ -103,16 +98,6 @@ impl<C: Commands> Press<C> {
         Press { at_once: true, ..self }
     }
 
-    /// Why it cannot be pressed now, if so.
-    #[must_use]
-    pub fn refused(self, why: Option<Text>) -> Press<C> {
-        Press { refused: why, ..self }
-    }
-
-    fn available(&self) -> bool {
-        self.refused.is_none()
-    }
-
     /// Out of the Tab key's order, for what another key does too.
     #[must_use]
     pub fn by_pointer(self) -> Press<C> {
@@ -139,7 +124,7 @@ struct Pressed<C> {
 impl<C: Commands> Pressed<C> {
     fn send(&self, cx: &mut EventCx<'_, C>, middle: bool) {
         let command = if middle { self.press.middle.as_ref() } else { Some(&self.press.command) };
-        if let Some(command) = command.filter(|_| self.press.available()) {
+        if let Some(command) = command {
             cx.send(command.clone());
         }
     }
@@ -225,7 +210,7 @@ impl<C: Commands> Widget<C> for Pressed<C> {
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
         let content = cx.layout_child(0, room.loosen());
         self.size = room.fit(content);
-        let centered = matches!(self.press.face, Face::Ball | Face::Sign | Face::Framed);
+        let centered = matches!(self.press.face, Face::Sign | Face::Framed);
         let left = if centered { (self.size.width - content.width) / 2.0 } else { 0.0 };
         cx.place_child(0, Point::new(left, (self.size.height - content.height) / 2.0));
         self.size
@@ -233,18 +218,11 @@ impl<C: Commands> Widget<C> for Pressed<C> {
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let bounds = cx.bounds();
-        let lit = self.press.available() && (self.hovered || self.press.opens == Some(true));
-        let state = LookState {
-            hovered: lit,
-            pressed: lit && self.held == Some(PointerButton::Primary),
-            ..LookState::default()
-        };
+        let lit = self.hovered || self.press.opens == Some(true);
         match self.press.face {
-            Face::Ball if self.press.available() => ball(cx, painter, bounds, state),
-            Face::Ball => painter.opacity(0.45, |painter| ball(cx, painter, bounds, state)),
             Face::Tab { shown } => tab(cx, painter, bounds, shown, lit),
             Face::Sign | Face::Framed | Face::Step if lit => {
-                plate(cx, painter, bounds, state.pressed);
+                plate(cx, painter, bounds, self.held == Some(PointerButton::Primary));
             }
             Face::Framed => edge(painter, bounds, STEP_CORNER, cx.color(Token::Border)),
             Face::Sign | Face::Step => {}
@@ -253,7 +231,6 @@ impl<C: Commands> Widget<C> for Pressed<C> {
         cx.paint_child(0, painter);
         if cx.ringed() {
             let corner = match self.press.face {
-                Face::Ball => bounds.width() / 2.0,
                 Face::Chip { .. } => bounds.height() / 2.0,
                 Face::Tab { .. } => TAB_CORNER,
                 Face::Sign | Face::Framed | Face::Step => STEP_CORNER,
@@ -263,7 +240,7 @@ impl<C: Commands> Widget<C> for Pressed<C> {
     }
 
     fn focusable(&self) -> bool {
-        self.press.focusable && self.press.available()
+        self.press.focusable
     }
 
     fn event(&mut self, cx: &mut EventCx<'_, C>, event: &Event) -> Handled {
@@ -295,9 +272,6 @@ impl<C: Commands> Widget<C> for Pressed<C> {
         if let Some(open) = self.press.opens {
             node.set_state(if open { State::Expanded } else { State::Collapsed });
         }
-        if let Some(why) = &self.press.refused {
-            node.set_disabled(why.clone());
-        }
     }
 }
 
@@ -305,34 +279,6 @@ impl<C: Commands> Widget<C> for Pressed<C> {
 fn edge(painter: &mut Painter<'_>, rect: Rect, corner: f64, color: Color) {
     let line = RoundedRect::new(rect.inset(0.5), corner - 0.5);
     painter.stroke(&line, color, &StrokeStyle::new(1.0));
-}
-
-/// The glass ball of Back and of Forward, brighter under the pointer.
-fn ball(cx: &PaintCx<'_>, painter: &mut Painter<'_>, rect: Rect, state: LookState) {
-    let radius = rect.width() / 2.0;
-    let shape = Circle::new(rect.center(), radius);
-    if cx.scheme() == Scheme::HighContrast {
-        let (ground, line) = if state.hovered {
-            (Token::Accent, Token::OnAccent)
-        } else {
-            (Token::Background, Token::Text)
-        };
-        painter.fill(&shape, cx.color(ground));
-        return edge(painter, rect, radius, cx.color(line));
-    }
-    let under = Point::new(rect.center().x, rect.top() + rect.height() * 0.8);
-    let (bright, deep) =
-        if state.hovered { ("#8cceff", "#2f74c9") } else { ("#6fb7f2", "#1f5fb0") };
-    let body = [(0.0, Color::hex(bright)), (1.0, Color::hex(deep))];
-    painter.fill(&shape, Gradient::radial(under, rect.height() * 0.7, body));
-    let above = Point::new(rect.center().x, rect.top() + rect.height() * 0.22);
-    let shine = [(0.0, white(0.85)), (1.0, white(0.0))];
-    painter.fill(&shape, Gradient::radial(above, rect.height() * 0.45, shine));
-    if state.pressed {
-        painter.fill(&shape, black(0.2));
-    }
-    edge(painter, rect.inset(1.0), radius - 1.0, white(0.4));
-    edge(painter, rect, radius, Color::rgb8(10, 30, 60).with_alpha(0.7));
 }
 
 /// A tab's plate, which is open to what is under it.

@@ -19,5 +19,9 @@ args = [{ name = "value", type = "u8" }]
 value = "value"
 range = "0..=3"
 
+[stored.prefs]
+version = 1
+defaults = { order = "changed", preview-lines = 1, show-dates = true }
+
 [types.note-order]
 variants = ["changed", "title"]

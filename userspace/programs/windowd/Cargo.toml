@@ -21,6 +21,8 @@ test-input = []
 [dependencies]
 # The notifications windowd shows while no desktop does, and sends.
 notifications = { path = "../notifications" }
+# What authd(8) asks of the person's presses, on its own socket (ADR 1272).
+accounts = { path = "../accounts" }
 # Sticky keys and slow keys by the consoles' rules, and the consoles'
 # accessibility.toml(5) for what a person has not set here (ADR 0889).
 aids = { path = "../aids" }
@@ -33,6 +35,8 @@ display = { path = "../display" }
 # The tokens every app draws with, which windowd resolves and tells
 # every program (ADR 1024).
 dukui-tokens = { path = "../dukui/dukui-tokens" }
+# The folders of the fonts, the image's and those of bundles (ADR 1313).
+font-index = { path = "../font-index" }
 input = { path = "../input" }
 keymap = { path = "../keymap" }
 # The launchers a window belongs to one of, and that the desktop has
@@ -65,6 +69,8 @@ screen-loan = { path = "../screen-loan" }
 # The words of a low battery's warning (ADR 1136).
 supplies = { path = "../supplies" }
 sysapi = { path = "../sysapi" }
+# Whether a program that does not answer was paused.
+processes = { path = "../processes" }
 # How a touchpad's fingers and a pointing stick become the pointer's
 # motion, clicks, scrolling and gestures (ADR 1132).
 touchpad = { path = "../touchpad" }

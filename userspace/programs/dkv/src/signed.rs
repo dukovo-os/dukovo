@@ -22,7 +22,7 @@ use manifest::bundle::{self, Manifest};
 use crate::minisign::{PublicKey, SecretKey, Signature};
 use crate::sums::{self, Entry, Hasher, LIST, SIGNATURE};
 use crate::zip::{self, Archive, Source};
-use crate::{MANIFEST, portable, sbom};
+use crate::{MANIFEST, fonts, portable, sbom, size};
 
 /// The prefix of the signature's first line, before the key that made it.
 pub const SIGNED_BY: &str = "signed by key ";
@@ -203,8 +203,8 @@ fn hash_file(path: &Path) -> Result<[u8; 32], String> {
 }
 
 /// Signs the bundle in `folder` with `key`: writes its SBOM if it has none
-/// (made at `created`), its list and its signature. Returns its manifest
-/// and how many files the list holds.
+/// (made at `created`), the index of the fonts it brings, its list and its
+/// signature. Returns its manifest and how many files the list holds.
 pub fn sign_folder(
     folder: &Path,
     key: &SecretKey,
@@ -225,6 +225,17 @@ pub fn sign_folder(
                 .map_err(|e| format!("{}: {e}", sbom_path.display()))?;
         }
         Err(e) => return Err(format!("{}: {e}", sbom_path.display())),
+    }
+    if let Some(into) = manifest.fonts() {
+        let files = folder_files(folder)?;
+        let read = |path: &str| fs::read(folder.join(path)).map_err(|e| e.to_string());
+        let index = fonts::index_of(&manifest, &files, &read).map_err(|flaws| {
+            let shown: Vec<String> = flaws.iter().take(3).map(ToString::to_string).collect();
+            shown.join("; ")
+        })?;
+        let path = folder.join(into).join(fonts::INDEX);
+        fs::write(&path, index.unwrap_or_default())
+            .map_err(|e| format!("{}: {e}", path.display()))?;
     }
     let mut entries = Vec::new();
     let files = folder_files(folder)?;
@@ -252,7 +263,9 @@ pub fn sign_folder(
 }
 
 /// Checks the bundle in `folder`: its signature, its list against its
-/// files, and its manifest.
+/// files, and its manifest. Of the fonts it brings it opens none: that they
+/// are what their index says is checked as the bundle is packed and as it is
+/// unpacked.
 pub fn check_folder(folder: &Path) -> Result<Checked, String> {
     let read = |name: &str, max: u64| -> Result<Vec<u8>, String> {
         let path = folder.join(name);
@@ -296,6 +309,7 @@ pub fn check_folder(folder: &Path) -> Result<Checked, String> {
         }
     }
     check_skills(&manifest, &listed, |path| size_in(&files, path))?;
+    fonts::Check::new(&manifest, files.iter().map(|(path, size, runs)| (&**path, *size, *runs)))?;
     Ok(Checked { key, trusted, manifest, files: listed.len(), bytes })
 }
 
@@ -316,8 +330,9 @@ pub trait Target {
     /// Makes a file, which must not be there, and writes it as `fill`
     /// hands it bytes.
     fn write_file(&mut self, path: &str, executable: bool, fill: Fill<'_>) -> Result<(), String>;
-    /// The bytes its filesystem has free, if it says.
-    fn free(&self) -> Option<u64>;
+    /// The bytes its filesystem has free, if it says. One that lets go of
+    /// what was removed only later does so first where `wanted` do not fit.
+    fn free(&self, wanted: u64) -> Option<u64>;
 }
 
 /// A folder this program reaches by path, as tests, the build machine and
@@ -340,7 +355,7 @@ impl Target for FolderTarget<'_> {
         fill(&mut |bytes| file.write_all(bytes).map_err(|e| format!("{path}: {e}")))
     }
 
-    fn free(&self) -> Option<u64> {
+    fn free(&self, _wanted: u64) -> Option<u64> {
         None
     }
 }
@@ -385,11 +400,14 @@ pub fn unpack<S: Source + ?Sized>(
         return Err(format!("{path}: in its signed list, but not in the archive"));
     }
     check_skills(&manifest, &listed, |path| archive.file(path).map(|entry| entry.size))?;
+    let held = archive.entries.iter().filter(|e| !e.folder);
+    let mut fonts = fonts::Check::new(&manifest, held.map(|e| (&*e.path, e.size, e.executable)))?;
     let bytes: u64 = archive.entries.iter().map(|e| e.size).sum();
-    if let Some(free) = target.as_ref().and_then(|t| t.free())
+    if let Some(free) = target.as_ref().and_then(|t| t.free(bytes))
         && bytes > free
     {
-        return Err(format!("it unpacks to {bytes} bytes, and the disk has {free} free"));
+        let [bytes, free] = [bytes, free].map(size);
+        return Err(format!("it needs {bytes}, and the disk has {free} free"));
     }
     let programs: BTreeSet<&str> = manifest
         .programs
@@ -401,6 +419,13 @@ pub fn unpack<S: Source + ?Sized>(
     for listed in &listed {
         let Some(entry) = archive.file(&listed.path) else { continue };
         let mut hasher = Hasher::default();
+        let mut whole = fonts.wants(&listed.path).then(Vec::new);
+        let mut read = |chunk: &[u8]| {
+            hasher.update(chunk);
+            if let Some(whole) = &mut whole {
+                whole.extend_from_slice(chunk);
+            }
+        };
         match target.as_deref_mut() {
             Some(target) => {
                 let mut parent = String::new();
@@ -418,21 +443,25 @@ pub fn unpack<S: Source + ?Sized>(
                 let executable = entry.executable || programs.contains(listed.path.as_str());
                 target.write_file(&listed.path, executable, &mut |write| {
                     archive.unpack(entry, &mut |chunk| {
-                        hasher.update(chunk);
+                        read(chunk);
                         write(chunk)
                     })
                 })?;
             }
             None => archive.unpack(entry, &mut |chunk| {
-                hasher.update(chunk);
+                read(chunk);
                 Ok(())
             })?,
         }
         if hasher.finish() != listed.sha256 {
             return Err(format!("{}: changed since it was signed", listed.path));
         }
+        if let Some(whole) = whole {
+            fonts.take(&listed.path, whole)?;
+        }
         files += 1;
     }
+    fonts.finish()?;
     if let Some(target) = target {
         for (name, bytes) in [(LIST, &list), (SIGNATURE, &signature)] {
             target.write_file(name, false, &mut |write| write(bytes))?;
@@ -697,6 +726,43 @@ mod tests {
         assert!(archive.file("bin/hello").unwrap().executable, "a script");
         assert!(!archive.file("share/doc/README").unwrap().executable, "text");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A disk whose removed files leave `0` bytes free, or `1` once it was
+    /// asked for more than that.
+    struct Disk(u64, u64, Vec<String>);
+
+    impl Target for Disk {
+        fn make_folder(&mut self, _path: &str) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn write_file(&mut self, path: &str, _is_run: bool, _fill: Fill<'_>) -> Result<(), String> {
+            self.2.push(path.to_owned());
+            Err("stops here".into())
+        }
+
+        fn free(&self, wanted: u64) -> Option<u64> {
+            Some(if wanted > self.0 { self.1 } else { self.0 })
+        }
+    }
+
+    #[test]
+    fn a_bundle_that_the_disk_has_no_room_for_is_refused_before_a_file_is_made() {
+        let dir = folder("room");
+        let bundle = dir.join("hello");
+        sign_folder(&bundle, &key(1), 0, "1970-01-01T00:00:00Z").unwrap();
+        let mut bytes = Vec::new();
+        pack(&bundle, &mut bytes).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        let mut full = Disk(9, 10, Vec::new());
+        let why = unpack(&bytes[..], Some(&mut full)).unwrap_err();
+        assert!(why.starts_with("it needs ") && why.ends_with(", and the disk has 10 bytes free"));
+        assert_eq!(full.2, [""; 0]);
+        // What was removed counts once the disk gave its room back.
+        let mut has_room = Disk(9, 1 << 20, Vec::new());
+        assert_eq!(unpack(&bytes[..], Some(&mut has_room)).unwrap_err(), "stops here");
+        assert_eq!(has_room.2.len(), 1);
     }
 
     #[test]

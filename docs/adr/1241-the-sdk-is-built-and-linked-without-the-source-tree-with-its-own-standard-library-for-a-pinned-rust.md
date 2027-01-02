@@ -64,7 +64,11 @@ any other computer.
   and `/app-target`, and `/crates/NAME` for a crate that lies beside the
   project. On Windows it asks rustc for the sources that a crate
   names by paths of its own, and has every source written with `/`. The
-  linker's note of its version leaves out where it was built from. Flags
+  linker's note of its version leaves out where it was built from. LLVM
+  works out the sine of a number that it knows, and the like, with the C
+  library of the computer that it runs on, whose last bit is another on
+  Windows: it is told to leave those to the app, which costs DukUI's examples
+  fewer instructions than one run differs from the next. Flags
   for C and settings of Cargo's profiles that the developer's environment
   holds for their own computer do not reach what is packed. Cargo has no
   way to leave out the settings in its home, so those that would are told

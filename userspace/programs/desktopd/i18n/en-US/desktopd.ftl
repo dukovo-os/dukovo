@@ -6,6 +6,8 @@
 ## The taskbar
 
 super-menu = Super menu
+# What the screen reader calls the taskbar.
+taskbar = Taskbar
 # What a tip names, with the keys that do it, such as Super+D.
 with-keys = { $name }, { $keys }
 more-apps = More apps
@@ -217,6 +219,8 @@ run-shell = This box starts one program, and gives it the words behind its name.
 
 ## What was copied
 
+# What the screen reader calls the list.
+copies-list = What you copied
 copies-field = Find a copy
 copies-paste = Paste
 copies-paste-plain = Paste as plain text
@@ -296,6 +300,8 @@ windows-list = Windows
 # What the screen reader calls a window, with its app.
 window-name = { $title }, { $app }
 window-minimized = { $name }, minimized
+window-paused = { $name }, paused
+window-paused-title = { $title } (paused)
 window-stuck = { $name }, not answering
 window-stuck-title = { $title } (not answering)
 window-private = { $name }, contents hidden
@@ -466,6 +472,7 @@ card-up = Connected
 card-down = Not connected
 tunnel-name = WireGuard { $name }
 using-power = Using the most power
+using-power-in = { $name } in { $folder }
 counting = Counting...
 copy-date = Copy the date
 show-week-numbers = Show week numbers
@@ -477,6 +484,76 @@ week-of-year = Week { $week }
 usb = Sticks and cards
 eject = Eject
 volume-room = { $free } free of { $all }
+
+## The mark of the apps that see the screen
+
+captures = { $count ->
+    [one] An app sees your screen
+   *[other] { $count } apps see your screen
+}
+# One app in the list that the mark opens. The title is a window's.
+capture-window = { $app } sees “{ $title }”
+capture-untitled = { $app } sees a window
+capture-whole-screen = { $app } sees the whole screen
+# Of several screens, by its number.
+capture-screen = { $app } sees screen { $place }
+# Several windows or screens.
+capture-things = { $count ->
+    [one] { $app } sees one thing
+   *[other] { $app } sees { $count } things
+}
+captures-list = What apps see of the screen
+capture-stop = Stop
+capture-stop-of = Stop: { $says }
+
+## The bar of a picture of the screen
+
+# What the screen reader says as the bar opens.
+shot-bar = Take a picture of the screen
+shot-of = What the picture is of
+shot-area = Area
+shot-window = Window
+shot-screen = Screen
+shot-how = How it is taken
+shot-at-once = At once
+shot-after = { $seconds ->
+    [one] After one second
+   *[other] After { $seconds } seconds
+}
+# Whether the pointer is in the picture.
+shot-pointer = Pointer
+# Whether a window has its shadow in the picture.
+shot-shadow = Shadow
+shot-take = Take it
+shot-settings = Settings for pictures of the screen
+shot-area-hint = { $seconds ->
+    [0] Letting go takes it. Hold Alt to set the edges first · Arrows move by one dot · Esc leaves
+   *[other] Letting go takes it after { $seconds } seconds. Hold Alt to set the edges first · Arrows move by one dot · Esc leaves
+}
+shot-area-stays-hint = Drag a frame and pull its edges, then press Enter · Arrows move by one dot · Esc leaves
+shot-window-hint = { $seconds ->
+    [0] A press takes the window under the pointer · Esc leaves
+   *[other] A press takes the window under the pointer after { $seconds } seconds · Esc leaves
+}
+shot-screen-hint = { $seconds ->
+    [0] A press takes the screen with the pointer · Esc leaves
+   *[other] A press takes the screen with the pointer after { $seconds } seconds · Esc leaves
+}
+
+## The small picture of the one that was taken
+
+# What the screen reader calls the panel that it stands in.
+shot-small = The last picture of the screen
+shot-copied = On the clipboard
+# The folder is the one that the person saves these pictures in.
+shot-then = Press to open it, or drag it anywhere. Then it goes to { $folder }.
+# What the screen reader says of the small picture.
+shot-taken = Picture of the screen, { $width } by { $height } pixels
+shot-open = Open the picture
+shot-open-with = Open with
+shot-open-with-other = Choose another app...
+shot-save-as = Save as...
+shot-trash = Move to Trash
 
 ## The AI clients' mark
 
@@ -491,6 +568,8 @@ month-before = The month before
 month-after = The month after
 unmute = Unmute
 list-open = Open
+# What the screen reader calls the list of drives and sticks.
+volumes = Drives
 open-volume = Open { $name }
 eject-volume = Eject { $name }
 
@@ -521,6 +600,9 @@ quiet-over = { $count ->
     [one] One notification came while you were not to be disturbed
    *[other] { $count } notifications came while you were not to be disturbed
 }
+notes-not-there = The notifications cannot be reached just now. Nothing was changed.
+notes-no-answer = The notifications did not answer, so this may not have happened.
+notes-refused = This was not done: { $why }.
 when-now = now
 when-minutes = { $count } min
 when-hours = { $count } h
@@ -550,10 +632,24 @@ work-whole = { $done } of { $of } files are there and whole.
 work-go-on = Go on
 work-leave-it = Leave it
 work-app-not-started = { $app } could not be started: { $why }
+work-app-not-chosen = { $app } was not chosen, and the link is not open: { $why }
 disk-almost-full = Main disk has { $free } left
 disk-almost-full-trash = The Trash uses { $size }.
 see-what-uses-space = See what uses space
 eject-gone = The drive could not be ejected.
+
+## The card that asks which app opens links
+
+which-title = Open links
+which-web = Open links to web pages with
+which-mail = Write mail from links with
+# $scheme is the first word of such links, such as "magnet".
+which-links = Open links that begin with { $scheme }: with
+# $name is what the app calls itself, and $id its ID, which no other app has.
+which-app = { $name } ({ $id })
+which-later = You can change this in Settings, under Default apps.
+which-choose = Choose an app first.
+which-open = Open
 
 ## What starts at a sign-in
 
@@ -575,6 +671,8 @@ choose-places = Choose places...
 settings-heading = SETTINGS
 # What the screen reader calls a page of Settings that a search found.
 result-setting = { $name }, in Settings
+# And one setting on a page of Settings, such as "Screen edge, on the page Taskbar of Settings".
+result-setting-on = { $name }, on the page { $page } of Settings
 
 ## Edit this menu
 
@@ -587,3 +685,94 @@ line-shown = shown
 line-hidden = hidden
 put-back = Put back
 done = Done
+
+## What AI clients ask of the desktop
+
+desktop-open-app = Open an app
+    .card = Open { $app }
+desktop-show-window = Show a window
+desktop-minimize-window = Minimize a window
+desktop-move-window = Move a window
+desktop-arrange-windows = Arrange windows
+desktop-new-desktop = Add a desktop
+desktop-switch-desktop = Go to a desktop
+desktop-name-desktop = Name a desktop
+desktop-lock = Lock the screen
+desktop-close-window = Close a window
+desktop-restart = Restart
+desktop-shut-down = Shut down
+desktop-sign-out = Sign out
+desktop-ask-for-picture = Ask for a picture
+    .card = Ask you for a picture of the screen
+desktop-put-on-clipboard = Put a text on the clipboard
+desktop-set-volume = Set the volume
+    .card = Set the volume to { $percent } percent
+desktop-set-brightness = Set the brightness
+    .card = Set the brightness to { $percent } percent
+desktop-set-power-mode = Set the power mode
+    .card = Set the power mode to { $mode }
+desktop-set-dark = Dark theme
+    .card = { $on ->
+        [true] Turn the dark theme on
+       *[false] Turn the dark theme off
+    }
+desktop-set-do-not-disturb = Do not disturb
+    .card = { $on ->
+        [true] Turn do not disturb on
+       *[false] Turn do not disturb off
+    }
+desktop-answer-notification = Reply to a notification
+    .card = Reply to a notification with: { $text }
+desktop-press-notification-button = Press a button of a notification
+    .card = Press a button of a notification
+desktop-clear-notifications = Remove notifications
+    .card = Remove these notifications for good
+desktop-query-windows = The open windows
+    .card = See which windows are open
+desktop-query-window-titles = The windows' titles
+    .card = Read the titles of the open windows
+desktop-query-apps = The apps
+    .card = See which apps are installed
+desktop-query-quick-settings = The quick settings
+    .card = See how the quick settings stand
+desktop-query-layouts = The layouts for windows
+    .card = See the layouts for windows
+desktop-query-desktops = The desktops
+    .card = Read the names of the desktops
+desktop-query-notifications = The notifications
+    .card = Read your notifications
+
+client-layout-halves = Halves
+client-layout-two-thirds = Two thirds
+client-layout-columns = Columns
+client-layout-quarters = Quarters
+client-layout-stacked = Stacked
+client-layout-middle = Middle
+client-mode-saver = Saver
+client-mode-balanced = Balanced
+client-mode-full = Full
+for-clients-private = A private window
+for-clients-locked = The screen is locked.
+for-clients-refused = The system does not allow this.
+for-clients-not-opened = It did not open.
+for-clients-no-picture = The person gave no picture.
+for-clients-busy = Busy: the person is using the mouse or touchpad, and nothing was done. Try again in a few seconds.
+for-clients-reason = A picture is asked for with a reason that the person reads, of { $most } bytes at the most.
+for-clients-clipboard = A text for the clipboard has 1 to { $most } bytes.
+for-clients-percent = The volume is from 0 to 100 percent.
+for-clients-brightness = The brightness is from { $least } to 100 percent.
+for-clients-no-note = There is no such notification.
+for-clients-asks-person = The person is asked once more before it happens.
+for-clients-card-to = Goes to
+for-clients-card-note = Notification
+for-clients-card-note-text = Its text
+for-clients-card-button = Button
+for-clients-card-notes = Removed
+for-clients-card-back = To put it back
+for-clients-card-ends = Is turned off by this
+for-clients-card-by-hand = You change it yourself. “Changed lately” does not list it.
+for-clients-left-out-label = Left out
+for-clients-left-out = { $count ->
+        [one] One notification with a code or of a kind that is not for this
+       *[other] { $count } notifications with codes or of kinds that are not for this
+    }

@@ -3,8 +3,8 @@
 
 use accesskit::{Node, NodeId, TreeId, TreeInfo, TreeUpdate};
 use dukui_platform::{
-    Area, Button, Content, DragEnd, DragEvent, DropEffect, Edge, KeyEvent, Modifiers, PointerEvent,
-    PointerKind,
+    Area, Around, Button, Content, DragEnd, DragEvent, DropEffect, Edge, KeyEvent, Modifiers,
+    PointerEvent, PointerKind,
 };
 use window_frame::Button as Knob;
 
@@ -60,7 +60,12 @@ impl Rig {
     /// The app draws the window at the size it was last told.
     fn draw(&mut self, window: WindowId) {
         let scale = self.0.zoom.number();
-        let size = self.0.windows[&window].size.pixels(scale);
+        let shown = &self.0.windows[&window];
+        let around = match &shown.role {
+            Role::Popup { placement, .. } => placement.around,
+            _ => Around::default(),
+        };
+        let size = around.of(shown.size).pixels(scale);
         let pixels = vec![0xff; stride_of(size.width) * size.height as usize];
         let commit = Commit { number: 1, damage: &[], covers: false, configure: None, scale };
         self.0.commit(window, (size.width, size.height), &pixels, &commit).unwrap();
@@ -179,6 +184,41 @@ fn a_menu_goes_where_its_placement_says_and_has_the_keyboard_until_it_closes() {
 
     rig.0.close(menu);
     assert!(rig.told().contains(&Event::Focus { window, focused: true }));
+}
+
+#[test]
+fn the_shadow_around_a_menu_is_drawn_and_is_no_part_of_the_menu() {
+    let mut rig = Rig::dressed();
+    rig.0.input(Input::Room(Room { width: 1200, height: 900, scale: 2.0 }));
+    let window = rig.window();
+    let around = Around { left: 12, top: 8, right: 12, bottom: 16 };
+    let placement = Placement {
+        anchor: Area { x: 10, y: 10, width: 50, height: 20 },
+        size: Size { width: 100, height: 120 },
+        anchor_edge: Edge::BottomLeft,
+        gravity: Edge::BottomRight,
+        around,
+        ..Placement::default()
+    };
+    let role = |parent| Role::Popup { parent, placement, grab: true, pointer: false };
+    let menu = rig.open(role(window), (1, 1));
+    let submenu = rig.open(role(menu), (1, 1));
+    let parent = rig.0.surface(window);
+    let shown = Rect::new(parent.x + 20, parent.y + 60, 200, 240);
+    assert_eq!(rig.0.surface(menu), shown);
+    assert_eq!(rig.0.corner(menu), (shown.x - 24, shown.y - 16), "the shadow begins there");
+    assert_eq!(rig.0.surface(submenu), shown.moved(20, 60), "placed against the menu itself");
+    rig.0.close(submenu);
+
+    rig.told();
+    rig.point(PointerKind::Move, (shown.x + 4, shown.y + 6));
+    let told = rig.told();
+    assert_eq!(Rig::pointer(&told, menu).last(), Some(&(PointerKind::Enter, 2.0, 3.0)));
+    rig.click((shown.x - 4, shown.y + 6));
+    let told = rig.told();
+    let on = |on| Rig::pointer(&told, on).into_iter().find(|(kind, ..)| *kind == PRESS);
+    assert_eq!(on(window), Some((PRESS, 8.0, 33.0)), "the shadow is not in the way");
+    assert_eq!(on(menu), None);
 }
 
 #[test]

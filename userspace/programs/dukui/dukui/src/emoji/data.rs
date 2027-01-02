@@ -3,6 +3,10 @@
 
 //! The emoji and symbols the picker holds, read from `data/emoji/en.txt`,
 //! which `tools/dukui/emoji.py` writes from Unicode's and CLDR's files.
+//! For each other language of the system a second file, such as `de.txt`,
+//! has a line for each entry with its text, its name and its keywords in
+//! that language; an entry it lacks goes by its English name. A search
+//! finds an entry by the words of either.
 //!
 //! The file is compiled in and parsed once, on first use. A line with no
 //! tab is a comment (it starts with `#`) or the start of a group (`@` and
@@ -22,6 +26,9 @@ use std::sync::OnceLock;
 
 /// The file, as `tools/dukui/emoji.py` writes it.
 const FILE: &str = include_str!("../../data/emoji/en.txt");
+
+/// The names and keywords in German.
+const GERMAN: &str = include_str!("../../data/emoji/de.txt");
 
 /// A part of the picker: the groups of emoji, then the groups of symbols.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -155,15 +162,51 @@ impl Entry {
         self.tones.is_some()
     }
 
-    /// Whether every word of `words` begins a word of its name or, when
-    /// `keywords` is set, of its keywords.
-    fn begun_by(&self, words: &[String], keywords: bool) -> bool {
-        let named = |word: &str| self.name.split(not_a_letter).any(|have| starts_with(have, word));
-        let keyed = |word: &str| {
-            keywords && self.keywords.split([';', ' ', '-']).any(|have| starts_with(have, word))
-        };
-        words.iter().all(|word| named(word) || keyed(word))
+    /// Its name in `language`, a language's code such as `de`; in English
+    /// where there is none in that language.
+    pub(crate) fn name_in(&self, language: &str) -> &'static str {
+        self.translated(language).map_or(self.name, |(name, _)| name)
     }
+
+    /// Its name and keywords in `language`, if that is not English and
+    /// has them.
+    fn translated(&self, language: &str) -> Option<(&'static str, &'static str)> {
+        match language {
+            "de" => german().get(self.text).copied(),
+            _ => None,
+        }
+    }
+
+    /// Whether every word of `words` begins a word of its name in English
+    /// or `language`, or, when `keywords` is set, of its keywords.
+    fn begun_by(&self, words: &[String], keywords: bool, language: &str) -> bool {
+        let own = self.translated(language);
+        let in_name =
+            |name: &str, word: &str| name.split(not_a_letter).any(|have| starts_with(have, word));
+        let in_keywords = |list: &str, word: &str| {
+            list.split([';', ' ', '-']).any(|have| starts_with(have, word))
+        };
+        words.iter().all(|word| {
+            in_name(self.name, word)
+                || own.is_some_and(|(name, _)| in_name(name, word))
+                || keywords
+                    && (in_keywords(self.keywords, word)
+                        || own.is_some_and(|(_, list)| in_keywords(list, word)))
+        })
+    }
+}
+
+/// The German names and keywords, by the entry's plain text.
+fn german() -> &'static HashMap<&'static str, (&'static str, &'static str)> {
+    static NAMES: OnceLock<HashMap<&'static str, (&'static str, &'static str)>> = OnceLock::new();
+    NAMES.get_or_init(|| {
+        let line = |line: &'static str| {
+            let (text, words) = line.split_once('\t')?;
+            let (name, keywords) = words.split_once('\t').unwrap_or((words, ""));
+            Some((text, (name, keywords)))
+        };
+        GERMAN.lines().filter_map(line).collect()
+    })
 }
 
 /// Whether `word` is not part of a word of a name.
@@ -172,11 +215,10 @@ fn not_a_letter(letter: char) -> bool {
 }
 
 /// Whether `word` begins with the lowercase `prefix`, whatever the case of
-/// its ASCII letters.
+/// its letters.
 fn starts_with(word: &str, prefix: &str) -> bool {
-    word.as_bytes()
-        .get(..prefix.len())
-        .is_some_and(|start| start.eq_ignore_ascii_case(prefix.as_bytes()))
+    let mut have = word.chars().flat_map(char::to_lowercase);
+    prefix.chars().all(|wanted| have.next() == Some(wanted))
 }
 
 /// Every entry, in the file's order, and how to find one by its text.
@@ -250,7 +292,7 @@ impl Data {
     /// text it is, then those whose names have a word that each of the
     /// query's words begins, then those with the words among their
     /// keywords too. None for a query of no words.
-    pub(crate) fn search(&self, query: &str) -> Vec<usize> {
+    pub(crate) fn search(&self, query: &str, language: &str) -> Vec<usize> {
         let query = query.trim().to_lowercase();
         let words: Vec<String> =
             query.split(not_a_letter).filter(|word| !word.is_empty()).map(str::to_owned).collect();
@@ -258,8 +300,8 @@ impl Data {
         if words.is_empty() && exact.is_none() {
             return Vec::new();
         }
-        let named = |index: &usize| self.entries[*index].begun_by(&words, false);
-        let keyed = |index: &usize| self.entries[*index].begun_by(&words, true);
+        let named = |index: &usize| self.entries[*index].begun_by(&words, false, language);
+        let keyed = |index: &usize| self.entries[*index].begun_by(&words, true, language);
         let all = 0..self.entries.len();
         let mut found: Vec<usize> = exact.into_iter().collect();
         if !words.is_empty() {

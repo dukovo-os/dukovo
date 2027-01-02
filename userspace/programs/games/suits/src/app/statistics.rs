@@ -103,7 +103,7 @@ impl Statistics {
             text(self.kind.label()).title(),
             grid_auto(TILE.0, self.numbers().into_iter().enumerate().map(tile)).spacing(9.0),
             last_games(results, self.kind),
-            self.ways(),
+            self.ways().into_element().accessible_name(t!("statistics-results")),
             (helped > 0).then(|| text(t!("helped-games", games = helped)).color(Token::Muted)),
         ]
         .spacing(14.0)

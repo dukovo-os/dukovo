@@ -21,7 +21,10 @@
 //! log. Everything is left in `out/release-images/VERSION`. With `--expect
 //! LIST`, the release built must be the one whose list has that SHA-256,
 //! the one reviewed and signed, and the checksums are signed without the
-//! version typed (Dukovo Ops' Sign and publish, ADR 0783).
+//! version typed (Dukovo Ops' Sign and publish, ADR 0783). With
+//! `--unsigned`, it stops before the checksums: where the release is built
+//! in the pinned container, that run of it is, and this machine, which has
+//! the YubiKey, signs what it made.
 //!
 //! When it stops at the server's release, the release is not deployed
 //! yet, or this checkout is not its commit; when it stops at the YubiKey,
@@ -43,24 +46,30 @@ const KINDS: [Kind; 2] = [Kind::Stick, Kind::Iso];
 
 /// What `images` is asked for: the version, the YubiKey that signs, and
 /// with `--expect`, the release list's SHA-256 of the release reviewed
-/// and signed, which the images must carry.
+/// and signed, which the images must carry; and with `--unsigned`, the
+/// images alone.
 #[derive(Debug, PartialEq, Eq)]
 struct Request<'a> {
     version: &'a str,
     serial: Option<&'a str>,
     expect: Option<&'a str>,
+    unsigned: bool,
 }
 
 fn request<'a>(args: &[&'a str]) -> Result<Request<'a>> {
-    let usage =
-        "usage: ./ob release images <version> [--serial <number>] [--expect <list SHA-256>]";
+    let usage = "usage: ./ob release images <version> [--serial <number>] [--expect <list SHA-256>] \
+         [--unsigned]";
     let [version, rest @ ..] = args else { bail!("{usage}") };
     if version.starts_with('-') {
         bail!("{usage}");
     }
-    let mut request = Request { version, serial: None, expect: None };
+    let mut request = Request { version, serial: None, expect: None, unsigned: false };
     let mut rest = rest.iter();
     while let Some(option) = rest.next() {
+        if *option == "--unsigned" {
+            request.unsigned = true;
+            continue;
+        }
         match (*option, rest.next()) {
             ("--serial", Some(serial)) => request.serial = Some(serial),
             ("--expect", Some(list)) if crate::release_sign::is_digest(list) => {
@@ -108,11 +117,19 @@ pub fn images(ctx: &Ctx, args: &[&str]) -> Result<()> {
         std::fs::remove_dir_all(&work).context(|| format!("removing {}", work.display()))?;
     }
     let made = make(ctx, &request, &work, &out);
-    let _ = std::fs::remove_dir_all(&work);
-    if let Err(err) = made {
+    // What the images carry names the root that their checksums are signed by.
+    let signed = made
+        .and_then(|()| if request.unsigned { Ok(()) } else { sign(ctx, &request, &work, &out) });
+    if !request.unsigned || signed.is_err() {
+        let _ = std::fs::remove_dir_all(&work);
+    }
+    if let Err(err) = signed {
         // Nothing half made is left to be taken for the images.
         let _ = std::fs::remove_dir_all(&out);
         return Err(err);
+    }
+    if request.unsigned {
+        return Ok(());
     }
     let (entry, answer) = entry_paths(ctx, version);
     let what = format!("the checksums of Dukovo {version}'s install images");
@@ -152,8 +169,14 @@ fn medium_command(
     cmd
 }
 
-/// The heart of [`images`], working in `work` and writing into `out`.
+/// Builds the images into `out`, working in `work`, which holds what they
+/// carry after it: here, or in the container.
 fn make(ctx: &Ctx, request: &Request, work: &Path, out: &Path) -> Result<()> {
+    if release::needs_container() {
+        let mut args = vec!["images", request.version, "--unsigned"];
+        args.extend(request.expect.map(|list| ["--expect", list]).into_iter().flatten());
+        return release::in_container(ctx, &args);
+    }
     let built = work.join("build");
     let list = release::build_release(ctx, &built)?;
     if let Some(signed) = request.expect
@@ -171,7 +194,7 @@ fn make(ctx: &Ctx, request: &Request, work: &Path, out: &Path) -> Result<()> {
     if std::fs::read(&trusted).context(|| format!("reading {}", trusted.display()))? != root {
         bail!("the images would not trust {REPO}/metadata/1.root.json");
     }
-    let medium = work.join("release");
+    let medium = medium_in(work);
     let tree = ctx.out.join(BUILD_TREE);
     let ca = release_secure_boot::require_keys(ctx)?.join("ca.pem");
     step(&format!("Reading Dukovo {} as {URL} serves it", request.version));
@@ -185,19 +208,28 @@ fn make(ctx: &Ctx, request: &Request, work: &Path, out: &Path) -> Result<()> {
     release::list_tree(ctx, &tree, &signed)?;
     process::run(ctx, &mut medium_command(ctx, &tool, &tree, &signed, &ca, &medium))?;
     process::create_dir(out)?;
-    let overrides = Overrides { release: Some(medium.clone()), ..Overrides::default() };
-    let mut made = Vec::new();
+    let overrides = Overrides { release: Some(medium), ..Overrides::default() };
     for kind in KINDS {
         let image = image::build_release(ctx, Profile::Release, kind, &overrides)?;
         let to = out.join(image::file_name(kind));
         std::fs::rename(&image, &to)
             .context(|| format!("moving {} to {}", image.display(), to.display()))?;
-        made.push(to);
     }
+    Ok(())
+}
+
+/// What the images made in `work` carry of the update server's.
+fn medium_in(work: &Path) -> PathBuf {
+    work.join("release")
+}
+
+/// Signs the checksums of the images in `out` on the YubiKey, by the root of
+/// what they carry, which [`make`] left in `work`.
+fn sign(ctx: &Ctx, request: &Request, work: &Path, out: &Path) -> Result<()> {
     let mut sums = Command::new(release::tool(ctx)?);
     sums.arg("sums")
         .arg("--root")
-        .arg(medium.join("metadata/root.json"))
+        .arg(medium_in(work).join("metadata/root.json"))
         .arg("--yubikey-helper")
         .arg(ctx.root.join(crate::catalog::YUBIKEY_HELPER))
         .args(request.serial.map(|serial| ["--serial", serial]).into_iter().flatten())
@@ -209,7 +241,7 @@ fn make(ctx: &Ctx, request: &Request, work: &Path, out: &Path) -> Result<()> {
         // The release was reviewed whole before it was signed, and the
         // images carry it as the server serves it.
         .args(request.expect.map(|_| "--yes"))
-        .args(&made);
+        .args(KINDS.map(|kind| out.join(image::file_name(kind))));
     // The terminal, for the version to be typed and the YubiKey's PIN.
     process::run(ctx, &mut sums)
 }
@@ -220,14 +252,17 @@ mod tests {
 
     #[test]
     fn the_images_are_asked_for_by_version_and_signed_on_a_yubikey_named_or_plugged_in() {
-        let plugged = Request { version: "1.0.0-alpha.1", serial: None, expect: None };
+        let plugged =
+            Request { version: "1.0.0-alpha.1", serial: None, expect: None, unsigned: false };
         assert_eq!(request(&["1.0.0-alpha.1"]).unwrap(), plugged);
-        let named = Request { version: "1.0.0-alpha.1", serial: Some("38775519"), expect: None };
+        let named = Request { serial: Some("38775519"), ..request(&["1.0.0-alpha.1"]).unwrap() };
         assert_eq!(request(&["1.0.0-alpha.1", "--serial", "38775519"]).unwrap(), named);
         let list = "7c".repeat(32);
-        let expected =
-            Request { version: "1.0.0-alpha.1", serial: None, expect: Some(list.as_str()) };
+        let expected = Request { expect: Some(list.as_str()), ..plugged };
         assert_eq!(request(&["1.0.0-alpha.1", "--expect", &list]).unwrap(), expected);
+        // As the run in the container is asked.
+        let unsigned = Request { unsigned: true, ..expected };
+        assert_eq!(request(&["1.0.0-alpha.1", "--unsigned", "--expect", &list]).unwrap(), unsigned);
         for wrong in [
             &[][..],
             &["--serial", "1"],

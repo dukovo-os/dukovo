@@ -165,6 +165,24 @@
       },
       "additionalProperties": false
     },
+    "capture": {
+      "title": "Recordings and sharing",
+      "description": "What apps have of the screen when they record or share it.",
+      "type": "object",
+      "properties": {
+        "kept_out": {
+          "title": "Applications kept out",
+          "description": "Applications whose windows are in nothing that an app records or shares: true keeps them out.",
+          "type": "object",
+          "additionalProperties": {
+            "title": "Kept out",
+            "description": "true keeps the application's windows out, false shows them.",
+            "type": "boolean"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
     "look": {
       "title": "Look",
       "description": "How the desktop draws frames, menus, notifications and tips.",
@@ -231,6 +249,18 @@
           "description": "reduced draws frames basic and tells programs not to show what is behind them.",
           "type": "string",
           "enum": ["full", "reduced"]
+        },
+        "time": {
+          "title": "Time to read",
+          "description": "longer keeps what goes away by itself three times as long.",
+          "type": "string",
+          "enum": ["usual", "longer"]
+        },
+        "cursor": {
+          "title": "Text cursor",
+          "description": "logical moves Left and Right through the order of mixed-direction text.",
+          "type": "string",
+          "enum": ["visual", "logical"]
         },
         "style": {
           "title": "Style",
@@ -720,6 +750,26 @@
             "type": "string"
           }
         },
+        "apps": {
+          "title": "Keys of apps' commands",
+          "description": "Other keys for what an app can do, by the app's bundle ID and then the command's ID.",
+          "type": "object",
+          "additionalProperties": {
+            "title": "An app's commands",
+            "description": "The keys of each command ID.",
+            "type": "object",
+            "additionalProperties": {
+              "title": "Keys",
+              "description": "Every key the command is reached by, or an empty list for none. A key the desktop has is passed over.",
+              "type": "array",
+              "maxItems": 4,
+              "items": {
+                "type": "string",
+                "maxLength": 64
+              }
+            }
+          }
+        },
         "own": {
           "title": "Keys of your own",
           "description": "At most 64 keys that open an app.",
@@ -786,6 +836,21 @@
       "description": "Whether a picture of the screen has the pointer in it.",
       "type": "boolean"
     },
+    "picture_shadow": {
+      "title": "Shadow in pictures",
+      "description": "Whether the picture of a window has its shadow in it.",
+      "type": "boolean"
+    },
+    "picture_stays": {
+      "title": "Frame stays",
+      "description": "Whether the frame around a part of the screen stays until Enter once it is drawn.",
+      "type": "boolean"
+    },
+    "picture_as_last": {
+      "title": "Same as last time",
+      "description": "Whether the bar opens with what the last picture was of, and not with an area.",
+      "type": "boolean"
+    },
     "at_sign_in": {
       "title": "At sign-in",
       "description": "The command your desktop starts with when you sign in, as a list of words. It counts in your own file alone.",
@@ -817,6 +882,8 @@
           "windows.keep_desktops",
           "previews",
           "previews.hidden",
+          "capture",
+          "capture.kept_out",
           "look",
           "look.name",
           "look.theme",
@@ -902,9 +969,13 @@
           "keys",
           "keys.changed",
           "keys.own",
+          "keys.apps",
           "global_shortcuts",
           "picture_folder",
-          "picture_pointer"
+          "picture_pointer",
+          "picture_shadow",
+          "picture_stays",
+          "picture_as_last"
         ]
       }
     }

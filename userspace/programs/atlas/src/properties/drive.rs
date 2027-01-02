@@ -6,10 +6,10 @@
 //! what all windows share, as a window of Atlas asks it; only emptying the
 //! Trash is docd's.
 
+use dukui::format;
 use dukui::icon;
 use dukui::prelude::*;
 use file_kit::drives::{Drive, refused};
-use file_kit::names;
 use file_work::drives::{Ask, NAME_MAX, Refused};
 use file_work::{join, places, trash};
 
@@ -63,8 +63,7 @@ impl Properties {
 
     /// The bar, what is used and free, and the Trash.
     fn room(&self, drive: &Drive) -> Vec<Row> {
-        let units = self.common.get().units();
-        let size = |bytes| names::size(bytes, units);
+        let size = |bytes| format::file_size(bytes);
         let Some(room) = drive.room else {
             let mut rows = vec![Row::Line];
             rows.extend(
@@ -298,7 +297,7 @@ fn what_it_is(drive: &Drive) -> Vec<Row> {
     };
     let mut rows = vec![fact(t!("atlas-properties-kind"), kind)];
     if let Some(maker) = &drive.said.maker {
-        rows.push(fact(t!("atlas-properties-made-by"), Text::data(&names::shown(maker))));
+        rows.push(fact(t!("atlas-properties-made-by"), Text::data(&format::file_name(maker))));
     }
     rows
 }

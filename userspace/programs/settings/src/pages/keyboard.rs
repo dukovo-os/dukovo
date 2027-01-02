@@ -5,22 +5,23 @@
 //! held key repeats with a field to try it in, and the keys worth knowing
 //! as the desktop has them now.
 
-use std::fs;
-use std::path::Path;
 use std::time::Duration;
 
 use dukui::Attributes;
+use dukui::command::uses;
 use dukui::icon::decorative;
 use dukui::prelude::*;
 use dukui::subscription::every;
 
 use super::shortcuts::cap::{Shows, cap};
 use super::{Group, Page};
+use crate::ai::Ai;
 use crate::computer::{self, Outcome};
 use crate::key::Key::Windows;
 use crate::look::Ground;
 use crate::rows::{Row, heading, link, note, own, slider};
 use crate::store::Store;
+use crate::whole::{self, Changing, layout_in};
 
 /// How wide the list of the layouts and the field to try in are.
 const LAYOUTS: f64 = 240.0;
@@ -63,17 +64,24 @@ pub(super) const PAGE: Page = Page {
 fn rows() -> Vec<Row> {
     vec![
         heading(t!("typing")),
-        own("layout", [], Layout::new).label(t!("layout-label")).words(t!("layout-words")),
+        own("layout", [], Layout::new)
+            .label(t!("layout-label"))
+            .words(t!("layout-words"))
+            .ai(Ai::Read)
+            .reads()
+            .for_everyone("keyboard.layout", t!("whole-layout"), whole::layouts_can(), None),
         slider(Windows("keyboard.repeat_delay_ms"), t!("repeat-delay"))
             .seconds()
-            .ends(t!("short"), t!("long")),
+            .ends(t!("short"), t!("long"))
+            .ai(Ai::Change),
         slider(Windows("keyboard.repeat_rate"), t!("repeat-rate"))
             .a_second()
-            .ends(t!("slow"), t!("fast")),
-        own("try", [], Try::new).label(t!("try-it")),
+            .ends(t!("slow"), t!("fast"))
+            .ai(Ai::Change),
+        own("try", [], Try::new).label(t!("try-it")).ai(Ai::Read),
         heading(t!("keys-worth-knowing")),
         note(t!("super-key-note")),
-        own("keys", [], Keys::new).words(t!("keys-worth-knowing")),
+        own("keys", [], Keys::new).words(t!("keys-worth-knowing")).ai(Ai::Read),
         link(None, t!("every-key"), "shortcuts").only_with(|_| Page::named("shortcuts").is_some()),
         heading(t!("hard-to-press")).only_with(|_| Page::named("accessibility").is_some()),
         link(Some(t!("hard-to-press-note")), t!("group-accessibility"), "accessibility")
@@ -118,7 +126,7 @@ impl Commands for LayoutCommand {
     fn attributes(&self) -> Attributes {
         match self {
             LayoutCommand::Chosen(..) | LayoutCommand::Look => Attributes::new().internal(),
-            LayoutCommand::Choose(_) => Attributes::new(),
+            LayoutCommand::Choose(_) => Attributes::new().uses(&[uses::SYSTEM_ELEVATE]),
         }
     }
 
@@ -136,13 +144,6 @@ impl SetsValue<String> for LayoutCommand {
     }
 }
 
-/// The layout that the setting at `file` names, or the one as built.
-fn set_in(file: &Path) -> String {
-    let text = fs::read_to_string(file).ok();
-    text.and_then(|text| keymap::layout_setting(&text).ok())
-        .unwrap_or_else(|| keymap::DEFAULT.to_owned())
-}
-
 /// How often the page reads what is set while it shows.
 const LOOKS: Duration = Duration::from_secs(3);
 
@@ -158,7 +159,7 @@ struct Layout {
 
 impl Layout {
     fn new(store: Shared<Store>) -> Layout {
-        let chosen = set_in(&store.get().computer().keyboard);
+        let chosen = layout_in(&store.get().computer().keyboard);
         Layout { of: layouts(), chosen, store, asking: false, refused: None }
     }
 }
@@ -202,19 +203,21 @@ impl Component for Layout {
         match command {
             // Against what is set by now, which may not be what shows.
             LayoutCommand::Choose(name)
-                if !self.asking && name != set_in(&self.store.get().computer().keyboard) =>
+                if !self.asking && name != layout_in(&self.store.get().computer().keyboard) =>
             {
                 (self.asking, self.refused) = (true, None);
                 let elevate = self.store.get().computer().elevate.clone();
                 let words = ["keymap".to_owned(), name.clone()];
+                let sets = [("keyboard.layout".to_owned(), name.clone())];
+                let changing = Changing::by_administrator(&self.store.get(), sets);
                 cx.spawn_blocking(
-                    move || computer::as_administrator(&elevate, &words),
+                    move || changing.made_by(|| computer::as_administrator(&elevate, &words)),
                     move |done| LayoutCommand::Chosen(name, done),
                 );
             }
             LayoutCommand::Choose(_) | LayoutCommand::Look => {
                 if !self.asking {
-                    self.chosen = set_in(&self.store.get().computer().keyboard);
+                    self.chosen = layout_in(&self.store.get().computer().keyboard);
                 }
             }
             LayoutCommand::Chosen(name, done) => {

@@ -285,6 +285,9 @@ pub struct Formats {
     pub first_day: Day,
     /// The order of a date in digits, if it is not the locale's own.
     pub date: Option<DateOrder>,
+    /// Whether sizes of files and drives count in steps of 1,024, which is
+    /// `units` in files.json(5).
+    pub in_1024s: bool,
 }
 
 impl Formats {
@@ -328,6 +331,7 @@ impl Formats {
             hours: region.hours.unwrap_or(hours),
             first_day: region.first_day.unwrap_or(first_day),
             date: region.date.or(order),
+            in_1024s: false,
         }
     }
 
@@ -349,8 +353,9 @@ impl Formats {
     /// The formats as one BCP 47 tag: the locale with its extensions for
     /// the hours of the clock and the first day of the week, such as
     /// `en-US-u-hc-h12-fw-sun`. The extensions have none for the order of
-    /// a date, so it is in the part for private use, at the end: `x-mdy`,
-    /// `x-dmy` or `x-ymd`.
+    /// a date and for sizes in steps of 1,024, so these are in the part for
+    /// private use, at the end: `x` with `mdy`, `dmy` or `ymd`, and with
+    /// `kib`.
     pub fn tag(&self) -> String {
         let hours = match self.hours {
             Hours::Twelve => "h12",
@@ -358,13 +363,14 @@ impl Formats {
         };
         let day = Day::WORDS.iter().find(|(_, day)| *day == self.first_day);
         let day = day.map_or("mon", |(word, _)| &word[..3]);
-        let date = match self.date {
-            None => "",
-            Some(DateOrder::MonthFirst) => "-x-mdy",
-            Some(DateOrder::DayFirst) => "-x-dmy",
-            Some(DateOrder::YearFirst) => "-x-ymd",
-        };
-        format!("{}-u-hc-{hours}-fw-{day}{date}", self.locale)
+        let date = self.date.map(|date| match date {
+            DateOrder::MonthFirst => "-mdy",
+            DateOrder::DayFirst => "-dmy",
+            DateOrder::YearFirst => "-ymd",
+        });
+        let own = [date, self.in_1024s.then_some("-kib")].into_iter().flatten().collect::<String>();
+        let own = if own.is_empty() { own } else { format!("-x{own}") };
+        format!("{}-u-hc-{hours}-fw-{day}{own}", self.locale)
     }
 }
 
@@ -499,6 +505,9 @@ SE\t+5920+01803\tEurope/Stockholm
         let chosen = region(&json!({"hours": "24"}));
         let formats = Formats::of(&chosen, "en-US", Some("US"));
         assert_eq!(formats.tag(), "en-US-u-hc-h23-fw-sun-x-mdy");
+        let formats = Formats { in_1024s: true, ..formats };
+        assert_eq!(formats.tag(), "en-US-u-hc-h23-fw-sun-x-mdy-kib");
+        assert_eq!(Formats { date: None, ..formats }.tag(), "en-US-u-hc-h23-fw-sun-x-kib");
     }
 
     #[test]

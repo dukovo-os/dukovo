@@ -183,6 +183,12 @@ pub struct Recipe {
     /// downloads when the host has none.
     #[serde(default)]
     pub bootstrap: Option<Bootstrap>,
+    /// Whether it is one of the compilers that run on Dukovo, which take
+    /// hours to build: `./ob ports --compilers` builds them, and every
+    /// other build of the ports leaves them out ([`PortSet`], ADR 1442).
+    /// No image and no port but another compiler needs one.
+    #[serde(default)]
+    pub compiler: bool,
 }
 
 /// The toolchain a port builds itself with, which is not the one it
@@ -1881,7 +1887,17 @@ exec '{clang}' "$@"
     /// which the name stands for; the caller's `CARGO_ENCODED_RUSTFLAGS`
     /// follow its own flags.
     fn cargo_script(&self, ctx: &Ctx) -> Result<String> {
-        self.cargo_script_of(ctx, None)
+        self.cargo_script_of(ctx, None, &ctx.root.join(crate::userspace::STD_TARGET_FOLDER))
+    }
+
+    /// Writes at `path` Cargo for Radix as [`Toolchain::cargo`] is, which
+    /// has rustc take the target's description from the folder `targets`.
+    ///
+    /// # Errors
+    ///
+    /// If the file cannot be written.
+    pub fn write_cargo_with(&self, ctx: &Ctx, targets: &Path, path: &Path) -> Result<()> {
+        write_script(path, &self.cargo_script_of(ctx, None, targets)?)
     }
 
     /// Writes at `path` Cargo for Radix as [`Toolchain::cargo`] is, which
@@ -1892,10 +1908,16 @@ exec '{clang}' "$@"
     ///
     /// If the file cannot be written.
     pub fn write_cargo_of(&self, ctx: &Ctx, crates: &[String], path: &Path) -> Result<()> {
-        write_script(path, &self.cargo_script_of(ctx, Some(crates))?)
+        let targets = ctx.root.join(crate::userspace::STD_TARGET_FOLDER);
+        write_script(path, &self.cargo_script_of(ctx, Some(crates), &targets)?)
     }
 
-    fn cargo_script_of(&self, ctx: &Ctx, only: Option<&[String]>) -> Result<String> {
+    fn cargo_script_of(
+        &self,
+        ctx: &Ctx,
+        only: Option<&[String]>,
+        targets: &Path,
+    ) -> Result<String> {
         // Empty for the toolchain's own wrapper, whose text the ports'
         // stamps count.
         let only = only.map_or_else(String::new, |crates| {
@@ -2012,7 +2034,7 @@ exec cargo "$command" "$@"
             c_remaps = crate::repro::crates_cc_flags(ctx)
                 .iter()
                 .fold(String::new(), |all, flag| format!("{all} {flag}")),
-            targets = ctx.root.join(crate::userspace::STD_TARGET_FOLDER).display(),
+            targets = targets.display(),
             name = crate::userspace::STD_TARGET_NAME,
             rust = self.rust().display(),
             cc = self.cc().display(),
@@ -2308,36 +2330,41 @@ pub fn fetch_extra(ctx: &Ctx, extra: &Extra) -> Result<PathBuf> {
     fetch(ctx, name, &extra.git, &extra.commit, &[])
 }
 
-/// Whether a build of the ports takes those with a `[python]`, the bundles
-/// of Python applications (ADR 0934). Their packages come from the wheels
-/// in `out/wheels`, which `./ob wheels` builds on the other ports, so such
-/// a port is built only after both (ADR 0936); no image and no other port
-/// needs one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PythonApps {
-    /// Built with the others, on the wheels that
-    /// [`build_and_pack_with_wheels`] builds before them: one whose wheels
-    /// are not built fails, saying to run `./ob wheels` first.
-    Built,
-    /// Left out, with every port that needs one: nothing of theirs is
-    /// fetched, built, packed or removed. `./ob ports --no-python-apps`, and
-    /// every build of the ports that a command makes on its way to
-    /// something else, none of which builds the wheels.
-    LeftOut,
+/// Which of the ports that no image needs a build of the ports takes: every
+/// build takes the others. A port that is not taken is not fetched, built,
+/// packed or removed, and neither is a port that needs one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PortSet {
+    /// Those with a `[python]`, the bundles of Python applications (ADR
+    /// 0934). Their packages come from the wheels in `out/wheels`, which
+    /// `./ob wheels` builds on the other ports, so such a port is built
+    /// only after both (ADR 0936), as [`build_and_pack_with_wheels`] does:
+    /// one whose wheels are not built fails, saying to run `./ob wheels`
+    /// first. `./ob ports --no-python-apps` leaves them out.
+    pub python_apps: bool,
+    /// The compilers that run on Dukovo, which take hours to build (ADR
+    /// 1442): `./ob ports --compilers` alone takes them.
+    pub compilers: bool,
 }
 
-/// Builds every port that changed, in order, and returns them all but the
-/// Python applications' ([`PythonApps::LeftOut`]): what the commands that
-/// build on the ports need, `./ob build` first among them.
+impl PortSet {
+    /// Without any of them: what every build of the ports takes that a
+    /// command makes on its way to something else.
+    pub const BASE: Self = Self { python_apps: false, compilers: false };
+}
+
+/// Builds every port of [`PortSet::BASE`] that changed, in order, and
+/// returns them: what the commands that build on the ports need, `./ob
+/// build` first among them.
 pub fn build_all(ctx: &Ctx, rebuild: &[String]) -> Result<Ports> {
-    build_ports(ctx, rebuild, false, PythonApps::LeftOut)
+    build_ports(ctx, rebuild, false, PortSet::BASE)
 }
 
-/// Builds every port that changed, as [`build_all`] does, the Python
-/// applications' too when `apps` says so, and packs the bundles of the
-/// ports the catalog carries into out/bundles (ADR 0370).
-pub fn build_and_pack(ctx: &Ctx, rebuild: &[String], apps: PythonApps) -> Result<Ports> {
-    build_ports(ctx, rebuild, true, apps)
+/// Builds every port of `set` that changed, as [`build_all`] does, and
+/// packs the bundles of the ports the catalog carries into out/bundles
+/// (ADR 0370).
+pub fn build_and_pack(ctx: &Ctx, rebuild: &[String], set: PortSet) -> Result<Ports> {
+    build_ports(ctx, rebuild, true, set)
 }
 
 /// Builds every port that changed and packs the catalog's bundles, the
@@ -2345,21 +2372,23 @@ pub fn build_and_pack(ctx: &Ctx, rebuild: &[String], apps: PythonApps) -> Result
 /// the other ports, then the wheels on them, each built again only when
 /// what it is built from changed, then those ports on the wheels (ADRs
 /// 0936 and 1141). Each port `rebuild` names is built again in the step
-/// that builds it.
-pub fn build_and_pack_with_wheels(ctx: &Ctx, rebuild: &[String]) -> Result<Ports> {
-    let apps = left_out(&recipes(ctx)?, PythonApps::LeftOut);
-    let (later, first): (Vec<String>, Vec<String>) =
-        rebuild.iter().cloned().partition(|name| apps.contains(name));
-    build_and_pack(ctx, &first, PythonApps::LeftOut)?;
+/// that builds it. `compilers` is whether the compilers are taken too.
+pub fn build_and_pack_with_wheels(ctx: &Ctx, rebuild: &[String], compilers: bool) -> Result<Ports> {
+    let (first, all) =
+        (PortSet { python_apps: false, compilers }, PortSet { python_apps: true, compilers });
+    let apps = left_out(&recipes(ctx)?, PortSet { compilers: true, ..first });
+    let (later, now): (Vec<String>, Vec<String>) =
+        rebuild.iter().cloned().partition(|name| apps.contains_key(name));
+    build_and_pack(ctx, &now, first)?;
     crate::wheels::build_all(ctx, &[])?;
-    build_and_pack(ctx, &later, PythonApps::Built)
+    build_and_pack(ctx, &later, all)
 }
 
-fn build_ports(ctx: &Ctx, rebuild: &[String], pack: bool, apps: PythonApps) -> Result<Ports> {
+fn build_ports(ctx: &Ctx, rebuild: &[String], pack: bool, set: PortSet) -> Result<Ports> {
     let toolchain = find_toolchain(ctx)?;
     toolchain.write(ctx)?;
     let recipes = recipes(ctx)?;
-    let left_out = left_out(&recipes, apps);
+    let left_out = left_out(&recipes, set);
     let again = rebuilt(&recipes, rebuild, &left_out)?;
     if !rebuild.is_empty() {
         let brought: Vec<&str> = again
@@ -2380,13 +2409,8 @@ fn build_ports(ctx: &Ctx, rebuild: &[String], pack: bool, apps: PythonApps) -> R
     uninstall_gone(ctx, &recipes, &mut lists)?;
     let mut ports = Vec::new();
     for (recipe, dir) in recipes {
-        if left_out.contains(&recipe.name) {
-            let why = if recipe.python.is_some() {
-                "as a Python application's"
-            } else {
-                "as it needs a Python application's port"
-            };
-            step(&format!("Port {} {} is left out, {why}", recipe.name, recipe.version));
+        if let Some(why) = left_out.get(&recipe.name) {
+            step(&format!("Port {} {} is left out: {why}", recipe.name, recipe.version));
             continue;
         }
         let source = fetch_source(ctx, &recipe)?;
@@ -2476,50 +2500,53 @@ fn stamps(
 
 /// `./ob ports stamps`: each port's name and the stamp `./ob ports` would
 /// build it to, one port a line, without fetching or building anything;
-/// with [`PythonApps::LeftOut`], only the ports `./ob ports
-/// --no-python-apps` builds. CI names its cache of the built ports by them
-/// (ADR 0920), so that a run whose stamps a cache already holds builds
+/// of the ports of `set` alone. CI names its cache of the built ports by
+/// them (ADR 0920), so that a run whose stamps a cache already holds builds
 /// nothing, and its Ports job leaves the Python applications out of both
 /// (ADR 0936).
 ///
 /// # Errors
 ///
 /// When the toolchain is missing or a port's files cannot be read.
-pub fn print_stamps(ctx: &Ctx, apps: PythonApps) -> Result<()> {
+pub fn print_stamps(ctx: &Ctx, set: PortSet) -> Result<()> {
     let toolchain = find_toolchain(ctx)?;
     toolchain.write(ctx)?;
-    for (name, stamp) in taken_stamps(ctx, &toolchain, &recipes(ctx)?, apps)? {
+    for (name, stamp) in taken_stamps(ctx, &toolchain, &recipes(ctx)?, set)? {
         println!("{name} {stamp:016x}");
     }
     Ok(())
 }
 
-/// The stamps of the ports of `recipes` that a build with `apps` takes, by
+/// The stamps of the ports of `recipes` that a build of `set` takes, by
 /// name: those [`left_out`] does not name.
 fn taken_stamps(
     ctx: &Ctx,
     toolchain: &Toolchain,
     recipes: &[(Recipe, PathBuf)],
-    apps: PythonApps,
+    set: PortSet,
 ) -> Result<BTreeMap<String, u64>> {
-    let left_out = left_out(recipes, apps);
+    let left_out = left_out(recipes, set);
     let mut stamps = stamps(ctx, toolchain, recipes)?;
-    stamps.retain(|name, _| !left_out.contains(name));
+    stamps.retain(|name, _| !left_out.contains_key(name));
     Ok(stamps)
 }
 
-/// The ports of `recipes`, in the order they build, that a build with
-/// `apps` leaves out: none, or each with a `[python]` and each that needs
-/// one of those, directly or through others.
-fn left_out(recipes: &[(Recipe, PathBuf)], apps: PythonApps) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    if apps == PythonApps::Built {
-        return out;
-    }
+/// The ports of `recipes`, in the order they build, that a build of `set`
+/// leaves out, each with why: those `set` does not take, and each that
+/// needs one of those, directly or through others.
+fn left_out(recipes: &[(Recipe, PathBuf)], set: PortSet) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
     for (recipe, _) in recipes {
-        if recipe.python.is_some() || recipe.depends.iter().any(|dep| out.contains(dep)) {
-            out.insert(recipe.name.clone());
-        }
+        let why = if recipe.python.is_some() && !set.python_apps {
+            "a Python application's, which `./ob ports` builds after the wheels".to_string()
+        } else if recipe.compiler && !set.compilers {
+            "a compiler's, which takes hours: `./ob ports --compilers` builds it".to_string()
+        } else if let Some(dep) = recipe.depends.iter().find(|dep| out.contains_key(*dep)) {
+            format!("it needs {dep}, which is left out")
+        } else {
+            continue;
+        };
+        out.insert(recipe.name.clone(), why);
     }
     out
 }
@@ -2533,16 +2560,13 @@ fn left_out(recipes: &[(Recipe, PathBuf)], apps: PythonApps) -> BTreeSet<String>
 fn rebuilt(
     recipes: &[(Recipe, PathBuf)],
     rebuild: &[String],
-    left_out: &BTreeSet<String>,
+    left_out: &BTreeMap<String, String>,
 ) -> Result<BTreeSet<String>> {
-    if let Some(name) = rebuild.iter().find(|name| left_out.contains(*name)) {
-        return Err(Error::new(format!(
-            "port {name} is left out with the Python applications' ports"
-        ))
-        .hint("build it with `./ob ports`, after `./ob wheels`"));
+    if let Some((name, why)) = rebuild.iter().find_map(|name| left_out.get_key_value(name)) {
+        return Err(Error::new(format!("port {name} is left out: {why}")));
     }
     let mut again = with_dependents(recipes, rebuild)?;
-    again.retain(|name| !left_out.contains(name));
+    again.retain(|name| !left_out.contains_key(name));
     Ok(again)
 }
 
@@ -3968,6 +3992,9 @@ fn build(ctx: &Ctx, toolchain: &Toolchain, port: &Port) -> Result<()> {
         .env("PORT_BUNDLE", &bundle)
         .env("SYSROOT", &sysroot)
         .env("TOOLCHAIN", &toolchain.dir)
+        // compiler-rt's library of helpers, for a compiler that links
+        // programs for Radix itself.
+        .env("BUILTINS", toolchain.builtins())
         .env("CARGO_RADIX", toolchain.cargo())
         .env("GO_RADIX", toolchain.go())
         .env("RUST_TARGET", crate::userspace::STD_TARGET_NAME)
@@ -4231,8 +4258,8 @@ mod tests {
     }
 
     #[test]
-    fn without_python_apps_their_ports_are_left_out_of_the_stamps_and_the_build() {
-        let root = scratch("python-apps");
+    fn a_port_that_is_not_taken_is_left_out_of_the_stamps_and_the_build() {
+        let root = scratch("port-set");
         let ctx = test_ctx(&root);
         let toolchain = Toolchain::bare(root.join("out/toolchain"));
         for dir in [toolchain.bin(), toolchain.dir.join("meson"), toolchain.autotools()] {
@@ -4255,44 +4282,61 @@ mod tests {
             std::fs::write(dir.join("recipe.toml"), &text).unwrap();
             (toml::from_str(&text).unwrap(), dir)
         };
+        let compiler = |name: &str, depends: &str| {
+            let (mut recipe, dir) = recipe(name, depends, "");
+            recipe.compiler = true;
+            (recipe, dir)
+        };
         let app = "[python]\nline = \"3.12\"\nlock = \"requirements.lock\"\n";
         // In build order: the application after its Python, a plugin of it
-        // after the application, and a port that needs neither.
+        // after the application, a compiler with a port that needs it, and a
+        // port that needs neither.
         let recipes = [
             recipe("libc", "", ""),
             recipe("python3.12", "\"libc\"", ""),
             recipe("webui", "\"python3.12\"", app),
             recipe("webui-plugin", "\"webui\"", ""),
+            compiler("clang", "\"libc\""),
+            recipe("clang-tidy", "\"clang\"", ""),
             recipe("zlib", "\"libc\"", ""),
         ];
-        assert!(left_out(&recipes, PythonApps::Built).is_empty());
-        let out = left_out(&recipes, PythonApps::LeftOut);
-        assert_eq!(out.iter().map(String::as_str).collect::<Vec<_>>(), ["webui", "webui-plugin"]);
-        let all = taken_stamps(&ctx, &toolchain, &recipes, PythonApps::Built).unwrap();
+        let everything = PortSet { python_apps: true, compilers: true };
+        let apps = PortSet { python_apps: true, compilers: false };
+        let names = |set| left_out(&recipes, set).into_keys().collect::<Vec<_>>();
+        assert!(names(everything).is_empty());
+        assert_eq!(names(apps), ["clang", "clang-tidy"]);
+        assert_eq!(names(PortSet { compilers: true, ..PortSet::BASE }), ["webui", "webui-plugin"]);
+        assert_eq!(names(PortSet::BASE), ["clang", "clang-tidy", "webui", "webui-plugin"]);
+        let all = taken_stamps(&ctx, &toolchain, &recipes, everything).unwrap();
         assert_eq!(all, stamps(&ctx, &toolchain, &recipes).unwrap());
-        let taken = taken_stamps(&ctx, &toolchain, &recipes, PythonApps::LeftOut).unwrap();
+        let taken = taken_stamps(&ctx, &toolchain, &recipes, PortSet::BASE).unwrap();
         assert_eq!(taken.keys().collect::<Vec<_>>(), ["libc", "python3.12", "zlib"]);
         // The ports both lists hold have the same stamps in each, so that the
-        // ports built without the applications are those a build with them
+        // ports built without the others are those a build with them
         // finds up to date.
         for (name, stamp) in &taken {
             assert_eq!(all[name], *stamp, "{name}");
         }
         // What the build takes again: a change to the Python the
         // application needs builds it again only when it is not left out,
-        // and the application cannot be asked for by name when it is.
-        let again = |rebuild: &str, apps| {
-            rebuilt(&recipes, &[rebuild.to_string()], &left_out(&recipes, apps))
+        // and no port can be asked for by name when it is.
+        let again = |rebuild: &str, set| {
+            rebuilt(&recipes, &[rebuild.to_string()], &left_out(&recipes, set))
                 .map(|again| again.into_iter().collect::<Vec<_>>())
         };
-        assert_eq!(
-            again("python3.12", PythonApps::Built).unwrap(),
-            ["python3.12", "webui", "webui-plugin"]
-        );
-        assert_eq!(again("python3.12", PythonApps::LeftOut).unwrap(), ["python3.12"]);
-        assert_eq!(again("webui", PythonApps::Built).unwrap(), ["webui", "webui-plugin"]);
-        let err = again("webui", PythonApps::LeftOut).unwrap_err();
-        assert!(err.to_string().contains("port webui is left out"), "{err}");
+        assert_eq!(again("python3.12", apps).unwrap(), ["python3.12", "webui", "webui-plugin"]);
+        assert_eq!(again("python3.12", PortSet::BASE).unwrap(), ["python3.12"]);
+        assert_eq!(again("webui", apps).unwrap(), ["webui", "webui-plugin"]);
+        let refused = |rebuild: &str, set, why: &str| {
+            let err = again(rebuild, set).unwrap_err().to_string();
+            assert!(
+                err.contains(&format!("port {rebuild} is left out")) && err.contains(why),
+                "{err}"
+            );
+        };
+        refused("webui", PortSet::BASE, "after the wheels");
+        refused("clang", apps, "./ob ports --compilers");
+        refused("clang-tidy", apps, "needs clang");
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -4389,6 +4433,30 @@ mod tests {
         }
         assert_eq!(building.len(), 1, "{building:?}");
         assert!(building[0].contains("ci.yml: ./ob ports"), "{building:?}");
+    }
+
+    /// The compilers that run on Dukovo are the pinned toolchain's version
+    /// (ADR 1442): ports/rust's source is that nightly's own, and the bundle's
+    /// version names its day.
+    #[test]
+    fn the_rust_that_runs_on_dukovo_is_the_pinned_toolchain() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let pin = std::fs::read_to_string(root.join("rust-toolchain.toml")).unwrap();
+        let pin: toml::Table = pin.parse().unwrap();
+        let day = pin["toolchain"]["channel"].as_str().unwrap();
+        let day = day.strip_prefix("nightly-").expect("the toolchain is a nightly");
+
+        let recipe = std::fs::read_to_string(root.join("ports/rust/recipe.toml")).unwrap();
+        let recipe: toml::Table = recipe.parse().unwrap();
+        let url = recipe["source"]["url"].as_str().unwrap();
+        assert_eq!(
+            url,
+            format!("https://static.rust-lang.org/dist/{day}/rustc-nightly-src.tar.xz"),
+            "ports/rust has another day's source than rust-toolchain.toml"
+        );
+        let version = recipe["version"].as_str().unwrap();
+        let suffix = format!("-nightly.{}", day.replace('-', ""));
+        assert!(version.ends_with(&suffix), "{version} does not end in {suffix}");
     }
 
     #[test]
@@ -5498,7 +5566,9 @@ mod tests {
         // and a filter is all that sets the two apart.
         let ctx = test_ctx(&root);
         let whole = toolchain.cargo_script(&ctx).unwrap();
-        let filtered = toolchain.cargo_script_of(&ctx, Some(&only)).unwrap();
+        let filtered = toolchain
+            .cargo_script_of(&ctx, Some(&only), &ctx.root.join(crate::userspace::STD_TARGET_FOLDER))
+            .unwrap();
         assert!(!whole.contains("*) continue"), "{whole}");
         assert_eq!(filtered.lines().count(), whole.lines().count() + 4);
     }

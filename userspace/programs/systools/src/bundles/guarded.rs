@@ -8,13 +8,15 @@
 //! the person: a launcher of their own at a press, what `desktop.json`
 //! starts at sign-in, a key of `windowd.json`, a line the Run box offers.
 //! The window server lays the screens that its note of a trial names with no
-//! question (ADR 1219). So an app that has all of the person's files
-//! (`files.home`), or a folder that one of these places leads into, has them
-//! to read alone, and the rest of the folder as it is. [`Guarded::of`] finds
-//! the places for one run, [`Guarded::within`] gives what goes into the app's
-//! view on top of a folder that it may change, and [`laid`] both for all that
-//! a run is given: `bundle run`'s sandbox and a Linux bundle's view attach
-//! it, and reach(1) tells it.
+//! question (ADR 1219). Put back, in Settings and after a Stop, writes into
+//! those settings what the notes of who changed them say was there. bundled(8)
+//! takes a folder in `~/app-data` for the data of the app of its name, as that
+//! app first runs (ADR 1099). So an app that has all of the person's files (`files.home`), or a folder that one of
+//! these places leads into, has them to read alone, and the rest of the
+//! folder as it is. [`Guarded::of`] finds the places for one run,
+//! [`Guarded::within`] gives what goes into the app's view on top of a folder
+//! that it may change, and [`laid`] both for all that a run is given: `bundle
+//! run`'s sandbox and a Linux bundle's view attach it, and reach(1) tells it.
 //!
 //! The view holds each place as a name of its own, attached and locked.
 //! What holds against each way round:
@@ -68,6 +70,12 @@
 //!   place locked, and so does a Linux program's mount namespace; a bind of
 //!   a folder takes the locked places in it along, or is refused (ADR 0639).
 //!
+//! - **`~/app-data` has the app's own data on top.** Where the home has that
+//!   folder, the app reads it, and its own data goes on top at its name, to
+//!   change. Where the home has none, the name is the view's own, as that of
+//!   any folder that something is attached in, so none can be made. A link
+//!   there is none that bundled follows.
+//!
 //! It does not hold what a place names: a script in the home that a launcher
 //! runs is a file as any other, as is a shell's start-up file, which the
 //! permission's card says. Nor does it hold a place that the person moves
@@ -87,8 +95,9 @@ use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
+use actions::boxes::{HIDDEN, STARTS};
 use launchers::own;
-use launchers::trusted::{DESKTOP_STATE, WINDOWS_STATE};
+use launchers::trusted::{APP_DATA, DESKTOP_STATE, WINDOWS_STATE};
 
 use super::run::{Given, SHARED, VOLUMES};
 
@@ -104,14 +113,28 @@ enum Kind {
 }
 
 /// What the desktop runs or goes by, below a home: all of
-/// [`launchers::trusted`].
-const PLACES: [(&str, Kind); 5] = [
+/// [`launchers::trusted`], and [`NOTES`].
+const PLACES: [(&str, Kind); 6] = [
     (settings_file::desktop::PERSONAL, Kind::Settings),
     (settings_file::windows::PERSONAL, Kind::Settings),
     (own::PERSONAL, Kind::Folder),
     (DESKTOP_STATE, Kind::Folder),
     (WINDOWS_STATE, Kind::Folder),
+    (NOTES, Kind::Folder),
 ];
+
+/// The folder of [`settings_file::lately`]'s notes. An app that wrote one
+/// would choose what Put back sets, a key that starts a program among it, and
+/// who is said to have changed what.
+const NOTES: &str = ".local/state/settings-file";
+
+/// What nukesh goes by beside [`STARTS`], for a box to read alone: the
+/// folders' settings that the person trusts, and settings of git's.
+const SHELL_STATE: &str = ".local/state/nukesh";
+
+/// The developer's own key, which signs their apps' updates: hidden from a
+/// box beside [`HIDDEN`].
+pub(super) const DEVELOPER: &str = ".config/dukovo";
 
 /// What an app finds at a name where the home has nothing it may see: a
 /// device that every app has, which reads as an empty file.
@@ -120,6 +143,34 @@ pub const NOTHING: &str = "/devices/null";
 /// How many links are followed on the way to a place, which is how many the
 /// kernel follows.
 const LINKS_MOST: usize = 40;
+
+/// How a view shows a place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum How {
+    /// Attached, to read alone, with nothing on top of anything in it.
+    Alone,
+    /// To read alone, under the view's own folder: the app's own data goes on
+    /// top of `~/app-data`.
+    Under,
+    /// A folder on the way to a place: it goes under the view's own folder, to
+    /// change, and what is in it on top.
+    Way,
+}
+
+impl How {
+    /// Whether it goes under the view's own folder.
+    #[must_use]
+    pub fn is_under(self) -> bool {
+        self != How::Alone
+    }
+
+    /// Whether it is on the way to a place, and the app writes the other names
+    /// in it.
+    #[must_use]
+    pub fn is_way(self) -> bool {
+        self == How::Way
+    }
+}
 
 /// A place in the home, or on the way to one.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -132,8 +183,7 @@ struct Place {
     path: String,
     /// The real path of what the app finds there, or [`NOTHING`].
     from: String,
-    /// Whether it is a folder on the way, whose other names the app writes.
-    way: bool,
+    how: How,
 }
 
 /// What goes into an app's view on top of a folder that it may change.
@@ -143,10 +193,7 @@ pub struct Shown {
     pub at: String,
     /// The real path of what is there, or [`NOTHING`].
     pub from: String,
-    /// Whether it is a folder on the way to a place: it goes under the
-    /// view's own folder, to change, and what is in it on top. Else it is
-    /// attached, to read alone.
-    pub way: bool,
+    pub how: How,
 }
 
 /// The places of one home that the desktop runs or goes by, and every
@@ -256,16 +303,18 @@ fn folder_of(path: &str) -> &str {
 }
 
 /// What a run finds where a place, or a folder on the way to one, is at the
-/// real path `from`, and whether it goes under what is on top (`way`): what is
-/// there only as far as the run is given it. `given` is each folder of the
-/// person's that the run has, by its real path, with whether it may change it.
-fn as_given(from: String, way: bool, given: &[(String, bool)]) -> (String, bool) {
+/// real path `from`, and how, where a run that may change all of it is shown it
+/// as `how`: what is there only as far as the run is given it. `given` is each
+/// folder of the person's that the run has, by its real path, with whether it
+/// may change it.
+fn as_given(from: String, how: How, given: &[(String, bool)]) -> (String, How) {
     let holding = |(folder, _): &&(String, bool)| *folder == from || is_in(&from, folder);
     let writes: Vec<bool> = given.iter().filter(holding).map(|(_, write)| *write).collect();
     if writes.is_empty() {
-        return (NOTHING.into(), false);
+        return (NOTHING.into(), How::Alone);
     }
-    (from, way && writes.contains(&true))
+    let how = if how.is_way() && !writes.contains(&true) { How::Alone } else { how };
+    (from, how)
 }
 
 /// Whether `path` is in the folder `folder`.
@@ -297,9 +346,22 @@ impl Guarded {
     /// None, for a program that reaches what its person does.
     pub const NONE: Guarded = Guarded { places: Vec::new() };
 
-    /// The places in `home`, as they are now.
+    /// The places in `home`, as they are now, for an app whose own data goes
+    /// into `~/app-data`.
     #[must_use]
     pub fn of(home: &str) -> Guarded {
+        let mut guarded = Guarded::of_desktop(home);
+        let Some(home) = real(home) else { return guarded };
+        let data = joined(&home, APP_DATA);
+        if fs::symlink_metadata(&data).is_ok_and(|found| found.is_dir()) {
+            let (folder, path) = (home, data.clone());
+            guarded.places.push(Place { folder, path, from: data, how: How::Under });
+        }
+        guarded
+    }
+
+    /// What the desktop runs or goes by in `home`.
+    fn of_desktop(home: &str) -> Guarded {
         let mut guarded = Guarded::NONE;
         // A home that is not there gives an app nothing.
         let Some(home) = real(home) else { return guarded };
@@ -309,6 +371,26 @@ impl Guarded {
                 for name in linked_files(&joined(&home, place)) {
                     guarded.follow(&home, &joined(place, &name), Kind::Linked);
                 }
+            }
+        }
+        guarded
+    }
+
+    /// The places in `home` for a box (ADR 1311), which has no data there:
+    /// these, what a shell and git go by, to read alone, and keys and the boxes ([`HIDDEN`],
+    /// [`DEVELOPER`]), of which the box finds nothing.
+    #[must_use]
+    pub fn of_box(home: &str) -> Guarded {
+        let mut guarded = Guarded::of_desktop(home);
+        let Some(home) = real(home) else { return guarded };
+        for place in STARTS.into_iter().chain([SHELL_STATE, APP_DATA]) {
+            guarded.follow(&home, place, Kind::Linked);
+        }
+        for place in HIDDEN.into_iter().chain([DEVELOPER]) {
+            let before = guarded.places.len();
+            guarded.follow(&home, place, Kind::Linked);
+            for found in guarded.places[before..].iter_mut().filter(|found| !found.how.is_way()) {
+                found.from = NOTHING.into();
             }
         }
         guarded
@@ -407,11 +489,12 @@ impl Guarded {
         if sysapi::fs::check_access(Path::new(&from), libc::R_OK | libc::X_OK).is_err() {
             return self.nothing(folder, path);
         }
-        self.places.push(Place { folder: folder.into(), path, from, way: true });
+        self.places.push(Place { folder: folder.into(), path, from, how: How::Way });
     }
 
     fn nothing(&mut self, folder: &str, path: String) {
-        self.places.push(Place { folder: folder.into(), path, from: NOTHING.into(), way: false });
+        let from = NOTHING.into();
+        self.places.push(Place { folder: folder.into(), path, from, how: How::Alone });
     }
 
     /// `from` at `path`, to read alone: nothing if the person may not read
@@ -420,7 +503,25 @@ impl Guarded {
         if sysapi::fs::check_access(Path::new(&from), libc::R_OK).is_err() {
             return self.nothing(folder, path);
         }
-        self.places.push(Place { folder: folder.into(), path, from, way: false });
+        self.places.push(Place { folder: folder.into(), path, from, how: How::Alone });
+    }
+
+    /// The places that the folder `root` is, or is in, by whatever path.
+    fn over(&self, root: &str) -> impl Iterator<Item = &Place> {
+        let its = identity(root).zip(real(root));
+        self.places.iter().filter(move |place| {
+            let is_it = |(folder, path): &((u64, u64), String)| {
+                identity(&place.path) == Some(*folder) || is_in(path, &place.path)
+            };
+            !place.how.is_way() && its.as_ref().is_some_and(is_it)
+        })
+    }
+
+    /// Whether the folder `root` is, or is in, one that a box finds nothing
+    /// of.
+    #[must_use]
+    pub fn hides(&self, root: &str) -> bool {
+        self.over(root).any(|place| place.from == NOTHING)
     }
 
     /// What goes on top of the folder `root`, which an app may change and
@@ -435,21 +536,18 @@ impl Guarded {
             return Vec::new();
         }
         let (Some(folder), Some(path)) = (identity(root), real(root)) else { return Vec::new() };
-        let whole = |place: &&Place| {
-            !place.way && (identity(&place.path) == Some(folder) || is_in(&path, &place.path))
-        };
-        if self.places.iter().any(|place| whole(&place)) {
-            return vec![Shown { at: root.into(), from: path, way: false }];
+        if self.over(root).next().is_some() {
+            return vec![Shown { at: root.into(), from: path, how: How::Alone }];
         }
         // By depth and path, what is read alone before a folder on the way.
-        let mut found: BTreeMap<(usize, String, bool), String> = BTreeMap::new();
+        let mut found: BTreeMap<(usize, String, How), String> = BTreeMap::new();
         for place in &self.places {
             let mut above = place.folder.as_str();
             loop {
                 if identity(if above.is_empty() { "/" } else { above }) == Some(folder) {
                     let rest = place.path[above.len()..].trim_start_matches('/');
                     let at = joined(root, rest);
-                    found.insert((at.matches('/').count(), at, place.way), place.from.clone());
+                    found.insert((at.matches('/').count(), at, place.how), place.from.clone());
                     break;
                 }
                 if above.is_empty() {
@@ -461,12 +559,12 @@ impl Guarded {
         let given: Vec<(String, bool)> =
             given.iter().filter_map(|(folder, write)| Some((real(folder)?, *write))).collect();
         let mut shown: Vec<Shown> = Vec::new();
-        for ((_, at, way), from) in found {
+        for ((_, at, how), from) in found {
             // Nothing goes beneath what is attached, which holds all of it.
-            let held = |over: &Shown| over.at == at || (!over.way && is_in(&at, &over.at));
+            let held = |over: &Shown| over.at == at || (!over.how.is_way() && is_in(&at, &over.at));
             if !shown.iter().any(held) {
-                let (from, way) = as_given(from, way, &given);
-                shown.push(Shown { at, from, way });
+                let (from, how) = as_given(from, how, &given);
+                shown.push(Shown { at, from, how });
             }
         }
         shown
@@ -477,7 +575,8 @@ impl Guarded {
     #[must_use]
     pub fn reads_alone(&self, root: &str, path: &str) -> bool {
         let shown = self.within(root, &[(root.into(), true)]);
-        shown.iter().any(|place| !place.way && (place.at == path || is_in(path, &place.at)))
+        let alone = |place: &Shown| !place.how.is_way();
+        shown.iter().any(|place| alone(place) && (place.at == path || is_in(path, &place.at)))
     }
 }
 

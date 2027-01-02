@@ -7,8 +7,11 @@ use proptest::prelude::*;
 use radix_abi::signal::{SIGINT, SIGTSTP};
 use radix_abi::terminal::{ECHO, ICANON, ISIG, VEOF, VERASE, VLNEXT, VMIN, VTIME};
 
+use crate::line::cflag::{BOTHER, CREAD, IBSHIFT};
+use crate::line::{B9600, B115200, Line};
 use crate::{
-    COLUMN_MAX, LINUX_TERMIOS_SIZE, Ldisc, Received, Ring, Settings, TERMIOS_SIZE, termios_size,
+    COLUMN_MAX, LINUX_TERMIOS_SIZE, LINUX_TERMIOS2_SIZE, Ldisc, Received, Ring, Settings,
+    TERMIOS_SIZE, termios_size,
 };
 
 /// Types `bytes`, collecting the echo and the signals.
@@ -328,6 +331,101 @@ fn linux_s_kernel_record_keeps_the_last_special_characters_and_takes_the_speed_f
     assert_eq!((taken.ispeed, taken.ospeed), (0o15, 0o15));
     // The whole record is taken as it is.
     assert_eq!(old.with(&new.to_bytes()), new);
+}
+
+/// `CS8 | CREAD`, the control flags of a line without its speeds.
+const CS8_CREAD: u32 = 0o60 | CREAD;
+
+/// The speeds at the end of a `struct termios2`, the input's first.
+fn linux_speeds(bytes: &[u8; LINUX_TERMIOS2_SIZE]) -> (u32, u32) {
+    let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    (word(36), word(40))
+}
+
+#[test]
+fn linux_s_longer_record_is_its_shorter_one_and_the_speeds_in_bits_per_second() {
+    assert_eq!(LINUX_TERMIOS2_SIZE, 44);
+    let settings = Settings::new();
+    let bytes = settings.to_linux();
+    assert_eq!(bytes[..LINUX_TERMIOS_SIZE], settings.to_bytes()[..LINUX_TERMIOS_SIZE]);
+    assert_eq!(linux_speeds(&bytes), (38400, 38400));
+    assert_eq!(settings.with_linux(&bytes), settings);
+}
+
+#[test]
+fn linux_s_longer_record_gives_the_speed_cflag_names_and_keeps_the_last_special_characters() {
+    let mut old = Settings::new();
+    old.cc[20] = 7;
+    let mut given = old;
+    given.cflag = CS8_CREAD | B115200;
+    given.cc[VMIN as usize] = 5;
+    given.cc[20] = 1;
+    let mut bytes = given.to_linux();
+    // What the record says beside a code does not count.
+    bytes[36..].fill(0xff);
+    let taken = old.with_linux(&bytes);
+    assert_eq!(taken.cflag, given.cflag);
+    assert_eq!(taken.cc[VMIN as usize], 5);
+    assert_eq!(taken.cc[20], 7);
+    assert_eq!((taken.ispeed, taken.ospeed), (B115200, B115200));
+    assert_eq!(linux_speeds(&taken.to_linux()), (115_200, 115_200));
+}
+
+#[test]
+fn a_speed_without_a_code_is_kept_through_both_of_linux_s_records() {
+    let old = Settings::new();
+    let mut bytes = old.to_linux();
+    bytes[8..12].copy_from_slice(&(CS8_CREAD | BOTHER).to_le_bytes());
+    bytes[36..40].copy_from_slice(&1u32.to_le_bytes());
+    bytes[40..].copy_from_slice(&250_000u32.to_le_bytes());
+    let taken = old.with_linux(&bytes);
+    // No code for the input is the output's speed.
+    assert_eq!((taken.ispeed, taken.ospeed), (250_000, 250_000));
+    assert_eq!(Line::from_cflag(taken.cflag, taken.ospeed).rate, 250_000);
+    // A program that knows the shorter record alone reads it, changes a
+    // flag and sets it again.
+    let mut short = taken;
+    short.lflag &= !ECHO;
+    let again = taken.with(&short.to_bytes()[..LINUX_TERMIOS_SIZE]);
+    assert_eq!(again, short);
+    // From a code, BOTHER in the shorter record is that code's speed.
+    short.cflag = CS8_CREAD | B115200;
+    let coded = taken.with(&short.to_bytes()[..LINUX_TERMIOS_SIZE]);
+    assert_eq!(coded.ospeed, B115200);
+    short.cflag = CS8_CREAD | BOTHER;
+    let other = coded.with(&short.to_bytes()[..LINUX_TERMIOS_SIZE]);
+    assert_eq!((other.ispeed, other.ospeed), (115_200, 115_200));
+}
+
+#[test]
+fn the_input_has_a_speed_of_its_own_when_cflag_gives_it_one() {
+    let old = Settings::new();
+    let mut bytes = old.to_linux();
+    let mut set = |cflag: u32, input: u32, output: u32| {
+        bytes[8..12].copy_from_slice(&cflag.to_le_bytes());
+        bytes[36..40].copy_from_slice(&input.to_le_bytes());
+        bytes[40..].copy_from_slice(&output.to_le_bytes());
+        old.with_linux(&bytes)
+    };
+    let coded = set(CS8_CREAD | B115200 | B9600 << IBSHIFT, 0, 0);
+    assert_eq!((coded.ispeed, coded.ospeed), (B9600, B115200));
+    assert_eq!(linux_speeds(&coded.to_linux()), (9600, 115_200));
+    let other = set(CS8_CREAD | B115200 | BOTHER << IBSHIFT, 1234, 0);
+    assert_eq!((other.ispeed, other.ospeed), (1234, B115200));
+    assert_eq!(linux_speeds(&other.to_linux()), (1234, 115_200));
+}
+
+proptest! {
+    #[test]
+    fn linux_s_longer_record_comes_back_as_it_was_set(bytes in any::<[u8; LINUX_TERMIOS2_SIZE]>()) {
+        let taken = Settings::new().with_linux(&bytes);
+        let given = taken.to_linux();
+        // The line discipline's number is always 0.
+        prop_assert_eq!(&given[..16], &bytes[..16]);
+        prop_assert_eq!(&given[17..36], &bytes[17..36]);
+        prop_assert_eq!(taken.with_linux(&given), taken);
+        prop_assert_eq!(taken.with(&given[..LINUX_TERMIOS_SIZE]), taken);
+    }
 }
 
 proptest! {

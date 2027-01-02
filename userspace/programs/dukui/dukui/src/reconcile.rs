@@ -22,6 +22,7 @@
 //! leaves from the parent it was in.
 
 use std::any::TypeId;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::rc::Rc;
@@ -36,6 +37,7 @@ use crate::log;
 use crate::modifiers::Modifiers;
 use crate::widget::{AnyWidget, Dirty};
 use crate::window_tree::drawings::Drawing;
+use crate::window_tree::live::Live;
 use crate::window_tree::motion::NodeMotion;
 use crate::window_tree::pass::Laid;
 
@@ -92,6 +94,11 @@ pub(crate) struct Retained {
     pub(crate) motion: Option<Box<NodeMotion>>,
     /// What its last paint drew, where it was one that keeps it.
     pub(crate) drawing: Drawing,
+    /// Whether this paint drew its shadow before it, under what stands
+    /// beside it.
+    pub(crate) has_cast: Cell<bool>,
+    /// What the reader was told of its words, while it is `.live(..)`.
+    pub(crate) live: Option<Box<Live>>,
 }
 
 impl Retained {
@@ -108,6 +115,7 @@ impl Retained {
             stash: Vec::new(),
             modifiers: Modifiers::none(),
             made: node.made,
+            live: None,
             offers: Vec::new(),
             sends: None,
             access_id: None,
@@ -120,6 +128,7 @@ impl Retained {
             laid: Laid::default(),
             motion: None,
             drawing: Drawing::default(),
+            has_cast: Cell::new(false),
         }
     }
 

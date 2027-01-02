@@ -11,9 +11,10 @@
 
 use std::sync::Arc;
 
+use dukui::format;
 use dukui::prelude::*;
 use file_kit::kinds::Kind;
-use file_kit::names::{self, Name};
+use file_kit::names::Name;
 use file_types::system;
 use file_work::apps::With;
 use launchers::is_developed;
@@ -190,7 +191,7 @@ impl OpenWith {
     fn kind_words(&self) -> Text {
         match self.name.rsplit_once('.') {
             Some((stem, ending)) if !stem.is_empty() && !ending.is_empty() => {
-                t!("atlas-with-always", ending = names::shown(ending).into_owned())
+                t!("atlas-with-always", ending = format::file_name(ending).into_owned())
             }
             _ => t!("atlas-with-always-kind"),
         }
@@ -199,7 +200,7 @@ impl OpenWith {
     /// The sheet's window.
     #[must_use]
     pub fn dialog(&self) -> Dialog<AtlasCommand> {
-        let name = names::shown(&self.name).into_owned();
+        let name = format::file_name(&self.name).into_owned();
         let title = t!("atlas-with-title", count = self.files.len(), name = name);
         let field = search_field(&self.find, |find| says(OnWith::Find(find)))
             .placeholder(t!("atlas-with-find"))

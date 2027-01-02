@@ -28,10 +28,11 @@ use self::cap::{Shows, cap};
 use self::given::{APPS, CHANGED, Given, OWN, Opens, What};
 use self::press::{Pressed, pressed};
 use super::{Group, Page};
+use crate::ai::Ai;
 use crate::key::Key;
 use crate::look::{Face, Ground, press as link, title};
 use crate::rows::{Row, own};
-use crate::store::Store;
+use crate::store::{Store, StoreCommand};
 
 pub(super) mod cap;
 mod given;
@@ -78,9 +79,47 @@ pub(super) const PAGE: Page = Page {
     ..Page::PLAIN
 };
 
+/// The keys that `command` of the app `bundle` has, as they show, if the person
+/// gave it any.
+pub(super) fn keys_of(store: &Store, bundle: &str, command: &str) -> Option<String> {
+    Given::of(store).keys(&What::App(bundle.to_owned(), command.to_owned()))
+}
+
+/// The change that gives `command` of the app `bundle` the `keys` that its
+/// manifest asks for.
+///
+/// # Errors
+///
+/// Why it cannot have them, such as what has them already: nothing is taken
+/// from that here.
+pub(super) fn allow(
+    store: &Store,
+    bundle: &str,
+    command: &str,
+    keys: &str,
+) -> Result<StoreCommand, Text> {
+    let (given, what) = (Given::of(store), What::App(bundle.to_owned(), command.to_owned()));
+    let others = given.others(&what, Some(keys)).map_err(|why| given::why_not(why, keys))?;
+    if others.is_empty() {
+        return Ok(given.give(&what, Some(keys), &[]));
+    }
+    let by = listed(others.iter().map(|other| given.name(other)));
+    Err(t!("shortcut-taken", keys = Text::data(keys), by = by))
+}
+
+/// The change that leaves `command` of the app `bundle` with no keys.
+pub(super) fn take(store: &Store, bundle: &str, command: &str) -> StoreCommand {
+    Given::of(store).remove(&What::App(bundle.to_owned(), command.to_owned()))
+}
+
+/// Whether the system's file says which keys apps have.
+pub(super) fn is_fixed(store: &Store) -> bool {
+    store.is_fixed(APPS)
+}
+
 fn rows() -> Vec<Row> {
     let does = desktop_keys::TABLE.iter().map(given::does);
-    let row = own("shortcuts", [CHANGED, OWN, APPS], List::new).words(t!("shortcuts"));
+    let row = own("shortcuts", [CHANGED, OWN, APPS], List::new).ai(Ai::Read).words(t!("shortcuts"));
     vec![does.fold(row, Row::words)]
 }
 

@@ -783,6 +783,6 @@ fn kit_action(action: &Action) -> Asks {
         Action::Expand => Asks::Expand,
         Action::Collapse => Asks::Collapse,
         // Offered as named actions, as a command is.
-        Action::Play | Action::Pause => Asks::CustomAction,
+        Action::Play | Action::Pause | Action::ShowTable => Asks::CustomAction,
     }
 }

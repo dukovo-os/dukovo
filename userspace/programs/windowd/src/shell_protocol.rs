@@ -14,7 +14,8 @@
 //! pictures behind the windows. [`windows`] tells of the programs'
 //! windows and does what is asked of one, [`keys`] passes on the keys that
 //! are the desktop's own, [`area`] leaves it the notifications and the mark
-//! of the AI clients, and [`launch`] has apps started. What a person has to
+//! of the AI clients, [`shots`] the bar of the pictures of the screen, and
+//! [`launch`] has apps started. What a person has to
 //! have asked for is held to that by [`serials`]. Whose a window is
 //! comes from [`belongs`], and [`cleared`] is the desk that is cleared.
 //! [`copies`] is what the person copied, which desktopd keeps, and
@@ -57,6 +58,7 @@ pub mod launch;
 mod pixels;
 pub mod scenes;
 pub mod serials;
+pub mod shots;
 pub mod started;
 pub mod surfaces;
 pub mod wallpaper;
@@ -150,6 +152,8 @@ pub struct Desktopd {
     pub keys: keys::Taken,
     /// Its object for the notification area, while it shows that.
     area: area::Area,
+    /// Its object for the bar of the pictures of the screen.
+    shots: shots::Shots,
     /// The apps it asked to have started.
     pub launches: launch::Launches,
     /// The folder of the person's own launchers where it is not below the
@@ -194,6 +198,7 @@ impl Desktopd {
             windows: windows::Told::default(),
             keys: keys::Taken::default(),
             area: area::Area::default(),
+            shots: shots::Shots::default(),
             launches: launch::Launches::default(),
             own_launchers: None,
             owners: belongs::Owners::default(),
@@ -204,7 +209,7 @@ impl Desktopd {
     }
 
     /// Tells desktopd the event `opcode` of its manager, if it is there.
-    fn tell(&self, opcode: u16, args: impl IntoIterator<Item = Arg>) {
+    pub fn tell(&self, opcode: u16, args: impl IntoIterator<Item = Arg>) {
         if let Some(object) = &self.object {
             send(&self.display, object, opcode, args);
         }
@@ -332,6 +337,7 @@ impl Desktopd {
         self.alive.asked_ns = None;
         self.keys.lost();
         self.area.lost();
+        self.shots.lost();
         self.scenes.lost();
         self.launches.let_go();
     }
@@ -347,6 +353,18 @@ impl Shell {
         program
             .as_ref()
             .is_some_and(|program| spent.take(inputs, program, serial, what, monotonic_ns()))
+    }
+
+    /// When the person did in the desktop what `serial` stands for, which was
+    /// in the second before `now_ns`. What they do in a program from then on
+    /// says that they went on there, also before the desktop asked.
+    pub fn person_asked_at(&self, serial: u32, now_ns: u64) -> u64 {
+        let inputs = &self.clipboard.inputs;
+        let at = self.desktopd.program.as_ref().and_then(|program| match serial {
+            serials::ACT => inputs.brought_at(program, now_ns),
+            _ => inputs.carried_at(program, serial, now_ns),
+        });
+        at.unwrap_or(now_ns)
     }
 
     /// The person turned the wheel, or scrolled, over `surface`: noted where
@@ -414,6 +432,7 @@ impl GlobalHandler<Shell> for Offer {
             Fault(manager::ALREADY, c"the manager is bound already").post(handle, object);
         } else {
             shell.desktopd.bound(object, client);
+            shell.join_the_desktop();
         }
         self
     }
@@ -455,6 +474,13 @@ impl ObjectData<Shell> for Offer {
             }
             (manager::GET_AREA, Some(Argument::NewId(object))) => {
                 area::get(shell, object).map(Some)
+            }
+            (manager::ACT, Some(Argument::Uint(serial))) => {
+                shell.act_for_client(serial);
+                Ok(None)
+            }
+            (manager::GET_SHOTS, Some(Argument::NewId(object))) => {
+                shots::get(shell, object).map(Some)
             }
             (manager::GET_SCENE, Some(Argument::NewId(object))) => {
                 let (Some(Argument::Object(output)), Some(Argument::Uint(kind))) =
@@ -513,6 +539,27 @@ impl ObjectData<Shell> for Offer {
                 let asked = launch::AskedRun { token, command, launcher, terminal, how, serial };
                 launch::ask_run(shell, &asked).map(|()| None)
             }
+            (manager::OPEN_FOR, Some(Argument::Uint(token))) => {
+                let (
+                    Some(Argument::Str(Some(launcher))),
+                    Some(Argument::Str(Some(app))),
+                    Some(Argument::Str(Some(press))),
+                ) = (args.next(), args.next(), args.next())
+                else {
+                    return None;
+                };
+                let (launcher, app, press) = (&*launcher, &*app, &*press);
+                let asked = launch::AskedFor { token, launcher, app, press };
+                launch::ask_for(shell, handle, asked).map(|()| None)
+            }
+            (manager::OPEN_HERE, Some(Argument::Uint(token))) => {
+                let (Some(Argument::Str(Some(launcher))), Some(Argument::Uint(serial))) =
+                    (args.next(), args.next())
+                else {
+                    return None;
+                };
+                launch::ask_here(shell, token, &launcher, serial).map(|()| None)
+            }
             (manager::PONG, Some(Argument::Uint(serial))) => {
                 if shell.desktopd.object.as_ref() == Some(&sender) {
                     shell.desktopd.answered(serial);
@@ -523,7 +570,7 @@ impl ObjectData<Shell> for Offer {
                 let Some(Argument::Uint(serial)) = args.next() else { return None };
                 // Passed over without a press of the person's.
                 if let Some(of) = Shot::of(of)
-                    && shell.person_asked(serial, Use::Request)
+                    && shell.person_asked(serial, Use::Picture)
                 {
                     shell.picture_asked = Some(screen_picture::Asked::Shot(of));
                 }

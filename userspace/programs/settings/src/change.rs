@@ -8,12 +8,14 @@
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use serde_json::Value;
 use settings_file::desktop::Whose;
+use settings_file::lately::{self, Who};
 use settings_file::{self as file, Change};
 
-use crate::key::{File, Held, Key};
+use crate::key::{File, Files, Held, Key};
 
 /// Makes a list, or another value that is changed in a part, from what it
 /// is in the file by then. Another program may have changed it too.
@@ -138,19 +140,126 @@ fn put(text: Option<String>, key: Key, value: Option<&Value>) -> Result<Option<S
 pub(crate) struct Write {
     pub(crate) file: File,
     pub(crate) path: PathBuf,
+    /// The person's home, where the change is noted.
+    pub(crate) home: PathBuf,
     pub(crate) does: Does,
     pub(crate) built: Arc<Held>,
 }
 
 impl Write {
     /// Writes it over what the person's file has by now, under the file's
-    /// lock. It waits for the disk, and for a moment if another program is
-    /// writing the file.
+    /// lock, and notes it as the person's. It waits for the disk, and for a
+    /// moment if another program is writing the file.
     ///
     /// # Errors
     ///
     /// Why the file was not written, in words for the person.
     pub(crate) fn write(&self) -> Result<Option<Change>, String> {
-        file::change(&self.path, |text| self.does.done(self.file, text, &self.built))
+        let done = file::change(&self.path, |text| self.does.done(self.file, text, &self.built))?;
+        if let Some(Change { before, after }) = &done {
+            let (at, file) = (now(), self.file.name());
+            let noted = lately::note(&self.home, file, &Who::Person, at, before.as_deref(), after);
+            // The change is made. That it is not in the list is for the log.
+            if let Err(why) = noted {
+                eprintln!("settings: the change was not noted: {why}");
+            }
+        }
+        Ok(done)
+    }
+}
+
+/// The time now, in seconds since 1970, as notes have it.
+pub(crate) fn now() -> u64 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |since| since.as_secs())
+}
+
+/// One key that an AI client changes: what it is on the card that the person
+/// answered, and what it is to be.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Sets {
+    pub(crate) key: Key,
+    pub(crate) from: Value,
+    pub(crate) to: Value,
+}
+
+/// Why nothing was changed.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum NotSet {
+    /// Somebody changed one of the keys since the person was asked.
+    Since,
+    /// A file was not written, and why.
+    Failed(String),
+}
+
+/// Changes all of `sets` for `who`, or none, and gives the numbers of the
+/// notes. It waits for the disk.
+///
+/// Each key must still be what the person was shown. That is looked at under
+/// the lock of its file, so nobody changes it between. Where a file cannot be
+/// written, those written before it get back what they had.
+pub(crate) fn set_all(
+    files: &Files,
+    built: &Held,
+    sets: &[Sets],
+    who: &Who,
+) -> Result<Vec<u64>, NotSet> {
+    let mut done: Vec<(File, Change)> = Vec::new();
+    for of in File::ALL {
+        let its: Vec<&Sets> = sets.iter().filter(|set| set.key.file() == of).collect();
+        if its.is_empty() {
+            continue;
+        }
+        let mut since = false;
+        let does = Does::Puts(its.iter().map(|set| (set.key, Some(set.to.clone()))).collect());
+        let changed = file::change(files.personal(of), |text| {
+            let mut held = built.clone();
+            if let Some(text) = text {
+                held.lay(of, text, Whose::Person);
+            }
+            if its.iter().any(|set| held.value(set.key) != set.from) {
+                since = true;
+                return Ok(text.map(str::to_owned));
+            }
+            does.done(of, text, built)
+        });
+        match changed {
+            Ok(changed) if !since => done.extend(changed.map(|changed| (of, changed))),
+            other => {
+                take_back(files, &done, sets);
+                return Err(match other {
+                    Ok(_) => NotSet::Since,
+                    Err(why) => NotSet::Failed(why),
+                });
+            }
+        }
+    }
+    let note = |(of, changed): &(File, Change)| {
+        let (before, after) = (changed.before.as_deref(), &changed.after);
+        lately::note(&files.home, of.name(), who, now(), before, after)
+    };
+    let mut numbers = Vec::new();
+    for written in &done {
+        match note(written) {
+            Ok(number) => numbers.extend(number),
+            // Without its note nobody could see it or put it back.
+            Err(why) => {
+                take_back(files, &done, sets);
+                return Err(NotSet::Failed(why));
+            }
+        }
+    }
+    Ok(numbers)
+}
+
+/// Gives each of `sets` in the files `done` what it had before them.
+fn take_back(files: &Files, done: &[(File, Change)], sets: &[Sets]) {
+    for (of, changed) in done {
+        let had = |key| changed.before.as_deref().and_then(|text| had(text, key));
+        let its = sets.iter().filter(|set| set.key.file() == *of);
+        let does = Does::Puts(its.map(|set| (set.key, had(set.key))).collect());
+        let back = file::change(files.personal(*of), |text| does.done(*of, text, &Held::default()));
+        if let Err(why) = back {
+            eprintln!("settings: a change was not taken back: {why}");
+        }
     }
 }

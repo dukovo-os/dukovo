@@ -35,13 +35,16 @@ error Linux gives for a bind mount, whatever filesystem the new name is on.
 **`rename` asks both sides,** the folder the name leaves and the one it goes to,
 and fails with EROFS where either is for reading alone.
 
-**An app with the whole home reads there what the desktop goes by, and does
-not write it:** `.config/desktop.json` and `.config/windowd.json`, the folder
+**An app with the whole home reads there what the desktop goes by, and does not
+write it:** `.config/desktop.json` and `.config/windowd.json`, the folder
 `.local/share/launchers`, and the state of the desktop and of the window server,
 `.local/state/desktopd` and `.local/state/windowd`. The last holds the screens
-that the window server's next start goes back to (ADR 1219). The rest of the
-home is as it is. Each of these places is held by the app's view (ADR 0640), in
-every folder through which the app reaches it:
+that the window server's next start goes back to (ADR 1219). The folder
+`.local/state/settings-file` is such a place too: Put back writes into the first
+two files what its notes say was there (ADR 1271), and so is `~/app-data`, whose
+folders bundled takes for the data of apps that first run (ADR 1099). The rest of
+the home is as it is. Each of these places is held by the app's view (ADR 0640), in every folder
+through which the app reaches it:
 
 - The names are the view's, so the app removes, renames and replaces none of
   them. The folders on the way, `.config` and `.local` among them, are the

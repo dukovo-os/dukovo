@@ -158,7 +158,7 @@ impl Power {
         (0..=STEPS).rev().find(|steps| f64::from(*steps) <= whole).unwrap_or(0)
     }
 
-    #[cfg(any(test, feature = "testing"))]
+    /// It, with the machine as hot as `thermal`.
     pub(crate) fn heated(self, thermal: Thermal) -> Power {
         Power { thermal, ..self }
     }

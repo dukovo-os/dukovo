@@ -5,7 +5,6 @@
 
 use dukui::format::list;
 use dukui::prelude::*;
-use file_kit::names;
 use file_kit::places::Places;
 use file_kit::sharing::FromHere;
 use file_work::network::{Kept, Kind};
@@ -118,7 +117,8 @@ fn away(shares: &Shares) -> Element<SharedCommand> {
         let name = kept.name.as_deref();
         Some(Folder {
             icon: places.icon(&path),
-            name: name.map_or_else(|| places.words(&path), |name| Text::data(&names::shown(name))),
+            name: name
+                .map_or_else(|| places.words(&path), |name| Text::data(&format::file_name(name))),
             said: vec![as_whom(kept)],
             acts: vec![(t!("shared-forget"), SharedCommand::Forget(path.clone()))],
             why: shares.goes(&path),
@@ -131,7 +131,7 @@ fn away(shares: &Shares) -> Element<SharedCommand> {
 
 /// How the person signs in to the place `kept`.
 fn as_whom(kept: &Kept) -> Text {
-    let user = kept.address.user.as_deref().map(|name| names::shown(name).into_owned());
+    let user = kept.address.user.as_deref().map(|name| format::file_name(name).into_owned());
     match (kept.has_password, user) {
         _ if kept.is_guest => t!("shared-place-guest"),
         (Some(true), Some(name)) => t!("shared-place-kept", name = name),

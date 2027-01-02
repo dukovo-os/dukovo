@@ -10,7 +10,9 @@
 //! right, and reading starts there too. A widget that is a group (a
 //! toolbar, a list, tabs, a radio group) is one stop: Tab lands on the
 //! item last focused in it, else its first, and the arrows move among its
-//! items.
+//! items. What takes the focus inside that item, as the button on a card
+//! that is a button itself, is a stop after it: the arrows go from item to
+//! item, and Tab goes into one.
 //!
 //! The focus is held by path and by the serial of its node, which a node
 //! keeps from view to view while it matches (`reconcile`). After each view
@@ -26,6 +28,7 @@
 //! disabled is no stop.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use crate::reconcile::{Retained, coming_serial};
 #[cfg(any(test, feature = "shell"))]
@@ -295,7 +298,7 @@ impl WindowTree {
 
     /// The window's regions that F6 goes round, in view order, each with
     /// the stop the focus lands on: the widgets that answer `region()`
-    /// and hold a stop. Surfaces have none.
+    /// and hold a stop. Of the surfaces, a teaching tip is one.
     pub(crate) fn regions(&self) -> Vec<(Vec<usize>, Vec<usize>)> {
         fn walk(node: &Retained, path: &mut Vec<usize>, found: &mut Vec<Vec<usize>>) {
             if !node.laid.placed {
@@ -320,9 +323,10 @@ impl WindowTree {
         wholes
             .into_iter()
             .filter(|whole| {
-                whole
-                    .first()
-                    .is_none_or(|first| self.surfaces_from.is_none_or(|from| *first < from))
+                whole.first().is_none_or(|first| {
+                    self.surfaces_from.is_none_or(|from| *first < from)
+                        || self.beside.iter().any(|(beside, _)| beside == first)
+                })
             })
             .filter_map(|whole| {
                 let landing = stops.iter().find(|stop| stop.whole.starts_with(&whole))?;
@@ -362,7 +366,8 @@ impl WindowTree {
                 chooses =
                     node_at(root, &group).is_some_and(|node| focusable(node) == Focus::Chooser);
                 let items = items_of(root, &group);
-                let at = items.iter().position(|item| *item == focused)?;
+                // From what an item holds, the arrows go on from the item.
+                let at = items.iter().position(|item| focused.starts_with(item))?;
                 let forward = step == Step::Forward;
                 let next = if forward { at.checked_add(1) } else { at.checked_sub(1) }?;
                 items.get(next)?.clone()
@@ -423,6 +428,20 @@ impl WindowTree {
             }
         });
         marked
+    }
+
+    /// The page of Help that a part of the window names: the innermost one
+    /// around the focus, else the first that shows.
+    pub(crate) fn help_page(&self) -> Option<Rc<str>> {
+        let focused = self.focus().unwrap_or_default();
+        let around = (0..=focused.len()).rev().filter_map(|depth| self.retained(&focused[..depth]));
+        around.filter_map(|node| node.modifiers.help.clone()).next().or_else(|| {
+            let mut first = None;
+            walk(self.root.as_ref()?, &mut Vec::new(), &mut |node, _| {
+                first = first.take().or_else(|| node.modifiers.help.clone());
+            });
+            first
+        })
     }
 
     /// Notes that the focus is at `path`, and which nodes are on the way.
@@ -563,7 +582,12 @@ impl WindowTree {
         let mut node = root;
         for (depth, &index) in path.iter().enumerate() {
             let remembers = node.state.as_ref().is_some_and(|widget| widget.remembers_focus());
-            if focusable(node).is_group() || remembers {
+            if focusable(node).is_group() {
+                // The item, also where the focus is on something inside it.
+                let item = items_of(root, &path[..depth]).into_iter().find(|i| path.starts_with(i));
+                let end = item.map_or(path.len(), |item| item.len());
+                self.focus.remembered.insert(node.serial, path[depth..end].to_vec());
+            } else if remembers {
                 self.focus.remembered.insert(node.serial, path[depth..].to_vec());
             }
             let Some(child) = node.children.get(index) else { break };
@@ -689,7 +713,11 @@ pub(crate) fn focusable(node: &Retained) -> Focus {
     if !node.laid.placed {
         return Focus::None;
     }
-    node.state.as_ref().map_or(Focus::None, |widget| widget.focus())
+    let Some(widget) = &node.state else { return Focus::None };
+    match widget.focus() {
+        Focus::Stop if widget.yields_focus() && !items_of(node, &[]).is_empty() => Focus::None,
+        focus => focus,
+    }
 }
 
 fn is_stop(node: &Retained) -> bool {
@@ -754,15 +782,27 @@ fn gather(
                 Focus::Chooser => chosen.cloned().or(kept),
                 _ => kept.or_else(|| chosen.cloned()),
             };
-            if let Some(first) = landing.or_else(|| items.first().cloned()) {
-                let landing = path.iter().chain(&first).copied().collect();
-                stops.push(Stop { whole: path.clone(), landing });
+            let Some(item) = landing.or_else(|| items.first().cloned()) else { return };
+            let landing: Vec<usize> = path.iter().chain(&item).copied().collect();
+            stops.push(Stop { whole: path.clone(), landing: landing.clone() });
+            if let Some(held) = node_at(node, &item) {
+                gather_in(held, &mut landing.clone(), remembered, stops);
             }
             return;
         }
         Focus::None if node.modifiers.still => return,
         Focus::None => {}
     }
+    gather_in(node, path, remembered, stops);
+}
+
+/// Adds the stops inside `node`, which is at `path`, to `stops`.
+fn gather_in(
+    node: &Retained,
+    path: &mut Vec<usize>,
+    remembered: &HashMap<u64, Vec<usize>>,
+    stops: &mut Vec<Stop>,
+) {
     for (index, child) in node.children.iter().enumerate().skip(covered_to(node)) {
         path.push(index);
         gather(child, path, remembered, stops);

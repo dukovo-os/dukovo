@@ -145,7 +145,7 @@ fn another_page_begins_at_its_top() {
 fn a_window_whose_pages_can_not_be_chosen_says_why() {
     let mut app = showing(Place::Sound, true);
     app.resize(600, 300);
-    assert_eq!(app.find(Role::List, "").reason(), "A game is on");
+    assert_eq!(app.find(Role::List, "Pages").reason(), "A game is on");
     app.click(Role::ListItem, "Controls");
     app.expect(Role::Heading, "Sound");
     // The keys go straight to the page.

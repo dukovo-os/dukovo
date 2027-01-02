@@ -183,6 +183,16 @@ pub(crate) enum SurfaceKind {
     },
 }
 
+/// A place in a widget that is to show, for what is around the widget to
+/// scroll to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct InSight {
+    /// Where it is in the widget.
+    pub(crate) area: Rect,
+    /// Whether what follows it is to show too, with it at the top.
+    pub(crate) to_top: bool,
+}
+
 /// The widget half of a control or a layout, as the window tree keeps it:
 /// DukUI's own, and an app's [`Widget`] through its adapter.
 pub(crate) trait AnyWidget: Any {
@@ -215,6 +225,19 @@ pub(crate) trait AnyWidget: Any {
     /// can act now is a stop, and one that cannot is skipped.
     fn focus(&self) -> Focus {
         Focus::None
+    }
+
+    /// Whether it takes the keyboard for the controls in it alone, as a job
+    /// of a `job_list` does: a finger's touch beside one of them is theirs.
+    fn leaves_touches(&self) -> bool {
+        false
+    }
+
+    /// Whether it is a stop only where nothing within it is one, as a pager
+    /// of pictures: with controls on its page the keyboard is in them, and
+    /// the keys they leave come up to it.
+    fn yields_focus(&self) -> bool {
+        false
     }
 
     /// Whether it takes the focus that it is given by name also while it is
@@ -272,6 +295,14 @@ pub(crate) trait AnyWidget: Any {
     /// comes.
     fn covers(&self) -> bool {
         false
+    }
+
+    /// The command that closing the window sends in its place, which asks
+    /// first: that of a flow with something to lose. A widget that answers
+    /// wants the window.
+    #[doc(hidden)]
+    fn close_guard(&self) -> Option<crate::element::Act> {
+        None
     }
 
     /// Whether the window is to ask it after each layout: whether its kind
@@ -384,6 +415,14 @@ pub(crate) trait AnyWidget: Any {
     /// keyboard is on, at which a menu asked by key opens.
     fn part_place(&self, _key: Option<u64>) -> Option<Rect> {
         None
+    }
+
+    /// Whether its child `child` shows at `at`, from the widget's own
+    /// corner, for a widget whose children lie over one another or go on
+    /// past where it draws them: a point finds nothing in a child that does
+    /// not show there.
+    fn shows_at(&self, _child: usize, _at: crate::layout::Point) -> bool {
+        true
     }
 
     /// The path, from its children down, of a widget inside it whose place
@@ -593,6 +632,14 @@ pub(crate) trait AnyWidget: Any {
         Vec::new()
     }
 
+    /// The place in it that is to show, for what it stands in to scroll to:
+    /// what a control that does not scroll itself found or went to. The host
+    /// asks each widget that wants the window (`wants_window`) once it is
+    /// laid out.
+    fn take_in_sight(&mut self) -> Option<InSight> {
+        None
+    }
+
     /// What it has to say to the reader that comes of no event of the
     /// person's: what a search found. The host asks as it does for
     /// [`AnyWidget::take_sends`].
@@ -633,5 +680,11 @@ pub(crate) trait AnyWidget: Any {
     #[cfg(feature = "testing")]
     fn settle(&mut self) -> bool {
         false
+    }
+
+    /// The command that reaching [`AnyWidget::due`] had it send, once: a
+    /// button's that was held long enough.
+    fn fired(&mut self) -> Option<Act> {
+        None
     }
 }

@@ -15,6 +15,7 @@ use crate::archives;
 use crate::drives::Drive;
 use crate::list::{There, What};
 use crate::network::words;
+use crate::opening::is_line;
 use crate::order::{Column, Groups};
 use crate::places::{Where, computer_of};
 use crate::wallpaper;
@@ -144,6 +145,7 @@ impl Around<'_> {
         if wallpaper::can_be(item.kind) {
             parts.push(self.part(Does::Wallpaper));
         }
+        parts.extend(self.added());
         parts.push(Part::Rule);
         if item.is_folder() {
             parts.push(self.part(Does::PasteInto));
@@ -170,6 +172,7 @@ impl Around<'_> {
         if *self.at == Where::Recent {
             parts.push(self.part(Does::TakeOffList));
         }
+        parts.extend(self.added());
         parts.push(Part::Rule);
         if self.chosen.iter().all(|item| archives::unpacks(item.kind)) {
             parts.extend(self.parts([Does::ExtractHere, Does::ExtractTo]));
@@ -188,9 +191,17 @@ impl Around<'_> {
         Part::More { id: "open-with", words, icon: None, parts: self.apps() }
     }
 
+    /// The lines that apps add for what is chosen (ADR 1291), under a rule.
+    fn added(&self) -> Vec<Part> {
+        let lines = self.openers.iter().filter(|opener| is_line(&opener.launcher));
+        let lines = self.parts(lines.map(|line| Does::OpenWith(line.launcher.clone())));
+        let rule = (!lines.is_empty()).then_some(Part::Rule);
+        rule.into_iter().chain(lines).collect()
+    }
+
     fn apps(&self) -> Vec<Part> {
-        let apps = self.openers.iter().map(|opener| Does::OpenWith(opener.launcher.clone()));
-        let mut parts = self.parts(apps);
+        let apps = self.openers.iter().filter(|opener| !is_line(&opener.launcher));
+        let mut parts = self.parts(apps.map(|app| Does::OpenWith(app.launcher.clone())));
         if !parts.is_empty() {
             parts.push(Part::Rule);
         }

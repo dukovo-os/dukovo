@@ -8,6 +8,7 @@
 //! it, since its next process is another client. What it covers follows
 //! the card it was given on.
 
+use actions::boxes::Boxed;
 use serde::{Deserialize, Serialize};
 
 use crate::who::{AppKey, Identity, Named, Owner};
@@ -37,6 +38,11 @@ pub enum Against {
         /// Who.
         owner: Owner,
     },
+    /// Whatever runs in this box.
+    Boxed {
+        /// The box.
+        boxed: Boxed,
+    },
     /// The person, typing in this shell: kept in memory, as long as the
     /// shell runs.
     Shell {
@@ -54,6 +60,7 @@ impl Against {
                 Against::Plugin { app: app.clone(), name: name.clone() }
             }
             Identity::Typed { shell } => Against::Shell { shell: *shell },
+            Identity::Boxed(boxed) => Against::Boxed { boxed: boxed.clone() },
             Identity::Process { .. } => Against::Owner { owner: who.owner.clone() },
         }
     }
@@ -73,7 +80,7 @@ impl Against {
         match self {
             Against::App { app } | Against::Plugin { app, .. } => Some(app),
             Against::Owner { owner: Owner::App(app) } => Some(app),
-            Against::Owner { .. } | Against::Shell { .. } => None,
+            Against::Owner { .. } | Against::Boxed { .. } | Against::Shell { .. } => None,
         }
     }
 }

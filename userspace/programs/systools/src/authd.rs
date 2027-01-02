@@ -86,12 +86,13 @@ use accounts::lifecycle::{Day, Expiry, LifecycleChange};
 use accounts::managed::Place as Where;
 use accounts::ntlm::{self, Refusal};
 use accounts::request::{
-    self, Answer, DriveLock, FileWork, Kind, Mode, Prompt, Prompted, Question, REQUEST_MAX, Relay,
+    self, Answer, DriveLock, Kind, Mode, PlanWords, Prompt, Prompted, Question, REQUEST_MAX, Relay,
     Request, SSH_TICKET_LENGTH, SshProof, SshRun,
 };
 use accounts::rescue;
 use accounts::signins::{self, Event, Latest, Place, Record, Seat};
 use accounts::{DISABLED, Group, Password, Table, User, shown};
+use display::screen_link::is_activation;
 use file_work::allow;
 use launchers::run::Command;
 use radix_abi::names;
@@ -125,11 +126,12 @@ const SSH_SESSIONS_MAX: usize = 32;
 const CONSOLES_MAX: usize = 12;
 
 /// The connections that stay open to be told things: consoled's and
-/// sessiond's `prompts`, and sessiond's `screen-events`.
-const TOLD_MAX: usize = 3;
+/// sessiond's `prompts`, sessiond's `screen-events`, and the `presses` of
+/// each screen session's window server.
+const TOLD_MAX: usize = 3 + screens::SCREENS_MAX;
 
 /// The connections that wait for the end of what they started, or to be
-/// told something, when each kind has as many as it may: 119. The web
+/// told something, when each kind has as many as it may: 127. The web
 /// console's terminals and follows hold none, and a question asked of a
 /// person is one of its program's requests at once. An elevate at a
 /// terminal and a help session hold one too, and have no bound of their own.
@@ -255,13 +257,23 @@ struct Client {
     /// Whether it is sessiond's connection for the screen sessions'
     /// events (ADR 1120).
     screen_events: bool,
-    /// The job with files it asks for as a person's file service, while
-    /// its plan is looked at and its administrator asked (ADR 1222).
-    file_work: Option<file_service::Work>,
+    /// The screen session whose window server it is the connection of, to be
+    /// asked about what the person did (ADR 1272).
+    presses: Option<u64>,
+    /// Whether the person stopped the AI clients of that session, as this
+    /// window server last said (ADR 1271).
+    clients_stopped: bool,
+    /// The lease of a page, which lives as long as this connection (ADR
+    /// 1272).
+    lease: Option<plans::Lease>,
+    /// The administrator's work it asks for, while its plan is looked at
+    /// and the administrator asked (ADR 1222, ADR 1272).
+    plan: Option<plans::Waiting>,
     /// The locked drive it wants opened, while a key for it is asked for
     /// and tried (ADR 1223).
     unlocking: Option<drives::Unlocking>,
-    /// The child that does what it asks of a drive, and answers it.
+    /// The child that does what it asked for: with a drive, whose child
+    /// answers it itself, or as an administrator's work.
     doing: Option<i32>,
     /// The drive that its trusted prompt was about.
     shown: Option<file_work::drives::Drive>,
@@ -298,7 +310,7 @@ impl Asked {
     fn on(&self) -> (Prompter, Option<u64>) {
         match self.prompt {
             Prompt::ScreenAsk { session, .. }
-            | Prompt::ScreenFiles { session, .. }
+            | Prompt::ScreenPlan { session, .. }
             | Prompt::ScreenDrive { session, .. }
             | Prompt::ScreenChoose { session, .. } => (Prompter::Screen, Some(session)),
             Prompt::Ask { .. } | Prompt::Choose { .. } | Prompt::Done { .. } => {
@@ -319,8 +331,8 @@ enum Asking {
 
 /// What to ask for the request being run: a password, with where, whose
 /// it is, what names the program that asks and what it runs; a password
-/// for a job with files, in a screen session, with its words and whether
-/// the one before was wrong (ADR 1222); in the same way the key of a locked
+/// for an administrator's work, in a screen session, with its words and
+/// whether the one before was wrong (ADR 1222, ADR 1272); in the same way the key of a locked
 /// drive, with what it takes, whether it can be kept, its name and a line
 /// about it (ADR 1223); or one of bundled's questions about an app's
 /// permission (ADR 0224).
@@ -331,11 +343,11 @@ enum Prompting {
         behind: screens::Behind,
         shown: String,
     },
-    Files {
+    Plan {
         session: u64,
         name: String,
         again: bool,
-        work: FileWork,
+        work: PlanWords,
     },
     Drive {
         session: u64,
@@ -438,6 +450,8 @@ struct Authd {
     served: served::ServedFolders,
     /// What is being done with drives (ADR 1223).
     drive_jobs: drives::Jobs,
+    /// The administrator's work that is done, and that was (ADR 1272).
+    plans: plans::Plans,
     /// The work for the desktop under way (ADR 1209).
     desktop: desktop::Desktop,
 }
@@ -552,9 +566,10 @@ pub(crate) mod managing;
 mod password_policy;
 mod people;
 mod pictures;
+mod plans;
 pub(crate) mod proofs;
 mod rescue_mode;
-mod run_notes;
+pub(crate) mod run_notes;
 mod runs;
 mod screens;
 mod served;
@@ -976,6 +991,7 @@ impl Authd {
             | Request::Rules { password: Some(_), .. }
             | Request::Asks { password: Some(_), .. }
             | Request::AnswerAsk { password: Some(_), .. }
+            | Request::Administrator { password: Some(_), .. }
             | Request::Files { password: Some(_), .. }
             | Request::Drives { typed: Some(Prompted::Password(_)), .. }
             | Request::KeyringUnlock { .. } => Some((util::user_name(peer.user), peer.source())),
@@ -1117,19 +1133,41 @@ impl Authd {
                 Request::ScreenReady { number, terminal } => {
                     (self.screen_ready(&files, *number, *terminal, peer), now)
                 }
-                Request::ScreenTerminal { number, log } => {
-                    (self.screen_terminal(&files, *number, *log, peer), now)
+                Request::ScreenTerminal { number, shows } => {
+                    (self.screen_terminal(&files, *number, shows, peer), now)
                 }
-                Request::ScreenApp { number, id, opens, launched } => {
-                    (self.screen_app(&files, *number, id, *opens, launched.as_ref(), peer), now)
+                Request::ScreenApp { activation: Some(token), .. }
+                | Request::ScreenProgram { activation: Some(token), .. }
+                | Request::ScreenRun { activation: Some(token), .. }
+                    if !is_activation(token) =>
+                {
+                    (screens::failed("what is to bring its window forward is no token"), now)
                 }
-                Request::ScreenProgram { number, name, task, folder, whom } => {
+                Request::ScreenApp { number, id, opens, launched, activation } => {
+                    let launcher = (&**id, launched.as_ref());
+                    let opens = (*opens, activation.as_deref());
+                    (self.screen_app(&files, *number, launcher, opens, peer), now)
+                }
+                Request::ScreenProgram { number, name, task, folder, whom, activation } => {
                     let launcher = (&**name, task.as_deref(), folder.as_deref());
-                    (self.screen_program(&files, *number, launcher, *whom, peer), now)
+                    let start = (*whom, activation.as_deref());
+                    (self.screen_program(&files, *number, launcher, start, peer), now)
                 }
-                Request::ScreenRun { number, terminal, administrator, folder, words, .. } => {
+                Request::ScreenRun {
+                    number,
+                    terminal,
+                    administrator,
+                    folder,
+                    words,
+                    activation,
+                    ..
+                } => {
                     let command = Command { folder: folder.clone(), words: words.clone() };
-                    let how = (*terminal, *administrator);
+                    let how = signin::Ran {
+                        terminal: *terminal || *administrator,
+                        administrator: *administrator,
+                        activation: activation.as_deref(),
+                    };
                     (self.screen_run(i, &files, *number, &command, how, peer, now), now)
                 }
                 Request::ScreenAiService { number } => {
@@ -1152,6 +1190,9 @@ impl Authd {
                 }
                 Request::EndProgram { number, process } => {
                     (self.end_program(&files, *number, *process, peer), now)
+                }
+                Request::GoOnProgram { number, process } => {
+                    (self.go_on_program(&files, *number, *process, peer), now)
                 }
                 Request::ScreenEvents => (self.screen_events(i, &files, peer), now),
                 Request::ScreenSessions { numbers } => {
@@ -1328,6 +1369,18 @@ impl Authd {
                 Request::AnswerAsk { id, yes, password, ask } => {
                     self.answer_ask(&files, *id, *yes, password.as_deref(), *ask, peer, now)
                 }
+                Request::Administrator { asked, password } => {
+                    let work = (asked.as_str(), password.as_deref());
+                    match self.administrators_work(i, &files, work, peer, now) {
+                        Some(answer) => answer,
+                        // The window server is asked about it first.
+                        None => return,
+                    }
+                }
+                Request::Presses => (self.presses(i, peer), now),
+                Request::Pressed { id, window } => (self.pressed(*id, *window, peer, now), now),
+                Request::Left { window } => (self.left(*window, peer), now),
+                Request::ClientsWork(work) => (self.clients_work(*work, peer, now), now),
                 Request::Files { asked, password } => {
                     match self.files(i, &files, asked, password.as_deref(), peer, now) {
                         Some(answer) => answer,
@@ -1541,8 +1594,8 @@ impl Authd {
                 let screens::Behind { asker, app, bundle } = behind;
                 Prompt::ScreenAsk { id, session, name, asker, app, bundle, shown }
             }
-            Prompting::Files { session, name, again, work } => {
-                Prompt::ScreenFiles { id, session, name, again, work }
+            Prompting::Plan { session, name, again, work } => {
+                Prompt::ScreenPlan { id, session, name, again, work }
             }
             Prompting::Drive { session, name, again, lock, keeps, drive, about } => {
                 Prompt::ScreenDrive { id, session, name, again, lock, keeps, drive, about }
@@ -1586,7 +1639,9 @@ impl Authd {
                     *ask = false;
                 }
                 match &mut request {
-                    Request::Files { password, .. } => *password = Some(typed.clone()),
+                    Request::Administrator { password, .. } | Request::Files { password, .. } => {
+                        *password = Some(typed.clone());
+                    }
                     Request::Drives { typed: held, .. } => {
                         *held = Some(Prompted::Password(typed.clone()));
                     }
@@ -1936,6 +1991,7 @@ impl Authd {
             if self.screen_process_ended(process, ended)
                 || self.file_service_ended(process, ended, now)
                 || self.server_ended(process, ended, now)
+                || self.plan_ended(process, now)
                 || self.drive_job_ended(process, now)
                 || self.tune_ended(process, ended)
                 || self.sign_in_check_ended(process, ended, now)
@@ -4327,7 +4383,7 @@ fn add_socket_group(files: Files, name: &str, whose: &str, peer: Peer) -> Answer
 /// let it pass: none where words say it.
 fn canceled(request: &Request) -> Option<Answer> {
     match request {
-        Request::Files { .. } => Some(file_service::canceled()),
+        Request::Administrator { .. } | Request::Files { .. } => Some(plans::canceled()),
         Request::Drives { .. } => Some(drives::canceled()),
         _ => None,
     }
@@ -4353,7 +4409,10 @@ impl Client {
             help: None,
             answer_fds: Vec::new(),
             screen_events: false,
-            file_work: None,
+            presses: None,
+            clients_stopped: false,
+            lease: None,
+            plan: None,
             unlocking: None,
             doing: None,
             shown: None,
@@ -4368,13 +4427,16 @@ impl Client {
     /// start does not either, as sessiond asks for an unlock meanwhile, and
     /// [`screens::Starting`] has a bound of its own. Nor do the connections a
     /// program keeps open to be told things, of which it has one of
-    /// each: consoled's and sessiond's `prompts`, and sessiond's
-    /// `screen-events`.
+    /// each: consoled's and sessiond's `prompts`, sessiond's
+    /// `screen-events`, a window server's `presses`, and the lease of the page
+    /// that is unlocked in Settings.
     fn is_one_at_once(&self) -> bool {
         self.session.is_none()
             && self.starting.is_none()
             && self.prompter.is_none()
             && !self.screen_events
+            && self.presses.is_none()
+            && self.lease.is_none()
     }
 
     /// Has it get `line` after what it is to get already, as soon as it
@@ -4389,15 +4451,15 @@ impl Client {
     /// The connection to the helper that has yet to say something for it,
     /// and until when it has to.
     fn helper(&self) -> Option<(BorrowedFd<'_>, Instant)> {
-        let files = self.file_work.as_ref().and_then(file_service::Work::listens);
-        files.or_else(|| self.unlocking.as_ref().and_then(drives::Unlocking::listens))
+        let plan = self.plan.as_ref().and_then(plans::Waiting::listens);
+        plan.or_else(|| self.unlocking.as_ref().and_then(drives::Unlocking::listens))
     }
 
-    /// Has it get `answer` at `at`, then close. A job with files that was
+    /// Has it get `answer` at `at`, then close. An administrator's work that was
     /// not allowed by then is not done, and a drive not opened stays locked.
     fn answer(&mut self, answer: &Answer, at: Instant, now: Instant) {
         self.waiting = None;
-        self.file_work = None;
+        self.plan = None;
         self.unlocking = None;
         self.answer = Some((answer.encode().into_bytes(), at));
         self.deadline = at.max(now) + REQUEST_TIME;
@@ -4440,10 +4502,12 @@ impl Client {
         }
         self.answer = None;
         // One whose session runs waits for its end, consoled's prompts
-        // connection for the next prompt, and help-session's and
-        // sessiond's for their sessions' events; the rest are done.
+        // connection for the next prompt, help-session's and sessiond's for
+        // their sessions' events, a window server's for the next question, and
+        // a lease for its end; the rest are done.
         let held = self.session.is_some() || self.prompter.is_some() || self.help.is_some();
-        if sent && (held || self.screen_events) {
+        let kept = self.screen_events || self.presses.is_some() || self.lease.is_some();
+        if sent && (held || kept) {
             self.deadline = now + SESSION_TIME;
         } else {
             self.done = true;
@@ -4486,6 +4550,9 @@ impl Authd {
             self.hang_up_orphans();
             self.end_orphaned_helps(now);
             self.tidy_helpers(now);
+            self.tidy_presses(now);
+            self.tidy_leases();
+            self.end_unasked_work();
             self.tidy_prompts(now);
             self.clients.retain(|c| !c.done);
             let time_next = self.keep_time(now);
@@ -4553,6 +4620,8 @@ impl Authd {
                         c.answer.as_ref().map(|a| a.1),
                         c.asked.as_ref().map(|a| a.until),
                         c.helper().map(|(_, until)| until),
+                        c.plan.as_ref().and_then(plans::Waiting::press_until),
+                        c.lease.as_ref().map(plans::Lease::until),
                         c.starting.as_ref().map(screens::Starting::until),
                     ]
                 })
@@ -4630,8 +4699,8 @@ impl Authd {
 impl Authd {
     /// Reads what the helper for client `i` said.
     fn helper_said(&mut self, i: usize, now: Instant) {
-        if self.clients[i].file_work.is_some() {
-            self.file_work_said(i, now);
+        if self.clients[i].plan.is_some() {
+            self.plan_said(i, now);
         } else {
             self.drive_said(i, now);
         }
@@ -4643,8 +4712,8 @@ impl Authd {
             if client.helper().is_none_or(|(_, until)| until > now) {
                 continue;
             }
-            let answer = match client.file_work {
-                Some(_) => file_service::too_late(),
+            let answer = match client.plan {
+                Some(_) => plans::too_late(),
                 None => drives::too_late(),
             };
             client.answer(&answer, now, now);
@@ -4742,6 +4811,8 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         Some(Arg::Long(name)) if name == file_service::WRITE_OPTION => {
             return file_service::check_and_write(args);
         }
+        // The child that does a plan of an administrator's (ADR 1272).
+        Some(Arg::Long(name)) if name == plans::OPTION => return plans::does(args),
         // The child that reads a locked drive and tries the keys for it
         // (ADR 1223).
         Some(Arg::Long(name)) if name == drives::UNLOCK_OPTION => return drives::unlock(args),
@@ -4789,6 +4860,8 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     fs::set_permissions(accounts::SOCKET, fs::Permissions::from_mode(0o666))
         .map_err(|e| util::failed(&accounts::SOCKET, e))?;
     listener.set_nonblocking(true).map_err(|e| util::failed(&accounts::SOCKET, e))?;
+    // By it authd knows the programs that may ask for more than others.
+    sysapi::lineage::keep(&listener).map_err(|e| util::failed(&accounts::SOCKET, e))?;
     // sessiond starts as its own account, which authd makes the first
     // time (sessiond(8)); not in Rescue, which runs no sign-in screen.
     if !rescue::is_rescue() {
@@ -4860,6 +4933,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         shares: shared::Shares::default(),
         served: served::ServedFolders::default(),
         drive_jobs: drives::Jobs::default(),
+        plans: plans::Plans::default(),
         desktop: desktop::Desktop::default(),
     };
     authd.start_blocking();

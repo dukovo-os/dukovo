@@ -599,16 +599,17 @@ From the window server:
 	(*screen-terminal*), and logs *sessiond: session* _N_ *has a new
 	terminal: process* _P_, or why it did not start.
 
-*actions-log*
-	The person chose *Open the actions log* in the status area. As for
-	*terminal*, with a terminal that shows the log (*screen-terminal*
-	_N_ *log*).
+*actions-log* [_CLIENT_]
+	The person chose *Open the actions log* in the status area, or on the
+	card of what the AI client called _CLIENT_ did. As for *terminal*, with a
+	terminal that shows the log, or what the clients of that name did
+	(*screen-terminal* _N_ *log* [_CLIENT_]).
 
 *app* _SERIAL_ *shown*|*quiet*|*windowless* _ID_
 	Start the app _ID_ in the session: sessiond has *authd*(8) start
 	it (*screen-app*) and answers *started* or *not-started*.
 
-*launch* _SERIAL_ *shown*|*quiet*|*windowless*|*terminal*|*administrator* _LAUNCHER_ [_TASK_] [<tab>_FOLDER_]
+*launch* _SERIAL_ *shown*|*quiet*|*windowless*|*terminal*|*administrator* _LAUNCHER_ [_TASK_] [<tab>[_FOLDER_][<tab>_ACTIVATION_]]
 	The person chose a launcher on the desktop, or one of its tasks
 	(*launchers*(5), ADR 1203): _BUNDLE/ID_ for an app's, which *authd*(8)
 	starts with *screen-app*, and one word for one of the system's own,
@@ -620,16 +621,20 @@ From the window server:
 	own alone too, starts one for an AI client's call: it opens no window
 	until it is asked for one. One of the system's own starts
 	in _FOLDER_, the rest of the line after a tab, if the person may enter
-	it; an app's takes none. The answer is *started* or
+	it; an app's takes none. _ACTIVATION_, after a second tab, is the
+	activation token by which its window comes in front (*windowd*(1), *THE
+	DESKTOP'S SHELL*), 32 letters and digits, for a *shown* one
+	alone: any other line with one is malformed. The answer is *started* or
 	*not-started*: a session that is locked or not in front starts nothing.
 
-*run* _SERIAL_ *window*|*terminal* *person*|*administrator* [_LAUNCHER_]
+*run* _SERIAL_ *window*|*terminal* *person*|*administrator* [_LAUNCHER_][<tab>_ACTIVATION_]
 	The person started a command of their own on the desktop: one they
 	typed, or a launcher they made (*launchers*(5)), whose ID is then the
 	last word, *own/backup-photos*. The command comes with
 	the line, as a descriptor of a memory file that is sealed against every
 	change and holds the folder it starts in and its words. sessiond checks
 	the seals and the bounds, and has *authd*(8) start it (*screen-run*).
+	_ACTIVATION_ is as for *launch*, for one in a *window* as the *person*.
 	The answer is *started* or *not-started*, as for *launch*. At most 16
 	commands wait at once, and one whose descriptor is missing is refused.
 
@@ -750,12 +755,19 @@ Who asks is what the kernel says of the connection (*socket_peer*).
 	Root, or the person in front. Reads the volume, or changes it as
 	*audiod*(8)'s socket does. The answer is _N_*%*, or _N_*% muted*.
 
-*power-mode*, *power-mode saver*|*balanced*|*full*
+*power-mode*, *power-mode saver*|*balanced*|*full* [*by* _KEY_ _NAME_]
 	Anyone in a screen session reads it: the answer is a line of JSON,
-	with the mode, the profile and *may_change*. Root or the person in
-	front sets it, where *power-mode* of *session.toml*(5) lets them. A
-	profile an administrator chose that is no mode's stays, and the
-	request is refused in words that name it.
+	with the profile and *may_change*. Root or the person in front sets
+	it, where *power-mode* of *session.toml*(5) lets them. A profile an
+	administrator chose that is no mode's stays, and the request is
+	refused in words that name it. *by* says that an AI client asked for
+	it, with the key that *actionsd*(8) knows it by and its name. It is
+	the word of the program that asks, which any program of the person's
+	may say, so nothing is allowed by it, and Settings shows the name as
+	what a program said. Who
+	set it last hears that again as *changed* while the mode is still
+	the one they chose: *at* in seconds since 1970, *from*, *to* and
+	*client*. sessiond keeps it in memory alone.
 
 *eject* _NAME_
 	A program in the screen session in front. Unmounts the volume
@@ -843,6 +855,14 @@ _/system/state/sessiond/access_
 _/system/state/sessiond/backlight_
 	The backlight's name and its level, as *acpi_video0 4*.
 
+_/system/state/sessiond/fonts-tried_
+	There while sessiond draws words with the fonts of installed bundles.
+	When it was not removed twice in a row, as sessiond ended or the
+	computer was switched off, sessiond draws with the image's fonts alone
+	and says so in the log, so that a bad font locks nobody out. Installing
+	or removing a bundle of fonts, or removing the file, has them
+	tried again.
+
 _/devices/backlight/_*name*, _/kernel/class/backlight/_*name*
 	The backlight that sessiond sets, and its levels (*radix-sysfs*(5)).
 
@@ -864,12 +884,19 @@ _/system/live/disk/drives.json_
 _/system/live/authd/socket_
 	Where sessiond asks *authd* to check, open and end sessions.
 
+_/system/resources/fonts_, _/applications/.fonts_
+	The image's fonts, and links to the folders of fonts of installed
+	bundles, for names and prompts in a script that the image's lack
+	(*dukovo-font-index*(5), FOLDERS). sessiond reads the lists as it
+	starts, so a bundle of fonts that is installed later shows here after
+	the computer's next start.
+
 _/system/state/pictures/_number
 	The people's pictures (PICTURES), which *authd* keeps and anyone
 	reads.
 
 # SEE ALSO
 
-*session*(1), *power*(8), *audiod*(8), *volumed*(8), *eject*(1), *tune*(8), *brightness*(1), *battery*(1), *bundled*(8), *session.toml*(5), *prompt.toml*(5), *windowd.json*(5),
+*session*(1), *power*(8), *audiod*(8), *volumed*(8), *eject*(1), *tune*(8), *brightness*(1), *battery*(1), *bundled*(8), *session.toml*(5), *prompt.toml*(5), *windowd.json*(5), *dukovo-font-index*(5),
 *windowd*(1), *desktop*(1), *consoled*(8), *authd*(8), *login*(1),
 *radix-display*(2), *radix-input*(2), SES-101, SES-102, SES-104

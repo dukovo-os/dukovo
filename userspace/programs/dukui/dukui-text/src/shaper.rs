@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use dukui_render::tiles::TileWorkers;
 
 use crate::cache::{Cache, Key};
-use crate::fonts::{Fonts, Stack};
+use crate::fonts::{Family, Fonts, Stack};
 use crate::laid::Laid;
 use crate::setting::{self, Context};
 use crate::style::{Options, TextStyle};
@@ -72,6 +72,18 @@ impl Shaper {
             contexts: Mutex::new(Vec::new()),
         };
         Shaper { shared: Arc::new(shared) }
+    }
+
+    /// The families of its fonts, as [`Fonts::families`] gives them.
+    #[must_use]
+    pub fn families(&self) -> Vec<Family> {
+        self.shared.fonts.families()
+    }
+
+    /// Whether its fonts have a family called `name`.
+    #[must_use]
+    pub fn has_family(&self, name: &str) -> bool {
+        self.shared.fonts.has_family(name)
     }
 
     /// Lays `text` out for `width` logical px (none: one line per paragraph),

@@ -116,6 +116,34 @@ impl Component for Heading {
     fn run(&mut self, _command: Cmd, _cx: &mut Cx<Heading>) {}
 }
 
+/// A caption with a small link at its end is no higher than without it.
+#[test]
+fn a_small_link_is_as_high_as_the_caption_it_ends_and_is_pressed_as_any() {
+    RAN.with_borrow_mut(Vec::clear);
+    let mut app = TestApp::showing(Caption);
+    let [caption, link] = [(Role::Label, "Three are new."), (Role::Link, "More about notes")]
+        .map(|(role, name)| app.find(role, name).place().expect("it shows"));
+    assert_eq!((caption[1], caption[3]), (link[1], link[3]), "{caption:?}, {link:?}");
+    app.click(Role::Link, "More about notes");
+    assert_eq!(ran(), [Cmd::Help]);
+}
+
+/// A caption that ends with a link.
+struct Caption;
+
+impl Component for Caption {
+    type Command = Cmd;
+
+    fn view(&self) -> Element<Cmd> {
+        let caption = text(Text::verbatim("Three are new.")).caption();
+        row![caption, link(Cmd::Help).caption()].into_element()
+    }
+
+    fn run(&mut self, command: Cmd, _cx: &mut Cx<Caption>) {
+        RAN.with_borrow_mut(|ran| ran.push(command));
+    }
+}
+
 #[test]
 fn a_press_enter_and_the_screen_reader_follow_a_link() {
     let mut app = page(true);

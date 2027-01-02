@@ -408,7 +408,7 @@ fn the_person_gives_an_application_the_full_bar_from_the_window_menu_and_takes_i
         world.tap(KEY_UP);
     }
     world.settle();
-    world.shows_menu(&menu(false), Some(12), under_bar);
+    world.shows_menu(&menu(false), Some(13), under_bar);
     world.tap(KEY_ENTER);
     world.settle();
     // Chosen, the program is told the bar is windowd's whole, and
@@ -485,8 +485,7 @@ fn a_program_that_shares_the_bar_is_told_its_tone_and_again_when_the_look_change
     // The person chooses the light scheme: the program hears its tone,
     // dark words on a pale ground, and the bar is whose it was.
     let looks = Looks { scheme: window_frame::theme::Scheme::Light, ..Looks::default() };
-    let places =
-        Places { themes: Vec::new(), pointers: Vec::new(), fonts: "/no/fonts/here".into() };
+    let places = Places { fonts: vec!["/no/fonts/here".into()], ..Places::default() };
     let (dress, _) = world.desktop.dress().as_set(&looks, &places);
     let light = dress.theme;
     world.desktop.dress_in(dress);
@@ -509,8 +508,7 @@ fn a_program_that_shares_the_bar_is_told_its_tone_and_again_when_the_look_change
 fn a_program_that_shares_the_bar_is_told_its_sizes_again_when_they_alone_change() {
     let mut world = World::one_screen();
     let program = world.sharing();
-    let places =
-        Places { themes: Vec::new(), pointers: Vec::new(), fonts: "/no/fonts/here".into() };
+    let places = Places { fonts: vec!["/no/fonts/here".into()], ..Places::default() };
     for size in [Size::Largest, Size::Normal] {
         let (dress, _) = world.desktop.dress().as_set(&Looks { size, ..Looks::default() }, &places);
         let (left, right) = Layout::insets(&dress.theme);
@@ -541,8 +539,7 @@ fn a_program_of_the_protocols_first_version_hears_of_the_bar_and_never_of_its_to
     world.show(&old, SHARED, 7);
     // Another look changes the bar it shares, and it is told no tone.
     let looks = Looks { scheme: window_frame::theme::Scheme::Light, ..Looks::default() };
-    let places =
-        Places { themes: Vec::new(), pointers: Vec::new(), fonts: "/no/fonts/here".into() };
+    let places = Places { fonts: vec!["/no/fonts/here".into()], ..Places::default() };
     let (dress, _) = world.desktop.dress().as_set(&looks, &places);
     world.desktop.dress_in(dress);
     world.settle();

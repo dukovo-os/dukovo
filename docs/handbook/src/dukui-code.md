@@ -70,3 +70,16 @@ program reads it. The document keeps the characters as they are.
 Tab indents, so it does not leave an editor that can be changed: F6 does. The
 arrows with Ctrl and Shift move whole lines. Every command is in the command
 palette and can have another shortcut.
+
+## Code in a text to read
+
+`CodeColors` gives the code in a [`rich_text`](dukui-text.md) the same colors,
+each block in the language that its writer named:
+
+```rust
+let colors = self.colors.clone(); // CodeColors::new(&self.text, draw)
+rich_text(&self.text).code_colors(move |block, range| colors.of(block, range))
+```
+
+`draw` is called when the parser has said more: it sends the app a command,
+after which the app shows the text again.

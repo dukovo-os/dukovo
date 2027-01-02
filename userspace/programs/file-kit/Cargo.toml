@@ -23,8 +23,6 @@ file-work = { path = "../file-work" }
 finding = { path = "../finding" }
 futures-core = "0.3.34"
 icu_casemap = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
-icu_collator = { version = "2.4.1", default-features = false, features = ["compiled_data"] }
-icu_locale_core = { version = "2.4.0", default-features = false, features = ["alloc"] }
 icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 icu_properties = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 # Which apps open what.

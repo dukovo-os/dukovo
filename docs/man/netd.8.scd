@@ -187,6 +187,10 @@ _/system/live/network/state_ (ADR 1174). The file is one line:
 *offline*
 	Neither.
 
+The word *constrained* follows them, likewise after *online* alone, when
+the settings of the default connection's card say *constrained = yes*
+(*network*(5)): apps are then to use little of it.
+
 The word *metered* follows *online* when the default connection is, as
 above. A new file takes the place of the old one each time the line
 changes, at most five seconds after a cable was pulled, so a program
